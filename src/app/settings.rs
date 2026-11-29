@@ -252,7 +252,8 @@ pub(super) fn menu_item(
         icons::paint(
             p,
             egui::Rect::from_center_size(
-                egui::pos2(x + 9.0, rect.center().y),
+                // A point under the row's middle: the label's letters sit that low.
+                egui::pos2(x + 9.0, rect.center().y + 1.0),
                 egui::vec2(18.0, 18.0),
             ),
             i,

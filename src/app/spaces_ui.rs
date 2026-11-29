@@ -1030,6 +1030,40 @@ mod tests {
     }
 
     #[test]
+    fn the_gear_is_level_with_its_label() {
+        // The Mac's pixel density; capitals, then small letters with nothing above or below.
+        for words in ["HHHH", "xxxx"] {
+            let mut h = Harness::builder()
+                .with_size([300.0, 100.0])
+                .with_pixels_per_point(2.0)
+                .build_ui_state(
+                    move |ui, draw: &mut bool| {
+                        if !*draw {
+                            return;
+                        }
+                        let t = tone(ui.visuals().dark_mode);
+                        menu_item(ui, Some(Icon::Gear), words, false, &t);
+                    },
+                    false,
+                );
+            setup_style(&h.ctx);
+            setup_fonts(&h.ctx);
+            h.run();
+            *h.state_mut() = true;
+            h.run();
+            let (mut gear, mut text) = (None, None);
+            for s in &h.output().shapes {
+                if let egui::Shape::Circle(c) = &s.shape {
+                    gear = Some(c.center.y);
+                }
+                ink(&s.shape, words, &mut text);
+            }
+            let off = gear.expect("gear not painted") - text.expect("label not painted").center().y;
+            assert!(off.abs() <= 0.75, "{words}: {off}");
+        }
+    }
+
+    #[test]
     fn the_hint_and_the_typed_text_sit_at_the_same_height_centred() {
         // The row's field and the painted bounds of the glyphs reading `words`.
         let measure = |h: &Harness<'static, S>, words: &str| {
