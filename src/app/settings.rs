@@ -229,6 +229,10 @@ pub(super) fn dropdown(
     picked
 }
 
+/// The size of a menu row's label, and its distance from the row's left edge.
+pub(super) const MENU_TEXT: f32 = 14.0;
+pub(super) const MENU_INDENT: i8 = 10;
+
 /// A menu row like Notion's: optional icon, label, a tick when chosen, a rounded hover.
 pub(super) fn menu_item(
     ui: &mut egui::Ui,
@@ -243,7 +247,7 @@ pub(super) fn menu_item(
     if resp.hovered() {
         p.rect_filled(rect, 6.0, t.selected);
     }
-    let mut x = rect.left() + 10.0;
+    let mut x = rect.left() + f32::from(MENU_INDENT);
     if let Some(i) = icon {
         icons::paint(
             p,
@@ -260,7 +264,7 @@ pub(super) fn menu_item(
         egui::pos2(x, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
-        FontId::proportional(14.0),
+        FontId::proportional(MENU_TEXT),
         t.text,
     );
     if checked {

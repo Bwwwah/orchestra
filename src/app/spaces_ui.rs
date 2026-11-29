@@ -5,7 +5,7 @@
 //! a session's report…) would otherwise land in the space shown at the time they come back.
 
 use super::icons::Icon;
-use super::settings::{field, look, menu_item};
+use super::settings::{MENU_INDENT, MENU_TEXT, field, look, menu_item};
 use super::*;
 use crate::space::{self, LOCAL};
 
@@ -34,6 +34,34 @@ const GROUP_GAP: f32 = 10.0;
 /// The width of the buttons' column in `entry_row`: the same on every row, whatever the
 /// button says, so that the fields come out equally wide.
 const ENTRY_BUTTON: f32 = 80.0;
+
+/// The title of the switcher's menu: written like its rows, in grey, and starting where
+/// their labels start.
+fn menu_title(ui: &mut egui::Ui, text: &str, t: &Tone) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: MENU_INDENT,
+            ..egui::Margin::ZERO
+        })
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(MENU_TEXT).color(t.tertiary));
+        });
+}
+
+/// The row that opens a submenu, with the size and the margins of `menu_item`'s rows. It
+/// stays open on a click inside: several things can be set in a row.
+fn submenu_row(ui: &mut egui::Ui, text: &str, content: impl FnOnce(&mut egui::Ui)) {
+    use egui::containers::menu::{MenuConfig, SubMenuButton};
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = f32::from(MENU_INDENT);
+        let button = egui::Button::new(RichText::new(text).size(MENU_TEXT))
+            .right_text(SubMenuButton::arrow_atom(None))
+            .min_size(egui::vec2(ui.available_width(), 30.0));
+        SubMenuButton::from_button(button)
+            .config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+            .ui(ui, content);
+    });
+}
 
 /// A field and its button on one line, filling the menu's width. True when the button or
 /// Enter sends a `ready` text.
@@ -230,11 +258,7 @@ impl NotesApp {
         let spaces = space::load();
         let here = store::space_id();
         let mut pick: Option<String> = None;
-        ui.label(
-            RichText::new(crate::tr!("Espaces", "Spaces"))
-                .size(12.0)
-                .color(t.tertiary),
-        );
+        menu_title(ui, crate::tr!("Espaces", "Spaces"), &t);
         for s in &spaces.spaces {
             let name = if s.is_local() {
                 let n = self.ws.settings.workspace_name.trim();
@@ -324,13 +348,9 @@ impl NotesApp {
         }
         ui.data_mut(|d| d.insert_temp(jkey, link));
         ui.add_space(GROUP_GAP);
-        // Stays open on a click inside: several things can be set in a row.
-        egui::containers::menu::SubMenuButton::new(crate::tr!("Cet espace", "This space"))
-            .config(
-                egui::containers::menu::MenuConfig::new()
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-            )
-            .ui(ui, |ui| self.this_space_menu(ui));
+        submenu_row(ui, crate::tr!("Cet espace", "This space"), |ui| {
+            self.this_space_menu(ui)
+        });
         if menu_item(
             ui,
             Some(Icon::Gear),
@@ -938,6 +958,67 @@ mod tests {
         }
         for e in &edges {
             assert_eq!(*e, edges[0], "{edges:?}");
+        }
+    }
+
+    /// Every text painted by `shape`: its words, where it starts and its font.
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, f32, FontId)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            egui::Shape::Text(s) => out.push((
+                s.galley.job.text.clone(),
+                s.pos.x + s.galley.rect.left(),
+                s.galley.job.sections[0].format.font_id.clone(),
+            )),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_menu_labels_share_a_size_a_font_and_a_left_edge() {
+        let mut h = Harness::builder().with_size([500.0, 300.0]).build_ui_state(
+            |ui, draw: &mut bool| {
+                if !*draw {
+                    return;
+                }
+                egui::containers::menu::menu_style(ui.style_mut());
+                ui.allocate_ui_with_layout(
+                    egui::vec2(260.0, 200.0),
+                    egui::Layout::top_down_justified(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_max_width(260.0);
+                        let t = tone(ui.visuals().dark_mode);
+                        menu_title(ui, "Espaces", &t);
+                        menu_item(ui, None, "Mon espace", true, &t);
+                        submenu_row(ui, "Cet espace", |_| {});
+                        menu_item(ui, Some(Icon::Gear), "Réglages", false, &t);
+                    },
+                );
+            },
+            false,
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        *h.state_mut() = true;
+        h.run();
+        let mut found = vec![];
+        for s in &h.output().shapes {
+            texts(&s.shape, &mut found);
+        }
+        let of = |label: &str| {
+            found
+                .iter()
+                .find(|f| f.0 == label)
+                .unwrap_or_else(|| panic!("{label} not painted: {found:?}"))
+        };
+        let row = of("Mon espace");
+        for label in ["Espaces", "Cet espace", "Réglages"] {
+            assert_eq!(of(label).2, row.2, "{label}: {found:?}");
+        }
+        // « Réglages » starts after its icon.
+        for label in ["Espaces", "Cet espace"] {
+            assert!((of(label).1 - row.1).abs() < 0.5, "{label}: {found:?}");
         }
     }
 
