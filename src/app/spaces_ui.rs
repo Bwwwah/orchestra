@@ -9,8 +9,8 @@ use super::settings::{field, look, menu_item};
 use super::*;
 use crate::space::{self, LOCAL};
 
-/// A text field of the switcher's menus: the settings' soft fill, so that no darker box
-/// stands out on the menu's background.
+/// A text field of the switcher's menus: the settings' field without its border, on a light
+/// veil that shows on the menu's background without making a darker box.
 fn menu_field<'a>(
     ui: &egui::Ui,
     text: &'a mut String,
@@ -18,8 +18,18 @@ fn menu_field<'a>(
     width: f32,
 ) -> egui::TextEdit<'a> {
     let dark = ui.visuals().dark_mode;
-    field(text, hint, width, &tone(dark), &look(dark))
+    let t = tone(dark);
+    field(text, hint, width, &t, &look(dark)).frame(
+        egui::Frame::new()
+            .fill(t.selected)
+            .corner_radius(6.0)
+            // The settings' margin plus their border's point: the same size.
+            .inner_margin(egui::Margin::symmetric(11, 7)),
+    )
 }
+
+/// The room between two groups of the switcher's menus: no line, only space.
+const GROUP_GAP: f32 = 10.0;
 
 /// The width of the buttons' column in `entry_row`: the same on every row, whatever the
 /// button says, so that the fields come out equally wide.
@@ -241,7 +251,7 @@ impl NotesApp {
                 ui.close();
             }
         }
-        ui.separator();
+        ui.add_space(GROUP_GAP);
         let key = egui::Id::unique("new-space-name");
         let mut draft: String = ui.data(|d| d.get_temp(key)).unwrap_or_default();
         let ready = !draft.trim().is_empty();
@@ -313,7 +323,7 @@ impl NotesApp {
             ui.close();
         }
         ui.data_mut(|d| d.insert_temp(jkey, link));
-        ui.separator();
+        ui.add_space(GROUP_GAP);
         // Stays open on a click inside: several things can be set in a row.
         egui::containers::menu::SubMenuButton::new(crate::tr!("Cet espace", "This space"))
             .config(
@@ -428,7 +438,7 @@ impl NotesApp {
 
         // AIs allowed (not for « Mon espace »: the person's own AIs always work there).
         if !cur.is_local() {
-            ui.separator();
+            ui.add_space(GROUP_GAP);
             ui.label(
                 RichText::new(crate::tr!("IA autorisées ici", "AIs allowed here"))
                     .size(12.0)
@@ -543,7 +553,7 @@ impl NotesApp {
 
         // Take it off the list (two clicks; its files stay on disk).
         if !cur.is_local() {
-            ui.separator();
+            ui.add_space(GROUP_GAP);
             let confirm = egui::Id::unique(("space-remove", here.as_str()));
             let asked: bool = ui.data(|d| d.get_temp(confirm)).unwrap_or(false);
             let label = if asked {
