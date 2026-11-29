@@ -21,7 +21,12 @@ fn menu_field<'a>(
     field(text, hint, width, &tone(dark), &look(dark))
 }
 
-/// A field and its button on one line. True when the button or Enter sends a `ready` text.
+/// The width of the buttons' column in `entry_row`: the same on every row, whatever the
+/// button says, so that the fields come out equally wide.
+const ENTRY_BUTTON: f32 = 80.0;
+
+/// A field and its button on one line, filling the menu's width. True when the button or
+/// Enter sends a `ready` text.
 fn entry_row(
     ui: &mut egui::Ui,
     text: &mut String,
@@ -30,9 +35,14 @@ fn entry_row(
     ready: bool,
 ) -> bool {
     ui.horizontal(|ui| {
-        let r = ui.add(menu_field(ui, text, hint, 150.0));
+        let width = ui.available_width() - ENTRY_BUTTON - ui.spacing().item_spacing.x;
+        let r = ui.add(menu_field(ui, text, hint, width));
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let clicked = ui.add_enabled(ready, egui::Button::new(button)).clicked();
+        let size = egui::vec2(ENTRY_BUTTON, ui.spacing().interact_size.y);
+        let clicked = ui
+            .add_enabled_ui(ready, |ui| ui.add_sized(size, egui::Button::new(button)))
+            .inner
+            .clicked();
         (clicked || enter) && ready
     })
     .inner
@@ -905,11 +915,19 @@ mod tests {
     }
 
     #[test]
-    fn each_row_holds_in_the_menu() {
+    fn the_rows_fill_the_menu_with_equal_fields() {
+        let mut edges = vec![];
         for button in ["Créer", "Rejoindre", "Create", "Join"] {
             let h = harness(button, true);
             let w = h.state().width;
-            assert!(w <= 260.0, "{button}: {w}");
+            assert!((w - 260.0).abs() < 0.5, "{button}: {w}");
+            let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+            let b = h.get_by_label(button).rect();
+            println!("{button}: field {field:?}, button {b:?}");
+            edges.push((field.left(), field.right(), b.left(), b.right()));
+        }
+        for e in &edges {
+            assert_eq!(*e, edges[0], "{edges:?}");
         }
     }
 
