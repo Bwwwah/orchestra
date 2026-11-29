@@ -229,6 +229,10 @@ pub(super) fn dropdown(
     picked
 }
 
+/// The size of a menu row's label, and its distance from the row's left edge.
+pub(super) const MENU_TEXT: f32 = 14.0;
+pub(super) const MENU_INDENT: i8 = 10;
+
 /// A menu row like Notion's: optional icon, label, a tick when chosen, a rounded hover.
 pub(super) fn menu_item(
     ui: &mut egui::Ui,
@@ -243,12 +247,13 @@ pub(super) fn menu_item(
     if resp.hovered() {
         p.rect_filled(rect, 6.0, t.selected);
     }
-    let mut x = rect.left() + 10.0;
+    let mut x = rect.left() + f32::from(MENU_INDENT);
     if let Some(i) = icon {
         icons::paint(
             p,
             egui::Rect::from_center_size(
-                egui::pos2(x + 9.0, rect.center().y),
+                // A point under the row's middle: the label's letters sit that low.
+                egui::pos2(x + 9.0, rect.center().y + 1.0),
                 egui::vec2(18.0, 18.0),
             ),
             i,
@@ -260,7 +265,7 @@ pub(super) fn menu_item(
         egui::pos2(x, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
-        FontId::proportional(14.0),
+        FontId::proportional(MENU_TEXT),
         t.text,
     );
     if checked {
@@ -311,7 +316,12 @@ pub(super) fn field<'a>(
     l: &Look,
 ) -> egui::TextEdit<'a> {
     egui::TextEdit::singleline(text)
-        .hint_text(RichText::new(hint.to_string()).color(t.tertiary))
+        // The hint has the typed text's size: otherwise the text moves down on the first letter.
+        .hint_text(
+            RichText::new(hint.to_string())
+                .size(14.0)
+                .color(t.tertiary),
+        )
         .font(FontId::proportional(14.0))
         .text_color(t.text)
         .desired_width(width)

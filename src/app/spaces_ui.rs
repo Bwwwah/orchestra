@@ -5,9 +5,139 @@
 //! a session's report…) would otherwise land in the space shown at the time they come back.
 
 use super::icons::Icon;
-use super::settings::menu_item;
+use super::settings::{MENU_INDENT, MENU_TEXT, field, look, menu_item};
 use super::*;
 use crate::space::{self, LOCAL};
+
+/// A text field of the switcher's menus: the settings' field without its border, on a light
+/// veil that shows on the menu's background without making a darker box.
+fn menu_field<'a>(
+    ui: &egui::Ui,
+    text: &'a mut String,
+    hint: &str,
+    width: f32,
+) -> egui::TextEdit<'a> {
+    let dark = ui.visuals().dark_mode;
+    let t = tone(dark);
+    field(text, hint, width, &t, &look(dark)).frame(
+        egui::Frame::new()
+            .fill(t.selected)
+            .corner_radius(6.0)
+            // The settings' margin plus their border's point (the same size), with one
+            // point moved from the top to the bottom: the text looks centred, and level
+            // with the label of the button beside it.
+            .inner_margin(egui::Margin {
+                left: 11,
+                right: 11,
+                top: 6,
+                bottom: 8,
+            }),
+    )
+}
+
+/// What the switcher's button shows in `rect`: the space's initial in its square, then its
+/// name and the arrow.
+pub(super) fn switcher_face(ui: &egui::Ui, rect: egui::Rect, name: &str, t: &Tone) {
+    let sq = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        egui::vec2(22.0, 22.0),
+    );
+    ui.painter().rect_filled(sq, 4.0, t.fill);
+    let initial: String = name
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default();
+    // The font's capitals sit under the middle of their line: both texts go up half a
+    // point, which puts the initial in the middle of its square and level with the name.
+    const LIFT: egui::Vec2 = egui::vec2(0.0, -0.5);
+    ui.painter().text(
+        sq.center() + LIFT,
+        egui::Align2::CENTER_CENTER,
+        initial,
+        semibold(13.0),
+        t.secondary,
+    );
+    let mut job = egui::text::LayoutJob::single_section(
+        name.to_string(),
+        egui::TextFormat::simple(semibold(14.0), t.text),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 70.0);
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let gw = g.size().x;
+    ui.painter().galley(
+        egui::pos2(rect.left() + 36.0, rect.center().y - g.size().y / 2.0) + LIFT,
+        g,
+        t.text,
+    );
+    super::icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 46.0 + gw, rect.center().y),
+            egui::vec2(12.0, 12.0),
+        ),
+        Icon::ChevronDown,
+        t.secondary,
+    );
+}
+
+/// The room between two groups of the switcher's menus: no line, only space.
+const GROUP_GAP: f32 = 10.0;
+
+/// The width of the buttons' column in `entry_row`: the same on every row, whatever the
+/// button says, so that the fields come out equally wide.
+const ENTRY_BUTTON: f32 = 80.0;
+
+/// The title of the switcher's menu: written like its rows, in grey, and starting where
+/// their labels start.
+fn menu_title(ui: &mut egui::Ui, text: &str, t: &Tone) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: MENU_INDENT,
+            ..egui::Margin::ZERO
+        })
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(MENU_TEXT).color(t.tertiary));
+        });
+}
+
+/// The row that opens a submenu, with the size and the margins of `menu_item`'s rows. It
+/// stays open on a click inside: several things can be set in a row.
+fn submenu_row(ui: &mut egui::Ui, text: &str, content: impl FnOnce(&mut egui::Ui)) {
+    use egui::containers::menu::{MenuConfig, SubMenuButton};
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = f32::from(MENU_INDENT);
+        let button = egui::Button::new(RichText::new(text).size(MENU_TEXT))
+            .right_text(SubMenuButton::arrow_atom(None))
+            .min_size(egui::vec2(ui.available_width(), 30.0));
+        SubMenuButton::from_button(button)
+            .config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+            .ui(ui, content);
+    });
+}
+
+/// A field and its button on one line, filling the menu's width. True when the button or
+/// Enter sends a `ready` text.
+fn entry_row(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hint: &str,
+    button: &str,
+    ready: bool,
+) -> bool {
+    ui.horizontal(|ui| {
+        let width = ui.available_width() - ENTRY_BUTTON - ui.spacing().item_spacing.x;
+        let r = ui.add(menu_field(ui, text, hint, width));
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let size = egui::vec2(ENTRY_BUTTON, ui.spacing().interact_size.y);
+        let clicked = ui
+            .add_enabled_ui(ready, |ui| ui.add_sized(size, egui::Button::new(button)))
+            .inner
+            .clicked();
+        (clicked || enter) && ready
+    })
+    .inner
+}
 
 impl NotesApp {
     /// The name of the space shown: « Mon espace » keeps the name chosen in the settings.
@@ -181,11 +311,7 @@ impl NotesApp {
         let spaces = space::load();
         let here = store::space_id();
         let mut pick: Option<String> = None;
-        ui.label(
-            RichText::new(crate::tr!("Espaces", "Spaces"))
-                .size(12.0)
-                .color(t.tertiary),
-        );
+        menu_title(ui, crate::tr!("Espaces", "Spaces"), &t);
         for s in &spaces.spaces {
             let name = if s.is_local() {
                 let n = self.ws.settings.workspace_name.trim();
@@ -202,29 +328,17 @@ impl NotesApp {
                 ui.close();
             }
         }
-        ui.separator();
+        ui.add_space(GROUP_GAP);
         let key = egui::Id::unique("new-space-name");
         let mut draft: String = ui.data(|d| d.get_temp(key)).unwrap_or_default();
-        let mut create = false;
-        ui.horizontal(|ui| {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut draft)
-                    .hint_text(crate::tr!("Nouvel espace…", "New space…"))
-                    .desired_width(170.0),
-            );
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui
-                .add_enabled(
-                    !draft.trim().is_empty(),
-                    egui::Button::new(crate::tr!("Créer", "Create")),
-                )
-                .clicked()
-                || enter)
-                && !draft.trim().is_empty()
-            {
-                create = true;
-            }
-        });
+        let ready = !draft.trim().is_empty();
+        let create = entry_row(
+            ui,
+            &mut draft,
+            crate::tr!("Nouvel espace…", "New space…"),
+            crate::tr!("Créer", "Create"),
+            ready,
+        );
         ui.label(
             RichText::new(crate::tr!(
                 "Un espace sur cet ordinateur seulement.",
@@ -252,26 +366,13 @@ impl NotesApp {
         let jkey = egui::Id::unique("join-space-link");
         let mut link: String = ui.data(|d| d.get_temp(jkey)).unwrap_or_default();
         let parsed = crate::team::parse_invitation(&link);
-        let mut join = false;
-        ui.horizontal(|ui| {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut link)
-                    .hint_text(crate::tr!("Lien d'invitation…", "Invitation link…"))
-                    .desired_width(170.0),
-            );
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui
-                .add_enabled(
-                    parsed.is_some(),
-                    egui::Button::new(crate::tr!("Rejoindre", "Join")),
-                )
-                .clicked()
-                || enter)
-                && parsed.is_some()
-            {
-                join = true;
-            }
-        });
+        let join = entry_row(
+            ui,
+            &mut link,
+            crate::tr!("Lien d'invitation…", "Invitation link…"),
+            crate::tr!("Rejoindre", "Join"),
+            parsed.is_some(),
+        );
         if !link.trim().is_empty() && parsed.is_none() {
             ui.label(
                 RichText::new(crate::tr!(
@@ -299,14 +400,10 @@ impl NotesApp {
             ui.close();
         }
         ui.data_mut(|d| d.insert_temp(jkey, link));
-        ui.separator();
-        // Stays open on a click inside: several things can be set in a row.
-        egui::containers::menu::SubMenuButton::new(crate::tr!("Cet espace", "This space"))
-            .config(
-                egui::containers::menu::MenuConfig::new()
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-            )
-            .ui(ui, |ui| self.this_space_menu(ui));
+        ui.add_space(GROUP_GAP);
+        submenu_row(ui, crate::tr!("Cet espace", "This space"), |ui| {
+            self.this_space_menu(ui)
+        });
         if menu_item(
             ui,
             Some(Icon::Gear),
@@ -350,7 +447,7 @@ impl NotesApp {
         let from_server = cur.server().is_some();
         ui.add_enabled_ui(!from_server, |ui| {
             ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0));
+                let r = ui.add(menu_field(ui, &mut name, "", 160.0));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let ok = !name.trim().is_empty() && name.trim() != self.space_name();
                 if (ui
@@ -414,7 +511,7 @@ impl NotesApp {
 
         // AIs allowed (not for « Mon espace »: the person's own AIs always work there).
         if !cur.is_local() {
-            ui.separator();
+            ui.add_space(GROUP_GAP);
             ui.label(
                 RichText::new(crate::tr!("IA autorisées ici", "AIs allowed here"))
                     .size(12.0)
@@ -529,7 +626,7 @@ impl NotesApp {
 
         // Take it off the list (two clicks; its files stay on disk).
         if !cur.is_local() {
-            ui.separator();
+            ui.add_space(GROUP_GAP);
             let confirm = egui::Id::unique(("space-remove", here.as_str()));
             let asked: bool = ui.data(|d| d.get_temp(confirm)).unwrap_or(false);
             let label = if asked {
@@ -851,5 +948,270 @@ impl NotesApp {
         if close {
             self.admin_open = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    #[derive(Default)]
+    struct S {
+        text: String,
+        ready: bool,
+        sent: bool,
+        /// How wide the row came out.
+        width: f32,
+        /// Drawn only once the app's fonts are in.
+        draw: bool,
+    }
+
+    /// One row as in the switcher's menu: its width and the menu's style.
+    fn harness(button: &'static str, ready: bool) -> Harness<'static, S> {
+        let mut h = Harness::builder().with_size([500.0, 200.0]).build_ui_state(
+            move |ui, s: &mut S| {
+                if !s.draw {
+                    return;
+                }
+                egui::containers::menu::menu_style(ui.style_mut());
+                ui.allocate_ui(egui::vec2(260.0, 100.0), |ui| {
+                    ui.set_max_width(260.0);
+                    let (text, ready) = (&mut s.text, s.ready);
+                    let inner = ui.scope(|ui| entry_row(ui, text, "Lien…", button, ready));
+                    s.sent |= inner.inner;
+                    s.width = inner.response.rect.width();
+                });
+            },
+            S {
+                ready,
+                ..Default::default()
+            },
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        h.state_mut().draw = true;
+        h.run();
+        h
+    }
+
+    #[test]
+    fn the_rows_fill_the_menu_with_equal_fields() {
+        let mut edges = vec![];
+        for button in ["Créer", "Rejoindre", "Create", "Join"] {
+            let h = harness(button, true);
+            let w = h.state().width;
+            assert!((w - 260.0).abs() < 0.5, "{button}: {w}");
+            let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+            let b = h.get_by_label(button).rect();
+            println!("{button}: field {field:?}, button {b:?}");
+            edges.push((field.left(), field.right(), b.left(), b.right()));
+        }
+        for e in &edges {
+            assert_eq!(*e, edges[0], "{edges:?}");
+        }
+    }
+
+    /// Every text painted by `shape`: its words, where it starts and its font.
+    fn texts(shape: &egui::Shape, out: &mut Vec<(String, f32, FontId)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            egui::Shape::Text(s) => out.push((
+                s.galley.job.text.clone(),
+                s.pos.x + s.galley.rect.left(),
+                s.galley.job.sections[0].format.font_id.clone(),
+            )),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_menu_labels_share_a_size_a_font_and_a_left_edge() {
+        let mut h = Harness::builder().with_size([500.0, 300.0]).build_ui_state(
+            |ui, draw: &mut bool| {
+                if !*draw {
+                    return;
+                }
+                egui::containers::menu::menu_style(ui.style_mut());
+                ui.allocate_ui_with_layout(
+                    egui::vec2(260.0, 200.0),
+                    egui::Layout::top_down_justified(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_max_width(260.0);
+                        let t = tone(ui.visuals().dark_mode);
+                        menu_title(ui, "Espaces", &t);
+                        menu_item(ui, None, "Mon espace", true, &t);
+                        submenu_row(ui, "Cet espace", |_| {});
+                        menu_item(ui, Some(Icon::Gear), "Réglages", false, &t);
+                    },
+                );
+            },
+            false,
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        *h.state_mut() = true;
+        h.run();
+        let mut found = vec![];
+        for s in &h.output().shapes {
+            texts(&s.shape, &mut found);
+        }
+        let of = |label: &str| {
+            found
+                .iter()
+                .find(|f| f.0 == label)
+                .unwrap_or_else(|| panic!("{label} not painted: {found:?}"))
+        };
+        let row = of("Mon espace");
+        for label in ["Espaces", "Cet espace", "Réglages"] {
+            assert_eq!(of(label).2, row.2, "{label}: {found:?}");
+        }
+        // « Réglages » starts after its icon.
+        for label in ["Espaces", "Cet espace"] {
+            assert!((of(label).1 - row.1).abs() < 0.5, "{label}: {found:?}");
+        }
+    }
+
+    // On the Mac only: the lift is set for its font.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_switchers_initial_is_level_with_its_name() {
+        // A name made of one capital: its ink is the same shape in the square and beside it.
+        for (ppp, letter) in [(1.0, "M"), (2.0, "M"), (2.0, "H")] {
+            let name = letter.repeat(4);
+            let words = name.clone();
+            let mut h = Harness::builder()
+                .with_size([300.0, 100.0])
+                .with_pixels_per_point(ppp)
+                .build_ui_state(
+                    move |ui, draw: &mut bool| {
+                        if !*draw {
+                            return;
+                        }
+                        let t = tone(ui.visuals().dark_mode);
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(220.0, 34.0), egui::Sense::hover());
+                        switcher_face(ui, rect, &words, &t);
+                    },
+                    false,
+                );
+            setup_style(&h.ctx);
+            setup_fonts(&h.ctx);
+            h.run();
+            *h.state_mut() = true;
+            h.run();
+            let (mut square, mut initial, mut label) = (None, None, None);
+            for s in &h.output().shapes {
+                if let egui::Shape::Rect(r) = &s.shape
+                    && r.rect.size() == egui::vec2(22.0, 22.0)
+                {
+                    square = Some(r.rect.center().y);
+                }
+                ink(&s.shape, letter, &mut initial);
+                ink(&s.shape, &name, &mut label);
+            }
+            let square = square.expect("square not painted");
+            let initial = initial.expect("initial not painted").center().y;
+            let label = label.expect("name not painted").center().y;
+            let at = format!("{ppp} {letter}: square {square}, initial {initial}, name {label}");
+            // Half a pixel: the glyphs are snapped to the pixel grid.
+            assert!((initial - square).abs() <= 0.5 / ppp + 0.05, "{at}");
+            assert!((initial - label).abs() <= 0.3, "{at}");
+        }
+    }
+
+    #[test]
+    fn the_gear_is_level_with_its_label() {
+        // The Mac's pixel density; capitals, then small letters with nothing above or below.
+        for words in ["HHHH", "xxxx"] {
+            let mut h = Harness::builder()
+                .with_size([300.0, 100.0])
+                .with_pixels_per_point(2.0)
+                .build_ui_state(
+                    move |ui, draw: &mut bool| {
+                        if !*draw {
+                            return;
+                        }
+                        let t = tone(ui.visuals().dark_mode);
+                        menu_item(ui, Some(Icon::Gear), words, false, &t);
+                    },
+                    false,
+                );
+            setup_style(&h.ctx);
+            setup_fonts(&h.ctx);
+            h.run();
+            *h.state_mut() = true;
+            h.run();
+            let (mut gear, mut text) = (None, None);
+            for s in &h.output().shapes {
+                if let egui::Shape::Circle(c) = &s.shape {
+                    gear = Some(c.center.y);
+                }
+                ink(&s.shape, words, &mut text);
+            }
+            let off = gear.expect("gear not painted") - text.expect("label not painted").center().y;
+            assert!(off.abs() <= 0.75, "{words}: {off}");
+        }
+    }
+
+    #[test]
+    fn the_hint_and_the_typed_text_sit_at_the_same_height_centred() {
+        // The row's field and the painted bounds of the glyphs reading `words`.
+        let measure = |h: &Harness<'static, S>, words: &str| {
+            let mut found = None;
+            for s in &h.output().shapes {
+                ink(&s.shape, words, &mut found);
+            }
+            let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+            (field, found.unwrap_or_else(|| panic!("{words} not painted")))
+        };
+        let mut h = harness("Créer", true);
+        let (empty, hint) = measure(&h, "Lien…");
+        h.state_mut().text = "Lien…".into();
+        h.run();
+        let (filled, typed) = measure(&h, "Lien…");
+        assert!((hint.top() - typed.top()).abs() < 0.1, "{hint:?} {typed:?}");
+        assert!(
+            (hint.bottom() - typed.bottom()).abs() < 0.1,
+            "{hint:?} {typed:?}"
+        );
+        // Typing doesn't change the field's height.
+        assert!(
+            (empty.height() - filled.height()).abs() < 0.1,
+            "{empty:?} {filled:?}"
+        );
+        // Capitals, which have nothing under the baseline, are in the field's middle.
+        h.state_mut().text = "HHHH".into();
+        h.run();
+        let (field, caps) = measure(&h, "HHHH");
+        let off = caps.center().y - field.center().y;
+        assert!(off.abs() < 1.5, "{off}: {field:?} {caps:?}");
+    }
+
+    /// Where the glyphs of the text reading `words` are painted.
+    fn ink(shape: &egui::Shape, words: &str, out: &mut Option<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| ink(s, words, out)),
+            egui::Shape::Text(s) if s.galley.job.text == words => {
+                *out = Some(s.galley.mesh_bounds.translate(s.pos.to_vec2()));
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_button_sends_only_a_ready_text() {
+        let mut h = harness("Créer", false);
+        h.get_by_label("Créer").click();
+        h.run();
+        assert!(!h.state().sent);
+        h.state_mut().ready = true;
+        h.run();
+        h.get_by_label("Créer").click();
+        h.run();
+        assert!(h.state().sent);
     }
 }
