@@ -315,7 +315,12 @@ pub(super) fn field<'a>(
     l: &Look,
 ) -> egui::TextEdit<'a> {
     egui::TextEdit::singleline(text)
-        .hint_text(RichText::new(hint.to_string()).color(t.tertiary))
+        // The hint has the typed text's size: otherwise the text moves down on the first letter.
+        .hint_text(
+            RichText::new(hint.to_string())
+                .size(14.0)
+                .color(t.tertiary),
+        )
         .font(FontId::proportional(14.0))
         .text_color(t.text)
         .desired_width(width)

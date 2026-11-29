@@ -23,8 +23,15 @@ fn menu_field<'a>(
         egui::Frame::new()
             .fill(t.selected)
             .corner_radius(6.0)
-            // The settings' margin plus their border's point: the same size.
-            .inner_margin(egui::Margin::symmetric(11, 7)),
+            // The settings' margin plus their border's point (the same size), with one
+            // point moved from the top to the bottom: the text looks centred, and level
+            // with the label of the button beside it.
+            .inner_margin(egui::Margin {
+                left: 11,
+                right: 11,
+                top: 6,
+                bottom: 8,
+            }),
     )
 }
 
@@ -1019,6 +1026,51 @@ mod tests {
         // « Réglages » starts after its icon.
         for label in ["Espaces", "Cet espace"] {
             assert!((of(label).1 - row.1).abs() < 0.5, "{label}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn the_hint_and_the_typed_text_sit_at_the_same_height_centred() {
+        // The row's field and the painted bounds of the glyphs reading `words`.
+        let measure = |h: &Harness<'static, S>, words: &str| {
+            let mut found = None;
+            for s in &h.output().shapes {
+                ink(&s.shape, words, &mut found);
+            }
+            let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+            (field, found.unwrap_or_else(|| panic!("{words} not painted")))
+        };
+        let mut h = harness("Créer", true);
+        let (empty, hint) = measure(&h, "Lien…");
+        h.state_mut().text = "Lien…".into();
+        h.run();
+        let (filled, typed) = measure(&h, "Lien…");
+        assert!((hint.top() - typed.top()).abs() < 0.1, "{hint:?} {typed:?}");
+        assert!(
+            (hint.bottom() - typed.bottom()).abs() < 0.1,
+            "{hint:?} {typed:?}"
+        );
+        // Typing doesn't change the field's height.
+        assert!(
+            (empty.height() - filled.height()).abs() < 0.1,
+            "{empty:?} {filled:?}"
+        );
+        // Capitals, which have nothing under the baseline, are in the field's middle.
+        h.state_mut().text = "HHHH".into();
+        h.run();
+        let (field, caps) = measure(&h, "HHHH");
+        let off = caps.center().y - field.center().y;
+        assert!(off.abs() < 1.5, "{off}: {field:?} {caps:?}");
+    }
+
+    /// Where the glyphs of the text reading `words` are painted.
+    fn ink(shape: &egui::Shape, words: &str, out: &mut Option<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| ink(s, words, out)),
+            egui::Shape::Text(s) if s.galley.job.text == words => {
+                *out = Some(s.galley.mesh_bounds.translate(s.pos.to_vec2()));
+            }
+            _ => {}
         }
     }
 
