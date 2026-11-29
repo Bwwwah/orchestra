@@ -5,9 +5,38 @@
 //! a session's report…) would otherwise land in the space shown at the time they come back.
 
 use super::icons::Icon;
-use super::settings::menu_item;
+use super::settings::{field, look, menu_item};
 use super::*;
 use crate::space::{self, LOCAL};
+
+/// A text field of the switcher's menus: the settings' soft fill, so that no darker box
+/// stands out on the menu's background.
+fn menu_field<'a>(
+    ui: &egui::Ui,
+    text: &'a mut String,
+    hint: &str,
+    width: f32,
+) -> egui::TextEdit<'a> {
+    let dark = ui.visuals().dark_mode;
+    field(text, hint, width, &tone(dark), &look(dark))
+}
+
+/// A field and its button on one line. True when the button or Enter sends a `ready` text.
+fn entry_row(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hint: &str,
+    button: &str,
+    ready: bool,
+) -> bool {
+    ui.horizontal(|ui| {
+        let r = ui.add(menu_field(ui, text, hint, 150.0));
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let clicked = ui.add_enabled(ready, egui::Button::new(button)).clicked();
+        (clicked || enter) && ready
+    })
+    .inner
+}
 
 impl NotesApp {
     /// The name of the space shown: « Mon espace » keeps the name chosen in the settings.
@@ -205,26 +234,14 @@ impl NotesApp {
         ui.separator();
         let key = egui::Id::unique("new-space-name");
         let mut draft: String = ui.data(|d| d.get_temp(key)).unwrap_or_default();
-        let mut create = false;
-        ui.horizontal(|ui| {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut draft)
-                    .hint_text(crate::tr!("Nouvel espace…", "New space…"))
-                    .desired_width(170.0),
-            );
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui
-                .add_enabled(
-                    !draft.trim().is_empty(),
-                    egui::Button::new(crate::tr!("Créer", "Create")),
-                )
-                .clicked()
-                || enter)
-                && !draft.trim().is_empty()
-            {
-                create = true;
-            }
-        });
+        let ready = !draft.trim().is_empty();
+        let create = entry_row(
+            ui,
+            &mut draft,
+            crate::tr!("Nouvel espace…", "New space…"),
+            crate::tr!("Créer", "Create"),
+            ready,
+        );
         ui.label(
             RichText::new(crate::tr!(
                 "Un espace sur cet ordinateur seulement.",
@@ -252,26 +269,13 @@ impl NotesApp {
         let jkey = egui::Id::unique("join-space-link");
         let mut link: String = ui.data(|d| d.get_temp(jkey)).unwrap_or_default();
         let parsed = crate::team::parse_invitation(&link);
-        let mut join = false;
-        ui.horizontal(|ui| {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut link)
-                    .hint_text(crate::tr!("Lien d'invitation…", "Invitation link…"))
-                    .desired_width(170.0),
-            );
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui
-                .add_enabled(
-                    parsed.is_some(),
-                    egui::Button::new(crate::tr!("Rejoindre", "Join")),
-                )
-                .clicked()
-                || enter)
-                && parsed.is_some()
-            {
-                join = true;
-            }
-        });
+        let join = entry_row(
+            ui,
+            &mut link,
+            crate::tr!("Lien d'invitation…", "Invitation link…"),
+            crate::tr!("Rejoindre", "Join"),
+            parsed.is_some(),
+        );
         if !link.trim().is_empty() && parsed.is_none() {
             ui.label(
                 RichText::new(crate::tr!(
@@ -350,7 +354,7 @@ impl NotesApp {
         let from_server = cur.server().is_some();
         ui.add_enabled_ui(!from_server, |ui| {
             ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0));
+                let r = ui.add(menu_field(ui, &mut name, "", 160.0));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let ok = !name.trim().is_empty() && name.trim() != self.space_name();
                 if (ui
@@ -851,5 +855,74 @@ impl NotesApp {
         if close {
             self.admin_open = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    #[derive(Default)]
+    struct S {
+        text: String,
+        ready: bool,
+        sent: bool,
+        /// How wide the row came out.
+        width: f32,
+        /// Drawn only once the app's fonts are in.
+        draw: bool,
+    }
+
+    /// One row as in the switcher's menu: its width and the menu's style.
+    fn harness(button: &'static str, ready: bool) -> Harness<'static, S> {
+        let mut h = Harness::builder().with_size([500.0, 200.0]).build_ui_state(
+            move |ui, s: &mut S| {
+                if !s.draw {
+                    return;
+                }
+                egui::containers::menu::menu_style(ui.style_mut());
+                ui.allocate_ui(egui::vec2(260.0, 100.0), |ui| {
+                    ui.set_max_width(260.0);
+                    let (text, ready) = (&mut s.text, s.ready);
+                    let inner = ui.scope(|ui| entry_row(ui, text, "Lien…", button, ready));
+                    s.sent |= inner.inner;
+                    s.width = inner.response.rect.width();
+                });
+            },
+            S {
+                ready,
+                ..Default::default()
+            },
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        h.state_mut().draw = true;
+        h.run();
+        h
+    }
+
+    #[test]
+    fn each_row_holds_in_the_menu() {
+        for button in ["Créer", "Rejoindre", "Create", "Join"] {
+            let h = harness(button, true);
+            let w = h.state().width;
+            assert!(w <= 260.0, "{button}: {w}");
+        }
+    }
+
+    #[test]
+    fn the_button_sends_only_a_ready_text() {
+        let mut h = harness("Créer", false);
+        h.get_by_label("Créer").click();
+        h.run();
+        assert!(!h.state().sent);
+        h.state_mut().ready = true;
+        h.run();
+        h.get_by_label("Créer").click();
+        h.run();
+        assert!(h.state().sent);
     }
 }
