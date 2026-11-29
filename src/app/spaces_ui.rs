@@ -35,6 +35,52 @@ fn menu_field<'a>(
     )
 }
 
+/// What the switcher's button shows in `rect`: the space's initial in its square, then its
+/// name and the arrow.
+pub(super) fn switcher_face(ui: &egui::Ui, rect: egui::Rect, name: &str, t: &Tone) {
+    let sq = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        egui::vec2(22.0, 22.0),
+    );
+    ui.painter().rect_filled(sq, 4.0, t.fill);
+    let initial: String = name
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default();
+    // The font's capitals sit under the middle of their line: both texts go up half a
+    // point, which puts the initial in the middle of its square and level with the name.
+    const LIFT: egui::Vec2 = egui::vec2(0.0, -0.5);
+    ui.painter().text(
+        sq.center() + LIFT,
+        egui::Align2::CENTER_CENTER,
+        initial,
+        semibold(13.0),
+        t.secondary,
+    );
+    let mut job = egui::text::LayoutJob::single_section(
+        name.to_string(),
+        egui::TextFormat::simple(semibold(14.0), t.text),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 70.0);
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let gw = g.size().x;
+    ui.painter().galley(
+        egui::pos2(rect.left() + 36.0, rect.center().y - g.size().y / 2.0) + LIFT,
+        g,
+        t.text,
+    );
+    super::icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 46.0 + gw, rect.center().y),
+            egui::vec2(12.0, 12.0),
+        ),
+        Icon::ChevronDown,
+        t.secondary,
+    );
+}
+
 /// The room between two groups of the switcher's menus: no line, only space.
 const GROUP_GAP: f32 = 10.0;
 
@@ -1026,6 +1072,54 @@ mod tests {
         // « Réglages » starts after its icon.
         for label in ["Espaces", "Cet espace"] {
             assert!((of(label).1 - row.1).abs() < 0.5, "{label}: {found:?}");
+        }
+    }
+
+    // On the Mac only: the lift is set for its font.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_switchers_initial_is_level_with_its_name() {
+        // A name made of one capital: its ink is the same shape in the square and beside it.
+        for (ppp, letter) in [(1.0, "M"), (2.0, "M"), (2.0, "H")] {
+            let name = letter.repeat(4);
+            let words = name.clone();
+            let mut h = Harness::builder()
+                .with_size([300.0, 100.0])
+                .with_pixels_per_point(ppp)
+                .build_ui_state(
+                    move |ui, draw: &mut bool| {
+                        if !*draw {
+                            return;
+                        }
+                        let t = tone(ui.visuals().dark_mode);
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(220.0, 34.0), egui::Sense::hover());
+                        switcher_face(ui, rect, &words, &t);
+                    },
+                    false,
+                );
+            setup_style(&h.ctx);
+            setup_fonts(&h.ctx);
+            h.run();
+            *h.state_mut() = true;
+            h.run();
+            let (mut square, mut initial, mut label) = (None, None, None);
+            for s in &h.output().shapes {
+                if let egui::Shape::Rect(r) = &s.shape
+                    && r.rect.size() == egui::vec2(22.0, 22.0)
+                {
+                    square = Some(r.rect.center().y);
+                }
+                ink(&s.shape, letter, &mut initial);
+                ink(&s.shape, &name, &mut label);
+            }
+            let square = square.expect("square not painted");
+            let initial = initial.expect("initial not painted").center().y;
+            let label = label.expect("name not painted").center().y;
+            let at = format!("{ppp} {letter}: square {square}, initial {initial}, name {label}");
+            // Half a pixel: the glyphs are snapped to the pixel grid.
+            assert!((initial - square).abs() <= 0.5 / ppp + 0.05, "{at}");
+            assert!((initial - label).abs() <= 0.3, "{at}");
         }
     }
 

@@ -566,44 +566,7 @@ impl NotesApp {
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, 6.0, t.hover);
                 }
-                let sq = egui::Rect::from_center_size(
-                    egui::pos2(rect.left() + 18.0, rect.center().y),
-                    egui::vec2(22.0, 22.0),
-                );
-                ui.painter().rect_filled(sq, 4.0, t.fill);
-                let initial: String = name
-                    .chars()
-                    .next()
-                    .map(|c| c.to_uppercase().collect())
-                    .unwrap_or_default();
-                ui.painter().text(
-                    sq.center(),
-                    egui::Align2::CENTER_CENTER,
-                    initial,
-                    semibold(13.0),
-                    t.secondary,
-                );
-                let mut job = egui::text::LayoutJob::single_section(
-                    name.clone(),
-                    egui::TextFormat::simple(semibold(14.0), t.text),
-                );
-                job.wrap = egui::text::TextWrapping::truncate_at_width(w - 70.0);
-                let g = ui.fonts_mut(|f| f.layout_job(job));
-                let gw = g.size().x;
-                ui.painter().galley(
-                    egui::pos2(rect.left() + 36.0, rect.center().y - g.size().y / 2.0),
-                    g,
-                    t.text,
-                );
-                icons::paint(
-                    ui.painter(),
-                    egui::Rect::from_center_size(
-                        egui::pos2(rect.left() + 46.0 + gw, rect.center().y),
-                        egui::vec2(12.0, 12.0),
-                    ),
-                    Icon::ChevronDown,
-                    t.secondary,
-                );
+                super::spaces_ui::switcher_face(ui, rect, &name, &t);
                 // Stays open on a click inside: the new space's name is typed in it.
                 egui::Popup::menu(&resp)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
