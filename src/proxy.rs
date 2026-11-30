@@ -362,7 +362,7 @@ fn relay(
         client
             .write_all(&buf[..n])
             .and_then(|_| client.flush())
-            .map_err(|e| Relay::Answered(e.to_string()))?;
+            .map_err(|_| Relay::Answered(()))?;
     }
     if !sent_any {
         return Err(unreached("no answer".into()));
@@ -374,7 +374,7 @@ fn relay(
 /// the member's quota), or after (it counts).
 enum Relay {
     Unreached(String),
-    Answered(String),
+    Answered(()),
 }
 
 trait ReadWrite: Read + Write {}
