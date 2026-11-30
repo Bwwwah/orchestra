@@ -607,7 +607,7 @@ impl Unblock {
     pub(super) fn of_wait(why: Wait, id: &str) -> Self {
         match why {
             Wait::Question => Unblock::Answer,
-            Wait::Trust | Wait::Permission => Unblock::Terminal(id.to_string()),
+            Wait::Trust | Wait::Permission | Wait::Silent => Unblock::Terminal(id.to_string()),
         }
     }
 }

@@ -2897,6 +2897,14 @@ pub fn denied_prompt() -> &'static str {
     )
 }
 
+/// Sent after a silence of 3 minutes was interrupted: nothing says a command was refused.
+pub fn silent_prompt() -> &'static str {
+    crate::tr!(
+        "Plus rien ne s'affichait depuis 3 minutes : Orchestra a envoyé Échap pour t'interrompre. Si une commande ou un outil était bloqué, ne le relance pas à l'identique ; continue autrement, et si une décision humaine est nécessaire, appelle ask_human puis passe à autre chose. Termine par [[CONTINUER]], [[FINI]] ou [[BLOQUÉ]].",
+        "Nothing had shown for 3 minutes: Orchestra pressed Esc to interrupt you. If a command or a tool was stuck, don't run it again as it was; go on another way, and if a human decision is needed, call ask_human then move on to something else. End with [[CONTINUER]], [[FINI]] or [[BLOQUÉ]]."
+    )
+}
+
 pub fn summary_prompt(project_id: &str, reason: &str) -> String {
     crate::trf!(
         "La session de travail autonome s'arrête : {reason}. Ne commence rien de nouveau.\n\

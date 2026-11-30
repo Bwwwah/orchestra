@@ -649,7 +649,7 @@ impl NotesApp {
             .map(|x| (x.id.clone(), x.mode))
             .collect();
         // The question each paused session waits on, the latest it asked.
-        let questions: HashMap<String, String> = self
+        let mut questions: HashMap<String, String> = self
             .orch
             .runs
             .iter()
@@ -665,6 +665,14 @@ impl NotesApp {
                 Some((r.id.clone(), plain_text(split_analysis(text).0)))
             })
             .collect();
+        // A silent AI: its last output, in the same place.
+        questions.extend(
+            self.orch
+                .runs
+                .iter()
+                .filter(|r| r.waiting == Some(Wait::Silent))
+                .map(|r| (r.id.clone(), r.silent.clone())),
+        );
         // « Répondre à sa question »: to the inbox.
         let mut to_inbox = false;
         super::projects::card(ui, t, 0.0, |ui| {
