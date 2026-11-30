@@ -1928,6 +1928,26 @@ fn remember(space_id: &str, info: &SpaceInfo, role: Role, ais: Vec<crate::space:
     }
 }
 
+/// For the other modules' tests: a fresh space and one member let in by invitation (their
+/// public key).
+#[cfg(test)]
+pub(crate) fn test_space_with_member() -> (Db, String) {
+    let dir = std::env::temp_dir().join(format!("orchestra-equipe-{}", crate::model::new_id()));
+    let db = Db::open(&dir).unwrap();
+    let space = db.info().id;
+    let k = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+    let invite = db.invite(Role::Member).unwrap();
+    let greeting = Greeting::Auth {
+        key: crate::identity::public_hex(&k),
+        name: "Ana".into(),
+        sig: crate::identity::sign_hex(&k, &to_sign(&space, "n")),
+        invite,
+        since: 0,
+    };
+    admit(&db, &space, "n", &greeting).unwrap();
+    (db, crate::identity::public_hex(&k))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

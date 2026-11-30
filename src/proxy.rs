@@ -428,4 +428,147 @@ mod tests {
         assert!(take_chunks(&mut b"\r\n".to_vec(), &mut Vec::new()).is_err());
         assert!(take_chunks(&mut b"2\r\nabcd".to_vec(), &mut Vec::new()).is_err());
     }
+
+    /// A stand-in for the company's model on this machine: each request it gets (head and
+    /// body, as text) goes to the receiver, and it answers `200 OK` with `ok`.
+    fn fake_model() -> (u16, std::sync::mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut s) = conn else { continue };
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                // The head, then as many bytes as its Content-Length says.
+                let complete = |got: &[u8]| {
+                    let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
+                    let head = parse_head(&got[..end])?;
+                    let len: usize = head.header("content-length")?.parse().ok()?;
+                    (got.len() >= end + 4 + len).then_some(())
+                };
+                while complete(&got).is_none() {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&got).into_owned());
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        (port, rx)
+    }
+
+    /// Send `request` (head and body) to `serve_http` as a member's agent would, and give back
+    /// the whole answer.
+    fn call(db: &Arc<Mutex<Db>>, request: &str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let split = request.find("\r\n\r\n").unwrap();
+        let head = parse_head(request[..split].as_bytes()).unwrap();
+        let rest = request.as_bytes()[split + 4..].to_vec();
+        serve_http(server, head, rest, db);
+        let mut out = String::new();
+        client.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn the_relay_checks_the_token_counts_calls_and_swaps_in_the_company_key() {
+        let (port, seen) = fake_model();
+        let (d, member) = crate::team::test_space_with_member();
+        d.set_space_ai(&crate::space::SpaceAi {
+            name: "Modèle maison".into(),
+            tool: "claude-code".into(),
+            base_url: format!("http://127.0.0.1:{port}/v1/"),
+            ..Default::default()
+        })
+        .unwrap();
+        d.set_ai_key("Modèle maison", "*", "cle-entreprise")
+            .unwrap();
+        let token = d.proxy_token(&member);
+        let db = Arc::new(Mutex::new(d));
+        let wait = |rx: &std::sync::mpsc::Receiver<String>| {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+
+        // An unknown token: refused, and the model never called.
+        let out = call(
+            &db,
+            "POST /ia/mod-le-maison/messages HTTP/1.1\r\nX-Api-Key: orch-faux\r\nContent-Length: 2\r\n\r\n{}",
+        );
+        assert!(out.starts_with("HTTP/1.1 403 "), "{out}");
+        assert!(seen.recv_timeout(Duration::from_millis(200)).is_err());
+        // An unknown AI and a path outside the relay.
+        let out = call(
+            &db,
+            &format!("GET /ia/autre/x HTTP/1.1\r\nX-Api-Key: {token}\r\n\r\n"),
+        );
+        assert!(out.starts_with("HTTP/1.1 403 "), "{out}");
+        let out = call(&db, "GET /ailleurs HTTP/1.1\r\n\r\n");
+        assert!(out.starts_with("HTTP/1.1 404 "), "{out}");
+
+        // The token as x-api-key: the company key goes in its place, the member's token and
+        // the connection's own headers are dropped, the others pass, the body is whole.
+        let out = call(
+            &db,
+            &format!(
+                "POST /ia/mod-le-maison/messages?beta=true HTTP/1.1\r\nHost: equipe.example\r\n\
+                 X-Api-Key: {token}\r\nAnthropic-Version: 2023-06-01\r\nConnection: keep-alive\r\n\
+                 Proxy-Authorization: Basic eA==\r\nContent-Length: 13\r\n\r\n{{\"a\":\"hello\"}}"
+            ),
+        );
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+        assert!(out.ends_with("\r\n\r\nok"), "{out}");
+        let req = wait(&seen);
+        let (req_head, req_body) = req.split_once("\r\n\r\n").unwrap();
+        assert!(
+            req_head.starts_with("POST /v1/messages?beta=true HTTP/1.1\r\n"),
+            "{req_head}"
+        );
+        let h = parse_head(req_head.as_bytes()).unwrap();
+        assert_eq!(h.header("host"), Some("127.0.0.1"));
+        assert_eq!(h.header("x-api-key"), Some("cle-entreprise"));
+        assert_eq!(h.header("authorization"), None);
+        assert_eq!(h.header("anthropic-version"), Some("2023-06-01"));
+        assert_eq!(h.header("connection"), Some("close"));
+        assert_eq!(h.header("proxy-authorization"), None);
+        assert_eq!(h.header("content-length"), Some("13"));
+        assert_eq!(h.headers.iter().filter(|(k, _)| k == "host").count(), 1);
+        assert!(
+            !req.contains(&token),
+            "the member's token never reaches the model"
+        );
+        assert_eq!(req_body, "{\"a\":\"hello\"}");
+
+        // The token as a Bearer, and a chunked body: the key comes as a Bearer too.
+        let out = call(
+            &db,
+            &format!(
+                "POST /ia/mod-le-maison/chat HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\
+                 Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
+            ),
+        );
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+        let req = wait(&seen);
+        let h = parse_head(req.split_once("\r\n\r\n").unwrap().0.as_bytes()).unwrap();
+        assert_eq!(h.header("authorization"), Some("Bearer cle-entreprise"));
+        assert_eq!(h.header("x-api-key"), None);
+        assert_eq!(h.header("transfer-encoding"), None);
+        assert!(req.ends_with("\r\n\r\nabcde"), "{req}");
+
+        // The daily quota: two calls made, at 3 one more passes, then refused.
+        db.lock().unwrap().set_quota("Modèle maison", 3).unwrap();
+        let ask = format!("GET /ia/mod-le-maison/models HTTP/1.1\r\nX-Api-Key: {token}\r\n\r\n");
+        assert!(call(&db, &ask).starts_with("HTTP/1.1 200 OK"));
+        wait(&seen);
+        let out = call(&db, &ask);
+        assert!(out.starts_with("HTTP/1.1 403 "), "{out}");
+        assert!(out.contains("quota"), "{out}");
+        assert!(seen.recv_timeout(Duration::from_millis(200)).is_err());
+    }
 }
