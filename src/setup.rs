@@ -295,17 +295,52 @@ enum CraftChange {
     Foreign(&'static str),
 }
 
-/// Whether `command` is the tool of Craft app `id` (`…/wordcraft-cli`, `wordcraft-cli.exe`):
-/// an entry Orchestra wrote. Any other server under that name is the person's.
-fn craft_ours(id: &str, command: &str) -> bool {
-    let file = command.rsplit(['/', '\\']).next().unwrap_or("");
-    let stem = file.strip_suffix(".exe").unwrap_or(file);
-    stem == format!("{id}-cli")
+/// Whether the server `id` running `command` is one Orchestra wrote: it is in `ours`, the
+/// entries Orchestra inscribed in this AI's settings (`craft_record`), under that very name and
+/// program. The program's name alone proves nothing: a server added by hand following an app's
+/// own documentation (`claude mcp add wordcraft -- wordcraft-cli mcp`) looks the same.
+fn craft_ours(id: &str, command: &str, ours: &Present) -> bool {
+    ours.iter().any(|(n, c)| n == id && c == command)
+}
+
+/// Note in `ours` that Orchestra's entry `id` now runs `command` (None: it is gone).
+fn remember(ours: &mut Present, id: &str, command: Option<&str>) {
+    ours.retain(|(n, _)| n != id);
+    if let Some(c) = command {
+        ours.push((id.to_string(), c.to_string()));
+    }
+}
+
+/// Where Orchestra keeps, per AI, the Craft entries it inscribed in that AI's settings.
+fn craft_record_file() -> PathBuf {
+    crate::store::data_dir().join("craft").join("inscribed.json")
+}
+
+/// The Craft entries Orchestra inscribed, by AI (key: `Ai`'s Debug name).
+fn craft_record() -> std::collections::BTreeMap<String, Present> {
+    std::fs::read_to_string(craft_record_file())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_craft_record(r: &std::collections::BTreeMap<String, Present>) {
+    let f = craft_record_file();
+    if let Some(dir) = f.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(t) = serde_json::to_string_pretty(r) {
+        let _ = std::fs::write(f, t);
+    }
 }
 
 /// What to change so the AI's settings hold exactly the Craft servers `want`, among those
-/// Orchestra wrote; the person's own servers are never touched.
-fn craft_plan(want: &[crate::catalog::CraftLaunch], present: &Present) -> Vec<CraftChange> {
+/// Orchestra wrote (`ours`); the person's own servers are never touched.
+fn craft_plan(
+    want: &[crate::catalog::CraftLaunch],
+    present: &Present,
+    ours: &Present,
+) -> Vec<CraftChange> {
     let mut out = vec![];
     for s in crate::catalog::craft_servers() {
         let id = s.name();
@@ -316,9 +351,11 @@ fn craft_plan(want: &[crate::catalog::CraftLaunch], present: &Present) -> Vec<Cr
         match (want.iter().find(|w| w.name == id), here) {
             (Some(w), None) => out.push(CraftChange::Add(w.clone())),
             (Some(w), Some(c)) if c == w.command.to_string_lossy() => {}
-            (Some(w), Some(c)) if craft_ours(id, c) => out.push(CraftChange::Replace(w.clone())),
+            (Some(w), Some(c)) if craft_ours(id, c, ours) => {
+                out.push(CraftChange::Replace(w.clone()))
+            }
             (Some(_), Some(_)) => out.push(CraftChange::Foreign(id)),
-            (None, Some(c)) if craft_ours(id, c) => out.push(CraftChange::Remove(id)),
+            (None, Some(c)) if craft_ours(id, c, ours) => out.push(CraftChange::Remove(id)),
             (None, _) => {}
         }
     }
@@ -409,11 +446,12 @@ fn foreign(id: &str) -> Outcome {
 /// Claude Code or Codex: inscribe the Craft servers `want` through its `mcp add` (Claude
 /// Code at user scope, like Orchestra), and remove the ones Orchestra wrote that are no
 /// longer wanted. `present`: its servers now (read from its settings file: `mcp get` would
-/// start every server).
+/// start every server); `ours`: the entries Orchestra wrote there, kept up to date.
 fn craft_sync_cli(
     agent: &Agent,
     want: &[crate::catalog::CraftLaunch],
     present: &Present,
+    ours: &mut Present,
     path: &str,
 ) -> CraftReport {
     let rm = |id: &str| -> Result<String, String> {
@@ -433,15 +471,30 @@ fn craft_sync_cli(
         cli(&agent.bin, &args, path)
     };
     let mut out = vec![];
-    for ch in craft_plan(want, present) {
+    for ch in craft_plan(want, present, ours) {
         let (id, o) = match ch {
-            CraftChange::Add(c) => (c.name, add(&c).map(|_| Outcome::Added)),
+            CraftChange::Add(c) => {
+                let o = add(&c).map(|_| Outcome::Added);
+                if o.is_ok() {
+                    remember(ours, c.name, Some(&c.command.to_string_lossy()));
+                }
+                (c.name, o)
+            }
             CraftChange::Replace(c) => {
-                let _ = rm(c.name);
-                (c.name, add(&c).map(|_| Outcome::Updated))
+                if rm(c.name).is_ok() {
+                    remember(ours, c.name, None);
+                }
+                let o = add(&c).map(|_| Outcome::Updated);
+                if o.is_ok() {
+                    remember(ours, c.name, Some(&c.command.to_string_lossy()));
+                }
+                (c.name, o)
             }
             CraftChange::Remove(id) => match rm(id) {
-                Ok(_) => continue,
+                Ok(_) => {
+                    remember(ours, id, None);
+                    continue;
+                }
                 Err(e) => (id, Err(e)),
             },
             CraftChange::Foreign(id) => (id, Ok(foreign(id))),
@@ -462,11 +515,15 @@ fn vibe_craft_table(c: &crate::catalog::CraftLaunch) -> String {
 }
 
 /// Mistral Vibe: the Craft servers `want` as `[[mcp_servers]]` tables of its settings, the
-/// ones Orchestra wrote and no longer wanted removed. Everything else stays as written; a
-/// `.bak` copy is kept the first time.
-fn craft_sync_toml(file: &Path, want: &[crate::catalog::CraftLaunch]) -> CraftReport {
+/// ones Orchestra wrote (`ours`, kept up to date) and no longer wanted removed. Everything
+/// else stays as written; a `.bak` copy is kept the first time.
+fn craft_sync_toml(
+    file: &Path,
+    want: &[crate::catalog::CraftLaunch],
+    ours: &mut Present,
+) -> CraftReport {
     let text = std::fs::read_to_string(file).unwrap_or_default();
-    let plan = craft_plan(want, &vibe_present(&text));
+    let plan = craft_plan(want, &vibe_present(&text), ours);
     if plan.is_empty() {
         return vec![];
     }
@@ -482,7 +539,7 @@ fn craft_sync_toml(file: &Path, want: &[crate::catalog::CraftLaunch]) -> CraftRe
     let drop = |t: &str| {
         vibe_present(t)
             .first()
-            .is_some_and(|(n, c)| gone.contains(&n.as_str()) && craft_ours(n, c))
+            .is_some_and(|(n, c)| gone.contains(&n.as_str()) && craft_ours(n, c, ours))
     };
     let mut kept: String = toml_tables(&text)
         .iter()
@@ -530,6 +587,15 @@ fn craft_sync_toml(file: &Path, want: &[crate::catalog::CraftLaunch]) -> CraftRe
             .map(|id| (id, Outcome::Failed(e.clone())))
             .collect();
     }
+    for ch in &plan {
+        match ch {
+            CraftChange::Add(c) | CraftChange::Replace(c) => {
+                remember(ours, c.name, Some(&c.command.to_string_lossy()))
+            }
+            CraftChange::Remove(id) => remember(ours, id, None),
+            CraftChange::Foreign(_) => {}
+        }
+    }
     out
 }
 
@@ -537,17 +603,31 @@ fn craft_sync_toml(file: &Path, want: &[crate::catalog::CraftLaunch]) -> CraftRe
 /// Nothing for the AIs other than Claude Code, Codex and Mistral Vibe.
 fn craft_sync(ai: Ai, want: &[crate::catalog::CraftLaunch], path: &str) -> CraftReport {
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
-    if let Some(a) = ai.agent(path) {
+    let mut record = craft_record();
+    let key = format!("{ai:?}");
+    let mut ours = record.get(&key).cloned().unwrap_or_default();
+    let before = ours.clone();
+    let report = if let Some(a) = ai.agent(path) {
         let present = match a.tool {
             Tool::ClaudeCode => claude_present(&read(crate::usage::claude_json())),
             Tool::Codex => codex_present(&read(codex_config())),
         };
-        return craft_sync_cli(&a, want, &present, path);
+        craft_sync_cli(&a, want, &present, &mut ours, path)
+    } else {
+        match ai.toml_file() {
+            Some(f) if installed(ai, path) => craft_sync_toml(&f, want, &mut ours),
+            _ => vec![],
+        }
+    };
+    if ours != before {
+        if ours.is_empty() {
+            record.remove(&key);
+        } else {
+            record.insert(key, ours);
+        }
+        save_craft_record(&record);
     }
-    match ai.toml_file() {
-        Some(f) if installed(ai, path) => craft_sync_toml(&f, want),
-        _ => vec![],
-    }
+    report
 }
 
 /// The report's lines for the Craft servers of `ai`: « WordCraft (Claude Code) ».
@@ -969,12 +1049,19 @@ fn plug_orchestra(ai: Ai, exe: &Path) -> Outcome {
 /// else.
 pub fn unplug(ai: Ai) -> Result<(), String> {
     let path = shell_path();
-    if let Some((_, Outcome::Failed(e))) = craft_sync(ai, &[], &path)
+    // A Craft entry that won't go doesn't keep Orchestra's in place: its error is told after.
+    let craft = craft_sync(ai, &[], &path)
         .into_iter()
-        .find(|(_, o)| matches!(o, Outcome::Failed(_)))
-    {
-        return Err(e);
-    }
+        .find_map(|(_, o)| match o {
+            Outcome::Failed(e) => Some(e),
+            _ => None,
+        });
+    unplug_orchestra(ai, &path)?;
+    craft.map_or(Ok(()), Err)
+}
+
+fn unplug_orchestra(ai: Ai, path: &str) -> Result<(), String> {
+    let path = path.to_string();
     if let Some(a) = ai.agent(&path) {
         let rm: Vec<&str> = match a.tool {
             Tool::ClaudeCode => vec!["mcp", "remove", NAME, "-s", "user"],
@@ -1331,8 +1418,8 @@ mod tests {
         }
     }
 
-    /// Only the entries Orchestra wrote (an app's own tool) are replaced or removed; a server
-    /// of the person's own under an app's name is left alone.
+    /// Only the entries Orchestra wrote (those in its record) are replaced or removed; a server
+    /// of the person's own under an app's name is left alone, even one running the app's tool.
     #[test]
     fn craft_plan_only_touches_its_own_entries() {
         let want = vec![
@@ -1347,13 +1434,22 @@ mod tests {
             ("pdfcraft", "/usr/bin/my-pdf-server"),
             ("cadcraft", "C:\\tools\\cadcraft-cli.exe"),
             ("lightcraft", "npx"),
+            ("slidecraft", "/home/me/bin/slidecraft-cli"),
             ("orchestra", "/apps/orchestra"),
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .into();
+        // What Orchestra wrote; slidecraft was added by hand following the app's own docs.
+        let ours: Present = [
+            ("wordcraft", "/bin/wordcraft-cli"),
+            ("deckcraft", "/old/deckcraft-cli"),
+            ("cadcraft", "C:\\tools\\cadcraft-cli.exe"),
         ]
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .into();
         // In the order of the apps; wordcraft already right; lightcraft (npx) is the person's.
         assert_eq!(
-            craft_plan(&want, &present),
+            craft_plan(&want, &present, &ours),
             [
                 CraftChange::Replace(launch("deckcraft", "/new/deckcraft-cli")),
                 CraftChange::Add(launch("gridcraft", "/bin/gridcraft-cli")),
@@ -1361,16 +1457,20 @@ mod tests {
                 CraftChange::Remove("cadcraft"),
             ]
         );
-        // Nothing wanted: ours go, the person's stay.
+        // Nothing wanted: ours go, the person's stay (slidecraft too, though it runs the tool).
         assert_eq!(
-            craft_plan(&[], &present),
+            craft_plan(&[], &present, &ours),
             [
                 CraftChange::Remove("wordcraft"),
                 CraftChange::Remove("deckcraft"),
                 CraftChange::Remove("cadcraft"),
             ]
         );
-        assert!(craft_ours("wordcraft", "/x/wordcraft-cli") && !craft_ours("wordcraft", "/x/deckcraft-cli"));
+        // Nothing recorded (first start after an update, every app off): nothing removed.
+        assert!(craft_plan(&[], &present, &vec![]).is_empty());
+        // A recorded name whose program the person changed since is theirs now.
+        assert!(craft_ours("wordcraft", "/bin/wordcraft-cli", &ours));
+        assert!(!craft_ours("wordcraft", "/home/me/wordcraft-cli", &ours));
     }
 
     #[test]
@@ -1412,8 +1512,10 @@ mod tests {
             launch("wordcraft", "/bin/wordcraft-cli"),
             launch("pdfcraft", "/bin/pdfcraft-cli"),
         ];
-        let r = craft_sync_toml(&f, &want);
+        let mut ours = vec![];
+        let r = craft_sync_toml(&f, &want, &mut ours);
         assert_eq!(r[0], ("wordcraft", Outcome::Added));
+        assert_eq!(ours, [("wordcraft".to_string(), "/bin/wordcraft-cli".to_string())]);
         assert!(matches!(r[1], ("pdfcraft", Outcome::Failed(_))));
         let text = std::fs::read_to_string(&f).unwrap();
         assert!(text.starts_with(mine), "{text}");
@@ -1421,10 +1523,10 @@ mod tests {
         assert!(text.contains("name = \"wordcraft\"\ntransport = \"stdio\"\ncommand = \"/bin/wordcraft-cli\"\nargs = [\"mcp\"]"));
         assert!(!text.contains("/bin/pdfcraft-cli"));
         // Again: nothing to do.
-        assert!(craft_sync_toml(&f, &want).iter().all(|(_, o)| matches!(o, Outcome::Failed(_))));
+        assert!(craft_sync_toml(&f, &want, &mut ours).iter().all(|(_, o)| matches!(o, Outcome::Failed(_))));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
         // The tool moved: one table, the new path.
-        let r = craft_sync_toml(&f, &[launch("wordcraft", "/new/wordcraft-cli")]);
+        let r = craft_sync_toml(&f, &[launch("wordcraft", "/new/wordcraft-cli")], &mut ours);
         assert_eq!(r, [("wordcraft", Outcome::Updated)]);
         let text = std::fs::read_to_string(&f).unwrap();
         assert_eq!(text.matches("name = \"wordcraft\"").count(), 1);
@@ -1433,7 +1535,8 @@ mod tests {
         assert_eq!(plug_toml(&f, Path::new("/moved/orchestra")), Outcome::Updated);
         assert!(std::fs::read_to_string(&f).unwrap().contains("/new/wordcraft-cli"));
         // Switched off: back to the person's settings and Orchestra's.
-        assert!(craft_sync_toml(&f, &[]).is_empty());
+        assert!(craft_sync_toml(&f, &[], &mut ours).is_empty());
+        assert!(ours.is_empty());
         let text = std::fs::read_to_string(&f).unwrap();
         assert!(!text.contains("wordcraft") && text.contains("/mine/pdf-server") && toml_has(&f));
         unplug_toml(&f).unwrap();
@@ -1458,6 +1561,14 @@ mod tests {
         let present: Present = [
             ("deckcraft", "/old/deckcraft-cli"),
             ("pdfcraft", "/bin/pdfcraft-cli"),
+            ("gridcraft", "/bin/gridcraft-cli"),
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .into();
+        // gridcraft was added by the person: never removed.
+        let ours: Present = [
+            ("deckcraft", "/old/deckcraft-cli"),
+            ("pdfcraft", "/bin/pdfcraft-cli"),
         ]
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .into();
@@ -1466,15 +1577,25 @@ mod tests {
             launch("deckcraft", "/new/deckcraft-cli"),
         ];
         let claude = Agent { tool: Tool::ClaudeCode, bin: bin.clone() };
-        let r = craft_sync_cli(&claude, &want, &present, "/usr/bin:/bin");
+        let mut mine = ours.clone();
+        let r = craft_sync_cli(&claude, &want, &present, &mut mine, "/usr/bin:/bin");
         assert_eq!(r, [("wordcraft", Outcome::Added), ("deckcraft", Outcome::Updated)]);
         let calls = std::fs::read_to_string(&log).unwrap();
         assert!(calls.contains("mcp add --scope user wordcraft -- /bin/wordcraft-cli mcp\n"), "{calls}");
         assert!(calls.contains("mcp remove deckcraft -s user\nmcp add --scope user deckcraft -- /new/deckcraft-cli mcp\n"), "{calls}");
         assert!(calls.contains("mcp remove pdfcraft -s user\n"), "{calls}");
+        assert!(!calls.contains("gridcraft"), "{calls}");
+        mine.sort();
+        assert_eq!(
+            mine,
+            [
+                ("deckcraft".to_string(), "/new/deckcraft-cli".to_string()),
+                ("wordcraft".to_string(), "/bin/wordcraft-cli".to_string()),
+            ]
+        );
         std::fs::remove_file(&log).unwrap();
         let codex = Agent { tool: Tool::Codex, bin };
-        craft_sync_cli(&codex, &want[..1], &present, "/usr/bin:/bin");
+        craft_sync_cli(&codex, &want[..1], &present, &mut ours.clone(), "/usr/bin:/bin");
         let calls = std::fs::read_to_string(&log).unwrap();
         assert_eq!(
             calls,
