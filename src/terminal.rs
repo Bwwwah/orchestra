@@ -25,8 +25,9 @@ pub struct Term {
     pub selection: Option<((u16, u16), (u16, u16))>,
     /// Text to type once the program had time to start (sent from the side panel).
     pub pending: Option<(std::time::Instant, String)>,
-    parser: Arc<Mutex<vt100::Parser>>,
-    writer: Box<dyn Write + Send>,
+    parser: Arc<Mutex<vt100::Parser<Replies>>>,
+    /// Shared with the reading thread, which answers the program's queries (`Replies`).
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     exited: Arc<AtomicBool>,
@@ -35,6 +36,58 @@ pub struct Term {
 
 fn nz(n: u16) -> NonZeroU16 {
     NonZeroU16::new(n.max(1)).unwrap()
+}
+
+/// What the terminal owes the program after the queries read so far: a terminal answers
+/// them by "typing" the answer back. Windows' ConPTY asks where the cursor is (`ESC[6n`)
+/// when it starts and waits for the answer before showing anything, so a terminal that
+/// stays silent leaves PowerShell blank. Filled while parsing, so a position is the one
+/// the cursor had at the query, not after the rest of the chunk; sent by the reading thread.
+#[derive(Default)]
+pub struct Replies {
+    out: Vec<u8>,
+}
+
+impl Replies {
+    fn take(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.out)
+    }
+}
+
+impl vt100::Callbacks for Replies {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        i1: Option<u8>,
+        i2: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        if c != 'n' || i2.is_some() {
+            return;
+        }
+        let (row, col) = screen.cursor_position();
+        let (row, col) = (u32::from(row) + 1, u32::from(col) + 1);
+        match (i1, params.first().and_then(|p| p.first()).copied()) {
+            // Device status: "all is well".
+            (None, Some(5)) => self.out.extend_from_slice(b"\x1b[0n"),
+            // Cursor position report, 1-based: ESC[row;colR (ESC[?row;colR for the DEC form).
+            (None, Some(6)) => self.out.extend(format!("\x1b[{row};{col}R").bytes()),
+            (Some(b'?'), Some(6)) => self.out.extend(format!("\x1b[?{row};{col}R").bytes()),
+            _ => {}
+        }
+    }
+}
+
+/// Parse `bytes` and give back what the program asked the terminal to answer.
+fn process(parser: &Mutex<vt100::Parser<Replies>>, bytes: &[u8]) -> Vec<u8> {
+    let mut p = parser.lock_or_recover();
+    p.process(bytes);
+    p.callbacks_mut().take()
+}
+
+fn new_parser(rows: u16, cols: u16) -> vt100::Parser<Replies> {
+    vt100::Parser::new_with_callbacks(nz(rows), nz(cols), 5000, Replies::default())
 }
 
 impl Term {
@@ -159,10 +212,12 @@ impl Term {
         let child = pair.slave.spawn_command(c).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(nz(rows), nz(cols), 5000)));
+        let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(
+            pair.master.take_writer().map_err(|e| e.to_string())?,
+        ));
+        let parser = Arc::new(Mutex::new(new_parser(rows, cols)));
         let exited = Arc::new(AtomicBool::new(false));
-        let (p2, e2) = (parser.clone(), exited.clone());
+        let (p2, e2, w2) = (parser.clone(), exited.clone(), writer.clone());
         std::thread::Builder::new()
             .name("pty".into())
             .spawn(move || {
@@ -171,7 +226,13 @@ impl Term {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            p2.lock_or_recover().process(&buf[..n]);
+                            // The parser lock is released before writing the answers.
+                            let replies = process(&p2, &buf[..n]);
+                            if !replies.is_empty() {
+                                let mut w = w2.lock_or_recover();
+                                let _ = w.write_all(&replies);
+                                let _ = w.flush();
+                            }
                             on_output();
                         }
                     }
@@ -208,8 +269,9 @@ impl Term {
         self.selection = None;
         // Typing brings the view back to the live screen.
         self.parser.lock_or_recover().screen_mut().set_scrollback(0);
-        let _ = self.writer.write_all(bytes);
-        let _ = self.writer.flush();
+        let mut w = self.writer.lock_or_recover();
+        let _ = w.write_all(bytes);
+        let _ = w.flush();
     }
 
     /// Paste text, wrapped in bracketed-paste markers when the program asked for them.
@@ -262,8 +324,9 @@ impl Term {
             col,
         ) {
             Some(out) => {
-                let _ = self.writer.write_all(&out);
-                let _ = self.writer.flush();
+                let mut w = self.writer.lock_or_recover();
+                let _ = w.write_all(&out);
+                let _ = w.flush();
             }
             None => self.scroll(lines),
         }
@@ -678,6 +741,41 @@ mod tests {
             Some("codex resume x")
         );
         assert_eq!(ordered(((3, 1), (1, 5))), ((1, 5), (3, 1)));
+    }
+
+    /// The answers to the program's queries carry the cursor where the query was read, even
+    /// with more text after it in the same chunk or a query cut between two chunks.
+    #[test]
+    fn queries_get_their_answer() {
+        let p = Mutex::new(new_parser(24, 80));
+        assert_eq!(process(&p, b"\x1b[6n"), b"\x1b[1;1R");
+        assert_eq!(process(&p, b"\x1b[3;5Hab\x1b[6nplus loin"), b"\x1b[3;7R");
+        assert_eq!(process(&p, b"\x1b[2;2H\x1b["), b"");
+        assert_eq!(process(&p, b"6n"), b"\x1b[2;2R");
+        assert_eq!(process(&p, b"\x1b[?6n\x1b[5n"), b"\x1b[?2;2R\x1b[0n");
+        // Asked twice, answered twice; anything else stays silent.
+        assert_eq!(process(&p, b"\x1b[6n\x1b[6n"), b"\x1b[2;2R\x1b[2;2R");
+        assert_eq!(process(&p, b"\x1b[0m\x1b[2J\x1b[1n\x1b[>6n"), b"");
+    }
+
+    /// A program that asks where the cursor is gets its answer through the pseudo-terminal,
+    /// as PowerShell does under ConPTY before showing its prompt.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_gets_the_cursor_position() {
+        let t = Term::spawn_once(
+            "dsr",
+            "",
+            "printf '\\rab\\033[6n'; IFS= read -rs -d R pos; printf '\\n<%s>' \"$(printf '%s' \"$pos\" | tr -d '\\033')\"; sleep 1",
+            || {},
+        )
+        .unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !t.text().contains('>') && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let text = t.text();
+        assert!(text.contains(";3>") && text.contains("<["), "{text}");
     }
 
     #[test]
