@@ -180,7 +180,7 @@ impl Agent {
                 let mut c = codex_command(&git_dirs, model, &craft);
                 if let Some(e) = saving.effort() {
                     c.push_str(" -c ");
-                    c.push_str(&crate::sessions::shell_quote(&format!("model_reasoning_effort=\"{e}\"")));
+                    c.push_str(&crate::sessions::launch_quote(&format!("model_reasoning_effort=\"{e}\"")));
                 }
                 c
             }
@@ -195,7 +195,7 @@ impl Agent {
                 let mut c = "agy --sandbox --mode accept-edits".to_string();
                 if let Some(m) = model_arg(model) {
                     c.push_str(" --model ");
-                    c.push_str(&crate::sessions::shell_quote(m));
+                    c.push_str(&crate::sessions::launch_quote(m));
                 }
                 if let Some(e) = saving.effort() {
                     c.push_str(" --effort ");
@@ -209,8 +209,8 @@ impl Agent {
                 let dir = self.config_dir(cwd);
                 format!(
                     "VIBE_HOME={} sh {}",
-                    crate::sessions::shell_quote(&dir.display().to_string()),
-                    crate::sessions::shell_quote(&dir.join("turns.sh").display().to_string())
+                    crate::sessions::launch_quote(&dir.display().to_string()),
+                    crate::sessions::launch_quote(&dir.join("turns.sh").display().to_string())
                 )
             }
             Agent::ClaudeCode => {
@@ -559,21 +559,21 @@ fn codex_command(git_dirs: &[PathBuf], model: &str, craft: &[crate::catalog::Cra
          -c shell_environment_policy.inherit=core",
     );
     c.push_str(" -c ");
-    c.push_str(&crate::sessions::shell_quote(&codex_mcp(craft)));
+    c.push_str(&crate::sessions::launch_quote(&codex_mcp(craft)));
     if !git_dirs.is_empty() {
         let roots: Vec<String> = git_dirs
             .iter()
             .map(|d| Value::String(d.display().to_string()).to_string())
             .collect();
         c.push_str(" -c ");
-        c.push_str(&crate::sessions::shell_quote(&format!(
+        c.push_str(&crate::sessions::launch_quote(&format!(
             "sandbox_workspace_write.writable_roots=[{}]",
             roots.join(",")
         )));
     }
     if let Some(m) = model_arg(model) {
         c.push_str(" --model ");
-        c.push_str(&crate::sessions::shell_quote(m));
+        c.push_str(&crate::sessions::launch_quote(m));
     }
     c
 }
@@ -642,7 +642,7 @@ fn claude_command(
     mode: SessionMode,
     craft: &[crate::catalog::CraftLaunch],
 ) -> String {
-    let q = crate::sessions::shell_quote;
+    let q = crate::sessions::launch_quote;
     let file = |name: &str| q(&dir.join(name).display().to_string());
     let auto = mode == SessionMode::Auto;
     let (mut allowed, mut denied) = if auto {
@@ -3891,7 +3891,7 @@ mod tests {
         assert_ne!(s["orchestra"]["command"], "/evil");
         // The command names the file holding them, without any JSON of its own.
         let c = claude_command(&[], &[], None, Path::new("/d"), "", SessionMode::Careful, std::slice::from_ref(&word));
-        let mcp = crate::sessions::shell_quote(&Path::new("/d").join("mcp.json").display().to_string());
+        let mcp = crate::sessions::launch_quote(&Path::new("/d").join("mcp.json").display().to_string());
         assert!(c.contains(&format!("--strict-mcp-config --mcp-config {mcp} ")), "{c}");
         assert!(!c.contains('{') && !c.contains("wordcraft-cli"), "{c}");
         let files = claude_files(Path::new("/d"), None, &[word]);
@@ -3913,7 +3913,7 @@ mod tests {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["mcpServers"]["orchestra"]["args"][0], "mcp");
         let c = a.command(&cwd, false, "", "");
-        assert!(c.contains(&crate::sessions::shell_quote(&path.display().to_string())), "{c}");
+        assert!(c.contains(&crate::sessions::launch_quote(&path.display().to_string())), "{c}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4213,7 +4213,7 @@ mod tests {
             assert!(!refused.split(['\'', ',']).any(|r| format!("{r},") == t || r == t), "{t} {plain}");
         }
 
-        let q = crate::sessions::shell_quote;
+        let q = crate::sessions::launch_quote;
         let rtk = "/Applications/Orchestra.app/Contents/MacOS/rtk";
         let c = claude_command(&allowed, &denied, Some(Path::new(rtk)), dir, "", SessionMode::Careful, &[]);
         // Its savings go to the database of the session.
@@ -4233,6 +4233,8 @@ mod tests {
         let h = &v["hooks"]["PreToolUse"][0];
         assert_eq!(h["matcher"], "Bash");
         let home = rtk_home().display().to_string();
+        // Claude Code runs it in its own POSIX shell, on Windows too.
+        let q = crate::sessions::shell_quote;
         assert_eq!(
             h["hooks"][0]["command"],
             format!(

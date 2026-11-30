@@ -177,7 +177,7 @@ impl SessionInfo {
         let cd = if self.cwd.is_empty() {
             String::new()
         } else {
-            format!("cd {} && ", shell_quote(&self.cwd))
+            enter_folder(&self.cwd, cfg!(windows))
         };
         self.resume_args().map(|a| format!("{cd}{a}"))
     }
@@ -191,6 +191,17 @@ impl SessionInfo {
     }
 }
 
+/// The start of a command that goes into `dir` first, and runs nothing if it can't.
+/// Windows PowerShell 5.1 has no `&&`: there, the failure to get in stops the whole script.
+fn enter_folder(dir: &str, powershell: bool) -> String {
+    if powershell {
+        format!("Set-Location -LiteralPath {} -ErrorAction Stop; ", powershell_literal(dir))
+    } else {
+        format!("cd {} && ", shell_quote(dir))
+    }
+}
+
+/// A word of a POSIX shell command (see `launch_quote` for Orchestra's terminals).
 pub fn shell_quote(s: &str) -> String {
     if s.chars()
         .all(|c| c.is_ascii_alphanumeric() || "/._-~".contains(c))
@@ -199,6 +210,61 @@ pub fn shell_quote(s: &str) -> String {
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
+}
+
+/// A PowerShell single-quoted literal: nothing is expanded inside, and each quote is
+/// doubled. PowerShell also ends such a string at the typographic quotes ‘ ’ ‚ ‛. For what
+/// PowerShell itself reads (a cmdlet's argument); for a program's, see `powershell_arg`.
+pub fn powershell_literal(s: &str) -> String {
+    let mut out = String::from("'");
+    for c in s.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+/// An argument given to a program from Windows PowerShell 5.1 (`powershell.exe`), which the
+/// program receives exactly as `s`. A literal isn't enough: PowerShell builds the program's
+/// command line without escaping the `"` of its arguments, so `{command="orchestra"}` would
+/// arrive without them. As Windows programs read their command line, each `"` is written
+/// `\"` (the backslashes before it doubled), and so are the final backslashes of an argument
+/// with spaces, which PowerShell wraps in `"…"`. An empty argument, which PowerShell would
+/// drop, is written `""`. A plain word (`opus`) is left as it is.
+pub fn powershell_arg(s: &str) -> String {
+    // Not one starting with a digit (read as a number) or "-" (as a parameter).
+    if s.starts_with(|c: char| c.is_ascii_alphabetic())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    {
+        return s.to_string();
+    }
+    if s.is_empty() {
+        return "'\"\"'".to_string();
+    }
+    let mut native = String::new();
+    // The backslashes just written, waiting to see what follows them.
+    let mut slashes = 0;
+    for c in s.chars() {
+        if c == '"' {
+            native.extend(std::iter::repeat_n('\\', slashes + 1));
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+        native.push(c);
+    }
+    if s.chars().any(char::is_whitespace) {
+        native.extend(std::iter::repeat_n('\\', slashes));
+    }
+    powershell_literal(&native)
+}
+
+/// An argument of a command run in Orchestra's terminals: PowerShell on Windows
+/// (`powershell_arg`), the person's POSIX shell elsewhere (`shell_quote`). Not for the
+/// commands another program hands to its own shell (Claude Code's hooks and status line).
+pub fn launch_quote(s: &str) -> String {
+    if cfg!(windows) { powershell_arg(s) } else { shell_quote(s) }
 }
 
 /// Where each agent keeps its sessions on this machine.
@@ -1080,10 +1146,8 @@ mod tests {
         );
         assert_eq!(s.model, "claude-opus-5-5");
         assert_eq!(s.last_reply, "C'est fait.");
-        assert_eq!(
-            s.resume_command().as_deref(),
-            Some("cd /home/me/Code/app && claude --resume abc-123")
-        );
+        let cd = enter_folder("/home/me/Code/app", cfg!(windows));
+        assert_eq!(s.resume_command(), Some(format!("{cd}claude --resume abc-123")));
         // An id with shell characters or an option is never put in a command.
         for bad in ["abc;rm -rf ~", "$(x)", "a b", "-x", "a'b", "a/b", ""] {
             let mut t = s.clone();
@@ -1151,9 +1215,10 @@ mod tests {
                 cost_micro: 5800
             }
         );
+        let cd = enter_folder("/home/me/Code/app", cfg!(windows));
         assert_eq!(
-            s.resume_command().as_deref(),
-            Some("cd /home/me/Code/app && codex resume 0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
+            s.resume_command(),
+            Some(format!("{cd}codex resume 0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"))
         );
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1225,6 +1290,127 @@ mod tests {
         );
         assert_eq!(transcript(Tool::ClaudeCode, &f, 1 << 20, 2).len(), 2);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Arguments that a command of Orchestra's may carry, and ones that quoting often breaks.
+    const HARD_ARGS: &[&str] = &[
+        r#"mcp_servers={orchestra={command="C:\\Program Files\\Orchestra\\orchestra.exe",args=["mcp"]}}"#,
+        r#"model_reasoning_effort="high""#,
+        r#"sandbox_workspace_write.writable_roots=["C:\\a b\\.git"]"#,
+        "Bash(git commit:*),Bash(npm test)",
+        "Qu'est-ce que l’IA « fait » ?\nUne \"seconde\" ligne.",
+        r"C:\Users\Jean Dupont\",
+        r"C:\sans-espace\",
+        r#"a\"b \\" c\\"#,
+        "$env:PATH `n @x ; & | % > <",
+        "-c.x",
+        "1.0",
+        "",
+    ];
+
+    /// What Windows PowerShell 5.1 hands to a program for the argument `quoted`: the
+    /// literal read, then put on the command line, in `"…"` if it holds spaces, `"` and `\`
+    /// left as they are.
+    fn through_powershell(quoted: &str) -> String {
+        let Some(inner) = quoted.strip_prefix('\'').and_then(|q| q.strip_suffix('\'')) else {
+            return quoted.to_string();
+        };
+        let mut value = String::new();
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(c) {
+                let next = chars.next().expect("a quote alone ends the literal");
+                assert!("'\u{2018}\u{2019}\u{201a}\u{201b}".contains(next), "{quoted}");
+                value.push(next);
+            } else {
+                value.push(c);
+            }
+        }
+        match value.chars().any(char::is_whitespace) {
+            true => format!("\"{value}\""),
+            false => value,
+        }
+    }
+
+    /// The one argument a Windows program reads from this piece of its command line (the
+    /// rules of its C runtime).
+    fn windows_argv(line: &str) -> String {
+        let (mut arg, mut quoted, mut slashes) = (String::new(), false, 0);
+        for c in line.chars() {
+            match c {
+                '\\' => slashes += 1,
+                '"' => {
+                    arg.extend(std::iter::repeat_n('\\', slashes / 2));
+                    if slashes % 2 == 1 {
+                        arg.push('"');
+                    } else {
+                        quoted = !quoted;
+                    }
+                    slashes = 0;
+                }
+                c => {
+                    assert!(quoted || !c.is_whitespace(), "split in two: {line}");
+                    arg.extend(std::iter::repeat_n('\\', slashes));
+                    slashes = 0;
+                    arg.push(c);
+                }
+            }
+        }
+        arg.extend(std::iter::repeat_n('\\', slashes));
+        assert!(!quoted, "never closed: {line}");
+        arg
+    }
+
+    #[test]
+    fn powershell_arguments_reach_the_program_unchanged() {
+        for arg in HARD_ARGS {
+            let quoted = powershell_arg(arg);
+            assert_eq!(windows_argv(&through_powershell(&quoted)), *arg, "{quoted}");
+        }
+        // Written out, so the two readers above can't agree on a wrong form.
+        assert_eq!(powershell_arg(r#"a="b""#), r#"'a=\"b\"'"#);
+        assert_eq!(powershell_arg(r#"x\"y"#), r#"'x\\\"y'"#);
+        assert_eq!(powershell_arg(r"C:\a b\"), r"'C:\a b\\'");
+        assert_eq!(powershell_arg(r"C:\a\"), r"'C:\a\'");
+        assert_eq!(powershell_arg("l'a"), "'l''a'");
+        assert_eq!(powershell_arg(""), "'\"\"'");
+        // A plain word is left alone; not one PowerShell would read otherwise.
+        assert_eq!(powershell_arg("claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(powershell_arg("-x"), "'-x'");
+        assert_eq!(powershell_arg("1kb"), "'1kb'");
+    }
+
+    /// The same with the real PowerShell, and Node as the program that says what it got.
+    #[cfg(windows)]
+    #[test]
+    fn real_powershell_hands_the_arguments_unchanged() {
+        if crate::proc::command("node").arg("--version").output().is_err() {
+            return;
+        }
+        let args: Vec<String> = HARD_ARGS.iter().map(|a| powershell_arg(a)).collect();
+        // In base64: the console's code page would spoil the accents of the output.
+        let script = "Buffer.from(JSON.stringify(process.argv.slice(1))).toString('base64')";
+        let cmd = format!("node -p {} -- {}", powershell_arg(script), args.join(" "));
+        let out = crate::proc::command("powershell.exe")
+            .args(["-NoProfile", "-Command", &cmd])
+            .output()
+            .unwrap();
+        use base64::Engine;
+        let said = String::from_utf8_lossy(&out.stdout);
+        let json = base64::engine::general_purpose::STANDARD.decode(said.trim()).unwrap_or_else(
+            |e| panic!("{e}: {said} {}", String::from_utf8_lossy(&out.stderr)),
+        );
+        let got: Vec<String> = serde_json::from_slice(&json).unwrap();
+        assert_eq!(got, HARD_ARGS);
+    }
+
+    #[test]
+    fn a_command_enters_its_folder_first() {
+        assert_eq!(enter_folder("/a b", false), "cd '/a b' && ");
+        assert_eq!(
+            enter_folder(r"C:\l'app [1]", true),
+            r"Set-Location -LiteralPath 'C:\l''app [1]' -ErrorAction Stop; "
+        );
     }
 
     #[test]

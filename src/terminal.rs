@@ -71,8 +71,8 @@ fn not_found_script(ai: crate::setup::Ai) -> String {
         .iter()
         .map(|l| {
             format!(
-                "Write-Host '{}' -ForegroundColor Yellow",
-                l.replace('\'', "''")
+                "Write-Host {} -ForegroundColor Yellow",
+                crate::sessions::powershell_literal(l)
             )
         })
         .collect::<Vec<_>>()
