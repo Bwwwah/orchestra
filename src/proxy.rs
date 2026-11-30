@@ -102,6 +102,50 @@ fn answer(stream: &mut TcpStream, status: &str, msg: &str) {
     let _ = stream.flush();
 }
 
+/// Longest chunk-size line taken (hex size plus its extensions), so a peer that never sends
+/// the line's end can't make the server keep everything it sends.
+const MAX_SIZE_LINE: usize = 1024;
+
+/// Take the complete chunks at the start of `raw` into `out`. `Ok(true)` once the last
+/// (empty) chunk is seen, `Ok(false)` when more bytes are needed. Each chunk's size is
+/// checked against what `MAX_BODY` still allows before waiting for its bytes, so neither
+/// `raw` nor `out` can grow past it and the offsets below can't overflow.
+fn take_chunks(raw: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<bool, String> {
+    loop {
+        let Some(eol) = raw.windows(2).position(|w| w == b"\r\n") else {
+            if raw.len() > MAX_SIZE_LINE {
+                return Err("chunk size line too long".into());
+            }
+            return Ok(false);
+        };
+        if eol > MAX_SIZE_LINE {
+            return Err("chunk size line too long".into());
+        }
+        let size_line = std::str::from_utf8(&raw[..eol]).map_err(|e| e.to_string())?;
+        let digits = size_line.split(';').next().unwrap_or("").trim();
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("bad chunk size".into());
+        }
+        let size = usize::from_str_radix(digits, 16).map_err(|_| "too large".to_string())?;
+        if size == 0 {
+            return Ok(true);
+        }
+        if size > MAX_BODY - out.len() {
+            return Err("too large".into());
+        }
+        // size ≤ MAX_BODY and eol ≤ MAX_SIZE_LINE: no overflow.
+        let end = eol + 2 + size + 2;
+        if raw.len() < end {
+            return Ok(false);
+        }
+        if &raw[end - 2..end] != b"\r\n" {
+            return Err("bad chunk end".into());
+        }
+        out.extend_from_slice(&raw[eol + 2..end - 2]);
+        raw.drain(..end);
+    }
+}
+
 /// The request's body: `already` (read with the head) then the rest, by length or in chunks.
 fn read_body(stream: &mut TcpStream, head: &Head, mut already: Vec<u8>) -> Result<Vec<u8>, String> {
     if head
@@ -113,26 +157,8 @@ fn read_body(stream: &mut TcpStream, head: &Head, mut already: Vec<u8>) -> Resul
         let mut out = Vec::new();
         let mut buf = [0u8; 16 * 1024];
         loop {
-            // Parse what we have.
-            loop {
-                let Some(eol) = raw.windows(2).position(|w| w == b"\r\n") else {
-                    break;
-                };
-                let size_line = std::str::from_utf8(&raw[..eol]).map_err(|e| e.to_string())?;
-                let size =
-                    usize::from_str_radix(size_line.split(';').next().unwrap_or("").trim(), 16)
-                        .map_err(|e| e.to_string())?;
-                if size == 0 {
-                    return Ok(out);
-                }
-                if raw.len() < eol + 2 + size + 2 {
-                    break;
-                }
-                out.extend_from_slice(&raw[eol + 2..eol + 2 + size]);
-                raw.drain(..eol + 2 + size + 2);
-                if out.len() > MAX_BODY {
-                    return Err("too large".into());
-                }
+            if take_chunks(&mut raw, &mut out)? {
+                return Ok(out);
             }
             let n = stream.read(&mut buf).map_err(|e| e.to_string())?;
             if n == 0 {
@@ -356,5 +382,50 @@ mod tests {
         let h = parse_head(b"POST /ia/x/v1 HTTP/1.1\r\nHost: a\r\nX-Api-Key: k\r\n\r\n").unwrap();
         assert_eq!(h.header("x-api-key"), Some("k"));
         assert!(!h.is_websocket());
+    }
+
+    #[test]
+    fn chunks_are_bounded() {
+        // A whole body, given in two halves.
+        let mut raw = b"5;ext=1\r\nhello\r\n6\r\n wor".to_vec();
+        let mut out = Vec::new();
+        assert_eq!(take_chunks(&mut raw, &mut out), Ok(false));
+        assert_eq!(out, b"hello");
+        raw.extend_from_slice(b"ld\r\n0\r\n\r\n");
+        assert_eq!(take_chunks(&mut raw, &mut out), Ok(true));
+        assert_eq!(out, b"hello world");
+
+        // A size line that never ends.
+        let mut raw = vec![b'a'; MAX_SIZE_LINE + 1];
+        assert!(take_chunks(&mut raw, &mut Vec::new()).is_err());
+        let mut raw = vec![b'a'; MAX_SIZE_LINE];
+        assert_eq!(take_chunks(&mut raw, &mut Vec::new()), Ok(false));
+
+        // Sizes that would overflow the addition, or exceed the body limit.
+        let huge = format!("{:x}\r\n", usize::MAX);
+        assert_eq!(
+            take_chunks(&mut huge.into_bytes(), &mut Vec::new()),
+            Err("too large".into())
+        );
+        let past = format!("{}\r\n", "f".repeat(40));
+        assert_eq!(
+            take_chunks(&mut past.into_bytes(), &mut Vec::new()),
+            Err("too large".into())
+        );
+        let over = format!("{:x}\r\n", MAX_BODY + 1);
+        assert_eq!(
+            take_chunks(&mut over.into_bytes(), &mut Vec::new()),
+            Err("too large".into())
+        );
+        let mut out = vec![0u8; MAX_BODY - 2];
+        assert_eq!(
+            take_chunks(&mut b"3\r\nabc\r\n".to_vec(), &mut out),
+            Err("too large".into())
+        );
+
+        // Malformed sizes and chunk ends.
+        assert!(take_chunks(&mut b"+5\r\nhello\r\n".to_vec(), &mut Vec::new()).is_err());
+        assert!(take_chunks(&mut b"\r\n".to_vec(), &mut Vec::new()).is_err());
+        assert!(take_chunks(&mut b"2\r\nabcd".to_vec(), &mut Vec::new()).is_err());
     }
 }
