@@ -441,10 +441,8 @@ impl NotesApp {
             &copy.branch,
             &mission,
             commits,
-        ) + &auto::craft_copy_rule(
-            agent,
-            &crate::catalog::session_craft(cwd, pr.session_mode() == crate::project::SessionMode::Auto),
-        ) + &endless
+        ) + &auto::craft_copy_rule(agent, &agent.session_craft(cwd, pr.session_mode()))
+            + &endless
             .as_ref()
             .map(|c| auto::endless_rule(project, !c.when_done))
             .unwrap_or_default();

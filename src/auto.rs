@@ -190,7 +190,7 @@ impl Agent {
             // command line (`codex_command`).
             Agent::Codex => {
                 let git_dirs = if allow_commits { codex_git_dirs(cwd) } else { Vec::new() };
-                let craft = crate::catalog::session_craft(cwd, mode == SessionMode::Auto);
+                let craft = self.session_craft(cwd, mode);
                 let mut c = codex_command(&git_dirs, model, &craft);
                 if let Some(e) = saving.effort() {
                     c.push_str(" -c ");
@@ -236,7 +236,7 @@ impl Agent {
                     &self.config_dir(cwd),
                     model,
                     mode,
-                    &crate::catalog::session_craft(cwd, mode == SessionMode::Auto),
+                    &self.session_craft(cwd, mode),
                 );
                 if let Some(e) = saving.effort() {
                     c.push_str(" --effort ");
@@ -379,7 +379,7 @@ impl Agent {
         }
         // Codex and Antigravity have no file to put them in.
         let craft = if matches!(self, Agent::ClaudeCode | Agent::Vibe) {
-            crate::catalog::session_craft(cwd, mode == SessionMode::Auto)
+            self.session_craft(cwd, mode)
         } else {
             Vec::new()
         };
@@ -3282,6 +3282,18 @@ impl Agent {
             _ => SessionMode::Careful,
         }
     }
+
+    /// The Craft servers of this AI's session in `cwd`, for a project in `mode`. Those without
+    /// folder limit follow the mode the AI really starts with (`effective_mode`), not the
+    /// project's: a prudent AI never gets them.
+    pub fn session_craft(self, cwd: &Path, mode: SessionMode) -> Vec<crate::catalog::CraftLaunch> {
+        crate::catalog::session_craft(cwd, self.craft_auto(mode))
+    }
+
+    /// Whether `session_craft` hands this AI the servers without folder limit.
+    fn craft_auto(self, mode: SessionMode) -> bool {
+        self.effective_mode(mode) == SessionMode::Auto
+    }
 }
 
 /// What the session's mode lets the AI do, as shown to the person.
@@ -3985,6 +3997,20 @@ mod tests {
         let c = a.command(&cwd, false, "", "");
         assert!(c.contains(&crate::sessions::launch_quote(&path.display().to_string())), "{c}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// In a project in auto mode, only the AI that really starts in auto mode gets the Craft
+    /// servers without folder limit.
+    #[test]
+    fn only_an_ai_in_auto_mode_gets_the_unconfined_craft_servers() {
+        for agent in Agent::ALL {
+            assert!(!agent.craft_auto(SessionMode::Careful), "{agent:?}");
+            assert_eq!(
+                agent.craft_auto(SessionMode::Auto),
+                agent == Agent::ClaudeCode,
+                "{agent:?}"
+            );
+        }
     }
 
     /// A prudent session allows the tools of its Craft servers (`mcp__<id>`), as Orchestra's,
