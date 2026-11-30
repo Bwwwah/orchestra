@@ -1,5 +1,5 @@
-//! Settings › AI › Crafting Apps: which tools are on this computer, and an « Installer » button
-//! for a missing one (downloaded from the app's GitHub releases, checked against SHA256SUMS).
+//! Settings › AI › Crafting Apps: which tools are on this computer, a switch per installed one
+//! (common to all the AIs, `Settings::craft_on`), and an « Installer » button for a missing one (downloaded from the app's GitHub releases, checked against SHA256SUMS).
 
 use super::*;
 use crate::craft::{self, CraftApp, Found};
@@ -82,8 +82,8 @@ impl NotesApp {
             ui,
             crate::tr!("Outils des apps Craft", "Crafting Apps tools"),
             crate::tr!(
-                "WordCraft, DeckCraft, GridCraft, PdfCraft… ont chacune un outil en ligne de commande dont le serveur MCP permet à une IA d'écrire des documents, des présentations, des tableurs ou des PDF. Un outil manquant s'installe depuis les versions publiées de l'app sur GitHub ; il n'est gardé que si son empreinte SHA-256 est celle du fichier SHA256SUMS de la version.",
-                "WordCraft, DeckCraft, GridCraft, PdfCraft… each have a command-line tool whose MCP server lets an AI write documents, slides, spreadsheets or PDFs. A missing tool is installed from the app's releases on GitHub; it's only kept if its SHA-256 checksum is the one in the release's SHA256SUMS file."
+                "WordCraft, DeckCraft, GridCraft, PdfCraft… ont chacune un outil en ligne de commande dont le serveur MCP permet à une IA d'écrire des documents, des présentations, des tableurs ou des PDF. L'interrupteur d'une app vaut pour toutes les IA à la fois. Un outil manquant s'installe depuis les versions publiées de l'app sur GitHub ; il n'est gardé que si son empreinte SHA-256 est celle du fichier SHA256SUMS de la version.",
+                "WordCraft, DeckCraft, GridCraft, PdfCraft… each have a command-line tool whose MCP server lets an AI write documents, slides, spreadsheets or PDFs. An app's switch applies to all the AIs at once. A missing tool is installed from the app's releases on GitHub; it's only kept if its SHA-256 checksum is the one in the release's SHA256SUMS file."
             ),
             t,
             |ui| {
@@ -103,8 +103,15 @@ impl NotesApp {
         let mut found = found;
         found.sort_by_key(|f| (f.cli.is_none(), f.app_dir.is_none()));
         let mut install = None;
+        let mut toggled = None;
         for f in &found {
+            let on = self.ws.settings.craft_enabled(f.app.id);
             let desc = match (&f.cli, &f.app_dir) {
+                (Some(p), _) if on => crate::trf!(
+                    "Activée pour toutes les IA. {}",
+                    "On for all the AIs. {}",
+                    p.display()
+                ),
                 (Some(p), _) => p.display().to_string(),
                 (None, Some(_)) => crate::trf!(
                     "L'app est là, mais pas son outil {} : installez-le pour que les IA s'en servent.",
@@ -119,11 +126,17 @@ impl NotesApp {
             };
             super::settings::row(ui, f.app.label, &desc, t, |ui| {
                 if f.cli.is_some() {
-                    ui.label(
-                        RichText::new(crate::tr!("Installé", "Installed"))
-                            .size(13.0)
-                            .color(t.tertiary),
-                    );
+                    // One switch per app, read by every AI's sessions alike.
+                    let mut v = on;
+                    if super::settings::switch(ui, &mut v, l)
+                        .on_hover_text(crate::tr!(
+                            "Activée : Claude Code, Codex, Vibe et Antigravity peuvent se servir de son serveur MCP.",
+                            "On: Claude Code, Codex, Vibe and Antigravity can use its MCP server."
+                        ))
+                        .changed()
+                    {
+                        toggled = Some((f.app.id, v));
+                    }
                 } else if self.craft.installing.contains(&f.app.id) {
                     ui.add(egui::Spinner::new().size(16.0));
                 } else if super::settings::button(ui, crate::tr!("Installer", "Install"), t, l)
@@ -142,6 +155,10 @@ impl NotesApp {
         }
         if let Some(app) = install {
             self.craft_install(app, &ctx);
+        }
+        if let Some((id, v)) = toggled {
+            self.ws.settings.set_craft_enabled(id, v);
+            self.dirty_since.get_or_insert_with(std::time::Instant::now);
         }
     }
 }

@@ -528,6 +528,10 @@ pub struct Settings {
     /// subscription, the default; the key itself is in the Keychain (secret.rs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ai_api: Vec<String>,
+    /// Crafting Apps (by `craft::CraftApp::id`) switched on in Settings › AI: their MCP
+    /// server is offered to every AI alike. Absent: off, the default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub craft_on: Vec<String>,
     /// Who fills projects in and suggests their steps.
     #[serde(default, skip_serializing_if = "TextModel::is_unset")]
     pub text_model: TextModel,
@@ -553,6 +557,18 @@ impl Settings {
         self.ai_api.retain(|k| k != ai_key);
         if on {
             self.ai_api.push(ai_key.to_string());
+        }
+    }
+
+    /// This Crafting App (its `craft::CraftApp::id`) is switched on for all the AIs.
+    pub fn craft_enabled(&self, app_id: &str) -> bool {
+        self.craft_on.iter().any(|k| k == app_id)
+    }
+
+    pub fn set_craft_enabled(&mut self, app_id: &str, on: bool) {
+        self.craft_on.retain(|k| k != app_id);
+        if on {
+            self.craft_on.push(app_id.to_string());
         }
     }
 }
@@ -2386,6 +2402,25 @@ fn snippet(text: &str, q: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::original::*;
+
+    /// A Crafting App is off until switched on, once; switched off, it isn't saved at all.
+    #[test]
+    fn craft_switches_are_kept() {
+        let mut s = super::Settings::default();
+        assert!(!s.craft_enabled("wordcraft"), "off by default");
+        s.set_craft_enabled("wordcraft", true);
+        s.set_craft_enabled("wordcraft", true);
+        s.set_craft_enabled("pdfcraft", true);
+        assert_eq!(s.craft_on, ["wordcraft", "pdfcraft"], "no duplicate");
+        let json = serde_json::to_string(&s).unwrap();
+        let back: super::Settings = serde_json::from_str(&json).unwrap();
+        assert!(back.craft_enabled("wordcraft") && back.craft_enabled("pdfcraft"));
+        s.set_craft_enabled("wordcraft", false);
+        s.set_craft_enabled("pdfcraft", false);
+        assert!(!s.craft_enabled("wordcraft"));
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("craft_on"), "nothing written when all are off");
+    }
 
     /// Beyond the most recent days kept, the oldest report days are found, and only days.
     #[test]
