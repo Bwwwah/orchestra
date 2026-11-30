@@ -3065,6 +3065,32 @@ pub fn restart_model_reason() -> &'static str {
     )
 }
 
+impl Agent {
+    /// The mode this AI really starts with in a project in `mode`: only Claude Code knows
+    /// « auto » (`command_mode`), the other AIs keep their prudent command.
+    pub fn effective_mode(self, mode: SessionMode) -> SessionMode {
+        match self {
+            Agent::ClaudeCode => mode,
+            _ => SessionMode::Careful,
+        }
+    }
+}
+
+/// What the session's mode lets the AI do, as shown to the person.
+pub fn mode_note(mode: SessionMode) -> String {
+    let what = match mode {
+        SessionMode::Careful => crate::tr!(
+            "l'IA modifie les fichiers de sa copie et ne lance que les commandes autorisées",
+            "the AI edits the files of its copy and only runs the allowed commands"
+        ),
+        SessionMode::Auto => crate::tr!(
+            "l'IA décide seule des commandes qu'elle lance, avec vos droits",
+            "the AI decides by itself which commands it runs, with your rights"
+        ),
+    };
+    format!("{} — {what}", mode.label())
+}
+
 /// The model of a session as shown to the person: its name (or « réglage par défaut de
 /// l'IA ») — why it was chosen (difficulty estimated : …). None for an older record that
 /// knows neither the model nor why.
@@ -3112,6 +3138,8 @@ pub fn session_report(
     if let Some(m) = model_note(r) {
         s.push_str(&crate::trf!("- **Modèle** : {m}\n", "- **Model**: {m}\n"));
     }
+    let m = mode_note(r.mode);
+    s.push_str(&crate::trf!("- **Mode** : {m}\n", "- **Mode**: {m}\n"));
     s.push_str(crate::tr!(
         "\n## Étapes terminées\n\n",
         "\n## Steps finished\n\n"
@@ -3839,6 +3867,33 @@ mod tests {
         };
         assert!(model_note(&d).unwrap().starts_with("réglage par défaut de l'IA — aucune liste"));
         assert!(!session_report(&RunRecord::default(), &[], 0, "").contains("Modèle"));
+    }
+
+    /// The report says the mode the session started with; only Claude Code really runs in
+    /// auto, and a record says « auto » only once chosen (older ones read prudent).
+    #[test]
+    fn the_report_says_the_session_mode() {
+        use crate::model::RunRecord;
+        let careful = session_report(&RunRecord::default(), &[], 0, "");
+        assert!(careful.contains("- **Mode** : Prudent — l'IA modifie"), "{careful}");
+        let r = RunRecord {
+            mode: SessionMode::Auto,
+            ..Default::default()
+        };
+        let auto = session_report(&r, &[], 0, "");
+        assert!(auto.contains("- **Mode** : Auto — l'IA décide seule"), "{auto}");
+        assert_eq!(Agent::ClaudeCode.effective_mode(SessionMode::Auto), SessionMode::Auto);
+        for agent in [Agent::Codex, Agent::Antigravity, Agent::Vibe] {
+            assert_eq!(agent.effective_mode(SessionMode::Auto), SessionMode::Careful);
+        }
+        let text = serde_json::to_string(&r).unwrap();
+        assert!(text.contains(r#""mode":"auto""#), "{text}");
+        assert!(!serde_json::to_string(&RunRecord::default()).unwrap().contains("\"mode\""));
+        let old: RunRecord = serde_json::from_str(
+            r#"{"id":"a","project":"p","title":"t","tool":"x","root":"","worktree":"","branch":"","started":0}"#,
+        )
+        .unwrap();
+        assert_eq!(old.mode, SessionMode::Careful);
     }
 
     #[test]

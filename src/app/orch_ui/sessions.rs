@@ -462,6 +462,7 @@ impl NotesApp {
             model: auto::model_arg(model).unwrap_or_default().to_string(),
             difficulty: format!("{} · {}", difficulty.tier.label(), difficulty.reason),
             model_reason,
+            mode: agent.effective_mode(pr.session_mode()),
             ..Default::default()
         };
         // A new session replaces any planned restart of this project.

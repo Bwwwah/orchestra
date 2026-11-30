@@ -640,6 +640,14 @@ impl NotesApp {
                 Some((x.id.clone(), (name, why)))
             })
             .collect();
+        // Each session's permission mode, as it started (its record; prudent when unknown).
+        let modes: HashMap<String, crate::project::SessionMode> = self
+            .ws
+            .runs
+            .iter()
+            .filter(|x| self.orch.runs.iter().any(|r| r.id == x.id))
+            .map(|x| (x.id.clone(), x.mode))
+            .collect();
         // The question each paused session waits on, the latest it asked.
         let questions: HashMap<String, String> = self
             .orch
@@ -751,6 +759,18 @@ impl NotesApp {
                                         "Model: {why}"
                                     ));
                             }
+                            let mode = modes.get(&r.id).copied().unwrap_or_default();
+                            let mode_color = if mode.is_careful() {
+                                t.secondary
+                            } else {
+                                super::projects::ORANGE
+                            };
+                            ui.label(RichText::new(mode.label()).size(12.5).color(mode_color))
+                                .on_hover_text(crate::trf!(
+                                    "Mode : {}",
+                                    "Mode: {}",
+                                    auto::mode_note(mode)
+                                ));
                             if let Some(c) = &r.endless {
                                 ui.label(
                                     RichText::new(crate::tr!("∞ sans fin", "∞ endless"))

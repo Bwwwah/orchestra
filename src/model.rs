@@ -798,6 +798,11 @@ pub struct RunRecord {
     /// modèles léger ou plus » or « imposé pour l'étape ».
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model_reason: String,
+    /// The permission mode the AI actually started with: « auto » only for Claude Code in a
+    /// project in auto mode (the other AIs keep their prudent command). Older records read
+    /// prudent.
+    #[serde(default, skip_serializing_if = "crate::project::SessionMode::is_careful")]
+    pub mode: crate::project::SessionMode,
 }
 
 /// Days of reports kept as they are in "Rapports des IA"; the older ones are too many.
