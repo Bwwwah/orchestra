@@ -1231,6 +1231,10 @@ impl NotesApp {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     launch_options(ui, &id, d, busy, &connected, &mut to_main, &lk, &t);
                 });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    mode_pick(ui, &id, d, busy, &t);
+                });
                 // The ceiling, on the subscription of the AI chosen.
                 let five = figs.get(&d.agent).and_then(|f| f.five);
                 let global = limits.five_limit(d.agent);
@@ -1998,6 +2002,59 @@ pub(super) fn launch_options(
             "À la fin de chaque session, son travail est fusionné tout seul dans main (seulement si le dossier du projet est sur main ou master)",
             "At the end of each session, its work is merged into main by itself (only when the project's folder is on main or master)"
         ));
+    }
+}
+
+/// The mode of the project's sessions: « Prudent » (the default) or « Auto ». Kept for the
+/// next sessions, on this computer only.
+pub(super) fn mode_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool, t: &Tone) {
+    use crate::project::SessionMode;
+    ui.label(RichText::new(crate::tr!("Mode", "Mode")).size(12.0).color(t.tertiary));
+    ui.add_enabled_ui(!busy, |ui| {
+        egui::ComboBox::from_id_salt(("run-mode", id))
+            .selected_text(RichText::new(d.mode.label()).size(12.5))
+            .width(90.0)
+            .show_ui(ui, |ui| {
+                ui.set_min_width(260.0);
+                ui.set_max_width(260.0);
+                for (m, what) in [
+                    (
+                        SessionMode::Careful,
+                        crate::tr!(
+                            "L'IA modifie les fichiers de sa copie et ne lance que les commandes autorisées.",
+                            "The AI edits the files of its copy and only runs the allowed commands."
+                        ),
+                    ),
+                    (
+                        SessionMode::Auto,
+                        crate::tr!(
+                            "L'IA décide seule des commandes qu'elle lance, sans liste d'autorisations.",
+                            "The AI decides by itself which commands it runs, without allow lists."
+                        ),
+                    ),
+                ] {
+                    ui.selectable_value(&mut d.mode, m, m.label());
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(what).size(11.5).color(ui.visuals().weak_text_color()),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                }
+            })
+            .response
+            .on_hover_text(crate::tr!(
+                "Ce que les sessions autonomes de ce projet peuvent faire seules : « Prudent » (par défaut) ou « Auto ».\nGardé pour les prochaines sessions de ce projet, sur cet ordinateur seulement.",
+                "What this project's autonomous sessions may do by themselves: « Careful » (the default) or « Auto ».\nKept for this project's next sessions, on this computer only."
+            ));
+    });
+    if d.mode == crate::project::SessionMode::Auto {
+        ui.label(
+            RichText::new(crate::tr!("sans liste d'autorisations", "without allow lists"))
+                .size(12.0)
+                .color(super::style::ORANGE),
+        );
     }
 }
 

@@ -65,6 +65,7 @@ fn a_draft_starts_from_the_kept_choices() {
         agent: None, model: String::new(),
         saving: crate::model::Saving::Economical,
         auto_agent: false,
+        mode: crate::project::SessionMode::Auto,
     };
     let p = Project {
         session_ceiling: Some(95.0),
@@ -73,6 +74,8 @@ fn a_draft_starts_from_the_kept_choices() {
     };
     let d = Draft::new(Some(&p), true);
     assert_eq!((d.ceiling, d.commits, d.endless), (Some(95.0), false, true));
+    assert_eq!(d.mode, crate::project::SessionMode::Auto);
+    assert_eq!(Draft::new(None, true).mode, crate::project::SessionMode::Careful);
     assert!(d.mission.is_empty());
     assert_eq!(d.prefs(), kept);
     // Only the ceiling kept: the rest from the settings. The old relative budget isn't
@@ -546,6 +549,7 @@ fn a_project_without_code_shows_no_git_switches() {
                 end: Default::default(),
                 agent: super::Agent::ClaudeCode, auto: false, model: String::new(),
                 saving: Default::default(),
+                mode: Default::default(),
             };
             let mut to_main: super::HashMap<String, bool> = super::HashMap::new();
             if code {

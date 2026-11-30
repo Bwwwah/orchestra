@@ -154,6 +154,8 @@ struct Draft {
     /// The model imposed for the project's sessions (empty: Orchestra chooses).
     model: String,
     saving: crate::model::Saving,
+    /// Prudent (the default) or auto.
+    mode: crate::project::SessionMode,
 }
 
 impl Draft {
@@ -174,6 +176,7 @@ impl Draft {
             auto: prefs.auto_agent,
             model: prefs.model,
             saving: prefs.saving,
+            mode: prefs.mode,
         }
     }
 
@@ -188,6 +191,7 @@ impl Draft {
             model: self.model.clone(),
             saving: self.saving,
             auto_agent: self.auto,
+            mode: self.mode,
         }
     }
 }
@@ -207,6 +211,8 @@ fn default_prefs(commits: bool) -> crate::project::LaunchPrefs {
         saving: Default::default(),
         // A project never set: Orchestra picks its AI at each start.
         auto_agent: true,
+        // Prudent until the person chooses otherwise.
+        mode: crate::project::SessionMode::Careful,
     }
 }
 

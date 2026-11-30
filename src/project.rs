@@ -515,6 +515,44 @@ pub struct LaunchPrefs {
     /// the fallback. Choices kept before it existed read false: their AI stays theirs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_agent: bool,
+    /// How freely the autonomous sessions may act: prudent (the default, never written) or
+    /// auto. Like the rest of the launch choices, this computer's own: never shared.
+    #[serde(default, skip_serializing_if = "SessionMode::is_careful")]
+    pub mode: SessionMode,
+}
+
+/// The permission mode of a project's autonomous sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionMode {
+    /// « Prudent »: the AI edits the files of its copy by itself (Claude Code's
+    /// `acceptEdits`), and may only run the commands of the allow lists.
+    #[default]
+    Careful,
+    /// « Auto »: the AI decides by itself what it runs, without allow lists.
+    Auto,
+}
+
+impl SessionMode {
+    pub fn is_careful(&self) -> bool {
+        *self == SessionMode::Careful
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SessionMode::Careful => crate::tr!("Prudent", "Careful"),
+            SessionMode::Auto => crate::tr!("Auto", "Auto"),
+        }
+    }
+}
+
+impl Project {
+    /// The mode of the project's autonomous sessions, as chosen in its launch settings
+    /// (prudent when never chosen).
+    #[allow(dead_code)] // read by the launch of the sessions (auto.rs), next step
+    pub fn session_mode(&self) -> SessionMode {
+        self.launch.as_ref().map(|l| l.mode).unwrap_or_default()
+    }
 }
 
 fn is_balanced(s: &crate::model::Saving) -> bool {
@@ -1921,6 +1959,7 @@ mod tests {
                 ..Default::default()
             },
             agent: None, model: "opus".into(), saving: Default::default(), auto_agent: false,
+            mode: SessionMode::Auto,
         };
         let p = Project {
             session_limit: Some(95.0),
@@ -1941,10 +1980,14 @@ mod tests {
                 endless: false,
                 end: Default::default(),
                 agent: None, model: String::new(), saving: Default::default(), auto_agent: false,
+                mode: SessionMode::Careful,
             }),
             ..Default::default()
         };
+        assert_eq!(theirs.session_mode(), SessionMode::Careful);
         theirs.keep_local(Some(&p));
+        // Our own mode stays ours.
+        assert_eq!(theirs.session_mode(), SessionMode::Auto);
         assert_eq!(theirs.session_limit, Some(95.0));
         assert_eq!(theirs.launch, Some(prefs));
         let mut new_here = Project {
@@ -1955,6 +1998,29 @@ mod tests {
         new_here.keep_local(None);
         assert_eq!(new_here.session_limit, None);
         assert_eq!(new_here.launch, None);
+        // A project received new here never arrives in auto mode.
+        assert_eq!(new_here.session_mode(), SessionMode::Careful);
+    }
+
+    /// The session mode is prudent by default, « auto » once chosen, and only « auto » is
+    /// written (older files read prudent).
+    #[test]
+    fn the_session_mode_is_careful_unless_chosen() {
+        assert_eq!(Project::default().session_mode(), SessionMode::Careful);
+        let old: LaunchPrefs = serde_json::from_str(r#"{"commits":true}"#).unwrap();
+        assert_eq!(old.mode, SessionMode::Careful);
+        let mut prefs = old.clone();
+        assert!(!serde_json::to_string(&prefs).unwrap().contains("mode"));
+        prefs.mode = SessionMode::Auto;
+        let text = serde_json::to_string(&prefs).unwrap();
+        assert!(text.contains(r#""mode":"auto""#), "{text}");
+        let back: LaunchPrefs = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.mode, SessionMode::Auto);
+        let p = Project {
+            launch: Some(back),
+            ..Default::default()
+        };
+        assert_eq!(p.session_mode(), SessionMode::Auto);
     }
 
     #[test]
@@ -2507,6 +2573,7 @@ mod tests {
                 endless: true,
                 end: Default::default(),
                 agent: None, model: String::new(), saving: Default::default(), auto_agent: false,
+                mode: SessionMode::Auto,
             });
             p.sessions.push(SessionRef {
                 tool: "claude-code".into(),
