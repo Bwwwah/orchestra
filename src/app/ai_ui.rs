@@ -187,6 +187,7 @@ impl NotesApp {
         let states = self.ais.states.clone();
         let report = self.mcp_report.clone();
         let off = self.ws.settings.ai_off.clone();
+        let craft_on = self.ws.settings.craft_on.clone();
         let ctx = ctx.clone();
         self.mcp_report_shown = !plug;
         if plug {
@@ -195,7 +196,7 @@ impl NotesApp {
         std::thread::spawn(move || {
             if plug {
                 let exe = std::env::current_exe().unwrap_or_default();
-                let r = crate::setup::plug_all(&exe, &off);
+                let r = crate::setup::plug_all(&exe, &off, &craft_on);
                 *report.lock_or_recover() = Some(r);
             }
             *states.lock_or_recover() = Some(crate::setup::states());
@@ -329,11 +330,12 @@ impl NotesApp {
             self.ais.done_msg.clone(),
         );
         *busy.lock_or_recover() = Some(ai.key().to_string());
+        let craft_on = self.ws.settings.craft_on.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let text = if on {
                 let exe = std::env::current_exe().unwrap_or_default();
-                match crate::setup::plug(ai, &exe) {
+                match crate::setup::plug(ai, &exe, &craft_on) {
                     crate::setup::Outcome::Failed(e) => Err(crate::trf!(
                         "{} : branchement impossible ({e}).",
                         "{}: couldn't plug it in ({e}).",

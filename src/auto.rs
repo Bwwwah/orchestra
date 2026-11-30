@@ -903,9 +903,7 @@ fn craft_allowed_tools(craft: &[crate::catalog::CraftLaunch]) -> Vec<String> {
 /// A Craft server's name fit for a session's MCP config written as TOML: never « orchestra »
 /// (it could never take Orchestra's place), only `[A-Za-z0-9_-]`.
 fn craft_name_fits(name: &str) -> bool {
-    name != "orchestra"
-        && !name.is_empty()
-        && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    crate::catalog::craft_name_fits(name)
 }
 
 /// Mistral Vibe's `[[mcp_servers]]` tables for the Craft servers switched on (`craft`), each

@@ -7,6 +7,9 @@
 //!
 //! An entry that already points to this program is left alone; one that points to an older
 //! copy (moved or rebuilt elsewhere) is updated. Nothing else in those files is touched.
+//!
+//! The Crafting Apps switched on join Orchestra's entry in Claude Code, Codex and Mistral
+//! Vibe, for the terminals the person opens (see « Crafting Apps » below).
 
 use crate::claude_account::Account;
 use crate::sessions::Tool;
@@ -266,6 +269,310 @@ fn unplug_toml(file: &Path) -> Result<(), String> {
         .map(String::as_str)
         .collect();
     std::fs::write(file, kept.trim_end().to_string() + "\n").map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------------ Crafting Apps
+//
+// The Craft servers switched on (`catalog::manual_craft`) are inscribed beside Orchestra's in
+// Claude Code, Codex and Mistral Vibe, for the terminals the person opens. Autonomous
+// sessions never see these entries: Claude Code starts with `--strict-mcp-config`, Codex gets
+// a whole `mcp_servers` table, Vibe its own VIBE_HOME (see `auto`). Antigravity CLI is left
+// out: it only has a global MCP config, the person chose not to have Orchestra write in it,
+// and Orchestra itself isn't inscribed there either.
+
+/// The servers already in an AI's settings: (name, command).
+type Present = Vec<(String, String)>;
+
+/// One change to an AI's settings for the Craft servers.
+#[derive(Clone, Debug, PartialEq)]
+enum CraftChange {
+    Add(crate::catalog::CraftLaunch),
+    /// Ours, but another program (the tool moved).
+    Replace(crate::catalog::CraftLaunch),
+    /// Ours, and its app switched off or its tool gone.
+    Remove(&'static str),
+    /// A server of the person's own under the app's name: left alone.
+    Foreign(&'static str),
+}
+
+/// Whether `command` is the tool of Craft app `id` (`…/wordcraft-cli`, `wordcraft-cli.exe`):
+/// an entry Orchestra wrote. Any other server under that name is the person's.
+fn craft_ours(id: &str, command: &str) -> bool {
+    let file = command.rsplit(['/', '\\']).next().unwrap_or("");
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    stem == format!("{id}-cli")
+}
+
+/// What to change so the AI's settings hold exactly the Craft servers `want`, among those
+/// Orchestra wrote; the person's own servers are never touched.
+fn craft_plan(want: &[crate::catalog::CraftLaunch], present: &Present) -> Vec<CraftChange> {
+    let mut out = vec![];
+    for s in crate::catalog::craft_servers() {
+        let id = s.name();
+        let here = present
+            .iter()
+            .find(|(n, _)| n == id)
+            .map(|(_, c)| c.as_str());
+        match (want.iter().find(|w| w.name == id), here) {
+            (Some(w), None) => out.push(CraftChange::Add(w.clone())),
+            (Some(w), Some(c)) if c == w.command.to_string_lossy() => {}
+            (Some(w), Some(c)) if craft_ours(id, c) => out.push(CraftChange::Replace(w.clone())),
+            (Some(_), Some(_)) => out.push(CraftChange::Foreign(id)),
+            (None, Some(c)) if craft_ours(id, c) => out.push(CraftChange::Remove(id)),
+            (None, _) => {}
+        }
+    }
+    out
+}
+
+/// Claude Code's user servers: the `mcpServers` of `~/.claude.json`.
+fn claude_present(text: &str) -> Present {
+    let v: Value = serde_json::from_str(text).unwrap_or_default();
+    v["mcpServers"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, s)| (k.clone(), s["command"].as_str().unwrap_or("").to_string()))
+        .collect()
+}
+
+/// A TOML string value of `key` in a table (`key = "…"` or `key = '…'`).
+fn toml_value(table: &str, key: &str) -> Option<String> {
+    table.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once('=')?;
+        if k.trim() != key {
+            return None;
+        }
+        let v = v.trim();
+        if let Some(rest) = v.strip_prefix('\'') {
+            return rest.split_once('\'').map(|(s, _)| s.to_string());
+        }
+        let mut out = String::new();
+        let mut chars = v.strip_prefix('"')?.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => return Some(out),
+                '\\' => out.push(chars.next()?),
+                c => out.push(c),
+            }
+        }
+        None
+    })
+}
+
+/// Codex's servers: the `[mcp_servers.<name>]` tables of its `config.toml`.
+fn codex_present(text: &str) -> Present {
+    toml_tables(text)
+        .iter()
+        .filter_map(|t| {
+            let head = t.lines().next()?.split('#').next()?.trim();
+            let name = head
+                .strip_prefix("[mcp_servers.")?
+                .strip_suffix(']')?
+                .trim()
+                .trim_matches('"');
+            // `[mcp_servers.x.env]` and the like belong to x.
+            (!name.contains('.')).then(|| {
+                (name.to_string(), toml_value(t, "command").unwrap_or_default())
+            })
+        })
+        .collect()
+}
+
+/// Mistral Vibe's servers: the `[[mcp_servers]]` tables of its `config.toml`.
+fn vibe_present(text: &str) -> Present {
+    toml_tables(text)
+        .iter()
+        .filter(|t| {
+            t.lines()
+                .next()
+                .is_some_and(|h| h.split('#').next().unwrap_or("").trim() == "[[mcp_servers]]")
+        })
+        .filter_map(|t| Some((toml_value(t, "name")?, toml_value(t, "command").unwrap_or_default())))
+        .collect()
+}
+
+fn codex_config() -> PathBuf {
+    crate::catalog::codex_home().join("config.toml")
+}
+
+/// What happened to each Craft server changed, by its id.
+type CraftReport = Vec<(&'static str, Outcome)>;
+
+fn foreign(id: &str) -> Outcome {
+    Outcome::Failed(crate::trf!(
+        "un serveur « {id} » à vous existe déjà, laissé tel quel",
+        "a server « {id} » of your own is already there, left as is"
+    ))
+}
+
+/// Claude Code or Codex: inscribe the Craft servers `want` through its `mcp add` (Claude
+/// Code at user scope, like Orchestra), and remove the ones Orchestra wrote that are no
+/// longer wanted. `present`: its servers now (read from its settings file: `mcp get` would
+/// start every server).
+fn craft_sync_cli(
+    agent: &Agent,
+    want: &[crate::catalog::CraftLaunch],
+    present: &Present,
+    path: &str,
+) -> CraftReport {
+    let rm = |id: &str| -> Result<String, String> {
+        match agent.tool {
+            Tool::ClaudeCode => cli(&agent.bin, &["mcp", "remove", id, "-s", "user"], path),
+            Tool::Codex => cli(&agent.bin, &["mcp", "remove", id], path),
+        }
+    };
+    let add = |c: &crate::catalog::CraftLaunch| -> Result<String, String> {
+        let cmd = c.command.to_string_lossy().into_owned();
+        let mut args: Vec<&str> = vec!["mcp", "add"];
+        if agent.tool == Tool::ClaudeCode {
+            args.extend(["--scope", "user"]);
+        }
+        args.extend([c.name, "--", cmd.as_str()]);
+        args.extend(c.args.iter().map(String::as_str));
+        cli(&agent.bin, &args, path)
+    };
+    let mut out = vec![];
+    for ch in craft_plan(want, present) {
+        let (id, o) = match ch {
+            CraftChange::Add(c) => (c.name, add(&c).map(|_| Outcome::Added)),
+            CraftChange::Replace(c) => {
+                let _ = rm(c.name);
+                (c.name, add(&c).map(|_| Outcome::Updated))
+            }
+            CraftChange::Remove(id) => match rm(id) {
+                Ok(_) => continue,
+                Err(e) => (id, Err(e)),
+            },
+            CraftChange::Foreign(id) => (id, Ok(foreign(id))),
+        };
+        out.push((id, o.unwrap_or_else(Outcome::Failed)));
+    }
+    out
+}
+
+fn vibe_craft_table(c: &crate::catalog::CraftLaunch) -> String {
+    let args: Vec<String> = c.args.iter().map(|a| toml_string(a)).collect();
+    format!(
+        "[[mcp_servers]]\nname = {}\ntransport = \"stdio\"\ncommand = {}\nargs = [{}]\n",
+        toml_string(c.name),
+        toml_string(&c.command.to_string_lossy()),
+        args.join(", ")
+    )
+}
+
+/// Mistral Vibe: the Craft servers `want` as `[[mcp_servers]]` tables of its settings, the
+/// ones Orchestra wrote and no longer wanted removed. Everything else stays as written; a
+/// `.bak` copy is kept the first time.
+fn craft_sync_toml(file: &Path, want: &[crate::catalog::CraftLaunch]) -> CraftReport {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let plan = craft_plan(want, &vibe_present(&text));
+    if plan.is_empty() {
+        return vec![];
+    }
+    // The tables to take out: ours, replaced or removed.
+    let gone: Vec<&str> = plan
+        .iter()
+        .filter_map(|c| match c {
+            CraftChange::Replace(c) => Some(c.name),
+            CraftChange::Remove(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let drop = |t: &str| {
+        vibe_present(t)
+            .first()
+            .is_some_and(|(n, c)| gone.contains(&n.as_str()) && craft_ours(n, c))
+    };
+    let mut kept: String = toml_tables(&text)
+        .iter()
+        .filter(|t| !drop(t))
+        .map(String::as_str)
+        .collect();
+    let mut out = vec![];
+    for ch in &plan {
+        let (c, o) = match ch {
+            CraftChange::Add(c) => (c, Outcome::Added),
+            CraftChange::Replace(c) => (c, Outcome::Updated),
+            CraftChange::Foreign(id) => {
+                out.push((*id, foreign(id)));
+                continue;
+            }
+            CraftChange::Remove(_) => continue,
+        };
+        if !kept.is_empty() && !kept.ends_with("\n\n") {
+            kept.push_str(if kept.ends_with('\n') { "\n" } else { "\n\n" });
+        }
+        kept.push_str(&vibe_craft_table(c));
+        out.push((c.name, o));
+    }
+    // Only servers of the person's own under an app's name: the file stays as it is.
+    if plan.iter().all(|c| matches!(c, CraftChange::Foreign(_))) {
+        return out;
+    }
+    if !text.is_empty() {
+        let bak = file.with_extension("toml.bak");
+        if !bak.exists() {
+            let _ = std::fs::write(&bak, &text);
+        }
+    }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(file, kept.trim_end().to_string() + "\n") {
+        let e = e.to_string();
+        return plan
+            .iter()
+            .map(|c| match c {
+                CraftChange::Add(c) | CraftChange::Replace(c) => c.name,
+                CraftChange::Remove(id) | CraftChange::Foreign(id) => *id,
+            })
+            .map(|id| (id, Outcome::Failed(e.clone())))
+            .collect();
+    }
+    out
+}
+
+/// Put the Craft servers `want` in `ai`'s settings (none: take out those Orchestra wrote).
+/// Nothing for the AIs other than Claude Code, Codex and Mistral Vibe.
+fn craft_sync(ai: Ai, want: &[crate::catalog::CraftLaunch], path: &str) -> CraftReport {
+    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    if let Some(a) = ai.agent(path) {
+        let present = match a.tool {
+            Tool::ClaudeCode => claude_present(&read(crate::usage::claude_json())),
+            Tool::Codex => codex_present(&read(codex_config())),
+        };
+        return craft_sync_cli(&a, want, &present, path);
+    }
+    match ai.toml_file() {
+        Some(f) if installed(ai, path) => craft_sync_toml(&f, want),
+        _ => vec![],
+    }
+}
+
+/// The report's lines for the Craft servers of `ai`: « WordCraft (Claude Code) ».
+fn craft_lines(ai: Ai, r: CraftReport) -> Report {
+    r.into_iter()
+        .map(|(id, o)| {
+            let app = crate::craft::app(id).map(|a| a.label).unwrap_or(id);
+            (format!("{app} ({})", ai.label()), o)
+        })
+        .collect()
+}
+
+/// After a Craft switch moved: the Craft servers of every AI installed and not unplugged by
+/// the person (`off`) follow `craft_on`. Runs the CLIs: call it off the UI thread.
+pub fn sync_craft_all(off: &[String], craft_on: &[String]) -> Report {
+    let path = shell_path();
+    let want = crate::catalog::manual_craft(craft_on);
+    let mut out = vec![];
+    for ai in Ai::ALL {
+        if off.iter().any(|k| k == ai.key()) || !installed(ai, &path) {
+            continue;
+        }
+        out.extend(craft_lines(ai, craft_sync(ai, &want, &path)));
+    }
+    out
 }
 
 fn cursor_settings() -> PathBuf {
@@ -620,8 +927,19 @@ pub fn claude_account_now() -> Option<Account> {
     account(Ai::ClaudeCode, &shell_path())
 }
 
-/// Plug one AI into the dashboard.
-pub fn plug(ai: Ai, exe: &Path) -> Outcome {
+/// Plug one AI into the dashboard, with the Craft servers switched on (`craft_on`) when it
+/// takes them. Their failures are left to the next start's report: Orchestra's own entry is
+/// what this outcome tells.
+pub fn plug(ai: Ai, exe: &Path, craft_on: &[String]) -> Outcome {
+    let o = plug_orchestra(ai, exe);
+    if !matches!(o, Outcome::Failed(_)) {
+        let path = shell_path();
+        craft_sync(ai, &crate::catalog::manual_craft(craft_on), &path);
+    }
+    o
+}
+
+fn plug_orchestra(ai: Ai, exe: &Path) -> Outcome {
     let path = shell_path();
     if let Some(a) = ai.agent(&path) {
         return plug_cli(&a, exe, &path);
@@ -647,9 +965,16 @@ pub fn plug(ai: Ai, exe: &Path) -> Outcome {
     }
 }
 
-/// Unplug one AI: remove the dashboard's entry, nothing else.
+/// Unplug one AI: remove the dashboard's entry and the Craft servers Orchestra wrote, nothing
+/// else.
 pub fn unplug(ai: Ai) -> Result<(), String> {
     let path = shell_path();
+    if let Some((_, Outcome::Failed(e))) = craft_sync(ai, &[], &path)
+        .into_iter()
+        .find(|(_, o)| matches!(o, Outcome::Failed(_)))
+    {
+        return Err(e);
+    }
     if let Some(a) = ai.agent(&path) {
         let rm: Vec<&str> = match a.tool {
             Tool::ClaudeCode => vec!["mcp", "remove", NAME, "-s", "user"],
@@ -720,10 +1045,12 @@ pub fn clean_up_for_uninstall() -> Vec<String> {
     out
 }
 
-/// Plug every AI found, except those the person unplugged (`off`, by key).
+/// Plug every AI found, except those the person unplugged (`off`, by key), with the Craft
+/// servers switched on (`craft_on`) for those that take them.
 /// Slow-ish (runs the CLIs): call it off the UI thread.
-pub fn plug_all(exe: &Path, off: &[String]) -> Report {
+pub fn plug_all(exe: &Path, off: &[String], craft_on: &[String]) -> Report {
     let path = shell_path();
+    let want = crate::catalog::manual_craft(craft_on);
     let mut out: Report = vec![];
     for ai in Ai::ALL {
         if off.iter().any(|k| k == ai.key()) || !installed(ai, &path) {
@@ -737,7 +1064,11 @@ pub fn plug_all(exe: &Path, off: &[String]) -> Report {
                 None => continue,
             },
         };
+        let plugged = !matches!(o, Outcome::Failed(_));
         out.push((ai.label().to_string(), o));
+        if plugged {
+            out.extend(craft_lines(ai, craft_sync(ai, &want, &path)));
+        }
     }
     out
 }
@@ -989,6 +1320,166 @@ mod tests {
         let calls = std::fs::read_to_string(&log).unwrap();
         assert!(calls.contains("mcp remove orchestra -s user"));
         assert!(calls.contains("mcp add --scope user orchestra -- /new/orchestra mcp"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    fn launch(id: &'static str, cmd: &str) -> crate::catalog::CraftLaunch {
+        crate::catalog::CraftLaunch {
+            name: id,
+            command: PathBuf::from(cmd),
+            args: vec!["mcp".into()],
+        }
+    }
+
+    /// Only the entries Orchestra wrote (an app's own tool) are replaced or removed; a server
+    /// of the person's own under an app's name is left alone.
+    #[test]
+    fn craft_plan_only_touches_its_own_entries() {
+        let want = vec![
+            launch("wordcraft", "/bin/wordcraft-cli"),
+            launch("deckcraft", "/new/deckcraft-cli"),
+            launch("pdfcraft", "/bin/pdfcraft-cli"),
+            launch("gridcraft", "/bin/gridcraft-cli"),
+        ];
+        let present: Present = [
+            ("wordcraft", "/bin/wordcraft-cli"),
+            ("deckcraft", "/old/deckcraft-cli"),
+            ("pdfcraft", "/usr/bin/my-pdf-server"),
+            ("cadcraft", "C:\\tools\\cadcraft-cli.exe"),
+            ("lightcraft", "npx"),
+            ("orchestra", "/apps/orchestra"),
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .into();
+        // In the order of the apps; wordcraft already right; lightcraft (npx) is the person's.
+        assert_eq!(
+            craft_plan(&want, &present),
+            [
+                CraftChange::Replace(launch("deckcraft", "/new/deckcraft-cli")),
+                CraftChange::Add(launch("gridcraft", "/bin/gridcraft-cli")),
+                CraftChange::Foreign("pdfcraft"),
+                CraftChange::Remove("cadcraft"),
+            ]
+        );
+        // Nothing wanted: ours go, the person's stay.
+        assert_eq!(
+            craft_plan(&[], &present),
+            [
+                CraftChange::Remove("wordcraft"),
+                CraftChange::Remove("deckcraft"),
+                CraftChange::Remove("cadcraft"),
+            ]
+        );
+        assert!(craft_ours("wordcraft", "/x/wordcraft-cli") && !craft_ours("wordcraft", "/x/deckcraft-cli"));
+    }
+
+    #[test]
+    fn the_servers_present_are_read_from_each_ai_settings() {
+        let claude = r#"{"numStartups":3,"mcpServers":{"orchestra":{"command":"/a/orchestra","args":["mcp"]},"wordcraft":{"command":"/b/wordcraft-cli"}}}"#;
+        assert_eq!(
+            claude_present(claude),
+            [
+                ("orchestra".to_string(), "/a/orchestra".to_string()),
+                ("wordcraft".to_string(), "/b/wordcraft-cli".to_string())
+            ]
+        );
+        assert!(claude_present("not json").is_empty());
+        let codex = "model = \"gpt-5\"\n\n[mcp_servers.orchestra]\ncommand = \"/a/orchestra\"\nargs = [\"mcp\"]\n\n[mcp_servers.wordcraft]\ncommand = '/b c/wordcraft-cli'\n\n[mcp_servers.wordcraft.env]\nX = \"1\"\n\n[mcp_servers.\"deckcraft\"] # mine\ncommand = \"/q\\\"x/deckcraft-cli\"\n";
+        assert_eq!(
+            codex_present(codex),
+            [
+                ("orchestra".to_string(), "/a/orchestra".to_string()),
+                ("wordcraft".to_string(), "/b c/wordcraft-cli".to_string()),
+                ("deckcraft".to_string(), "/q\"x/deckcraft-cli".to_string())
+            ]
+        );
+        let vibe = "active_model = \"x\"\n\n[[mcp_servers]]\nname = \"fetch\"\ncommand = \"uvx\"\n\n[tools.bash]\npermission = \"ask\"\n";
+        assert_eq!(vibe_present(vibe), [("fetch".to_string(), "uvx".to_string())]);
+    }
+
+    /// Mistral Vibe: the Craft tables added beside the person's settings and Orchestra's,
+    /// replaced when the tool moved, removed when switched off; a server of the person's own
+    /// under an app's name never touched.
+    #[test]
+    fn vibe_gets_the_craft_tables_and_loses_them() {
+        let dir = std::env::temp_dir().join(format!("orch-vibe-craft-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("config.toml");
+        let mine = "# mes réglages\nactive_model = \"devstral\"\n\n[[mcp_servers]]\nname = \"pdfcraft\"\ntransport = \"stdio\"\ncommand = \"/mine/pdf-server\"\n";
+        std::fs::write(&f, mine).unwrap();
+        assert_eq!(plug_toml(&f, Path::new("/apps/orchestra")), Outcome::Added);
+        let want = vec![
+            launch("wordcraft", "/bin/wordcraft-cli"),
+            launch("pdfcraft", "/bin/pdfcraft-cli"),
+        ];
+        let r = craft_sync_toml(&f, &want);
+        assert_eq!(r[0], ("wordcraft", Outcome::Added));
+        assert!(matches!(r[1], ("pdfcraft", Outcome::Failed(_))));
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.starts_with(mine), "{text}");
+        assert!(toml_has(&f), "Orchestra's table stays");
+        assert!(text.contains("name = \"wordcraft\"\ntransport = \"stdio\"\ncommand = \"/bin/wordcraft-cli\"\nargs = [\"mcp\"]"));
+        assert!(!text.contains("/bin/pdfcraft-cli"));
+        // Again: nothing to do.
+        assert!(craft_sync_toml(&f, &want).iter().all(|(_, o)| matches!(o, Outcome::Failed(_))));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+        // The tool moved: one table, the new path.
+        let r = craft_sync_toml(&f, &[launch("wordcraft", "/new/wordcraft-cli")]);
+        assert_eq!(r, [("wordcraft", Outcome::Updated)]);
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(text.matches("name = \"wordcraft\"").count(), 1);
+        assert!(text.contains("/new/wordcraft-cli") && !text.contains("/bin/wordcraft-cli"));
+        // Orchestra's own plugging keeps the Craft tables.
+        assert_eq!(plug_toml(&f, Path::new("/moved/orchestra")), Outcome::Updated);
+        assert!(std::fs::read_to_string(&f).unwrap().contains("/new/wordcraft-cli"));
+        // Switched off: back to the person's settings and Orchestra's.
+        assert!(craft_sync_toml(&f, &[]).is_empty());
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(!text.contains("wordcraft") && text.contains("/mine/pdf-server") && toml_has(&f));
+        unplug_toml(&f).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap().trim_end(), mine.trim_end());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Claude Code and Codex: added through their `mcp add` (Claude Code at user scope),
+    /// replaced when the tool moved, removed when no longer wanted.
+    #[test]
+    fn claude_and_codex_get_the_craft_servers_through_their_cli() {
+        let base = std::env::temp_dir().join(format!("orch-craft-cli-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(base.join("bin")).unwrap();
+        let log = base.join("log");
+        let bin = base.join("bin/ai");
+        std::fs::write(&bin, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display())).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let present: Present = [
+            ("deckcraft", "/old/deckcraft-cli"),
+            ("pdfcraft", "/bin/pdfcraft-cli"),
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .into();
+        let want = vec![
+            launch("wordcraft", "/bin/wordcraft-cli"),
+            launch("deckcraft", "/new/deckcraft-cli"),
+        ];
+        let claude = Agent { tool: Tool::ClaudeCode, bin: bin.clone() };
+        let r = craft_sync_cli(&claude, &want, &present, "/usr/bin:/bin");
+        assert_eq!(r, [("wordcraft", Outcome::Added), ("deckcraft", Outcome::Updated)]);
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("mcp add --scope user wordcraft -- /bin/wordcraft-cli mcp\n"), "{calls}");
+        assert!(calls.contains("mcp remove deckcraft -s user\nmcp add --scope user deckcraft -- /new/deckcraft-cli mcp\n"), "{calls}");
+        assert!(calls.contains("mcp remove pdfcraft -s user\n"), "{calls}");
+        std::fs::remove_file(&log).unwrap();
+        let codex = Agent { tool: Tool::Codex, bin };
+        craft_sync_cli(&codex, &want[..1], &present, "/usr/bin:/bin");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            calls,
+            "mcp add wordcraft -- /bin/wordcraft-cli mcp\nmcp remove deckcraft\nmcp remove pdfcraft\n"
+        );
         let _ = std::fs::remove_dir_all(base);
     }
 

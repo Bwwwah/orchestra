@@ -16,6 +16,8 @@ pub struct CraftUi {
     /// The apps whose tool is being installed.
     installing: Vec<&'static str>,
     installed: Slot<Vec<(CraftApp, Result<std::path::PathBuf, String>)>>,
+    /// What the AIs' settings said once a switch moved (`setup::sync_craft_all`).
+    synced: Slot<crate::setup::Report>,
 }
 
 impl NotesApp {
@@ -44,8 +46,39 @@ impl NotesApp {
         });
     }
 
+    /// Inscribe the Craft servers switched on in the AIs' own settings, for the terminals the
+    /// person opens (`setup::sync_craft_all`), in the background.
+    fn craft_sync(&mut self, ctx: &egui::Context) {
+        let (slot, c) = (self.craft.synced.clone(), ctx.clone());
+        let off = self.ws.settings.ai_off.clone();
+        let on = self.ws.settings.craft_on.clone();
+        std::thread::spawn(move || {
+            let r = crate::setup::sync_craft_all(&off, &on);
+            *slot.lock_or_recover() = Some(r);
+            c.request_repaint();
+        });
+    }
+
     /// Collect what the threads brought back.
     fn craft_collect(&mut self, ctx: &egui::Context) {
+        let synced = self.craft.synced.lock_or_recover().take();
+        if let Some(r) = synced {
+            // Only failures are worth a word: a switch that took is what the person expects.
+            let failed: Vec<String> = r
+                .into_iter()
+                .filter_map(|(n, o)| match o {
+                    crate::setup::Outcome::Failed(e) => Some(format!("{n} ({e})")),
+                    _ => None,
+                })
+                .collect();
+            if !failed.is_empty() {
+                self.fail(crate::trf!(
+                    "Inscription des apps Craft impossible : {}",
+                    "Couldn't add the Crafting Apps: {}",
+                    failed.join(", ")
+                ));
+            }
+        }
         if let Some(f) = self.craft.detect.lock_or_recover().take() {
             self.craft.detecting = false;
             self.craft.found = Some(f);
@@ -141,8 +174,8 @@ impl NotesApp {
                     let mut v = on;
                     if super::settings::switch(ui, &mut v, l)
                         .on_hover_text(crate::tr!(
-                            "Activée : Claude Code, Codex, Vibe et Antigravity peuvent se servir de son serveur MCP.",
-                            "On: Claude Code, Codex, Vibe and Antigravity can use its MCP server."
+                            "Activée : les sessions autonomes la reçoivent, limitée à leur copie quand l'app le permet. Elle est aussi inscrite dans Claude Code, Codex et Mistral Vibe pour les terminaux que vous ouvrez : là, elle n'a pas de limite de dossier et suit les permissions que vous donnez à l'IA. Antigravity CLI ne la reçoit pas.",
+                            "On: autonomous sessions get it, kept to their copy when the app allows it. It's also added to Claude Code, Codex and Mistral Vibe for the terminals you open: there it has no folder limit and follows the permissions you give the AI. Antigravity CLI doesn't get it."
                         ))
                         .changed()
                     {
@@ -176,6 +209,7 @@ impl NotesApp {
             }
             self.ws.settings.set_craft_enabled(id, v);
             self.dirty_since.get_or_insert_with(std::time::Instant::now);
+            self.craft_sync(&ctx);
         }
     }
 }

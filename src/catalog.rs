@@ -181,7 +181,7 @@ pub fn available(agent: Agent) -> Vec<ModelInfo> {
     }
 }
 
-fn codex_home() -> PathBuf {
+pub(crate) fn codex_home() -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".codex"))
@@ -765,6 +765,46 @@ pub fn session_craft(root: &std::path::Path, auto: bool) -> Vec<CraftLaunch> {
     craft_launches(&on, &crate::craft::installed(), root, auto)
 }
 
+/// The Craft servers inscribed in the AIs' own settings, for the terminals the person opens
+/// (`setup`): those of the apps switched on (`on`) whose tool is on this computer (`found`).
+/// Such a terminal has no copy to keep them to: they get no folder option, and the apps
+/// without folder limit come too: the person is there, and the servers follow the
+/// permissions they give the AI, like its other tools. A name that could take Orchestra's place, or isn't plain, is left
+/// out (`craft_name_fits`).
+pub fn craft_manual(on: &[String], found: &[crate::craft::Found]) -> Vec<CraftLaunch> {
+    craft_servers()
+        .into_iter()
+        .filter(|s| on.iter().any(|k| k == s.app.id) && craft_name_fits(s.name()))
+        .filter_map(|s| {
+            let cli = found.iter().find(|f| f.app == s.app)?.cli.clone()?;
+            Some(CraftLaunch {
+                name: s.name(),
+                command: cli,
+                args: s.command_args(None),
+            })
+        })
+        .collect()
+}
+
+/// `craft_manual` with this computer's tools. Nothing switched on: the tools aren't even
+/// looked for. Tests never follow the tools of this computer.
+pub fn manual_craft(on: &[String]) -> Vec<CraftLaunch> {
+    if cfg!(test) || on.is_empty() {
+        return Vec::new();
+    }
+    craft_manual(on, &crate::craft::installed())
+}
+
+/// A Craft server's name fit for an AI's MCP settings: never « orchestra » (it could never
+/// take Orchestra's place), only `[A-Za-z0-9_-]` (safe in TOML and on a command line).
+pub fn craft_name_fits(name: &str) -> bool {
+    name != "orchestra"
+        && !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
 /// A name safe on a command line and in a TOML string: no space, quote or shell sign.
 fn plain(s: &str) -> bool {
     !s.is_empty()
@@ -1169,6 +1209,35 @@ mod tests {
         let w = craft_unconfined_warning(&all).unwrap();
         assert!(all.iter().all(|l| w.contains(l)), "{w}");
         assert!(w.contains(&format!(" {} {}", crate::tr!("et", "and"), all[2])), "{w}");
+    }
+
+    /// A terminal the person opens gets every app switched on whose tool is here, confined
+    /// or not, without any folder option: it has no copy to keep them to.
+    #[test]
+    fn manual_terminals_get_the_apps_switched_on_without_folder_options() {
+        use crate::craft::{app, Found};
+        let tool = |id: &str, cli: Option<&str>| Found {
+            app: app(id).unwrap(),
+            cli: cli.map(PathBuf::from),
+            app_dir: None,
+        };
+        let found = vec![
+            tool("wordcraft", Some("/bin/wordcraft-cli")),
+            tool("gridcraft", Some("/bin/gridcraft-cli")),
+            tool("pdfcraft", None),
+            tool("deckcraft", Some("/bin/deckcraft-cli")),
+        ];
+        let on: Vec<String> = ["gridcraft", "wordcraft", "pdfcraft"].map(String::from).into();
+        let l = craft_manual(&on, &found);
+        let names: Vec<&str> = l.iter().map(|c| c.name).collect();
+        // The order of the apps; pdfcraft's tool missing, deckcraft switched off.
+        assert_eq!(names, ["wordcraft", "gridcraft"]);
+        assert!(l.iter().all(|c| c.args == ["mcp"]));
+        assert_eq!(l[0].command, PathBuf::from("/bin/wordcraft-cli"));
+        assert!(craft_manual(&[], &found).is_empty());
+        assert!(manual_craft(&on).is_empty(), "tests never read this computer");
+        assert!(craft_name_fits("wordcraft") && !craft_name_fits("orchestra"));
+        assert!(!craft_name_fits("a.b") && !craft_name_fits(""));
     }
 
     fn word_args(root: &std::path::Path) -> Vec<String> {
