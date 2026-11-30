@@ -16,6 +16,7 @@ mod catalog;
 mod claude_account;
 mod clip;
 mod collab;
+mod craft;
 mod crdt;
 mod data_folder;
 mod docs;
