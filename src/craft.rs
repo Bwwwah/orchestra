@@ -247,6 +247,274 @@ pub fn installed() -> Vec<Found> {
     detect().into_iter().filter(|f| f.cli.is_some()).collect()
 }
 
+// ---------------------------------------------------------------------------------------------
+// Installing a missing tool from the app's GitHub releases.
+//
+// The newest release of `github.com/storytold/<id>` is read; the archive (or bare program) of
+// the tool for this system is downloaded with the release's `SHA256SUMS` file, and nothing is
+// installed unless the file's SHA-256 is the one listed there. The tool is then put in
+// `own_bin_dir()`, which `detect` looks at.
+
+/// The GitHub account the Crafting Apps are published under.
+pub const OWNER: &str = "storytold";
+
+/// The app's GitHub repository (owner/name).
+pub fn repo(app: CraftApp) -> String {
+    format!("{OWNER}/{}", app.id)
+}
+
+/// This system, as release file names spell it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Os {
+    Mac,
+    Linux,
+    Windows,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arch {
+    Arm,
+    Intel,
+}
+
+pub fn this_os() -> Os {
+    if cfg!(target_os = "macos") {
+        Os::Mac
+    } else if cfg!(windows) {
+        Os::Windows
+    } else {
+        Os::Linux
+    }
+}
+
+pub fn this_arch() -> Arch {
+    if cfg!(target_arch = "aarch64") {
+        Arch::Arm
+    } else {
+        Arch::Intel
+    }
+}
+
+/// The system a file name is for, from its words (`wordcraft-cli-v1.2.0-macos-arm64.tar.gz`).
+fn os_of(name: &str) -> Option<Os> {
+    let words: Vec<&str> = name.split(['-', '_', '.']).collect();
+    let has = |w: &[&str]| words.iter().any(|x| w.contains(x));
+    if has(&["macos", "darwin", "mac", "osx", "apple"]) {
+        Some(Os::Mac)
+    } else if has(&["windows", "win", "win64", "win32", "msvc"]) {
+        Some(Os::Windows)
+    } else if has(&["linux", "gnu", "musl"]) {
+        Some(Os::Linux)
+    } else {
+        None
+    }
+}
+
+/// The processor a file name is for; None for none named or « universal ».
+fn arch_of(name: &str) -> Option<Arch> {
+    if name.contains("aarch64") || name.contains("arm64") {
+        Some(Arch::Arm)
+    } else if name.contains("x86_64")
+        || name.contains("x86-64")
+        || name.contains("amd64")
+        || name.contains("x64")
+    {
+        Some(Arch::Intel)
+    } else {
+        None
+    }
+}
+
+/// The kinds of file a tool can come in: archives, or the program itself.
+fn is_archive(name: &str) -> bool {
+    name.ends_with(".tar.gz") || name.ends_with(".tgz") || name.ends_with(".zip")
+}
+
+/// The release file holding `app`'s tool for `os` / `arch`: named after the tool, for this
+/// system, an archive or the bare program; the one for this processor first, then one for
+/// every processor. Installers, the full app and checksums are left out.
+pub fn pick_asset(
+    app: CraftApp,
+    assets: &[(String, String)],
+    os: Os,
+    arch: Arch,
+) -> Option<(String, String)> {
+    let cli = app.cli_name();
+    assets
+        .iter()
+        .filter_map(|(name, url)| {
+            let n = name.to_ascii_lowercase();
+            if !n.starts_with(&cli) || os_of(&n) != Some(os) {
+                return None;
+            }
+            let bare = !n.contains(".tar") && {
+                let ext = n.rsplit_once('.').map(|(_, e)| e);
+                // What follows a version number's dot isn't an extension (`v1.2.0-macos`).
+                ext.is_none_or(|e| {
+                    e == "exe" || e.contains('-') || e.bytes().all(|b| b.is_ascii_digit())
+                })
+            };
+            if !(is_archive(&n) || bare) {
+                return None;
+            }
+            let score = match arch_of(&n) {
+                Some(a) if a == arch => 2,
+                Some(_) => return None,
+                None => 1,
+            };
+            Some((score, (name.clone(), url.clone())))
+        })
+        .max_by_key(|(s, _)| *s)
+        .map(|(_, a)| a)
+}
+
+/// The release's checksum list (`SHA256SUMS`, `SHA256SUMS.txt`…).
+fn sums_asset(assets: &[(String, String)]) -> Option<(String, String)> {
+    assets
+        .iter()
+        .find(|(n, _)| {
+            let n = n.to_ascii_lowercase();
+            n == "sha256sums" || n == "sha256sums.txt"
+        })
+        .cloned()
+}
+
+/// The checksum of `file` in a `SHA256SUMS` list (`<hex>  <name>` or `<hex> *<name>` lines,
+/// the name possibly with a folder), lowercase.
+pub fn sum_for(list: &str, file: &str) -> Option<String> {
+    list.lines().find_map(|l| {
+        let (hex, name) = l.trim().split_once(char::is_whitespace)?;
+        let name = name.trim().trim_start_matches('*');
+        let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        let hex = hex.to_ascii_lowercase();
+        (base == file && hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then_some(hex)
+    })
+}
+
+/// Download, check and install `app`'s tool from its newest release. Returns where it is.
+pub fn install(app: CraftApp) -> Result<PathBuf, String> {
+    let repo = repo(app);
+    let rel = crate::update::latest(&repo)?;
+    install_release(app, &rel, &own_bin_dir(), |name, url, dir| {
+        crate::update::fetch(&repo, &rel, name, url, dir)
+    })
+}
+
+/// The work of `install`, with the release read and a way to download one of its files.
+fn install_release(
+    app: CraftApp,
+    rel: &crate::update::Release,
+    bin: &Path,
+    fetch: impl Fn(&str, &str, &Path) -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    use crate::update::{safe_name, sha256_file};
+    let (name, url) = pick_asset(app, &rel.assets, this_os(), this_arch()).ok_or_else(|| {
+        crate::trf!(
+            "la version {} de {} n'a pas d'outil {} pour ce système",
+            "version {} of {} has no {} tool for this system",
+            rel.tag,
+            app.label,
+            app.cli_name()
+        )
+    })?;
+    let (sums_name, sums_url) = sums_asset(&rel.assets).ok_or_else(|| {
+        crate::trf!(
+            "la version {} de {} ne publie pas de fichier SHA256SUMS : installation refusée",
+            "version {} of {} publishes no SHA256SUMS file: install refused",
+            rel.tag,
+            app.label
+        )
+    })?;
+    // These names come from the network and become paths and command arguments.
+    if !safe_name(&rel.tag) || !safe_name(&name) || !safe_name(&sums_name) {
+        return Err(crate::tr!(
+            "nom de version ou de fichier invalide : installation refusée",
+            "invalid version or file name: install refused"
+        )
+        .to_string());
+    }
+    let tmp = std::env::temp_dir().join(format!(
+        "orchestra-craft-{}-{}-{}",
+        app.id,
+        rel.tag,
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let done = (|| {
+        let file = fetch(&name, &url, &tmp)?;
+        let sums = fetch(&sums_name, &sums_url, &tmp)?;
+        let list = std::fs::read_to_string(&sums).map_err(|e| e.to_string())?;
+        let expected = sum_for(&list, &name).ok_or_else(|| {
+            crate::trf!(
+                "{} n'est pas dans SHA256SUMS : installation refusée",
+                "{} isn't in SHA256SUMS: install refused",
+                name
+            )
+        })?;
+        if sha256_file(&file)? != expected {
+            return Err(crate::tr!(
+                "le fichier téléchargé ne correspond pas à son empreinte SHA-256 : installation refusée",
+                "the downloaded file doesn't match its SHA-256 checksum: install refused"
+            )
+            .to_string());
+        }
+        let program = if is_archive(&name.to_ascii_lowercase()) {
+            let out = tmp.join("x");
+            crate::update::unpack(&file, &name, &out)?;
+            let wanted = app.cli_name();
+            crate::update::find(&out, |p| {
+                p.is_file()
+                    && p.file_stem()
+                        .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&wanted))
+                    && p.extension().is_none_or(|e| e.eq_ignore_ascii_case("exe"))
+            })
+            .ok_or_else(|| {
+                crate::trf!(
+                    "l'archive téléchargée ne contient pas {}",
+                    "the downloaded archive doesn't contain {}",
+                    wanted
+                )
+            })?
+        } else {
+            file
+        };
+        place(app, &program, bin)
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    done
+}
+
+/// Put the checked program in `bin` under the tool's name, runnable.
+fn place(app: CraftApp, program: &Path, bin: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(bin).map_err(|e| e.to_string())?;
+    let file = if cfg!(windows) {
+        format!("{}.exe", app.cli_name())
+    } else {
+        app.cli_name()
+    };
+    let dst = bin.join(&file);
+    // Copied beside it first, then renamed: a tool running meanwhile is never half-written.
+    let part = bin.join(format!("{file}.nouveau"));
+    std::fs::copy(program, &part).map_err(|e| {
+        crate::trf!(
+            "impossible d'écrire dans {} ({e})",
+            "couldn't write to {} ({e})",
+            bin.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&part, &dst).map_err(|e| e.to_string())?;
+    crate::update::unquarantine(&dst);
+    Ok(dst)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,6 +592,195 @@ mod tests {
         let path = std::env::join_paths([t.join("path")]).unwrap();
         let found = detect_in(&path.to_string_lossy(), &[t.join("bins")], &[]);
         assert_eq!(of(&found, "wordcraft").cli.as_ref(), Some(&first));
+    }
+
+    fn assets(names: &[&str]) -> Vec<(String, String)> {
+        names
+            .iter()
+            .map(|n| (n.to_string(), format!("https://x/{n}")))
+            .collect()
+    }
+
+    #[test]
+    fn picks_the_tool_for_this_system() {
+        let word = app("wordcraft").unwrap();
+        let list = assets(&[
+            "WordCraft-1.2.0-macOS.dmg",
+            "wordcraft-cli-v1.2.0-macos-x86_64.tar.gz",
+            "wordcraft-cli-v1.2.0-macos-arm64.tar.gz",
+            "wordcraft-cli-v1.2.0-macos-arm64.tar.gz.sha256",
+            "wordcraft-cli-v1.2.0-linux-x86_64.tar.gz",
+            "wordcraft-cli-v1.2.0-windows-x86_64.zip",
+            "SHA256SUMS",
+        ]);
+        let name = |os, arch| pick_asset(word, &list, os, arch).map(|a| a.0);
+        assert_eq!(
+            name(Os::Mac, Arch::Arm).as_deref(),
+            Some("wordcraft-cli-v1.2.0-macos-arm64.tar.gz")
+        );
+        assert_eq!(
+            name(Os::Mac, Arch::Intel).as_deref(),
+            Some("wordcraft-cli-v1.2.0-macos-x86_64.tar.gz")
+        );
+        assert_eq!(
+            name(Os::Windows, Arch::Intel).as_deref(),
+            Some("wordcraft-cli-v1.2.0-windows-x86_64.zip")
+        );
+        // No Linux build for ARM: nothing rather than the Intel one.
+        assert_eq!(name(Os::Linux, Arch::Arm), None);
+        // Another app's tool is never taken.
+        assert_eq!(pick_asset(app("deckcraft").unwrap(), &list, Os::Mac, Arch::Arm), None);
+
+        // A universal file, or a bare program, when there's nothing for this processor.
+        let list = assets(&[
+            "gridcraft-cli-aarch64-apple-darwin",
+            "gridcraft-cli-universal-apple-darwin.zip",
+            "gridcraft-cli-x86_64-unknown-linux-gnu",
+        ]);
+        let grid = app("gridcraft").unwrap();
+        let name = |os, arch| pick_asset(grid, &list, os, arch).map(|a| a.0);
+        assert_eq!(name(Os::Mac, Arch::Arm).as_deref(), Some("gridcraft-cli-aarch64-apple-darwin"));
+        assert_eq!(
+            name(Os::Mac, Arch::Intel).as_deref(),
+            Some("gridcraft-cli-universal-apple-darwin.zip")
+        );
+        assert_eq!(
+            name(Os::Linux, Arch::Intel).as_deref(),
+            Some("gridcraft-cli-x86_64-unknown-linux-gnu")
+        );
+        // "darwin" holds "win": the words are compared, not the letters.
+        assert_eq!(name(Os::Windows, Arch::Intel), None);
+    }
+
+    #[test]
+    fn reads_sha256sums() {
+        let a = "a".repeat(64);
+        let b = "B".repeat(64);
+        let list = format!(
+            "{a}  wordcraft-cli-v1-macos-arm64.tar.gz\n{b} *dist/wordcraft-cli-v1-linux-x86_64.tar.gz\nnot a line\n{}  short.zip\n",
+            "c".repeat(10)
+        );
+        assert_eq!(sum_for(&list, "wordcraft-cli-v1-macos-arm64.tar.gz"), Some(a));
+        assert_eq!(
+            sum_for(&list, "wordcraft-cli-v1-linux-x86_64.tar.gz"),
+            Some("b".repeat(64))
+        );
+        assert_eq!(sum_for(&list, "short.zip"), None);
+        assert_eq!(sum_for(&list, "other.zip"), None);
+        assert_eq!(
+            sums_asset(&assets(&["x.zip", "SHA256SUMS.txt"])).map(|a| a.0).as_deref(),
+            Some("SHA256SUMS.txt")
+        );
+    }
+
+    /// A release whose tool for this system is a bare program, with its SHA256SUMS.
+    fn release(dir: &Path, sums: &str) -> crate::update::Release {
+        let name = format!(
+            "pdfcraft-cli-v2.0.0-{}-{}",
+            match this_os() {
+                Os::Mac => "macos",
+                Os::Linux => "linux",
+                Os::Windows => "windows",
+            },
+            match this_arch() {
+                Arch::Arm => "arm64",
+                Arch::Intel => "x86_64",
+            }
+        );
+        fs::write(dir.join(&name), "#!/bin/sh\necho pdf\n").unwrap();
+        fs::write(dir.join("SHA256SUMS"), sums.replace("{name}", &name)).unwrap();
+        crate::update::Release {
+            tag: "v2.0.0".into(),
+            notes: String::new(),
+            assets: vec![
+                (name.clone(), name),
+                ("SHA256SUMS".into(), "SHA256SUMS".into()),
+            ],
+        }
+    }
+
+    #[test]
+    fn installs_only_what_matches_its_checksum() {
+        let t = tmp("install");
+        let (up, bin) = (t.join("release"), t.join("bin"));
+        fs::create_dir_all(&up).unwrap();
+        // "Downloading" copies from the release folder.
+        let fetch = |name: &str, url: &str, dir: &Path| -> Result<PathBuf, String> {
+            let to = dir.join(name);
+            fs::copy(up.join(url), &to).map_err(|e| e.to_string())?;
+            Ok(to)
+        };
+        let pdf = app("pdfcraft").unwrap();
+
+        // Wrong checksum: nothing installed.
+        let rel = release(&up, &format!("{}  {{name}}\n", "0".repeat(64)));
+        let e = install_release(pdf, &rel, &bin, fetch).unwrap_err();
+        assert!(e.contains("SHA-256"), "{e}");
+        assert!(!bin.join("pdfcraft-cli").exists());
+
+        // Not listed: refused too.
+        let rel = release(&up, &format!("{}  other\n", "0".repeat(64)));
+        assert!(install_release(pdf, &rel, &bin, fetch).is_err());
+
+        // No SHA256SUMS published: refused.
+        let mut bare = rel.clone();
+        bare.assets.pop();
+        let e = install_release(pdf, &bare, &bin, fetch).unwrap_err();
+        assert!(e.contains("SHA256SUMS"), "{e}");
+
+        // The right one: installed, runnable, and found by the detection.
+        let rel = release(&up, "");
+        let sum = crate::update::sha256_file(&up.join(&rel.assets[0].0)).unwrap();
+        fs::write(up.join("SHA256SUMS"), format!("{sum}  {}\n", rel.assets[0].0)).unwrap();
+        let got = install_release(pdf, &rel, &bin, fetch).unwrap();
+        assert_eq!(got.parent(), Some(bin.as_path()));
+        assert!(runnable(&got) || cfg!(windows));
+        let found = detect_in("", &[bin.clone()], &[]);
+        assert_eq!(of(&found, "pdfcraft").cli.as_ref(), Some(&got));
+
+        // A tag that would escape the temporary folder is refused.
+        let mut evil = rel.clone();
+        evil.tag = "../../x".into();
+        assert!(install_release(pdf, &evil, &bin, fetch).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installs_from_an_archive() {
+        let t = tmp("archive");
+        let (up, bin) = (t.join("release"), t.join("bin"));
+        tool(&t.join("pack/dist"), "deckcraft-cli");
+        fs::create_dir_all(&up).unwrap();
+        let os = match this_os() {
+            Os::Mac => "macos",
+            _ => "linux",
+        };
+        let name = format!("deckcraft-cli-v1.0.0-{os}.tar.gz");
+        let ok = crate::proc::command("tar")
+            .arg("-czf")
+            .arg(up.join(&name))
+            .arg("-C")
+            .arg(t.join("pack"))
+            .arg("dist")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let sum = crate::update::sha256_file(&up.join(&name)).unwrap();
+        fs::write(up.join("SHA256SUMS"), format!("{sum}  {name}\n")).unwrap();
+        let rel = crate::update::Release {
+            tag: "v1.0.0".into(),
+            notes: String::new(),
+            assets: vec![(name.clone(), name), ("SHA256SUMS".into(), "SHA256SUMS".into())],
+        };
+        let fetch = |name: &str, url: &str, dir: &Path| -> Result<PathBuf, String> {
+            let to = dir.join(name);
+            fs::copy(up.join(url), &to).map_err(|e| e.to_string())?;
+            Ok(to)
+        };
+        let got = install_release(app("deckcraft").unwrap(), &rel, &bin, fetch).unwrap();
+        assert_eq!(got, bin.join("deckcraft-cli"));
+        assert!(runnable(&got));
     }
 
     #[cfg(unix)]

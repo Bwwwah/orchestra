@@ -230,26 +230,7 @@ fn install_to(target: &Path, repo: &str, rel: &Release) -> Result<PathBuf, Strin
     }
     // Unpack.
     let out = tmp.join("x");
-    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let (f, o) = (file.display().to_string(), out.display().to_string());
-    if name.ends_with(".tar.gz") {
-        run("tar", &["-xzf", &f, "-C", &o], None)?;
-    } else if cfg!(target_os = "macos") {
-        run("ditto", &["-x", "-k", &f, &o], None)?;
-    } else if cfg!(windows) {
-        let (f, o) = (ps_quote(&f), ps_quote(&o));
-        run(
-            "powershell",
-            &[
-                "-NoProfile",
-                "-Command",
-                &format!("Expand-Archive -Force -LiteralPath {f} -DestinationPath {o}"),
-            ],
-            None,
-        )?;
-    } else {
-        run("unzip", &["-q", "-o", &f, "-d", &o], None)?;
-    }
+    unpack(&file, &name, &out)?;
     let new = find(&out, |p| {
         let n = p
             .file_name()
@@ -355,8 +336,44 @@ fn install_to(target: &Path, repo: &str, rel: &Release) -> Result<PathBuf, Strin
     Ok(target)
 }
 
+/// Unpack the archive `file` (named `name`: .tar.gz / .tgz, else .zip) into `out`.
+pub(crate) fn unpack(file: &Path, name: &str, out: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let (f, o) = (file.display().to_string(), out.display().to_string());
+    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        run("tar", &["-xzf", &f, "-C", &o], None)?;
+    } else if cfg!(target_os = "macos") {
+        run("ditto", &["-x", "-k", &f, &o], None)?;
+    } else if cfg!(windows) {
+        let (f, o) = (ps_quote(&f), ps_quote(&o));
+        run(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                &format!("Expand-Archive -Force -LiteralPath {f} -DestinationPath {o}"),
+            ],
+            None,
+        )?;
+    } else {
+        run("unzip", &["-q", "-o", &f, "-d", &o], None)?;
+    }
+    Ok(())
+}
+
+/// Remove macOS's quarantine mark from a downloaded program (nothing elsewhere).
+pub(crate) fn unquarantine(p: &Path) {
+    if cfg!(target_os = "macos") {
+        let _ = run(
+            "xattr",
+            &["-dr", "com.apple.quarantine", &p.display().to_string()],
+            None,
+        );
+    }
+}
+
 /// Download one file of the release into `dir`: gh for a private repository, curl otherwise.
-fn fetch(repo: &str, rel: &Release, name: &str, url: &str, dir: &Path) -> Result<PathBuf, String> {
+pub(crate) fn fetch(repo: &str, rel: &Release, name: &str, url: &str, dir: &Path) -> Result<PathBuf, String> {
     let file = dir.join(name);
     let got = if gh_ready() {
         run(
@@ -392,7 +409,7 @@ fn fetch(repo: &str, rel: &Release, name: &str, url: &str, dir: &Path) -> Result
 
 /// A release tag or file name that is safe as a path component and a command argument:
 /// [A-Za-z0-9._-] only, not starting with "-" or ".", at most 128 characters.
-fn safe_name(s: &str) -> bool {
+pub(crate) fn safe_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && !s.starts_with(['-', '.'])
@@ -411,7 +428,7 @@ fn expected_sha256(text: &str) -> Option<String> {
     (h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
@@ -473,7 +490,7 @@ fn signature_allows(current: Option<&str>, new: Option<&str>) -> bool {
     }
 }
 
-fn find(dir: &Path, ok: impl Fn(&Path) -> bool + Copy) -> Option<PathBuf> {
+pub(crate) fn find(dir: &Path, ok: impl Fn(&Path) -> bool + Copy) -> Option<PathBuf> {
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let p = e.path();
         if ok(&p) {

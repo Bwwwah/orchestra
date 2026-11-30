@@ -1,0 +1,147 @@
+//! Settings › AI › Crafting Apps: which tools are on this computer, and an « Installer » button
+//! for a missing one (downloaded from the app's GitHub releases, checked against SHA256SUMS).
+
+use super::*;
+use crate::craft::{self, CraftApp, Found};
+use std::sync::{Arc, Mutex};
+
+type Slot<T> = Arc<Mutex<Option<T>>>;
+
+#[derive(Default)]
+pub struct CraftUi {
+    /// What was found, once the detection came back.
+    found: Option<Vec<Found>>,
+    detect: Slot<Vec<Found>>,
+    detecting: bool,
+    /// The apps whose tool is being installed.
+    installing: Vec<&'static str>,
+    installed: Slot<Vec<(CraftApp, Result<std::path::PathBuf, String>)>>,
+}
+
+impl NotesApp {
+    fn craft_detect(&mut self, ctx: &egui::Context) {
+        if self.craft.detecting {
+            return;
+        }
+        self.craft.detecting = true;
+        let (slot, c) = (self.craft.detect.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            *slot.lock_or_recover() = Some(craft::detect());
+            c.request_repaint();
+        });
+    }
+
+    fn craft_install(&mut self, app: CraftApp, ctx: &egui::Context) {
+        if self.craft.installing.contains(&app.id) {
+            return;
+        }
+        self.craft.installing.push(app.id);
+        let (slot, c) = (self.craft.installed.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = craft::install(app);
+            slot.lock_or_recover().get_or_insert_with(Vec::new).push((app, r));
+            c.request_repaint();
+        });
+    }
+
+    /// Collect what the threads brought back.
+    fn craft_collect(&mut self, ctx: &egui::Context) {
+        if let Some(f) = self.craft.detect.lock_or_recover().take() {
+            self.craft.detecting = false;
+            self.craft.found = Some(f);
+        }
+        let done = self.craft.installed.lock_or_recover().take();
+        for (app, r) in done.unwrap_or_default() {
+            self.craft.installing.retain(|id| *id != app.id);
+            match r {
+                Ok(p) => self.info(crate::trf!(
+                    "{} installé : {}",
+                    "{} installed: {}",
+                    app.cli_name(),
+                    p.display()
+                )),
+                Err(e) => self.fail(crate::trf!(
+                    "Installation de {} impossible : {e}",
+                    "Couldn't install {}: {e}",
+                    app.cli_name()
+                )),
+            }
+            self.craft_detect(ctx);
+        }
+    }
+
+    /// The « Apps Craft » section of Settings › AI.
+    pub(super) fn craft_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &super::settings::Look) {
+        let ctx = ui.ctx().clone();
+        self.craft_collect(&ctx);
+        if self.craft.found.is_none() {
+            self.craft_detect(&ctx);
+        }
+        super::settings::section(ui, crate::tr!("Apps Craft", "Crafting Apps"), t, l);
+        super::settings::row(
+            ui,
+            crate::tr!("Outils des apps Craft", "Crafting Apps tools"),
+            crate::tr!(
+                "WordCraft, DeckCraft, GridCraft, PdfCraft… ont chacune un outil en ligne de commande dont le serveur MCP permet à une IA d'écrire des documents, des présentations, des tableurs ou des PDF. Un outil manquant s'installe depuis les versions publiées de l'app sur GitHub ; il n'est gardé que si son empreinte SHA-256 est celle du fichier SHA256SUMS de la version.",
+                "WordCraft, DeckCraft, GridCraft, PdfCraft… each have a command-line tool whose MCP server lets an AI write documents, slides, spreadsheets or PDFs. A missing tool is installed from the app's releases on GitHub; it's only kept if its SHA-256 checksum is the one in the release's SHA256SUMS file."
+            ),
+            t,
+            |ui| {
+                if self.craft.detecting {
+                    ui.add(egui::Spinner::new().size(16.0));
+                } else if super::settings::button(ui, crate::tr!("Rechercher", "Look again"), t, l)
+                    .clicked()
+                {
+                    self.craft_detect(&ctx);
+                }
+            },
+        );
+        let Some(found) = self.craft.found.clone() else {
+            return;
+        };
+        // The apps on this computer first: those are the ones worth installing a tool for.
+        let mut found = found;
+        found.sort_by_key(|f| (f.cli.is_none(), f.app_dir.is_none()));
+        let mut install = None;
+        for f in &found {
+            let desc = match (&f.cli, &f.app_dir) {
+                (Some(p), _) => p.display().to_string(),
+                (None, Some(_)) => crate::trf!(
+                    "L'app est là, mais pas son outil {} : installez-le pour que les IA s'en servent.",
+                    "The app is here, but not its {} tool: install it for the AIs to use it.",
+                    f.app.cli_name()
+                ),
+                (None, None) => crate::trf!(
+                    "{} absent.",
+                    "{} not found.",
+                    f.app.cli_name()
+                ),
+            };
+            super::settings::row(ui, f.app.label, &desc, t, |ui| {
+                if f.cli.is_some() {
+                    ui.label(
+                        RichText::new(crate::tr!("Installé", "Installed"))
+                            .size(13.0)
+                            .color(t.tertiary),
+                    );
+                } else if self.craft.installing.contains(&f.app.id) {
+                    ui.add(egui::Spinner::new().size(16.0));
+                } else if super::settings::button(ui, crate::tr!("Installer", "Install"), t, l)
+                    .on_hover_text(crate::trf!(
+                        "Télécharge {} depuis github.com/{}, vérifie son empreinte SHA-256 et le range dans {}.",
+                        "Downloads {} from github.com/{}, checks its SHA-256 checksum and puts it in {}.",
+                        f.app.cli_name(),
+                        craft::repo(f.app),
+                        craft::own_bin_dir().display()
+                    ))
+                    .clicked()
+                {
+                    install = Some(f.app);
+                }
+            });
+        }
+        if let Some(app) = install {
+            self.craft_install(app, &ctx);
+        }
+    }
+}

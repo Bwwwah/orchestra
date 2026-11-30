@@ -147,6 +147,7 @@ pub struct NotesApp {
     ais: ai_ui::Ais,
     orch: orch_ui::Orch,
     upd: update_ui::Upd,
+    craft: craft_ui::CraftUi,
     versions: versions::Versions,
     /// Last look at the projects' documentation files.
     docs_checked: Option<Instant>,
@@ -280,6 +281,7 @@ impl NotesApp {
             ais: Default::default(),
             orch: Default::default(),
             upd: Default::default(),
+            craft: Default::default(),
             versions: Default::default(),
             docs_checked: None,
             reviews: HashMap::new(),
@@ -3206,6 +3208,7 @@ mod ai_ui;
 mod chrome;
 mod comments_ui;
 mod conductor;
+mod craft_ui;
 mod first_run;
 mod live_ui;
 mod members_ui;
