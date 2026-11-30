@@ -2333,6 +2333,10 @@ pub struct Reader {
     /// The pictures the Crafting Apps sent back, not yet kept (`previews::save`). Claude
     /// Code only: the other AIs' session files aren't read for them.
     pub previews: Vec<crate::previews::Image>,
+    /// What the AI did, each action with its risk, over the whole session. Read from the
+    /// tool calls of Claude Code, Codex and Mistral Vibe's older sessions; Vibe 3's public
+    /// state and Antigravity don't give theirs.
+    pub risks: crate::risk::Log,
 }
 
 impl Reader {
@@ -2419,7 +2423,7 @@ impl Reader {
         }
         let Some(path) = self.path.clone() else { return };
         if !agent.appends() {
-            self.poll_document(agent, &path);
+            self.poll_document(agent, &path, cwd);
             return;
         }
         let Ok(mut f) = std::fs::File::open(&path) else {
@@ -2455,7 +2459,7 @@ impl Reader {
             };
             self.records += 1;
             if agent == Agent::Codex {
-                self.codex_record(&v);
+                self.codex_record(&v, cwd);
                 continue;
             }
             match v["type"].as_str() {
@@ -2495,6 +2499,12 @@ impl Reader {
                         .unwrap_or_default();
                     for c in m["content"].as_array().into_iter().flatten() {
                         if c["type"] == "tool_use"
+                            && let Some(id) = c["id"].as_str()
+                            && let Some(name) = c["name"].as_str()
+                        {
+                            self.act(id, name, &c["input"], cwd);
+                        }
+                        if c["type"] == "tool_use"
                             && let Some(app) = c["name"].as_str().and_then(crate::previews::craft_app_of)
                             && let Some(id) = c["id"].as_str()
                             // Not again when the file is read again from the start.
@@ -2522,6 +2532,9 @@ impl Reader {
                         let Some(id) = c["tool_use_id"].as_str() else {
                             continue;
                         };
+                        if c["is_error"].as_bool() == Some(true) {
+                            self.risks.failed(id);
+                        }
                         if let Some(app) = self.craft_calls.remove(id) {
                             self.seen.insert(format!("preview:{id}"));
                             self.previews.extend(
@@ -2537,9 +2550,39 @@ impl Reader {
         }
     }
 
+    /// Rate a tool call of the session, once: a file read again from the start, or a
+    /// document rewritten after each message, shows it again. A call without an id can't be
+    /// told apart from another: it counts each time it is read.
+    fn act(&mut self, id: &str, tool: &str, input: &Value, cwd: &Path) {
+        if id.is_empty() || self.seen.insert(format!("risk:{id}")) {
+            self.risks.add(id, tool, input, cwd);
+        }
+    }
+
+    /// A tool call of Codex or Mistral Vibe, its arguments given as JSON text.
+    fn act_with_text(&mut self, id: &str, tool: &str, arguments: &Value, cwd: &Path) {
+        let parsed = arguments.as_str().and_then(|a| serde_json::from_str::<Value>(a).ok());
+        self.act(id, tool, parsed.as_ref().unwrap_or(arguments), cwd);
+    }
+
     /// One record of a Codex session (`{"type": …, "payload": {…}}`).
-    fn codex_record(&mut self, v: &Value) {
+    fn codex_record(&mut self, v: &Value, cwd: &Path) {
         let p = &v["payload"];
+        if v["type"] == "response_item" {
+            let id = p["call_id"].as_str().unwrap_or("");
+            let name = p["name"].as_str().unwrap_or("");
+            match p["type"].as_str() {
+                Some("function_call") if !name.is_empty() => {
+                    self.act_with_text(id, name, &p["arguments"], cwd)
+                }
+                Some("custom_tool_call") if !name.is_empty() => self.act(id, name, &p["input"], cwd),
+                Some("local_shell_call") => self.act(id, "local_shell", &p["action"], cwd),
+                Some("web_search_call") => {
+                    self.act(p["id"].as_str().unwrap_or(""), "web_search", &p["action"], cwd)
+                }
+                _ => {}
+            }
+        }
         match (v["type"].as_str(), p["type"].as_str()) {
             (Some("event_msg"), Some("token_count")) => {
                 // Totals of the session so far; cached input is not billed in full.
@@ -2596,7 +2639,7 @@ impl Reader {
 
     /// A session written as one JSON document, rewritten after each message (Vibe):
     /// read again whole whenever it changes.
-    fn poll_document(&mut self, agent: Agent, path: &Path) {
+    fn poll_document(&mut self, agent: Agent, path: &Path, cwd: &Path) {
         let Ok(meta) = std::fs::metadata(path) else { return };
         let stamp = meta
             .modified()
@@ -2629,6 +2672,13 @@ impl Reader {
                         Some("assistant") => {
                             let text = content_text(&m["content"]);
                             let calls = m["tool_calls"].as_array().is_some_and(|a| !a.is_empty());
+                            for c in m["tool_calls"].as_array().into_iter().flatten() {
+                                let f = &c["function"];
+                                if let Some(name) = f["name"].as_str() {
+                                    let id = c["id"].as_str().unwrap_or("");
+                                    self.act_with_text(id, name, &f["arguments"], cwd);
+                                }
+                            }
                             if !text.trim().is_empty() {
                                 self.last_text = text.clone();
                             }
@@ -5476,6 +5526,68 @@ mod tests {
         std::fs::write(&f, shorter).unwrap();
         r.poll(Agent::ClaudeCode, &dir, std::time::SystemTime::UNIX_EPOCH);
         assert!(r.previews.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Each tool call of the session file is rated once, even when the file is read again;
+    /// a call that came back with an error is marked.
+    #[test]
+    fn reader_rates_each_action_once() {
+        use crate::risk::Kind;
+        let dir = std::env::temp_dir().join(format!("orch-risk-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let since = std::time::SystemTime::UNIX_EPOCH;
+        let seen = |r: &Reader| -> Vec<(Kind, u8, bool)> {
+            r.risks.actions.iter().map(|a| (a.risk.kind, a.risk.score, a.failed)).collect()
+        };
+        let lines = |v: &[Value]| v.iter().map(|v| format!("{v}\n")).collect::<String>();
+
+        let f = dir.join("claude.jsonl");
+        let call = |id: &str, command: &str| {
+            serde_json::json!({"type": "assistant", "message": {"id": "m1", "content": [
+                {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}})
+        };
+        let result = |id: &str, error: bool| {
+            serde_json::json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "is_error": error}]}})
+        };
+        // The same message id on both lines, as Claude Code writes one line per block.
+        let text = lines(&[call("a", "ls"), call("b", "git push"), result("a", false), result("b", true)]);
+        std::fs::write(&f, &text).unwrap();
+        let mut r = Reader { path: Some(f.clone()), ..Default::default() };
+        r.poll(Agent::ClaudeCode, &dir, since);
+        let expected = [(Kind::Read, 1, false), (Kind::Push, 4, true)];
+        assert_eq!(seen(&r), expected);
+        std::fs::write(&f, text.replacen("\"is_error\":false", "\"is_error\":0", 1)).unwrap();
+        r.poll(Agent::ClaudeCode, &dir, since);
+        assert_eq!(seen(&r), expected);
+
+        let f = dir.join("codex.jsonl");
+        let item = |payload: Value| serde_json::json!({"type": "response_item", "payload": payload});
+        std::fs::write(&f, lines(&[
+            item(serde_json::json!({"type": "function_call", "name": "exec_command", "call_id": "1",
+                "arguments": "{\"cmd\":\"rm -rf build\"}"})),
+            item(serde_json::json!({"type": "custom_tool_call", "name": "apply_patch", "call_id": "2",
+                "input": "*** Begin Patch\n*** Add File: a.rs\n*** End Patch"})),
+            item(serde_json::json!({"type": "local_shell_call", "call_id": "3",
+                "action": {"command": ["curl", "https://example.com"]}})),
+        ])).unwrap();
+        let mut r = Reader { path: Some(f), ..Default::default() };
+        r.poll(Agent::Codex, &dir, since);
+        assert_eq!(seen(&r), [(Kind::Delete, 4, false), (Kind::Write, 2, false), (Kind::Network, 3, false)]);
+
+        let f = dir.join("session_1.json");
+        let calls = serde_json::json!([{"id": "1", "function": {"name": "bash",
+            "arguments": "{\"command\":\"git push -f\"}"}}]);
+        let mut messages = vec![serde_json::json!({"role": "assistant", "content": "", "tool_calls": calls})];
+        let write = |m: &[Value]| std::fs::write(&f, serde_json::json!({"messages": m}).to_string()).unwrap();
+        write(&messages);
+        let mut r = Reader { path: Some(f.clone()), ..Default::default() };
+        r.poll(Agent::Vibe, &dir, since);
+        messages.push(serde_json::json!({"role": "tool", "content": "ok"}));
+        write(&messages);
+        r.poll(Agent::Vibe, &dir, since);
+        assert_eq!(seen(&r), [(Kind::Push, 5, false)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

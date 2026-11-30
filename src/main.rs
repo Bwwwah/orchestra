@@ -36,6 +36,9 @@ mod proxy;
 mod project;
 mod review;
 mod richtext;
+// Filled during sessions, not read yet: the session report comes next.
+#[allow(dead_code)]
+mod risk;
 mod rtk_stats;
 mod screen;
 mod secret;
