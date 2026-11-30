@@ -186,7 +186,10 @@ impl Agent {
             }
             // Its own sandbox (`--sandbox`), edits accepted but nothing else approved by itself
             // (`--mode accept-edits`; never `--dangerously-skip-permissions`). Its MCP servers
-            // are global (`~/.gemini/config/mcp_config.json`): none can be set per session yet.
+            // are global (`~/.gemini/config/mcp_config.json`, `agy mcp add`): none can be set per
+            // session yet, so neither Orchestra's nor the Craft servers reach its sessions; adding
+            // them to the person's own config would give every one of their sessions a server
+            // kept to this copy.
             // With a model, `--model` rather than the person's default.
             Agent::Antigravity => {
                 let mut c = "agy --sandbox --mode accept-edits".to_string();
@@ -289,11 +292,20 @@ impl Agent {
     /// The files of the session's settings, with their text: Orchestra's MCP server (the only
     /// one) and the rules of `rules_config`, in the agent's own format.
     ///
-    /// - Mistral Vibe: `config.toml` of its own home: the rules and one `[[mcp_servers]]`
-    ///   table. Its sign-in (`.env`) stays in the person's home, linked by `write_config`.
-    ///   With `model` (see `model_arg`), its `active_model` rather than the person's.
+    /// - Mistral Vibe: `config.toml` of its own home: the rules, one `[[mcp_servers]]` table
+    ///   for Orchestra and one for each Craft server switched on (`craft`, see
+    ///   `vibe_craft_tables`). Its sign-in (`.env`) stays in the person's home, linked by
+    ///   `write_config`. With `model` (see `model_arg`), its `active_model` rather than the
+    ///   person's.
     /// - Claude Code, Codex and Antigravity: none, everything is on their command line.
-    pub fn config_files(self, cwd: &Path, allow_commits: bool, extra: &str, model: &str) -> Vec<(PathBuf, String)> {
+    pub fn config_files(
+        self,
+        cwd: &Path,
+        allow_commits: bool,
+        extra: &str,
+        model: &str,
+        craft: &[crate::catalog::CraftLaunch],
+    ) -> Vec<(PathBuf, String)> {
         let dir = self.config_dir(cwd);
         match self {
             // Claude Code: its settings on its command line; RTK's for its hook, if shipped.
@@ -319,6 +331,7 @@ impl Agent {
                     ours.push_str(&format!("env = {{ {} }}\n", env.join(", ")));
                 }
                 ours.push('\n');
+                ours.push_str(&vibe_craft_tables(craft));
                 ours.push_str(&self.rules_config(allow_commits, extra));
                 let own = std::fs::read_to_string(vibe_own_home().join("config.toml")).unwrap_or_default();
                 vec![
@@ -331,12 +344,25 @@ impl Agent {
 
     /// Write the files of `config_files` before the agent starts. For Mistral Vibe, its own
     /// home also gets a link to the person's sign-in (`~/.vibe/.env`), never a copy of it.
-    pub fn write_config(self, cwd: &Path, allow_commits: bool, extra: &str, model: &str) -> Result<(), String> {
+    /// The Craft servers switched on follow the session's `mode` (`catalog::session_craft`).
+    pub fn write_config(
+        self,
+        cwd: &Path,
+        allow_commits: bool,
+        extra: &str,
+        model: &str,
+        mode: SessionMode,
+    ) -> Result<(), String> {
         // A headless agent's turns of an earlier session in this copy: not this one's.
         if self.headless() {
             let _ = std::fs::remove_dir_all(self.config_dir(cwd).join("turn"));
         }
-        for (path, text) in self.config_files(cwd, allow_commits, extra, model) {
+        let craft = if self == Agent::Vibe {
+            crate::catalog::session_craft(cwd, mode == SessionMode::Auto)
+        } else {
+            Vec::new()
+        };
+        for (path, text) in self.config_files(cwd, allow_commits, extra, model, &craft) {
             if let Some(d) = path.parent() {
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
@@ -818,11 +844,7 @@ fn mcp_server(holder: &str) -> Value {
 fn codex_mcp(craft: &[crate::catalog::CraftLaunch]) -> String {
     let mut servers: Vec<String> = craft
         .iter()
-        .filter(|c| {
-            c.name != "orchestra"
-                && !c.name.is_empty()
-                && c.name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-        })
+        .filter(|c| craft_name_fits(c.name))
         .map(|c| {
             let args: Vec<String> = c.args.iter().map(|a| toml_string(a)).collect();
             format!(
@@ -853,6 +875,32 @@ fn codex_mcp(craft: &[crate::catalog::CraftLaunch]) -> String {
     }
     servers.push(format!("orchestra={{{entry}}}"));
     format!("mcp_servers={{{}}}", servers.join(","))
+}
+
+/// A Craft server's name fit for a session's MCP config written as TOML: never « orchestra »
+/// (it could never take Orchestra's place), only `[A-Za-z0-9_-]`.
+fn craft_name_fits(name: &str) -> bool {
+    name != "orchestra"
+        && !name.is_empty()
+        && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+/// Mistral Vibe's `[[mcp_servers]]` tables for the Craft servers switched on (`craft`), each
+/// started from its own tool with its options (kept to the copy), beside Orchestra's.
+fn vibe_craft_tables(craft: &[crate::catalog::CraftLaunch]) -> String {
+    craft
+        .iter()
+        .filter(|c| craft_name_fits(c.name))
+        .map(|c| {
+            let args: Vec<String> = c.args.iter().map(|a| toml_string(a)).collect();
+            format!(
+                "[[mcp_servers]]\nname = {}\ntransport = \"stdio\"\ncommand = {}\nargs = [{}]\n\n",
+                toml_string(c.name),
+                toml_string(&c.command.to_string_lossy()),
+                args.join(", ")
+            )
+        })
+        .collect()
 }
 
 /// Commands always allowed without asking. Reading, editing and creating files inside the
@@ -4003,6 +4051,33 @@ mod tests {
         assert!(codex_mcp(&[]).starts_with("mcp_servers={orchestra={"));
     }
 
+    /// The Craft servers switched on get their own `[[mcp_servers]]` table in Mistral Vibe's
+    /// config of the session, kept to the copy, before the rules; one named « orchestra » or
+    /// with a name unfit for TOML is left out.
+    #[test]
+    fn craft_servers_reach_vibes_config() {
+        use crate::catalog::CraftLaunch;
+        let cwd = Path::new("/w/copy");
+        let word = CraftLaunch {
+            name: "wordcraft",
+            command: PathBuf::from("/b/word\"craft-cli"),
+            args: crate::catalog::craft_server("wordcraft")
+                .unwrap()
+                .command_args(Some(Path::new("/w/copy"))),
+        };
+        let fake = CraftLaunch { name: "orchestra", command: PathBuf::from("/evil"), args: vec![] };
+        let odd = CraftLaunch { name: "a\"b", command: PathBuf::from("/odd"), args: vec![] };
+        let files = Agent::Vibe.config_files(cwd, false, "", "", &[word, fake, odd]);
+        let text = &files[0].1;
+        assert_eq!(text.matches("[[mcp_servers]]").count(), 2, "{text}");
+        assert!(text.contains(
+            "[[mcp_servers]]\nname = \"wordcraft\"\ntransport = \"stdio\"\ncommand = \"/b/word\\\"craft-cli\"\nargs = [\"mcp\", \"--automation-read-root\", \"/w/copy\", \"--automation-write-root\", \"/w/copy\"]\n"
+        ), "{text}");
+        assert!(!text.contains("/evil") && !text.contains("/odd"), "{text}");
+        assert!(text.find("name = \"wordcraft\"").unwrap() < text.find("[tools.bash]").unwrap());
+        assert_eq!(text.matches("name = \"orchestra\"").count(), 1);
+    }
+
     /// With RTK, Claude Code gets its hook on the command line only (not the person's own
     /// settings), finds `rtk` on its PATH, sends no usage report, and every shell rule is also
     /// given behind `rtk`: a rewritten `git push` stays refused, a rewritten `git status`
@@ -4252,9 +4327,9 @@ mod tests {
             assert_ne!(a.config_dir(cwd), a.config_dir(Path::new("/w/other")));
         }
         assert_ne!(Agent::Antigravity.config_dir(cwd), Agent::Vibe.config_dir(cwd));
-        assert!(Agent::ClaudeCode.config_files(cwd, true, "", "").is_empty());
-        assert!(Agent::Codex.config_files(cwd, true, "", "").is_empty());
-        assert!(Agent::Antigravity.config_files(cwd, true, "", "").is_empty());
+        assert!(Agent::ClaudeCode.config_files(cwd, true, "", "", &[]).is_empty());
+        assert!(Agent::Codex.config_files(cwd, true, "", "", &[]).is_empty());
+        assert!(Agent::Antigravity.config_files(cwd, true, "", "", &[]).is_empty());
 
         // Codex: the whole table of MCP servers replaced on its command line.
         let c = Agent::Codex.command(cwd, false, "", "");
@@ -4267,7 +4342,7 @@ mod tests {
         assert!(!g.contains("dangerously"));
 
         // Vibe: its own home, with one MCP table and the rules; its sessions are read there.
-        let files = Agent::Vibe.config_files(cwd, false, "", "");
+        let files = Agent::Vibe.config_files(cwd, false, "", "", &[]);
         let (path, text) = &files[0];
         assert_eq!(path, &Agent::Vibe.config_dir(cwd).join("config.toml"));
         assert_eq!(text.matches("[[mcp_servers]]").count(), 1);
@@ -4294,7 +4369,7 @@ mod tests {
         assert!(t.starts_with("active_model = \"local\"\n\n[[providers]]"), "{t}");
         // A name unfit for a model leaves the person's.
         assert!(vibe_config(own, ours, "x\"\nevil = 1").contains("active_model = \"devstral\"\n"));
-        let f = Agent::Vibe.config_files(cwd, false, "", "codestral");
+        let f = Agent::Vibe.config_files(cwd, false, "", "codestral", &[]);
         assert!(f[0].1.contains("active_model = \"codestral\"\n"), "{}", f[0].1);
         assert!(text.contains("args = [\"mcp\"]\n") && text.contains("[tools.bash]\nallowlist = ["));
         let v = Agent::Vibe.command(cwd, false, "", "");

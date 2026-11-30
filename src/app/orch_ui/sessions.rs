@@ -370,7 +370,7 @@ impl NotesApp {
         let commits = commits && code && !copy.branch.is_empty();
         let o = &self.ws.settings.orch;
         let cwd = std::path::Path::new(&copy.worktree);
-        agent.write_config(cwd, commits, &o.extra_tools, model)?;
+        agent.write_config(cwd, commits, &o.extra_tools, model, pr.session_mode())?;
         // A model the person imposed wins over the economy slider: it picks neither the model
         // (above) nor a thinking level, which stays the AI's own.
         let saving = if imposed.is_some() {
