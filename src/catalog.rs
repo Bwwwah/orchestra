@@ -592,6 +592,81 @@ pub fn imposed(
     imposed_from(step, project, agent, &lists)
 }
 
+// ---------------------------------------------------------------------------------------------
+// The MCP servers of the Crafting Apps (`crate::craft`), described once: every place that hands
+// them to an AI (Claude Code, Codex, Vibe, Antigravity; autonomous sessions and manual
+// terminals) reads its command, folder options and limits from here.
+
+/// How one Crafting App's MCP server is started, and what it can reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CraftServer {
+    pub app: crate::craft::CraftApp,
+    /// The arguments after the tool (`wordcraft-cli mcp`).
+    pub args: &'static [&'static str],
+    /// The server takes `--automation-read-root` and `--automation-write-root`: it can be kept
+    /// to one folder (the session's copy). Without them it reads and writes wherever the
+    /// person's account can, so it is only offered in auto mode, with a warning.
+    pub confined: bool,
+}
+
+/// The option keeping a server's reading to one folder.
+pub const CRAFT_READ_ROOT: &str = "--automation-read-root";
+/// The option keeping a server's writing to one folder.
+pub const CRAFT_WRITE_ROOT: &str = "--automation-write-root";
+
+/// The apps whose server takes no folder limit.
+const CRAFT_UNCONFINED: &[&str] = &["gridcraft", "cadcraft", "lightcraft"];
+
+impl CraftServer {
+    /// The server's name in an AI's MCP config: the app's id. Its tools are then named
+    /// `mcp__<id>__<tool>` by Claude Code.
+    pub fn name(&self) -> &'static str {
+        self.app.id
+    }
+
+    /// The prefix of its tools' names in Claude Code, for the list of allowed tools.
+    pub fn tool_prefix(&self) -> String {
+        format!("mcp__{}__", self.app.id)
+    }
+
+    /// The arguments to start it with `cli`: `mcp`, then, when it is confined and a folder is
+    /// given, that folder as the only one it may read and write.
+    pub fn command_args(&self, root: Option<&std::path::Path>) -> Vec<String> {
+        let mut v: Vec<String> = self.args.iter().map(|a| a.to_string()).collect();
+        if let (true, Some(r)) = (self.confined, root) {
+            let r = r.to_string_lossy().into_owned();
+            v.extend([CRAFT_READ_ROOT.into(), r.clone(), CRAFT_WRITE_ROOT.into(), r]);
+        }
+        v
+    }
+
+    /// What it can reach, in a few French words, shown with its switch and in warnings.
+    pub fn limit(&self) -> &'static str {
+        if self.confined {
+            "limitée au dossier de la copie"
+        } else {
+            "sans limite de dossier : réservée au mode auto"
+        }
+    }
+}
+
+/// Every Crafting App's server, in the order of `craft::APPS`.
+pub fn craft_servers() -> Vec<CraftServer> {
+    crate::craft::APPS
+        .iter()
+        .map(|&app| CraftServer {
+            app,
+            args: &["mcp"],
+            confined: !CRAFT_UNCONFINED.contains(&app.id),
+        })
+        .collect()
+}
+
+/// The server of the app of this id.
+pub fn craft_server(id: &str) -> Option<CraftServer> {
+    craft_servers().into_iter().find(|s| s.app.id == id)
+}
+
 /// A name safe on a command line and in a TOML string: no space, quote or shell sign.
 fn plain(s: &str) -> bool {
     !s.is_empty()
@@ -878,6 +953,44 @@ mod tests {
         // A name no list knows is kept (a newer model); one unsafe on a command line isn't.
         assert_eq!(got("claude-opus-9", "", cc).unwrap().model, "claude-opus-9");
         assert_eq!(got("opus; rm -rf ~", "sonnet", cc).unwrap().model, "sonnet");
+    }
+
+    #[test]
+    fn every_craft_app_has_one_server_and_only_three_are_unconfined() {
+        let all = craft_servers();
+        assert_eq!(all.len(), crate::craft::APPS.len());
+        for (s, a) in all.iter().zip(crate::craft::APPS.iter()) {
+            assert_eq!(s.app, *a);
+            assert_eq!(s.args, ["mcp"]);
+            assert!(plain(s.name()));
+        }
+        let mut open: Vec<&str> = all.iter().filter(|s| !s.confined).map(|s| s.name()).collect();
+        open.sort();
+        assert_eq!(open, ["cadcraft", "gridcraft", "lightcraft"]);
+        assert!(craft_server("nope").is_none());
+        assert_eq!(craft_server("wordcraft").unwrap().tool_prefix(), "mcp__wordcraft__");
+    }
+
+    #[test]
+    fn a_confined_craft_server_is_kept_to_the_copy() {
+        let root = std::path::Path::new("/tmp/copie du projet");
+        let word = craft_server("wordcraft").unwrap();
+        assert_eq!(
+            word.command_args(Some(root)),
+            [
+                "mcp",
+                "--automation-read-root",
+                "/tmp/copie du projet",
+                "--automation-write-root",
+                "/tmp/copie du projet"
+            ]
+        );
+        assert_eq!(word.command_args(None), ["mcp"]);
+        assert!(word.limit().contains("copie"));
+        // An app without folder options never gets them.
+        let grid = craft_server("gridcraft").unwrap();
+        assert_eq!(grid.command_args(Some(root)), ["mcp"]);
+        assert!(grid.limit().contains("mode auto"));
     }
 
     #[test]
