@@ -845,6 +845,25 @@ fn is_daily_title(t: &str) -> bool {
     t == "Bilan de la journée" || t == "Daily summary"
 }
 
+/// The title a project's lessons page is given.
+fn lessons_title() -> &'static str {
+    crate::tr!("Leçons", "Lessons")
+}
+
+/// The title of a lessons page, in either language.
+fn is_lessons_title(t: &str) -> bool {
+    t == "Leçons" || t == "Lessons"
+}
+
+/// A lesson's words, without case, punctuation or styles: what tells two lessons apart.
+fn lesson_key(text: &str) -> String {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The steps a session report lists under « Étapes terminées » (« aucune » left out).
 fn finished_steps(report: &Page) -> Vec<String> {
     let heading = |k: BlockKind| {
@@ -2261,6 +2280,70 @@ Cmd/Ctrl+P or K to search all pages.").into();
         id
     }
 
+    /// The « Leçons » page of `project`: the one the project remembers (renamed or not), else
+    /// its sub-page of that name (one the person made). Only ever a page of the project
+    /// itself, whatever a shared copy says: never another of our pages.
+    pub fn lessons_page(&self, project: &str) -> Option<String> {
+        let kept = &self.page(project)?.project.as_ref()?.lessons_page;
+        let pages = self.children(Some(project));
+        pages
+            .iter()
+            .find(|p| p.id == *kept)
+            .or_else(|| {
+                pages
+                    .iter()
+                    .find(|p| p.database.is_none() && is_lessons_title(&p.title))
+            })
+            .map(|p| p.id.clone())
+    }
+
+    /// Add a session's lessons to the project's « Leçons » page, created when missing. Those
+    /// already written there are left out, and what the person wrote stays as it is. Returns
+    /// how many were added.
+    pub fn keep_lessons(&mut self, project: &str, lessons: &[String]) -> usize {
+        if self.page(project).is_none_or(|p| p.project.is_none()) {
+            return 0;
+        }
+        let found = self.lessons_page(project);
+        let mut seen: Vec<String> = found
+            .as_deref()
+            .and_then(|id| self.page(id))
+            .map(|p| p.blocks.iter().map(|b| lesson_key(&b.text)).collect())
+            .unwrap_or_default();
+        let mut new = vec![];
+        for lesson in lessons {
+            let key = lesson_key(lesson);
+            if !key.is_empty() && !seen.contains(&key) {
+                seen.push(key);
+                new.push(Block::new(BlockKind::Bullet, lesson.as_str()));
+            }
+        }
+        let added = new.len();
+        if added == 0 {
+            return 0;
+        }
+        let id = found.unwrap_or_else(|| {
+            let id = self.create_page(lessons_title(), Some(project.to_string()));
+            if let Some(p) = self.page_mut(&id) {
+                p.icon = "💡".into();
+                p.blocks.clear();
+            }
+            id
+        });
+        if let Some(p) = self.page_mut(&id) {
+            p.blocks.extend(new);
+            p.touch();
+        }
+        if let Some(p) = self.page_mut(project)
+            && let Some(pr) = p.project.as_mut()
+            && pr.lessons_page != id
+        {
+            pr.lessons_page = id;
+            p.touch();
+        }
+        added
+    }
+
     /// Put page `id` just before (or, with `after`, just after) page `target` in the order
     /// pages are listed (the sidebar lists the pages of one level in the workspace's order).
     /// False when nothing moved.
@@ -2420,6 +2503,55 @@ mod tests {
         assert!(!s.craft_enabled("wordcraft"));
         let json = serde_json::to_string(&s).unwrap();
         assert!(!json.contains("craft_on"), "nothing written when all are off");
+    }
+
+    #[test]
+    fn lessons_go_to_the_project_page_the_person_may_edit() {
+        let mut ws = super::Workspace::default();
+        let id = ws.create_page("Appli", None);
+        ws.page_mut(&id).unwrap().project = Some(Default::default());
+        assert_eq!(ws.keep_lessons(&id, &[]), 0);
+        assert!(ws.lessons_page(&id).is_none(), "no empty page");
+
+        let first = ["Compiler avec `cargo build`.".to_string()];
+        assert_eq!(ws.keep_lessons(&id, &first), 1);
+        let page = ws.lessons_page(&id).unwrap();
+        let p = ws.page(&page).unwrap();
+        assert_eq!(p.parent.as_deref(), Some(id.as_str()));
+        assert_eq!(p.blocks.len(), 1);
+        assert_eq!(p.blocks[0].text, first[0]);
+
+        // The person renames the page and writes in it: it stays the same one, their text
+        // too, and a lesson already there is not written twice.
+        let p = ws.page_mut(&page).unwrap();
+        p.title = "À savoir".into();
+        p.blocks.push(super::Block::new(super::BlockKind::Paragraph, "À moi"));
+        let more = [
+            "compiler avec cargo build".to_string(),
+            "Les tests écrivent dans un dossier temporaire.".to_string(),
+        ];
+        assert_eq!(ws.keep_lessons(&id, &more), 1);
+        assert_eq!(ws.lessons_page(&id), Some(page.clone()));
+        let blocks = &ws.page(&page).unwrap().blocks;
+        let texts: Vec<&str> = blocks.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(texts, [first[0].as_str(), "À moi", more[1].as_str()]);
+
+        // In the trash: a new one at the next lessons.
+        ws.set_trashed(&page, true);
+        assert!(ws.lessons_page(&id).is_none());
+        assert_eq!(ws.keep_lessons(&id, &first), 1);
+        assert_ne!(ws.lessons_page(&id), Some(page));
+
+        // A shared copy naming a page of ours that isn't the project's: left alone.
+        let private = ws.create_page("Journal", None);
+        let new = ws.lessons_page(&id).unwrap();
+        ws.set_trashed(&new, true);
+        ws.page_mut(&id).unwrap().project.as_mut().unwrap().lessons_page = private.clone();
+        assert!(ws.lessons_page(&id).is_none());
+        // A « Leçons » page the person made themselves is taken.
+        let own = ws.create_page("Leçons", Some(id.clone()));
+        assert_eq!(ws.lessons_page(&id), Some(own));
+        assert_eq!(ws.keep_lessons(&private, &first), 0, "not a project");
     }
 
     /// Beyond the most recent days kept, the oldest report days are found, and only days.

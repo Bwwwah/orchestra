@@ -25,6 +25,14 @@ Le compte rendu de l'IA, au bas du rapport, finit par une rubrique **Leçons** :
 durables sur le projet (convention, piège, façon de compiler ou de vérifier), ou « aucune »
 (`auto::summary_prompt`). Une session arrêtée sans compte rendu n'en donne pas.
 
+À la fin de la session, ces leçons sont ajoutées à la page **Leçons** du projet, créée à la
+première (`auto::lessons_of`, `Workspace::keep_lessons`) : 3 au plus par session, sans répéter
+celles qui y sont déjà (casse et ponctuation mises à part). C'est une page ordinaire de la carte
+**Pages** du projet : la personne peut corriger, retirer, ajouter du texte ou la renommer. Une
+leçon retirée peut revenir si une session suivante la redonne mot pour mot. Mise à la corbeille,
+la page est recréée aux leçons suivantes. Dans un projet partagé, elle est partagée comme les
+autres pages du projet.
+
 La branche est **envoyée sur GitHub** (`origin`) après chaque tour qui a produit des commits,
 et en fin de session : on peut suivre le travail sur GitHub pendant qu'il avance. Fusionner
 ou abandonner supprime aussi la branche sur GitHub. Tant que la session n'est ni fusionnée

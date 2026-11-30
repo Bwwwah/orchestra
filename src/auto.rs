@@ -3020,6 +3020,52 @@ pub fn block_reason(text: &str) -> String {
     }
 }
 
+/// The lessons kept from one summary, at most (what `summary_prompt` asks for).
+const LESSONS_PER_SESSION: usize = 3;
+
+/// The longest lesson kept: one sentence.
+const LESSON_MAX: usize = 400;
+
+/// The lessons a session's summary ends with: the list under « Leçons » or « Lessons »,
+/// « aucune » left out.
+pub fn lessons_of(summary: &str) -> Vec<String> {
+    use crate::richtext::{RBlock, clean, one_line_md, parse};
+    let mut out = vec![];
+    let mut inside = false;
+    for block in parse(&clean(&strip_markers(summary), 20_000)) {
+        let title = |t: &str| {
+            let t = t.replace("**", "");
+            let t = t.trim().trim_end_matches(':').trim().to_lowercase();
+            t == "leçons" || t == "lessons"
+        };
+        match block {
+            // Some AIs write the section's name in bold rather than as a heading.
+            RBlock::Heading(_, t) => inside = title(&t),
+            RBlock::Para(t) if title(&t) => inside = true,
+            RBlock::Bullet { text, .. }
+            | RBlock::Numbered { text, .. }
+            | RBlock::Todo { text, .. }
+                if inside && out.len() < LESSONS_PER_SESSION && !says_none(&text) =>
+            {
+                out.push(one_line_md(&text, LESSON_MAX));
+            }
+            RBlock::Bullet { .. } | RBlock::Numbered { .. } | RBlock::Todo { .. } => {}
+            _ => inside = false,
+        }
+    }
+    out
+}
+
+/// « aucune », « none (…) », « … »: a list item that says there is nothing.
+fn says_none(item: &str) -> bool {
+    let head = item.split(['(', '—']).next().unwrap_or(item);
+    let head = head
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    ["", "aucune", "aucun", "none", "aucune leçon", "no lesson", "no lessons"]
+        .contains(&head.as_str())
+}
+
 pub fn strip_markers(text: &str) -> String {
     text.replace("[[CONTINUER]]", "")
         .replace("[[FINI]]", "")
@@ -3609,6 +3655,32 @@ mod tests {
             .unwrap();
         assert!(blockers < lessons);
         assert_eq!(p.rfind("###"), Some(lessons));
+    }
+
+    #[test]
+    fn the_lessons_are_read_from_the_summary() {
+        let s = "### Fait\n- un bouton\n### Blocages\n- aucun\n### Leçons\n- Formater les seuls fichiers touchés.\n\
+                 - Les tests écrivent dans `target/`.\n[[FINI]]";
+        assert_eq!(
+            lessons_of(s),
+            [
+                "Formater les seuls fichiers touchés.",
+                "Les tests écrivent dans `target/`."
+            ]
+        );
+        // The name in bold, numbers, and never more than three.
+        let s = "**Lessons:**\n\n1. a\n2. b\n3. c\n4. d";
+        assert_eq!(lessons_of(s), ["a", "b", "c"]);
+        // What follows the list is not a lesson.
+        let s = "### Leçons\n- a\n\nÀ bientôt.\n\n- à relire";
+        assert_eq!(lessons_of(s), ["a"]);
+        for none in ["- aucune", "- Aucune.", "- (aucune)", "- none (nothing lasting)", "- …"] {
+            assert!(lessons_of(&format!("### Leçons\n{none}")).is_empty(), "{none}");
+        }
+        // A lesson may start with the word.
+        assert_eq!(lessons_of("### Leçons\n- Aucun push ici.").len(), 1);
+        assert!(lessons_of("### Fait\n- tout").is_empty());
+        assert!(lessons_of("").is_empty());
     }
 
     #[test]

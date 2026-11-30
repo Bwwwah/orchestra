@@ -1409,6 +1409,9 @@ impl NotesApp {
         if let Some(x) = self.ws.runs.iter_mut().find(|x| x.id == id) {
             x.report = Some(page.clone());
         }
+        // What the next sessions should know goes to the project's « Leçons » page.
+        self.ws
+            .keep_lessons(&rec.project, &auto::lessons_of(summary));
         let (end_title, text) = end_message(&SessionEnd {
             project: &rec.title,
             why: &why,
