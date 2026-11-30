@@ -549,7 +549,6 @@ impl SessionMode {
 impl Project {
     /// The mode of the project's autonomous sessions, as chosen in its launch settings
     /// (prudent when never chosen).
-    #[allow(dead_code)] // read by the launch of the sessions (auto.rs), next step
     pub fn session_mode(&self) -> SessionMode {
         self.launch.as_ref().map(|l| l.mode).unwrap_or_default()
     }

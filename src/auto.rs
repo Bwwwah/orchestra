@@ -14,6 +14,7 @@
 //! checked on the real programs and their limits are read (`Agent::ready`).
 
 use crate::LockOrRecover;
+use crate::project::SessionMode;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
@@ -155,6 +156,21 @@ impl Agent {
         model: &str,
         saving: crate::model::Saving,
     ) -> String {
+        self.command_mode(cwd, allow_commits, extra, model, saving, SessionMode::Careful)
+    }
+
+    /// `command_saving` in the project's session mode: in « auto », Claude Code decides by
+    /// itself what it runs (`--permission-mode auto`), without Orchestra's lists of commands
+    /// (see `claude_command`). The other AIs keep their prudent command for now.
+    pub fn command_mode(
+        self,
+        cwd: &Path,
+        allow_commits: bool,
+        extra: &str,
+        model: &str,
+        saving: crate::model::Saving,
+        mode: SessionMode,
+    ) -> String {
         match self {
             // Orchestra's MCP server, and only it, on the command line (`codex_command`).
             Agent::Codex => {
@@ -193,9 +209,18 @@ impl Agent {
                 )
             }
             Agent::ClaudeCode => {
-                let (allowed, denied) = permissions(allow_commits, extra);
-                let mut c =
-                    claude_command(&allowed, &denied, rtk_binary().as_deref(), &self.rtk_db(cwd), model);
+                let (allowed, denied) = match mode {
+                    SessionMode::Careful => permissions(allow_commits, extra),
+                    SessionMode::Auto => (Vec::new(), Vec::new()),
+                };
+                let mut c = claude_command(
+                    &allowed,
+                    &denied,
+                    rtk_binary().as_deref(),
+                    &self.rtk_db(cwd),
+                    model,
+                    mode,
+                );
                 if let Some(e) = saving.effort() {
                     c.push_str(" --effort ");
                     c.push_str(e);
@@ -555,18 +580,38 @@ fn git_dirs_for(cwd: &Path, own: &Path, common: &Path) -> Vec<PathBuf> {
 /// in front, or `git push` would become `rtk git push` and get round its refusal.
 ///
 /// With `model`, Claude Code works with it (`--model`) rather than the person's default.
-fn claude_command(allowed: &[String], denied: &[String], rtk: Option<&Path>, db: &Path, model: &str) -> String {
+///
+/// In `SessionMode::Auto`, no list of commands: `--permission-mode auto` lets Claude Code
+/// decide by itself what it runs, and `allowed` and `denied` are ignored. Only the unused
+/// tools stay refused (`UNUSED_TOOLS`: a lighter start, not a safety rule), and the
+/// repository's settings and MCP servers stay unloaded.
+fn claude_command(
+    allowed: &[String],
+    denied: &[String],
+    rtk: Option<&Path>,
+    db: &Path,
+    model: &str,
+    mode: SessionMode,
+) -> String {
     let q = crate::sessions::shell_quote;
-    let (mut allowed, mut denied) = (allowed.to_vec(), denied.to_vec());
+    let auto = mode == SessionMode::Auto;
+    let (mut allowed, mut denied) = if auto {
+        (Vec::new(), Vec::new())
+    } else {
+        (allowed.to_vec(), denied.to_vec())
+    };
     denied.extend(UNUSED_TOOLS.iter().map(|t| t.to_string()));
     let mut prefix = String::new();
     let mut settings = String::new();
     if let Some(rtk) = rtk {
-        allowed = with_rtk_rules(&allowed);
-        denied = with_rtk_rules(&denied);
-        // RTK's own ways of running any command, never needed by a rewrite of the allowed ones.
-        for r in RTK_DENIED {
-            denied.push(r.to_string());
+        if !auto {
+            allowed = with_rtk_rules(&allowed);
+            denied = with_rtk_rules(&denied);
+            // RTK's own ways of running any command, never needed by a rewrite of the allowed
+            // ones.
+            for r in RTK_DENIED {
+                denied.push(r.to_string());
+            }
         }
         // The hook reads its settings from a home of its own (`rtk_config_files`), never the
         // person's RTK settings.
@@ -592,10 +637,14 @@ fn claude_command(allowed: &[String], denied: &[String], rtk: Option<&Path>, db:
         );
     }
     let model = model_arg(model).map(|m| format!(" --model {}", q(m))).unwrap_or_default();
+    let rules = if auto {
+        " --permission-mode auto".to_string()
+    } else {
+        format!(" --permission-mode acceptEdits --allowedTools {}", q(&allowed.join(",")))
+    };
     format!(
-        "{prefix}claude --setting-sources user --strict-mcp-config --mcp-config {}{settings}{model} --permission-mode acceptEdits --allowedTools {} --disallowedTools {}",
+        "{prefix}claude --setting-sources user --strict-mcp-config --mcp-config {}{settings}{model}{rules} --disallowedTools {}",
         q(&mcp_config("claude-code")),
-        q(&allowed.join(",")),
         q(&denied.join(","))
     )
 }
@@ -3656,16 +3705,16 @@ mod tests {
     fn the_chosen_model_reaches_claude_code() {
         let (allowed, denied) = permissions(false, "");
         let db = Path::new("/d/rtk.db");
-        let plain = claude_command(&allowed, &denied, None, db, "");
+        let plain = claude_command(&allowed, &denied, None, db, "", SessionMode::Careful);
         assert!(!plain.contains("--model"), "{plain}");
-        let c = claude_command(&allowed, &denied, None, db, "claude-sonnet-5-5");
+        let c = claude_command(&allowed, &denied, None, db, "claude-sonnet-5-5", SessionMode::Careful);
         assert!(c.contains(" --model claude-sonnet-5-5 --permission-mode "), "{c}");
         let c = Agent::ClaudeCode.command(Path::new("/x"), false, "", "opus");
         assert!(c.contains(" --model opus "), "{c}");
         assert_eq!(model_arg(" claude-opus-5-5[1m] "), Some("claude-opus-5-5[1m]"));
         for bad in ["", "  ", "--dangerously-skip-permissions", "x; rm -rf ~", "a b", "$(id)"] {
             assert_eq!(model_arg(bad), None, "{bad}");
-            let c = claude_command(&allowed, &denied, None, db, bad);
+            let c = claude_command(&allowed, &denied, None, db, bad, SessionMode::Careful);
             assert!(!c.contains("--model"), "{c}");
         }
     }
@@ -3680,6 +3729,44 @@ mod tests {
         assert!(run(Saving::Economical).ends_with(" --effort low"));
         assert!(run(Saving::Quality).ends_with(" --effort high"));
         assert_eq!(run(Saving::Balanced), Agent::ClaudeCode.command(cwd, false, "", ""));
+    }
+
+    /// In a project in auto mode, Claude Code starts with `--permission-mode auto` and none of
+    /// Orchestra's lists of commands; the unused tools stay refused, the repository's settings
+    /// and MCP servers stay unloaded. Prudent mode is the command as before.
+    #[test]
+    fn auto_mode_drops_the_lists_of_commands() {
+        use crate::model::Saving;
+        let cwd = Path::new("/x");
+        let run = |m| Agent::ClaudeCode.command_mode(cwd, true, "Bash(make:*)", "opus", Saving::Quality, m);
+        assert_eq!(
+            run(SessionMode::Careful),
+            Agent::ClaudeCode.command_saving(cwd, true, "Bash(make:*)", "opus", Saving::Quality)
+        );
+        let careful = run(SessionMode::Careful);
+        assert!(careful.contains("--permission-mode acceptEdits --allowedTools "), "{careful}");
+        let c = run(SessionMode::Auto);
+        assert!(c.contains(" --model opus --permission-mode auto --disallowedTools "), "{c}");
+        assert!(c.ends_with(" --effort high"), "{c}");
+        assert!(!c.contains("acceptEdits") && !c.contains("--allowedTools"), "{c}");
+        for rule in ["Bash(", "git push", "Bash(make:*)", "rtk proxy"] {
+            assert!(!c.contains(rule), "{rule} {c}");
+        }
+        assert!(c.contains("--setting-sources user ") && c.contains("--strict-mcp-config --mcp-config "));
+        let refused = c.split(" --disallowedTools ").nth(1).unwrap();
+        assert!(refused.contains("Artifact,") && refused.contains("AskUserQuestion,"), "{c}");
+        // With RTK, its hook still shortens the outputs, without its doubled rules.
+        let db = Path::new("/d/rtk.db");
+        let r = claude_command(&[], &[], Some(Path::new("/o/rtk")), db, "", SessionMode::Auto);
+        assert!(r.contains(" --settings ") && r.contains("hook claude"), "{r}");
+        assert!(!r.contains("Bash(") && r.contains("--permission-mode auto"), "{r}");
+        // The other AIs keep their prudent command for now.
+        for agent in [Agent::Codex, Agent::Antigravity, Agent::Vibe] {
+            assert_eq!(
+                agent.command_mode(cwd, false, "", "", Saving::Balanced, SessionMode::Auto),
+                agent.command(cwd, false, "", "")
+            );
+        }
     }
 
     /// The slider's thinking level reaches Codex as `-c model_reasoning_effort="…"`.
@@ -3776,7 +3863,7 @@ mod tests {
     fn rtk_shortens_outputs_without_widening_the_rules() {
         let (allowed, denied) = permissions(false, "");
         let db = Path::new("/d/rtk.db");
-        let plain = claude_command(&allowed, &denied, None, db, "");
+        let plain = claude_command(&allowed, &denied, None, db, "", SessionMode::Careful);
         assert!(plain.starts_with("claude --setting-sources user "), "{plain}");
         assert!(!plain.contains("rtk") && !plain.contains("--settings "), "{plain}");
         // Tools of no use alone are refused, so their definitions don't weigh on each start;
@@ -3791,7 +3878,7 @@ mod tests {
 
         let q = crate::sessions::shell_quote;
         let rtk = "/Applications/Orchestra.app/Contents/MacOS/rtk";
-        let c = claude_command(&allowed, &denied, Some(Path::new(rtk)), db, "");
+        let c = claude_command(&allowed, &denied, Some(Path::new(rtk)), db, "", SessionMode::Careful);
         // Its savings go to the database of the session.
         let prefix = format!(
             "PATH={}:\"$PATH\" RTK_TELEMETRY_DISABLED=1 RTK_DB_PATH={} claude --setting-sources user ",

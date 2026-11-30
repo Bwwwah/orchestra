@@ -382,7 +382,8 @@ impl NotesApp {
         // key (in the environment), its options after the program's name.
         let space_ai = crate::space::ai_run(agent.ai().key());
         let model = if space_ai.is_some() { "" } else { model };
-        let mut cmd = agent.command_saving(cwd, commits, &o.extra_tools, model, saving);
+        // In a project in auto mode, Claude Code decides by itself what it runs.
+        let mut cmd = agent.command_mode(cwd, commits, &o.extra_tools, model, saving, pr.session_mode());
         if let Some(run) = &space_ai
             && !run.args.is_empty()
             && let Some(rest) = cmd.strip_prefix("codex ")
