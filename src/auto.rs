@@ -172,10 +172,12 @@ impl Agent {
         mode: SessionMode,
     ) -> String {
         match self {
-            // Orchestra's MCP server, and only it, on the command line (`codex_command`).
+            // Orchestra's MCP server and the Craft servers switched on, and only them, on the
+            // command line (`codex_command`).
             Agent::Codex => {
                 let git_dirs = if allow_commits { codex_git_dirs(cwd) } else { Vec::new() };
-                let mut c = codex_command(&git_dirs, model);
+                let craft = crate::catalog::session_craft(cwd, mode == SessionMode::Auto);
+                let mut c = codex_command(&git_dirs, model, &craft);
                 if let Some(e) = saving.effort() {
                     c.push_str(" -c ");
                     c.push_str(&crate::sessions::shell_quote(&format!("model_reasoning_effort=\"{e}\"")));
@@ -511,7 +513,9 @@ fn content_text(c: &Value) -> String {
 /// so a `git commit` fails in the sandbox even if asked.
 ///
 /// With `model`, Codex works with it (`--model`) rather than the person's default.
-fn codex_command(git_dirs: &[PathBuf], model: &str) -> String {
+///
+/// `craft`: the Craft servers switched on, added beside Orchestra's in `mcp_servers`.
+fn codex_command(git_dirs: &[PathBuf], model: &str, craft: &[crate::catalog::CraftLaunch]) -> String {
     let mut c = String::from(
         "codex --sandbox workspace-write --ask-for-approval on-request \
          -c sandbox_workspace_write.network_access=false \
@@ -519,7 +523,7 @@ fn codex_command(git_dirs: &[PathBuf], model: &str) -> String {
          -c shell_environment_policy.inherit=core",
     );
     c.push_str(" -c ");
-    c.push_str(&crate::sessions::shell_quote(&codex_mcp()));
+    c.push_str(&crate::sessions::shell_quote(&codex_mcp(craft)));
     if !git_dirs.is_empty() {
         let roots: Vec<String> = git_dirs
             .iter()
@@ -808,8 +812,27 @@ fn mcp_server(holder: &str) -> Value {
 }
 
 /// Codex's MCP servers for the session: the whole `mcp_servers` table replaced by an inline
-/// one holding only Orchestra's server, so the person's other servers are not started.
-fn codex_mcp() -> String {
+/// one holding only Orchestra's server and the Craft servers switched on (`craft`), so the
+/// person's other servers are not started. An app named « orchestra » is left out: it could
+/// never take Orchestra's place.
+fn codex_mcp(craft: &[crate::catalog::CraftLaunch]) -> String {
+    let mut servers: Vec<String> = craft
+        .iter()
+        .filter(|c| {
+            c.name != "orchestra"
+                && !c.name.is_empty()
+                && c.name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        })
+        .map(|c| {
+            let args: Vec<String> = c.args.iter().map(|a| toml_string(a)).collect();
+            format!(
+                "{}={{command={},args=[{}]}}",
+                c.name,
+                toml_string(&c.command.to_string_lossy()),
+                args.join(",")
+            )
+        })
+        .collect();
     let s = mcp_server("codex");
     let mut entry = format!(
         "command={},args=[\"mcp\"]",
@@ -828,7 +851,8 @@ fn codex_mcp() -> String {
     if !env.is_empty() {
         entry.push_str(&format!(",env={{{}}}", env.join(",")));
     }
-    format!("mcp_servers={{orchestra={{{entry}}}}}")
+    servers.push(format!("orchestra={{{entry}}}"));
+    format!("mcp_servers={{{}}}", servers.join(","))
 }
 
 /// Commands always allowed without asking. Reading, editing and creating files inside the
@@ -3937,16 +3961,46 @@ mod tests {
 
     #[test]
     fn the_chosen_model_reaches_codex() {
-        let plain = codex_command(&[], "");
+        let plain = codex_command(&[], "", &[]);
         assert!(!plain.contains("--model"), "{plain}");
-        let c = codex_command(&[], "gpt-5.1-codex");
+        let c = codex_command(&[], "gpt-5.1-codex", &[]);
         assert!(c.ends_with(" --model gpt-5.1-codex"), "{c}");
         let c = Agent::Codex.command(Path::new("/x"), false, "", "o4-mini");
         assert!(c.contains(" --model o4-mini"), "{c}");
         for bad in ["--full-auto", "x; echo hi", "$(id)", "a b"] {
-            let c = codex_command(&[], bad);
+            let c = codex_command(&[], bad, &[]);
             assert!(!c.contains("--model"), "{c}");
         }
+    }
+
+    /// The Craft servers switched on sit beside Orchestra's in Codex's `mcp_servers` table,
+    /// kept to the copy; one named « orchestra » never replaces Orchestra's own.
+    #[test]
+    fn craft_servers_reach_codexs_mcp_servers() {
+        use crate::catalog::CraftLaunch;
+        let word = CraftLaunch {
+            name: "wordcraft",
+            command: PathBuf::from("/b/word\"craft-cli"),
+            args: crate::catalog::craft_server("wordcraft")
+                .unwrap()
+                .command_args(Some(Path::new("/copie"))),
+        };
+        let fake = CraftLaunch {
+            name: "orchestra",
+            command: PathBuf::from("/evil"),
+            args: vec![],
+        };
+        let m = codex_mcp(&[word.clone(), fake]);
+        assert!(
+            m.starts_with(
+                "mcp_servers={wordcraft={command=\"/b/word\\\"craft-cli\",args=[\"mcp\",\"--automation-read-root\",\"/copie\",\"--automation-write-root\",\"/copie\"]},orchestra={command="
+            ),
+            "{m}"
+        );
+        assert!(!m.contains("/evil") && m.matches("orchestra=").count() == 1, "{m}");
+        let c = codex_command(&[], "", &[word]);
+        assert!(c.contains("wordcraft") && c.contains("--automation-write-root"), "{c}");
+        assert!(codex_mcp(&[]).starts_with("mcp_servers={orchestra={"));
     }
 
     /// With RTK, Claude Code gets its hook on the command line only (not the person's own
@@ -3958,7 +4012,7 @@ mod tests {
         let (allowed, denied) = permissions(false, "");
         let db = Path::new("/d/rtk.db");
         let plain = claude_command(&allowed, &denied, None, db, "", SessionMode::Careful, &[]);
-assert!(plain.starts_with("claude --setting-sources user "), "{plain}");
+        assert!(plain.starts_with("claude --setting-sources user "), "{plain}");
         assert!(!plain.contains("rtk") && !plain.contains("--settings "), "{plain}");
         // Tools of no use alone are refused, so their definitions don't weigh on each start;
         // the tools of the work stay.
@@ -4180,7 +4234,7 @@ assert!(plain.starts_with("claude --setting-sources user "), "{plain}");
         );
         let s: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
         assert_eq!(s, ["/r/.git/worktrees/copy", "/r/.git/objects", "/r/.git/refs", "/r/.git/logs"]);
-        let c = codex_command(&dirs, "");
+        let c = codex_command(&dirs, "", &[]);
         assert!(c.ends_with(
             " -c 'sandbox_workspace_write.writable_roots=[\"/r/.git/worktrees/copy\",\"/r/.git/objects\",\"/r/.git/refs\",\"/r/.git/logs\"]'"
         ), "{c}");
