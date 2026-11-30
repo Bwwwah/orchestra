@@ -652,26 +652,62 @@ impl NotesApp {
         }
     }
 
-    /// Take space `id` off the list, after going back to « Mon espace ». Its folder stays on
-    /// disk (nothing is deleted).
+    /// Take space `id` off the list, after leaving it if it is the one shown. Its folder
+    /// stays on disk (nothing is deleted).
     fn remove_space(&mut self, id: &str) {
-        self.switch_space(LOCAL);
-        if store::space_id() != LOCAL {
-            return; // refused (an AI at work): said by `switch_space`
-        }
-        let mut list = space::load();
-        let name = list.get(id).map(|s| s.name.clone()).unwrap_or_default();
-        list.remove(id);
-        match space::save(&list) {
+        let Some(name) = self.unlist_space(id) else {
+            return;
+        };
+        self.ack(crate::trf!(
+            "Espace « {name} » retiré de la liste ; ses fichiers restent dans {}",
+            "Space « {name} » taken off the list; its files stay in {}",
+            space::dir_of(id).display()
+        ));
+    }
+
+    /// Delete space `id` from this computer: off the list, then its files, for good.
+    pub(super) fn delete_space(&mut self, id: &str) {
+        // Off the list first: its files only go once nothing opens it any more.
+        let Some(name) = self.unlist_space(id) else {
+            return;
+        };
+        match space::delete_files(id) {
             Ok(()) => self.ack(crate::trf!(
-                "Espace « {name} » retiré de la liste ; ses fichiers restent dans {}",
-                "Space « {name} » taken off the list; its files stay in {}",
-                space::dir_of(id).display()
+                "Espace « {name} » supprimé de cet ordinateur.",
+                "Space « {name} » deleted from this computer."
             )),
             Err(e) => self.fail(crate::trf!(
-                "Espace non retiré : {e}",
-                "Space not removed: {e}"
+                "Espace « {name} » retiré de la liste, mais ses fichiers n'ont pas tous été effacés ({e}). Dossier : {}",
+                "Space « {name} » taken off the list, but not all its files were deleted ({e}). Folder: {}",
+                space::dir_of(id).display()
             )),
+        }
+    }
+
+    /// Take space `id` off the list, going back to « Mon espace » first when it is shown.
+    /// Its name once done; None when refused or not saved (and said so).
+    fn unlist_space(&mut self, id: &str) -> Option<String> {
+        if id == LOCAL {
+            return None;
+        }
+        if store::space_id() == id {
+            self.switch_space(LOCAL);
+            if store::space_id() == id {
+                return None; // refused (an AI at work): said by `switch_space`
+            }
+        }
+        let mut list = space::load();
+        let name = list.get(id)?.name.clone();
+        list.remove(id);
+        match space::save(&list) {
+            Ok(()) => Some(name),
+            Err(e) => {
+                self.fail(crate::trf!(
+                    "Espace non retiré : {e}",
+                    "Space not removed: {e}"
+                ));
+                None
+            }
         }
     }
 }

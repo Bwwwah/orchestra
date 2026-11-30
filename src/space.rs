@@ -561,6 +561,33 @@ pub fn dir_of(id: &str) -> PathBuf {
     root.join("espaces").join(crate::store::safe_name(id))
 }
 
+/// Delete the folder of space `id` from this computer, for good: its pages, projects and
+/// history.
+pub fn delete_files(id: &str) -> std::io::Result<()> {
+    delete_files_in(&crate::store::data_dir(), id)
+}
+
+/// The same in data folder `data`. Only ever `espaces/<id>/`: "Mon espace" is the data
+/// folder itself, and an id that isn't a plain name is refused rather than rewritten, as it
+/// could then name another space's folder. A link is removed, never followed.
+fn delete_files_in(data: &std::path::Path, id: &str) -> std::io::Result<()> {
+    let plain = !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if id == LOCAL || !plain {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("not a space that can be deleted: {id:?}"),
+        ));
+    }
+    match std::fs::remove_dir_all(data.join("espaces").join(id)) {
+        // Never opened: it has no folder yet.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,6 +610,35 @@ mod tests {
         assert!(s.spaces[0].allows_own_ai("claude"));
         assert_eq!(s.active, LOCAL);
         assert_eq!(s.spaces[1].name, "Boîte");
+    }
+
+    #[test]
+    fn deleting_a_space_removes_its_folder_and_nothing_else() {
+        let data = std::env::temp_dir().join(format!("orchestra-del-{}", crate::model::new_id()));
+        for d in ["espaces/abc/historique", "espaces/abd"] {
+            std::fs::create_dir_all(data.join(d)).unwrap();
+        }
+        std::fs::write(data.join("espaces/abc/workspace.json"), "{}").unwrap();
+        std::fs::write(data.join("workspace.json"), "{}").unwrap();
+        for bad in [LOCAL, "", ".", "..", "../..", "a/b", "abc/", " abc", "/"] {
+            assert!(delete_files_in(&data, bad).is_err(), "{bad:?}");
+        }
+        assert!(data.join("espaces/abc/workspace.json").exists());
+        delete_files_in(&data, "abc").unwrap();
+        assert!(!data.join("espaces/abc").exists());
+        assert!(data.join("espaces/abd").is_dir());
+        assert!(data.join("workspace.json").exists());
+        // A space never opened has no folder: nothing to do.
+        delete_files_in(&data, "never").unwrap();
+        // A space's folder that is a link: what it points to stays.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(data.join("espaces/abd"), data.join("espaces/lnk")).unwrap();
+            std::fs::write(data.join("espaces/abd/kept"), "x").unwrap();
+            delete_files_in(&data, "lnk").unwrap();
+            assert!(data.join("espaces/abd/kept").exists());
+        }
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

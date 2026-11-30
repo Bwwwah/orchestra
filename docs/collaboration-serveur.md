@@ -111,6 +111,11 @@ accès au code). La documentation d'hébergement doit le dire.
     retournent quand ils changent ailleurs ; les onglets ouverts restent propres à chaque espace.
   * [x] « Cet espace › » dans le sélecteur : renommer, règle d'IA (réglable à la main en
     attendant le serveur), retirer de la liste (deux clics ; les fichiers restent sur le disque).
+  * [x] Supprimer un espace : Paramètres › Général › « Zone de danger », une ligne par espace
+    sauf `Mon espace`. Il faut taper son nom ; il quitte la liste, puis son dossier
+    `espaces/<id>/` (pages, projets, historique) est effacé de cet ordinateur, sans retour.
+    Pour un espace d'équipe, seule la copie locale part : le serveur n'est pas touché. Les
+    copies de travail des sessions autonomes, rangées ailleurs, restent.
   * [x] Le serveur MCP travaille dans l'espace qui contient le projet du dossier où l'IA a été
     lancée (`space::space_for_folder`), sinon `Mon espace`. Les sessions autonomes, qui
     travaillent dans une copie du dossier, nomment leur espace (ORCHESTRA_SPACE).

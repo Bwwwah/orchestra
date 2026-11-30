@@ -360,14 +360,23 @@ pub(super) fn button(ui: &mut egui::Ui, text: &str, t: &Tone, l: &Look) -> egui:
 
 /// The danger zone's button: the settings' button, written and framed in red.
 fn danger_button(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
-    let red = super::style::RED;
+    danger_button_if(ui, text, true, t)
+}
+
+/// The same, faded and deaf to clicks while not `ready`.
+fn danger_button_if(ui: &mut egui::Ui, text: &str, ready: bool, t: &Tone) -> egui::Response {
+    let red = super::style::RED.gamma_multiply(if ready { 1.0 } else { 0.4 });
     let g = ui
         .painter()
         .layout_no_wrap(text.to_string(), FontId::proportional(14.0), red);
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(g.size().x + 24.0, 30.0), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-    if resp.hovered() {
+    let sense = if ready {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 24.0, 30.0), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, text));
+    if ready && resp.hovered() {
         ui.painter().rect_filled(rect, 6.0, t.hover);
     }
     ui.painter().rect_stroke(
@@ -389,26 +398,82 @@ fn danger_button(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
 /// action is armed at a time, and closing the page disarms it.
 fn confirmed_button(
     ui: &mut egui::Ui,
-    armed: &mut Option<&'static str>,
-    key: &'static str,
+    armed: &mut Option<String>,
+    key: &str,
     label: &str,
     confirm: &str,
     t: &Tone,
     l: &Look,
 ) -> bool {
-    if *armed != Some(key) {
+    if armed.as_deref() != Some(key) {
         if danger_button(ui, label, t).clicked() {
-            *armed = Some(key);
+            *armed = Some(key.to_string());
         }
         return false;
     }
     let confirmed = danger_button(ui, confirm, t).clicked();
+    if cancel_button(ui, t, l) || confirmed {
+        *armed = None;
+    }
+    confirmed
+}
+
+fn cancel_button(ui: &mut egui::Ui, t: &Tone, l: &Look) -> bool {
     let cancel = crate::tr!("Annuler", "Cancel");
     let r = button(ui, cancel, t, l);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, cancel));
-    if confirmed || r.clicked() {
-        *armed = None;
+    r.clicked()
+}
+
+/// A danger zone row for what can't be undone: `label` arms it, then the name of what goes
+/// must be typed before `confirm` answers (so that a double click can't do it). True on the
+/// confirming click only.
+#[allow(clippy::too_many_arguments)]
+fn typed_confirmation_row(
+    ui: &mut egui::Ui,
+    armed: &mut Option<String>,
+    typed: &mut String,
+    key: &str,
+    (title, desc, name): (&str, &str, &str),
+    (label, confirm): (&str, &str),
+    t: &Tone,
+    l: &Look,
+) -> bool {
+    let open = armed.as_deref() == Some(key);
+    row(ui, title, desc, t, |ui| {
+        if !open && danger_button(ui, label, t).clicked() {
+            *armed = Some(key.to_string());
+            typed.clear();
+        }
+    });
+    if !open {
+        return false;
     }
+    ui.add(
+        egui::Label::new(
+            RichText::new(crate::trf!(
+                "Pour confirmer, tapez son nom : {name}",
+                "To confirm, type its name: {name}"
+            ))
+            .size(13.0)
+            .color(t.text),
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    let mut confirmed = false;
+    ui.horizontal_wrapped(|ui| {
+        // Not the name as a hint: the field would look already filled in.
+        let hint = crate::tr!("Tapez le nom ici", "Type the name here");
+        ui.add(field(typed, hint, 240.0, t, l));
+        let ready = typed.trim() == name.trim();
+        confirmed = danger_button_if(ui, confirm, ready, t).clicked() && ready;
+        if cancel_button(ui, t, l) || confirmed {
+            *armed = None;
+            typed.clear();
+        }
+    });
+    ui.add_space(8.0);
     confirmed
 }
 
@@ -1067,7 +1132,59 @@ impl NotesApp {
         self.data_folder_choice(ui, t, l);
         self.update_settings(ui, t, l);
         self.third_party(ui, t, l);
-        danger_zone(ui, t, |ui| self.uninstall_row(ui, t, l));
+        danger_zone(ui, t, |ui| {
+            self.delete_space_rows(ui, t, l);
+            self.uninstall_row(ui, t, l);
+        });
+    }
+
+    /// « Supprimer l'espace »: one row per space but « Mon espace », which is the data
+    /// folder itself and stays.
+    fn delete_space_rows(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        let mut delete = None;
+        for s in crate::space::load().spaces {
+            if s.is_local() {
+                continue;
+            }
+            let name = if s.name.trim().is_empty() {
+                crate::tr!("Espace", "Space").to_string()
+            } else {
+                s.name.trim().to_string()
+            };
+            let desc = if s.server().is_some() {
+                crate::tr!(
+                    "Efface la copie de cet ordinateur, avec les modifications pas encore envoyées. Le serveur et les autres membres gardent l'espace ; pour y revenir, il faudra un lien d'invitation. Impossible à annuler.",
+                    "Deletes this computer's copy, with the changes not sent yet. The server and the other members keep the space; coming back will take an invitation link. Can't be undone."
+                )
+            } else {
+                crate::tr!(
+                    "Efface de cet ordinateur ses pages, ses projets et leur historique. Impossible à annuler. Pour garder les fichiers, utilisez plutôt « Retirer cet espace » dans le menu des espaces.",
+                    "Deletes its pages, projects and their history from this computer. Can't be undone. To keep the files, use « Remove this space » in the space menu instead."
+                )
+            };
+            if typed_confirmation_row(
+                ui,
+                &mut self.danger_armed,
+                &mut self.danger_typed,
+                &format!("delete-space:{}", s.id),
+                (
+                    &crate::trf!("Supprimer l'espace « {name} »", "Delete the space « {name} »"),
+                    desc,
+                    &name,
+                ),
+                (
+                    crate::tr!("Supprimer…", "Delete…"),
+                    crate::tr!("Supprimer définitivement", "Delete for good"),
+                ),
+                t,
+                l,
+            ) {
+                delete = Some(s.id.clone());
+            }
+        }
+        if let Some(id) = delete {
+            self.delete_space(&id);
+        }
     }
 
     /// « Avant de désinstaller »: on macOS the app goes to the Trash with no uninstaller, so
@@ -2315,7 +2432,8 @@ mod danger_zone_tests {
 
     #[derive(Default)]
     struct S {
-        armed: Option<&'static str>,
+        armed: Option<String>,
+        typed: String,
         done: u32,
         /// Drawn only once the app's fonts are in.
         draw: bool,
@@ -2351,15 +2469,74 @@ mod danger_zone_tests {
             h.run();
         };
         press(&mut h, "Effacer…");
-        assert_eq!((h.state().armed, h.state().done), (Some("a"), 0));
+        let at = |h: &Harness<'static, S>| (h.state().armed.clone(), h.state().done);
+        assert_eq!(at(&h), (Some("a".into()), 0));
         press(&mut h, cancel);
-        assert_eq!((h.state().armed, h.state().done), (None, 0));
+        assert_eq!(at(&h), (None, 0));
         press(&mut h, "Effacer…");
         press(&mut h, "Oui");
-        assert_eq!((h.state().armed, h.state().done), (None, 1));
+        assert_eq!(at(&h), (None, 1));
         // Back to the first button: nothing left to confirm.
         assert!(h.query_by_label("Oui").is_none());
         h.get_by_label("Effacer…");
+    }
+
+    #[test]
+    fn what_cant_be_undone_waits_for_the_name_to_be_typed() {
+        let mut h = Harness::builder().with_size([700.0, 300.0]).build_ui_state(
+            |ui, s: &mut S| {
+                if !s.draw {
+                    return;
+                }
+                let dark = ui.visuals().dark_mode;
+                let (t, l) = (tone(dark), look(dark));
+                danger_zone(ui, &t, |ui| {
+                    if typed_confirmation_row(
+                        ui,
+                        &mut s.armed,
+                        &mut s.typed,
+                        "a",
+                        ("Supprimer", "Description", "Projet X"),
+                        ("Effacer…", "Oui"),
+                        &t,
+                        &l,
+                    ) {
+                        s.done += 1;
+                    }
+                });
+            },
+            S::default(),
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        h.state_mut().draw = true;
+        h.run();
+        let press = |h: &mut Harness<'static, S>, label: &str| {
+            h.get_by_label(label).click();
+            h.run();
+        };
+        let type_in = |h: &mut Harness<'static, S>, text: &str| {
+            h.get_by_role(egui::accesskit::Role::TextInput).focus();
+            h.run();
+            h.event(egui::Event::Text(text.to_string()));
+            h.run();
+        };
+        assert!(h.query_by_label("Oui").is_none());
+        press(&mut h, "Effacer…");
+        // A second click lands on nothing that deletes.
+        press(&mut h, "Oui");
+        assert_eq!(h.state().done, 0);
+        type_in(&mut h, "Projet");
+        press(&mut h, "Oui");
+        assert_eq!(h.state().done, 0);
+        // Cancelling forgets what was typed.
+        press(&mut h, crate::tr!("Annuler", "Cancel"));
+        assert_eq!((h.state().armed.clone(), h.state().typed.as_str()), (None, ""));
+        press(&mut h, "Effacer…");
+        type_in(&mut h, "Projet X");
+        press(&mut h, "Oui");
+        assert_eq!((h.state().armed.clone(), h.state().done), (None, 1));
     }
 }
 

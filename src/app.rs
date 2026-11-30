@@ -143,7 +143,9 @@ pub struct NotesApp {
     mcp_report: std::sync::Arc<std::sync::Mutex<Option<crate::setup::Report>>>,
     mcp_report_shown: bool,
     /// The danger zone's action waiting for its confirmation (Settings › General).
-    danger_armed: Option<&'static str>,
+    danger_armed: Option<String>,
+    /// The name typed to confirm the armed action, for those that ask for it.
+    danger_typed: String,
     /// What « Avant de désinstaller » did (filled by a background thread).
     uninstall_report: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
     ais: ai_ui::Ais,
@@ -279,6 +281,7 @@ impl NotesApp {
             term_focus: false,
             mcp_report: Default::default(),
             danger_armed: None,
+            danger_typed: String::new(),
             uninstall_report: Default::default(),
             mcp_report_shown: false,
             ais: Default::default(),
