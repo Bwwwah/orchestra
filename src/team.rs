@@ -147,6 +147,10 @@ pub enum AdminOp {
     Restore {
         key: String,
     },
+    /// A new relay token for a member (their public key): the old one stops working.
+    RenewToken {
+        key: String,
+    },
     SetRole {
         key: String,
         role: Role,
@@ -532,6 +536,24 @@ impl Db {
         t
     }
 
+    /// A new relay token for member `member` (`key`), the old one refused from now on (a leaked
+    /// token). The member gets the new one with the space's AIs at their next connection.
+    pub fn renew_proxy_token(&self, member: &str) -> Result<String, String> {
+        let known: bool = self
+            .0
+            .query_row("SELECT 1 FROM members WHERE key = ?1", [member], |_| Ok(()))
+            .optional()
+            .map_err(|e| e.to_string())?
+            .is_some();
+        if !known {
+            return Err(crate::tr!("membre inconnu", "unknown member").into());
+        }
+        self.0
+            .execute("DELETE FROM proxy_tokens WHERE member = ?1", [member])
+            .map_err(|e| e.to_string())?;
+        Ok(self.proxy_token(member))
+    }
+
     /// The space's AIs as member `member` gets them: the address of this server's relay
     /// (`/ia/<name>`, completed by the app with the server's own) and their token, never the
     /// company's key. Only those with a key for them (theirs or everyone's). A reader gets
@@ -889,6 +911,7 @@ impl Db {
                 .set_revoked(&key, false)
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
+            AdminOp::RenewToken { key } => self.renew_proxy_token(&key).map(|_| ()),
             AdminOp::SetRole { key, role } => match own(&key) {
                 Some(e) => Err(e),
                 None => self
@@ -2197,11 +2220,27 @@ mod tests {
         );
         assert!(d.proxy_grant("orch-faux", "mod-le-maison").is_err());
         assert!(d.proxy_grant(&tb, "autre").is_err());
-        // Daily quota: Bob made 1 call; at 2, one more passes, then no.
-        d.set_quota("Modèle maison", 2).unwrap();
+        // A leaked token: the administrator renews it, the old one is refused, the new one works.
+        let v = d.admin(AdminOp::RenewToken { key: kb.clone() }, &ka);
+        assert!(v.error.is_empty());
+        let tb2 = d.proxy_token(&kb);
+        assert_ne!(tb2, tb);
+        assert!(d.proxy_grant(&tb, "mod-le-maison").is_err());
+        assert_eq!(
+            d.proxy_grant(&tb2, "mod-le-maison").unwrap().1,
+            "cle-commune"
+        );
+        assert_eq!(d.ais_for(&kb, Role::Member)[0].key, tb2);
+        assert!(!d
+            .admin(AdminOp::RenewToken { key: "inconnu".into() }, &ka)
+            .error
+            .is_empty());
+        let tb = tb2;
+        // Daily quota: Bob made 2 calls; at 3, one more passes, then no.
+        d.set_quota("Modèle maison", 3).unwrap();
         assert!(d.proxy_grant(&tb, "mod-le-maison").is_ok());
         assert!(d.proxy_grant(&tb, "mod-le-maison").is_err());
-        assert_eq!(d.usage(1).iter().map(|u| u.3).sum::<u64>(), 3);
+        assert_eq!(d.usage(1).iter().map(|u| u.3).sum::<u64>(), 4);
         // Taken off the space: cut off at once.
         d.set_revoked(&ka, true).unwrap();
         assert!(d.proxy_grant(&got[0].key, "mod-le-maison").is_err());

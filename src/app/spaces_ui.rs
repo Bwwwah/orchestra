@@ -789,6 +789,19 @@ impl NotesApp {
                                     }
                                 });
                         });
+                        if !m.revoked
+                            && ui
+                                .button(crate::tr!("Nouveau jeton", "New token"))
+                                .on_hover_text(crate::tr!(
+                                    "Régénère le jeton relais de ce membre : l'ancien ne marche plus, le nouveau lui arrive à sa prochaine connexion",
+                                    "Renews this member's relay token: the old one stops working, the new one reaches them at their next connection"
+                                ))
+                                .clicked()
+                        {
+                            ops.push(AdminOp::RenewToken { key: m.key.clone() });
+                        } else if m.revoked {
+                            ui.label("");
+                        }
                         if !m.me {
                             if m.revoked {
                                 if ui.button(crate::tr!("Réintégrer", "Restore")).clicked() {
