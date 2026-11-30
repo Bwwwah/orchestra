@@ -106,12 +106,23 @@ impl NotesApp {
         let mut toggled = None;
         for f in &found {
             let on = self.ws.settings.craft_enabled(f.app.id);
+            // No folder limit: only sessions in auto mode get it, and the row says so.
+            let open = crate::catalog::craft_server(f.app.id).is_some_and(|s| !s.confined);
+            let open_note = if open {
+                crate::tr!(
+                    " Sans limite de dossier : seules les sessions en mode auto la reçoivent.",
+                    " No folder limit: only sessions in auto mode get it."
+                )
+            } else {
+                ""
+            };
             let desc = match (&f.cli, &f.app_dir) {
                 (Some(p), _) if on => crate::trf!(
-                    "Activée pour toutes les IA. {}",
-                    "On for all the AIs. {}",
+                    "Activée pour toutes les IA.{open_note} {}",
+                    "On for all the AIs.{open_note} {}",
                     p.display()
                 ),
+                (Some(p), _) if open => format!("{}{open_note}", p.display()),
                 (Some(p), _) => p.display().to_string(),
                 (None, Some(_)) => crate::trf!(
                     "L'app est là, mais pas son outil {} : installez-le pour que les IA s'en servent.",
@@ -157,6 +168,12 @@ impl NotesApp {
             self.craft_install(app, &ctx);
         }
         if let Some((id, v)) = toggled {
+            if v
+                && let Some(s) = crate::catalog::craft_server(id).filter(|s| !s.confined)
+                && let Some(w) = crate::catalog::craft_unconfined_warning(&[s.app.label])
+            {
+                self.info(w);
+            }
             self.ws.settings.set_craft_enabled(id, v);
             self.dirty_since.get_or_insert_with(std::time::Instant::now);
         }

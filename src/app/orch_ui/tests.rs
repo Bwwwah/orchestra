@@ -544,13 +544,38 @@ fn auto_mode_waits_for_the_warning_to_be_accepted() {
             if picked {
                 ui.data_mut(|s| s.insert_temp(super::auto_warn_id("p"), true));
             }
-            let r = ui.scope(|ui| super::auto_warning(ui, "p", &mut d));
+            let r = ui.scope(|ui| super::auto_warning(ui, "p", &mut d, &[]));
             h = r.response.rect.height();
             mode = d.mode;
         });
         assert_eq!(mode, crate::project::SessionMode::Careful);
         assert_eq!(h > 20.0, picked, "height {h}");
     }
+}
+
+/// A Crafting App without folder limit switched on: the warning before auto mode names it
+/// (taller than without it), and a note stays under the mode once auto is on. In careful mode
+/// with no pick, nothing shows.
+#[test]
+fn the_auto_warning_names_the_unconfined_craft_apps() {
+    let grid = crate::craft::app("gridcraft").unwrap().label;
+    let height = |picked: bool, mode: crate::project::SessionMode, craft: &[&str]| {
+        let mut h = 0.0;
+        column(600.0, |ui| {
+            let mut d = super::Draft::new(None, true);
+            d.mode = mode;
+            if picked {
+                ui.data_mut(|s| s.insert_temp(super::auto_warn_id("p"), true));
+            }
+            h = ui.scope(|ui| super::auto_warning(ui, "p", &mut d, craft)).response.rect.height();
+        });
+        h
+    };
+    use crate::project::SessionMode::{Auto, Careful};
+    assert!(height(true, Careful, &[grid]) > height(true, Careful, &[]));
+    assert!(height(false, Auto, &[grid]) > 10.0);
+    assert!(height(false, Auto, &[]) < 1.0);
+    assert!(height(false, Careful, &[grid]) < 1.0);
 }
 
 /// A project without code (absent from `to_main`) gets neither « commits » nor « sur main »:

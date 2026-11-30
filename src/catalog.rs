@@ -667,6 +667,43 @@ pub fn craft_server(id: &str) -> Option<CraftServer> {
     craft_servers().into_iter().find(|s| s.app.id == id)
 }
 
+/// The names of the apps switched on (`on`, `Settings::craft_on`) whose server takes no
+/// folder limit, in the order of `craft::APPS`: a session in auto mode gets them and they
+/// reach every folder of the account; a prudent one never does.
+pub fn craft_unconfined_on(on: &[String]) -> Vec<&'static str> {
+    craft_servers()
+        .into_iter()
+        .filter(|s| !s.confined && on.iter().any(|k| k == s.app.id))
+        .map(|s| s.app.label)
+        .collect()
+}
+
+/// What auto mode hands over with these apps without folder limit (`craft_unconfined_on`),
+/// shown before auto mode is turned on, under the mode while it is on, and when such an app
+/// is switched on. None without any.
+pub fn craft_unconfined_warning(labels: &[&str]) -> Option<String> {
+    let names = match labels {
+        [] => return None,
+        [one] => one.to_string(),
+        [rest @ .., last] => format!(
+            "{} {} {last}",
+            rest.join(", "),
+            crate::tr!("et", "and")
+        ),
+    };
+    Some(if labels.len() == 1 {
+        crate::trf!(
+            "L'app Craft {names} n'a pas de limite de dossier : en mode auto, l'IA la reçoit et peut s'en servir pour lire et écrire des fichiers partout où votre compte le peut, pas seulement dans sa copie. En mode prudent, elle n'est pas donnée à l'IA.",
+            "The Crafting App {names} has no folder limit: in auto mode, the AI gets it and may use it to read and write files wherever your account can, not only in its copy. In careful mode, the AI doesn't get it."
+        )
+    } else {
+        crate::trf!(
+            "Les apps Craft {names} n'ont pas de limite de dossier : en mode auto, l'IA les reçoit et peut s'en servir pour lire et écrire des fichiers partout où votre compte le peut, pas seulement dans sa copie. En mode prudent, elles ne sont pas données à l'IA.",
+            "The Crafting Apps {names} have no folder limit: in auto mode, the AI gets them and may use them to read and write files wherever your account can, not only in its copy. In careful mode, the AI doesn't get them."
+        )
+    })
+}
+
 /// One Craft server handed to an AI's session: its name in the MCP config, the program
 /// and its arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1113,6 +1150,25 @@ mod tests {
         let want = std::fs::canonicalize(&real).unwrap();
         assert_eq!(l[0].args, word_args(&want));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_unconfined_apps_switched_on_are_named_in_a_warning() {
+        let on = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Confined apps only: nothing to warn about.
+        assert!(craft_unconfined_on(&on(&["wordcraft", "pdfcraft"])).is_empty());
+        assert_eq!(craft_unconfined_warning(&[]), None);
+        let grid = crate::craft::app("gridcraft").unwrap().label;
+        let one = craft_unconfined_on(&on(&["wordcraft", "gridcraft"]));
+        assert_eq!(one, [grid]);
+        let w = craft_unconfined_warning(&one).unwrap();
+        assert!(w.contains(grid) && (w.contains("mode auto") || w.contains("auto mode")), "{w}");
+        // Several, in the order of the apps, joined with « et ».
+        let all = craft_unconfined_on(&on(&["lightcraft", "cadcraft", "gridcraft", "deckcraft"]));
+        assert_eq!(all.len(), 3);
+        let w = craft_unconfined_warning(&all).unwrap();
+        assert!(all.iter().all(|l| w.contains(l)), "{w}");
+        assert!(w.contains(&format!(" {} {}", crate::tr!("et", "and"), all[2])), "{w}");
     }
 
     fn word_args(root: &std::path::Path) -> Vec<String> {

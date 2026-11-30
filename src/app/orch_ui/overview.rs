@@ -1211,6 +1211,7 @@ impl NotesApp {
         let ceilings_run: Vec<(Agent, Option<f32>)> =
             self.orch.runs.iter().map(|r| (r.agent, r.ceiling)).collect();
         let dc = self.ws.settings.orch.allow_commits;
+        let craft_open = crate::catalog::craft_unconfined_on(&self.ws.settings.craft_on);
         if !self.orch.drafts.contains_key(&id) {
             let d = Draft::new(self.ws.page(&id).and_then(|p| p.project.as_ref()), dc);
             self.orch.drafts.insert(id.clone(), d);
@@ -1255,7 +1256,7 @@ impl NotesApp {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     mode_pick(ui, &id, d, busy, &t);
                 });
-                auto_warning(ui, &id, d);
+                auto_warning(ui, &id, d, &craft_open);
                 // The ceiling, on the subscription of the AI chosen.
                 let five = figs.get(&d.agent).and_then(|f| f.five);
                 let global = limits.five_limit(d.agent);
@@ -2104,22 +2105,33 @@ pub(super) fn auto_mode_warning() -> &'static str {
 
 /// The warning of `auto_mode_warning`, under the mode's choice once « Auto » is picked:
 /// the mode only changes when the person confirms.
-pub(super) fn auto_warning(ui: &mut egui::Ui, id: &str, d: &mut Draft) {
+/// `craft`: the Crafting Apps switched on that have no folder limit
+/// (`catalog::craft_unconfined_on`): auto mode hands them to the AI, so the warning names them,
+/// and keeps naming them under the mode while it is on.
+pub(super) fn auto_warning(ui: &mut egui::Ui, id: &str, d: &mut Draft, craft: &[&str]) {
+    let craft_note = crate::catalog::craft_unconfined_warning(craft);
     let key = auto_warn_id(id);
     if !ui.data(|s| s.get_temp::<bool>(key)).unwrap_or(false) {
+        if d.mode == crate::project::SessionMode::Auto
+            && let Some(n) = craft_note
+        {
+            ui.add(
+                egui::Label::new(RichText::new(format!("⚠ {n}")).size(12.0).color(super::style::ORANGE))
+                    .wrap(),
+            );
+        }
         return;
     }
     if d.mode == crate::project::SessionMode::Auto {
         ui.data_mut(|s| s.remove::<bool>(key));
         return;
     }
+    let text = match craft_note {
+        Some(n) => format!("⚠ {} {n}", auto_mode_warning()),
+        None => format!("⚠ {}", auto_mode_warning()),
+    };
     ui.add(
-        egui::Label::new(
-            RichText::new(format!("⚠ {}", auto_mode_warning()))
-                .size(12.5)
-                .color(super::style::ORANGE),
-        )
-        .wrap(),
+        egui::Label::new(RichText::new(text).size(12.5).color(super::style::ORANGE)).wrap(),
     );
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
