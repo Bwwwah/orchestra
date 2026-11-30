@@ -1500,6 +1500,15 @@ impl NotesApp {
             &format!("{} · {}", rec.title, auto::hm(rec.started)),
             &md,
         );
+        // The risky actions: their list is a toggle, which Markdown can't make.
+        let agent = self.orch.runs[i].agent;
+        let risks = crate::risk::report_blocks(
+            &self.orch.runs[i].reader.risks,
+            agent == auto::Agent::ClaudeCode,
+        );
+        if let Some(p) = self.ws.page_mut(&page) {
+            crate::risk::add_to_report(&mut p.blocks, risks);
+        }
         if let Some(x) = self.ws.runs.iter_mut().find(|x| x.id == id) {
             x.report = Some(page.clone());
         }
