@@ -67,7 +67,7 @@ l'IA branchée. Ce qui n'y est pas réglé suit les valeurs communes, au même e
 | Limite globale | 60 % | part de la fenêtre de 5 h de l'abonnement, tous projets confondus |
 | Réserve minimum | 5 % | part de la semaine gardée pour vous, demandée à la première visite de la page : les sessions s'arrêtent avant de l'entamer |
 | Arrêt à | usage actuel + 20 % | plafond de la fenêtre de 5 h propre à chaque projet, dans ses réglages de lancement ; jamais au-delà de la limite globale |
-| Tours au plus | 30 | nombre de tours d'une session |
+| Tours au plus | 50 | nombre de tours d'une session |
 | Commits | non | l'IA peut faire des commits sur sa branche ; Orchestra envoie la branche sur GitHub après chaque tour et en fin de session |
 | Rapport du jour | 19 h | heure du bilan de la journée, dès qu'une session a fini dans la journée (même un seul projet, même si d'autres sessions tournent encore) |
 

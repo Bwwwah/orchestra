@@ -1243,7 +1243,7 @@ impl Default for OrchSettings {
             default_limit: 20.0,
             allow_commits: false,
             report_hour: 19,
-            max_turns: 30,
+            max_turns: 50,
             extra_tools: String::new(),
             last_daily: String::new(),
             reports_page: String::new(),
