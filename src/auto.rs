@@ -2328,6 +2328,11 @@ pub struct Reader {
     /// The earlier conversations of the session (their file, or for Vibe their folder):
     /// never read again.
     old: Vec<PathBuf>,
+    /// Claude Code's calls to a Crafting App still without their result: call id, app.
+    craft_calls: std::collections::HashMap<String, &'static str>,
+    /// The pictures the Crafting Apps sent back, not yet kept (`previews::save`). Claude
+    /// Code only: the other AIs' session files aren't read for them.
+    pub previews: Vec<crate::previews::Image>,
 }
 
 impl Reader {
@@ -2488,6 +2493,16 @@ impl Reader {
                                 .join("\n")
                         })
                         .unwrap_or_default();
+                    for c in m["content"].as_array().into_iter().flatten() {
+                        if c["type"] == "tool_use"
+                            && let Some(app) = c["name"].as_str().and_then(crate::previews::craft_app_of)
+                            && let Some(id) = c["id"].as_str()
+                            // Not again when the file is read again from the start.
+                            && !self.seen.contains(&format!("preview:{id}"))
+                        {
+                            self.craft_calls.insert(id.to_string(), app);
+                        }
+                    }
                     // Claude Code writes its errors as answers of its own (not the model's).
                     let error = v["isApiErrorMessage"].as_bool() == Some(true)
                         || m["model"].as_str() == Some("<synthetic>");
@@ -2503,6 +2518,19 @@ impl Reader {
                 Some("user") => {
                     // A tool result or a new message: the turn goes on.
                     self.turn_over = false;
+                    for c in v["message"]["content"].as_array().into_iter().flatten() {
+                        let Some(id) = c["tool_use_id"].as_str() else {
+                            continue;
+                        };
+                        if let Some(app) = self.craft_calls.remove(id) {
+                            self.seen.insert(format!("preview:{id}"));
+                            self.previews.extend(
+                                crate::previews::pngs_in(&c["content"])
+                                    .into_iter()
+                                    .map(|png| crate::previews::Image { app, png }),
+                            );
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -2706,6 +2734,21 @@ pub fn mission_prompt(
     mission_text(title, project_id, branch, mission, commits) + shared
 }
 
+/// Added to the mission of a session that gets Craft servers (`craft`): a document that was
+/// already there is changed on a copy Orchestra makes (`doc_copy`), the original left as it
+/// is. Empty without any, and for Antigravity, whose sessions get neither Craft's servers nor
+/// Orchestra's.
+pub fn craft_copy_rule(agent: Agent, craft: &[crate::catalog::CraftLaunch]) -> String {
+    if craft.is_empty() || agent == Agent::Antigravity {
+        return String::new();
+    }
+    crate::tr!(
+        "\nDocuments existants : avant de modifier avec une app Craft un document qui était là avant ta session, appelle copy_document (outil d'Orchestra) avec son chemin, puis ne travaille que sur la copie renvoyée. N'écris jamais sur l'original (ni enregistrement ni export par-dessus), sauf si l'étape le demande explicitement. En fin de tour, nomme les copies et leurs originaux.",
+        "\nExisting documents: before changing with a Crafting App a document that was there before your session, call copy_document (an Orchestra tool) with its path, then work only on the copy it returns. Never write to the original (no save or export over it), unless the step explicitly asks for it. At the end of the turn, name the copies and their originals."
+    )
+    .to_string()
+}
+
 fn mission_text(
     title: &str,
     project_id: &str,
@@ -2894,6 +2937,14 @@ pub fn denied_prompt() -> &'static str {
     crate::tr!(
         "Cette commande n'est pas autorisée en mode autonome (une commande composée est refusée en entier dès qu'une de ses parties l'est : la compilation et les tests restent permis, lancés seuls). Continue sans elle ; si elle est indispensable, appelle ask_human pour la demander, puis passe à autre chose. Termine par [[CONTINUER]], [[FINI]] ou [[BLOQUÉ]].",
         "This command isn't allowed in autonomous mode (a compound command is refused whole as soon as one of its parts is: building and testing are still allowed, run on their own). Go on without it; if it is essential, call ask_human to request it, then move on to something else. End with [[CONTINUER]], [[FINI]] or [[BLOQUÉ]]."
+    )
+}
+
+/// Sent after a silence of 3 minutes was interrupted: nothing says a command was refused.
+pub fn silent_prompt() -> &'static str {
+    crate::tr!(
+        "Plus rien ne s'affichait depuis 3 minutes : Orchestra a envoyé Échap pour t'interrompre. Si une commande ou un outil était bloqué, ne le relance pas à l'identique ; continue autrement, et si une décision humaine est nécessaire, appelle ask_human puis passe à autre chose. Termine par [[CONTINUER]], [[FINI]] ou [[BLOQUÉ]].",
+        "Nothing had shown for 3 minutes: Orchestra pressed Esc to interrupt you. If a command or a tool was stuck, don't run it again as it was; go on another way, and if a human decision is needed, call ask_human then move on to something else. End with [[CONTINUER]], [[FINI]] or [[BLOQUÉ]]."
     )
 }
 
@@ -4211,6 +4262,23 @@ mod tests {
         assert_eq!(text.matches("name = \"orchestra\"").count(), 1);
     }
 
+    /// The rule of the working copies only goes to a session that gets Craft servers, and
+    /// never to Antigravity, which gets neither them nor Orchestra's `copy_document`.
+    #[test]
+    fn craft_sessions_are_told_to_work_on_a_copy() {
+        let word = crate::catalog::CraftLaunch {
+            name: "wordcraft",
+            command: PathBuf::from("/b/wordcraft-cli"),
+            args: vec!["mcp".into()],
+        };
+        let one = std::slice::from_ref(&word);
+        for agent in [Agent::ClaudeCode, Agent::Codex, Agent::Vibe] {
+            assert!(craft_copy_rule(agent, one).contains("copy_document"), "{agent:?}");
+            assert!(craft_copy_rule(agent, &[]).is_empty(), "{agent:?}");
+        }
+        assert!(craft_copy_rule(Agent::Antigravity, one).is_empty());
+    }
+
     /// With RTK, Claude Code gets its hook on the command line only (not the person's own
     /// settings), finds `rtk` on its PATH, sends no usage report, and every shell rule is also
     /// given behind `rtk`: a rewritten `git push` stays refused, a rewritten `git status`
@@ -5041,6 +5109,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A Crafting App's picture is picked up from the result of its call, once; a picture
+    /// from any other tool isn't.
+    #[test]
+    fn reader_picks_up_craft_previews() {
+        use base64::Engine as _;
+        let dir = std::env::temp_dir().join(format!("orch-preview-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("s.jsonl");
+        let png = crate::previews::tests::png(320, 200);
+        let data = base64::engine::general_purpose::STANDARD.encode(&png);
+        let call = |id: &str, tool: &str| {
+            serde_json::json!({"type": "assistant", "message": {"id": format!("m-{id}"), "stop_reason": "tool_use",
+                "content": [{"type": "tool_use", "id": id, "name": tool, "input": {}}]}})
+        };
+        let result = |id: &str| {
+            serde_json::json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result",
+                "tool_use_id": id, "content": [{"type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": data}}]}]}})
+        };
+        let text = [
+            call("a", "mcp__wordcraft__render_page"),
+            call("b", "mcp__orchestra__take_screenshot"),
+            result("b"),
+            result("a"),
+        ]
+        .map(|v| format!("{v}\n"))
+        .concat();
+        std::fs::write(&f, &text).unwrap();
+        let mut r = Reader { path: Some(f.clone()), ..Default::default() };
+        r.poll(Agent::ClaudeCode, &dir, std::time::SystemTime::UNIX_EPOCH);
+        let got = std::mem::take(&mut r.previews);
+        assert_eq!(got, [crate::previews::Image { app: "wordcraft", png }]);
+        // The file rewritten shorter is read again from the start: nothing comes twice.
+        let shorter = text.replacen("\"input\":{},", "", 1);
+        assert!(shorter.len() < text.len());
+        std::fs::write(&f, shorter).unwrap();
+        r.poll(Agent::ClaudeCode, &dir, std::time::SystemTime::UNIX_EPOCH);
+        assert!(r.previews.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A session file read while it is being written: a line (and a character) cut at the
     /// end waits for its other half; a file rewritten shorter is read again from the start.
     #[test]
@@ -5074,5 +5183,162 @@ mod tests {
         assert_eq!(r.tokens, 10);
         assert_eq!(signal(&r.last_text), Signal::Done);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A whole autonomous session with a stand-in for Claude Code, on every system, and so on
+/// the CI's Windows runner: the app's own settings files, command line, environment and
+/// terminal, a prompt typed in it, then the session file read back. Nothing is sent to any AI.
+#[cfg(test)]
+mod simulated_session {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// The stand-in, a real program so that the shell hands it its arguments as it would to
+    /// `claude`. It notes what it received in FAKE_CLAUDE_DIR, shows it is ready, reads one
+    /// line, then writes its session file there and ends.
+    const FAKE_CLAUDE: &str = r##"
+fn main() {
+    let out = std::path::PathBuf::from(std::env::var_os("FAKE_CLAUDE_DIR").unwrap());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::fs::write(out.join("args"), args.join("\0")).unwrap();
+    let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+    std::fs::write(out.join("mcp"), std::fs::read(&args[at + 1]).unwrap()).unwrap();
+    std::fs::write(out.join("cwd"), std::env::current_dir().unwrap().display().to_string()).unwrap();
+    println!("FAUX-CLAUDE-PRET");
+    let mut prompt = String::new();
+    std::io::stdin().read_line(&mut prompt).unwrap();
+    std::fs::write(out.join("prompt"), prompt.trim_end()).unwrap();
+    let answer = r#"{"type":"assistant","message":{"id":"m1","stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":3},"content":[{"type":"text","text":"Fait [[FINI]]"}]}}"#;
+    std::fs::write(out.join("part"), format!("{answer}\n")).unwrap();
+    std::fs::rename(out.join("part"), out.join("session.jsonl")).unwrap();
+}
+"##;
+
+    /// The session's folders, removed even when the test fails.
+    struct Folders(Vec<PathBuf>);
+
+    impl Drop for Folders {
+        fn drop(&mut self) {
+            for d in &self.0 {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    fn wait(what: &str, term: &crate::terminal::Term, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "{what}, screen: {:?}",
+                term.text()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    fn a_simulated_session_goes_from_its_command_to_its_end() {
+        let root = std::env::temp_dir().join(format!("orch-sim-{}", uuid::Uuid::new_v4().simple()));
+        // Spaces and an apostrophe, as a person's folders may have.
+        let bin = root.join("faux programmes");
+        let cwd = root.join("la copie de l'essai");
+        let out = root.join("relevé");
+        let home = root.join("home");
+        for d in [&bin, &cwd, &out, &home] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let agent = Agent::ClaudeCode;
+        let _folders = Folders(vec![root.clone(), agent.config_dir(&cwd)]);
+
+        let source = root.join("faux_claude.rs");
+        std::fs::write(&source, FAKE_CLAUDE).unwrap();
+        let fake = bin.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+        let built = crate::proc::command(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition", "2021", "-o"])
+            .arg(&fake)
+            .arg(&source)
+            .output()
+            .expect("rustc");
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+
+        let extra = "Bash(make:*)";
+        agent.write_config(&cwd, false, extra, "", SessionMode::Careful).unwrap();
+        let model = "claude-sonnet-5-5[1m]";
+        let cmd = agent.command_mode(
+            &cwd,
+            false,
+            extra,
+            model,
+            crate::model::Saving::Balanced,
+            SessionMode::Careful,
+        );
+        // The stand-in comes before any real `claude` of this computer.
+        let mut session = agent.session_env(&cwd);
+        session.path_first = Some(bin.clone());
+        let mut envs = vec![("FAKE_CLAUDE_DIR".to_string(), out.display().to_string())];
+        if cfg!(unix) {
+            // A login shell without the person's profile.
+            for k in ["HOME", "ZDOTDIR"] {
+                envs.push((k.to_string(), home.display().to_string()));
+            }
+        }
+        let mut term = crate::terminal::Term::spawn_once_env(
+            "simulation",
+            &cwd.display().to_string(),
+            &cmd,
+            &envs,
+            &session,
+            || {},
+        )
+        .unwrap();
+        term.resize(42, 140);
+        wait("the stand-in didn't start", &term, || {
+            term.text().contains("FAUX-CLAUDE-PRET")
+        });
+        let prompt = "Consigne simulée : termine l'étape";
+        term.write(format!("{prompt}\r").as_bytes());
+        let transcript = out.join("session.jsonl");
+        wait("no session file", &term, || transcript.is_file());
+
+        let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+        assert_eq!(read("prompt"), prompt);
+        let same = |p: &Path| std::fs::canonicalize(p).unwrap();
+        assert_eq!(same(Path::new(&read("cwd"))), same(&cwd));
+
+        // Each argument arrived whole, whatever the shell.
+        let args = read("args");
+        let args: Vec<&str> = args.split('\0').collect();
+        let after = |flag: &str| {
+            let at = args.iter().position(|a| *a == flag);
+            let at = at.unwrap_or_else(|| panic!("no {flag} in {args:?}"));
+            args[at + 1]
+        };
+        assert_eq!(after("--setting-sources"), "user");
+        assert_eq!(after("--model"), model);
+        assert_eq!(after("--permission-mode"), "acceptEdits");
+        assert_eq!(
+            Path::new(after("--mcp-config")),
+            agent.config_dir(&cwd).join(CLAUDE_MCP)
+        );
+        // With RTK, each rule is doubled for its rewrite; its own tests cover that.
+        if rtk_binary().is_none() {
+            let (allowed, mut denied) = permissions(false, extra);
+            denied.extend(UNUSED_TOOLS.iter().map(|t| t.to_string()));
+            assert_eq!(after("--allowedTools"), allowed.join(","));
+            assert_eq!(after("--disallowedTools"), denied.join(","));
+        }
+        let mcp: Value = serde_json::from_str(&read("mcp")).unwrap();
+        assert_eq!(mcp["mcpServers"]["orchestra"]["args"][0], "mcp");
+
+        let mut reader = Reader {
+            path: Some(transcript),
+            ..Default::default()
+        };
+        reader.poll(agent, &cwd, std::time::SystemTime::UNIX_EPOCH);
+        assert!(reader.turn_over);
+        assert_eq!(reader.tokens, 10);
+        assert_eq!(signal(&reader.last_text), Signal::Done);
     }
 }

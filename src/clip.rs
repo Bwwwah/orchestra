@@ -44,7 +44,7 @@ fn grab_from(stdout: &str) -> Grab {
 
 /// A PNG file with a picture in it: the 8-byte signature, then an IHDR chunk whose width and
 /// height aren't zero.
-fn is_real_png(bytes: &[u8]) -> bool {
+pub(crate) fn is_real_png(bytes: &[u8]) -> bool {
     const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     if bytes.len() < 24 || bytes[..8] != SIG || &bytes[12..16] != b"IHDR" {
         return false;

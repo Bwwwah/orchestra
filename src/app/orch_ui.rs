@@ -32,7 +32,7 @@ enum Phase {
     Typed(Instant),
     /// A turn is running.
     Working(Instant),
-    /// A command was refused: Esc sent, the note follows.
+    /// A command was refused, or the AI went silent: Esc sent, the note follows.
     Denied(Instant),
     /// The last turn: the summary.
     Summary(Instant),
@@ -47,8 +47,11 @@ enum Phase {
 pub enum Wait {
     /// Claude Code asks whether the folder is safe.
     Trust,
-    /// Claude Code asks to allow a command or an edit (or a question it didn't explain).
+    /// Claude Code asks to allow a command or an edit.
     Permission,
+    /// Nothing drawn nor written for 3 minutes, with no question we recognise on the screen
+    /// (see `LiveRun::silent`).
+    Silent,
     /// The AI asked the person a question (ask_human) and has nothing else to do.
     Question,
 }
@@ -63,6 +66,10 @@ impl Wait {
             Wait::Permission => crate::tr!(
                 "En pause : Claude Code demande une autorisation. Répondez dans le terminal (« Regarder ») : la session repart ensuite.",
                 "Paused: Claude Code asks for a permission. Answer in the terminal (« Watch »): the session goes on afterwards."
+            ),
+            Wait::Silent => crate::tr!(
+                "En pause : l'IA ne répond pas depuis 3 min. Voyez le terminal (« Regarder ») : la session repart dès qu'il bouge.",
+                "Paused: the AI hasn't answered for 3 min. Look at the terminal (« Watch »): the session goes on as soon as it moves."
             ),
             Wait::Question => crate::tr!(
                 "En pause : l'IA attend la réponse à sa question (boîte de réception) ; elle repart dès qu'elle l'a.",
@@ -104,6 +111,9 @@ pub struct LiveRun {
     screen_hash: u64,
     screen_changed: Instant,
     denials: u32,
+    /// « The AI hasn't answered for 3 min » and its last output, from when the silence is
+    /// seen until its next prompt is sent or the pause ends; else empty.
+    silent: String,
     nudged: bool,
     started_wall: u64,
     measured: bool,

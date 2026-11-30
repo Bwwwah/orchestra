@@ -1011,18 +1011,119 @@ fn settings_file() -> PathBuf {
     claude_dir().join("settings.json")
 }
 
+/// The data folder given to this Orchestra, when it isn't the default one.
+fn given_data_dir() -> Option<String> {
+    std::env::var("ORCHESTRA_DIR")
+        .ok()
+        .filter(|d| !d.trim().is_empty())
+}
+
 /// The status line command: this program with `statusline`, and the data folder when it isn't
 /// the default one (else the figures would be kept where this Orchestra never reads them).
 fn our_command(exe: &std::path::Path) -> String {
-    let env = std::env::var("ORCHESTRA_DIR")
-        .ok()
-        .filter(|d| !d.trim().is_empty())
-        .map(|d| format!("ORCHESTRA_DIR={} ", crate::sessions::shell_quote(&d)))
-        .unwrap_or_default();
-    format!(
-        "{env}{} statusline",
-        crate::sessions::shell_quote(&exe.display().to_string())
+    command_for(
+        &exe.display().to_string(),
+        given_data_dir().as_deref(),
+        cfg!(windows),
     )
+}
+
+/// Windows: Claude Code runs the status line through Git Bash when it is installed, else
+/// through PowerShell, so the command has to mean the same to both. These surround the
+/// PowerShell script of a command that needs one.
+const WIN_START: &str =
+    "powershell -NoProfile -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; ";
+/// The pipe makes PowerShell wait for `orchestra.exe` (a program without a console) and
+/// pass on what it writes.
+const WIN_END: &str = " statusline | Write-Output\"";
+/// How that script gives the data folder (`$env:…` would be read by Git Bash first).
+const WIN_DATA_DIR: &str = "Set-Item -LiteralPath Env:ORCHESTRA_DIR -Value ";
+
+fn command_for(exe: &str, data_dir: Option<&str>, windows: bool) -> String {
+    use crate::sessions::shell_quote;
+    if !windows {
+        let env = data_dir
+            .map(|d| format!("ORCHESTRA_DIR={} ", shell_quote(d)))
+            .unwrap_or_default();
+        return format!("{env}{} statusline", shell_quote(exe));
+    }
+    // Forward slashes: Git Bash takes an unquoted backslash as an escape.
+    let exe = exe.replace('\\', "/");
+    let plain = exe
+        .chars()
+        .all(|c| c.is_alphanumeric() || "/:._-~".contains(c));
+    if plain && data_dir.is_none() {
+        // Read the same way by both shells, without starting another one.
+        return format!("{exe} statusline");
+    }
+    let env = data_dir
+        .map(|d| format!("{WIN_DATA_DIR}{}; ", win_word(&d.replace('\\', "/"))))
+        .unwrap_or_default();
+    format!("{WIN_START}{env}& {}{WIN_END}", win_word(&exe))
+}
+
+/// Characters that Git Bash or PowerShell would read inside the `"…"` around the script.
+const WIN_SPECIAL: [char; 5] = ['$', '`', '\u{201c}', '\u{201d}', '\u{201e}'];
+
+/// A PowerShell string inside the `"…"` of `WIN_START`: a single-quoted literal, the
+/// characters of `WIN_SPECIAL` written by their number.
+fn win_word(s: &str) -> String {
+    let literal = crate::sessions::powershell_literal(s);
+    if !s.contains(WIN_SPECIAL) {
+        return literal;
+    }
+    let mut out = String::new();
+    for c in literal.chars() {
+        if WIN_SPECIAL.contains(&c) {
+            out.push_str(&format!("'+[char]{}+'", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    format!("({out})")
+}
+
+/// Reads back a string written by `win_word` at the start of `s`: (the string, what follows).
+fn read_win_word(s: &str) -> Option<(String, &str)> {
+    let Some(inside) = s.strip_prefix('(') else {
+        return read_powershell_literal(s);
+    };
+    let (mut out, mut rest) = read_powershell_literal(inside)?;
+    while let Some(number) = rest.strip_prefix("+[char]") {
+        let (n, after) = number.split_once('+')?;
+        out.push(char::from_u32(n.parse().ok()?)?);
+        let (more, after) = read_powershell_literal(after)?;
+        out.push_str(&more);
+        rest = after;
+    }
+    Some((out, rest.strip_prefix(')')?))
+}
+
+/// The reverse of `sessions::powershell_literal`, at the start of `s`.
+fn read_powershell_literal(s: &str) -> Option<(String, &str)> {
+    let is_quote = |c| matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}');
+    let body = s.strip_prefix('\'')?;
+    let mut chars = body.char_indices().peekable();
+    let mut out = String::new();
+    while let Some((i, c)) = chars.next() {
+        if !is_quote(c) {
+            out.push(c);
+        } else if let Some(&(_, next)) = chars.peek()
+            && is_quote(next)
+        {
+            // Doubled: one quote.
+            out.push(next);
+            chars.next();
+        } else {
+            return Some((out, &body[i + c.len_utf8()..]));
+        }
+    }
+    None
+}
+
+/// A status line command running an Orchestra's `statusline`, in any of its forms.
+fn is_ours(cmd: &str) -> bool {
+    cmd.ends_with(" statusline") || (cmd.starts_with(WIN_START) && cmd.ends_with(WIN_END))
 }
 
 /// The words of a command as `shell_quote` writes them: plain words, or quoted with `'…'`
@@ -1061,6 +1162,20 @@ fn command_words(cmd: &str) -> Vec<String> {
 /// What a status line command of ours runs: its program and its data folder (None: the
 /// default one). None when it isn't ours.
 fn command_target(cmd: &str) -> Option<(PathBuf, Option<String>)> {
+    if let Some(script) = cmd
+        .strip_prefix(WIN_START)
+        .and_then(|s| s.strip_suffix(WIN_END))
+    {
+        let (dir, script) = match script.strip_prefix(WIN_DATA_DIR) {
+            Some(rest) => {
+                let (dir, rest) = read_win_word(rest)?;
+                (Some(dir), rest.strip_prefix("; ")?)
+            }
+            None => (None, script),
+        };
+        let (exe, rest) = read_win_word(script.strip_prefix("& ")?)?;
+        return rest.is_empty().then(|| (PathBuf::from(exe), dir));
+    }
     let mut w = command_words(cmd);
     if w.last().map(String::as_str) != Some("statusline") {
         return None;
@@ -1082,14 +1197,25 @@ fn command_target(cmd: &str) -> Option<(PathBuf, Option<String>)> {
 /// ever comes: the sessions stop as unmeasured), and it keeps the figures in this Orchestra's
 /// data folder.
 pub fn tracking_works() -> bool {
-    let here = std::env::var("ORCHESTRA_DIR").ok().filter(|d| !d.trim().is_empty());
-    command_target(&status_command()).is_some_and(|(exe, dir)| exe.is_file() && dir == here)
+    // On Windows, the data folder is written with forward slashes.
+    let here = given_data_dir().map(|d| if cfg!(windows) { d.replace('\\', "/") } else { d });
+    let command = status_command();
+    !outdated_on_windows(&command, cfg!(windows))
+        && command_target(&command).is_some_and(|(exe, dir)| exe.is_file() && dir == here)
 }
 
-/// Our status line is in place but its program is gone: nothing is measured any more. Put
-/// right by itself (not when it is another Orchestra's that works: they would take turns).
+/// Our status line is in place but its program is gone, or it is written the way Windows
+/// can't always run it: nothing is measured any more. Put right by itself (not when it is
+/// another Orchestra's that works: they would take turns).
 pub fn tracking_broken() -> bool {
-    command_target(&status_command()).is_some_and(|(exe, _)| !exe.is_file())
+    let command = status_command();
+    command_target(&command)
+        .is_some_and(|(exe, _)| !exe.is_file() || outdated_on_windows(&command, cfg!(windows)))
+}
+
+/// The POSIX form Orchestra used to write on Windows too: PowerShell refuses it.
+fn outdated_on_windows(cmd: &str, windows: bool) -> bool {
+    windows && (cmd.starts_with('\'') || cmd.starts_with("ORCHESTRA_DIR="))
 }
 
 /// Claude Code's status line command, as its settings hold it.
@@ -1106,11 +1232,7 @@ pub fn tracking_on() -> bool {
     std::fs::read_to_string(settings_file())
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| {
-            v["statusLine"]["command"]
-                .as_str()
-                .map(|c| c.ends_with(" statusline"))
-        })
+        .and_then(|v| v["statusLine"]["command"].as_str().map(is_ours))
         .unwrap_or(false)
 }
 
@@ -1128,7 +1250,7 @@ pub fn start_tracking(exe: &std::path::Path) -> Result<(), String> {
     let obj = v.as_object_mut().ok_or("format inattendu")?;
     let mine = our_command(exe);
     if let Some(prev) = obj.get("statusLine").and_then(|s| s["command"].as_str())
-        && !prev.ends_with(" statusline")
+        && !is_ours(prev)
     {
         std::fs::create_dir_all(crate::store::data_dir()).map_err(|e| e.to_string())?;
         std::fs::write(previous_file(), prev).map_err(|e| e.to_string())?;
@@ -1174,10 +1296,7 @@ pub fn stop_tracking() -> Result<(), String> {
 /// In Claude Code's settings `v`: ours replaced by the person's previous status line, or
 /// removed when there was none. False (and `v` untouched) when the status line isn't ours.
 fn restore_status_line(v: &mut Value, prev: Option<&str>) -> Result<bool, String> {
-    if !v["statusLine"]["command"]
-        .as_str()
-        .is_some_and(|c| c.ends_with(" statusline"))
-    {
+    if !v["statusLine"]["command"].as_str().is_some_and(is_ours) {
         return Ok(false);
     }
     let obj = v.as_object_mut().ok_or("format inattendu")?;
@@ -1218,6 +1337,57 @@ fn a_status_line_of_ours_is_read_back() {
     // What our_command writes reads back to the same program.
     let me = std::env::current_exe().unwrap();
     assert_eq!(command_target(&our_command(&me)).map(|(p, _)| p), Some(me));
+}
+
+/// Windows: one command for Git Bash and PowerShell alike, with forward slashes, and read
+/// back whatever the path holds.
+#[test]
+fn the_status_line_on_windows() {
+    let plain = command_for(r"C:\Users\ana\AppData\Local\Orchestra\orchestra.exe", None, true);
+    assert_eq!(plain, "C:/Users/ana/AppData/Local/Orchestra/orchestra.exe statusline");
+    assert!(is_ours(&plain));
+    let spaced = command_for(r"C:\Program Files\Orchestra\orchestra.exe", None, true);
+    assert_eq!(
+        spaced,
+        "powershell -NoProfile -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
+         & 'C:/Program Files/Orchestra/orchestra.exe' statusline | Write-Output\""
+    );
+    for (exe, dir) in [
+        (r"C:\Users\ana\orchestra.exe", None),
+        (r"C:\Program Files (x86)\Orchestra\orchestra.exe", None),
+        (r"C:\Users\Jean d'Arc\a$b `c “d” ’e\orchestra.exe", None),
+        (r"C:\Users\ana\orchestra.exe", Some(r"D:\mes données")),
+        (r"C:\Program Files\orchestra.exe", Some(r"\\serveur\partage\$perso; 'x'")),
+    ] {
+        let cmd = command_for(exe, dir, true);
+        assert!(is_ours(&cmd), "{cmd}");
+        assert_eq!(
+            command_target(&cmd),
+            Some((
+                PathBuf::from(exe.replace('\\', "/")),
+                dir.map(|d| d.replace('\\', "/"))
+            )),
+            "{cmd}"
+        );
+        // Nothing for either shell to expand or end early inside the outer quotes.
+        if let Some(script) = cmd.strip_prefix("powershell -NoProfile -Command \"") {
+            let script = script.strip_suffix('"').unwrap();
+            assert!(!script.contains(['"', '\\']) && !script.contains(WIN_SPECIAL), "{cmd}");
+        } else {
+            assert!(!cmd.contains(['\\', '\'', '"']), "{cmd}");
+        }
+        assert!(!outdated_on_windows(&cmd, true), "{cmd}");
+    }
+    // The form written before is rewritten, on Windows only; it is still seen as ours.
+    let old = r"'C:\Program Files\Orchestra\orchestra.exe' statusline";
+    assert!(is_ours(old) && outdated_on_windows(old, true));
+    assert!(!outdated_on_windows(old, false));
+    assert!(!is_ours("powershell -NoProfile -File C:/Users/ana/ligne.ps1"));
+    // Elsewhere: a POSIX command, as before.
+    assert_eq!(
+        command_for("/Applications/Mon Orchestra/orchestra", Some("/tmp/a b"), false),
+        "ORCHESTRA_DIR='/tmp/a b' '/Applications/Mon Orchestra/orchestra' statusline"
+    );
 }
 
 #[test]

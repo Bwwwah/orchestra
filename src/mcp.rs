@@ -127,7 +127,13 @@ fn handle(msg: &Value) -> Option<Value> {
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": tools()})),
+        "tools/list" => {
+            let mut list = tools();
+            if in_autonomous_session() {
+                list.push(copy_document_tool());
+            }
+            Ok(json!({"tools": list}))
+        }
         "tools/call" | "resources/list" | "resources/read" if ai_refusal().is_some() => {
             let why = ai_refusal().unwrap_or_default();
             if method == "tools/call" {
@@ -145,6 +151,9 @@ fn handle(msg: &Value) -> Option<Value> {
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             if name == "take_screenshot" {
                 return Some(json!({"jsonrpc":"2.0","id":id,"result":screenshot(&args)}));
+            }
+            if name == "copy_document" && in_autonomous_session() {
+                return Some(json!({"jsonrpc":"2.0","id":id,"result":copy_document(&args)}));
             }
             match call_tool(&name, &args) {
                 Ok(text) => Ok(json!({"content":[{"type":"text","text":text}],"isError":false})),
@@ -356,6 +365,31 @@ fn tools() -> Vec<Value> {
             &[],
         ),
     ]
+}
+
+fn in_autonomous_session() -> bool {
+    crate::doc_copy::offered(std::env::var("ORCHESTRA_HOLDER").ok().as_deref())
+}
+
+fn copy_document_tool() -> Value {
+    tool(
+        "copy_document",
+        "Before changing a document that already existed (with a Crafting App or any other tool), make a working copy of it: Orchestra copies it beside the original, as « name (copie IA).ext », never over a file, and returns the copy's path. Change that copy and leave the original as it is. Once per original; not needed for a file you created yourself.",
+        json!({"path":{"type":"string","description":"The document, relative to the session's folder or in full; inside that folder only"}}),
+        &["path"],
+    )
+}
+
+/// The `copy_document` tool's result. The server runs in the session's folder.
+fn copy_document(args: &Value) -> Value {
+    let copy = std::env::current_dir()
+        .map_err(|e| e.to_string())
+        .and_then(|d| crate::doc_copy::copy_document(&d, s(args, "path").unwrap_or("")));
+    let (text, failed) = match copy {
+        Ok(p) => (format!("Working copy: {}", p.display()), false),
+        Err(e) => (e, true),
+    };
+    json!({"content":[{"type":"text","text":text}],"isError":failed})
 }
 
 /// The `take_screenshot` tool's result: the picture inline (when not too large) and its path.

@@ -1217,6 +1217,27 @@ fn a_step_session_says_what_becomes_of_its_step() {
 }
 
 #[test]
+fn a_silent_ai_is_said_with_its_last_output() {
+    use super::silent_note;
+    // The interface around the output (frames, empty input line, key hints) is left out.
+    let screen = "⏺ Bash(cargo test)\n  ⎿  Compiling orchestra v0.7.4\n\n\
+        ✻ Compiling… (esc to interrupt)\n\
+        ╭──────────╮\n│ >        │\n╰──────────╯\n  ? for shortcuts\n";
+    let note = silent_note(screen, "Je lance les tests.");
+    assert!(note.contains("3 min"), "{note}");
+    assert!(note.contains("Compiling orchestra v0.7.4 · ✻ Compiling…"), "{note}");
+    assert!(!note.contains("shortcuts") && !note.contains('│'), "{note}");
+    // Nothing readable on the screen: the end of its last answer.
+    let note = silent_note("────\n❯ \n────\n", "Je regarde.\nJe lance les tests.\n[[CONTINUER]]");
+    assert!(note.ends_with("Je lance les tests."), "{note}");
+    // Nothing at all.
+    let note = silent_note("", "");
+    assert!(note.contains("3 min") && note.contains('('), "{note}");
+    // A long output stays one short line.
+    assert!(silent_note(&"a".repeat(2000), "").chars().count() < 300);
+}
+
+#[test]
 fn a_blocked_ai_comes_with_a_button_while_it_is_of_use() {
     use super::{Unblock, Wait, inbox_unblock, waiting_title};
     use crate::model::{InboxMsg, RunRecord};
@@ -1248,6 +1269,11 @@ fn a_blocked_ai_comes_with_a_button_while_it_is_of_use() {
     );
     assert_eq!(inbox_unblock(&inbox[1], &inbox, &runs, None, &[]), None);
     assert_eq!(Unblock::of_wait(Wait::Question, "r1"), Unblock::Answer);
+    // A silent AI: nothing to answer in the inbox, its terminal to look at.
+    assert_eq!(
+        Unblock::of_wait(Wait::Silent, "r1"),
+        Unblock::Terminal("r1".into())
+    );
     // Ended blocked: the question to answer if one waits, else the project's steps.
     let why = super::Stop::Blocked("il manque la clé".into()).text();
     let mut runs = vec![run("r1", 1, &why)];

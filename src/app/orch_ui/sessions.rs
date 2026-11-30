@@ -441,6 +441,9 @@ impl NotesApp {
             &copy.branch,
             &mission,
             commits,
+        ) + &auto::craft_copy_rule(
+            agent,
+            &crate::catalog::session_craft(cwd, pr.session_mode() == crate::project::SessionMode::Auto),
         ) + &endless
             .as_ref()
             .map(|c| auto::endless_rule(project, !c.when_done))
@@ -503,6 +506,7 @@ impl NotesApp {
             screen_hash: 0,
             screen_changed: Instant::now(),
             denials: 0,
+            silent: String::new(),
             nudged: false,
             started_wall: session_start(),
             measured: false,
@@ -591,12 +595,19 @@ impl NotesApp {
             for r in cut {
                 self.end_run_step(&r, &StepIssue::Interrupted);
             }
-            // The history only grows: the oldest sessions nothing needs any more go.
+            // The history only grows: the oldest sessions nothing needs any more go, and
+            // their Craft previews with them.
+            let before: Vec<String> = self.ws.runs.iter().map(|r| r.id.clone()).collect();
             if auto::trim_runs(&mut self.ws.runs, auto::KEEP_RUNS, |w| {
                 std::path::Path::new(w).exists()
             }) > 0
             {
                 self.dirty_since.get_or_insert_with(Instant::now);
+                for id in before.iter().filter(|id| !self.ws.runs.iter().any(|r| r.id == **id)) {
+                    if let Some(dir) = crate::previews::dir(id) {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                }
             }
             // Copies no session needs any more (merged, discarded, or forgotten): removed
             // if they hold nothing uncommitted, their branches kept.
@@ -660,6 +671,14 @@ impl NotesApp {
             }
             r.reader
                 .poll(r.agent, std::path::Path::new(&r.worktree), r.since);
+            if !r.reader.previews.is_empty()
+                && let Some(dir) = crate::previews::dir(&r.id)
+            {
+                for image in std::mem::take(&mut r.reader.previews) {
+                    // A preview that can't be written is only missing from the card.
+                    let _ = crate::previews::save(&dir, &image);
+                }
+            }
             match r.phase {
                 Phase::Starting(t0) => {
                     if t0.elapsed() > Duration::from_secs(90) {
@@ -722,16 +741,24 @@ impl NotesApp {
                         } else {
                             Phase::Working(now)
                         };
-                        r.last_line = if r.summarizing {
-                            crate::tr!("Rédige son compte rendu…", "Writing its summary…").into()
-                        } else {
-                            turn_running(r.turns)
-                        };
+                        // After a silence, the card goes on saying it until the turn ends.
+                        if std::mem::take(&mut r.silent).is_empty() {
+                            r.last_line = if r.summarizing {
+                                crate::tr!("Rédige son compte rendu…", "Writing its summary…")
+                                    .into()
+                            } else {
+                                turn_running(r.turns)
+                            };
+                        }
                     }
                 }
                 Phase::Denied(t) => {
                     if t.elapsed() > Duration::from_millis(1500) {
-                        r.send(auto::denied_prompt());
+                        r.send(if r.silent.is_empty() {
+                            auto::denied_prompt()
+                        } else {
+                            auto::silent_prompt()
+                        });
                         r.phase = Phase::Typed(now);
                     }
                 }
@@ -771,23 +798,28 @@ impl NotesApp {
                             .is_none_or(|g| g.elapsed() > Duration::from_secs(180));
                     // A headless agent refuses by itself what needs an approval, and its screen
                     // stays still while it works (its answer is shown at the end of the run).
+                    let asks = auto::read_screen(&screen) == Screen::Permission;
                     if !r.agent.headless()
-                        && ((auto::read_screen(&screen) == Screen::Permission
-                            && idle > Duration::from_millis(800))
-                            || frozen)
+                        && ((asks && idle > Duration::from_millis(800)) || frozen)
                     {
+                        // A still screen with no question we know: say the silence, not a
+                        // refusal.
+                        if !asks {
+                            r.silent = silent_note(&screen, &r.reader.last_text);
+                        }
                         if pause {
-                            r.pause(Wait::Permission);
-                            paused.push((r.project.clone(), r.title.clone(), Wait::Permission));
+                            let why = if asks { Wait::Permission } else { Wait::Silent };
+                            r.pause(why);
+                            paused.push((r.project.clone(), r.title.clone(), why));
                             continue;
                         }
                         r.term.write(b"\x1b");
-                        r.denials += 1;
-                        r.last_line = crate::tr!(
-                            "Commande refusée (non autorisée en autonome)",
-                            "Command refused (not allowed when autonomous)"
-                        )
-                        .into();
+                        if asks {
+                            r.denials += 1;
+                            r.last_line = refused_line();
+                        } else {
+                            r.last_line = r.silent.clone();
+                        }
                         r.phase = Phase::Denied(now);
                         continue;
                     }
@@ -1002,11 +1034,18 @@ impl NotesApp {
             }
         }
         for (project, title, why) in paused {
+            let silent = self
+                .orch
+                .runs
+                .iter()
+                .find(|r| why == Wait::Silent && r.project == project && r.title == title)
+                .map(|r| format!("\n\n{}", r.silent))
+                .unwrap_or_default();
             self.ws.notify(
                 "info",
                 &project,
                 &waiting_title(&title),
-                why.label(),
+                &format!("{}{silent}", why.label()),
                 None,
             );
             self.dirty_since.get_or_insert_with(Instant::now);
@@ -1358,7 +1397,10 @@ impl NotesApp {
         let rec = rec.clone();
         let (commits, dirty) = auto::work_done(&rec, &base);
         auto::push_copy_later(rec.worktree.clone());
-        let md = auto::session_report(&rec, &commits, dirty, summary);
+        let mut md = auto::session_report(&rec, &commits, dirty, summary);
+        if let Some(dir) = crate::previews::dir(&rec.id) {
+            md.push_str(&crate::previews::report_note(&crate::previews::list(&dir)));
+        }
         let day = auto::local_day(rec.ended);
         let page = self.report_page(
             Some(&rec.project),
@@ -1620,6 +1662,15 @@ pub(super) fn fresh_after_pause(paused_ms: u64) -> bool {
     paused_ms > CACHE_LIFE_MS
 }
 
+/// The card's line once a command was refused.
+fn refused_line() -> String {
+    crate::tr!(
+        "Commande refusée (non autorisée en autonome)",
+        "Command refused (not allowed when autonomous)"
+    )
+    .into()
+}
+
 impl LiveRun {
     /// Where the session stands, in a word or two.
     pub(super) fn state_text(&self) -> String {
@@ -1675,6 +1726,7 @@ impl LiveRun {
             self.term.write(b"\r");
         }
         self.reader.new_conversation();
+        self.silent.clear();
         self.next = Some(format!("{lead}{note}{}", self.first_prompt));
         // As at the start: the prompt is typed once the agent is ready again.
         self.phase = Phase::Starting(now);
@@ -1692,7 +1744,11 @@ impl LiveRun {
         self.paused_wall = crate::model::wall_ms();
         self.phase = Phase::Waiting;
         self.paused_screen = self.screen_hash;
-        self.last_line = why.label().into();
+        self.last_line = if why == Wait::Silent {
+            self.silent.clone()
+        } else {
+            why.label().into()
+        };
     }
 
     /// The person answered what the session waits for: in the terminal (the question is
@@ -1702,7 +1758,9 @@ impl LiveRun {
         let moved = self.screen_hash != self.paused_screen && idle > Duration::from_millis(1500);
         match self.waiting {
             Some(Wait::Trust) => moved && auto::read_screen(screen) != Screen::Trust,
-            Some(Wait::Permission) => moved && auto::read_screen(screen) != Screen::Permission,
+            Some(Wait::Permission | Wait::Silent) => {
+                moved && auto::read_screen(screen) != Screen::Permission
+            }
             Some(Wait::Question) => !question_left,
             None => false,
         }
@@ -1734,17 +1792,15 @@ impl LiveRun {
                 self.last_line =
                     crate::tr!("Démarrage de Claude Code…", "Starting Claude Code…").into();
             }
-            Wait::Permission if still == Screen::Permission => {
+            Wait::Permission | Wait::Silent if still == Screen::Permission => {
                 self.term.write(b"\x1b");
                 self.denials += 1;
-                self.last_line = crate::tr!(
-                    "Commande refusée (non autorisée en autonome)",
-                    "Command refused (not allowed when autonomous)"
-                )
-                .into();
+                self.silent.clear();
+                self.last_line = refused_line();
                 self.phase = Phase::Denied(now);
             }
-            Wait::Permission => {
+            Wait::Permission | Wait::Silent => {
+                self.silent.clear();
                 self.phase = Phase::Working(now);
                 self.last_line = turn_running(self.turns);
             }
@@ -2263,6 +2319,49 @@ pub(super) fn agent_shares(sessions: &[(Agent, u64)], agent: Agent, rise: f32) -
 pub(super) fn last_lines(screen: &str, n: usize) -> String {
     let lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// The longest last output quoted in the note on a silent AI.
+const SILENT_OUTPUT_MAX: usize = 200;
+
+/// What the card of an AI silent for 3 minutes says: that, and the last thing it put out,
+/// the last lines of its screen without the interface around them (frames, empty input line,
+/// key hints), else the last line of its last answer (`last_text`).
+pub(super) fn silent_note(screen: &str, last_text: &str) -> String {
+    let frame = |c: char| c.is_whitespace() || ('\u{2500}'..='\u{259f}').contains(&c);
+    let shown: Vec<&str> = screen
+        .lines()
+        .map(|l| l.trim_matches(frame))
+        .filter(|l| l.chars().any(char::is_alphanumeric))
+        .filter(|l| {
+            !["? for shortcuts", "shift+tab to cycle"]
+                .iter()
+                .any(|hint| l.contains(hint))
+        })
+        .collect();
+    let mut output = shown[shown.len().saturating_sub(2)..].join(" · ");
+    if output.is_empty() {
+        output = auto::strip_markers(last_text)
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| l.chars().any(char::is_alphanumeric))
+            .unwrap_or_default()
+            .to_string();
+    }
+    let output = crate::richtext::one_line(&output, SILENT_OUTPUT_MAX);
+    if output.is_empty() {
+        crate::tr!(
+            "L'IA ne répond pas depuis 3 min (aucune sortie)",
+            "The AI hasn't answered for 3 min (no output)"
+        )
+        .into()
+    } else {
+        crate::trf!(
+            "L'IA ne répond pas depuis 3 min · dernière sortie : {output}",
+            "The AI hasn't answered for 3 min · last output: {output}"
+        )
+    }
 }
 
 /// The rise of the 5-hour window that a new reading (taken at `at`) brings since `last`,

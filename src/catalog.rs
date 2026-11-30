@@ -1171,6 +1171,7 @@ mod tests {
         assert_eq!(names, ["gridcraft"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_craft_folder_limit_is_the_resolved_copy() {
         use crate::craft::{app, Found};
