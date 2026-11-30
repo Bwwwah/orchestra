@@ -513,7 +513,7 @@ fn answer_view(ui: &mut egui::Ui, ask: &mut Ask, t: &Tone) {
                         // Interactive Claude Code renews its sign-in by itself.
                         let cmd = format!(
                             "claude {}",
-                            crate::sessions::shell_quote(&ask_prompt(&ask.question, &ask.folder))
+                            crate::sessions::launch_quote(&ask_prompt(&ask.question, &ask.folder))
                         );
                         super::term_ui::request(
                             ui.ctx(),

@@ -391,7 +391,7 @@ impl NotesApp {
             let opts: Vec<String> = run
                 .args
                 .iter()
-                .map(|a| crate::sessions::shell_quote(a))
+                .map(|a| crate::sessions::launch_quote(a))
                 .collect();
             cmd = format!("codex {} {rest}", opts.join(" "));
         }
@@ -399,7 +399,7 @@ impl NotesApp {
         if let Some(run) = &space_ai {
             for a in &run.late_args {
                 cmd.push(' ');
-                cmd.push_str(&crate::sessions::shell_quote(a));
+                cmd.push_str(&crate::sessions::launch_quote(a));
             }
         }
         let c2 = ctx.clone();
@@ -417,6 +417,7 @@ impl NotesApp {
             &copy.worktree,
             &cmd,
             &envs,
+            &agent.session_env(cwd),
             move || c2.request_repaint_after(Duration::from_millis(200)),
         )?;
         term.resize(42, 140);

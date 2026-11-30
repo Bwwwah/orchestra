@@ -71,8 +71,8 @@ fn not_found_script(ai: crate::setup::Ai) -> String {
         .iter()
         .map(|l| {
             format!(
-                "Write-Host '{}' -ForegroundColor Yellow",
-                l.replace('\'', "''")
+                "Write-Host {} -ForegroundColor Yellow",
+                crate::sessions::powershell_literal(l)
             )
         })
         .collect::<Vec<_>>()
@@ -170,6 +170,43 @@ fn new_parser(rows: u16, cols: u16) -> vt100::Parser<Replies> {
     vt100::Parser::new_with_callbacks(nz(rows), nz(cols), 5000, Replies::default())
 }
 
+/// The environment a session's command needs, handed to the terminal rather than written in
+/// front of the command (`VAR=value claude`, which PowerShell refuses). Never a secret: on
+/// macOS and Linux these values are also on the shell's command line (`after_profile`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SessionEnv {
+    pub vars: Vec<(&'static str, String)>,
+    /// A folder searched before the rest of the PATH.
+    pub path_first: Option<std::path::PathBuf>,
+}
+
+impl SessionEnv {
+    /// The terminal's PATH with `path_first` ahead.
+    fn path(&self, rest: &str) -> String {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        match &self.path_first {
+            Some(d) => format!("{}{sep}{rest}", d.display()),
+            None => rest.to_string(),
+        }
+    }
+
+    /// macOS and Linux: `cmd` runs in a login shell, whose profile comes after the
+    /// terminal's environment and may reorder the PATH (macOS's path_helper) or export one
+    /// of these variables again. They are set once more, after it, just before `cmd`.
+    #[cfg(not(windows))]
+    fn after_profile(&self, cmd: &str) -> String {
+        let q = crate::sessions::shell_quote;
+        let mut out = String::new();
+        for (k, v) in &self.vars {
+            out.push_str(&format!("export {k}={}; ", q(v)));
+        }
+        if let Some(d) = &self.path_first {
+            out.push_str(&format!("export PATH={}:\"$PATH\"; ", q(&d.display().to_string())));
+        }
+        out + cmd
+    }
+}
+
 impl Term {
     /// A login shell in `cwd`; with `cmd`, the shell runs it first, then stays open.
     pub fn spawn(
@@ -178,7 +215,7 @@ impl Term {
         cmd: Option<&str>,
         on_output: impl Fn() + Send + 'static,
     ) -> Result<Term, String> {
-        Self::spawn_with(title, cwd, cmd, true, &[], on_output)
+        Self::spawn_with(title, cwd, cmd, true, &[], &SessionEnv::default(), on_output)
     }
 
     /// `spawn` with environment variables (the key of a space's AI: never on the command line).
@@ -189,7 +226,7 @@ impl Term {
         envs: &[(String, String)],
         on_output: impl Fn() + Send + 'static,
     ) -> Result<Term, String> {
-        Self::spawn_with(title, cwd, cmd, true, envs, on_output)
+        Self::spawn_with(title, cwd, cmd, true, envs, &SessionEnv::default(), on_output)
     }
 
     /// The shell runs `cmd` and ends with it: `exited()` says when the program has quit.
@@ -201,19 +238,21 @@ impl Term {
         cmd: &str,
         on_output: impl Fn() + Send + 'static,
     ) -> Result<Term, String> {
-        Self::spawn_with(title, cwd, Some(cmd), false, &[], on_output)
+        Self::spawn_with(title, cwd, Some(cmd), false, &[], &SessionEnv::default(), on_output)
     }
 
     /// `spawn_once` with environment variables handed to the program: the API key of an AI
-    /// that runs in API mode (`sync::api_env`). Without them it uses the subscription.
+    /// that runs in API mode (`sync::api_env`; without them it uses the subscription), and
+    /// what the session's command needs (`Agent::session_env`).
     pub fn spawn_once_env(
         title: &str,
         cwd: &str,
         cmd: &str,
         envs: &[(String, String)],
+        session: &SessionEnv,
         on_output: impl Fn() + Send + 'static,
     ) -> Result<Term, String> {
-        Self::spawn_with(title, cwd, Some(cmd), false, envs, on_output)
+        Self::spawn_with(title, cwd, Some(cmd), false, envs, session, on_output)
     }
 
     fn spawn_with(
@@ -222,6 +261,7 @@ impl Term {
         cmd: Option<&str>,
         keep_shell: bool,
         envs: &[(String, String)],
+        session: &SessionEnv,
         on_output: impl Fn() + Send + 'static,
     ) -> Result<Term, String> {
         let (rows, cols) = (24u16, 80u16);
@@ -233,7 +273,7 @@ impl Term {
                 pixel_height: 0,
             })
             .map_err(|e| e.to_string())?;
-        let term_path = path();
+        let term_path = session.path(&path());
         #[cfg(windows)]
         let c = {
             // PowerShell; with a command, it runs it then stays open. An AI missing from the
@@ -256,7 +296,7 @@ impl Term {
         let c = {
             let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
             let mut c = CommandBuilder::new(&shell);
-            match cmd {
+            match cmd.map(|cmd| session.after_profile(cmd)) {
                 Some(cmd) if keep_shell => {
                     c.args([
                         "-l",
@@ -265,7 +305,7 @@ impl Term {
                     ]);
                 }
                 Some(cmd) => {
-                    c.args(["-l", "-c", cmd]);
+                    c.args(["-l", "-c", &cmd]);
                 }
                 None => c.arg("-l"),
             }
@@ -293,6 +333,9 @@ impl Term {
             }
         }
         for (k, v) in envs {
+            c.env(k, v);
+        }
+        for (k, v) in &session.vars {
             c.env(k, v);
         }
         let child = pair.slave.spawn_command(c).map_err(|e| e.to_string())?;
@@ -824,6 +867,43 @@ mod tests {
         }
         let text = t.text();
         assert!(text.contains("[absente] [garde]"), "{text}");
+    }
+
+    /// The session's variables reach its command, even when the login shell's profile
+    /// exports them again or rebuilds the PATH (here, a home of its own whose .zprofile does
+    /// both); its folder comes first in the PATH.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_keeps_its_environment_after_the_profile() {
+        let home = std::env::temp_dir().join(format!("orch-env-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&home).unwrap();
+        let profile = "export VIBE_HOME=/du/profil\nexport PATH=/usr/bin:/bin\n";
+        for f in [".zprofile", ".profile"] {
+            std::fs::write(home.join(f), profile).unwrap();
+        }
+        let session = SessionEnv {
+            vars: vec![("VIBE_HOME", "/de la session/l'IA $x".to_string())],
+            path_first: Some("/premier dossier".into()),
+        };
+        let envs = ["HOME", "ZDOTDIR"].map(|k| (k.to_string(), home.display().to_string()));
+        let t = Term::spawn_once_env(
+            "env",
+            "",
+            "printf '[%s]\\n[%s]\\n' \"$VIBE_HOME\" \"${PATH%%:*}\"; sleep 1",
+            &envs,
+            &session,
+            || {},
+        )
+        .unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !t.text().contains("[/premier") && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let text = t.text();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(text.contains("[/de la session/l'IA $x]\n[/premier dossier]"), "{text}");
+        // The command shown and restored is the session's own, without any variable.
+        assert!(t.cmd.as_deref().is_some_and(|c| c.starts_with("printf ")));
     }
 
     #[test]

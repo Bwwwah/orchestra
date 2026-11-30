@@ -4860,7 +4860,7 @@ impl SessionPick {
         Some(if self.model.is_empty() {
             cmd.to_string()
         } else {
-            format!("{cmd} --model {}", crate::sessions::shell_quote(&self.model))
+            format!("{cmd} --model {}", crate::sessions::launch_quote(&self.model))
         })
     }
 }

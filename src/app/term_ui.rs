@@ -97,7 +97,7 @@ impl NotesApp {
                     .args
                     .iter()
                     .chain(&run.late_args)
-                    .map(|a| crate::sessions::shell_quote(a))
+                    .map(|a| crate::sessions::launch_quote(a))
                     .collect();
                 Some(format!("{prog} {} {rest}", opts.join(" ")).trim_end().to_string())
             }

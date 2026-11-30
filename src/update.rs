@@ -345,7 +345,8 @@ pub(crate) fn unpack(file: &Path, name: &str, out: &Path) -> Result<(), String> 
     } else if cfg!(target_os = "macos") {
         run("ditto", &["-x", "-k", &f, &o], None)?;
     } else if cfg!(windows) {
-        let (f, o) = (ps_quote(&f), ps_quote(&o));
+        let q = crate::sessions::powershell_literal;
+        let (f, o) = (q(&f), q(&o));
         run(
             "powershell",
             &[
@@ -415,11 +416,6 @@ pub(crate) fn safe_name(s: &str) -> bool {
         && !s.starts_with(['-', '.'])
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-/// A PowerShell single-quoted literal ('' stands for a quote inside).
-fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
 }
 
 /// The checksum in a "<hex>  <file>" line (sha256sum format), lowercase.
@@ -597,7 +593,6 @@ mod tests {
             assert!(!safe_name(bad), "{bad}");
         }
         assert!(!safe_name(&"a".repeat(129)));
-        assert_eq!(ps_quote("C:\\a'b"), "'C:\\a''b'");
         let rel = Release {
             tag: "../../x".into(),
             notes: String::new(),
