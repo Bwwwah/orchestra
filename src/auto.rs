@@ -15,6 +15,7 @@
 
 use crate::LockOrRecover;
 use crate::project::SessionMode;
+use crate::terminal::SessionEnv;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
@@ -140,8 +141,21 @@ impl Agent {
         std::fs::write(d.join("fresh"), "").map_err(|e| e.to_string())
     }
 
+    /// What the terminal running `command` in the copy `cwd` sets for it: Claude Code with
+    /// RTK shipped, see `claude_env`; Mistral Vibe, the home of the session.
+    pub fn session_env(self, cwd: &Path) -> SessionEnv {
+        match self {
+            Agent::ClaudeCode => claude_env(rtk_binary().as_deref(), &self.config_dir(cwd)),
+            Agent::Vibe => SessionEnv {
+                vars: vec![("VIBE_HOME", self.config_dir(cwd).display().to_string())],
+                path_first: None,
+            },
+            Agent::Codex | Agent::Antigravity => SessionEnv::default(),
+        }
+    }
+
     /// The command started in the hidden terminal, in the copy `cwd`, with `model` (empty:
-    /// the AI's own default; see `model_arg`).
+    /// the AI's own default; see `model_arg`). Its environment: `session_env`.
     pub fn command(self, cwd: &Path, allow_commits: bool, extra: &str, model: &str) -> String {
         self.command_saving(cwd, allow_commits, extra, model, crate::model::Saving::Balanced)
     }
@@ -203,16 +217,13 @@ impl Agent {
                 }
                 c
             }
-            // A home of its own for the session (`config_files`): its settings, its sessions
-            // and the loop running its turns in headless mode (`VIBE_TURNS`).
-            Agent::Vibe => {
-                let dir = self.config_dir(cwd);
-                format!(
-                    "VIBE_HOME={} sh {}",
-                    crate::sessions::launch_quote(&dir.display().to_string()),
-                    crate::sessions::launch_quote(&dir.join("turns.sh").display().to_string())
-                )
-            }
+            // A home of its own for the session (`config_files`, named by VIBE_HOME in
+            // `session_env`): its settings, its sessions and the loop running its turns in
+            // headless mode (`VIBE_TURNS`).
+            Agent::Vibe => format!(
+                "sh {}",
+                crate::sessions::launch_quote(&self.config_dir(cwd).join("turns.sh").display().to_string())
+            ),
             Agent::ClaudeCode => {
                 let (allowed, denied) = match mode {
                     SessionMode::Careful => permissions(allow_commits, extra),
@@ -614,7 +625,7 @@ fn git_dirs_for(cwd: &Path, own: &Path, common: &Path) -> Vec<PathBuf> {
 /// rights as soon as the AI starts. Only the person's own settings, and Orchestra's MCP server.
 ///
 /// With `rtk` (see `rtk_binary`), the outputs of the AI's shell commands are shortened by RTK
-/// before they reach it (fewer tokens): its hook, given on the command line, rewrites
+/// before they reach it (fewer tokens; its environment is `claude_env`): its hook, given on the command line, rewrites
 /// `git status` into `rtk git status`. Only Orchestra's sessions get it, never the person's
 /// own Claude Code. Claude Code checks its permissions on the rewritten command, and RTK never
 /// sees the rules given here: so every shell rule is given twice, as written and with `rtk`
@@ -623,7 +634,7 @@ fn git_dirs_for(cwd: &Path, own: &Path, common: &Path) -> Vec<PathBuf> {
 /// With `model`, Claude Code works with it (`--model`) rather than the person's default.
 ///
 /// `dir`: the session's settings folder (`Agent::config_dir`). `--mcp-config` and `--settings`
-/// name the files `claude_files` writes there, and RTK's database is there too.
+/// name the files `claude_files` writes there.
 ///
 /// `craft`: the Craft servers switched on, added beside Orchestra's in `--mcp-config`, and
 /// their tools allowed in a prudent session (`craft_allowed_tools`): a tool left to ask would
@@ -654,9 +665,8 @@ fn claude_command(
         allowed.extend(craft_allowed_tools(craft));
     }
     denied.extend(UNUSED_TOOLS.iter().map(|t| t.to_string()));
-    let mut prefix = String::new();
     let mut settings = String::new();
-    if let Some(rtk) = rtk {
+    if rtk.is_some() {
         if !auto {
             allowed = with_rtk_rules(&allowed);
             denied = with_rtk_rules(&denied);
@@ -667,14 +677,6 @@ fn claude_command(
             }
         }
         settings = format!(" --settings {}", file(CLAUDE_SETTINGS));
-        // The rewritten commands call `rtk` by its name; no usage report ever leaves.
-        let bin = rtk.parent().map(|d| d.display().to_string()).unwrap_or_default();
-        // Its savings go to a database of the session (RTK_DB_PATH), not the person's own.
-        prefix = format!(
-            "PATH={}:\"$PATH\" RTK_TELEMETRY_DISABLED=1 RTK_DB_PATH={} ",
-            q(&bin),
-            file(RTK_DB)
-        );
     }
     let model = model_arg(model).map(|m| format!(" --model {}", q(m))).unwrap_or_default();
     let rules = if auto {
@@ -683,10 +685,27 @@ fn claude_command(
         format!(" --permission-mode acceptEdits --allowedTools {}", q(&allowed.join(",")))
     };
     format!(
-        "{prefix}claude --setting-sources user --strict-mcp-config --mcp-config {}{settings}{model}{rules} --disallowedTools {}",
+        "claude --setting-sources user --strict-mcp-config --mcp-config {}{settings}{model}{rules} --disallowedTools {}",
         file(CLAUDE_MCP),
         q(&denied.join(","))
     )
+}
+
+/// The environment of Claude Code with `rtk` shipped: the rewritten commands call it by its
+/// name, so its folder comes first in the PATH; no usage report ever leaves, and its savings
+/// go to a database of the session (RTK_DB_PATH, in its settings folder `dir`), not the
+/// person's own. Without it, nothing.
+fn claude_env(rtk: Option<&Path>, dir: &Path) -> SessionEnv {
+    let Some(rtk) = rtk else {
+        return SessionEnv::default();
+    };
+    SessionEnv {
+        vars: vec![
+            ("RTK_TELEMETRY_DISABLED", "1".to_string()),
+            ("RTK_DB_PATH", dir.join(RTK_DB).display().to_string()),
+        ],
+        path_first: rtk.parent().map(Path::to_path_buf),
+    }
 }
 
 /// The files of a Claude Code session in its settings folder, and RTK's database there.
@@ -4216,13 +4235,19 @@ mod tests {
         let q = crate::sessions::launch_quote;
         let rtk = "/Applications/Orchestra.app/Contents/MacOS/rtk";
         let c = claude_command(&allowed, &denied, Some(Path::new(rtk)), dir, "", SessionMode::Careful, &[]);
-        // Its savings go to the database of the session.
-        let prefix = format!(
-            "PATH={}:\"$PATH\" RTK_TELEMETRY_DISABLED=1 RTK_DB_PATH={} claude --setting-sources user ",
-            q("/Applications/Orchestra.app/Contents/MacOS"),
-            q(&dir.join("rtk.db").display().to_string())
+        // No variable in front of the program, which PowerShell refuses: the terminal sets
+        // them, `rtk` first on its PATH, its savings in the database of the session.
+        assert!(c.starts_with("claude --setting-sources user "), "{c}");
+        let env = claude_env(Some(Path::new(rtk)), dir);
+        assert_eq!(env.path_first.as_deref(), Some(Path::new("/Applications/Orchestra.app/Contents/MacOS")));
+        assert_eq!(
+            env.vars,
+            [
+                ("RTK_TELEMETRY_DISABLED", "1".to_string()),
+                ("RTK_DB_PATH", dir.join("rtk.db").display().to_string()),
+            ]
         );
-        assert!(c.starts_with(&prefix), "{c}");
+        assert_eq!(claude_env(None, dir), SessionEnv::default());
         // The hook, in a --settings file of its own, with RTK's settings of Orchestra rather
         // than the person's.
         let settings = dir.join("settings.json");
@@ -4492,7 +4517,12 @@ mod tests {
         assert!(f[0].1.contains("active_model = \"codestral\"\n"), "{}", f[0].1);
         assert!(text.contains("args = [\"mcp\"]\n") && text.contains("[tools.bash]\nallowlist = ["));
         let v = Agent::Vibe.command(cwd, false, "", "");
-        assert!(v.starts_with("VIBE_HOME=") && v.trim_end_matches('\'').ends_with("/turns.sh"), "{v}");
+        assert!(v.starts_with("sh ") && v.trim_end_matches('\'').ends_with("/turns.sh"), "{v}");
+        assert_eq!(
+            Agent::Vibe.session_env(cwd).vars,
+            [("VIBE_HOME", Agent::Vibe.config_dir(cwd).display().to_string())]
+        );
+        assert_eq!(Agent::Codex.session_env(cwd), SessionEnv::default());
         // The loop of its turns, written beside its settings: headless runs only (`-p`),
         // the prompt from a file, the same session from the second turn, cut at 25 min,
         // and never a flag approving everything.

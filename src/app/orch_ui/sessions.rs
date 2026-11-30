@@ -417,6 +417,7 @@ impl NotesApp {
             &copy.worktree,
             &cmd,
             &envs,
+            &agent.session_env(cwd),
             move || c2.request_repaint_after(Duration::from_millis(200)),
         )?;
         term.resize(42, 140);
