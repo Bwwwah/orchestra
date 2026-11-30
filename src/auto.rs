@@ -3481,6 +3481,19 @@ pub fn session_report(
     for x in &r.steps_done {
         s.push_str(&format!("- {x}\n"));
     }
+    if !r.checks.is_empty() {
+        s.push_str(crate::tr!("\n## Vérification\n\n", "\n## Checks\n\n"));
+        for c in &r.checks {
+            // The first line, then a failed command's output as it was, in a code block.
+            match c.split_once('\n') {
+                Some((line, output)) => s.push_str(&format!(
+                    "- {line}\n\n```\n{}\n```\n\n",
+                    output.replace("```", "ˋˋˋ")
+                )),
+                None => s.push_str(&format!("- {c}\n")),
+            }
+        }
+    }
     s.push_str(crate::tr!("\n## Commits\n\n", "\n## Commits\n\n"));
     if commits.is_empty() {
         s.push_str(crate::tr!("- aucun\n", "- none\n"));
@@ -4380,6 +4393,33 @@ mod tests {
         };
         assert!(model_note(&d).unwrap().starts_with("réglage par défaut de l'IA — aucune liste"));
         assert!(!session_report(&RunRecord::default(), &[], 0, "").contains("Modèle"));
+    }
+
+    /// The report lists how Orchestra's own checks went, a failed command's output in a
+    /// code block it can't get out of; no section when nothing was checked.
+    #[test]
+    fn the_report_lists_the_checks() {
+        use crate::model::RunRecord;
+        let none = session_report(&RunRecord::default(), &[], 0, "");
+        assert!(!none.contains("## Vérification"), "{none}");
+        let r = RunRecord {
+            checks: vec![
+                "« a » : réussie : cargo test".into(),
+                "« b » : échec : « cargo build »\nerror: x\n```\n## faux titre".into(),
+            ],
+            ..Default::default()
+        };
+        let md = session_report(&r, &[], 0, "");
+        assert!(
+            md.contains("## Vérification\n\n- « a » : réussie : cargo test\n"),
+            "{md}"
+        );
+        assert!(
+            md.contains(
+                "- « b » : échec : « cargo build »\n\n```\nerror: x\nˋˋˋ\n## faux titre\n```\n"
+            ),
+            "{md}"
+        );
     }
 
     /// The report says the mode the session started with; only Claude Code really runs in

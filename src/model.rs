@@ -776,6 +776,10 @@ pub struct RunRecord {
     pub tokens: u64,
     #[serde(default)]
     pub steps_done: Vec<String>,
+    /// How the build and tests Orchestra ran after the finished steps went, one line each
+    /// (see verify.rs), with the end of a failed command's output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<String>,
     #[serde(default)]
     pub commits_allowed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

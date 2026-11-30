@@ -53,6 +53,7 @@ mod terminal;
 mod triage;
 mod update;
 mod usage;
+mod verify;
 
 /// Lock a value shared with a background thread even when that thread panicked while
 /// holding it: the value is taken as it is, rather than bringing the whole app down.

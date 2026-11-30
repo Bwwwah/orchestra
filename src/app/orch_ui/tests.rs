@@ -935,6 +935,56 @@ fn calm() -> super::TurnEnd {
     }
 }
 
+/// A step the AI says is done is held « doing » while its build and tests run, then marked
+/// done; one the person moved in the meantime is left where it is.
+#[test]
+fn a_finished_step_is_held_while_it_is_checked() {
+    use super::sessions::{hold_for_check, release_checked, steps_to_check};
+    use crate::project::{Project, StepStatus};
+    let mut p = Project::default();
+    let old = p.add_step("avant", "moi");
+    p.set_step_status(&old, StepStatus::Done);
+    let a = p.add_step("a", "ia");
+    let b = p.add_step("b", "ia");
+    let c = p.add_step("c", "ia");
+    let before = vec![
+        (old.clone(), true),
+        (a.clone(), false),
+        (b.clone(), false),
+        (c.clone(), false),
+    ];
+    p.set_step_status(&a, StepStatus::Done);
+    p.set_step_status(&b, StepStatus::Done);
+    let found = steps_to_check(&before, &[], &p.steps);
+    assert_eq!(
+        found,
+        [(a.clone(), "a".to_string()), (b.clone(), "b".to_string())]
+    );
+    // Already checked: not again.
+    assert_eq!(
+        steps_to_check(&before, std::slice::from_ref(&a), &p.steps).len(),
+        1
+    );
+    hold_for_check(&mut p, &found, "pc#claude");
+    assert!(
+        p.steps[1..3]
+            .iter()
+            .all(|s| s.status == StepStatus::Doing && s.held_by == "pc#claude")
+    );
+    p.set_step_status(&b, StepStatus::Todo);
+    release_checked(&mut p, &found, "pc#claude");
+    let status: Vec<StepStatus> = p.steps.iter().map(|s| s.status).collect();
+    assert_eq!(
+        status,
+        [
+            StepStatus::Done,
+            StepStatus::Done,
+            StepStatus::Todo,
+            StepStatus::Todo
+        ]
+    );
+}
+
 /// An API-mode session stops once its estimated spend reaches its dollar budget, and one
 /// with no budget (subscription) never stops on dollars.
 #[test]
