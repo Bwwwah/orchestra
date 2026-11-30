@@ -25,8 +25,14 @@ bloquée ou qu'une limite soit atteinte. Le code est dans `src/auto.rs` et
 termine avec une étape passée « done », Orchestra la garde « en cours » et lance elle-même,
 dans la copie, la compilation et les tests ; l'étape n'est marquée terminée qu'ensuite. Le
 résultat est écrit dans la rubrique **Vérification** du rapport. Un échec est signalé dans la
-boîte de réception, avec les dernières lignes de la commande dans le rapport ; l'étape est tout
-de même marquée terminée.
+boîte de réception, avec les dernières lignes de la commande dans le rapport.
+
+En cas d'échec, l'étape **reste en cours** : au tour suivant, dans la même conversation, l'IA
+reçoit la commande et la fin de sa sortie (présentée comme des informations, pas des
+consignes) pour corriger, puis repasse l'étape « done », ce qui relance la vérification. Au
+3ᵉ échec d'une même étape dans la session, celle-ci s'arrête. Une étape jamais réparée
+repasse « à faire » à la fin de la session, avec la commande en échec comme raison. Un échec
+qui existait avant la session compte aussi.
 
 - Les commandes sont une liste fixe, choisie d'après les fichiers à la racine : `cargo build`
   et `cargo test` ; les scripts `build` et `test` de `package.json` (npm, pnpm ou yarn) ;

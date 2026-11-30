@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 /// The most all the checks of one step may take together.
 pub const LIMIT: Duration = Duration::from_secs(20 * 60);
 
+/// How many times in a session the checks of one step may fail: at the last, the session
+/// stops rather than go on spending on it.
+pub const TRIES: u32 = 3;
+
 /// What is kept of a failed command's output: its last lines.
 const TAIL_LINES: usize = 30;
 const TAIL_BYTES: u64 = 4000;

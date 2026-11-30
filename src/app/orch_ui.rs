@@ -156,6 +156,10 @@ pub struct LiveRun {
     check: Option<Verification>,
     /// Finished steps already checked (or that nothing could check): not run again.
     checked: Vec<String>,
+    /// The steps whose last check failed, by id: how many times, and the command.
+    failures: HashMap<String, (u32, String)>,
+    /// After a failed check: the next prompt, which gives the AI the error to repair.
+    redo: Option<String>,
 }
 
 #[derive(Clone)]

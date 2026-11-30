@@ -985,6 +985,79 @@ fn a_finished_step_is_held_while_it_is_checked() {
     );
 }
 
+/// A failed check leaves the step « doing » and counts its tries; a passing one marks it
+/// done; never repaired, it goes back to « to do » with why when the session ends, even if
+/// the last check was cut short.
+#[test]
+fn a_failed_check_keeps_the_step_doing() {
+    use super::sessions::{block_failed, hold_for_check, settle_check};
+    use crate::project::{Project, StepStatus};
+    use crate::verify::{Failure, Outcome};
+    let failed = Outcome {
+        failed: Some(Failure {
+            command: "cargo test".into(),
+            timed_out: false,
+            output: String::new(),
+        }),
+        ..Default::default()
+    };
+    let mut p = Project::default();
+    let a = p.add_step("a", "ia");
+    let b = p.add_step("b", "ia");
+    let found = [(a.clone(), "a".to_string()), (b.clone(), "b".to_string())];
+    let (mut checked, mut failures) = (vec![], Default::default());
+    for tries in 1..=2 {
+        hold_for_check(&mut p, &found[..1], "pc");
+        let kept = settle_check(
+            &mut p,
+            &found[..1],
+            "pc",
+            Some(&failed),
+            &mut checked,
+            &mut failures,
+        );
+        assert_eq!(kept, (vec![a.clone()], tries));
+        assert_eq!(p.steps[0].status, StepStatus::Doing);
+        assert!(checked.is_empty());
+    }
+    // A check cut short doesn't mark done a step that had failed.
+    hold_for_check(&mut p, &found, "pc");
+    settle_check(&mut p, &found, "pc", None, &mut checked, &mut failures);
+    assert_eq!(p.steps[0].status, StepStatus::Doing);
+    assert_eq!(p.steps[1].status, StepStatus::Done);
+    assert_eq!(checked, std::slice::from_ref(&b));
+    assert!(block_failed(&mut p, &failures, "pc"));
+    assert_eq!(p.steps[0].status, StepStatus::Todo);
+    assert!(p.steps[0].blocked.contains("cargo test"));
+    // Repaired: done, and nothing left to block.
+    hold_for_check(&mut p, &found[..1], "pc");
+    let passed = Outcome::default();
+    settle_check(
+        &mut p,
+        &found[..1],
+        "pc",
+        Some(&passed),
+        &mut checked,
+        &mut failures,
+    );
+    assert_eq!(p.steps[0].status, StepStatus::Done);
+    assert!(failures.is_empty());
+    assert!(!block_failed(&mut p, &failures, "pc"));
+    // Moved by the person while it was checked: left where it is, not sent back.
+    hold_for_check(&mut p, &found[..1], "pc");
+    p.set_step_status(&a, StepStatus::Todo);
+    let kept = settle_check(
+        &mut p,
+        &found[..1],
+        "pc",
+        Some(&failed),
+        &mut checked,
+        &mut failures,
+    );
+    assert_eq!(kept, (vec![], 0));
+    assert!(failures.is_empty());
+}
+
 /// An API-mode session stops once its estimated spend reaches its dollar budget, and one
 /// with no budget (subscription) never stops on dollars.
 #[test]
