@@ -689,16 +689,21 @@ impl CraftLaunch {
 /// The Craft servers of a session working in `root`: those of the apps switched on (`on`,
 /// `Settings::craft_on`) whose tool is on this computer (`found`). A confined server is kept
 /// to `root`; one without folder limit only goes to a session in auto mode, never a prudent
-/// one.
+/// one. The folder limit is the copy's resolved path (`/private/var`, not the `/var` link),
+/// the one the server compares its files against; a relative `root` gives no confined
+/// server at all, rather than a limit read from wherever the server starts.
 pub fn craft_launches(
     on: &[String],
     found: &[crate::craft::Found],
     root: &std::path::Path,
     auto: bool,
 ) -> Vec<CraftLaunch> {
+    let resolved = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = resolved.as_path();
+    let kept = root.is_absolute();
     craft_servers()
         .into_iter()
-        .filter(|s| on.iter().any(|k| k == s.app.id) && (s.confined || auto))
+        .filter(|s| on.iter().any(|k| k == s.app.id) && if s.confined { kept } else { auto })
         .filter_map(|s| {
             let cli = found.iter().find(|f| f.app == s.app)?.cli.clone()?;
             Some(CraftLaunch {
@@ -1081,6 +1086,33 @@ mod tests {
         assert_eq!(l[1].args, ["mcp"]);
         // Nothing switched on: nothing.
         assert!(craft_launches(&[], &found, root, true).is_empty());
+        // A relative folder: no confined server, only the unconfined one in auto mode.
+        let rel = std::path::Path::new("copie");
+        assert!(craft_launches(&on, &found, rel, false).is_empty());
+        let l = craft_launches(&on, &found, rel, true);
+        let names: Vec<&str> = l.iter().map(|c| c.name).collect();
+        assert_eq!(names, ["gridcraft"]);
+    }
+
+    #[test]
+    fn the_craft_folder_limit_is_the_resolved_copy() {
+        use crate::craft::{app, Found};
+        let dir =
+            std::env::temp_dir().join(format!("orchestra-craft-root-{}", std::process::id()));
+        let real = dir.join("vraie copie");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.join("lien");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let found = vec![Found {
+            app: app("wordcraft").unwrap(),
+            cli: Some(PathBuf::from("/bin/wordcraft-cli")),
+            app_dir: None,
+        }];
+        let l = craft_launches(&["wordcraft".to_string()], &found, &link, false);
+        let want = std::fs::canonicalize(&real).unwrap();
+        assert_eq!(l[0].args, word_args(&want));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn word_args(root: &std::path::Path) -> Vec<String> {
