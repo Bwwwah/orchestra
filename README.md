@@ -4,22 +4,53 @@
 (Claude Code, Codex, Antigravity CLI, l'app Claude…). Tout reste sur votre ordinateur : pas de
 compte, pas d'abonnement, pas de serveur d'entreprise.
 
-Orchestra réunit au même endroit :
-
-- **des pages et des bases de données** : blocs, `/` pour choisir un type, glisser-déposer,
-  tableaux, Kanban, listes ;
-- **des projets IA** : dossier du code, statut, état des lieux, étapes à suivre, sessions
-  Claude Code / Codex en direct, terminal intégré, docs du projet (README, `docs/`, `CLAUDE.md`…)
-  reprises en pages ;
-- **l'orchestration** : une IA avance seule sur un projet, dans une copie du dépôt, avec des
-  limites sur l'utilisation de l'abonnement ;
-- **les versions** : enregistrer (commit), envoyer (push), publier une version GitHub ;
-- **une boîte de réception** : questions des IA, fins de session, rapports, et tous les
-  messages de l'application (les erreurs s'affichent aussi dans une petite fenêtre) ;
-- **le travail à plusieurs** : en direct, chiffré (espaces partagés et serveur auto-hébergeable en préparation, voir [docs/collaboration-serveur.md](docs/collaboration-serveur.md)).
+![L'accueil d'Orchestra : les premiers pas, les projets et leur avancement](docs/captures/accueil.png)
 
 Les IA lisent et écrivent dans Orchestra par **MCP** : au démarrage, l'application se branche
 d'elle-même à celles qu'elle trouve sur la machine.
+
+## Ce qu'on y trouve
+
+### Des projets suivis par les IA
+
+Chaque projet a son dossier de code, son statut, un **état des lieux** (fait, en cours,
+bloquants) et des **étapes** que les IA cochent au fil du travail. Leurs questions s'affichent
+en haut de la page ; on y répond directement. On y voit aussi les sessions Claude Code / Codex
+en direct, un terminal intégré et les docs du projet (README, `docs/`, `CLAUDE.md`…) reprises
+en pages.
+
+![La page d'un projet : questions des IA, état des lieux et étapes](docs/captures/projet.png)
+
+### L'orchestration
+
+Une IA avance seule sur un projet, étape par étape, dans une **copie à part du dépôt**. Elle
+s'arrête avant d'entamer la part de l'abonnement que vous gardez pour vous, et reprend quand
+elle repart à zéro. Voir [docs/mode-autonome.md](docs/mode-autonome.md).
+
+![La page Orchestration : IA au travail, projets prêts à lancer, réserve de l'abonnement](docs/captures/orchestration.png)
+
+### Une boîte de réception
+
+Questions des IA, fins de session, rapports et messages de l'application (les erreurs
+s'affichent aussi dans une petite fenêtre). Sous chaque question, une **analyse du répondeur**
+résume les options et en recommande une avant que vous répondiez.
+
+![La boîte de réception : une question d'IA, son analyse et le champ de réponse](docs/captures/boite-de-reception.png)
+
+### Des pages et des bases de données
+
+Des pages faites de blocs (`/` pour choisir un type, glisser-déposer pour les déplacer) et des
+bases de données affichées en tableau, en Kanban ou en liste.
+
+| Une page | Une base de données |
+|---|---|
+| ![Une page de notes : titres, liste, cases à cocher, citation](docs/captures/page.png) | ![Une base de contacts en tableau : sélection, case à cocher, date](docs/captures/base-de-donnees.png) |
+
+### Et aussi
+
+- **les versions** : enregistrer (commit), envoyer (push), publier une version GitHub ;
+- **le travail à plusieurs** : en direct, chiffré (espaces partagés et serveur
+  auto-hébergeable en préparation, voir [docs/collaboration-serveur.md](docs/collaboration-serveur.md)).
 
 ---
 
@@ -101,6 +132,11 @@ cocher les étapes, poser une question dans la boîte de réception… Voir
 | [docs/notifications.md](docs/notifications.md) | Boîte de réception, fenêtres d'erreur, confirmations |
 | [MECHANICS.md](MECHANICS.md) | La fiche des règles : tailles, raccourcis, couleurs, données |
 | [docs/collaboration-serveur.md](docs/collaboration-serveur.md) | Plan de la collaboration : espaces, serveur, IA d'espace |
+| [docs/processus.md](docs/processus.md) | Les processus qu'Orchestra lance |
+| [docs/permissions-macos.md](docs/permissions-macos.md) | La permission « Enregistrement de l'écran » sur macOS |
+| [docs/demarrage-leger.md](docs/demarrage-leger.md) | Ce qui est chargé au démarrage d'une session autonome |
+| [docs/audit-pages.md](docs/audit-pages.md) | Audit des écrans de l'application |
+| [docs/captures](docs/captures) | Les captures d'écran de ce document |
 
 ## Publier une version
 
@@ -111,4 +147,5 @@ chaque push sur `main`.
 
 ## Licence
 
-GNU Affero General Public License v3 (AGPL-3.0) : voir [LICENSE](LICENSE).
+GNU Affero General Public License, version 3 ou toute version ultérieure
+(AGPL-3.0-or-later) : voir [LICENSE](LICENSE).
