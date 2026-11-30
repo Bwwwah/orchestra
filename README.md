@@ -111,4 +111,4 @@ chaque push sur `main`.
 
 ## Licence
 
-MIT.
+GNU Affero General Public License v3 (AGPL-3.0) : voir [LICENSE](LICENSE).

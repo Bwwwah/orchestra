@@ -3,7 +3,7 @@ name = "orchestra"
 version = "0.1.0"
 edition = "2024"
 description = "Tableau de bord de projets IA : vos projets, vos sessions Claude Code / Codex et leur orchestration"
-license = "MIT"
+license = "AGPL-3.0-only"
 
 [dependencies]
 chacha20poly1305 = "0.10"
