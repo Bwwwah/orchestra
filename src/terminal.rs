@@ -41,7 +41,8 @@ fn nz(n: u16) -> NonZeroU16 {
 /// What the terminal owes the program after the queries read so far: a terminal answers
 /// them by "typing" the answer back. Windows' ConPTY asks where the cursor is (`ESC[6n`)
 /// when it starts and waits for the answer before showing anything, so a terminal that
-/// stays silent leaves PowerShell blank. Filled while parsing, so a position is the one
+/// stays silent leaves PowerShell blank; it and others also ask what the terminal is
+/// (`ESC[c`, device attributes). Filled while parsing, so a position is the one
 /// the cursor had at the query, not after the rest of the chunk; sent by the reading thread.
 #[derive(Default)]
 pub struct Replies {
@@ -63,12 +64,28 @@ impl vt100::Callbacks for Replies {
         params: &[&[u16]],
         c: char,
     ) {
-        if c != 'n' || i2.is_some() {
+        if i2.is_some() {
+            return;
+        }
+        let first = params.first().and_then(|p| p.first()).copied();
+        if c == 'c' {
+            // Device attributes: which terminal is this? Programs (ConPTY, editors, TUI
+            // libraries) ask once and may wait for the answer before going on.
+            match (i1, first) {
+                // Primary: a VT100 with advanced video, as xterm answers by default.
+                (None, None | Some(0)) => self.out.extend_from_slice(b"\x1b[?1;2c"),
+                // Secondary: terminal type 0 (VT100), version 10, no ROM cartridge.
+                (Some(b'>'), None | Some(0)) => self.out.extend_from_slice(b"\x1b[>0;10;1c"),
+                _ => {}
+            }
+            return;
+        }
+        if c != 'n' {
             return;
         }
         let (row, col) = screen.cursor_position();
         let (row, col) = (u32::from(row) + 1, u32::from(col) + 1);
-        match (i1, params.first().and_then(|p| p.first()).copied()) {
+        match (i1, first) {
             // Device status: "all is well".
             (None, Some(5)) => self.out.extend_from_slice(b"\x1b[0n"),
             // Cursor position report, 1-based: ESC[row;colR (ESC[?row;colR for the DEC form).
@@ -756,6 +773,19 @@ mod tests {
         // Asked twice, answered twice; anything else stays silent.
         assert_eq!(process(&p, b"\x1b[6n\x1b[6n"), b"\x1b[2;2R\x1b[2;2R");
         assert_eq!(process(&p, b"\x1b[0m\x1b[2J\x1b[1n\x1b[>6n"), b"");
+    }
+
+    /// "What terminal are you?" gets an answer in both forms, and a reset (ESC c, no
+    /// bracket) or an unknown parameter stays silent.
+    #[test]
+    fn identification_gets_its_answer() {
+        let p = Mutex::new(new_parser(24, 80));
+        assert_eq!(process(&p, b"\x1b[c"), b"\x1b[?1;2c");
+        assert_eq!(process(&p, b"ab\x1b[0cplus"), b"\x1b[?1;2c");
+        assert_eq!(process(&p, b"\x1b[>c\x1b[>0c"), b"\x1b[>0;10;1c\x1b[>0;10;1c");
+        assert_eq!(process(&p, b"\x1b["), b"");
+        assert_eq!(process(&p, b"c\x1b[6n"), b"\x1b[?1;2c\x1b[1;7R");
+        assert_eq!(process(&p, b"\x1bc\x1b[1c\x1b[=c\x1b[?c"), b"");
     }
 
     /// A program that asks where the cursor is gets its answer through the pseudo-terminal,
