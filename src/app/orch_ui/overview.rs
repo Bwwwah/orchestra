@@ -858,6 +858,10 @@ impl NotesApp {
                                 super::projects::cut_label(ui, job);
                             });
                         }
+                        ui.horizontal(|ui| {
+                            ui.add_space(20.0);
+                            ui.vertical(|ui| crate::app::previews_ui::strip(ui, &r.id, 6));
+                        });
                         if let Some(why) = &r.stop {
                             ui.horizontal(|ui| {
                                 ui.add_space(20.0);

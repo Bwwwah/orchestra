@@ -1189,6 +1189,13 @@ impl NotesApp {
                             .and_then(|p| p.project.as_ref())
                             .map(|pr| self.orch.step_sessions(&cur, &pr.steps, &self.ws.runs))
                             .unwrap_or_default();
+                        // The session this page is the report of, if it is one.
+                        let report_of = self
+                            .ws
+                            .runs
+                            .iter()
+                            .find(|r| r.report.as_deref() == Some(cur.as_str()))
+                            .map(|r| r.id.clone());
                         let page = self.ws.page_mut(&cur).unwrap();
                         let header_key = egui::Id::unique(("page-header", &page.id));
                         let header_hovered = ui
@@ -1407,6 +1414,14 @@ impl NotesApp {
                         focus_used |= used;
                         if nf.is_some() {
                             new_focus = nf;
+                        }
+                        if let Some(run) = &report_of {
+                            ui.horizontal(|ui| {
+                                ui.add_space(gutter);
+                                ui.vertical(|ui| {
+                                    previews_ui::strip(ui, run, crate::previews::KEEP)
+                                });
+                            });
                         }
                         // Click below the last block to keep writing.
                         let h = ui.available_height().max(160.0);
@@ -3215,6 +3230,7 @@ mod members_ui;
 mod notices;
 mod orch_ui;
 mod page_versions;
+mod previews_ui;
 mod projects;
 mod rich;
 mod search;

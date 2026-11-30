@@ -29,6 +29,7 @@ mod mcp;
 mod mentions;
 mod model;
 mod opener;
+mod previews;
 mod proc;
 mod proxy;
 mod project;

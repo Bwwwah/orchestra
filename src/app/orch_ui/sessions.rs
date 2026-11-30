@@ -592,12 +592,19 @@ impl NotesApp {
             for r in cut {
                 self.end_run_step(&r, &StepIssue::Interrupted);
             }
-            // The history only grows: the oldest sessions nothing needs any more go.
+            // The history only grows: the oldest sessions nothing needs any more go, and
+            // their Craft previews with them.
+            let before: Vec<String> = self.ws.runs.iter().map(|r| r.id.clone()).collect();
             if auto::trim_runs(&mut self.ws.runs, auto::KEEP_RUNS, |w| {
                 std::path::Path::new(w).exists()
             }) > 0
             {
                 self.dirty_since.get_or_insert_with(Instant::now);
+                for id in before.iter().filter(|id| !self.ws.runs.iter().any(|r| r.id == **id)) {
+                    if let Some(dir) = crate::previews::dir(id) {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                }
             }
             // Copies no session needs any more (merged, discarded, or forgotten): removed
             // if they hold nothing uncommitted, their branches kept.
@@ -661,6 +668,14 @@ impl NotesApp {
             }
             r.reader
                 .poll(r.agent, std::path::Path::new(&r.worktree), r.since);
+            if !r.reader.previews.is_empty()
+                && let Some(dir) = crate::previews::dir(&r.id)
+            {
+                for image in std::mem::take(&mut r.reader.previews) {
+                    // A preview that can't be written is only missing from the card.
+                    let _ = crate::previews::save(&dir, &image);
+                }
+            }
             match r.phase {
                 Phase::Starting(t0) => {
                     if t0.elapsed() > Duration::from_secs(90) {
@@ -1379,7 +1394,10 @@ impl NotesApp {
         let rec = rec.clone();
         let (commits, dirty) = auto::work_done(&rec, &base);
         auto::push_copy_later(rec.worktree.clone());
-        let md = auto::session_report(&rec, &commits, dirty, summary);
+        let mut md = auto::session_report(&rec, &commits, dirty, summary);
+        if let Some(dir) = crate::previews::dir(&rec.id) {
+            md.push_str(&crate::previews::report_note(&crate::previews::list(&dir)));
+        }
         let day = auto::local_day(rec.ended);
         let page = self.report_page(
             Some(&rec.project),

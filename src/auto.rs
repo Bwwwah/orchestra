@@ -2328,6 +2328,11 @@ pub struct Reader {
     /// The earlier conversations of the session (their file, or for Vibe their folder):
     /// never read again.
     old: Vec<PathBuf>,
+    /// Claude Code's calls to a Crafting App still without their result: call id, app.
+    craft_calls: std::collections::HashMap<String, &'static str>,
+    /// The pictures the Crafting Apps sent back, not yet kept (`previews::save`). Claude
+    /// Code only: the other AIs' session files aren't read for them.
+    pub previews: Vec<crate::previews::Image>,
 }
 
 impl Reader {
@@ -2488,6 +2493,16 @@ impl Reader {
                                 .join("\n")
                         })
                         .unwrap_or_default();
+                    for c in m["content"].as_array().into_iter().flatten() {
+                        if c["type"] == "tool_use"
+                            && let Some(app) = c["name"].as_str().and_then(crate::previews::craft_app_of)
+                            && let Some(id) = c["id"].as_str()
+                            // Not again when the file is read again from the start.
+                            && !self.seen.contains(&format!("preview:{id}"))
+                        {
+                            self.craft_calls.insert(id.to_string(), app);
+                        }
+                    }
                     // Claude Code writes its errors as answers of its own (not the model's).
                     let error = v["isApiErrorMessage"].as_bool() == Some(true)
                         || m["model"].as_str() == Some("<synthetic>");
@@ -2503,6 +2518,19 @@ impl Reader {
                 Some("user") => {
                     // A tool result or a new message: the turn goes on.
                     self.turn_over = false;
+                    for c in v["message"]["content"].as_array().into_iter().flatten() {
+                        let Some(id) = c["tool_use_id"].as_str() else {
+                            continue;
+                        };
+                        if let Some(app) = self.craft_calls.remove(id) {
+                            self.seen.insert(format!("preview:{id}"));
+                            self.previews.extend(
+                                crate::previews::pngs_in(&c["content"])
+                                    .into_iter()
+                                    .map(|png| crate::previews::Image { app, png }),
+                            );
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -5046,6 +5074,47 @@ mod tests {
         assert!(r.turn_over);
         assert_eq!(r.tokens, 20);
         assert_eq!(signal(&r.last_text), Signal::Done);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Crafting App's picture is picked up from the result of its call, once; a picture
+    /// from any other tool isn't.
+    #[test]
+    fn reader_picks_up_craft_previews() {
+        use base64::Engine as _;
+        let dir = std::env::temp_dir().join(format!("orch-preview-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("s.jsonl");
+        let png = crate::previews::tests::png(320, 200);
+        let data = base64::engine::general_purpose::STANDARD.encode(&png);
+        let call = |id: &str, tool: &str| {
+            serde_json::json!({"type": "assistant", "message": {"id": format!("m-{id}"), "stop_reason": "tool_use",
+                "content": [{"type": "tool_use", "id": id, "name": tool, "input": {}}]}})
+        };
+        let result = |id: &str| {
+            serde_json::json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result",
+                "tool_use_id": id, "content": [{"type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": data}}]}]}})
+        };
+        let text = [
+            call("a", "mcp__wordcraft__render_page"),
+            call("b", "mcp__orchestra__take_screenshot"),
+            result("b"),
+            result("a"),
+        ]
+        .map(|v| format!("{v}\n"))
+        .concat();
+        std::fs::write(&f, &text).unwrap();
+        let mut r = Reader { path: Some(f.clone()), ..Default::default() };
+        r.poll(Agent::ClaudeCode, &dir, std::time::SystemTime::UNIX_EPOCH);
+        let got = std::mem::take(&mut r.previews);
+        assert_eq!(got, [crate::previews::Image { app: "wordcraft", png }]);
+        // The file rewritten shorter is read again from the start: nothing comes twice.
+        let shorter = text.replacen("\"input\":{},", "", 1);
+        assert!(shorter.len() < text.len());
+        std::fs::write(&f, shorter).unwrap();
+        r.poll(Agent::ClaudeCode, &dir, std::time::SystemTime::UNIX_EPOCH);
+        assert!(r.previews.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
