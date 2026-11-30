@@ -247,14 +247,22 @@ pub fn serve_http(mut stream: TcpStream, head: Head, rest: Vec<u8>, db: &Arc<Mut
             return;
         }
     };
+    // The call was counted by proxy_grant: give it back when the model is never reached.
+    let refund = || {
+        if let Ok(d) = db.lock() {
+            d.proxy_refund(&token, &ai.name);
+        }
+    };
     let body = match read_body(&mut stream, &head, rest) {
         Ok(b) => b,
         Err(e) => {
+            refund();
             answer(&mut stream, "400 Bad Request", &e);
             return;
         }
     };
     let Some((tls, host, port, prefix)) = upstream(&ai.base_url) else {
+        refund();
         answer(
             &mut stream,
             "502 Bad Gateway",
@@ -283,13 +291,18 @@ pub fn serve_http(mut stream: TcpStream, head: Head, rest: Vec<u8>, db: &Arc<Mut
         "Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     ));
-    let relayed = relay(&mut stream, tls, &host, port, out.as_bytes(), &body);
-    if let Err(e) = relayed {
-        answer(
-            &mut stream,
-            "502 Bad Gateway",
-            &format!("the space's AI: {e}"),
-        );
+    match relay(&mut stream, tls, &host, port, out.as_bytes(), &body) {
+        Ok(()) => {}
+        Err(Relay::Unreached(e)) => {
+            refund();
+            answer(
+                &mut stream,
+                "502 Bad Gateway",
+                &format!("the space's AI: {e}"),
+            );
+        }
+        // Part of the answer already went out: nothing sensible left to send.
+        Err(Relay::Answered(_)) => {}
     }
 }
 
@@ -301,9 +314,9 @@ fn relay(
     port: u16,
     head: &[u8],
     body: &[u8],
-) -> Result<(), String> {
+) -> Result<(), Relay> {
     let addrs: Vec<_> = std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
-        .map_err(|e| e.to_string())?
+        .map_err(|e| Relay::Unreached(e.to_string()))?
         .collect();
     let mut last = "address not found".to_string();
     let mut tcp = None;
@@ -316,22 +329,23 @@ fn relay(
             Err(e) => last = e.to_string(),
         }
     }
-    let tcp = tcp.ok_or(last)?;
+    let unreached = |e: String| Relay::Unreached(e);
+    let tcp = tcp.ok_or(last).map_err(unreached)?;
     // Models may think for a long while before the first byte.
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(600)));
     let _ = tcp.set_write_timeout(Some(Duration::from_secs(60)));
     let mut up: Box<dyn ReadWrite> = if tls {
-        let name =
-            rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
+        let name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|e| unreached(e.to_string()))?;
         let conn = rustls::ClientConnection::new(crate::team::tls_config(), name)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| unreached(e.to_string()))?;
         Box::new(rustls::StreamOwned::new(conn, tcp))
     } else {
         Box::new(tcp)
     };
-    up.write_all(head).map_err(|e| e.to_string())?;
-    up.write_all(body).map_err(|e| e.to_string())?;
-    up.flush().map_err(|e| e.to_string())?;
+    up.write_all(head).map_err(|e| unreached(e.to_string()))?;
+    up.write_all(body).map_err(|e| unreached(e.to_string()))?;
+    up.flush().map_err(|e| unreached(e.to_string()))?;
     let mut buf = [0u8; 16 * 1024];
     let mut sent_any = false;
     loop {
@@ -340,17 +354,27 @@ fn relay(
             Ok(n) => n,
             // TLS servers often end without a closing message: the answer is complete.
             Err(e) if sent_any && e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) if !sent_any => return Err(e.to_string()),
+            Err(e) if !sent_any => return Err(unreached(e.to_string())),
             Err(_) => break,
         };
-        client.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        client.flush().map_err(|e| e.to_string())?;
         sent_any = true;
+        // The model answered: the call counts even if the member's side hangs up.
+        client
+            .write_all(&buf[..n])
+            .and_then(|_| client.flush())
+            .map_err(|e| Relay::Answered(e.to_string()))?;
     }
     if !sent_any {
-        return Err("no answer".into());
+        return Err(unreached("no answer".into()));
     }
     Ok(())
+}
+
+/// Why a relayed call failed: before the model gave any answer (the call is given back to
+/// the member's quota), or after (it counts).
+enum Relay {
+    Unreached(String),
+    Answered(String),
 }
 
 trait ReadWrite: Read + Write {}
@@ -570,5 +594,43 @@ mod tests {
         assert!(out.starts_with("HTTP/1.1 403 "), "{out}");
         assert!(out.contains("quota"), "{out}");
         assert!(seen.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn a_call_that_never_reaches_the_model_is_given_back_to_the_quota() {
+        // A port nobody listens on any more.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (d, member) = crate::team::test_space_with_member();
+        d.set_space_ai(&crate::space::SpaceAi {
+            name: "Modèle maison".into(),
+            tool: "claude-code".into(),
+            base_url: format!("http://127.0.0.1:{closed}/v1/"),
+            ..Default::default()
+        })
+        .unwrap();
+        d.set_ai_key("Modèle maison", "*", "cle-entreprise")
+            .unwrap();
+        d.set_quota("Modèle maison", 1).unwrap();
+        let token = d.proxy_token(&member);
+        let db = Arc::new(Mutex::new(d));
+        let ask = format!("GET /ia/mod-le-maison/models HTTP/1.1\r\nX-Api-Key: {token}\r\n\r\n");
+        // With a quota of one call, the second would be refused if the first had counted.
+        for _ in 0..3 {
+            let out = call(&db, &ask);
+            assert!(out.starts_with("HTTP/1.1 502 "), "{out}");
+        }
+        let usage = db.lock().unwrap().usage(1);
+        assert!(usage.iter().all(|u| u.3 == 0), "{usage:?}");
+        // A body that can't be read: refused with 400, not counted either.
+        let bad = format!(
+            "POST /ia/mod-le-maison/x HTTP/1.1\r\nX-Api-Key: {token}\r\n\
+             Transfer-Encoding: chunked\r\n\r\nzz\r\n"
+        );
+        assert!(call(&db, &bad).starts_with("HTTP/1.1 400 "));
+        assert!(call(&db, &ask).starts_with("HTTP/1.1 502 "));
     }
 }

@@ -653,6 +653,17 @@ impl Db {
         Ok((ai, key))
     }
 
+    /// Give back a call counted by `proxy_grant` that never reached the model (the relay
+    /// answered 502 or 400). Never below zero.
+    pub fn proxy_refund(&self, token: &str, ai: &str) {
+        let _ = self.0.execute(
+            "UPDATE usage SET n = n - 1
+             WHERE member = (SELECT member FROM proxy_tokens WHERE token = ?1)
+               AND ai = ?2 AND day = ?3 AND n > 0",
+            params![token, ai, today()],
+        );
+    }
+
     /// Calls per day of an AI of the space to stop at (0: no limit), per member.
     pub fn set_quota(&self, ai: &str, per_day: u64) -> rusqlite::Result<usize> {
         self.0.execute(
