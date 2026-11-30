@@ -2948,14 +2948,26 @@ pub fn silent_prompt() -> &'static str {
     )
 }
 
+/// The last turn of a session: its summary, ending with the lessons it leaves about the
+/// project (the last section, under « Leçons » or « Lessons »).
 pub fn summary_prompt(project_id: &str, reason: &str) -> String {
     crate::trf!(
         "La session de travail autonome s'arrête : {reason}. Ne commence rien de nouveau.\n\
          Mets à jour l'état des lieux avec update_project (project = « {project_id} »), puis réponds UNIQUEMENT \
-         avec ce Markdown, en français, court :\n### Fait\n- …\n### Reste à faire\n- …\n### Blocages\n- … (ou « aucun »)",
+         avec ce Markdown, en français, court :\n### Fait\n- …\n### Reste à faire\n- …\n### Blocages\n- … (ou « aucun »)\n\
+         ### Leçons\n- … (ou « aucune »)\n\
+         Leçons : 1 à 3 au plus, une phrase chacune. Une leçon est un fait durable sur ce projet, utile à une \
+         prochaine session qui ne saura rien de celle-ci : une convention à suivre, un piège, la bonne façon de \
+         compiler, tester ou vérifier. Pas le récit de ce que tu as fait, pas un conseil valable pour tout projet, \
+         aucun secret (mot de passe, clé, jeton). N'en invente pas : si tu n'as rien appris de durable, écris « aucune ».",
         "The autonomous work session is stopping: {reason}. Don't start anything new.\n\
          Update the current state with update_project (project = « {project_id} »), then answer ONLY \
-         with this Markdown, in English, short:\n### Done\n- …\n### Left to do\n- …\n### Blockers\n- … (or « none »)"
+         with this Markdown, in English, short:\n### Done\n- …\n### Left to do\n- …\n### Blockers\n- … (or « none »)\n\
+         ### Lessons\n- … (or « none »)\n\
+         Lessons: 1 to 3 at most, one sentence each. A lesson is a lasting fact about this project, useful to a \
+         later session that will know nothing of this one: a convention to follow, a trap, the right way to \
+         build, test or check. Not an account of what you did, not advice that fits any project, \
+         no secret (password, key, token). Make none up: if you learnt nothing lasting, write « none »."
     )
 }
 
@@ -3579,6 +3591,24 @@ mod tests {
         }
         assert!(!too_many_self_steps(2 * SELF_STEPS_MAX as usize));
         assert!(too_many_self_steps(2 * SELF_STEPS_MAX as usize + 1));
+    }
+
+    #[test]
+    fn the_summary_ends_on_one_to_three_lessons() {
+        let p = summary_prompt("p1", "terminée");
+        assert!(p.contains("p1") && p.contains("update_project"));
+        assert!(p.contains("1 à 3") || p.contains("1 to 3"));
+        // The lessons come after the blockers, as the answer's last section.
+        let blockers = p
+            .find("### Blocages")
+            .or_else(|| p.find("### Blockers"))
+            .unwrap();
+        let lessons = p
+            .find("### Leçons")
+            .or_else(|| p.find("### Lessons"))
+            .unwrap();
+        assert!(blockers < lessons);
+        assert_eq!(p.rfind("###"), Some(lessons));
     }
 
     #[test]

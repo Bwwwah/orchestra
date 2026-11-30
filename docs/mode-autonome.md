@@ -21,6 +21,10 @@ bloquée ou qu'une limite soit atteinte. Le code est dans `src/auto.rs` et
    **sur main** du projet est cochée, la fusion se fait toute seule une fois Claude Code fermé,
    et seulement si le dossier du projet est sur `main` ou `master` (`auto::merge_into_main`).
 
+Le compte rendu de l'IA, au bas du rapport, finit par une rubrique **Leçons** : 1 à 3 faits
+durables sur le projet (convention, piège, façon de compiler ou de vérifier), ou « aucune »
+(`auto::summary_prompt`). Une session arrêtée sans compte rendu n'en donne pas.
+
 La branche est **envoyée sur GitHub** (`origin`) après chaque tour qui a produit des commits,
 et en fin de session : on peut suivre le travail sur GitHub pendant qu'il avance. Fusionner
 ou abandonner supprime aussi la branche sur GitHub. Tant que la session n'est ni fusionnée
