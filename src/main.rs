@@ -19,6 +19,7 @@ mod collab;
 mod craft;
 mod crdt;
 mod data_folder;
+mod doc_copy;
 mod docs;
 mod drive;
 mod git;

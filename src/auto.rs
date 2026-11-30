@@ -2734,6 +2734,21 @@ pub fn mission_prompt(
     mission_text(title, project_id, branch, mission, commits) + shared
 }
 
+/// Added to the mission of a session that gets Craft servers (`craft`): a document that was
+/// already there is changed on a copy Orchestra makes (`doc_copy`), the original left as it
+/// is. Empty without any, and for Antigravity, whose sessions get neither Craft's servers nor
+/// Orchestra's.
+pub fn craft_copy_rule(agent: Agent, craft: &[crate::catalog::CraftLaunch]) -> String {
+    if craft.is_empty() || agent == Agent::Antigravity {
+        return String::new();
+    }
+    crate::tr!(
+        "\nDocuments existants : avant de modifier avec une app Craft un document qui était là avant ta session, appelle copy_document (outil d'Orchestra) avec son chemin, puis ne travaille que sur la copie renvoyée. N'écris jamais sur l'original (ni enregistrement ni export par-dessus), sauf si l'étape le demande explicitement. En fin de tour, nomme les copies et leurs originaux.",
+        "\nExisting documents: before changing with a Crafting App a document that was there before your session, call copy_document (an Orchestra tool) with its path, then work only on the copy it returns. Never write to the original (no save or export over it), unless the step explicitly asks for it. At the end of the turn, name the copies and their originals."
+    )
+    .to_string()
+}
+
 fn mission_text(
     title: &str,
     project_id: &str,
@@ -4245,6 +4260,23 @@ mod tests {
         assert!(!text.contains("/evil") && !text.contains("/odd"), "{text}");
         assert!(text.find("name = \"wordcraft\"").unwrap() < text.find("[tools.bash]").unwrap());
         assert_eq!(text.matches("name = \"orchestra\"").count(), 1);
+    }
+
+    /// The rule of the working copies only goes to a session that gets Craft servers, and
+    /// never to Antigravity, which gets neither them nor Orchestra's `copy_document`.
+    #[test]
+    fn craft_sessions_are_told_to_work_on_a_copy() {
+        let word = crate::catalog::CraftLaunch {
+            name: "wordcraft",
+            command: PathBuf::from("/b/wordcraft-cli"),
+            args: vec!["mcp".into()],
+        };
+        let one = std::slice::from_ref(&word);
+        for agent in [Agent::ClaudeCode, Agent::Codex, Agent::Vibe] {
+            assert!(craft_copy_rule(agent, one).contains("copy_document"), "{agent:?}");
+            assert!(craft_copy_rule(agent, &[]).is_empty(), "{agent:?}");
+        }
+        assert!(craft_copy_rule(Agent::Antigravity, one).is_empty());
     }
 
     /// With RTK, Claude Code gets its hook on the command line only (not the person's own

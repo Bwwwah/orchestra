@@ -29,6 +29,7 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 | `link_session` | rattacher une session de travail au projet |
 | `ask_human` | poser une question dans la boîte de réception |
 | `take_screenshot` | capture de l'écran entier ou de la fenêtre d'une app (`app` = « Orchestra », « Safari »…), pour vérifier une interface. Sur macOS, l'app qui lance l'IA (Terminal, Orchestra…) doit avoir la permission « Enregistrement de l'écran », et System Events la permission « Accessibilité » pour ne capturer qu'une fenêtre |
+| `copy_document` | sessions autonomes seulement (`ORCHESTRA_HOLDER`) : copie un document existant à côté de l'original (« nom (copie IA).ext », sans jamais écraser un fichier ; ni fichier caché, ni rien hors du dossier de la session). La consigne d'une session qui reçoit des apps Craft demande à l'IA de travailler sur cette copie (`src/doc_copy.rs`) ; c'est une consigne, rien n'empêche techniquement d'écrire sur l'original |
 
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
 `update_step` pendant le travail, `update_project` et `link_session` à la fin.
