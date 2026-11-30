@@ -488,11 +488,18 @@ fn worktree_of(rd: &Path, branch: &str) -> Option<String> {
 
 pub fn valid_branch(b: &str) -> bool {
     !b.is_empty()
+        && b != "@"
         && !b.starts_with('-')
         && !b.starts_with('/')
         && !b.ends_with('/')
-        && !b.ends_with(".lock")
+        && !b.ends_with('.')
         && !b.contains("..")
+        && !b.contains("@{")
+        && !b.contains("//")
+        // As in git check-ref-format: no part may start with a dot (".x", "a/.x")
+        // nor end with ".lock".
+        && b.split('/')
+            .all(|part| !part.starts_with('.') && !part.ends_with(".lock"))
         && !b
             .chars()
             .any(|c| c.is_whitespace() || "~^:?*[\\".contains(c) || c.is_control())
@@ -905,6 +912,47 @@ pub fn for_ai(folder: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn branch_names_follow_check_ref_format() {
+        for ok in [
+            "main",
+            "dev",
+            "orchestra/auto-orchestra-20261130-085040",
+            "feature/a.b",
+            "v1.2",
+            "a@b",
+            "x/@/y",
+        ] {
+            assert!(valid_branch(ok), "{ok} should be accepted");
+        }
+        for bad in [
+            "",
+            "@",
+            "a@{1}",
+            "@{u}",
+            "a//b",
+            "a/.b",
+            ".hidden",
+            "a/b.lock",
+            "a.lock/b",
+            "a.",
+            "a..b",
+            "-x",
+            "/a",
+            "a/",
+            "a b",
+            "a~1",
+            "a^",
+            "a:b",
+            "a?",
+            "a*",
+            "a[b",
+            "a\\b",
+        ] {
+            assert!(!valid_branch(bad), "{bad:?} should be refused");
+        }
+    }
 
     #[test]
     fn branch_line() {
