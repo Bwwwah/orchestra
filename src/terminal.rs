@@ -16,6 +16,69 @@ pub fn path() -> String {
     crate::sync::terminal_path()
 }
 
+/// The AI whose program `cmd` starts (after any `NAME=value` in front), when `found` can't
+/// see it in any folder of `path`. PowerShell would only print "The term 'claude' is not
+/// recognized…" in red; the terminal says instead what is missing and what to do.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn missing_agent(
+    cmd: &str,
+    path: &str,
+    found: impl Fn(&std::path::Path, &str) -> bool,
+) -> Option<crate::setup::Ai> {
+    let prog = cmd
+        .split_whitespace()
+        .find(|w| !(w.contains('=') && !w.starts_with('=')))?;
+    let ai = crate::setup::Ai::ALL
+        .into_iter()
+        .find(|a| a.launch() == Some(prog))?;
+    let on_path = std::env::split_paths(path)
+        .filter(|d| !d.as_os_str().is_empty())
+        .any(|d| found(&d, prog));
+    (!on_path).then_some(ai)
+}
+
+/// Whether `dir` holds `prog` as Windows runs it: with one of the PATHEXT extensions, or the
+/// `.ps1` script npm installs next to the `.cmd`.
+#[cfg(windows)]
+fn program_in(dir: &std::path::Path, prog: &str) -> bool {
+    let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    exts.split(';')
+        .chain([".ps1"])
+        .filter(|e| !e.is_empty())
+        .any(|e| dir.join(format!("{prog}{e}")).is_file())
+}
+
+/// A PowerShell command that prints why `ai` didn't start and how to get it, in yellow.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn not_found_script(ai: crate::setup::Ai) -> String {
+    let prog = ai.launch().unwrap_or_default();
+    let label = ai.label();
+    let lines = [
+        crate::trf!(
+            "{label} est introuvable : la commande « {prog} » n'est dans aucun dossier du PATH de ce terminal.",
+            "{label} can't be found: the command \"{prog}\" is in no folder of this terminal's PATH."
+        ),
+        crate::trf!(
+            "Installez {label} depuis Paramètres › IA d'Orchestra, puis ouvrez un nouveau terminal.",
+            "Install {label} from Orchestra's Settings › AI, then open a new terminal."
+        ),
+        crate::trf!(
+            "S'il est déjà installé, ajoutez son dossier au PATH (Variables d'environnement de Windows) : chaque nouveau terminal le relit.",
+            "If it is already installed, add its folder to the PATH (Windows' environment variables): each new terminal reads it again."
+        ),
+    ];
+    lines
+        .iter()
+        .map(|l| {
+            format!(
+                "Write-Host '{}' -ForegroundColor Yellow",
+                l.replace('\'', "''")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 pub struct Term {
     pub title: String,
     pub cwd: String,
@@ -170,16 +233,22 @@ impl Term {
                 pixel_height: 0,
             })
             .map_err(|e| e.to_string())?;
+        let term_path = path();
         #[cfg(windows)]
         let c = {
-            // PowerShell; with a command, it runs it then stays open.
+            // PowerShell; with a command, it runs it then stays open. An AI missing from the
+            // PATH gets a message saying so instead of PowerShell's own error.
             let mut c = CommandBuilder::new("powershell.exe");
             c.arg("-NoLogo");
             if let Some(cmd) = cmd {
                 if keep_shell {
                     c.arg("-NoExit");
                 }
-                c.args(["-Command", cmd]);
+                let run = match missing_agent(cmd, &term_path, program_in) {
+                    Some(ai) => not_found_script(ai),
+                    None => cmd.to_string(),
+                };
+                c.args(["-Command", &run]);
             }
             c
         };
@@ -211,7 +280,7 @@ impl Term {
         }
         c.env("TERM", "xterm-256color");
         c.env("COLORTERM", "truecolor");
-        c.env("PATH", path());
+        c.env("PATH", term_path);
         c.env("TERM_PROGRAM", "orchestra");
         // Not the marks of a Claude Code session Orchestra was started from (see sync.rs).
         for k in crate::sync::HOST_SESSION_VARS {
@@ -667,6 +736,69 @@ pub fn palette(i: u8, dark: bool) -> (u8, u8, u8) {
             let g = 8 + (i - 232) * 10;
             (g, g, g)
         }
+    }
+}
+
+#[cfg(test)]
+mod missing_agent_tests {
+    use super::{missing_agent, not_found_script};
+    use crate::setup::Ai;
+    use std::path::Path;
+
+    fn path(dirs: &[&str]) -> String {
+        std::env::join_paths(dirs)
+            .unwrap()
+            .to_string_lossy()
+            .to_string()
+    }
+
+    #[test]
+    fn an_agent_off_the_path_is_named() {
+        let p = path(&["/a", "/b"]);
+        let has_codex = |d: &Path, prog: &str| d == Path::new("/b") && prog == "codex";
+        assert_eq!(
+            missing_agent("claude --continue", &p, has_codex),
+            Some(Ai::ClaudeCode)
+        );
+        assert_eq!(missing_agent("codex resume --last", &p, has_codex), None);
+        assert_eq!(missing_agent("agy", &p, has_codex), Some(Ai::Antigravity));
+        // Variables set in front of the program are skipped.
+        assert_eq!(
+            missing_agent("RTK_DB_PATH='/x' claude -p", &p, has_codex),
+            Some(Ai::ClaudeCode)
+        );
+        // An empty PATH finds nothing.
+        assert_eq!(missing_agent("vibe", "", |_, _| true), Some(Ai::Vibe));
+    }
+
+    #[test]
+    fn other_commands_are_left_alone() {
+        let none = |_: &Path, _: &str| false;
+        assert_eq!(missing_agent("git status", "/a", none), None);
+        assert_eq!(missing_agent("claudette", "/a", none), None);
+        assert_eq!(missing_agent("", "/a", none), None);
+    }
+
+    #[test]
+    fn the_message_is_valid_powershell() {
+        let s = not_found_script(Ai::ClaudeCode);
+        assert!(s.starts_with("Write-Host '"));
+        assert!(s.contains("claude"));
+        assert!(s.contains("Claude Code"));
+        // Each quote of the text is doubled inside PowerShell's single quotes.
+        let body: String = s
+            .split("Write-Host ")
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let l = l.trim_end_matches("; ");
+                let inner = l
+                    .strip_prefix('\'')
+                    .and_then(|l| l.strip_suffix("' -ForegroundColor Yellow"))
+                    .expect("one quoted line");
+                inner.replace("''", "")
+            })
+            .collect();
+        assert!(!body.contains('\''));
     }
 }
 
