@@ -1462,17 +1462,7 @@ impl NotesApp {
             t,
             |ui| {
                 if button(ui, crate::tr!("Exporter", "Export"), t, l).clicked() {
-                    let r = store::export_all(&self.ws, std::path::Path::new(&self.export_dir))
-                        .map(|e| {
-                            crate::trf!(
-                                "{} page(s) exportée(s) dans {}",
-                                "{} page(s) exported to {}",
-                                e.pages,
-                                e.dir.display()
-                            )
-                        })
-                        .map_err(|e| crate::trf!("Export impossible : {e}", "Export failed: {e}"));
-                    self.notice(super::notices::Notice::from_result(r));
+                    self.export_space();
                 }
             },
         );

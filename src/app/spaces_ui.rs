@@ -624,6 +624,24 @@ impl NotesApp {
             self.dirty_since.get_or_insert_with(Instant::now);
         }
 
+        // All its pages as Markdown, in the folder chosen in the settings.
+        ui.add_space(GROUP_GAP);
+        if ui
+            .button(crate::tr!(
+                "Exporter tout en Markdown",
+                "Export all as Markdown"
+            ))
+            .on_hover_text(crate::trf!(
+                "Toutes les pages de cet espace, dans {} (dossier modifiable dans Réglages › Importer et exporter). Rien n'est écrasé.",
+                "All the pages of this space, in {} (folder set in Settings › Import and export). Nothing is overwritten.",
+                self.export_dir
+            ))
+            .clicked()
+        {
+            ui.close();
+            self.export_space();
+        }
+
         // Take it off the list (two clicks; its files stay on disk).
         if !cur.is_local() {
             ui.add_space(GROUP_GAP);
@@ -650,6 +668,16 @@ impl NotesApp {
                 }
             }
         }
+    }
+
+    /// Export the whole space (the settings' button and the switcher's). The result is kept
+    /// in the inbox; a success also pops up, since the switcher's menu has closed by then.
+    pub(super) fn export_space(&mut self) {
+        let r = export_message(&self.ws, &self.export_dir);
+        if let Ok(done) = &r {
+            self.ack(done.clone());
+        }
+        self.notice(super::notices::Notice::from_result(r));
     }
 
     /// Take space `id` off the list, after leaving it if it is the one shown. Its folder
@@ -710,6 +738,21 @@ impl NotesApp {
             }
         }
     }
+}
+
+/// Export every page of `ws` into `dir`, and say what happened: how many pages and in
+/// which folder, or why not.
+fn export_message(ws: &Workspace, dir: &str) -> Result<String, String> {
+    store::export_all(ws, std::path::Path::new(dir))
+        .map(|e| {
+            crate::trf!(
+                "{} page(s) exportée(s) dans {}",
+                "{} page(s) exported to {}",
+                e.pages,
+                e.dir.display()
+            )
+        })
+        .map_err(|e| crate::trf!("Export impossible : {e}", "Export failed: {e}"))
 }
 
 /// Drafts of the administration window, kept between frames.
@@ -1044,6 +1087,22 @@ mod tests {
         h.state_mut().draw = true;
         h.run();
         h
+    }
+
+    #[test]
+    fn the_export_says_where_it_went_or_why_not() {
+        let root =
+            std::env::temp_dir().join(format!("orchestra-export-msg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let out = root.join("export");
+        let said = export_message(&Workspace::default(), &out.display().to_string()).unwrap();
+        assert!(said.contains(&out.display().to_string()), "{said}");
+        assert!(out.is_dir());
+        // A file where the folder should go.
+        let file = root.join("fichier");
+        std::fs::write(&file, "x").unwrap();
+        assert!(export_message(&Workspace::default(), &file.display().to_string()).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
