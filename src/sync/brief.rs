@@ -122,7 +122,7 @@ pub(super) fn describe(root: &Path, known: &str, budget: usize) -> String {
         known,
         budget / 5,
     );
-    let names: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+    let names: Vec<String> = files.iter().map(|f| slashed(f)).collect();
     add(
         crate::tr!("Fichiers du dossier", "Files in the folder"),
         &names.join("\n"),
@@ -144,7 +144,7 @@ pub(super) fn describe(root: &Path, known: &str, budget: usize) -> String {
     }
     for (file, share) in quoted(&files) {
         if let Some(text) = read(root, &file, budget) {
-            add(&file.display().to_string(), &text, budget / share);
+            add(&slashed(&file), &text, budget / share);
         }
     }
     out
@@ -248,6 +248,14 @@ fn read(root: &Path, file: &Path, max: usize) -> Option<String> {
         .read_to_end(&mut bytes)
         .ok()?;
     (!bytes.contains(&0)).then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// A path inside the folder written with `/` on every system, as git writes them.
+fn slashed(p: &Path) -> String {
+    p.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(test)]

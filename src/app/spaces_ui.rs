@@ -1231,6 +1231,8 @@ mod tests {
         }
     }
 
+    // On the Mac only: the placement is set for its font.
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_gear_is_level_with_its_label() {
         // The Mac's pixel density; capitals, then small letters with nothing above or below.
@@ -1265,6 +1267,8 @@ mod tests {
         }
     }
 
+    // On the Mac only: the placement is set for its font.
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_hint_and_the_typed_text_sit_at_the_same_height_centred() {
         // The row's field and the painted bounds of the glyphs reading `words`.

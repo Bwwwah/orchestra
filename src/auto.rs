@@ -574,7 +574,7 @@ fn codex_command(git_dirs: &[PathBuf], model: &str, craft: &[crate::catalog::Cra
     if !git_dirs.is_empty() {
         let roots: Vec<String> = git_dirs
             .iter()
-            .map(|d| Value::String(d.display().to_string()).to_string())
+            .map(|d| toml_word(&d.display().to_string()))
             .collect();
         c.push_str(" -c ");
         c.push_str(&crate::sessions::launch_quote(&format!(
@@ -904,11 +904,11 @@ fn codex_mcp(craft: &[crate::catalog::CraftLaunch]) -> String {
         .iter()
         .filter(|c| craft_name_fits(c.name))
         .map(|c| {
-            let args: Vec<String> = c.args.iter().map(|a| toml_string(a)).collect();
+            let args: Vec<String> = c.args.iter().map(|a| toml_word(a)).collect();
             format!(
                 "{}={{command={},args=[{}]}}",
                 c.name,
-                toml_string(&c.command.to_string_lossy()),
+                toml_word(&c.command.to_string_lossy()),
                 args.join(",")
             )
         })
@@ -916,17 +916,17 @@ fn codex_mcp(craft: &[crate::catalog::CraftLaunch]) -> String {
     let s = mcp_server("codex");
     let mut entry = format!(
         "command={},args=[\"mcp\"]",
-        toml_string(s["command"].as_str().unwrap_or("orchestra"))
+        toml_word(s["command"].as_str().unwrap_or("orchestra"))
     );
     let mut env = Vec::new();
     if let Some(d) = s["env"]["ORCHESTRA_DIR"].as_str() {
-        env.push(format!("ORCHESTRA_DIR={}", toml_string(d)));
+        env.push(format!("ORCHESTRA_DIR={}", toml_word(d)));
     }
     if let Some(h) = s["env"]["ORCHESTRA_HOLDER"].as_str() {
-        env.push(format!("ORCHESTRA_HOLDER={}", toml_string(h)));
+        env.push(format!("ORCHESTRA_HOLDER={}", toml_word(h)));
     }
     if let Some(h) = s["env"]["ORCHESTRA_SPACE"].as_str() {
-        env.push(format!("ORCHESTRA_SPACE={}", toml_string(h)));
+        env.push(format!("ORCHESTRA_SPACE={}", toml_word(h)));
     }
     if !env.is_empty() {
         entry.push_str(&format!(",env={{{}}}", env.join(",")));
@@ -1408,6 +1408,14 @@ impl Agent {
 /// A TOML basic string (the same escapes as JSON for what these rules contain).
 fn toml_string(s: &str) -> String {
     serde_json::Value::String(s.into()).to_string()
+}
+
+/// A TOML string for a `-c` of Codex's command line, without a single space: each one is
+/// written `\u0020`. Windows PowerShell 5.1 wraps an argument in `"…"` only when a space
+/// lies outside its own reckoning of the `"` pairs, so `command="C:\Program Files\…"`
+/// would reach Codex cut in two (`sessions::powershell_arg`).
+fn toml_word(s: &str) -> String {
+    toml_string(s).replace(' ', "\\u0020")
 }
 
 // ------------------------------------------------------------------ the copy of the repository
@@ -3951,7 +3959,7 @@ mod tests {
             // (Vibe: the loop running its program turn by turn.)
             assert!(
                 cmd.split_whitespace()
-                    .any(|w| w == a.bin() || (a.headless() && w.trim_end_matches('\'').ends_with("/turns.sh"))),
+                    .any(|w| w == a.bin() || (a.headless() && w.trim_end_matches('\'').ends_with("turns.sh"))),
                 "{cmd}"
             );
             assert!(!cmd.contains("yolo") && !cmd.contains("never") && !cmd.contains("danger"), "{cmd}");
@@ -4425,8 +4433,10 @@ mod tests {
         let cwd = Path::new("/x");
         let run = |s| Agent::Codex.command_saving(cwd, false, "", "", s);
         assert!(!run(Saving::Balanced).contains("model_reasoning_effort"));
-        assert!(run(Saving::Economical).ends_with("model_reasoning_effort=\"low\"'"), "{}", run(Saving::Economical));
-        assert!(run(Saving::Quality).ends_with("model_reasoning_effort=\"high\"'"));
+        let q = crate::sessions::launch_quote;
+        let low = format!(" -c {}", q("model_reasoning_effort=\"low\""));
+        assert!(run(Saving::Economical).ends_with(&low), "{}", run(Saving::Economical));
+        assert!(run(Saving::Quality).ends_with(&format!(" -c {}", q("model_reasoning_effort=\"high\""))));
         assert_eq!(run(Saving::Balanced), Agent::Codex.command(cwd, false, "", ""));
     }
 
@@ -4712,7 +4722,7 @@ mod tests {
             format!(
                 "HOME={} XDG_CONFIG_HOME={} RTK_TELEMETRY_DISABLED=1 {} hook claude",
                 q(&home),
-                q(&format!("{home}/.config")),
+                q(&rtk_home().join(".config").display().to_string()),
                 q(rtk)
             )
         );
@@ -4897,12 +4907,22 @@ mod tests {
             Path::new("/r/.git/worktrees/copy"),
             Path::new("/r/.git"),
         );
-        let s: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
-        assert_eq!(s, ["/r/.git/worktrees/copy", "/r/.git/objects", "/r/.git/refs", "/r/.git/logs"]);
+        let common = Path::new("/r/.git");
+        assert_eq!(
+            dirs,
+            [
+                PathBuf::from("/r/.git/worktrees/copy"),
+                common.join("objects"),
+                common.join("refs"),
+                common.join("logs"),
+            ]
+        );
+        let roots: Vec<String> = dirs.iter().map(|d| Value::String(d.display().to_string()).to_string()).collect();
         let c = codex_command(&dirs, "", &[]);
-        assert!(c.ends_with(
-            " -c 'sandbox_workspace_write.writable_roots=[\"/r/.git/worktrees/copy\",\"/r/.git/objects\",\"/r/.git/refs\",\"/r/.git/logs\"]'"
-        ), "{c}");
+        assert!(c.ends_with(&format!(
+            " -c {}",
+            crate::sessions::launch_quote(&format!("sandbox_workspace_write.writable_roots=[{}]", roots.join(",")))
+        )), "{c}");
         assert!(!c.contains("hooks") && !c.contains("/r/.git\""));
         // A repository of its own: everything is already in the folder, nothing added.
         assert!(git_dirs_for(Path::new("/r"), Path::new("/r/.git"), Path::new("/r/.git")).is_empty());
@@ -4924,8 +4944,10 @@ mod tests {
 
         // Codex: the whole table of MCP servers replaced on its command line.
         let c = Agent::Codex.command(cwd, false, "", "");
-        assert!(c.contains(" -c 'mcp_servers={orchestra={command=\""), "{c}");
-        assert!(c.contains(",args=[\"mcp\"],env={ORCHESTRA_HOLDER=\"codex\"}}}'"), "{c}");
+        let mcp = codex_mcp(&[]);
+        assert!(c.contains(&format!(" -c {}", crate::sessions::launch_quote(&mcp))), "{c}");
+        assert!(mcp.starts_with("mcp_servers={orchestra={command=\""), "{mcp}");
+        assert!(mcp.ends_with(",args=[\"mcp\"],env={ORCHESTRA_HOLDER=\"codex\"}}}"), "{mcp}");
 
         // Antigravity: its sandbox, edits accepted, never everything approved.
         let g = Agent::Antigravity.command(cwd, false, "", "");

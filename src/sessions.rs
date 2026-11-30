@@ -234,6 +234,11 @@ pub fn powershell_literal(s: &str) -> String {
 /// `\"` (the backslashes before it doubled), and so are the final backslashes of an argument
 /// with spaces, which PowerShell wraps in `"…"`. An empty argument, which PowerShell would
 /// drop, is written `""`. A plain word (`opus`) is left as it is.
+///
+/// PowerShell 5.1 wraps an argument in `"…"` only if one of its spaces comes after an even
+/// number of `"` (it counts `\"` too): when every space comes after an odd number, as in
+/// `x="a b"`, it doesn't, and the program gets two arguments. No writing of `s` avoids that;
+/// such an argument must hold its spaces otherwise (Codex's TOML: `\u0020`, `auto::toml_word`).
 pub fn powershell_arg(s: &str) -> String {
     // Not one starting with a digit (read as a number) or "-" (as a parameter).
     if s.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -1294,9 +1299,10 @@ mod tests {
 
     /// Arguments that a command of Orchestra's may carry, and ones that quoting often breaks.
     const HARD_ARGS: &[&str] = &[
-        r#"mcp_servers={orchestra={command="C:\\Program Files\\Orchestra\\orchestra.exe",args=["mcp"]}}"#,
+        // Codex's TOML, its spaces written \u0020 (see `powershell_arg`).
+        r#"mcp_servers={orchestra={command="C:\\Program\u0020Files\\Orchestra\\orchestra.exe",args=["mcp"]}}"#,
         r#"model_reasoning_effort="high""#,
-        r#"sandbox_workspace_write.writable_roots=["C:\\a b\\.git"]"#,
+        r#"sandbox_workspace_write.writable_roots=["C:\\a\u0020b\\.git"]"#,
         "Bash(git commit:*),Bash(npm test)",
         "Qu'est-ce que l’IA « fait » ?\nUne \"seconde\" ligne.",
         r"C:\Users\Jean Dupont\",
@@ -1309,8 +1315,9 @@ mod tests {
     ];
 
     /// What Windows PowerShell 5.1 hands to a program for the argument `quoted`: the
-    /// literal read, then put on the command line, in `"…"` if it holds spaces, `"` and `\`
-    /// left as they are.
+    /// literal read, then put on the command line, `"` and `\` left as they are, in `"…"`
+    /// if a space comes after an even number of `"` (seen on a Windows runner: with
+    /// `command="C:\Program Files\…"` it doesn't add them).
     fn through_powershell(quoted: &str) -> String {
         let Some(inner) = quoted.strip_prefix('\'').and_then(|q| q.strip_suffix('\'')) else {
             return quoted.to_string();
@@ -1326,7 +1333,12 @@ mod tests {
                 value.push(c);
             }
         }
-        match value.chars().any(char::is_whitespace) {
+        let mut quotes = 0;
+        let wrapped = value.chars().any(|c| {
+            quotes += usize::from(c == '"');
+            c.is_whitespace() && quotes % 2 == 0
+        });
+        match wrapped {
             true => format!("\"{value}\""),
             false => value,
         }

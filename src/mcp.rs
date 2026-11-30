@@ -490,9 +490,11 @@ fn check_folder(folder: &str) -> Result<String, String> {
     if f.is_empty() {
         return Ok(String::new());
     }
-    if !(f.starts_with('/') || f == "~" || f.starts_with("~/")) {
+    // Windows: C:\… too.
+    if !(f.starts_with('/') || f == "~" || f.starts_with("~/") || std::path::Path::new(f).is_absolute()) {
         return Err(format!(
-            "folder must be a full path (/… or ~/…), not « {f} »"
+            "folder must be a full path (/… or ~/…{}), not « {f} »",
+            if cfg!(windows) { " or C:\\…" } else { "" }
         ));
     }
     let path = project::normalize_folder(f);

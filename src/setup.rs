@@ -1379,6 +1379,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    // The stand-in is a shell script: Unix only.
+    #[cfg(unix)]
     #[test]
     fn fake_claude_cli() {
         // A stand-in "claude" that knows the server under an old path.
@@ -1391,7 +1393,6 @@ mod tests {
             format!("#!/bin/sh\necho \"$@\" >> {}\nif [ \"$2\" = get ]; then echo 'Command: /old/orchestra'; fi\nexit 0\n", log.display()),
         )
         .unwrap();
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1546,6 +1547,8 @@ mod tests {
 
     /// Claude Code and Codex: added through their `mcp add` (Claude Code at user scope),
     /// replaced when the tool moved, removed when no longer wanted.
+    // The stand-in is a shell script: Unix only.
+    #[cfg(unix)]
     #[test]
     fn claude_and_codex_get_the_craft_servers_through_their_cli() {
         let base = std::env::temp_dir().join(format!("orch-craft-cli-{}", uuid::Uuid::new_v4().simple()));
@@ -1553,7 +1556,6 @@ mod tests {
         let log = base.join("log");
         let bin = base.join("bin/ai");
         std::fs::write(&bin, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display())).unwrap();
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();

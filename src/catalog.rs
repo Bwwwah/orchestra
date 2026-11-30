@@ -1147,7 +1147,8 @@ mod tests {
         let on: Vec<String> = ["wordcraft", "gridcraft", "pdfcraft", "deckcraft"]
             .map(String::from)
             .into();
-        let root = std::path::Path::new("/copie");
+        // A full path on this system (Windows: with its drive).
+        let root = std::path::Path::new(if cfg!(windows) { "C:\\copie" } else { "/copie" });
         // Prudent: only the confined one, kept to the copy; pdfcraft's tool and deckcraft
         // aren't there.
         let l = craft_launches(&on, &found, root, false);
@@ -1155,7 +1156,7 @@ mod tests {
         assert_eq!(l[0].name, "wordcraft");
         assert_eq!(l[0].command, PathBuf::from("/bin/wordcraft-cli"));
         assert_eq!(l[0].args, word_args(root));
-        assert_eq!(l[0].json()["args"][2], "/copie");
+        assert_eq!(l[0].json()["args"][2], root.display().to_string());
         // Auto: GridCraft too, without folder options.
         let l = craft_launches(&on, &found, root, true);
         let names: Vec<&str> = l.iter().map(|c| c.name).collect();

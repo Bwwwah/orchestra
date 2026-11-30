@@ -3627,15 +3627,21 @@ pub fn setup_fonts(ctx: &egui::Context) {
     }
     semibold_family.extend(fallbacks.clone());
     bold_family.extend(fallbacks);
-    // Linux: egui's own font has no arrows (→) nor many symbols, and Inter may be missing:
-    // DejaVu Sans, present almost everywhere, comes last to draw them instead of a box.
-    if cfg!(target_os = "linux")
-        && let Some(bytes) = read(&[
+    // egui's own font has no arrows (→) nor many symbols (✓, ↺), and Segoe UI or Inter lack
+    // some: a symbol font comes last to draw them instead of a box. Linux: DejaVu Sans, present
+    // almost everywhere; Windows: Segoe UI Symbol.
+    let symbols = if cfg!(target_os = "linux") {
+        read(&[
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/TTF/DejaVuSans.ttf",
             "/usr/share/fonts/dejavu/DejaVuSans.ttf",
         ])
-    {
+    } else if cfg!(windows) {
+        read(&["C:\\Windows\\Fonts\\seguisym.ttf"])
+    } else {
+        None
+    };
+    if let Some(bytes) = symbols {
         fonts
             .font_data
             .insert("symbols".into(), Arc::new(FontData::from_owned(bytes)));

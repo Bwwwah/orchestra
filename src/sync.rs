@@ -2186,6 +2186,8 @@ mod tests {
         assert!(c.contains("read-only"));
     }
 
+    // The stand-in is a shell script: Unix only.
+    #[cfg(unix)]
     #[test]
     fn fake_agent_runs_in_the_folder() {
         // A stand-in "claude" that prints its working folder as Claude's JSON result.
@@ -2198,7 +2200,6 @@ mod tests {
             "#!/bin/sh\necho '{\"is_error\":false,\"num_turns\":3,\"result\":\"ok\"}'\n",
         )
         .unwrap();
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
