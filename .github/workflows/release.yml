@@ -1,7 +1,7 @@
 # Builds Orchestra for macOS, Windows and Linux when a version tag (v1.2.3) is pushed —
 # which is what "Publier une version" does — and attaches the three files to the GitHub
-# release of that tag. Also runs the tests on every push to main, and checks the app's
-# terminal on Windows.
+# release of that tag. Also runs the tests on every push to main (Linux and Windows), and
+# checks the app's terminal on Windows.
 name: Versions
 
 on:
@@ -37,6 +37,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test conpty -- --nocapture
+
+  # The whole test suite on Windows, after a simulated autonomous session: a stand-in for
+  # Claude Code started as the app starts it (src/auto.rs, simulated_session).
+  windows-tests:
+    if: github.ref_type != 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      # The files as they are in the repository, without CRLF line ends.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Session autonome simulée
+        run: cargo test simulated_session -- --nocapture
+      - name: Tous les tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name CI
+          cargo test
 
   build:
     if: github.ref_type == 'tag'

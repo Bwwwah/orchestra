@@ -1030,16 +1030,23 @@ mod tests {
     #[test]
     fn shell_runs_in_a_pty() {
         let dir = std::env::temp_dir();
+        // PowerShell has no printf.
+        let cmd = if cfg!(windows) {
+            "Write-Output ('bonjour ' + 'tableau'); exit 0"
+        } else {
+            "printf 'bonjour %s' tableau; exit 0"
+        };
         let mut t = Term::spawn(
             "test",
             &dir.display().to_string(),
-            Some("printf 'bonjour %s' tableau; exit 0"),
+            Some(cmd),
             || {},
         )
         .unwrap();
         t.resize(10, 40);
         let start = std::time::Instant::now();
-        while !t.text().contains("bonjour tableau") && start.elapsed().as_secs() < 5 {
+        let patience = if cfg!(windows) { 60 } else { 5 };
+        while !t.text().contains("bonjour tableau") && start.elapsed().as_secs() < patience {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(

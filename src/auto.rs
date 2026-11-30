@@ -5084,3 +5084,160 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// A whole autonomous session with a stand-in for Claude Code, on every system, and so on
+/// the CI's Windows runner: the app's own settings files, command line, environment and
+/// terminal, a prompt typed in it, then the session file read back. Nothing is sent to any AI.
+#[cfg(test)]
+mod simulated_session {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// The stand-in, a real program so that the shell hands it its arguments as it would to
+    /// `claude`. It notes what it received in FAKE_CLAUDE_DIR, shows it is ready, reads one
+    /// line, then writes its session file there and ends.
+    const FAKE_CLAUDE: &str = r##"
+fn main() {
+    let out = std::path::PathBuf::from(std::env::var_os("FAKE_CLAUDE_DIR").unwrap());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::fs::write(out.join("args"), args.join("\0")).unwrap();
+    let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+    std::fs::write(out.join("mcp"), std::fs::read(&args[at + 1]).unwrap()).unwrap();
+    std::fs::write(out.join("cwd"), std::env::current_dir().unwrap().display().to_string()).unwrap();
+    println!("FAUX-CLAUDE-PRET");
+    let mut prompt = String::new();
+    std::io::stdin().read_line(&mut prompt).unwrap();
+    std::fs::write(out.join("prompt"), prompt.trim_end()).unwrap();
+    let answer = r#"{"type":"assistant","message":{"id":"m1","stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":3},"content":[{"type":"text","text":"Fait [[FINI]]"}]}}"#;
+    std::fs::write(out.join("part"), format!("{answer}\n")).unwrap();
+    std::fs::rename(out.join("part"), out.join("session.jsonl")).unwrap();
+}
+"##;
+
+    /// The session's folders, removed even when the test fails.
+    struct Folders(Vec<PathBuf>);
+
+    impl Drop for Folders {
+        fn drop(&mut self) {
+            for d in &self.0 {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    fn wait(what: &str, term: &crate::terminal::Term, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "{what}, screen: {:?}",
+                term.text()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    fn a_simulated_session_goes_from_its_command_to_its_end() {
+        let root = std::env::temp_dir().join(format!("orch-sim-{}", uuid::Uuid::new_v4().simple()));
+        // Spaces and an apostrophe, as a person's folders may have.
+        let bin = root.join("faux programmes");
+        let cwd = root.join("la copie de l'essai");
+        let out = root.join("relevé");
+        let home = root.join("home");
+        for d in [&bin, &cwd, &out, &home] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let agent = Agent::ClaudeCode;
+        let _folders = Folders(vec![root.clone(), agent.config_dir(&cwd)]);
+
+        let source = root.join("faux_claude.rs");
+        std::fs::write(&source, FAKE_CLAUDE).unwrap();
+        let fake = bin.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+        let built = crate::proc::command(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition", "2021", "-o"])
+            .arg(&fake)
+            .arg(&source)
+            .output()
+            .expect("rustc");
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+
+        let extra = "Bash(make:*)";
+        agent.write_config(&cwd, false, extra, "", SessionMode::Careful).unwrap();
+        let model = "claude-sonnet-5-5[1m]";
+        let cmd = agent.command_mode(
+            &cwd,
+            false,
+            extra,
+            model,
+            crate::model::Saving::Balanced,
+            SessionMode::Careful,
+        );
+        // The stand-in comes before any real `claude` of this computer.
+        let mut session = agent.session_env(&cwd);
+        session.path_first = Some(bin.clone());
+        let mut envs = vec![("FAKE_CLAUDE_DIR".to_string(), out.display().to_string())];
+        if cfg!(unix) {
+            // A login shell without the person's profile.
+            for k in ["HOME", "ZDOTDIR"] {
+                envs.push((k.to_string(), home.display().to_string()));
+            }
+        }
+        let mut term = crate::terminal::Term::spawn_once_env(
+            "simulation",
+            &cwd.display().to_string(),
+            &cmd,
+            &envs,
+            &session,
+            || {},
+        )
+        .unwrap();
+        term.resize(42, 140);
+        wait("the stand-in didn't start", &term, || {
+            term.text().contains("FAUX-CLAUDE-PRET")
+        });
+        let prompt = "Consigne simulée : termine l'étape";
+        term.write(format!("{prompt}\r").as_bytes());
+        let transcript = out.join("session.jsonl");
+        wait("no session file", &term, || transcript.is_file());
+
+        let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+        assert_eq!(read("prompt"), prompt);
+        let same = |p: &Path| std::fs::canonicalize(p).unwrap();
+        assert_eq!(same(Path::new(&read("cwd"))), same(&cwd));
+
+        // Each argument arrived whole, whatever the shell.
+        let args = read("args");
+        let args: Vec<&str> = args.split('\0').collect();
+        let after = |flag: &str| {
+            let at = args.iter().position(|a| *a == flag);
+            let at = at.unwrap_or_else(|| panic!("no {flag} in {args:?}"));
+            args[at + 1]
+        };
+        assert_eq!(after("--setting-sources"), "user");
+        assert_eq!(after("--model"), model);
+        assert_eq!(after("--permission-mode"), "acceptEdits");
+        assert_eq!(
+            Path::new(after("--mcp-config")),
+            agent.config_dir(&cwd).join(CLAUDE_MCP)
+        );
+        // With RTK, each rule is doubled for its rewrite; its own tests cover that.
+        if rtk_binary().is_none() {
+            let (allowed, mut denied) = permissions(false, extra);
+            denied.extend(UNUSED_TOOLS.iter().map(|t| t.to_string()));
+            assert_eq!(after("--allowedTools"), allowed.join(","));
+            assert_eq!(after("--disallowedTools"), denied.join(","));
+        }
+        let mcp: Value = serde_json::from_str(&read("mcp")).unwrap();
+        assert_eq!(mcp["mcpServers"]["orchestra"]["args"][0], "mcp");
+
+        let mut reader = Reader {
+            path: Some(transcript),
+            ..Default::default()
+        };
+        reader.poll(agent, &cwd, std::time::SystemTime::UNIX_EPOCH);
+        assert!(reader.turn_over);
+        assert_eq!(reader.tokens, 10);
+        assert_eq!(signal(&reader.last_text), Signal::Done);
+    }
+}
