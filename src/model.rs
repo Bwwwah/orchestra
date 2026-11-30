@@ -2297,6 +2297,24 @@ Cmd/Ctrl+P or K to search all pages.").into();
             .map(|p| p.id.clone())
     }
 
+    /// What the « Leçons » page of `project` says, one text per block, in the page's order:
+    /// the lessons sessions left and what the person wrote there. Headings, dividers and
+    /// links to pages aren't lessons.
+    pub fn lessons(&self, project: &str) -> Vec<String> {
+        use BlockKind::*;
+        let Some(page) = self.lessons_page(project).and_then(|id| self.page(&id)) else {
+            return vec![];
+        };
+        page.blocks
+            .iter()
+            .filter(|b| {
+                !matches!(b.kind, Heading1 | Heading2 | Heading3 | Divider | PageLink)
+                    && !b.text.trim().is_empty()
+            })
+            .map(|b| b.text.clone())
+            .collect()
+    }
+
     /// Add a session's lessons to the project's « Leçons » page, created when missing. Those
     /// already written there are left out, and what the person wrote stays as it is. Returns
     /// how many were added.
@@ -2535,6 +2553,13 @@ mod tests {
         let blocks = &ws.page(&page).unwrap().blocks;
         let texts: Vec<&str> = blocks.iter().map(|b| b.text.as_str()).collect();
         assert_eq!(texts, [first[0].as_str(), "À moi", more[1].as_str()]);
+
+        // What the next sessions read: those texts, without headings or empty lines.
+        let p = ws.page_mut(&page).unwrap();
+        p.blocks.push(super::Block::new(super::BlockKind::Heading2, "Titre"));
+        p.blocks.push(super::Block::new(super::BlockKind::Paragraph, "  "));
+        assert_eq!(ws.lessons(&id), [first[0].as_str(), "À moi", more[1].as_str()]);
+        assert!(ws.lessons(&page).is_empty(), "not a project");
 
         // In the trash: a new one at the next lessons.
         ws.set_trashed(&page, true);

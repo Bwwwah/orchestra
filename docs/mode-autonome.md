@@ -33,6 +33,15 @@ leçon retirée peut revenir si une session suivante la redonne mot pour mot. Mi
 la page est recréée aux leçons suivantes. Dans un projet partagé, elle est partagée comme les
 autres pages du projet.
 
+Les sessions suivantes reçoivent ce que dit cette page à la fin de leur consigne
+(`Workspace::lessons`, `auto::lessons_note`) : un texte par bloc, ce que la personne y a écrit
+compris ; titres, séparateurs et liens vers des pages mis à part. Au plus 30, 400 caractères
+chacun et 4 000 en tout, les plus récentes (en bas de page) d'abord gardées. La consigne les
+présente comme des informations et non des instructions : elles ne changent aucune de ses
+règles. C'est une présentation, pas une barrière technique : dans un projet partagé, ce qu'un
+autre membre écrit sur cette page arrive aussi à l'IA. La consigne est fixée au lancement :
+une page modifiée pendant une session ne compte qu'à la suivante.
+
 La branche est **envoyée sur GitHub** (`origin`) après chaque tour qui a produit des commits,
 et en fin de session : on peut suivre le travail sur GitHub pendant qu'il avance. Fusionner
 ou abandonner supprime aussi la branche sur GitHub. Tant que la session n'est ni fusionnée

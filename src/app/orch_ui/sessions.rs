@@ -445,7 +445,9 @@ impl NotesApp {
             + &endless
             .as_ref()
             .map(|c| auto::endless_rule(project, !c.when_done))
-            .unwrap_or_default();
+            .unwrap_or_default()
+            // Last: nothing of Orchestra's follows what a page says.
+            + &auto::lessons_note(&self.ws.lessons(project));
         let rec = crate::model::RunRecord {
             id: id.clone(),
             project: project.to_string(),
