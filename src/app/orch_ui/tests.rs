@@ -1198,6 +1198,53 @@ fn the_responder_analysis_is_split_from_the_question() {
 }
 
 #[test]
+fn a_folded_analysis_shows_its_first_block() {
+    use super::inbox::analysis_lead;
+    assert_eq!(analysis_lead("Choisissez C."), ("Choisissez C.".into(), false));
+    assert_eq!(
+        analysis_lead("Fusionnez la branche.\n\n- parce que\n\n```\ngit push\n```"),
+        ("Fusionnez la branche.".into(), true)
+    );
+    // Code first: no preview, but a way to open it.
+    assert_eq!(analysis_lead("```\ngit push\n```"), (String::new(), true));
+}
+
+/// On the project's page: the analysis stands apart from the question, folded to its first
+/// block; a click opens it whole, with its command in a block of its own.
+#[test]
+fn the_project_page_shows_the_analysis_apart_and_foldable() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let t = super::super::tone(false);
+    let m = crate::model::InboxMsg {
+        id: "q1".into(),
+        kind: "question".into(),
+        text: "Pouvez-vous pousser ?\n\n— Analyse du répondeur :\nPoussez la branche.\n\n```sh\ngit push\n```".into(),
+        ..Default::default()
+    };
+    let mut h = Harness::builder().with_size([600.0, 600.0]).build_ui(move |ui| {
+        let ready = egui::Id::unique("fonts-ready");
+        if ui.data(|d| d.get_temp::<bool>(ready).is_none()) {
+            super::super::setup_fonts(ui.ctx());
+            ui.data_mut(|d| d.insert_temp(ready, true));
+            return;
+        }
+        super::question_list(ui, &[&m], |_| None, &t);
+    });
+    h.run();
+    h.get_by_label("Pouvez-vous pousser ?");
+    h.get_by_label("Poussez la branche.");
+    assert!(h.query_by_label("git push").is_none(), "folded");
+    let open = crate::tr!("Afficher toute l'analyse", "Show the whole analysis");
+    h.get_by_label(open).click();
+    h.run();
+    h.get_by_label("git push");
+    h.get_by_label(crate::tr!("Réduire l'analyse", "Hide the analysis")).click();
+    h.run();
+    assert!(h.query_by_label("git push").is_none(), "folded again");
+}
+
+#[test]
 fn a_step_session_says_what_becomes_of_its_step() {
     use super::{Stop, StepIssue, step_issue};
     let done = Stop::MissionDone.text();

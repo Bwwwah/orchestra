@@ -256,20 +256,6 @@ impl NotesApp {
                                             ui.data_mut(|d| d.insert_temp(more_id, !all));
                                         }
                                     }
-                                    // The responder's analysis, apart and whole: it is what helps to decide.
-                                    if let Some(a) = analysis.map(plain_text).filter(|a| !a.is_empty()) {
-                                        ui.add_space(6.0);
-                                        egui::Frame::new()
-                                            .fill(accent.gamma_multiply(0.08))
-                                            .corner_radius(8.0)
-                                            .inner_margin(egui::Margin::symmetric(10, 8))
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.label(RichText::new(crate::tr!("Analyse du répondeur", "Responder's analysis")).font(semibold(12.0)).color(accent));
-                                                ui.add_space(3.0);
-                                                ui.add(egui::Label::new(RichText::new(a).size(13.0).color(t.text)).wrap());
-                                            });
-                                    }
                                 });
                                 let x = super::icons::delete_cross(ui, 22.0, t.tertiary, t.text, t.selected, crate::tr!("Supprimer", "Delete"));
                                 if x.clicked() {
@@ -283,6 +269,17 @@ impl NotesApp {
                             let resp = if m.page.is_some() || !m.project.is_empty() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
                             if resp.clicked() && remove.is_none() {
                                 open = Some(i);
+                            }
+                            // The responder's analysis, apart and whole: it is what helps to decide.
+                            // Below the head, whose click would take the drag that selects a command.
+                            if let Some(a) = split_analysis(&m.text).1.filter(|a| !a.is_empty()) {
+                                ui.add_space(6.0);
+                                ui.horizontal_top(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(ui.available_width() - 30.0);
+                                        analysis_box(ui, &m.id, a, false, accent, &t);
+                                    });
+                                });
                             }
                             if m.kind == "question" {
                                 ui.add_space(6.0);
@@ -708,7 +705,8 @@ pub(in crate::app) fn questions_count(msgs: &[&crate::model::InboxMsg]) -> Strin
 
 /// AI questions one under the other (Orchestration page, project page): answered or not,
 /// project (`project_of`, None to leave it out) and date, the question on three lines at
-/// most, then the answer or a box to type it. Returns (message id, answer) when one is sent.
+/// most, the responder's analysis folded apart, then the answer or a box to type it.
+/// Returns (message id, answer) when one is sent.
 pub(in crate::app) fn question_list(
     ui: &mut egui::Ui,
     msgs: &[&crate::model::InboxMsg],
@@ -750,7 +748,8 @@ pub(in crate::app) fn question_list(
             });
         });
         // The question itself, a few lines at most: the inbox has it whole.
-        let q = plain_text(&m.text);
+        let (question, analysis) = split_analysis(&m.text);
+        let q = plain_text(question);
         let q = if q.is_empty() { m.title.clone() } else { q };
         let mut job = egui::text::LayoutJob::single_section(
             q,
@@ -761,6 +760,10 @@ pub(in crate::app) fn question_list(
         // Selectable, to copy it (the app's other labels are not: a click acts on them).
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         ui.add(egui::Label::new(galley).selectable(true));
+        if let Some(a) = analysis.filter(|a| !a.is_empty()) {
+            ui.add_space(6.0);
+            analysis_box(ui, &m.id, a, true, accent, t);
+        }
         ui.add_space(4.0);
         if let Some(text) = answer_box(ui, m, accent, t) {
             out = Some((m.id.clone(), text));
@@ -814,6 +817,84 @@ pub(super) fn split_analysis(text: &str) -> (&str, Option<&str>) {
 
 /// Lines of a message's text shown before « Afficher tout ».
 pub(super) const TEXT_LINES: usize = 4;
+
+/// Lines of a folded analysis: its first block, where the responder says the essential.
+const LEAD_LINES: usize = 3;
+
+/// The responder's analysis of question `id`, in its own tinted box, drawn from its Markdown
+/// (lists, code to select and copy). `foldable`: only the start of its first block until
+/// « Afficher toute l'analyse » is clicked.
+fn analysis_box(
+    ui: &mut egui::Ui,
+    id: &str,
+    analysis: &str,
+    foldable: bool,
+    accent: Color32,
+    t: &Tone,
+) {
+    // Its own ids: several boxes, each with code blocks, stand on the same screen.
+    ui.push_id(("analysis", id), |ui| {
+        egui::Frame::new()
+            .fill(accent.gamma_multiply(0.08))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(crate::tr!("Analyse du répondeur", "Responder's analysis"))
+                        .font(semibold(12.0))
+                        .color(accent),
+                );
+                ui.add_space(3.0);
+                if !foldable {
+                    super::super::rich::markdown(ui, analysis, 13.0, t);
+                    return;
+                }
+                let more_id = egui::Id::unique(("analysis-more", id));
+                let all = ui.data(|d| d.get_temp::<bool>(more_id)).unwrap_or(false);
+                let mut more = true;
+                if all {
+                    ui.scope(|ui| super::super::rich::markdown(ui, analysis, 13.0, t));
+                } else {
+                    let (lead, rest) = analysis_lead(analysis);
+                    let mut job = super::super::rich::inline_job(&lead, 13.0, t.text, false, t);
+                    job.wrap.max_width = ui.available_width();
+                    job.wrap.max_rows = LEAD_LINES;
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    more = rest || galley.elided;
+                    ui.add(egui::Label::new(galley).selectable(true));
+                }
+                let link = if all {
+                    crate::tr!("Réduire l'analyse", "Hide the analysis")
+                } else {
+                    crate::tr!("Afficher toute l'analyse", "Show the whole analysis")
+                };
+                if more && super::super::projects::action_link(ui, link).clicked() {
+                    ui.data_mut(|d| d.insert_temp(more_id, !all));
+                }
+            });
+    });
+}
+
+/// What a folded analysis shows: the text of its first block, and whether more follows.
+pub(super) fn analysis_lead(analysis: &str) -> (String, bool) {
+    use crate::richtext::RBlock;
+    let blocks = crate::richtext::parse(&crate::richtext::clean(analysis, 20_000));
+    let lead = match blocks.first() {
+        Some(
+            RBlock::Heading(_, text)
+            | RBlock::Para(text)
+            | RBlock::Bullet { text, .. }
+            | RBlock::Numbered { text, .. }
+            | RBlock::Todo { text, .. }
+            | RBlock::Quote(text),
+        ) => text.clone(),
+        // Code or a table first: nothing to preview in one line, the link opens it.
+        _ => String::new(),
+    };
+    let more = blocks.len() > 1 || lead.is_empty();
+    (lead, more)
+}
 
 /// In a paused session's card: why the AI is stopped (and the question it asked), in full,
 /// with the button to act; true when clicked.

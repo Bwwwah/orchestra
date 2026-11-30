@@ -84,7 +84,13 @@ fn prompt(folder: &str, project: &str, question: &str) -> String {
          <question>\n{question}\n</question>\n\n\
          Réponds en français. Ta réponse commence par une seule ligne, exactement l'une de :\n\
          VERDICT: REPONDU\nVERDICT: CHOIX\nVERDICT: ACTION\n\
-         puis, à la ligne, le texte (réponse pour l'IA, ou message pour la personne), sans autre préambule."
+         puis, à la ligne, le texte (réponse pour l'IA, ou message pour la personne), sans autre préambule.\n\n\
+         Pour CHOIX et ACTION, la personne doit comprendre d'un coup d'œil. En Markdown simple :\n\
+         - d'abord une seule phrase courte avec l'essentiel (quoi faire, ou ta recommandation), suivie \
+         d'une ligne vide : c'est la seule partie visible tant que l'analyse est repliée ;\n\
+         - puis des points courts (options, raisons), une idée par ligne, sans long paragraphe ;\n\
+         - chaque commande à taper seule dans un bloc de code ;\n\
+         - ni titre ni tableau, une douzaine de lignes au plus."
     )
 }
 
