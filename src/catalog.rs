@@ -667,6 +667,62 @@ pub fn craft_server(id: &str) -> Option<CraftServer> {
     craft_servers().into_iter().find(|s| s.app.id == id)
 }
 
+/// One Craft server handed to an AI's session: its name in the MCP config, the program
+/// and its arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CraftLaunch {
+    pub name: &'static str,
+    pub command: PathBuf,
+    pub args: Vec<String>,
+}
+
+impl CraftLaunch {
+    /// Its entry in an `mcpServers` object (Claude Code's JSON config).
+    pub fn json(&self) -> Value {
+        serde_json::json!({
+            "command": self.command.to_string_lossy(),
+            "args": self.args,
+        })
+    }
+}
+
+/// The Craft servers of a session working in `root`: those of the apps switched on (`on`,
+/// `Settings::craft_on`) whose tool is on this computer (`found`). A confined server is kept
+/// to `root`; one without folder limit only goes to a session in auto mode, never a prudent
+/// one.
+pub fn craft_launches(
+    on: &[String],
+    found: &[crate::craft::Found],
+    root: &std::path::Path,
+    auto: bool,
+) -> Vec<CraftLaunch> {
+    craft_servers()
+        .into_iter()
+        .filter(|s| on.iter().any(|k| k == s.app.id) && (s.confined || auto))
+        .filter_map(|s| {
+            let cli = found.iter().find(|f| f.app == s.app)?.cli.clone()?;
+            Some(CraftLaunch {
+                name: s.name(),
+                command: cli,
+                args: s.command_args(Some(root)),
+            })
+        })
+        .collect()
+}
+
+/// `craft_launches` with this computer's settings and tools. Nothing switched on: the tools
+/// aren't even looked for. Tests never follow the switches of this computer.
+pub fn session_craft(root: &std::path::Path, auto: bool) -> Vec<CraftLaunch> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let on = crate::store::personal_settings().craft_on;
+    if on.is_empty() {
+        return Vec::new();
+    }
+    craft_launches(&on, &crate::craft::installed(), root, auto)
+}
+
 /// A name safe on a command line and in a TOML string: no space, quote or shell sign.
 fn plain(s: &str) -> bool {
     !s.is_empty()
@@ -991,6 +1047,44 @@ mod tests {
         let grid = craft_server("gridcraft").unwrap();
         assert_eq!(grid.command_args(Some(root)), ["mcp"]);
         assert!(grid.limit().contains("mode auto"));
+    }
+
+    #[test]
+    fn a_session_gets_the_craft_servers_switched_on_and_installed() {
+        use crate::craft::{app, Found};
+        let tool = |id: &str, cli: Option<&str>| Found {
+            app: app(id).unwrap(),
+            cli: cli.map(PathBuf::from),
+            app_dir: None,
+        };
+        let found = vec![
+            tool("wordcraft", Some("/bin/wordcraft-cli")),
+            tool("gridcraft", Some("/bin/gridcraft-cli")),
+            tool("pdfcraft", None),
+        ];
+        let on: Vec<String> = ["wordcraft", "gridcraft", "pdfcraft", "deckcraft"]
+            .map(String::from)
+            .into();
+        let root = std::path::Path::new("/copie");
+        // Prudent: only the confined one, kept to the copy; pdfcraft's tool and deckcraft
+        // aren't there.
+        let l = craft_launches(&on, &found, root, false);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].name, "wordcraft");
+        assert_eq!(l[0].command, PathBuf::from("/bin/wordcraft-cli"));
+        assert_eq!(l[0].args, word_args(root));
+        assert_eq!(l[0].json()["args"][2], "/copie");
+        // Auto: GridCraft too, without folder options.
+        let l = craft_launches(&on, &found, root, true);
+        let names: Vec<&str> = l.iter().map(|c| c.name).collect();
+        assert_eq!(names, ["wordcraft", "gridcraft"]);
+        assert_eq!(l[1].args, ["mcp"]);
+        // Nothing switched on: nothing.
+        assert!(craft_launches(&[], &found, root, true).is_empty());
+    }
+
+    fn word_args(root: &std::path::Path) -> Vec<String> {
+        craft_server("wordcraft").unwrap().command_args(Some(root))
     }
 
     #[test]

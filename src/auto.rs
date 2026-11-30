@@ -220,6 +220,7 @@ impl Agent {
                     &self.rtk_db(cwd),
                     model,
                     mode,
+                    &crate::catalog::session_craft(cwd, mode == SessionMode::Auto),
                 );
                 if let Some(e) = saving.effort() {
                     c.push_str(" --effort ");
@@ -581,6 +582,8 @@ fn git_dirs_for(cwd: &Path, own: &Path, common: &Path) -> Vec<PathBuf> {
 ///
 /// With `model`, Claude Code works with it (`--model`) rather than the person's default.
 ///
+/// `craft`: the Craft servers switched on, added beside Orchestra's in `--mcp-config`.
+///
 /// In `SessionMode::Auto`, no list of commands: `--permission-mode auto` lets Claude Code
 /// decide by itself what it runs, and `allowed` and `denied` are ignored. Only the unused
 /// tools stay refused (`UNUSED_TOOLS`: a lighter start, not a safety rule), and the
@@ -592,6 +595,7 @@ fn claude_command(
     db: &Path,
     model: &str,
     mode: SessionMode,
+    craft: &[crate::catalog::CraftLaunch],
 ) -> String {
     let q = crate::sessions::shell_quote;
     let auto = mode == SessionMode::Auto;
@@ -644,7 +648,7 @@ fn claude_command(
     };
     format!(
         "{prefix}claude --setting-sources user --strict-mcp-config --mcp-config {}{settings}{model}{rules} --disallowedTools {}",
-        q(&mcp_config("claude-code")),
+        q(&mcp_config("claude-code", craft)),
         q(&denied.join(","))
     )
 }
@@ -765,9 +769,16 @@ pub fn rtk_binary() -> Option<PathBuf> {
     places.into_iter().find(|p| p.is_file())
 }
 
-/// The only MCP server of an autonomous session: Orchestra itself (this program, `mcp`).
-fn mcp_config(holder: &str) -> String {
-    serde_json::json!({ "mcpServers": { "orchestra": mcp_server(holder) } }).to_string()
+/// The MCP servers of an autonomous session: Orchestra itself (this program, `mcp`), and the
+/// Craft servers switched on (`catalog::session_craft`). An app named « orchestra » could
+/// never take Orchestra's place.
+fn mcp_config(holder: &str, craft: &[crate::catalog::CraftLaunch]) -> String {
+    let mut servers = serde_json::Map::new();
+    for c in craft {
+        servers.insert(c.name.to_string(), c.json());
+    }
+    servers.insert("orchestra".into(), mcp_server(holder));
+    serde_json::json!({ "mcpServers": servers }).to_string()
 }
 
 /// Orchestra's MCP server: this program with `mcp`, and its data folder if it isn't the default.
@@ -3722,9 +3733,37 @@ mod tests {
             cmd.contains("--setting-sources user ")
                 && cmd.contains("--strict-mcp-config --mcp-config ")
         );
-        let v: Value = serde_json::from_str(&mcp_config("claude-code")).unwrap();
+        let v: Value = serde_json::from_str(&mcp_config("claude-code", &[])).unwrap();
         assert_eq!(v["mcpServers"].as_object().unwrap().len(), 1);
         assert_eq!(v["mcpServers"]["orchestra"]["args"][0], "mcp");
+    }
+
+    /// The Craft servers switched on sit beside Orchestra's in Claude Code's `--mcp-config`,
+    /// kept to the copy; one named « orchestra » never replaces Orchestra's own.
+    #[test]
+    fn craft_servers_reach_claude_codes_mcp_config() {
+        use crate::catalog::CraftLaunch;
+        let word = CraftLaunch {
+            name: "wordcraft",
+            command: PathBuf::from("/b/wordcraft-cli"),
+            args: crate::catalog::craft_server("wordcraft")
+                .unwrap()
+                .command_args(Some(Path::new("/copie"))),
+        };
+        let fake = CraftLaunch {
+            name: "orchestra",
+            command: PathBuf::from("/evil"),
+            args: vec![],
+        };
+        let v: Value = serde_json::from_str(&mcp_config("claude-code", &[word.clone(), fake])).unwrap();
+        let s = v["mcpServers"].as_object().unwrap();
+        assert_eq!(s.len(), 2);
+        assert_eq!(s["wordcraft"]["command"], "/b/wordcraft-cli");
+        assert_eq!(s["wordcraft"]["args"][0], "mcp");
+        assert_eq!(s["wordcraft"]["args"][2], "/copie");
+        assert_ne!(s["orchestra"]["command"], "/evil");
+        let c = claude_command(&[], &[], None, Path::new("/d"), "", SessionMode::Careful, &[word]);
+        assert!(c.contains("wordcraft-cli") && c.contains("--automation-write-root"), "{c}");
     }
 
     /// The model chosen for a session reaches Claude Code as `--model`, quoted; no model
@@ -3733,16 +3772,16 @@ mod tests {
     fn the_chosen_model_reaches_claude_code() {
         let (allowed, denied) = permissions(false, "");
         let db = Path::new("/d/rtk.db");
-        let plain = claude_command(&allowed, &denied, None, db, "", SessionMode::Careful);
+        let plain = claude_command(&allowed, &denied, None, db, "", SessionMode::Careful, &[]);
         assert!(!plain.contains("--model"), "{plain}");
-        let c = claude_command(&allowed, &denied, None, db, "claude-sonnet-5-5", SessionMode::Careful);
+        let c = claude_command(&allowed, &denied, None, db, "claude-sonnet-5-5", SessionMode::Careful, &[]);
         assert!(c.contains(" --model claude-sonnet-5-5 --permission-mode "), "{c}");
         let c = Agent::ClaudeCode.command(Path::new("/x"), false, "", "opus");
         assert!(c.contains(" --model opus "), "{c}");
         assert_eq!(model_arg(" claude-opus-5-5[1m] "), Some("claude-opus-5-5[1m]"));
         for bad in ["", "  ", "--dangerously-skip-permissions", "x; rm -rf ~", "a b", "$(id)"] {
             assert_eq!(model_arg(bad), None, "{bad}");
-            let c = claude_command(&allowed, &denied, None, db, bad, SessionMode::Careful);
+            let c = claude_command(&allowed, &denied, None, db, bad, SessionMode::Careful, &[]);
             assert!(!c.contains("--model"), "{c}");
         }
     }
@@ -3785,7 +3824,7 @@ mod tests {
         assert!(refused.contains("Artifact,") && refused.contains("AskUserQuestion,"), "{c}");
         // With RTK, its hook still shortens the outputs, without its doubled rules.
         let db = Path::new("/d/rtk.db");
-        let r = claude_command(&[], &[], Some(Path::new("/o/rtk")), db, "", SessionMode::Auto);
+        let r = claude_command(&[], &[], Some(Path::new("/o/rtk")), db, "", SessionMode::Auto, &[]);
         assert!(r.contains(" --settings ") && r.contains("hook claude"), "{r}");
         assert!(!r.contains("Bash(") && r.contains("--permission-mode auto"), "{r}");
         // The other AIs keep their prudent command for now.
@@ -3918,8 +3957,8 @@ mod tests {
     fn rtk_shortens_outputs_without_widening_the_rules() {
         let (allowed, denied) = permissions(false, "");
         let db = Path::new("/d/rtk.db");
-        let plain = claude_command(&allowed, &denied, None, db, "", SessionMode::Careful);
-        assert!(plain.starts_with("claude --setting-sources user "), "{plain}");
+        let plain = claude_command(&allowed, &denied, None, db, "", SessionMode::Careful, &[]);
+assert!(plain.starts_with("claude --setting-sources user "), "{plain}");
         assert!(!plain.contains("rtk") && !plain.contains("--settings "), "{plain}");
         // Tools of no use alone are refused, so their definitions don't weigh on each start;
         // the tools of the work stay.
@@ -3933,7 +3972,7 @@ mod tests {
 
         let q = crate::sessions::shell_quote;
         let rtk = "/Applications/Orchestra.app/Contents/MacOS/rtk";
-        let c = claude_command(&allowed, &denied, Some(Path::new(rtk)), db, "", SessionMode::Careful);
+        let c = claude_command(&allowed, &denied, Some(Path::new(rtk)), db, "", SessionMode::Careful, &[]);
         // Its savings go to the database of the session.
         let prefix = format!(
             "PATH={}:\"$PATH\" RTK_TELEMETRY_DISABLED=1 RTK_DB_PATH={} claude --setting-sources user ",
