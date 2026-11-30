@@ -612,7 +612,9 @@ fn git_dirs_for(cwd: &Path, own: &Path, common: &Path) -> Vec<PathBuf> {
 ///
 /// With `model`, Claude Code works with it (`--model`) rather than the person's default.
 ///
-/// `craft`: the Craft servers switched on, added beside Orchestra's in `--mcp-config`.
+/// `craft`: the Craft servers switched on, added beside Orchestra's in `--mcp-config`, and
+/// their tools allowed in a prudent session (`craft_allowed_tools`): a tool left to ask would
+/// be refused, nobody answers in the hidden terminal.
 ///
 /// In `SessionMode::Auto`, no list of commands: `--permission-mode auto` lets Claude Code
 /// decide by itself what it runs, and `allowed` and `denied` are ignored. Only the unused
@@ -634,6 +636,9 @@ fn claude_command(
     } else {
         (allowed.to_vec(), denied.to_vec())
     };
+    if !auto {
+        allowed.extend(craft_allowed_tools(craft));
+    }
     denied.extend(UNUSED_TOOLS.iter().map(|t| t.to_string()));
     let mut prefix = String::new();
     let mut settings = String::new();
@@ -875,6 +880,24 @@ fn codex_mcp(craft: &[crate::catalog::CraftLaunch]) -> String {
     }
     servers.push(format!("orchestra={{{entry}}}"));
     format!("mcp_servers={{{}}}", servers.join(","))
+}
+
+/// The rules allowing the tools of the Craft servers handed to a Claude Code session
+/// (`mcp__<id>`: every tool of that server, and only of it), as `mcp__orchestra` for
+/// Orchestra's. Only the servers actually in the session (`craft`, already kept to the copy, or
+/// to auto mode when they have no folder limit), never a name that could stand for another
+/// server or a pattern (`craft_name_fits`). Claude Code only: Codex has no list of tools (its
+/// MCP tools are approved by itself, the sandbox stays the barrier), and Mistral Vibe allows
+/// a tool by its exact name only (`[tools.<server>_<tool>]`), which the catalog doesn't know.
+fn craft_allowed_tools(craft: &[crate::catalog::CraftLaunch]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for c in craft.iter().filter(|c| craft_name_fits(c.name)) {
+        let rule = format!("mcp__{}", c.name);
+        if !v.contains(&rule) {
+            v.push(rule);
+        }
+    }
+    v
 }
 
 /// A Craft server's name fit for a session's MCP config written as TOML: never « orchestra »
@@ -3836,6 +3859,41 @@ mod tests {
         assert_ne!(s["orchestra"]["command"], "/evil");
         let c = claude_command(&[], &[], None, Path::new("/d"), "", SessionMode::Careful, &[word]);
         assert!(c.contains("wordcraft-cli") && c.contains("--automation-write-root"), "{c}");
+    }
+
+    /// A prudent session allows the tools of its Craft servers (`mcp__<id>`), as Orchestra's,
+    /// and only those of the servers it has: none without Craft, never a server named
+    /// « orchestra », a pattern or an odd name. In auto mode, still no list of allowed tools.
+    #[test]
+    fn craft_tools_join_the_allowed_tools() {
+        use crate::catalog::CraftLaunch;
+        let launch = |name: &'static str| CraftLaunch {
+            name,
+            command: PathBuf::from("/b/cli"),
+            args: vec!["mcp".into()],
+        };
+        let craft = [launch("wordcraft"), launch("deckcraft"), launch("orchestra"), launch("*"), launch("a,b")];
+        assert_eq!(craft_allowed_tools(&craft), ["mcp__wordcraft", "mcp__deckcraft"]);
+        assert!(craft_allowed_tools(&[]).is_empty());
+        let (allowed, denied) = permissions(false, "");
+        let db = Path::new("/d/rtk.db");
+        let list = |c: &str, flag: &str| -> Vec<String> {
+            let rest = c.split(&format!(" {flag} ")).nth(1).unwrap_or("");
+            let arg = rest.split(" --").next().unwrap_or("").trim_matches('\'');
+            arg.split(',').map(String::from).collect()
+        };
+        let c = claude_command(&allowed, &denied, None, db, "", SessionMode::Careful, &craft);
+        let a = list(&c, "--allowedTools");
+        for r in ["mcp__orchestra", "mcp__wordcraft", "mcp__deckcraft"] {
+            assert!(a.iter().any(|x| x == r), "{r} {c}");
+        }
+        assert!(!a.iter().any(|x| x == "mcp__*" || x == "mcp__a" || x.starts_with("b")), "{c}");
+        assert_eq!(a.iter().filter(|x| *x == "mcp__orchestra").count(), 1, "{c}");
+        assert!(!list(&c, "--disallowedTools").iter().any(|x| x.contains("craft")), "{c}");
+        let plain = claude_command(&allowed, &denied, None, db, "", SessionMode::Careful, &[]);
+        assert!(!plain.contains("mcp__wordcraft"), "{plain}");
+        let auto = claude_command(&allowed, &denied, None, db, "", SessionMode::Auto, &craft);
+        assert!(!auto.contains("--allowedTools"), "{auto}");
     }
 
     /// The model chosen for a session reaches Claude Code as `--model`, quoted; no model
