@@ -28,6 +28,11 @@ webpki-roots = "1.0.12"
 loro = "1.19.0"
 base64 = "0.23.1"
 
+[target.'cfg(windows)'.dependencies]
+# The user and system PATH, read again for each new terminal (src/sync.rs, terminal_path);
+# the version portable-pty already uses on Windows.
+winreg = "0.10"
+
 [dev-dependencies]
 egui_kittest = "0.37"
 # The app icons are made from assets/logo-source.png by `cargo run --example icons`

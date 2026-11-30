@@ -194,6 +194,129 @@ fn read_shell_path() -> String {
         .unwrap_or_default()
 }
 
+/// The PATH for a new terminal. On Windows, a program installed after Orchestra started
+/// (`npm i -g @anthropic-ai/claude-code`, winget…) adds its folder to the PATH kept in the
+/// registry, which Orchestra's own environment never sees: the system and user PATH are
+/// read there again for each terminal, ahead of the PATH Orchestra started with. Elsewhere,
+/// the shell started in the terminal reads its own profile.
+#[cfg(windows)]
+pub fn terminal_path() -> String {
+    let fresh: Vec<String> = registry_path()
+        .into_iter()
+        .map(|p| expand_env(&p, |k| std::env::var(k).ok()))
+        .collect();
+    merge_paths(&fresh, &shell_path())
+}
+
+#[cfg(not(windows))]
+pub fn terminal_path() -> String {
+    shell_path()
+}
+
+/// The system PATH then the user PATH, as Windows itself puts them together.
+#[cfg(windows)]
+fn registry_path() -> Vec<String> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    let read = |root, key: &str| -> Option<String> {
+        RegKey::predef(root)
+            .open_subkey(key)
+            .ok()?
+            .get_value::<String, _>("Path")
+            .ok()
+    };
+    [
+        read(
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+        read(HKEY_CURRENT_USER, "Environment"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// `%NAME%` replaced by the variable's value (a REG_EXPAND_SZ PATH such as
+/// `%USERPROFILE%\.local\bin`); an unknown name or a lone `%` stays as written.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn expand_env(s: &str, var: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after.find('%') {
+            Some(j) if j > 0 => match var(&after[..j]) {
+                Some(v) => {
+                    out.push_str(&v);
+                    rest = &after[j + 1..];
+                }
+                None => {
+                    // Keep "%NAME" and look again from the second '%'.
+                    out.push('%');
+                    out.push_str(&after[..j]);
+                    rest = &after[j..];
+                }
+            },
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The `;`-separated lists of `fresh` first, then the folders of `base` not already there
+/// (compared without case nor trailing slash, as Windows does), without empty entries.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn merge_paths(fresh: &[String], base: &str) -> String {
+    let key = |p: &str| p.trim_end_matches(['\\', '/']).to_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<&str> = vec![];
+    for p in fresh
+        .iter()
+        .flat_map(|l| l.split(';'))
+        .chain(base.split(';'))
+    {
+        let p = p.trim();
+        if !p.is_empty() && seen.insert(key(p)) {
+            out.push(p);
+        }
+    }
+    out.join(";")
+}
+
+#[cfg(test)]
+#[test]
+fn registry_path_is_expanded_and_put_first() {
+    let var = |k: &str| match k {
+        "USERPROFILE" => Some(r"C:\Users\Ana".to_string()),
+        "SystemRoot" => Some(r"C:\Windows".to_string()),
+        _ => None,
+    };
+    assert_eq!(
+        expand_env(r"%USERPROFILE%\.local\bin;%SystemRoot%\system32", var),
+        r"C:\Users\Ana\.local\bin;C:\Windows\system32"
+    );
+    assert_eq!(expand_env(r"%NOPE%\x;100%;%%", var), r"%NOPE%\x;100%;%%");
+    assert_eq!(
+        expand_env(r"a%NOPE%USERPROFILE%b", var),
+        r"a%NOPEC:\Users\Anab"
+    );
+
+    let system = r"C:\Windows\system32;C:\Program Files\nodejs\".to_string();
+    let user = r"C:\Users\Ana\AppData\Roaming\npm;;".to_string();
+    let base = r"c:\windows\System32;C:\Users\Ana\.local\bin;C:\Program Files\nodejs";
+    assert_eq!(
+        merge_paths(&[system, user], base),
+        r"C:\Windows\system32;C:\Program Files\nodejs\;C:\Users\Ana\AppData\Roaming\npm;C:\Users\Ana\.local\bin"
+    );
+    assert_eq!(merge_paths(&[], "a;b;;a"), "a;b");
+}
+
 /// A program on this PATH (with `.exe` / `.cmd` on Windows).
 pub fn which(name: &str, path: &str) -> Option<PathBuf> {
     let exts: &[&str] = if cfg!(windows) {

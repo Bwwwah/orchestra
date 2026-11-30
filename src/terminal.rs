@@ -8,12 +8,12 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
-/// The person's shell PATH, looked up once (see `sync::shell_path`).
-pub fn path() -> &'static str {
-    static P: OnceLock<String> = OnceLock::new();
-    P.get_or_init(crate::sync::shell_path)
+/// The person's PATH for a new terminal: the shell's, looked up once, and on Windows the
+/// registry's, read again each time (see `sync::terminal_path`).
+pub fn path() -> String {
+    crate::sync::terminal_path()
 }
 
 pub struct Term {
