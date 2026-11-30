@@ -1,6 +1,7 @@
 # Builds Orchestra for macOS, Windows and Linux when a version tag (v1.2.3) is pushed —
 # which is what "Publier une version" does — and attaches the three files to the GitHub
-# release of that tag. Also runs the tests on every push to main.
+# release of that tag. Also runs the tests on every push to main, and checks the app's
+# terminal on Windows.
 name: Versions
 
 on:
@@ -25,6 +26,17 @@ jobs:
           git config --global user.email ci@example.com
           git config --global user.name CI
           cargo test --release
+
+  # A real ConPTY: PowerShell must show its prompt in the app's terminal (src/terminal.rs).
+  windows-terminal:
+    if: github.ref_type != 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test conpty -- --nocapture
 
   build:
     if: github.ref_type == 'tag'

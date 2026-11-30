@@ -1051,6 +1051,53 @@ mod tests {
     }
 }
 
+/// Run by the CI on a Windows runner (`cargo test conpty`).
+#[cfg(all(test, windows))]
+mod conpty_tests {
+    use super::Term;
+    use std::time::{Duration, Instant};
+
+    /// Waits for a line of the screen that `wanted` accepts. The first PowerShell of a
+    /// fresh runner can take many seconds to start.
+    fn wait_for_line(t: &Term, wanted: impl Fn(&str) -> bool) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
+            if t.text().lines().any(|l| wanted(l.trim_end())) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+
+    /// ConPTY shows nothing until the terminal says where its cursor is: PowerShell's
+    /// prompt on the screen proves the answer went through, then a typed command that the
+    /// shell reads it.
+    #[test]
+    fn powershell_shows_its_prompt_under_conpty() {
+        // A folder with a short name: the prompt stays on one line of 80 columns.
+        let root = format!(
+            "{}\\",
+            std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())
+        );
+        let mut t = Term::spawn("conpty", &root, None, || {}).unwrap();
+        let prompt = |l: &str| l.starts_with("PS ") && l.ends_with('>');
+        assert!(
+            wait_for_line(&t, prompt),
+            "no PowerShell prompt, screen: {:?}",
+            t.text()
+        );
+        // The typed line doesn't hold the word: only PowerShell's output does.
+        t.write(b"Write-Output ('con' + 'pty-ok')\r");
+        assert!(
+            wait_for_line(&t, |l| l == "conpty-ok"),
+            "the command didn't run, screen: {:?}",
+            t.text()
+        );
+        println!("{}", t.text());
+    }
+}
+
 #[cfg(all(test, unix))]
 mod wheel_tests {
     use super::*;
