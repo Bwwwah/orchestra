@@ -237,7 +237,7 @@ impl NotesApp {
                                     });
                                     ui.add_space(3.0);
                                     ui.add(egui::Label::new(RichText::new(&m.title).font(if m.read { FontId::proportional(14.5) } else { semibold(14.5) }).color(t.text)).wrap());
-                                    let (question_text, analysis) = split_analysis(&m.text);
+                                    let (question_text, _) = split_analysis(&m.text);
                                     let body = plain_text(question_text);
                                     if !body.is_empty() {
                                         ui.add_space(2.0);

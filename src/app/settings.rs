@@ -358,6 +358,82 @@ pub(super) fn button(ui: &mut egui::Ui, text: &str, t: &Tone, l: &Look) -> egui:
     resp
 }
 
+/// The danger zone's button: the settings' button, written and framed in red.
+fn danger_button(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
+    let red = super::style::RED;
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(14.0), red);
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(g.size().x + 24.0, 30.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, t.hover);
+    }
+    ui.painter().rect_stroke(
+        rect,
+        6.0,
+        egui::Stroke::new(1.0, red.gamma_multiply(0.6)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0),
+        g,
+        red,
+    );
+    resp
+}
+
+/// A danger zone action: a first click on `label` arms it (`armed` keeps its `key`), then
+/// « Confirmer » or « Annuler » take its place. True on the confirming click only. One
+/// action is armed at a time, and closing the page disarms it.
+fn confirmed_button(
+    ui: &mut egui::Ui,
+    armed: &mut Option<&'static str>,
+    key: &'static str,
+    label: &str,
+    confirm: &str,
+    t: &Tone,
+    l: &Look,
+) -> bool {
+    if *armed != Some(key) {
+        if danger_button(ui, label, t).clicked() {
+            *armed = Some(key);
+        }
+        return false;
+    }
+    let confirmed = danger_button(ui, confirm, t).clicked();
+    let cancel = crate::tr!("Annuler", "Cancel");
+    let r = button(ui, cancel, t, l);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, cancel));
+    if confirmed || r.clicked() {
+        *armed = None;
+    }
+    confirmed
+}
+
+/// « Zone de danger »: the last section of a settings page, its rows framed in red.
+fn danger_zone(ui: &mut egui::Ui, t: &Tone, content: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(32.0);
+    ui.label(
+        RichText::new(crate::tr!("Zone de danger", "Danger zone"))
+            .font(semibold(16.0))
+            .color(super::style::RED),
+    );
+    ui.add_space(10.0);
+    // The frame takes the page's width, its border and margins included.
+    let inner = ui.available_width() - 2.0 * 15.0;
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, super::style::RED.gamma_multiply(0.45)))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(14, 6))
+        .fill(t.card)
+        .show(ui, |ui| {
+            ui.set_width(inner);
+            content(ui);
+        });
+}
+
 /// A key combination drawn as small key caps.
 fn keys(ui: &mut egui::Ui, combo: &str, t: &Tone, l: &Look) {
     for part in combo.split(" + ").collect::<Vec<_>>().into_iter().rev() {
@@ -389,6 +465,10 @@ impl NotesApp {
     }
 
     pub(super) fn settings_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        // Leaving the danger zone's page disarms what waited for a confirmation.
+        if self.settings_tab != Some(SettingsTab::General) {
+            self.danger_armed = None;
+        }
         let Some(tab) = self.settings_tab else { return };
         let dark = ctx.global_style().visuals.dark_mode;
         let t = tone(dark);
@@ -985,8 +1065,15 @@ impl NotesApp {
             },
         );
         self.data_folder_choice(ui, t, l);
-        // On macOS the app goes to the Trash with no uninstaller: this undoes, first, what
-        // Orchestra set up outside its folder (Windows' uninstaller runs it by itself).
+        self.update_settings(ui, t, l);
+        self.third_party(ui, t, l);
+        danger_zone(ui, t, |ui| self.uninstall_row(ui, t, l));
+    }
+
+    /// « Avant de désinstaller »: on macOS the app goes to the Trash with no uninstaller, so
+    /// this undoes, first, what Orchestra set up outside its folder (Windows' uninstaller
+    /// runs it by itself).
+    fn uninstall_row(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         row(
             ui,
             crate::tr!("Avant de désinstaller", "Before uninstalling"),
@@ -996,7 +1083,15 @@ impl NotesApp {
             ),
             t,
             |ui| {
-                if button(ui, crate::tr!("Tout débrancher", "Unplug everything"), t, l).clicked() {
+                if confirmed_button(
+                    ui,
+                    &mut self.danger_armed,
+                    "unplug",
+                    crate::tr!("Tout débrancher…", "Unplug everything…"),
+                    crate::tr!("Confirmer : tout débrancher", "Confirm: unplug everything"),
+                    t,
+                    l,
+                ) {
                     // Runs the AIs' CLIs: off the UI thread, the result comes back as a message.
                     let (done, c) = (self.uninstall_report.clone(), ui.ctx().clone());
                     std::thread::spawn(move || {
@@ -1006,8 +1101,6 @@ impl NotesApp {
                 }
             },
         );
-        self.update_settings(ui, t, l);
-        self.third_party(ui, t, l);
     }
 
     /// « Changer de dossier »: pick another data folder, used from the next launch (see
@@ -2211,6 +2304,62 @@ impl NotesApp {
                 .size(13.0)
                 .color(t.tertiary),
         );
+    }
+}
+
+#[cfg(test)]
+mod danger_zone_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    #[derive(Default)]
+    struct S {
+        armed: Option<&'static str>,
+        done: u32,
+        /// Drawn only once the app's fonts are in.
+        draw: bool,
+    }
+
+    #[test]
+    fn a_dangerous_action_runs_only_once_confirmed() {
+        let mut h = Harness::builder().with_size([600.0, 200.0]).build_ui_state(
+            |ui, s: &mut S| {
+                if !s.draw {
+                    return;
+                }
+                let dark = ui.visuals().dark_mode;
+                let (t, l) = (tone(dark), look(dark));
+                danger_zone(ui, &t, |ui| {
+                    ui.horizontal(|ui| {
+                        if confirmed_button(ui, &mut s.armed, "a", "Effacer…", "Oui", &t, &l) {
+                            s.done += 1;
+                        }
+                    });
+                });
+            },
+            S::default(),
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        h.state_mut().draw = true;
+        h.run();
+        let cancel = crate::tr!("Annuler", "Cancel");
+        let press = |h: &mut Harness<'static, S>, label: &str| {
+            h.get_by_label(label).click();
+            h.run();
+        };
+        press(&mut h, "Effacer…");
+        assert_eq!((h.state().armed, h.state().done), (Some("a"), 0));
+        press(&mut h, cancel);
+        assert_eq!((h.state().armed, h.state().done), (None, 0));
+        press(&mut h, "Effacer…");
+        press(&mut h, "Oui");
+        assert_eq!((h.state().armed, h.state().done), (None, 1));
+        // Back to the first button: nothing left to confirm.
+        assert!(h.query_by_label("Oui").is_none());
+        h.get_by_label("Effacer…");
     }
 }
 
