@@ -1456,18 +1456,19 @@ impl NotesApp {
             ui,
             crate::tr!("Toutes les pages en Markdown", "All pages as Markdown"),
             crate::tr!(
-                "Un fichier .md par page dans ce dossier.",
-                "One .md file per page in this folder."
+                "Un fichier .md par page, les sous-pages dans des sous-dossiers. Rien n'est écrasé.",
+                "One .md file per page, sub-pages in subfolders. Nothing is overwritten."
             ),
             t,
             |ui| {
                 if button(ui, crate::tr!("Exporter", "Export"), t, l).clicked() {
                     let r = store::export_all(&self.ws, std::path::Path::new(&self.export_dir))
-                        .map(|n| {
+                        .map(|e| {
                             crate::trf!(
-                                "{n} page(s) exportée(s) dans {}",
-                                "{n} page(s) exported to {}",
-                                self.export_dir
+                                "{} page(s) exportée(s) dans {}",
+                                "{} page(s) exported to {}",
+                                e.pages,
+                                e.dir.display()
                             )
                         })
                         .map_err(|e| crate::trf!("Export impossible : {e}", "Export failed: {e}"));

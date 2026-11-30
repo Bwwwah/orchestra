@@ -145,8 +145,8 @@ fn main() {
             Some(dir) => {
                 let ws = store::load();
                 match store::export_all(&ws, std::path::Path::new(dir)) {
-                    Ok(n) => {
-                        println!("{n} page(s) exportée(s) dans {dir}");
+                    Ok(e) => {
+                        println!("{} page(s) exportée(s) dans {}", e.pages, e.dir.display());
                         0
                     }
                     Err(e) => {
