@@ -530,6 +530,29 @@ fn the_quiet_page_lists_projects_with_open_steps() {
     assert_eq!(list, [(ready, "Prêt".to_string(), 1)]);
 }
 
+/// « Auto » picked: the warning about what the AI may do beyond its copy shows, and the
+/// mode stays prudent until the person confirms. Nothing shows before the pick.
+#[test]
+fn auto_mode_waits_for_the_warning_to_be_accepted() {
+    let warning = super::auto_mode_warning();
+    assert!(warning.contains("hors de sa copie") || warning.contains("outside its copy"), "{warning}");
+    for picked in [false, true] {
+        let mut h = 0.0;
+        let mut mode = crate::project::SessionMode::Careful;
+        column(600.0, |ui| {
+            let mut d = super::Draft::new(None, true);
+            if picked {
+                ui.data_mut(|s| s.insert_temp(super::auto_warn_id("p"), true));
+            }
+            let r = ui.scope(|ui| super::auto_warning(ui, "p", &mut d));
+            h = r.response.rect.height();
+            mode = d.mode;
+        });
+        assert_eq!(mode, crate::project::SessionMode::Careful);
+        assert_eq!(h > 20.0, picked, "height {h}");
+    }
+}
+
 /// A project without code (absent from `to_main`) gets neither « commits » nor « sur main »:
 /// its controls come out narrower than a code project's.
 #[test]

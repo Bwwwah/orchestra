@@ -1235,6 +1235,7 @@ impl NotesApp {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     mode_pick(ui, &id, d, busy, &t);
                 });
+                auto_warning(ui, &id, d);
                 // The ceiling, on the subscription of the AI chosen.
                 let five = figs.get(&d.agent).and_then(|f| f.five);
                 let global = limits.five_limit(d.agent);
@@ -1354,6 +1355,8 @@ impl NotesApp {
         if close || resp.should_close() {
             self.launch_settings = None;
             self.orch.confirm_main = None;
+            // Closed without a yes: « Auto » stays off, and its warning goes.
+            ctx.data_mut(|s| s.remove::<bool>(auto_warn_id(&id)));
         }
         if start && let Some(n) = self.start_from_project(ctx, &id, None, true) {
             self.notice(n);
@@ -2033,7 +2036,15 @@ pub(super) fn mode_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool, 
                         ),
                     ),
                 ] {
-                    ui.selectable_value(&mut d.mode, m, m.label());
+                    if ui.selectable_label(d.mode == m, m.label()).clicked() && d.mode != m {
+                        if m == SessionMode::Auto {
+                            // Not yet: the warning below asks the person first.
+                            ui.data_mut(|s| s.insert_temp(auto_warn_id(id), true));
+                        } else {
+                            d.mode = m;
+                            ui.data_mut(|s| s.remove::<bool>(auto_warn_id(id)));
+                        }
+                    }
                     ui.add(
                         egui::Label::new(
                             RichText::new(what).size(11.5).color(ui.visuals().weak_text_color()),
@@ -2056,6 +2067,50 @@ pub(super) fn mode_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool, 
                 .color(super::style::ORANGE),
         );
     }
+}
+
+/// Where `mode_pick` notes that « Auto » was picked and waits for the person's yes.
+pub(super) fn auto_warn_id(id: &str) -> egui::Id {
+    egui::Id::unique(("auto-mode-warning", id))
+}
+
+/// What turning « Auto » on lets the AI do beyond its copy, shown before it is turned on.
+pub(super) fn auto_mode_warning() -> &'static str {
+    crate::tr!(
+        "Attention : en mode auto, l'IA n'est plus limitée aux commandes autorisées par Orchestra. Elle pourra lancer n'importe quelle commande avec vos droits, lire et modifier des fichiers hors de sa copie (vos autres dossiers, vos réglages), utiliser le réseau, installer des programmes ou pousser sur GitHub. Seul le contrôle intégré de l'IA filtre les actions jugées dangereuses, sans vous demander. Réservez-le aux projets et à un ordinateur où vous l'acceptez.",
+        "Careful: in auto mode, the AI is no longer held to the commands Orchestra allows. It may run any command with your rights, read and change files outside its copy (your other folders, your settings), use the network, install programs or push to GitHub. Only the AI's own check filters the actions it deems dangerous, without asking you. Keep it for projects and a computer where you accept that."
+    )
+}
+
+/// The warning of `auto_mode_warning`, under the mode's choice once « Auto » is picked:
+/// the mode only changes when the person confirms.
+pub(super) fn auto_warning(ui: &mut egui::Ui, id: &str, d: &mut Draft) {
+    let key = auto_warn_id(id);
+    if !ui.data(|s| s.get_temp::<bool>(key)).unwrap_or(false) {
+        return;
+    }
+    if d.mode == crate::project::SessionMode::Auto {
+        ui.data_mut(|s| s.remove::<bool>(key));
+        return;
+    }
+    ui.add(
+        egui::Label::new(
+            RichText::new(format!("⚠ {}", auto_mode_warning()))
+                .size(12.5)
+                .color(super::style::ORANGE),
+        )
+        .wrap(),
+    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if super::style::secondary(ui, crate::tr!("Rester en prudent", "Stay careful")).clicked() {
+            ui.data_mut(|s| s.remove::<bool>(key));
+        }
+        if super::style::primary(ui, crate::tr!("Activer le mode auto", "Turn auto mode on")).clicked() {
+            d.mode = crate::project::SessionMode::Auto;
+            ui.data_mut(|s| s.remove::<bool>(key));
+        }
+    });
 }
 
 pub(super) fn agent_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool, connected: &[Agent]) {
