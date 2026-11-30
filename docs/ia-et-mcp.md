@@ -34,6 +34,99 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
 `update_step` pendant le travail, `update_project` et `link_session` à la fin.
 
+## Les apps Craft
+
+Les apps Craft (WordCraft, DeckCraft, GridCraft, PdfCraft…, 14 au total, liste dans
+`src/craft.rs`) ont chacune un outil `<app>-cli` dont la commande `mcp` est un serveur MCP :
+une IA s'en sert pour écrire des documents, des présentations, des tableurs ou des PDF.
+
+### Détection, installation, activation
+
+- **Détection** (`src/craft.rs`) : l'outil est cherché dans le PATH de votre shell, puis dans
+  les dossiers d'installation habituels (`~/.local/bin`, `~/.cargo/bin`, `~/bin`, le dossier
+  `craft/bin` d'Orchestra ; hors Windows, ceux de Homebrew et `/usr/local/bin` ; sous Windows,
+  `Programs`), puis dans l'app installée.
+- **Installation**, dans Réglages → IA, rubrique « Apps Craft » : la dernière version publiée
+  sur `github.com/storytold/<app>` est téléchargée. Elle n'est gardée (dans `craft/bin`) que
+  si son empreinte SHA-256 est celle du fichier `SHA256SUMS` de la version.
+- **Activation** : un interrupteur par app, éteint par défaut, commun à toutes les IA.
+
+### Qui reçoit les serveurs
+
+Seuls les serveurs des apps activées dont l'outil est présent sont donnés
+(`src/catalog.rs`, qui décrit chacun une seule fois).
+
+| IA | Sessions autonomes | Terminaux que vous ouvrez |
+|---|---|---|
+| Claude Code | oui (`mcp.json` de la session, avec `--strict-mcp-config`) | oui (portée « user ») |
+| Codex | oui (table `mcp_servers` en ligne de commande) | oui |
+| Mistral Vibe | oui (`config.toml` propre à la session) | oui |
+| Antigravity CLI | non : il n'a qu'une configuration MCP globale | non |
+
+Autorisations en mode prudent : Claude Code reçoit une règle `mcp__<app>` par serveur, qui
+autorise **tous** ses outils, sans tri. Codex n'a pas de liste d'outils. Pour Mistral Vibe,
+Orchestra n'ajoute aucune règle (Vibe n'autorise un outil que par son nom exact) : son mode
+sans tête, qui refuse tout outil demandant une approbation, peut donc refuser ceux des apps
+Craft. Ce cas n'a pas été essayé.
+
+Dans les terminaux que vous ouvrez (`src/setup.rs`), les serveurs sont inscrits dans les
+réglages de l'IA. Orchestra note ce qu'il y a écrit (`craft/inscribed.json`) et ne modifie ou
+ne retire que ces entrées-là : un serveur ajouté par vous sous le même nom est laissé tel
+quel.
+
+### Limite de dossier
+
+| Apps | Session autonome en mode prudent | Session autonome en mode auto | Terminal ouvert par vous |
+|---|---|---|---|
+| GridCraft, CADCraft, LightCraft (sans limite possible) | non données | Claude Code seulement, **sans limite** | données, sans limite |
+| Les 11 autres | limitées au dossier de la session | limitées au dossier de la session | données, sans limite |
+
+La limite est posée avec `--automation-read-root` et `--automation-write-root`, sur le chemin
+résolu du dossier de la session. Le mode auto n'existe que pour Claude Code : dans un projet en
+mode auto, Codex et Mistral Vibe restent prudents et ne reçoivent pas les trois apps sans
+limite. Avant d'activer le mode auto, ou à l'activation d'une de ces apps, un avertissement
+dit ce que cela ouvre.
+
+### Documents existants
+
+Une session autonome qui reçoit des apps Craft a pour consigne d'appeler `copy_document`
+avant de modifier un document qui était là avant elle, de ne travailler que sur la copie
+(sauf si l'étape demande de modifier l'original) et de nommer les copies à la fin du tour.
+L'outil copie à côté de l'original, sans rien écraser, jusqu'à 500 Mo et 99 copies par
+document ; il refuse les fichiers cachés, ce qui sort du dossier de la session (liens suivis)
+et un dossier de session qui serait le disque ou votre dossier personnel entier
+(`src/doc_copy.rs`).
+
+### Aperçus
+
+Les images PNG renvoyées par les apps Craft s'affichent en vignettes sur la carte de la
+session et au bas de son rapport (`src/previews.rs`). **Claude Code seulement** (lues dans son
+fichier de session). Au plus 24 par session, de 10 Mo et 8 000 pixels de côté chacune. Elles
+restent dans le dossier de données de cet ordinateur, jamais dans la copie ni dans l'espace
+partagé, et sont supprimées quand la session sort de l'historique.
+
+### Limites de sécurité
+
+- **La limite de dossier est appliquée par le serveur de l'app**, pas par Orchestra, qui ne
+  fait que passer les deux options et ne vérifie pas qu'elles sont respectées. Un serveur est
+  un programme lancé avec vos droits : Orchestra ne l'isole pas et ne coupe pas son réseau.
+  Les règles de la session (commandes et chemins refusés, bac à sable de Codex pour ses
+  commandes) ne sont pas à compter comme une barrière autour de lui.
+- **La copie des documents n'est qu'une consigne** : rien n'empêche techniquement d'écrire sur
+  l'original, tant qu'il est dans le dossier que le serveur peut atteindre. Pour un projet
+  sans git, la session travaille dans le dossier du projet lui-même : les originaux y sont, et
+  aucune branche ne permet de revenir en arrière.
+- **`SHA256SUMS` vient de la même version GitHub que l'outil** : il détecte un fichier abîmé
+  ou différent de celui annoncé, pas une version compromise à la source (aucune signature
+  n'est vérifiée). Sur macOS, Orchestra retire ensuite l'attribut de quarantaine : Gatekeeper
+  ne contrôle donc pas l'outil au premier lancement.
+- **Un outil déjà présent est pris tel quel** : celui trouvé en premier (PATH, puis dossiers
+  d'installation, puis app) est lancé, sans vérification.
+- **Dans un terminal ouvert par vous**, aucune app n'a de limite de dossier : seules comptent
+  les permissions que vous donnez à l'IA.
+- Cette intégration est couverte par des tests, mais **n'a pas encore été essayée avec une
+  vraie app Craft** dans une session autonome.
+
 ## Ce que les IA ont le droit de faire
 
 - Les appels lancés par Orchestra pour **lire** un projet (« Remplir avec l'IA »,

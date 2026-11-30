@@ -36,6 +36,7 @@ mod proxy;
 mod project;
 mod review;
 mod richtext;
+mod risk;
 mod rtk_stats;
 mod screen;
 mod secret;
@@ -53,6 +54,7 @@ mod terminal;
 mod triage;
 mod update;
 mod usage;
+mod verify;
 
 /// Lock a value shared with a background thread even when that thread panicked while
 /// holding it: the value is taken as it is, rather than bringing the whole app down.
@@ -145,8 +147,8 @@ fn main() {
             Some(dir) => {
                 let ws = store::load();
                 match store::export_all(&ws, std::path::Path::new(dir)) {
-                    Ok(n) => {
-                        println!("{n} page(s) exportée(s) dans {dir}");
+                    Ok(e) => {
+                        println!("{} page(s) exportée(s) dans {}", e.pages, e.dir.display());
                         0
                     }
                     Err(e) => {

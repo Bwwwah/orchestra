@@ -2,6 +2,7 @@
 //! plus Markdown export and import.
 
 use crate::model::{Block, BlockKind, ColumnKind, Page, Workspace};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -166,7 +167,8 @@ pub fn load() -> Workspace {
         load_from(&path)
     };
     // A team space: all its pages are the team's (see team.rs).
-    ws.whole_shared = space_id() != crate::space::LOCAL && crate::space::current().server().is_some();
+    ws.whole_shared =
+        space_id() != crate::space::LOCAL && crate::space::current().server().is_some();
     ws
 }
 
@@ -339,7 +341,7 @@ pub fn page_to_markdown(ws: &Workspace, page: &Page) -> String {
         ws.page(id).map(|p| p.display_title())
     }));
     if let Some(db) = &page.database {
-        database_to_markdown(db, &mut out);
+        database_to_markdown(db, &db.visible_rows(), &mut out);
     }
     out
 }
@@ -347,6 +349,18 @@ pub fn page_to_markdown(ws: &Workspace, page: &Page) -> String {
 /// Blocks as Markdown, a blank line after each (`title_of`: a linked page's title, None
 /// when it is gone). The whole page's export, and the blocks selected with the mouse.
 pub fn blocks_to_markdown(blocks: &[Block], title_of: &dyn Fn(&str) -> Option<String>) -> String {
+    blocks_with_links(blocks, &|id| {
+        let t = title_of(id)?;
+        let href = format!("{}.md", safe_name(&t));
+        Some((t, href))
+    })
+}
+
+/// `blocks_to_markdown`, where `link_of` gives a linked page's title and address.
+fn blocks_with_links(
+    blocks: &[Block],
+    link_of: &dyn Fn(&str) -> Option<(String, String)>,
+) -> String {
     let mut out = String::new();
     let mut number = 0;
     for b in blocks {
@@ -376,11 +390,10 @@ pub fn blocks_to_markdown(blocks: &[Block], title_of: &dyn Fn(&str) -> Option<St
             BlockKind::Callout => format!("> 💡 {}", b.text),
             BlockKind::Code => format!("```\n{}\n```", b.text),
             BlockKind::Divider => "---".to_string(),
-            BlockKind::PageLink => {
-                let t = title_of(&b.extra)
-                    .unwrap_or_else(|| crate::tr!("Page supprimée", "Deleted page").into());
-                format!("[{}]({}.md)", t, safe_name(&t))
-            }
+            BlockKind::PageLink => match link_of(&b.extra) {
+                Some((title, href)) => format!("[{title}]({href})"),
+                None => crate::tr!("Page supprimée", "Deleted page").to_string(),
+            },
         };
         let pad = "  ".repeat(b.indent as usize);
         let line = line
@@ -394,43 +407,43 @@ pub fn blocks_to_markdown(blocks: &[Block], title_of: &dyn Fn(&str) -> Option<St
     out
 }
 
-/// A database's visible rows as a Markdown table.
-fn database_to_markdown(db: &crate::model::Database, out: &mut String) {
-    {
-        out.push_str(&format!(
-            "| {} |\n",
-            db.columns
-                .iter()
-                .map(|c| c.name.clone())
-                .collect::<Vec<_>>()
-                .join(" | ")
-        ));
-        out.push_str(&format!(
-            "|{}\n",
-            db.columns.iter().map(|_| " --- |").collect::<String>()
-        ));
-        for i in db.visible_rows() {
-            let r = &db.rows[i];
-            let cells: Vec<String> = db
-                .columns
-                .iter()
-                .map(|c| {
-                    let v = r.cells.get(&c.id).cloned().unwrap_or_default();
-                    if c.kind == ColumnKind::Checkbox {
-                        if v == "true" {
-                            "☑".into()
-                        } else {
-                            "☐".into()
-                        }
+/// These rows of a database (indexes in `db.rows`) as a Markdown table.
+fn database_to_markdown(db: &crate::model::Database, rows: &[usize], out: &mut String) {
+    // A cell stays on its line and in its column.
+    let cell = |v: &str| v.lines().collect::<Vec<_>>().join(" ").replace('|', "\\|");
+    out.push_str(&format!(
+        "| {} |\n",
+        db.columns
+            .iter()
+            .map(|c| cell(&c.name))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    ));
+    out.push_str(&format!(
+        "|{}\n",
+        db.columns.iter().map(|_| " --- |").collect::<String>()
+    ));
+    for &i in rows {
+        let r = &db.rows[i];
+        let cells: Vec<String> = db
+            .columns
+            .iter()
+            .map(|c| {
+                let v = r.cells.get(&c.id).cloned().unwrap_or_default();
+                if c.kind == ColumnKind::Checkbox {
+                    if v == "true" {
+                        "☑".into()
                     } else {
-                        v.replace('|', "\\|")
+                        "☐".into()
                     }
-                })
-                .collect();
-            out.push_str(&format!("| {} |\n", cells.join(" | ")));
-        }
-        out.push('\n');
+                } else {
+                    cell(&v)
+                }
+            })
+            .collect();
+        out.push_str(&format!("| {} |\n", cells.join(" | ")));
     }
+    out.push('\n');
 }
 
 pub fn safe_name(s: &str) -> String {
@@ -452,20 +465,203 @@ pub fn safe_name(s: &str) -> String {
     }
 }
 
-/// Write every page (not in the trash) as a Markdown file in `dir`. Returns how many.
-pub fn export_all(ws: &Workspace, dir: &Path) -> std::io::Result<usize> {
-    fs::create_dir_all(dir)?;
-    let mut n = 0;
-    let mut used = std::collections::HashSet::new();
-    for p in ws.pages.iter().filter(|p| !p.trashed) {
-        let mut name = safe_name(&p.display_title());
-        if !used.insert(name.clone()) {
-            name = format!("{name} {}", &p.id[..6]);
+/// What `export_all` wrote, and where.
+#[derive(Debug)]
+pub struct Exported {
+    pub pages: usize,
+    pub dir: PathBuf,
+}
+
+/// Longest name of an exported file or folder, in bytes: file systems refuse past 255.
+const EXPORT_NAME_MAX: usize = 120;
+
+/// Write every page of the space (not in the trash) as a Markdown file, the sub-pages of
+/// « Page.md » in the folder « Page ». Nothing is ever overwritten: when `dir` already holds
+/// something, the export goes into a new folder inside it.
+pub fn export_all(ws: &Workspace, dir: &Path) -> std::io::Result<Exported> {
+    let paths = export_paths(ws);
+    let dir = export_folder(dir)?;
+    for (page, path) in &paths {
+        let mut file = dir.clone();
+        file.extend(path);
+        file.as_mut_os_string().push(".md");
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent)?;
         }
-        fs::write(dir.join(format!("{name}.md")), page_to_markdown(ws, p))?;
-        n += 1;
+        let md = exported_markdown(page, path, &paths);
+        fs::File::create_new(&file)?.write_all(md.as_bytes())?;
     }
-    Ok(n)
+    Ok(Exported {
+        pages: paths.len(),
+        dir,
+    })
+}
+
+/// `dir` when it is new or empty, else a folder made inside it for this export.
+fn export_folder(dir: &Path) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let mut empty = true;
+    for entry in fs::read_dir(dir)? {
+        // The Finder's own file: a folder that only holds it looks empty to the person.
+        empty &= entry?.file_name() == ".DS_Store";
+    }
+    if empty {
+        return Ok(dir.to_path_buf());
+    }
+    let mut n = 1;
+    loop {
+        let name = if n == 1 {
+            "Orchestra".to_string()
+        } else {
+            format!("Orchestra {n}")
+        };
+        let new = dir.join(name);
+        match fs::create_dir(&new) {
+            Ok(()) => return Ok(new),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Every page to export, with its place: the names of the folders down to it, then its own
+/// (without « .md »). Parents come before their sub-pages.
+fn export_paths(ws: &Workspace) -> Vec<(&Page, Vec<String>)> {
+    let live: Vec<&Page> = ws.pages.iter().filter(|p| !p.trashed).collect();
+    let ids: HashSet<&str> = live.iter().map(|p| p.id.as_str()).collect();
+    let mut children: HashMap<&str, Vec<&Page>> = HashMap::new();
+    let mut roots = vec![];
+    for &p in &live {
+        match p.parent.as_deref().filter(|id| ids.contains(id)) {
+            Some(parent) => children.entry(parent).or_default().push(p),
+            None => roots.push(p),
+        }
+    }
+    let mut out: Vec<(&Page, Vec<String>)> = vec![];
+    let mut seen = HashSet::new();
+    // Names taken, per folder, without case: macOS and Windows see « Notes » and « notes »
+    // as one file.
+    let mut taken = HashSet::new();
+    let mut place = |p: &Page, folder: &[String]| {
+        let base = export_name(&p.display_title());
+        let mut name = base.clone();
+        let mut n = 2;
+        while !taken.insert((folder.join("/").to_lowercase(), name.to_lowercase())) {
+            name = format!("{base} {n}");
+            n += 1;
+        }
+        let mut path = folder.to_vec();
+        path.push(name);
+        path
+    };
+    let mut queue: VecDeque<(&Page, Vec<String>)> =
+        roots.into_iter().map(|p| (p, vec![])).collect();
+    // Pages that are each other's parent (two merged moves) hang from no root: the second
+    // pass takes them from the top, so that none is left out.
+    for stray in std::iter::once(None).chain(live.iter().copied().map(Some)) {
+        if let Some(p) = stray {
+            queue.push_back((p, vec![]));
+        }
+        while let Some((p, folder)) = queue.pop_front() {
+            if !seen.insert(p.id.as_str()) {
+                continue;
+            }
+            let path = place(p, &folder);
+            for &c in children.get(p.id.as_str()).into_iter().flatten() {
+                queue.push_back((c, path.clone()));
+            }
+            out.push((p, path));
+        }
+    }
+    out
+}
+
+/// `safe_name`, short enough for any file system and never a name Windows keeps for itself.
+fn export_name(title: &str) -> String {
+    let mut name = safe_name(title);
+    let mut end = name.len().min(EXPORT_NAME_MAX);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name.truncate(end);
+    name.truncate(name.trim_end().len());
+    let upper = name.to_ascii_uppercase();
+    let numbered = upper.len() == 4
+        && (upper.starts_with("COM") || upper.starts_with("LPT"))
+        && upper.ends_with(|c: char| c.is_ascii_digit());
+    if numbered || ["CON", "PRN", "AUX", "NUL"].contains(&upper.as_str()) {
+        name.push('_');
+    }
+    name
+}
+
+/// The address of the exported file `to`, as written in the file `from`.
+fn relative_link(from: &[String], to: &[String]) -> String {
+    let folder = &from[..from.len() - 1];
+    let common = folder
+        .iter()
+        .zip(&to[..to.len() - 1])
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut parts = vec![".."; folder.len() - common];
+    parts.extend(to[common..].iter().map(String::as_str));
+    // Names only hold letters, digits, spaces, « - » and « _ » (and « .. » to go up).
+    format!("{}.md", parts.join("/").replace(' ', "%20"))
+}
+
+/// One page's file in the export of the whole space: unlike `page_to_markdown`, its links
+/// lead to the exported files, a database keeps the rows its filter hides, and a project
+/// keeps its status, state of play and steps.
+fn exported_markdown(page: &Page, path: &[String], paths: &[(&Page, Vec<String>)]) -> String {
+    let icon = if page.icon.is_empty() {
+        String::new()
+    } else {
+        format!("{} ", page.icon)
+    };
+    let mut out = format!("# {icon}{}\n\n", page.display_title());
+    if let Some(pr) = &page.project {
+        project_export(pr, &mut out);
+    }
+    out.push_str(&blocks_with_links(&page.blocks, &|id| {
+        let (target, to) = paths.iter().find(|(p, _)| p.id == id)?;
+        Some((target.display_title(), relative_link(path, to)))
+    }));
+    if let Some(db) = &page.database {
+        // The view's order first, then what its filter hides.
+        let mut rows = db.visible_rows();
+        let shown: HashSet<usize> = rows.iter().copied().collect();
+        rows.extend((0..db.rows.len()).filter(|i| !shown.contains(i)));
+        database_to_markdown(db, &rows, &mut out);
+    }
+    out
+}
+
+/// A project's own content, for the person: no ids, nothing meant for the AIs.
+fn project_export(pr: &crate::project::Project, out: &mut String) {
+    use crate::project::StepStatus;
+    out.push_str(&crate::trf!(
+        "Statut du projet : {}\n\n",
+        "Project status: {}\n\n",
+        pr.status.label()
+    ));
+    if !pr.summary.trim().is_empty() {
+        out.push_str(crate::tr!("## État des lieux\n\n", "## Current state\n\n"));
+        out.push_str(pr.summary.trim());
+        out.push_str("\n\n");
+    }
+    if !pr.steps.is_empty() {
+        out.push_str(crate::tr!("## Étapes\n\n", "## Steps\n\n"));
+        for s in &pr.steps {
+            let (mark, note) = match s.status {
+                StepStatus::Done => ("x", String::new()),
+                StepStatus::Doing => (" ", format!(" ({})", s.status.label())),
+                StepStatus::Todo => (" ", String::new()),
+            };
+            out.push_str(&format!("- [{mark}] {}{note}\n", s.title));
+        }
+        out.push('\n');
+    }
+    out.push_str("## Notes\n\n");
 }
 
 /// Turn Markdown text into a page (headings, lists, tasks, quotes, code, tables, dividers).
@@ -583,6 +779,119 @@ pub fn reformat_page(page: &mut Page) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn export_dir() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "orchestra-export-{}",
+            uuid::Uuid::new_v4().simple()
+        ))
+    }
+
+    #[test]
+    fn export_keeps_every_page_under_its_parent_with_working_links() {
+        let mut ws = Workspace::default();
+        let a = ws.create_page("Mes cours", None);
+        let b = ws.create_page("Chapitre un", Some(a.clone()));
+        let c = ws.create_page("Mes cours", None);
+        // Same name as « Mes cours » on macOS and Windows.
+        ws.create_page("mes COURS", None);
+        // A link going up, and one to a page of another folder with a doubled name.
+        for target in [&a, &c] {
+            let mut link = Block::new(BlockKind::PageLink, "");
+            link.extra = target.clone();
+            ws.page_mut(&b).unwrap().blocks.push(link);
+        }
+        let gone = ws.create_page("Jetée", None);
+        ws.set_trashed(&gone, true);
+
+        let dir = export_dir();
+        let done = export_all(&ws, &dir).unwrap();
+        assert_eq!((done.pages, &done.dir), (4, &dir));
+        let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap();
+        assert!(read("Mes cours.md").contains("[Chapitre un](Mes%20cours/Chapitre%20un.md)"));
+        let child = read("Mes cours/Chapitre un.md");
+        assert!(child.contains("[Mes cours](../Mes%20cours.md)"), "{child}");
+        assert!(
+            child.contains("[Mes cours](../Mes%20cours%202.md)"),
+            "{child}"
+        );
+        assert!(read("Mes cours 2.md").starts_with("# Mes cours\n"));
+        assert!(read("mes COURS 3.md").starts_with("# mes COURS\n"));
+        assert!(!dir.join("Jetée.md").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn export_never_overwrites_and_goes_into_a_new_folder() {
+        let mut ws = Workspace::default();
+        ws.create_page("README", None);
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".DS_Store"), "").unwrap();
+        assert_eq!(export_all(&ws, &dir).unwrap().dir, dir);
+        fs::write(dir.join("README.md"), "à la personne").unwrap();
+        assert_eq!(export_all(&ws, &dir).unwrap().dir, dir.join("Orchestra"));
+        assert_eq!(export_all(&ws, &dir).unwrap().dir, dir.join("Orchestra 2"));
+        assert_eq!(
+            fs::read_to_string(dir.join("README.md")).unwrap(),
+            "à la personne"
+        );
+        assert!(dir.join("Orchestra 2/README.md").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn export_survives_long_titles_reserved_names_and_parent_loops() {
+        let mut ws = Workspace::default();
+        let long = "é".repeat(400);
+        let a = ws.create_page(&long, None);
+        let b = ws.create_page(&long, Some(a.clone()));
+        ws.create_page("con", None);
+        ws.create_page("COM1", None);
+        // Each the parent of the other, as two merged moves can leave them.
+        ws.page_mut(&a).unwrap().parent = Some(b);
+        let dir = export_dir();
+        assert_eq!(export_all(&ws, &dir).unwrap().pages, 4);
+        assert!(dir.join("con_.md").exists() && dir.join("COM1_.md").exists());
+        let short = "é".repeat(EXPORT_NAME_MAX / 2);
+        assert!(dir.join(format!("{short}.md")).exists());
+        assert!(dir.join(&short).join(format!("{short}.md")).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn export_keeps_a_projects_steps_and_the_rows_a_filter_hides() {
+        use crate::project::{Project, StepStatus};
+        let mut ws = Workspace::default();
+        let id = ws.create_page("Projet", None);
+        let mut pr = Project {
+            summary: "- Presque fini".into(),
+            ..Default::default()
+        };
+        pr.add_step("Doc : écrire", "moi");
+        pr.add_step("Tests : lancer", "moi");
+        pr.steps[0].status = StepStatus::Done;
+        let mut db = crate::model::Database::new_default();
+        db.filter = "introuvable".into();
+        let col = db.columns[0].id.clone();
+        db.rows[0]
+            .cells
+            .insert(col, "deux\nlignes | une barre".into());
+        let page = ws.page_mut(&id).unwrap();
+        page.project = Some(pr);
+        page.database = Some(db);
+
+        let dir = export_dir();
+        export_all(&ws, &dir).unwrap();
+        let md = fs::read_to_string(dir.join("Projet.md")).unwrap();
+        assert!(md.contains("- Presque fini"), "{md}");
+        assert!(
+            md.contains("- [x] Doc : écrire\n- [ ] Tests : lancer\n"),
+            "{md}"
+        );
+        assert!(md.contains("| deux lignes \\| une barre |"), "{md}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn concurrent_atomic_writes_never_mix_or_leave_temp_files() {

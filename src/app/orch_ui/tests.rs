@@ -935,6 +935,129 @@ fn calm() -> super::TurnEnd {
     }
 }
 
+/// A step the AI says is done is held « doing » while its build and tests run, then marked
+/// done; one the person moved in the meantime is left where it is.
+#[test]
+fn a_finished_step_is_held_while_it_is_checked() {
+    use super::sessions::{hold_for_check, release_checked, steps_to_check};
+    use crate::project::{Project, StepStatus};
+    let mut p = Project::default();
+    let old = p.add_step("avant", "moi");
+    p.set_step_status(&old, StepStatus::Done);
+    let a = p.add_step("a", "ia");
+    let b = p.add_step("b", "ia");
+    let c = p.add_step("c", "ia");
+    let before = vec![
+        (old.clone(), true),
+        (a.clone(), false),
+        (b.clone(), false),
+        (c.clone(), false),
+    ];
+    p.set_step_status(&a, StepStatus::Done);
+    p.set_step_status(&b, StepStatus::Done);
+    let found = steps_to_check(&before, &[], &p.steps);
+    assert_eq!(
+        found,
+        [(a.clone(), "a".to_string()), (b.clone(), "b".to_string())]
+    );
+    // Already checked: not again.
+    assert_eq!(
+        steps_to_check(&before, std::slice::from_ref(&a), &p.steps).len(),
+        1
+    );
+    hold_for_check(&mut p, &found, "pc#claude");
+    assert!(
+        p.steps[1..3]
+            .iter()
+            .all(|s| s.status == StepStatus::Doing && s.held_by == "pc#claude")
+    );
+    p.set_step_status(&b, StepStatus::Todo);
+    release_checked(&mut p, &found, "pc#claude");
+    let status: Vec<StepStatus> = p.steps.iter().map(|s| s.status).collect();
+    assert_eq!(
+        status,
+        [
+            StepStatus::Done,
+            StepStatus::Done,
+            StepStatus::Todo,
+            StepStatus::Todo
+        ]
+    );
+}
+
+/// A failed check leaves the step « doing » and counts its tries; a passing one marks it
+/// done; never repaired, it goes back to « to do » with why when the session ends, even if
+/// the last check was cut short.
+#[test]
+fn a_failed_check_keeps_the_step_doing() {
+    use super::sessions::{block_failed, hold_for_check, settle_check};
+    use crate::project::{Project, StepStatus};
+    use crate::verify::{Failure, Outcome};
+    let failed = Outcome {
+        failed: Some(Failure {
+            command: "cargo test".into(),
+            timed_out: false,
+            output: String::new(),
+        }),
+        ..Default::default()
+    };
+    let mut p = Project::default();
+    let a = p.add_step("a", "ia");
+    let b = p.add_step("b", "ia");
+    let found = [(a.clone(), "a".to_string()), (b.clone(), "b".to_string())];
+    let (mut checked, mut failures) = (vec![], Default::default());
+    for tries in 1..=2 {
+        hold_for_check(&mut p, &found[..1], "pc");
+        let kept = settle_check(
+            &mut p,
+            &found[..1],
+            "pc",
+            Some(&failed),
+            &mut checked,
+            &mut failures,
+        );
+        assert_eq!(kept, (vec![a.clone()], tries));
+        assert_eq!(p.steps[0].status, StepStatus::Doing);
+        assert!(checked.is_empty());
+    }
+    // A check cut short doesn't mark done a step that had failed.
+    hold_for_check(&mut p, &found, "pc");
+    settle_check(&mut p, &found, "pc", None, &mut checked, &mut failures);
+    assert_eq!(p.steps[0].status, StepStatus::Doing);
+    assert_eq!(p.steps[1].status, StepStatus::Done);
+    assert_eq!(checked, std::slice::from_ref(&b));
+    assert!(block_failed(&mut p, &failures, "pc"));
+    assert_eq!(p.steps[0].status, StepStatus::Todo);
+    assert!(p.steps[0].blocked.contains("cargo test"));
+    // Repaired: done, and nothing left to block.
+    hold_for_check(&mut p, &found[..1], "pc");
+    let passed = Outcome::default();
+    settle_check(
+        &mut p,
+        &found[..1],
+        "pc",
+        Some(&passed),
+        &mut checked,
+        &mut failures,
+    );
+    assert_eq!(p.steps[0].status, StepStatus::Done);
+    assert!(failures.is_empty());
+    assert!(!block_failed(&mut p, &failures, "pc"));
+    // Moved by the person while it was checked: left where it is, not sent back.
+    hold_for_check(&mut p, &found[..1], "pc");
+    p.set_step_status(&a, StepStatus::Todo);
+    let kept = settle_check(
+        &mut p,
+        &found[..1],
+        "pc",
+        Some(&failed),
+        &mut checked,
+        &mut failures,
+    );
+    assert_eq!(kept, (vec![], 0));
+    assert!(failures.is_empty());
+}
+
 /// An API-mode session stops once its estimated spend reaches its dollar budget, and one
 /// with no budget (subscription) never stops on dollars.
 #[test]
@@ -1195,6 +1318,53 @@ fn the_responder_analysis_is_split_from_the_question() {
     let (q, a) = super::split_analysis("Quoi faire ?\n\n— Analyse du répondeur :\nOption C.");
     assert_eq!((q, a), ("Quoi faire ?", Some("Option C.")));
     assert_eq!(super::split_analysis("Sans analyse"), ("Sans analyse", None));
+}
+
+#[test]
+fn a_folded_analysis_shows_its_first_block() {
+    use super::inbox::analysis_lead;
+    assert_eq!(analysis_lead("Choisissez C."), ("Choisissez C.".into(), false));
+    assert_eq!(
+        analysis_lead("Fusionnez la branche.\n\n- parce que\n\n```\ngit push\n```"),
+        ("Fusionnez la branche.".into(), true)
+    );
+    // Code first: no preview, but a way to open it.
+    assert_eq!(analysis_lead("```\ngit push\n```"), (String::new(), true));
+}
+
+/// On the project's page: the analysis stands apart from the question, folded to its first
+/// block; a click opens it whole, with its command in a block of its own.
+#[test]
+fn the_project_page_shows_the_analysis_apart_and_foldable() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let t = super::super::tone(false);
+    let m = crate::model::InboxMsg {
+        id: "q1".into(),
+        kind: "question".into(),
+        text: "Pouvez-vous pousser ?\n\n— Analyse du répondeur :\nPoussez la branche.\n\n```sh\ngit push\n```".into(),
+        ..Default::default()
+    };
+    let mut h = Harness::builder().with_size([600.0, 600.0]).build_ui(move |ui| {
+        let ready = egui::Id::unique("fonts-ready");
+        if ui.data(|d| d.get_temp::<bool>(ready).is_none()) {
+            super::super::setup_fonts(ui.ctx());
+            ui.data_mut(|d| d.insert_temp(ready, true));
+            return;
+        }
+        super::question_list(ui, &[&m], |_| None, &t);
+    });
+    h.run();
+    h.get_by_label("Pouvez-vous pousser ?");
+    h.get_by_label("Poussez la branche.");
+    assert!(h.query_by_label("git push").is_none(), "folded");
+    let open = crate::tr!("Afficher toute l'analyse", "Show the whole analysis");
+    h.get_by_label(open).click();
+    h.run();
+    h.get_by_label("git push");
+    h.get_by_label(crate::tr!("Réduire l'analyse", "Hide the analysis")).click();
+    h.run();
+    assert!(h.query_by_label("git push").is_none(), "folded again");
 }
 
 #[test]

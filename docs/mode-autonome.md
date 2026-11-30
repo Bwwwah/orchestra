@@ -21,6 +21,52 @@ bloquée ou qu'une limite soit atteinte. Le code est dans `src/auto.rs` et
    **sur main** du projet est cochée, la fusion se fait toute seule une fois Claude Code fermé,
    et seulement si le dossier du projet est sur `main` ou `master` (`auto::merge_into_main`).
 
+**La vérification par Orchestra** (`src/verify.rs`). Dans un projet de code, quand un tour se
+termine avec une étape passée « done », Orchestra la garde « en cours » et lance elle-même,
+dans la copie, la compilation et les tests ; l'étape n'est marquée terminée qu'ensuite. Le
+résultat est écrit dans la rubrique **Vérification** du rapport. Un échec est signalé dans la
+boîte de réception, avec les dernières lignes de la commande dans le rapport.
+
+En cas d'échec, l'étape **reste en cours** : au tour suivant, dans la même conversation, l'IA
+reçoit la commande et la fin de sa sortie (présentée comme des informations, pas des
+consignes) pour corriger, puis repasse l'étape « done », ce qui relance la vérification. Au
+3ᵉ échec d'une même étape dans la session, celle-ci s'arrête. Une étape jamais réparée
+repasse « à faire » à la fin de la session, avec la commande en échec comme raison. Un échec
+qui existait avant la session compte aussi.
+
+- Les commandes sont une liste fixe, choisie d'après les fichiers à la racine : `cargo build`
+  et `cargo test` ; les scripts `build` et `test` de `package.json` (npm, pnpm ou yarn) ;
+  `go build` et `go test` ; `pytest` ; à défaut de tout cela, `make test`. Rien de ce
+  qu'écrit l'IA ne devient une ligne de commande. 20 minutes au plus par étape, et le premier
+  échec arrête la suite.
+- Ces commandes exécutent le code du projet **avec vos droits, hors de tout bac à sable**,
+  comme ce que Claude Code et Mistral Vibe ont déjà le droit de lancer. Après Codex ou
+  Antigravity, qui travaillent en bac à sable, Orchestra ne lance rien et le rapport le dit.
+- Une commande introuvable, ou des dépendances JavaScript absentes de la copie (pas de
+  `node_modules`), sont signalées comme « non lancé », pas comme un échec.
+- Une étape terminée pendant le compte rendu est notée « non vérifiée ».
+
+Le compte rendu de l'IA, au bas du rapport, finit par une rubrique **Leçons** : 1 à 3 faits
+durables sur le projet (convention, piège, façon de compiler ou de vérifier), ou « aucune »
+(`auto::summary_prompt`). Une session arrêtée sans compte rendu n'en donne pas.
+
+À la fin de la session, ces leçons sont ajoutées à la page **Leçons** du projet, créée à la
+première (`auto::lessons_of`, `Workspace::keep_lessons`) : 3 au plus par session, sans répéter
+celles qui y sont déjà (casse et ponctuation mises à part). C'est une page ordinaire de la carte
+**Pages** du projet : la personne peut corriger, retirer, ajouter du texte ou la renommer. Une
+leçon retirée peut revenir si une session suivante la redonne mot pour mot. Mise à la corbeille,
+la page est recréée aux leçons suivantes. Dans un projet partagé, elle est partagée comme les
+autres pages du projet.
+
+Les sessions suivantes reçoivent ce que dit cette page à la fin de leur consigne
+(`Workspace::lessons`, `auto::lessons_note`) : un texte par bloc, ce que la personne y a écrit
+compris ; titres, séparateurs et liens vers des pages mis à part. Au plus 30, 400 caractères
+chacun et 4 000 en tout, les plus récentes (en bas de page) d'abord gardées. La consigne les
+présente comme des informations et non des instructions : elles ne changent aucune de ses
+règles. C'est une présentation, pas une barrière technique : dans un projet partagé, ce qu'un
+autre membre écrit sur cette page arrive aussi à l'IA. La consigne est fixée au lancement :
+une page modifiée pendant une session ne compte qu'à la suivante.
+
 La branche est **envoyée sur GitHub** (`origin`) après chaque tour qui a produit des commits,
 et en fin de session : on peut suivre le travail sur GitHub pendant qu'il avance. Fusionner
 ou abandonner supprime aussi la branche sur GitHub. Tant que la session n'est ni fusionnée

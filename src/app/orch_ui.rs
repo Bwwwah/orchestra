@@ -40,6 +40,16 @@ enum Phase {
     Closing(Instant),
     /// Paused: the AI waits for the person's answer (see `LiveRun::waiting`).
     Waiting,
+    /// A turn ended with a step done: Orchestra runs the project's build and tests before
+    /// going on (see `LiveRun::check`).
+    Verifying,
+}
+
+/// The checks running for the steps an AI just said are done.
+struct Verification {
+    job: crate::verify::Job,
+    /// The steps held « doing » until the checks end: (id, title).
+    steps: Vec<(String, String)>,
 }
 
 /// What a paused session waits for.
@@ -142,6 +152,14 @@ pub struct LiveRun {
     paused_wall: u64,
     /// The most it may spend in dollars (micro-dollars): only for an AI run with an API key.
     budget_micro: Option<u64>,
+    /// With `Phase::Verifying`.
+    check: Option<Verification>,
+    /// Finished steps already checked (or that nothing could check): not run again.
+    checked: Vec<String>,
+    /// The steps whose last check failed, by id: how many times, and the command.
+    failures: HashMap<String, (u32, String)>,
+    /// After a failed check: the next prompt, which gives the AI the error to repair.
+    redo: Option<String>,
 }
 
 #[derive(Clone)]

@@ -358,6 +358,147 @@ pub(super) fn button(ui: &mut egui::Ui, text: &str, t: &Tone, l: &Look) -> egui:
     resp
 }
 
+/// The danger zone's button: the settings' button, written and framed in red.
+fn danger_button(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
+    danger_button_if(ui, text, true, t)
+}
+
+/// The same, faded and deaf to clicks while not `ready`.
+fn danger_button_if(ui: &mut egui::Ui, text: &str, ready: bool, t: &Tone) -> egui::Response {
+    let red = super::style::RED.gamma_multiply(if ready { 1.0 } else { 0.4 });
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(14.0), red);
+    let sense = if ready {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 24.0, 30.0), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, text));
+    if ready && resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, t.hover);
+    }
+    ui.painter().rect_stroke(
+        rect,
+        6.0,
+        egui::Stroke::new(1.0, red.gamma_multiply(0.6)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0),
+        g,
+        red,
+    );
+    resp
+}
+
+/// A danger zone action: a first click on `label` arms it (`armed` keeps its `key`), then
+/// « Confirmer » or « Annuler » take its place. True on the confirming click only. One
+/// action is armed at a time, and closing the page disarms it.
+fn confirmed_button(
+    ui: &mut egui::Ui,
+    armed: &mut Option<String>,
+    key: &str,
+    label: &str,
+    confirm: &str,
+    t: &Tone,
+    l: &Look,
+) -> bool {
+    if armed.as_deref() != Some(key) {
+        if danger_button(ui, label, t).clicked() {
+            *armed = Some(key.to_string());
+        }
+        return false;
+    }
+    let confirmed = danger_button(ui, confirm, t).clicked();
+    if cancel_button(ui, t, l) || confirmed {
+        *armed = None;
+    }
+    confirmed
+}
+
+fn cancel_button(ui: &mut egui::Ui, t: &Tone, l: &Look) -> bool {
+    let cancel = crate::tr!("Annuler", "Cancel");
+    let r = button(ui, cancel, t, l);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, cancel));
+    r.clicked()
+}
+
+/// A danger zone row for what can't be undone: `label` arms it, then the name of what goes
+/// must be typed before `confirm` answers (so that a double click can't do it). True on the
+/// confirming click only.
+#[allow(clippy::too_many_arguments)]
+fn typed_confirmation_row(
+    ui: &mut egui::Ui,
+    armed: &mut Option<String>,
+    typed: &mut String,
+    key: &str,
+    (title, desc, name): (&str, &str, &str),
+    (label, confirm): (&str, &str),
+    t: &Tone,
+    l: &Look,
+) -> bool {
+    let open = armed.as_deref() == Some(key);
+    row(ui, title, desc, t, |ui| {
+        if !open && danger_button(ui, label, t).clicked() {
+            *armed = Some(key.to_string());
+            typed.clear();
+        }
+    });
+    if !open {
+        return false;
+    }
+    ui.add(
+        egui::Label::new(
+            RichText::new(crate::trf!(
+                "Pour confirmer, tapez son nom : {name}",
+                "To confirm, type its name: {name}"
+            ))
+            .size(13.0)
+            .color(t.text),
+        )
+        .wrap(),
+    );
+    ui.add_space(6.0);
+    let mut confirmed = false;
+    ui.horizontal_wrapped(|ui| {
+        // Not the name as a hint: the field would look already filled in.
+        let hint = crate::tr!("Tapez le nom ici", "Type the name here");
+        ui.add(field(typed, hint, 240.0, t, l));
+        let ready = typed.trim() == name.trim();
+        confirmed = danger_button_if(ui, confirm, ready, t).clicked() && ready;
+        if cancel_button(ui, t, l) || confirmed {
+            *armed = None;
+            typed.clear();
+        }
+    });
+    ui.add_space(8.0);
+    confirmed
+}
+
+/// « Zone de danger »: the last section of a settings page, its rows framed in red.
+fn danger_zone(ui: &mut egui::Ui, t: &Tone, content: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(32.0);
+    ui.label(
+        RichText::new(crate::tr!("Zone de danger", "Danger zone"))
+            .font(semibold(16.0))
+            .color(super::style::RED),
+    );
+    ui.add_space(10.0);
+    // The frame takes the page's width, its border and margins included.
+    let inner = ui.available_width() - 2.0 * 15.0;
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, super::style::RED.gamma_multiply(0.45)))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(14, 6))
+        .fill(t.card)
+        .show(ui, |ui| {
+            ui.set_width(inner);
+            content(ui);
+        });
+}
+
 /// A key combination drawn as small key caps.
 fn keys(ui: &mut egui::Ui, combo: &str, t: &Tone, l: &Look) {
     for part in combo.split(" + ").collect::<Vec<_>>().into_iter().rev() {
@@ -389,6 +530,10 @@ impl NotesApp {
     }
 
     pub(super) fn settings_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        // Leaving the danger zone's page disarms what waited for a confirmation.
+        if self.settings_tab != Some(SettingsTab::General) {
+            self.danger_armed = None;
+        }
         let Some(tab) = self.settings_tab else { return };
         let dark = ctx.global_style().visuals.dark_mode;
         let t = tone(dark);
@@ -985,8 +1130,67 @@ impl NotesApp {
             },
         );
         self.data_folder_choice(ui, t, l);
-        // On macOS the app goes to the Trash with no uninstaller: this undoes, first, what
-        // Orchestra set up outside its folder (Windows' uninstaller runs it by itself).
+        self.update_settings(ui, t, l);
+        self.third_party(ui, t, l);
+        danger_zone(ui, t, |ui| {
+            self.delete_space_rows(ui, t, l);
+            self.uninstall_row(ui, t, l);
+        });
+    }
+
+    /// « Supprimer l'espace »: one row per space but « Mon espace », which is the data
+    /// folder itself and stays.
+    fn delete_space_rows(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        let mut delete = None;
+        for s in crate::space::load().spaces {
+            if s.is_local() {
+                continue;
+            }
+            let name = if s.name.trim().is_empty() {
+                crate::tr!("Espace", "Space").to_string()
+            } else {
+                s.name.trim().to_string()
+            };
+            let desc = if s.server().is_some() {
+                crate::tr!(
+                    "Efface la copie de cet ordinateur, avec les modifications pas encore envoyées. Le serveur et les autres membres gardent l'espace ; pour y revenir, il faudra un lien d'invitation. Impossible à annuler.",
+                    "Deletes this computer's copy, with the changes not sent yet. The server and the other members keep the space; coming back will take an invitation link. Can't be undone."
+                )
+            } else {
+                crate::tr!(
+                    "Efface de cet ordinateur ses pages, ses projets et leur historique. Impossible à annuler. Pour garder les fichiers, utilisez plutôt « Retirer cet espace » dans le menu des espaces.",
+                    "Deletes its pages, projects and their history from this computer. Can't be undone. To keep the files, use « Remove this space » in the space menu instead."
+                )
+            };
+            if typed_confirmation_row(
+                ui,
+                &mut self.danger_armed,
+                &mut self.danger_typed,
+                &format!("delete-space:{}", s.id),
+                (
+                    &crate::trf!("Supprimer l'espace « {name} »", "Delete the space « {name} »"),
+                    desc,
+                    &name,
+                ),
+                (
+                    crate::tr!("Supprimer…", "Delete…"),
+                    crate::tr!("Supprimer définitivement", "Delete for good"),
+                ),
+                t,
+                l,
+            ) {
+                delete = Some(s.id.clone());
+            }
+        }
+        if let Some(id) = delete {
+            self.delete_space(&id);
+        }
+    }
+
+    /// « Avant de désinstaller »: on macOS the app goes to the Trash with no uninstaller, so
+    /// this undoes, first, what Orchestra set up outside its folder (Windows' uninstaller
+    /// runs it by itself).
+    fn uninstall_row(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         row(
             ui,
             crate::tr!("Avant de désinstaller", "Before uninstalling"),
@@ -996,7 +1200,15 @@ impl NotesApp {
             ),
             t,
             |ui| {
-                if button(ui, crate::tr!("Tout débrancher", "Unplug everything"), t, l).clicked() {
+                if confirmed_button(
+                    ui,
+                    &mut self.danger_armed,
+                    "unplug",
+                    crate::tr!("Tout débrancher…", "Unplug everything…"),
+                    crate::tr!("Confirmer : tout débrancher", "Confirm: unplug everything"),
+                    t,
+                    l,
+                ) {
                     // Runs the AIs' CLIs: off the UI thread, the result comes back as a message.
                     let (done, c) = (self.uninstall_report.clone(), ui.ctx().clone());
                     std::thread::spawn(move || {
@@ -1006,8 +1218,6 @@ impl NotesApp {
                 }
             },
         );
-        self.update_settings(ui, t, l);
-        self.third_party(ui, t, l);
     }
 
     /// « Changer de dossier »: pick another data folder, used from the next launch (see
@@ -1246,22 +1456,13 @@ impl NotesApp {
             ui,
             crate::tr!("Toutes les pages en Markdown", "All pages as Markdown"),
             crate::tr!(
-                "Un fichier .md par page dans ce dossier.",
-                "One .md file per page in this folder."
+                "Un fichier .md par page, les sous-pages dans des sous-dossiers. Rien n'est écrasé.",
+                "One .md file per page, sub-pages in subfolders. Nothing is overwritten."
             ),
             t,
             |ui| {
                 if button(ui, crate::tr!("Exporter", "Export"), t, l).clicked() {
-                    let r = store::export_all(&self.ws, std::path::Path::new(&self.export_dir))
-                        .map(|n| {
-                            crate::trf!(
-                                "{n} page(s) exportée(s) dans {}",
-                                "{n} page(s) exported to {}",
-                                self.export_dir
-                            )
-                        })
-                        .map_err(|e| crate::trf!("Export impossible : {e}", "Export failed: {e}"));
-                    self.notice(super::notices::Notice::from_result(r));
+                    self.export_space();
                 }
             },
         );
@@ -2211,6 +2412,122 @@ impl NotesApp {
                 .size(13.0)
                 .color(t.tertiary),
         );
+    }
+}
+
+#[cfg(test)]
+mod danger_zone_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    #[derive(Default)]
+    struct S {
+        armed: Option<String>,
+        typed: String,
+        done: u32,
+        /// Drawn only once the app's fonts are in.
+        draw: bool,
+    }
+
+    #[test]
+    fn a_dangerous_action_runs_only_once_confirmed() {
+        let mut h = Harness::builder().with_size([600.0, 200.0]).build_ui_state(
+            |ui, s: &mut S| {
+                if !s.draw {
+                    return;
+                }
+                let dark = ui.visuals().dark_mode;
+                let (t, l) = (tone(dark), look(dark));
+                danger_zone(ui, &t, |ui| {
+                    ui.horizontal(|ui| {
+                        if confirmed_button(ui, &mut s.armed, "a", "Effacer…", "Oui", &t, &l) {
+                            s.done += 1;
+                        }
+                    });
+                });
+            },
+            S::default(),
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        h.state_mut().draw = true;
+        h.run();
+        let cancel = crate::tr!("Annuler", "Cancel");
+        let press = |h: &mut Harness<'static, S>, label: &str| {
+            h.get_by_label(label).click();
+            h.run();
+        };
+        press(&mut h, "Effacer…");
+        let at = |h: &Harness<'static, S>| (h.state().armed.clone(), h.state().done);
+        assert_eq!(at(&h), (Some("a".into()), 0));
+        press(&mut h, cancel);
+        assert_eq!(at(&h), (None, 0));
+        press(&mut h, "Effacer…");
+        press(&mut h, "Oui");
+        assert_eq!(at(&h), (None, 1));
+        // Back to the first button: nothing left to confirm.
+        assert!(h.query_by_label("Oui").is_none());
+        h.get_by_label("Effacer…");
+    }
+
+    #[test]
+    fn what_cant_be_undone_waits_for_the_name_to_be_typed() {
+        let mut h = Harness::builder().with_size([700.0, 300.0]).build_ui_state(
+            |ui, s: &mut S| {
+                if !s.draw {
+                    return;
+                }
+                let dark = ui.visuals().dark_mode;
+                let (t, l) = (tone(dark), look(dark));
+                danger_zone(ui, &t, |ui| {
+                    if typed_confirmation_row(
+                        ui,
+                        &mut s.armed,
+                        &mut s.typed,
+                        "a",
+                        ("Supprimer", "Description", "Projet X"),
+                        ("Effacer…", "Oui"),
+                        &t,
+                        &l,
+                    ) {
+                        s.done += 1;
+                    }
+                });
+            },
+            S::default(),
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        h.state_mut().draw = true;
+        h.run();
+        let press = |h: &mut Harness<'static, S>, label: &str| {
+            h.get_by_label(label).click();
+            h.run();
+        };
+        let type_in = |h: &mut Harness<'static, S>, text: &str| {
+            h.get_by_role(egui::accesskit::Role::TextInput).focus();
+            h.run();
+            h.event(egui::Event::Text(text.to_string()));
+            h.run();
+        };
+        assert!(h.query_by_label("Oui").is_none());
+        press(&mut h, "Effacer…");
+        // A second click lands on nothing that deletes.
+        press(&mut h, "Oui");
+        assert_eq!(h.state().done, 0);
+        type_in(&mut h, "Projet");
+        press(&mut h, "Oui");
+        assert_eq!(h.state().done, 0);
+        // Cancelling forgets what was typed.
+        press(&mut h, crate::tr!("Annuler", "Cancel"));
+        assert_eq!((h.state().armed.clone(), h.state().typed.as_str()), (None, ""));
+        press(&mut h, "Effacer…");
+        type_in(&mut h, "Projet X");
+        press(&mut h, "Oui");
+        assert_eq!((h.state().armed.clone(), h.state().done), (None, 1));
     }
 }
 

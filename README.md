@@ -88,7 +88,7 @@ orchestra ouvrir                    ouvre la fenêtre (onglets de la dernière f
 orchestra orchestra://page/<id>     ouvre la fenêtre sur cette page
 orchestra mcp                       serveur MCP (stdio) pour brancher une IA
 orchestra statusline                ligne d'état de Claude Code (relève l'utilisation de l'abonnement)
-orchestra export <dossier>          exporte toutes les pages en Markdown
+orchestra export <dossier>          exporte toutes les pages en Markdown, rangées comme dans l'app
 orchestra import <fichier.md>       importe un fichier Markdown comme page
 orchestra serveur [port] [code]     point de rencontre en direct, sans fenêtre (port 7878)
 orchestra equipe [port]             serveur d'équipe : un espace partagé par ses membres (port 7879)

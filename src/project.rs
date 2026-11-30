@@ -332,6 +332,10 @@ pub struct Project {
     pub summary_updated: u64,
     #[serde(default)]
     pub summary_by: String,
+    /// The project's « Leçons » page, one of its own pages, found again even renamed (read
+    /// with `Workspace::lessons_page`, which checks it is still there); empty: none yet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lessons_page: String,
     #[serde(default)]
     pub steps: Vec<Step>,
     /// Steps deleted, and when: a shared project's copies agree on them (a step deleted on

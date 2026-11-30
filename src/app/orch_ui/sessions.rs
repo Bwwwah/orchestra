@@ -441,13 +441,13 @@ impl NotesApp {
             &copy.branch,
             &mission,
             commits,
-        ) + &auto::craft_copy_rule(
-            agent,
-            &crate::catalog::session_craft(cwd, pr.session_mode() == crate::project::SessionMode::Auto),
-        ) + &endless
+        ) + &auto::craft_copy_rule(agent, &agent.session_craft(cwd, pr.session_mode()))
+            + &endless
             .as_ref()
             .map(|c| auto::endless_rule(project, !c.when_done))
-            .unwrap_or_default();
+            .unwrap_or_default()
+            // Last: nothing of Orchestra's follows what a page says.
+            + &auto::lessons_note(&self.ws.lessons(project));
         let rec = crate::model::RunRecord {
             id: id.clone(),
             project: project.to_string(),
@@ -516,6 +516,10 @@ impl NotesApp {
             waiting: None,
             paused_screen: 0,
             budget_micro: o.budget_micro(self.ws.settings.api_mode(agent.ai().key())),
+            check: None,
+            checked: vec![],
+            failures: HashMap::new(),
+            redo: None,
         });
         // The step a replaced restart was waiting on is released.
         for left in replaced {
@@ -878,6 +882,14 @@ impl NotesApp {
                             finished.push((i, why, text));
                             continue;
                         }
+                        // A step finished: its checks first; the turn's end is dealt with
+                        // once they are over.
+                        if over && let Some(check) = start_check(&mut self.ws, r, ctx) {
+                            r.check = Some(check);
+                            r.phase = Phase::Verifying;
+                            self.dirty_since.get_or_insert_with(Instant::now);
+                            continue;
+                        }
                         r.turns += 1;
                         // What this turn took from the week (a reset in between counts for nothing).
                         if let (Some(a), Some(b)) = (r.week_at_turn, fig.week)
@@ -901,6 +913,11 @@ impl NotesApp {
                             .unwrap_or_default();
                         let fresh = fresh_steps(&r.steps_at_turn, &steps_now);
                         if sig == Signal::Done && !fresh.is_empty() {
+                            sig = Signal::Continue;
+                        }
+                        // A failed check: what the AI said before it (done, blocked) no
+                        // longer holds; it gets the error first.
+                        if r.redo.is_some() {
                             sig = Signal::Continue;
                         }
                         r.steps_at_turn = steps_now.iter().map(|s| s.id.clone()).collect();
@@ -994,7 +1011,13 @@ impl NotesApp {
                             Some(why) => {
                                 r.stop = Some(why.clone());
                                 r.summarizing = true;
+                                r.redo = None;
                                 r.send(&auto::summary_prompt(&r.project, &why));
+                            }
+                            // In the same conversation, which knows the work to repair.
+                            None if r.redo.is_some() => {
+                                let redo = r.redo.take().unwrap_or_default();
+                                r.send(&format!("{}{redo}", new_steps_note(&fresh)));
                             }
                             None if step_finished => {
                                 r.new_conversation(
@@ -1025,6 +1048,43 @@ impl NotesApp {
                     if r.answered(&screen, idle, left) {
                         r.resume();
                     }
+                }
+                Phase::Verifying => {
+                    let Some(outcome) = r.check.as_ref().and_then(|c| c.job.poll()) else {
+                        continue;
+                    };
+                    if let Some(CheckEnd { line, failed }) =
+                        end_check(&mut self.ws, r, Some(outcome))
+                    {
+                        if let Some(failed) = &failed {
+                            // The error goes back to the AI, unless it has had its tries:
+                            // the session then stops at this turn's end.
+                            if failed.tries >= crate::verify::TRIES {
+                                let why = checks_failed_text(&failed.failure.command);
+                                r.stop.get_or_insert(why);
+                            } else if !failed.steps.is_empty() {
+                                let ids: Vec<&str> =
+                                    failed.steps.iter().map(String::as_str).collect();
+                                r.redo = Some(auto::check_failed_prompt(&ids, &failed.failure));
+                            }
+                            self.ws.notify(
+                                "erreur",
+                                &r.project,
+                                &crate::trf!(
+                                    "Vérification en échec sur {}",
+                                    "Check failed on {}",
+                                    r.title
+                                ),
+                                &line,
+                                None,
+                            );
+                        }
+                        r.last_line = line;
+                    }
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                    // Back to the end of the turn, with a fresh clock; nothing to type.
+                    r.phase = Phase::Working(now);
+                    r.nudged = true;
                 }
                 Phase::Closing(t) => {
                     if t.elapsed() > Duration::from_secs(3) || r.term.exited() {
@@ -1325,6 +1385,38 @@ impl NotesApp {
 
     pub(super) fn finish_run(&mut self, i: usize, why: &str, summary: &str) {
         let r = &mut self.orch.runs[i];
+        // Checks still running stop with the session.
+        end_check(&mut self.ws, r, None);
+        // A step whose check failed and was never repaired goes back to « to do », saying why.
+        if let Some(page) = self.ws.page_mut(&r.project)
+            && let Some(pr) = page.project.as_mut()
+            && block_failed(
+                pr,
+                &r.failures,
+                &holder_of(r.agent, &crate::store::computer_id()),
+            )
+        {
+            page.touch();
+        }
+        // Finished steps no check ran after (in the summary's turn, or an AI in a sandbox):
+        // the report says so.
+        if let Some(pr) = self.ws.page(&r.project).and_then(|p| p.project.as_ref())
+            && crate::project::code_kind(&pr.folder, pr.code)
+        {
+            let left = steps_to_check(&r.steps_at_start, &r.checked, &pr.steps);
+            if !left.is_empty() {
+                let why_not = if crate::verify::runs_for(r.agent) {
+                    crate::tr!("non vérifiée par Orchestra", "not checked by Orchestra").to_string()
+                } else {
+                    crate::trf!(
+                        "compilation et tests non lancés par Orchestra : {} travaille en bac à sable",
+                        "build and tests not run by Orchestra: {} works in a sandbox",
+                        r.agent.label()
+                    )
+                };
+                note_check(&mut self.ws.runs, &r.id, check_line(&left, &why_not));
+            }
+        }
         let why = if why.is_empty() {
             r.stop
                 .clone()
@@ -1408,9 +1500,21 @@ impl NotesApp {
             &format!("{} · {}", rec.title, auto::hm(rec.started)),
             &md,
         );
+        // The risky actions: their list is a toggle, which Markdown can't make.
+        let agent = self.orch.runs[i].agent;
+        let risks = crate::risk::report_blocks(
+            &self.orch.runs[i].reader.risks,
+            agent == auto::Agent::ClaudeCode,
+        );
+        if let Some(p) = self.ws.page_mut(&page) {
+            crate::risk::add_to_report(&mut p.blocks, risks);
+        }
         if let Some(x) = self.ws.runs.iter_mut().find(|x| x.id == id) {
             x.report = Some(page.clone());
         }
+        // What the next sessions should know goes to the project's « Leçons » page.
+        self.ws
+            .keep_lessons(&rec.project, &auto::lessons_of(summary));
         let (end_title, text) = end_message(&SessionEnd {
             project: &rec.title,
             why: &why,
@@ -1679,6 +1783,7 @@ impl LiveRun {
             Phase::Summary(_) => crate::tr!("compte rendu", "summary").to_string(),
             Phase::Closing(_) => crate::tr!("se ferme", "closing").to_string(),
             Phase::Waiting => crate::tr!("en pause", "paused").to_string(),
+            Phase::Verifying => crate::tr!("vérification", "checking").to_string(),
             _ => crate::trf!("tour {}", "turn {}", self.turns + 1),
         }
     }
@@ -1811,7 +1916,10 @@ impl LiveRun {
                     crate::model::wall_ms().saturating_sub(self.paused_wall),
                 ) =>
             {
-                self.new_conversation(auto::fresh_conversation_note(true), "", now);
+                // The error of a failed check isn't lost with the conversation.
+                let redo = self.redo.take();
+                let redo = redo.map(|r| format!("{r}\n\n")).unwrap_or_default();
+                self.new_conversation(auto::fresh_conversation_note(true), &redo, now);
                 self.last_line = crate::tr!(
                     "Longue pause : nouvelle conversation…",
                     "Long pause: new conversation…"
@@ -1820,12 +1928,13 @@ impl LiveRun {
                 return;
             }
             Wait::Question => {
-                match &self.endless {
-                    Some(c) => {
+                match (self.redo.take(), &self.endless) {
+                    (Some(redo), _) => self.send(&redo),
+                    (None, Some(c)) => {
                         let p = auto::endless_prompt(!c.when_done);
                         self.send(p)
                     }
-                    None => self.send(auto::continue_prompt()),
+                    (None, None) => self.send(auto::continue_prompt()),
                 }
                 self.phase = Phase::Typed(now);
             }
@@ -1905,6 +2014,257 @@ pub(super) fn holder_of(agent: Agent, computer: &str) -> String {
         "" => computer.to_string(),
         h => format!("{computer}#{h}"),
     }
+}
+
+/// The steps finished since the session started that no check has run after yet: (id,
+/// title). `before`: (step id, done) at the start.
+pub(super) fn steps_to_check(
+    before: &[(String, bool)],
+    checked: &[String],
+    steps: &[crate::project::Step],
+) -> Vec<(String, String)> {
+    steps
+        .iter()
+        .filter(|s| {
+            s.status == crate::project::StepStatus::Done
+                && !checked.contains(&s.id)
+                && !before.iter().any(|(id, done)| *id == s.id && *done)
+        })
+        .map(|s| (s.id.clone(), s.title.clone()))
+        .collect()
+}
+
+/// While their checks run, finished steps aren't marked done yet: « doing », reserved for
+/// the session (`holder`).
+pub(super) fn hold_for_check(
+    pr: &mut crate::project::Project,
+    steps: &[(String, String)],
+    holder: &str,
+) {
+    for (id, _) in steps {
+        // Refused only for another computer's reservation, which a finished step doesn't have.
+        let _ = pr.claim_step(id, holder);
+    }
+}
+
+/// The checks are over: the steps still held are marked done. One the person or an AI
+/// moved in the meantime is left alone.
+pub(super) fn release_checked(
+    pr: &mut crate::project::Project,
+    steps: &[(String, String)],
+    holder: &str,
+) {
+    for (id, _) in steps {
+        if held_by_session(pr, id, holder) {
+            pr.set_step_status(id, crate::project::StepStatus::Done);
+        }
+    }
+}
+
+/// Step `id` is still « doing », reserved for `holder`.
+fn held_by_session(pr: &crate::project::Project, id: &str, holder: &str) -> bool {
+    pr.steps.iter().any(|s| {
+        s.id == id && s.status == crate::project::StepStatus::Doing && s.held_by == holder
+    })
+}
+
+/// « a », « b » : how their checks went.
+fn check_line(steps: &[(String, String)], result: &str) -> String {
+    let names: Vec<String> = steps
+        .iter()
+        .map(|(_, t)| format!("« {} »", crate::richtext::one_line(t, 100)))
+        .collect();
+    crate::trf!("{} : {result}", "{}: {result}", names.join(", "))
+}
+
+/// Add a line about the checks to the record of session `id`, for its report.
+fn note_check(runs: &mut [crate::model::RunRecord], id: &str, line: String) {
+    if let Some(x) = runs.iter_mut().find(|x| x.id == id) {
+        x.checks.push(line);
+    }
+}
+
+/// A turn of `r` ended with steps newly finished: start the project's build and tests in
+/// its copy, the steps held « doing » until they end. None: nothing to run (no new step,
+/// not a code project, no command found, or an AI kept in a sandbox).
+fn start_check(
+    ws: &mut crate::model::Workspace,
+    r: &mut LiveRun,
+    ctx: &egui::Context,
+) -> Option<Verification> {
+    if !crate::verify::runs_for(r.agent) {
+        return None;
+    }
+    let page = ws.page_mut(&r.project)?;
+    let pr = page.project.as_mut()?;
+    if !crate::project::code_kind(&pr.folder, pr.code) {
+        return None;
+    }
+    // A step reopened since its check is checked again once finished.
+    r.checked.retain(|id| {
+        pr.steps
+            .iter()
+            .any(|s| s.id == *id && s.status == crate::project::StepStatus::Done)
+    });
+    let steps = steps_to_check(&r.steps_at_start, &r.checked, &pr.steps);
+    if steps.is_empty() {
+        return None;
+    }
+    let dir = std::path::PathBuf::from(&r.worktree);
+    let plan = crate::verify::plan(&dir);
+    if plan.checks.is_empty() {
+        r.checked.extend(steps.iter().map(|(id, _)| id.clone()));
+        if !plan.skipped.is_empty() {
+            let nothing = crate::verify::Outcome {
+                skipped: plan.skipped,
+                ..Default::default()
+            };
+            note_check(&mut ws.runs, &r.id, check_line(&steps, &nothing.line()));
+        }
+        return None;
+    }
+    hold_for_check(pr, &steps, &holder_of(r.agent, &crate::store::computer_id()));
+    page.touch();
+    r.last_line = crate::trf!(
+        "Vérification avant de terminer l'étape : {}…",
+        "Checking before the step is done: {}…",
+        crate::verify::labels(&plan.checks)
+    );
+    let ctx = ctx.clone();
+    Some(Verification {
+        job: crate::verify::Job::start(dir, plan, move || ctx.request_repaint()),
+        steps,
+    })
+}
+
+/// What came of a check (`end_check`).
+struct CheckEnd {
+    /// The line written in the session's record.
+    line: String,
+    failed: Option<FailedCheck>,
+}
+
+struct FailedCheck {
+    failure: crate::verify::Failure,
+    /// The steps still held « doing » because of it.
+    steps: Vec<String>,
+    /// The most times one of them has now failed in this session.
+    tries: u32,
+}
+
+/// Why a session stops once a step's checks have failed too often.
+pub(super) fn checks_failed_text(command: &str) -> String {
+    crate::trf!(
+        "la vérification d'une étape a échoué {} fois (« {command} »)",
+        "a step's checks failed {} times (\"{command}\")",
+        crate::verify::TRIES
+    )
+}
+
+/// What the steps held become once their check is over (`outcome`; None: cut short by the
+/// end of the session). Failed: they stay « doing », counted in `failures`. Passed: marked
+/// done. Cut short: marked done too, but for those whose last check failed. Returns the
+/// ids of those left « doing » by this failure, and the most times one of them has failed.
+pub(super) fn settle_check(
+    pr: &mut crate::project::Project,
+    steps: &[(String, String)],
+    holder: &str,
+    outcome: Option<&crate::verify::Outcome>,
+    checked: &mut Vec<String>,
+    failures: &mut HashMap<String, (u32, String)>,
+) -> (Vec<String>, u32) {
+    if let Some(f) = outcome.and_then(|o| o.failed.as_ref()) {
+        let (mut kept, mut tries) = (vec![], 0);
+        for (id, _) in steps {
+            if held_by_session(pr, id, holder) {
+                let n = failures.entry(id.clone()).or_default();
+                *n = (n.0 + 1, f.command.clone());
+                tries = tries.max(n.0);
+                kept.push(id.clone());
+            } else {
+                // Moved by the person in the meantime: theirs to decide.
+                failures.remove(id);
+                checked.push(id.clone());
+            }
+        }
+        return (kept, tries);
+    }
+    let release: Vec<(String, String)> = steps
+        .iter()
+        .filter(|(id, _)| outcome.is_some() || !failures.contains_key(id))
+        .cloned()
+        .collect();
+    release_checked(pr, &release, holder);
+    for (id, _) in release {
+        failures.remove(&id);
+        checked.push(id);
+    }
+    (vec![], 0)
+}
+
+/// The session is over: each step still held after a failed check goes back to « to do »,
+/// saying why. Returns whether one did.
+pub(super) fn block_failed(
+    pr: &mut crate::project::Project,
+    failures: &HashMap<String, (u32, String)>,
+    holder: &str,
+) -> bool {
+    let mut changed = false;
+    for (id, (_, command)) in failures {
+        if held_by_session(pr, id, holder) {
+            let why = crate::trf!(
+                "vérification en échec : « {command} » (sortie dans le rapport de la session)",
+                "checks failed: \"{command}\" (output in the session's report)"
+            );
+            changed |= pr.end_step(id, holder, &StepIssue::Blocked(why));
+        }
+    }
+    changed
+}
+
+/// The checks of `r` are over (`outcome`), or cut short by the end of the session (None):
+/// see `settle_check`; the result goes to the session's record.
+fn end_check(
+    ws: &mut crate::model::Workspace,
+    r: &mut LiveRun,
+    outcome: Option<crate::verify::Outcome>,
+) -> Option<CheckEnd> {
+    let check = r.check.take()?;
+    let (mut kept, mut tries) = (vec![], 0);
+    if let Some(page) = ws.page_mut(&r.project)
+        && let Some(pr) = page.project.as_mut()
+    {
+        (kept, tries) = settle_check(
+            pr,
+            &check.steps,
+            &holder_of(r.agent, &crate::store::computer_id()),
+            outcome.as_ref(),
+            &mut r.checked,
+            &mut r.failures,
+        );
+        page.touch();
+    }
+    let result = match &outcome {
+        Some(o) => o.line(),
+        None => crate::tr!(
+            "vérification interrompue par la fin de la session",
+            "check cut short by the end of the session"
+        )
+        .to_string(),
+    };
+    let line = check_line(&check.steps, &result);
+    let failed = outcome.and_then(|o| o.failed);
+    let record = match &failed {
+        Some(f) if !f.output.is_empty() => format!("{line}\n{}", f.output),
+        _ => line.clone(),
+    };
+    note_check(&mut ws.runs, &r.id, record);
+    let failed = failed.map(|failure| FailedCheck {
+        failure,
+        steps: kept,
+        tries,
+    });
+    Some(CheckEnd { line, failed })
 }
 
 /// Forget the planned restarts of a project's sessions; returns those that had one.

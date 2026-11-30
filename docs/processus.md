@@ -53,7 +53,8 @@ pourtant relancer par d'autres après sa suppression :
 si c'est encore celle d'Orchestra ; l'entrée « orchestra » est retirée de chaque IA installée.
 - **Windows** : le désinstalleur le lance tout seul (`[UninstallRun]`), après avoir arrêté les
   processus et avant de supprimer les fichiers.
-- **macOS** (l'app part à la Corbeille, sans désinstalleur) : Paramètres › Général › « Avant de
-  désinstaller » › « Tout débrancher », puis quitter et supprimer l'app.
+- **macOS** (l'app part à la Corbeille, sans désinstalleur) : Paramètres › Général, en bas dans la
+  « Zone de danger » › « Avant de désinstaller » › « Tout débrancher… », puis confirmer, quitter et
+  supprimer l'app.
 
 Les pages et réglages restent dans le dossier des données (à supprimer à la main si on le souhaite).
