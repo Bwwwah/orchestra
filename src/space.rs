@@ -485,24 +485,30 @@ pub fn ai_key_of_client(name: &str) -> Option<&'static str> {
 
 /// How to run agent `tool` on the AI the space this process works in provides for it, if
 /// it provides one.
-/// A session token comes with it (`grant_session`): in the environment (Claude Code hands its
-/// environment to its MCP servers) and, for Codex, in its MCP server's settings.
+/// A session token comes with it (`grant_session`), in the environment only: Claude Code hands
+/// its environment to its MCP servers; Codex, which doesn't, is told to pass that variable on
+/// by name (`env_vars`). The token itself never appears in a command line, visible in `ps`.
 pub fn ai_run(tool: &str) -> Option<SpaceAiRun> {
     let sp = current();
     let mut run = sp.space_ai(tool).and_then(|a| a.run())?;
     let token = grant_session(&sp.id);
     if tool == "codex" {
-        run.late_args = vec![
-            "-c".into(),
-            format!(
-                "mcp_servers.{}.env.{SESSION_VAR}={}",
-                crate::setup::NAME,
-                serde_json::to_string(&token).unwrap_or_default()
-            ),
-        ];
+        run.late_args = codex_session_args();
     }
     run.env.push((SESSION_VAR.to_string(), token));
     Some(run)
+}
+
+/// Codex's options passing the session token on to Orchestra's MCP server: the variable's
+/// name, never its value.
+fn codex_session_args() -> Vec<String> {
+    vec![
+        "-c".into(),
+        format!(
+            "mcp_servers.{}.env_vars=[\"{SESSION_VAR}\"]",
+            crate::setup::NAME
+        ),
+    ]
 }
 
 fn list_path() -> PathBuf {
@@ -577,6 +583,17 @@ mod tests {
         assert!(s.spaces[0].allows_own_ai("claude"));
         assert_eq!(s.active, LOCAL);
         assert_eq!(s.spaces[1].name, "Boîte");
+    }
+
+    #[test]
+    fn codex_gets_the_session_variable_by_name_only() {
+        let a = codex_session_args();
+        assert_eq!(a[0], "-c");
+        assert_eq!(
+            a[1],
+            format!("mcp_servers.{}.env_vars=[\"ORCHESTRA_SESSION\"]", crate::setup::NAME)
+        );
+        assert!(!a[1].contains("env."));
     }
 
     #[test]
