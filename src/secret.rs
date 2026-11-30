@@ -45,30 +45,56 @@ fn read_store(account: &str) -> String {
     }
 }
 
+/// The longest secret handed to `security -i`, whose command line has a bounded buffer.
+const MAX_SECRET: usize = 2048;
+
+/// The command that stores `code` for `account`, as one line for `security -i`. The secret
+/// goes through stdin rather than an argument `-w`, which any user could read in `ps`.
+/// Each word is put in double quotes; characters that could end or escape a quoted word, or
+/// the line, are refused rather than guessed at.
+fn add_command(account: &str, code: &str) -> Result<String, String> {
+    if code.len() > MAX_SECRET {
+        return Err("secret too long".into());
+    }
+    let bad = |s: &str| s.chars().any(|c| matches!(c, '"' | '\'' | '\\') || c.is_control());
+    if bad(code) || bad(account) {
+        return Err("the secret holds a quote, a backslash or a control character".into());
+    }
+    Ok(format!(
+        "add-generic-password -U -s \"{SERVICE}\" -a \"{account}\" -l \"Orchestra · {account}\" -w \"{code}\"\n"
+    ))
+}
+
 fn write_store(account: &str, code: &str) -> Result<(), String> {
     if code.is_empty() {
         return Err("empty code".into());
     }
     if use_keychain() {
-        let o = security()
-            .args([
-                "add-generic-password",
-                "-U",
-                "-s",
-                SERVICE,
-                "-a",
-                account,
-                "-l",
-                &format!("Orchestra · {account}"),
-                "-w",
-                code,
-            ])
-            .output()
+        use std::io::Write;
+        let line = add_command(account, code)?;
+        let mut child = security()
+            .arg("-i")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .map_err(|e| e.to_string())?;
-        if o.status.success() {
+        // Dropping stdin after the line ends the interactive session.
+        let written = child
+            .stdin
+            .take()
+            .ok_or_else(|| "no stdin".to_string())
+            .and_then(|mut i| i.write_all(line.as_bytes()).map_err(|e| e.to_string()));
+        let o = child.wait_with_output().map_err(|e| e.to_string())?;
+        written?;
+        // `security -i` exits 0 even when a command fails: its error on stderr tells.
+        let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        if o.status.success() && err.is_empty() {
             Ok(())
+        } else if err.is_empty() {
+            Err(format!("security: {}", o.status))
         } else {
-            Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+            Err(err)
         }
     } else {
         let f = file(account);
@@ -165,5 +191,20 @@ mod tests {
         assert_ne!(file(&key_account("A")), file(&key_account("B")));
         assert_ne!(file(&key_account("A")), file(ACCOUNT));
         assert_eq!(key_account("OPENAI_API_KEY"), "api-key-OPENAI_API_KEY");
+    }
+
+    #[test]
+    fn the_keychain_command_quotes_the_secret_and_refuses_what_could_break_it() {
+        let l = add_command("api-key-X", "sk-ant abc_123").unwrap();
+        assert_eq!(
+            l,
+            "add-generic-password -U -s \"Orchestra\" -a \"api-key-X\" -l \"Orchestra · api-key-X\" -w \"sk-ant abc_123\"\n"
+        );
+        assert_eq!(l.lines().count(), 1);
+        for bad in ["a\"b", "a'b", "a\\b", "a\nb", "a\rb", "a\0b"] {
+            assert!(add_command("x", bad).is_err(), "{bad:?}");
+        }
+        assert!(add_command("x", &"k".repeat(MAX_SECRET)).is_ok());
+        assert!(add_command("x", &"k".repeat(MAX_SECRET + 1)).is_err());
     }
 }
