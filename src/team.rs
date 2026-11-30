@@ -3,8 +3,8 @@
 //!
 //! * **Who may connect**: members are known by the public half of their key (identity.rs).
 //!   The server sends a fresh challenge; the app answers with its key and a signature of it.
-//!   A key the server doesn't know comes in only with an unused invitation (one use each),
-//!   which makes it a member. No password, no shared code. A member taken off the space is
+//!   A key the server doesn't know comes in only with an unused invitation (one use each,
+//!   valid for 7 days), which makes it a member. No password, no shared code. A member taken off the space is
 //!   cut off within seconds, and refused after.
 //! * **Roles**: administrator (the first person in), member, reader. A reader's changes are
 //!   not taken.
@@ -38,6 +38,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::{Message, WebSocket};
+
+/// How long an unused invitation stays good, counted from its `created` column.
+const INVITE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 pub const DEFAULT_PORT: u16 = 7879;
 /// Connections the server keeps at once.
@@ -690,13 +693,15 @@ impl Db {
             .is_some_and(|r| r != 0)
     }
 
-    /// Spend `token` to make `key` a member. None when it doesn't exist or was used.
+    /// Spend `token` to make `key` a member. None when it doesn't exist, was used, or is
+    /// older than `INVITE_TTL_MS`.
     fn redeem(&self, token: &str, key: &str, name: &str) -> Option<Role> {
+        let oldest = crate::model::now_ms() as i64 - INVITE_TTL_MS;
         let role: String = self
             .0
             .query_row(
-                "SELECT role FROM invites WHERE token = ?1 AND used_by IS NULL",
-                [token],
+                "SELECT role FROM invites WHERE token = ?1 AND used_by IS NULL AND created >= ?2",
+                params![token, oldest],
                 |r| r.get(0),
             )
             .optional()
@@ -2034,6 +2039,36 @@ mod tests {
         let ana_key = crate::identity::public_hex(&ana);
         d.set_revoked(&ana_key, true).unwrap();
         assert!(admit(&d, &space, "n7", &auth(&ana, &space, "n7", "")).is_err());
+        assert_eq!(d.members(), 1);
+    }
+
+    #[test]
+    fn an_unused_invitation_runs_out_after_seven_days() {
+        let d = db();
+        let space = d.info().id;
+        let ana = ed25519_dalek::SigningKey::from_bytes(&[1u8; 32]);
+        let bob = ed25519_dalek::SigningKey::from_bytes(&[2u8; 32]);
+        let day = 24 * 60 * 60 * 1000;
+        let age = |token: &str, ms: i64| {
+            d.0.execute(
+                "UPDATE invites SET created = ?2 WHERE token = ?1",
+                params![token, crate::model::now_ms() as i64 - ms],
+            )
+            .unwrap();
+        };
+        // Eight days old: refused, and still unused.
+        let old = d.invite(Role::Member).unwrap();
+        age(&old, 8 * day);
+        assert!(admit(&d, &space, "n1", &auth(&ana, &space, "n1", &old)).is_err());
+        assert_eq!(d.members(), 0);
+        // Six days old: still good.
+        let recent = d.invite(Role::Member).unwrap();
+        age(&recent, 6 * day);
+        assert!(admit(&d, &space, "n2", &auth(&ana, &space, "n2", &recent)).is_ok());
+        // Just past the limit: refused.
+        let edge = d.invite(Role::Member).unwrap();
+        age(&edge, INVITE_TTL_MS + 60_000);
+        assert!(admit(&d, &space, "n3", &auth(&bob, &space, "n3", &edge)).is_err());
         assert_eq!(d.members(), 1);
     }
 
