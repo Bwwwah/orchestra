@@ -4986,7 +4986,8 @@ mod tests {
         assert!(f[0].1.contains("active_model = \"codestral\"\n"), "{}", f[0].1);
         assert!(text.contains("args = [\"mcp\"]\n") && text.contains("[tools.bash]\nallowlist = ["));
         let v = Agent::Vibe.command(cwd, false, "", "");
-        assert!(v.starts_with("sh ") && v.trim_end_matches('\'').ends_with("/turns.sh"), "{v}");
+        let turns = Agent::Vibe.config_dir(cwd).join("turns.sh").display().to_string();
+        assert_eq!(v, format!("sh {}", crate::sessions::launch_quote(&turns)));
         assert_eq!(
             Agent::Vibe.session_env(cwd).vars,
             [("VIBE_HOME", Agent::Vibe.config_dir(cwd).display().to_string())]
