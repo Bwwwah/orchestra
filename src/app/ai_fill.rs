@@ -154,7 +154,7 @@ fn known(title: &str, steps: &[crate::project::Step]) -> String {
 
 /// Add `steps` to a project's proposals (ticked), less those already proposed or already in
 /// the project (`existing`, same title whatever the case); how many were added.
-fn merge_proposals(proposals: &mut Vec<(String, bool)>, existing: &[String], steps: Vec<String>) -> usize {
+pub(super) fn merge_proposals(proposals: &mut Vec<(String, bool)>, existing: &[String], steps: Vec<String>) -> usize {
     let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
     let mut n = 0;
     for s in steps {

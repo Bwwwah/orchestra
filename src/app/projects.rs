@@ -1635,7 +1635,8 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if offers_code_review(pr) {
-                    code_review_button(ui, t, &pr.folder);
+                    let existing: Vec<String> = pr.steps.iter().map(|s| s.title.clone()).collect();
+                    code_review_button(ui, t, &pr.folder, (&mut *cx.ai, page_id, &existing));
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if editing_folder {
@@ -1780,7 +1781,12 @@ fn offers_code_review(pr: &Project) -> bool {
 
 /// « Relecture du code »: says what the review is and what the code measures, without AI.
 /// Nothing is started from it yet.
-fn code_review_button(ui: &mut egui::Ui, t: &Tone, folder: &str) {
+fn code_review_button(
+    ui: &mut egui::Ui,
+    t: &Tone,
+    folder: &str,
+    steps: (&mut super::ai_fill::AiJobs, &str, &[String]),
+) {
     let r = super::style::secondary(ui, crate::tr!("Relecture du code", "Code review"));
     // A click inside, such as on the scroll bar, must not close it.
     let popup = egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -1795,8 +1801,8 @@ fn code_review_button(ui: &mut egui::Ui, t: &Tone, folder: &str) {
         ui.add(
             egui::Label::new(
                 RichText::new(crate::tr!(
-                    "Chercher comment simplifier le code sans changer ce qu'il fait. Les simplifications trouvées sont classées par gain et risque, pas encore proposées comme étapes.",
-                    "Looking for ways to simplify the code without changing what it does. The simplifications found are ranked by gain and risk, not yet proposed as steps."
+                    "Chercher comment simplifier le code sans changer ce qu'il fait. Les simplifications trouvées sont classées par gain et risque ; vous pouvez les proposer comme étapes.",
+                    "Looking for ways to simplify the code without changing what it does. The simplifications found are ranked by gain and risk; you can propose them as steps."
                 ))
                 .size(12.5)
                 .color(t.secondary),
@@ -1816,7 +1822,7 @@ fn code_review_button(ui: &mut egui::Ui, t: &Tone, folder: &str) {
                     .show(ui, |ui| {
                         code_measures(ui, t, &m);
                         linter_warnings(ui, t, folder);
-                        ai_review(ui, t, folder, &m);
+                        ai_review(ui, t, folder, &m, steps);
                     });
             }
             None => {
@@ -2118,7 +2124,14 @@ fn unused_dependencies(ui: &mut egui::Ui, t: &Tone, d: &crate::measure::Dependen
 
 /// The review by an AI, read-only, started on a click from the measures (and the linter's
 /// warnings when they were collected). It only gives its list: nothing is changed.
-fn ai_review(ui: &mut egui::Ui, t: &Tone, folder: &str, m: &std::sync::Arc<crate::measure::Measures>) {
+fn ai_review(
+    ui: &mut egui::Ui,
+    t: &Tone,
+    folder: &str,
+    m: &std::sync::Arc<crate::measure::Measures>,
+    steps: (&mut super::ai_fill::AiJobs, &str, &[String]),
+) {
+    let (ai, page_id, existing) = steps;
     use crate::measure::{lint, session};
     measure_title(ui, t, crate::tr!("Relecture par une IA", "AI review"));
     let answer = match session::state(folder) {
@@ -2173,6 +2186,35 @@ fn ai_review(ui: &mut egui::Ui, t: &Tone, folder: &str, m: &std::sync::Arc<crate
                 );
                 measure_note(ui, t, line);
                 ui.add(egui::Label::new(RichText::new(&s.change).size(12.0).color(t.secondary)).wrap());
+            }
+            if !review.ranked.is_empty() {
+                ui.add_space(4.0);
+                let n = review.ranked.len();
+                let label = crate::trf!("Proposer comme étapes ({n})", "Propose as steps ({n})");
+                if super::style::secondary(ui, &label)
+                    .on_hover_text(crate::tr!(
+                        "Les ajoute aux étapes proposées par une IA : vous cochez celles à garder, rien n'est ajouté sans votre clic.",
+                        "Adds them to the steps proposed by an AI: you tick the ones to keep, nothing is added without your click."
+                    ))
+                    .clicked()
+                {
+                    let titles = crate::measure::rank::step_titles(&review.ranked);
+                    let list = ai.proposals.entry(page_id.to_string()).or_default();
+                    super::ai_fill::merge_proposals(list, existing, titles);
+                    if list.is_empty() {
+                        ai.proposals.remove(page_id);
+                    }
+                    ui.ctx().request_repaint();
+                }
+                measure_note(
+                    ui,
+                    t,
+                    crate::tr!(
+                        "Elles apparaissent dans l'encadré Étapes du projet.",
+                        "They appear in the project's Steps box."
+                    )
+                    .to_string(),
+                );
             }
         }
         Some(Err(why)) => {

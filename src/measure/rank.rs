@@ -62,6 +62,27 @@ impl Simplification {
     fn score(&self) -> i32 {
         self.gain as i32 - self.risk as i32
     }
+
+    /// The step to propose, written « Theme: action » on one line: the change, where, and
+    /// what the gain and the risk are expected to be.
+    pub fn step_title(&self) -> String {
+        let mut t = format!("Refactor : {}", self.title);
+        if !self.place.is_empty() {
+            t.push_str(&format!(" ({})", self.place));
+        }
+        t.push_str(&crate::trf!(
+            " — gain {}, risque {}",
+            " — gain {}, risk {}",
+            self.gain.label(),
+            self.risk.label()
+        ));
+        crate::richtext::one_line(&t, crate::project::STEP_MAX)
+    }
+}
+
+/// The steps to propose for a ranked list, in the same order.
+pub fn step_titles(list: &[Simplification]) -> Vec<String> {
+    list.iter().map(Simplification::step_title).collect()
 }
 
 /// The part of the prompt that asks for the format `parse` reads.
@@ -178,6 +199,15 @@ Risque: faible
         let r = parse("Voici la liste\nGain: élevé\n### Vide\nGain: élevé\n### B\nChangement: y\n");
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].title, "B");
+    }
+
+    #[test]
+    fn a_simplification_becomes_a_one_line_step() {
+        let r = parse(ANSWER);
+        let t = r[0].step_title();
+        assert!(t.starts_with("Refactor : Factoriser le test (src/b.rs)"), "{t}");
+        assert!(!t.contains('\n'));
+        assert_eq!(step_titles(&r).len(), 3);
     }
 
     #[test]
