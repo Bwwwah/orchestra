@@ -131,8 +131,8 @@ impl Template {
         self == Template::Code
     }
 
-    /// The modules turned off whatever the kind of project. The code modules are not
-    /// listed: they follow `is_code` (see `Module::for_code`).
+    /// The modules turned off whatever the kind of project. The code modules and Craft are
+    /// not listed: they follow `is_code` (see `Module::on_by_default`).
     fn modules_off(self) -> &'static [Module] {
         match self {
             Template::Code => &[],
@@ -334,9 +334,12 @@ mod tests {
             assert_eq!(page.icon, template.icon());
             let modules = page.project.as_ref().unwrap().modules();
             if template == Template::Code {
-                assert_eq!(modules, Module::ALL);
+                assert_eq!(
+                    modules,
+                    Module::ALL.into_iter().filter(|m| *m != Module::Craft).collect::<Vec<_>>()
+                );
             } else {
-                assert_eq!(modules, [], "{template:?}");
+                assert_eq!(modules, [Module::Craft], "{template:?}");
             }
         }
     }

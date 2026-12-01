@@ -39,6 +39,28 @@ qui existait avant la session compte aussi.
   `go build` et `go test` ; `pytest` ; à défaut de tout cela, `make test`. Rien de ce
   qu'écrit l'IA ne devient une ligne de commande. 20 minutes au plus par étape, et le premier
   échec arrête la suite.
+- **Pendant une étape, seuls les tests des modules touchés** (Cargo) : d'après les fichiers
+  modifiés depuis la dernière vérification réussie (ou le début de la session), enregistrés ou
+  non, Orchestra lance `cargo test -- git:: app::orch_ui::tests::` (`verify::narrow`). Un
+  module dans un sous-dossier est testé avec le `tests.rs` voisin s'il y en a un ; sans test à
+  lui ni voisin, ce sont ceux de son module parent. La suite complète est lancée dès qu'un
+  changement ne se rattache pas à un module (`Cargo.toml`, `Cargo.lock`, `src/main.rs`,
+  `tests/`, fichier embarqué, fichier supprimé à la racine de `src/`…) ou que git ne peut pas
+  dire ce qui a changé. Si seuls des `.md` ou `.github/` ont changé, le projet est compilé sans
+  être testé, et le rapport le dit. Les noms de modules viennent de noms de fichiers : ils ne
+  passent sur la ligne de commande que s'ils sont des identifiants Rust. La consigne de la
+  session demande à l'IA de faire de même. Un module cassé par un changement fait ailleurs
+  peut donc passer inaperçu à ce stade. Les autres langages lancent toujours toute leur suite.
+- **Avant la fusion d'une session, la suite complète** : au clic sur « Fusionner » comme à la
+  fusion automatique « sur main », Orchestra enregistre ce qui ne l'était pas, puis lance dans
+  la copie la compilation et tous les tests (`verify::before_merge`), avant la relecture
+  croisée. Au premier échec, **rien n'est fusionné** : la copie et sa branche restent, la
+  boîte de réception le dit et la sortie est ajoutée au rapport. Un échec qui existait avant
+  la session compte aussi : corrigez-le, ou fusionnez à la main. Ce que les tests écrivent
+  dans la copie n'est pas fusionné. Quitter Orchestra arrête les tests sans rien fusionner.
+  C'est la branche de la session qui est testée, pas son mélange avec ce que `main` a reçu
+  entre-temps. Une session gardée sur `dev` n'est pas fusionnée : la suite complète n'y est
+  pas lancée.
 - Ces commandes exécutent le code du projet **avec vos droits, hors de tout bac à sable**,
   comme ce que Claude Code et Mistral Vibe ont déjà le droit de lancer. Après Codex ou
   Antigravity, qui travaillent en bac à sable, Orchestra ne lance rien et le rapport le dit.

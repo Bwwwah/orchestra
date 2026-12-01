@@ -1826,6 +1826,13 @@ fn module_texts(module: Module) -> (&'static str, &'static str) {
             crate::tr!("Versions", "Versions"),
             crate::tr!("L'onglet Versions.", "The Versions tab."),
         ),
+        Module::Craft => (
+            crate::tr!("Apps Craft", "Crafting Apps"),
+            crate::tr!(
+                "Donner aux sessions autonomes les apps Craft activées dans Réglages → IA. Leurs outils alourdissent chaque session : désactivé d'office pour un projet de code.",
+                "Giving the autonomous sessions the Crafting Apps switched on in Settings → AI. Their tools weigh on every session: off by default in a code project."
+            ),
+        ),
     }
 }
 
@@ -1867,8 +1874,8 @@ fn modules_menu(ui: &mut egui::Ui, pr: &mut Project) {
                 if ui
                     .button(crate::tr!("Revenir à l'automatique", "Back to automatic"))
                     .on_hover_text(crate::tr!(
-                        "Git, Terminal et Versions suivent le type du projet ; les autres sont activés.",
-                        "Git, Terminal and Versions follow the project's type; the others are on."
+                        "Git, Terminal et Versions suivent le type du projet, Apps Craft est activé hors projet de code ; les autres sont activés.",
+                        "Git, Terminal and Versions follow the project's type, Crafting Apps is on outside code projects; the others are on."
                     ))
                     .clicked()
                 {
@@ -3490,7 +3497,9 @@ mod new_step_field_tests {
         assert!(h.state().has_module(Module::Versions));
         h.get_by_label("Revenir à l'automatique").click();
         h.run();
-        assert_eq!(h.state().modules(), Module::ALL);
+        // A code project's defaults: every module but Craft.
+        let defaults: Vec<Module> = Module::ALL.into_iter().filter(|m| *m != Module::Craft).collect();
+        assert_eq!(h.state().modules(), defaults);
         assert!(h.state().module_choices.is_empty());
     }
 

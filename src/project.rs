@@ -413,21 +413,30 @@ pub enum Module {
     Autonomous,
     Budget,
     Versions,
+    /// The Crafting Apps' MCP servers in the autonomous sessions.
+    Craft,
 }
 
 impl Module {
-    pub const ALL: [Module; 5] = [
+    pub const ALL: [Module; 6] = [
         Module::Git,
         Module::Terminal,
         Module::Autonomous,
         Module::Budget,
         Module::Versions,
+        Module::Craft,
     ];
 
-    /// A module for code: on by itself only for a code project (a folder in a git
-    /// repository, among others). The others are on for every project.
-    pub fn for_code(self) -> bool {
-        matches!(self, Module::Git | Module::Terminal | Module::Versions)
+    /// Whether the module is on without a choice, in a project that is code or not. Git,
+    /// Terminal and Versions come with code (a folder in a git repository, among others).
+    /// Craft is for documents: off in a code project, whose sessions would pay for the
+    /// tools of every server. The others are on for every project.
+    fn on_by_default(self, is_code: impl FnOnce() -> bool) -> bool {
+        match self {
+            Module::Git | Module::Terminal | Module::Versions => is_code(),
+            Module::Craft => !is_code(),
+            Module::Autonomous | Module::Budget => true,
+        }
     }
 
     /// The name the module is saved under: never to be changed.
@@ -438,17 +447,18 @@ impl Module {
             Module::Autonomous => "autonomous",
             Module::Budget => "budget",
             Module::Versions => "versions",
+            Module::Craft => "craft",
         }
     }
 }
 
 impl Project {
     /// Whether `module` is on: the choice made for this project, else its default (see
-    /// `Module::for_code`). For a code module without a choice, the folder is looked at.
+    /// `Module::on_by_default`). When that depends on code or not, the folder is looked at.
     pub fn has_module(&self, module: Module) -> bool {
         match self.module_choices.get(module.key()) {
             Some(on) => *on,
-            None => !module.for_code() || self.is_code(),
+            None => module.on_by_default(|| self.is_code()),
         }
     }
 
@@ -2205,10 +2215,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// What a code project has without a choice: every module but Craft.
+    fn code_modules() -> Vec<Module> {
+        Module::ALL
+            .into_iter()
+            .filter(|m| *m != Module::Craft)
+            .collect()
+    }
+
     #[test]
     fn a_project_keeps_the_modules_chosen_for_it() {
         let mut p = Project::new("");
-        assert_eq!(p.modules(), Module::ALL, "all on without a choice");
+        assert_eq!(p.modules(), code_modules(), "without a choice");
         assert!(
             !serde_json::to_string(&p).unwrap().contains("module_choices"),
             "no choice is not written"
@@ -2217,14 +2235,14 @@ mod tests {
         p.set_module(Module::Git, Some(true));
         let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert!(!back.has_module(Module::Terminal) && back.has_module(Module::Git));
-        assert_eq!(back.modules().len(), Module::ALL.len() - 1);
+        assert_eq!(back.modules().len(), code_modules().len() - 1);
         p.set_module(Module::Terminal, None);
         assert!(p.has_module(Module::Terminal));
         assert!(!p.module_choices.contains_key(Module::Terminal.key()));
 
         // A module this version doesn't know is read and written back.
         let newer: Project = serde_json::from_str(r#"{"module_choices":{"later":false}}"#).unwrap();
-        assert_eq!(newer.modules(), Module::ALL);
+        assert_eq!(newer.modules(), code_modules());
         assert!(serde_json::to_string(&newer).unwrap().contains("\"later\":false"));
     }
 
@@ -2237,11 +2255,12 @@ mod tests {
             std::fs::create_dir_all(base.join(d)).unwrap();
         }
         let of = |d: &str| Project::new(base.join(d).display().to_string());
-        let others = [Module::Autonomous, Module::Budget];
+        // Craft goes the other way: on for documents.
+        let others = [Module::Autonomous, Module::Budget, Module::Craft];
         assert_eq!(of("documents").modules(), others);
-        assert_eq!(of("depot").modules(), Module::ALL);
+        assert_eq!(of("depot").modules(), code_modules());
         // A folder inside a repository is in it too.
-        assert_eq!(of("depot/notes").modules(), Module::ALL);
+        assert_eq!(of("depot/notes").modules(), code_modules());
 
         let mut p = of("documents");
         p.set_module(Module::Terminal, Some(true));

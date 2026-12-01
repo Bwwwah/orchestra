@@ -56,6 +56,11 @@ une IA s'en sert pour écrire des documents, des présentations, des tableurs ou
 Seuls les serveurs des apps activées dont l'outil est présent sont donnés
 (`src/catalog.rs`, qui décrit chacun une seule fois).
 
+Une session autonome ne les reçoit que si le module « Apps Craft » de son projet est actif
+(menu « … » du projet → Modules). Sans choix de votre part, il est actif hors projet de code
+et inactif dans un projet de code : les outils de chaque serveur alourdissent la session. Les
+terminaux que vous ouvrez ne sont pas liés à un projet et ne suivent pas ce module.
+
 | IA | Sessions autonomes | Terminaux que vous ouvrez |
 |---|---|---|
 | Claude Code | oui (`mcp.json` de la session, avec `--strict-mcp-config`) | oui (portée « user ») |

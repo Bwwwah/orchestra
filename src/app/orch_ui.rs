@@ -50,6 +50,12 @@ struct Verification {
     job: crate::verify::Job,
     /// The steps held « doing » until the checks end: (id, title).
     steps: Vec<(String, String)>,
+    /// The commands, as shown on the card.
+    labels: String,
+    /// What the card was last told: waiting for another Cargo, or running.
+    queued: bool,
+    /// The copy's commit when they started (see `LiveRun::verified_at`).
+    head: String,
 }
 
 /// What a paused session waits for.
@@ -158,6 +164,9 @@ pub struct LiveRun {
     checked: Vec<String>,
     /// The steps whose last check failed, by id: how many times, and the command.
     failures: HashMap<String, (u32, String)>,
+    /// The commit of the last checks that passed (the session's start before any): what
+    /// changed since tells which tests the next ones run.
+    verified_at: String,
     /// After a failed check: the next prompt, which gives the AI the error to repair.
     redo: Option<String>,
 }
@@ -268,6 +277,12 @@ struct CopyJob {
     done: std::sync::mpsc::Receiver<Result<String, String>>,
     /// The cross review's opinion, set by the thread when there was one.
     review: std::sync::Arc<std::sync::Mutex<Option<crate::review::Review>>>,
+    /// The session's copy: never freed while its merge, or the tests before it, run.
+    worktree: String,
+    /// How the full suite run before a merge went, set by the thread when it ran.
+    tests: std::sync::Arc<std::sync::Mutex<Option<crate::verify::Outcome>>>,
+    /// Stops those tests (the app quits): nothing is then merged.
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The figures of one agent's subscription, as last read.

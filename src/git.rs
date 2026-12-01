@@ -787,12 +787,14 @@ pub fn suggest_commit(st: &GitState, prefer: Option<Tool>) -> Result<String, Str
     let prompt = crate::trf!(
         "Écris le message de commit de ces changements.\n\
          Format : une première ligne courte (72 caractères au plus), à l'impératif, qui dit ce qui change ; \
-         puis, si utile, une ligne vide et 1 à 4 puces « - » courtes. Écris dans la langue des commits récents \
+         puis, si utile, une ligne vide et 1 à 3 puces « - » courtes, une ligne chacune, rien de plus. \
+         Écris dans la langue des commits récents \
          (français s'il n'y en a pas). Réponds UNIQUEMENT avec le message, sans guillemets ni bloc de code.\n\n\
          Commits récents :\n{}\n\n{}",
         "Write the commit message for these changes.\n\
          Format: a short first line (72 characters at most), in the imperative, saying what changes; \
-         then, if useful, a blank line and 1 to 4 short « - » bullets. Write in the language of the recent commits \
+         then, if useful, a blank line and 1 to 3 short « - » bullets, one line each, nothing more. \
+         Write in the language of the recent commits \
          (English if there are none). Answer ONLY with the message, no quotes, no code block.\n\n\
          Recent commits:\n{}\n\n{}",
         if recent.is_empty() {
@@ -810,7 +812,24 @@ pub fn suggest_commit(st: &GitState, prefer: Option<Tool>) -> Result<String, Str
         4,
         prefer,
     )?;
-    Ok(clean_answer(&answer))
+    Ok(limit_commit(&clean_answer(&answer)))
+}
+
+/// Body lines a suggested commit message may keep under its title.
+const COMMIT_BODY_LINES: usize = 3;
+
+/// Cuts a suggested message down to a title, a blank line and `COMMIT_BODY_LINES` lines, in
+/// case the AI says more than asked. Blank lines in the body are dropped. A message the
+/// person types is never cut.
+fn limit_commit(msg: &str) -> String {
+    let mut lines = msg.lines().map(str::trim_end).filter(|l| !l.is_empty());
+    let title = lines.next().unwrap_or("").trim_start().to_string();
+    let body: Vec<&str> = lines.take(COMMIT_BODY_LINES).collect();
+    if body.is_empty() {
+        title
+    } else {
+        format!("{title}\n\n{}", body.join("\n"))
+    }
 }
 
 /// (version, notes) for the next release, from the commits since the last tag.
@@ -1006,6 +1025,20 @@ mod tests {
         assert!(create_github(dir.to_str().unwrap(), "--help", true).is_err());
         assert!(!dir.join(".git").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_suggested_commit_keeps_a_title_and_three_lines() {
+        assert_eq!(limit_commit("Corrige le menu"), "Corrige le menu");
+        assert_eq!(limit_commit(""), "");
+        assert_eq!(
+            limit_commit("Titre\r\n\r\n- a\r\n- b\r\n"),
+            "Titre\n\n- a\n- b"
+        );
+        assert_eq!(
+            limit_commit("Titre\n- a\n\n- b\n- c\n- d\n\nEncore un paragraphe."),
+            "Titre\n\n- a\n- b\n- c"
+        );
     }
 
     #[test]

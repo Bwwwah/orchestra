@@ -106,7 +106,8 @@ mod tests {
     #[test]
     fn drives_the_app_while_no_frame_comes() {
         let shared = Shared::new(0u32);
-        let handle = shared.spawn(5 * MS, 60 * MS, |n| *n += 1);
+        // Wide margins: a busy computer can make a 5 ms sleep last far longer.
+        let handle = shared.spawn(5 * MS, 500 * MS, |n| *n += 1);
         let drawing = |for_ms: u32| {
             let end = Instant::now() + for_ms * MS;
             while Instant::now() < end {
@@ -114,12 +115,12 @@ mod tests {
                 std::thread::sleep(5 * MS);
             }
         };
-        drawing(200);
+        drawing(1000);
         assert_eq!(*shared.app(), 0, "frames come: the conductor stays out");
-        std::thread::sleep(300 * MS);
+        std::thread::sleep(1500 * MS);
         let alone = *shared.app();
         assert!(alone > 0, "no frame: the conductor drives");
-        drawing(200);
+        drawing(1000);
         // At most a look that had started before the frames came back.
         assert!(
             *shared.app() <= alone + 1,

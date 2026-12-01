@@ -370,7 +370,9 @@ impl NotesApp {
         let commits = commits && code && !copy.branch.is_empty();
         let o = &self.ws.settings.orch;
         let cwd = std::path::Path::new(&copy.worktree);
-        agent.write_config(cwd, commits, &o.extra_tools, model, pr.session_mode())?;
+        // None unless the project's Craft module is on.
+        let craft = agent.session_craft(cwd, &pr);
+        agent.write_config(cwd, commits, &o.extra_tools, model, &craft)?;
         // A model the person imposed wins over the economy slider: it picks neither the model
         // (above) nor a thinking level, which stays the AI's own.
         let saving = if imposed.is_some() {
@@ -383,7 +385,8 @@ impl NotesApp {
         let space_ai = crate::space::ai_run(agent.ai().key());
         let model = if space_ai.is_some() { "" } else { model };
         // In a project in auto mode, Claude Code decides by itself what it runs.
-        let mut cmd = agent.command_mode(cwd, commits, &o.extra_tools, model, saving, pr.session_mode());
+        let mode = pr.session_mode();
+        let mut cmd = agent.command_mode(cwd, commits, &o.extra_tools, model, saving, mode, &craft);
         if let Some(run) = &space_ai
             && !run.args.is_empty()
             && let Some(rest) = cmd.strip_prefix("codex ")
@@ -412,12 +415,17 @@ impl NotesApp {
         if space != crate::space::LOCAL {
             envs.push(("ORCHESTRA_SPACE".into(), space));
         }
+        // A Rust project's copies share one build folder (`cargo_share`).
+        let mut session_env = agent.session_env(cwd);
+        session_env
+            .vars
+            .extend(crate::cargo_share::vars(agent, &copy.root, &copy.worktree));
         let mut term = Term::spawn_once_env(
             &crate::trf!("Autonome · {title}", "Autonomous · {title}"),
             &copy.worktree,
             &cmd,
             &envs,
-            &agent.session_env(cwd),
+            &session_env,
             move || c2.request_repaint_after(Duration::from_millis(200)),
         )?;
         term.resize(42, 140);
@@ -441,7 +449,7 @@ impl NotesApp {
             &copy.branch,
             &mission,
             commits,
-        ) + &auto::craft_copy_rule(agent, &agent.session_craft(cwd, pr.session_mode()))
+        ) + &auto::craft_copy_rule(agent, &craft)
             + &endless
             .as_ref()
             .map(|c| auto::endless_rule(project, !c.when_done))
@@ -490,6 +498,7 @@ impl NotesApp {
             week_turn: 0.0,
             reader: auto::Reader::default(),
             since: std::time::SystemTime::now() - Duration::from_secs(2),
+            verified_at: copy.base.clone(),
             base: copy.base,
             root: copy.root,
             worktree: copy.worktree,
@@ -1051,6 +1060,12 @@ impl NotesApp {
                 }
                 Phase::Verifying => {
                     let Some(outcome) = r.check.as_ref().and_then(|c| c.job.poll()) else {
+                        if let Some(c) = r.check.as_mut()
+                            && c.job.queued() != c.queued
+                        {
+                            c.queued = !c.queued;
+                            r.last_line = checking_text(&c.labels, c.queued);
+                        }
                         continue;
                     };
                     if let Some(CheckEnd { line, failed }) =
@@ -1119,7 +1134,7 @@ impl NotesApp {
             self.finish_run(i, &why, &summary);
         }
         self.merge_to_main(ctx);
-        auto::set_busy(self.orch.runs.iter().map(|r| r.worktree.clone()).collect());
+        self.mark_busy_copies();
         if !self.orch.runs.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
@@ -1323,6 +1338,14 @@ impl NotesApp {
         }
     }
 
+    /// The copies a new session must not free: those of the running sessions, and those
+    /// being merged or discarded.
+    fn mark_busy_copies(&self) {
+        let running = self.orch.runs.iter().map(|r| r.worktree.clone());
+        let dealt_with = self.orch.copy_jobs.iter().map(|j| j.worktree.clone());
+        auto::set_busy(running.chain(dealt_with).collect());
+    }
+
     /// Start merging or discarding a session's copy on its own thread; false when another
     /// copy of the same repository is being dealt with (git would find it locked).
     pub(super) fn start_copy_job(
@@ -1341,6 +1364,20 @@ impl NotesApp {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let review_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let tests_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let plan = match op {
+            CopyOp::Merge | CopyOp::ToMain => merge_plan(&self.ws, &rec),
+            CopyOp::Park | CopyOp::Discard => None,
+        };
+        if let Some(p) = plan.as_ref().filter(|p| !p.checks.is_empty()) {
+            self.info(crate::trf!(
+                "{} : suite complète avant la fusion ({})…",
+                "{}: full suite before the merge ({})…",
+                rec.title,
+                crate::verify::labels(&p.checks)
+            ));
+        }
         self.orch.copy_jobs.push(CopyJob {
             id: rec.id.clone(),
             merge: op != CopyOp::Discard,
@@ -1349,12 +1386,34 @@ impl NotesApp {
             root: rec.root.clone(),
             done: rx,
             review: review_slot.clone(),
+            worktree: rec.worktree.clone(),
+            tests: tests_slot.clone(),
+            cancel: cancel.clone(),
         });
+        self.mark_busy_copies();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            // Before a merge: everything committed, then the project's whole suite on it.
+            let tested = |only_main: bool| -> Result<(), String> {
+                auto::ready_to_merge(&rec, only_main)?;
+                let Some(plan) = &plan else {
+                    return Ok(());
+                };
+                let (outcome, gate) = crate::verify::before_merge(
+                    std::path::Path::new(&rec.worktree),
+                    plan,
+                    &crate::sync::terminal_path(),
+                    &cancel,
+                );
+                if let Ok(mut slot) = tests_slot.lock() {
+                    *slot = Some(outcome);
+                }
+                gate
+            };
             let res = match op {
-                CopyOp::Merge => auto::merge(&rec),
-                CopyOp::ToMain => match crate::review::review_run(&rec) {
+                CopyOp::Merge => tested(false).and_then(|()| auto::merge_ready(&rec, false)),
+                // The tests first: no reviewer is paid for work that fails them.
+                CopyOp::ToMain => tested(true).and_then(|()| match crate::review::review_run(&rec) {
                     // Another AI found a defect: no automatic merge, the person decides.
                     Ok(rv) if rv.verdict == crate::review::Verdict::Blocking => {
                         let msg = crate::trf!(
@@ -1369,11 +1428,11 @@ impl NotesApp {
                     // Approved, remarks: the merge goes on.
                     Ok(rv) => {
                         *review_slot.lock().unwrap() = Some(rv);
-                        auto::merge_into_main(&rec)
+                        auto::merge_ready(&rec, true)
                     }
                     // No reviewer available: the merge goes on.
-                    Err(_) => auto::merge_into_main(&rec),
-                },
+                    Err(_) => auto::merge_ready(&rec, true),
+                }),
                 CopyOp::Park => auto::park(&rec),
                 CopyOp::Discard => auto::discard(&rec),
             };
@@ -1637,7 +1696,11 @@ impl NotesApp {
             r.term.stop();
         }
         // A copy being merged or discarded: let git finish (cut short, it could leave the
-        // project's folder half merged), within a minute, and record how it went.
+        // project's folder half merged), within a minute, and record how it went. Tests
+        // run before a merge are stopped: that merge isn't made.
+        for j in &self.orch.copy_jobs {
+            j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let until = Instant::now() + Duration::from_secs(60);
         while !self.orch.copy_jobs.is_empty() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
@@ -1661,11 +1724,21 @@ impl NotesApp {
     /// The merges and discards finished in the background: their outcome recorded.
     pub(super) fn copy_jobs_tick(&mut self) {
         let mut finished = vec![];
-        let mut reviews = vec![];
+        // What goes at the end of the sessions' reports: (run id, Markdown).
+        let mut sections = vec![];
+        // The merges held back by their tests, told in the inbox too: they can end long
+        // after anyone was looking.
+        let mut held = vec![];
         self.orch.copy_jobs.retain(|j| match j.done.try_recv() {
             Ok(res) => {
+                if let Some(o) = j.tests.lock().ok().and_then(|mut g| g.take()) {
+                    sections.push((j.id.clone(), crate::verify::merge_section(&o)));
+                    if let (Some(_), Err(e)) = (&o.failed, &res) {
+                        held.push((j.id.clone(), j.title.clone(), e.clone()));
+                    }
+                }
                 if let Some(rv) = j.review.lock().ok().and_then(|mut g| g.take()) {
-                    reviews.push((j.id.clone(), rv));
+                    sections.push((j.id.clone(), crate::review::report_section(&rv)));
                 }
                 finished.push((
                     j.id.clone(),
@@ -1686,8 +1759,22 @@ impl NotesApp {
                 false
             }
         });
-        // The reviewer's opinion goes at the end of the session's report.
-        for (id, rv) in reviews {
+        for (id, title, why) in held {
+            let Some(rec) = self.ws.runs.iter().find(|x| x.id == id) else {
+                continue;
+            };
+            let (project, report) = (rec.project.clone(), rec.report.clone());
+            self.ws.notify(
+                "erreur",
+                &project,
+                &crate::trf!("Fusion arrêtée sur {}", "Merge stopped on {}", title),
+                &why,
+                report,
+            );
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+        // The tests run before a merge and the reviewer's opinion.
+        for (id, section) in sections {
             let page = self
                 .ws
                 .runs
@@ -1695,10 +1782,7 @@ impl NotesApp {
                 .find(|x| x.id == id)
                 .and_then(|x| x.report.clone());
             if let Some(page) = page {
-                let extra = crate::store::page_from_markdown(
-                    &crate::review::report_section(&rv),
-                    "",
-                );
+                let extra = crate::store::page_from_markdown(&section, "");
                 if let Some(p) = self.ws.pages.iter_mut().find(|p| p.id == page) {
                     p.blocks.extend(extra.blocks);
                 }
@@ -2084,6 +2168,26 @@ fn note_check(runs: &mut [crate::model::RunRecord], id: &str, line: String) {
     }
 }
 
+/// What is run on the work of the session `rec` before it is merged: the project's whole
+/// suite, where the checks of its steps only ran the tests of what they touched. None: not a
+/// code project, no copy, or an AI kept in a sandbox (`verify::runs_for`).
+pub(super) fn merge_plan(
+    ws: &crate::model::Workspace,
+    rec: &crate::model::RunRecord,
+) -> Option<crate::verify::Plan> {
+    let agent = agent_of(rec);
+    if auto::in_place(rec) || !crate::verify::runs_for(agent) {
+        return None;
+    }
+    let pr = ws.page(&rec.project)?.project.as_ref()?;
+    if !crate::project::code_kind(&pr.folder, pr.code) {
+        return None;
+    }
+    let mut plan = crate::verify::plan(std::path::Path::new(&rec.worktree));
+    plan.env = crate::cargo_share::vars(agent, &rec.root, &rec.worktree);
+    (plan != crate::verify::Plan::default()).then_some(plan)
+}
+
 /// A turn of `r` ended with steps newly finished: start the project's build and tests in
 /// its copy, the steps held « doing » until they end. None: nothing to run (no new step,
 /// not a code project, no command found, or an AI kept in a sandbox).
@@ -2111,7 +2215,12 @@ fn start_check(
         return None;
     }
     let dir = std::path::PathBuf::from(&r.worktree);
-    let plan = crate::verify::plan(&dir);
+    let mut plan = crate::verify::plan(&dir);
+    // The build folder the session itself builds in: nothing compiled twice.
+    plan.env = crate::cargo_share::vars(r.agent, &r.root, &r.worktree);
+    let head = crate::auto::head_of(&r.worktree);
+    let changed = crate::auto::changed_since(&r.worktree, &r.verified_at);
+    crate::verify::narrow(&dir, &mut plan, changed.as_deref());
     if plan.checks.is_empty() {
         r.checked.extend(steps.iter().map(|(id, _)| id.clone()));
         if !plan.skipped.is_empty() {
@@ -2125,16 +2234,31 @@ fn start_check(
     }
     hold_for_check(pr, &steps, &holder_of(r.agent, &crate::store::computer_id()));
     page.touch();
-    r.last_line = crate::trf!(
-        "Vérification avant de terminer l'étape : {}…",
-        "Checking before the step is done: {}…",
-        crate::verify::labels(&plan.checks)
-    );
+    r.last_line = checking_text(&crate::verify::labels(&plan.checks), false);
+    let labels = crate::verify::labels(&plan.checks);
     let ctx = ctx.clone();
     Some(Verification {
         job: crate::verify::Job::start(dir, plan, move || ctx.request_repaint()),
         steps,
+        labels,
+        queued: false,
+        head,
     })
+}
+
+/// The card's line while the checks run, or wait for another Cargo to be done.
+fn checking_text(labels: &str, queued: bool) -> String {
+    if queued {
+        crate::trf!(
+            "Vérification en attente : une autre compilation occupe le dossier de Cargo ({labels})…",
+            "Check waiting: another build is using Cargo's folder ({labels})…"
+        )
+    } else {
+        crate::trf!(
+            "Vérification avant de terminer l'étape : {labels}…",
+            "Checking before the step is done: {labels}…"
+        )
+    }
 }
 
 /// What came of a check (`end_check`).
@@ -2252,6 +2376,14 @@ fn end_check(
         )
         .to_string(),
     };
+    // Passed: the next checks only look at what changes from here. After a failure, or
+    // when nothing ran, what changed is still to be tested.
+    if outcome
+        .as_ref()
+        .is_some_and(|o| o.failed.is_none() && !o.passed.is_empty())
+    {
+        r.verified_at = check.head;
+    }
     let line = check_line(&check.steps, &result);
     let failed = outcome.and_then(|o| o.failed);
     let record = match &failed {
