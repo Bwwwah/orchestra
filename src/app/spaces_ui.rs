@@ -400,6 +400,7 @@ impl NotesApp {
             ui.close();
         }
         ui.data_mut(|d| d.insert_temp(jkey, link));
+        self.lan_section(ui, &t);
         ui.add_space(GROUP_GAP);
         submenu_row(ui, crate::tr!("Cet espace", "This space"), |ui| {
             self.this_space_menu(ui)

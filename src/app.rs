@@ -119,6 +119,8 @@ pub struct NotesApp {
     team_admin: Option<crate::team::AdminView>,
     /// The invitation just made, while its window is open (invite_ui.rs).
     invite_card: Option<invite_ui::InviteCard>,
+    /// The search for the local network's spaces, while the spaces menu is open (lan_ui.rs).
+    lan: Option<lan_ui::LanSearch>,
     /// The team space's server, while the app runs it (host_ui.rs).
     server: Option<crate::team::Server>,
     tabs: Vec<Tab>,
@@ -269,6 +271,7 @@ impl NotesApp {
             admin_open: false,
             team_admin: None,
             invite_card: None,
+            lan: None,
             server: None,
             tabs: vec![],
             active_tab: 0,
@@ -1893,6 +1896,7 @@ impl eframe::App for NotesApp {
         self.page_versions_window(&ctx);
         self.team_admin_window(&ctx);
         self.invite_card_window(&ctx);
+        self.lan_tick();
         let had_actions = !actions.is_empty();
         // Starting a session needs the context (its terminal, its repaints): done here.
         let launches: Vec<(String, Option<String>)> = actions
@@ -3246,6 +3250,7 @@ mod craft_ui;
 mod first_run;
 mod host_ui;
 mod invite_ui;
+mod lan_ui;
 mod live_ui;
 mod members_ui;
 mod notices;
