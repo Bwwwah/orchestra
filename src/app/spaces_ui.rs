@@ -203,6 +203,56 @@ impl Reach {
     }
 }
 
+/// What the line at the top of `page` reminds: that the space's members see it. None for a
+/// page that stays on this computer. As in `reach`: all of a team space, and elsewhere the
+/// shared projects and what is under them, once a way of sharing is set up. Nothing for a
+/// reader of a team space: what they write there doesn't leave this computer.
+fn members_notice(ws: &Workspace, page: &str, role: &str) -> Option<&'static str> {
+    if ws.whole_shared {
+        return (role != "reader").then(|| {
+            crate::tr!(
+                "Espace partagé : cette page est visible par ses membres.",
+                "Shared space: its members see this page."
+            )
+        });
+    }
+    let shared = ws.settings.collab.connector != ConnectorKind::None
+        && ws.path_of(page).iter().any(|id| {
+            ws.page(id)
+                .is_some_and(|p| p.project.as_ref().is_some_and(|x| x.shared))
+        });
+    shared.then(|| {
+        crate::tr!(
+            "Projet partagé : cette page est visible par ses membres.",
+            "Shared project: its members see this page."
+        )
+    })
+}
+
+/// The reminder's line: the people icon then `text`, in the blue of the « Shared » badge,
+/// level with the top bar's breadcrumb. It wraps in a narrow window.
+fn notice_line(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 18,
+            right: 12,
+            top: 2,
+            bottom: 2,
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (icon, _) =
+                    ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                super::icons::paint(ui.painter(), icon, Icon::People, super::style::BLUE);
+                ui.add(
+                    egui::Label::new(RichText::new(text).size(12.5).color(super::style::BLUE))
+                        .wrap(),
+                );
+            });
+        });
+}
+
 /// A space in the switcher's menu: a menu row with its name, cut short if needed, then its
 /// badge, left of the tick's place so that all the badges line up.
 fn space_row(
@@ -312,6 +362,21 @@ impl NotesApp {
             let names: Vec<&str> = self.peers.keys().map(String::as_str).collect();
             line.on_hover_text(names.join("\n"));
         }
+    }
+
+    /// Under the page's top bar, outside what scrolls: the reminder that others see this
+    /// page. Nothing on a page that stays on this computer.
+    pub(super) fn page_members_notice(&self, ui: &mut egui::Ui, page: &str) {
+        // The role is only read in a team space: the list of spaces is a file.
+        let role = if self.ws.whole_shared {
+            space::current().role
+        } else {
+            String::new()
+        };
+        let Some(text) = members_notice(&self.ws, page, &role) else {
+            return;
+        };
+        notice_line(ui, text);
     }
 
     /// Why the space can't be changed right now (an AI or a terminal at work), if so.
@@ -1276,6 +1341,35 @@ mod tests {
         // Shared, but no way to reach anyone was set up.
         ws.settings.collab.connector = ConnectorKind::None;
         assert_eq!(reach(mine, Some(&ws)), Reach::Private);
+    }
+
+    #[test]
+    fn only_a_page_others_see_says_so() {
+        let mut ws = Workspace::default();
+        let project = ws.create_page("Projet", None);
+        ws.page_mut(&project).unwrap().project = Some(Default::default());
+        let under = ws.create_page("Notes", Some(project.clone()));
+        let apart = ws.create_page("Journal", None);
+        ws.settings.collab.connector = ConnectorKind::Live;
+        assert_eq!(members_notice(&ws, &project, ""), None);
+        ws.page_mut(&project)
+            .unwrap()
+            .project
+            .as_mut()
+            .unwrap()
+            .shared = true;
+        assert!(members_notice(&ws, &project, "").is_some());
+        assert!(members_notice(&ws, &under, "").is_some());
+        assert_eq!(members_notice(&ws, &apart, ""), None);
+        // Shared, but no way to reach anyone was set up.
+        ws.settings.collab.connector = ConnectorKind::None;
+        assert_eq!(members_notice(&ws, &under, ""), None);
+
+        // A team space: every page, except what a reader sees.
+        ws.whole_shared = true;
+        assert!(members_notice(&ws, &apart, "admin").is_some());
+        assert!(members_notice(&ws, &apart, "member").is_some());
+        assert_eq!(members_notice(&ws, &apart, "reader"), None);
     }
 
     #[test]
