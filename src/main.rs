@@ -32,6 +32,7 @@ mod live;
 mod mcp;
 mod mentions;
 mod model;
+mod netdiag;
 mod opener;
 mod previews;
 mod proc;

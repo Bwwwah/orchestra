@@ -26,6 +26,7 @@
 
 use crate::live::{self, LiveMsg, Status};
 use crate::model::{ChatMsg, Page};
+use crate::netdiag::{self, Target};
 use crate::project::ProjectMember;
 use crate::space::AiRule;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -1837,8 +1838,11 @@ pub fn connect(
                         st.error = Some(reason.clone());
                     }
                     if news {
-                        let _ = tx.send(LiveMsg::Disconnected {
-                            reason: reason.clone(),
+                        let reason = reason.clone();
+                        let _ = tx.send(if was_in || refused {
+                            LiveMsg::Disconnected { reason }
+                        } else {
+                            LiveMsg::Unreachable { reason }
                         });
                         wake();
                     }
@@ -1880,24 +1884,26 @@ struct Session<'a> {
 impl Session<'_> {
     /// Err((why, refused by the server: no new attempt)).
     fn run(&mut self) -> Result<(), (String, bool)> {
-        let net = |e: String| {
-            (
-                crate::trf!("connexion impossible : {e}", "connection failed: {e}"),
-                false,
-            )
-        };
         let (host, port, tls) = endpoint(self.url).ok_or_else(|| {
             (
                 crate::tr!("adresse invalide", "invalid address").to_string(),
                 true,
             )
         })?;
+        // Once connected: whatever fails, the other end didn't answer as a team server.
+        let net = |e: String| {
+            (
+                netdiag::greeting(Target::Team, &host, port, None, &e),
+                false,
+            )
+        };
         // Each address the name gives, in turn (« localhost »: IPv6 first, the server may
-        // listen on IPv4 only).
-        let addrs: Vec<_> = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))
-            .map_err(|e| net(e.to_string()))?
+        // listen on IPv4 only, whose failure is then the one to explain).
+        let mut addrs: Vec<_> = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))
+            .map_err(|e| (netdiag::lookup(&host, &e.to_string()), false))?
             .collect();
-        let mut last = crate::tr!("adresse introuvable", "address not found").to_string();
+        addrs.sort_by_key(|a| a.is_ipv6());
+        let mut failed = None;
         let mut tcp = None;
         for a in &addrs {
             match TcpStream::connect_timeout(a, Duration::from_secs(5)) {
@@ -1905,10 +1911,18 @@ impl Session<'_> {
                     tcp = Some(s);
                     break;
                 }
-                Err(e) => last = e.to_string(),
+                Err(e) => {
+                    failed.get_or_insert((a.ip(), e));
+                }
             }
         }
-        let tcp = tcp.ok_or_else(|| net(last))?;
+        let tcp = tcp.ok_or_else(|| {
+            let why = match &failed {
+                Some((ip, e)) => netdiag::connect(Target::Team, &host, port, Some(*ip), e),
+                None => netdiag::lookup(&host, crate::tr!("aucune adresse", "no address")),
+            };
+            (why, false)
+        })?;
         let _ = tcp.set_nodelay(true);
         let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));

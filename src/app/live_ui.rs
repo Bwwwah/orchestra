@@ -258,6 +258,14 @@ impl NotesApp {
                         ));
                     }
                 }
+                // An error: the popup stays long enough to be read, and the inbox keeps it.
+                LiveMsg::Unreachable { reason } => {
+                    self.peers.clear();
+                    self.fail(crate::trf!(
+                        "Connexion impossible. {reason}\nNouvel essai toutes les 3 secondes.",
+                        "Couldn't connect. {reason}\nTrying again every 3 seconds."
+                    ));
+                }
                 LiveMsg::Pages { pages, deleted } => {
                     merged_any |= self.merge_remote(pages, deleted);
                 }
