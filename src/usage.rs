@@ -1408,6 +1408,105 @@ fn only_our_status_line_is_given_back() {
     assert_eq!(v["statusLine"]["command"], "~/bin/autre.sh");
 }
 
+// The person's own status line runs the way Claude Code would run it without us (as read in
+// Claude Code 2.1.333): `sh -c`; on Windows Git Bash when it finds it, else PowerShell.
+
+/// Where Claude Code looks for Git Bash on Windows, in its order: `CLAUDE_CODE_GIT_BASH_PATH`
+/// (`wanted`) when it is a bash or sh that exists, the usual installs, then the one next to
+/// the `git` of the PATH (`<Git>/cmd/git.exe` gives `<Git>/bin/bash.exe`). Never a `bash` of
+/// the PATH: on Windows it may be WSL's.
+fn git_bash(wanted: Option<PathBuf>, git: Option<PathBuf>, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let wanted = wanted.filter(|p| {
+        let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        matches!(name.as_deref(), Some("bash.exe" | "sh.exe" | "bash" | "sh")) && p.is_absolute() && exists(p)
+    });
+    wanted.or_else(|| {
+        [r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files (x86)\Git\bin\bash.exe"]
+            .into_iter()
+            .map(PathBuf::from)
+            .chain(git.and_then(|g| Some(g.parent()?.parent()?.join("bin").join("bash.exe"))))
+            .find(|p| exists(p))
+    })
+}
+
+/// With Git Bash, Claude Code puts `bash` before a command whose program is a `.sh` script.
+fn for_git_bash(cmd: &str) -> String {
+    let mut program = String::new();
+    let mut chars = cmd.trim().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' | '\'' => program.extend(chars.by_ref().take_while(|x| *x != c)),
+            '\\' => program.push(chars.next().unwrap_or(c)),
+            c if c.is_whitespace() => break,
+            c => program.push(c),
+        }
+    }
+    if program.ends_with(".sh") {
+        format!("bash {cmd}")
+    } else {
+        cmd.to_string()
+    }
+}
+
+/// The program and arguments that run the person's status line `cmd` on this computer.
+fn previous_shell(cmd: &str) -> (PathBuf, Vec<String>) {
+    if !cfg!(windows) {
+        return ("sh".into(), vec!["-c".into(), cmd.into()]);
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    let bash = git_bash(
+        std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").map(PathBuf::from),
+        crate::sync::which("git", &path),
+        |p| p.is_file(),
+    );
+    if let Some(bash) = bash {
+        return (bash, vec!["-c".into(), for_git_bash(cmd)]);
+    }
+    let powershell = crate::sync::which("pwsh", &path).unwrap_or_else(|| "powershell".into());
+    let args = ["-NoProfile", "-NonInteractive", "-Command", cmd];
+    (powershell, args.map(String::from).to_vec())
+}
+
+#[test]
+fn git_bash_is_found_as_claude_code_finds_it() {
+    let usual = PathBuf::from(r"C:\Program Files\Git\bin\bash.exe");
+    let wanted = PathBuf::from("/outils/Git/bin/Bash.exe");
+    let git = PathBuf::from("/d/Git/cmd/git.exe");
+    let beside = PathBuf::from("/d/Git/bin/bash.exe");
+    let all = [usual.clone(), wanted.clone(), beside.clone()];
+    let there = |p: &Path| all.iter().any(|x| x == p);
+    // The one asked for, then the usual install, then the one next to git.
+    assert_eq!(git_bash(Some(wanted.clone()), Some(git.clone()), there), Some(wanted));
+    assert_eq!(git_bash(None, Some(git.clone()), there), Some(usual));
+    assert_eq!(git_bash(None, Some(git.clone()), |p| p == beside), Some(beside.clone()));
+    // Asked for but missing, relative or not a shell: looked for as if nothing was asked.
+    for wrong in ["/nulle/part/bash.exe", "bash.exe", "/outils/Git/git-bash.exe"] {
+        let found = git_bash(Some(wrong.into()), Some(git.clone()), |p| p == beside || !p.is_absolute());
+        assert_ne!(found, Some(PathBuf::from(wrong)), "{wrong}");
+    }
+    assert_eq!(git_bash(None, Some(git), |_| false), None);
+    assert_eq!(git_bash(None, None, |_| false), None);
+}
+
+#[test]
+fn a_status_line_script_is_given_to_bash() {
+    for script in ["~/.claude/ligne.sh", "\"C:/Mes outils/ligne.sh\" --court", r"/c/Mes\ outils/ligne.sh"] {
+        assert_eq!(for_git_bash(script), format!("bash {script}"));
+    }
+    for other in ["bash ~/ligne.sh", "node ligne.js", "jq -r .model.id", "cat notes.sh", ""] {
+        assert_eq!(for_git_bash(other), other);
+    }
+}
+
+/// The shell picked on this computer runs a command (on the Windows CI, Git Bash).
+#[test]
+fn the_previous_status_line_runs() {
+    let (program, args) = previous_shell("echo ancienne ligne");
+    let out = crate::proc::command(program).args(args).output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ancienne"));
+}
+
 /// Windows without Git Bash: the real `orchestra.exe` started by PowerShell alone, in both
 /// forms of the command, gets the JSON on its input, keeps the figures and shows its line.
 /// Ignored by default: it needs the program (`cargo build` first); the Windows CI runs it.
@@ -1495,13 +1594,9 @@ pub fn statusline_main() {
     if let Ok(prev) = std::fs::read_to_string(previous_file())
         && !prev.trim().is_empty()
     {
-        let shell = if cfg!(windows) {
-            ("cmd", "/C")
-        } else {
-            ("sh", "-c")
-        };
-        if let Ok(mut child) = crate::proc::command(shell.0)
-            .args([shell.1, prev.trim()])
+        let (shell, args) = previous_shell(prev.trim());
+        if let Ok(mut child) = crate::proc::command(shell)
+            .args(args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::inherit())
             .spawn()
