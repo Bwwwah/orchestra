@@ -1209,6 +1209,9 @@ pub(super) struct Cx<'a> {
     /// Who else is in this (shared) project right now, and whether their AI is at work.
     pub peers: Vec<(String, bool)>,
     pub vers: &'a mut super::versions::Versions,
+    /// The agent chosen in Settings › IA for small tasks (commit messages, release notes);
+    /// None: automatic.
+    pub small_tasks: Option<crate::sessions::Tool>,
     /// "Nouvelle session" buttons: the plugged AIs that run in a terminal, then the shell.
     pub launchers: Vec<(&'static str, Option<&'static str>, Color32)>,
     /// The AI filling the cards, proposing steps.
@@ -1357,7 +1360,7 @@ fn draw_card(ui: &mut egui::Ui, cx: &mut Cx, k: CardKind, extra: f32) -> f32 {
         }
         CardKind::Versions => {
             let folder = cx.pr.folder.trim().to_string();
-            let prefer = cx.live.first().map(|s| s.tool);
+            let prefer = cx.small_tasks.or(cx.live.first().map(|s| s.tool));
             let title = cx.title.clone();
             super::versions::versions_card(
                 ui, cx.vers, cx.page_id, &folder, &title, prefer, cx.t, extra,
@@ -3580,6 +3583,7 @@ mod new_step_field_tests {
                     can_launch: true,
                     peers: vec![],
                     vers: &mut s.vers,
+                    small_tasks: None,
                     launchers: vec![],
                     ai: &mut s.ai,
                     questions: &[],

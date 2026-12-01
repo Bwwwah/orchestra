@@ -522,6 +522,15 @@ fn keys(ui: &mut egui::Ui, combo: &str, t: &Tone, l: &Look) {
     }
 }
 
+/// The choices of « AI for small tasks » as (`Settings::small_tasks_ai`, label), automatic
+/// first.
+fn small_tasks_choices() -> Vec<(&'static str, &'static str)> {
+    use crate::sessions::Tool;
+    std::iter::once(("", crate::tr!("Automatique", "Automatic")))
+        .chain([Tool::ClaudeCode, Tool::Codex].map(|tool| (tool.name(), tool.label())))
+        .collect()
+}
+
 // ---------------------------------------------------------------- the window
 
 impl NotesApp {
@@ -1741,6 +1750,33 @@ impl NotesApp {
         }
     }
 
+    /// Which AI does the small tasks: Orchestra's own choice, or one the person names.
+    fn small_tasks_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        section(ui, crate::tr!("Petites tâches", "Small tasks"), t, l);
+        let choices = small_tasks_choices();
+        let labels: Vec<&str> = choices.iter().map(|(_, label)| *label).collect();
+        // An id this version doesn't know reads as automatic, and stays until another choice.
+        let current = choices
+            .iter()
+            .position(|(id, _)| *id == self.ws.settings.small_tasks_ai)
+            .unwrap_or(0);
+        let mut picked = None;
+        row(
+            ui,
+            crate::tr!("IA pour les petites tâches", "AI for small tasks"),
+            crate::tr!(
+                "Pour les messages de commit, les notes de version et le découpage d'un texte en tâches ; passe avant le modèle choisi plus haut pour ce découpage. Automatique : Orchestra choisit parmi les IA trouvées sur cet ordinateur. Une IA choisie mais absente : une autre répond.",
+                "For commit messages, release notes and splitting a text into tasks; for that splitting, it goes before the model chosen above. Automatic: Orchestra picks among the AIs found on this computer. A chosen AI that isn't there: another one answers."
+            ),
+            t,
+            |ui| picked = dropdown(ui, "small-tasks-ai", &labels, current, t, l),
+        );
+        if let Some(i) = picked {
+            self.ws.settings.small_tasks_ai = choices[i].0.to_string();
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+    }
+
     /// The API key of a model's service: typed once, then kept out of sight in the Keychain.
     fn model_key_row(
         &mut self,
@@ -1981,6 +2017,7 @@ impl NotesApp {
             },
         );
         self.text_model_settings(ui, t, l);
+        self.small_tasks_settings(ui, t, l);
         self.session_settings(ui, t, l);
         // Subscription or API key, for each AI that bills by key.
         section(ui, crate::tr!("Abonnement ou clé API", "Subscription or API key"), t, l);
@@ -2528,6 +2565,25 @@ mod danger_zone_tests {
         type_in(&mut h, "Projet X");
         press(&mut h, "Oui");
         assert_eq!((h.state().armed.clone(), h.state().done), (None, 1));
+    }
+}
+
+#[cfg(test)]
+mod small_tasks_tests {
+    use crate::model::Settings;
+
+    #[test]
+    fn automatic_is_the_default_and_a_choice_is_kept() {
+        let choices = super::small_tasks_choices();
+        let ids: Vec<&str> = choices.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["", "claude-code", "codex"]);
+        // A file from before this setting: automatic, and nothing new written for it.
+        let mut s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.small_tasks_ai, choices[0].0);
+        assert!(!serde_json::to_string(&s).unwrap().contains("small_tasks_ai"));
+        s.small_tasks_ai = "codex".into();
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.small_tasks_ai, "codex");
     }
 }
 

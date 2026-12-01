@@ -197,6 +197,32 @@ mod tests {
         assert!(who(&[], None).unwrap_err().contains("Codex"));
     }
 
+    /// The « AI for small tasks » setting decides who answers: it goes before the caller's
+    /// own preference, automatic leaves that preference, and an absent AI lets another answer.
+    #[test]
+    fn the_ai_chosen_for_small_tasks_answers() {
+        use crate::model::Settings;
+        use crate::sessions::Tool;
+        let all = [fake("claude-code", Ok("a")), fake("codex", Ok("b"))];
+        let asked = |choice: &str, prefer: Option<Tool>, providers: &[Fake]| {
+            let s = Settings {
+                small_tasks_ai: choice.into(),
+                ..Settings::default()
+            };
+            who(providers, s.small_tasks_agent(prefer).map(Tool::name))
+        };
+        assert_eq!(asked("codex", Some(Tool::ClaudeCode), &all), ok("codex", "b"));
+        assert_eq!(asked("codex", None, &all), ok("codex", "b"));
+        assert_eq!(asked("claude-code", Some(Tool::Codex), &all), ok("claude-code", "a"));
+        assert_eq!(asked("", Some(Tool::Codex), &all), ok("codex", "b"));
+        assert_eq!(asked("", None, &all), ok("claude-code", "a"));
+        // Unknown to this version: automatic.
+        assert_eq!(asked("autre", Some(Tool::Codex), &all), ok("codex", "b"));
+        // Codex chosen but not installed: Claude Code answers.
+        let only_claude = [fake("claude-code", Ok("a"))];
+        assert_eq!(asked("codex", None, &only_claude), ok("claude-code", "a"));
+    }
+
     #[test]
     fn codex_answers_when_claude_code_cannot_sign_in() {
         let all = [fake("claude-code", Err(AUTH_ERROR)), fake("codex", Ok("b"))];
