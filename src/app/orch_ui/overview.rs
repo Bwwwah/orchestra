@@ -1057,7 +1057,7 @@ impl NotesApp {
                     week_full: f
                         .week
                         .is_some_and(|w| crate::usage::near_reserve(w, o.week_limit_of(a), 0.0)),
-                    models: crate::catalog::choosable(a),
+                    models: crate::catalog::available(a),
                 }
             })
             .collect();

@@ -9,7 +9,8 @@
 //! - Codex: `$CODEX_HOME/models_cache.json` (the models of the account, fetched by Codex).
 //!
 //! Claude Code and Gemini CLI keep none: their names are the ones their `--model` option takes,
-//! written here (`builtin`). The same goes for Codex and Vibe while their list isn't there yet.
+//! written here (`builtin`). The same goes for Codex while its list isn't there yet; Vibe
+//! then has none, and keeps the person's default model.
 
 // Some of it is only read by the tests until the next steps (display, imposed models).
 #![allow(dead_code)]
@@ -132,7 +133,8 @@ impl ModelInfo {
 }
 
 /// The names written in Orchestra, when the AI keeps no list on this computer. Claude Code's
-/// aliases follow the latest model of each family.
+/// aliases follow the latest model of each family. None for Vibe: without a list of its own,
+/// a name written here would only replace the person's default model.
 pub fn builtin(agent: Agent) -> Vec<ModelInfo> {
     let list: &[(&str, &str)] = match agent {
         Agent::ClaudeCode => &[
@@ -145,8 +147,7 @@ pub fn builtin(agent: Agent) -> Vec<ModelInfo> {
             ("gemini-2.5-pro", "Gemini 2.5 Pro"),
             ("gemini-2.5-flash", "Gemini 2.5 Flash"),
         ],
-        // Vibe's own default, the one of its settings when the person changed nothing.
-        Agent::Vibe => &[("mistral-medium-latest", "Mistral Medium")],
+        Agent::Vibe => &[],
     };
     list.iter()
         .map(|(id, label)| ModelInfo::new(id, label))
@@ -154,7 +155,8 @@ pub fn builtin(agent: Agent) -> Vec<ModelInfo> {
 }
 
 /// The models `agent` can be started with on this computer: its own list when it keeps one,
-/// else the names written in Orchestra.
+/// else the names written in Orchestra. Empty for Vibe without a list of its own, or whose
+/// every model is hidden: it is then left to the person's default.
 pub fn available(agent: Agent) -> Vec<ModelInfo> {
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
     let found = match agent {
@@ -164,22 +166,14 @@ pub fn available(agent: Agent) -> Vec<ModelInfo> {
                 .parent()
                 .map(PathBuf::from)
                 .unwrap_or_default();
-            let catalog = vibe_catalog(&read(dir.join("model_catalog_cache.json")));
-            let from_catalog = !catalog.is_empty();
-            let list = vibe_current(
-                catalog,
+            vibe_current(
+                vibe_catalog(&read(dir.join("model_catalog_cache.json"))),
                 &vibe_hidden(&[
                     read(dir.join("experiment_eval_cache.json")),
                     read(dir.join("experiment_held_eval_cache.json")),
                 ]),
                 vibe_config_models(&read(crate::setup::vibe_config())),
-            );
-            // A catalog whose every model is hidden or out of the plan: not the names written
-            // in Orchestra, which Vibe would refuse just as well.
-            if from_catalog && list.is_empty() {
-                return list;
-            }
-            list
+            )
         }
         Agent::ClaudeCode | Agent::Antigravity => Vec::new(),
     };
@@ -305,7 +299,7 @@ fn vibe_current(catalog: Vec<ModelInfo>, hidden: &[String], own: Vec<ModelInfo>)
 }
 
 /// Whether `agent` may be given `model` (empty: its default, always fine). Vibe only takes a
-/// model of `list`, its current one (`choosable`: empty without a list of its own). The other
+/// model of `list`, its current one (`available`: empty without a list of its own). The other
 /// AIs may be given a name no list knows yet.
 fn offered(agent: Agent, model: &str, list: &[ModelInfo]) -> bool {
     let model = model.trim();
@@ -315,7 +309,7 @@ fn offered(agent: Agent, model: &str, list: &[ModelInfo]) -> bool {
 /// `model` when `agent` may still be given it, else empty: a session started again must not
 /// pass Vibe the model first chosen once it has left Vibe's list.
 pub fn still_offered(agent: Agent, model: &str) -> &str {
-    if agent != Agent::Vibe || offered(agent, model, &choosable(agent)) {
+    if agent != Agent::Vibe || offered(agent, model, &available(agent)) {
         model
     } else {
         ""
@@ -595,17 +589,6 @@ pub fn strong(models: &[ModelInfo]) -> Option<&ModelInfo> {
         })
 }
 
-/// The models Orchestra may choose from for `agent`. Vibe without a list of its own on this
-/// computer gives none: the written name would only replace the person's own setting.
-pub fn choosable(agent: Agent) -> Vec<ModelInfo> {
-    let list = available(agent);
-    if agent == Agent::Vibe && list == builtin(agent) {
-        Vec::new()
-    } else {
-        list
-    }
-}
-
 /// Whether the AI takes a thinking level when started alone: Claude Code through `--effort`,
 /// Codex through `-c model_reasoning_effort=…`. Gemini CLI and Mistral Vibe have no such
 /// option, so the saving slider only acts on them through the choice of model.
@@ -641,10 +624,7 @@ pub fn imposed_from(
                 .any(|(x, ms)| *x == a && ms.iter().any(|m| m.id == name))
         };
         if agent == Agent::Vibe {
-            // The names written in Orchestra are no list of Vibe's (see `choosable`).
-            return lists.iter().any(|(a, ms)| {
-                *a == agent && *ms != builtin(agent) && offered(agent, name, ms)
-            });
+            return lists.iter().any(|(a, ms)| *a == agent && offered(agent, name, ms));
         }
         has(agent) || !Agent::ALL.iter().any(|&a| a != agent && has(a))
     };
@@ -929,16 +909,15 @@ mod tests {
     }
 
     #[test]
-    fn every_ai_has_models_and_the_written_ones_match_the_session_card() {
+    fn the_written_models_match_the_session_card_and_vibe_has_none() {
         for a in Agent::ALL {
             let b = builtin(a);
-            assert!(!b.is_empty(), "{a:?}");
+            // Vibe: no name written, so that without its own list the person's default stays.
+            assert_eq!(b.is_empty(), a == Agent::Vibe, "{a:?}");
             assert!(b.iter().all(|m| plain(&m.id) && !m.label.is_empty()));
             // The « Sessions IA » card offers the same names (Vibe: none, it has no --model).
-            if a != Agent::Vibe {
-                let ids: Vec<&str> = b.iter().map(|m| m.id.as_str()).collect();
-                assert_eq!(ids, a.ai().models(), "{a:?}");
-            }
+            let ids: Vec<&str> = b.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(ids, a.ai().models(), "{a:?}");
         }
     }
 
@@ -1216,11 +1195,10 @@ mod tests {
         assert_eq!(got("local", ""), Some("local".to_string()));
         assert_eq!(got("devstral", "local"), Some("local".to_string()));
         assert_eq!(got("mistral-next", "devstral"), None);
-        // Without a list of its own, no name at all, not even the one written in Orchestra.
-        for ms in [builtin(Agent::Vibe), Vec::new()] {
-            let lists = [(Agent::Vibe, ms)];
-            assert_eq!(imposed_from("mistral-medium-latest", "", Agent::Vibe, &lists), None);
-        }
+        // Without a list of its own, no name at all: the person's default model stays.
+        let empty = [(Agent::Vibe, builtin(Agent::Vibe))];
+        assert_eq!(imposed_from("mistral-medium-latest", "", Agent::Vibe, &empty), None);
+        assert!(choose(&empty, Tier::Mid).is_none());
         // A restart: the same rule; the other AIs keep a name no list knows.
         assert!(offered(Agent::Vibe, " local ", &list) && offered(Agent::Vibe, "", &[]));
         assert!(!offered(Agent::Vibe, "devstral", &list) && !offered(Agent::Vibe, "local", &[]));

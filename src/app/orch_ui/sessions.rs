@@ -352,7 +352,7 @@ impl NotesApp {
             (Some(i.model.clone()), i.reason.clone())
         } else if model.trim().is_empty() {
             match crate::catalog::choose(
-                &[(agent, crate::catalog::choosable(agent))],
+                &[(agent, crate::catalog::available(agent))],
                 difficulty.tier,
             ) {
                 Some(c) => (Some(c.model.id), c.reason),
