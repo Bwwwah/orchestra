@@ -332,10 +332,12 @@ impl NotesApp {
             crate::model::now_ms(),
         )
         .with_saving(pr.launch.as_ref().map(|l| l.saving).unwrap_or_default(), fix);
-        // A restart keeps the model first chosen. Else the one the person imposed for the
-        // step taken first, or for the project. Else the cheapest able to do the step, among
-        // the models of the AI chosen in the card, whose limits were just checked. None found
-        // (Vibe without its own list): the AI's own default.
+        // A restart keeps the model first chosen (Vibe: only while its list still has it).
+        // Else the one the person imposed for the step taken first, or for the project. Else
+        // the cheapest able to do the step, among the models of the AI chosen in the card,
+        // whose limits were just checked. None found (Vibe without its own list): the AI's own
+        // default.
+        let model = crate::catalog::still_offered(agent, model);
         let imposed = if model.trim().is_empty() {
             crate::catalog::imposed(
                 &aim,

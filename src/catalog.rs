@@ -164,20 +164,16 @@ pub fn available(agent: Agent) -> Vec<ModelInfo> {
                 .parent()
                 .map(PathBuf::from)
                 .unwrap_or_default();
-            let mut list = vibe_catalog(&read(dir.join("model_catalog_cache.json")));
-            // What its experiments hide from this account: Vibe refuses to start a turn on
-            // it (« not available ») and runs another model.
-            let hidden = vibe_hidden(&[
-                read(dir.join("experiment_eval_cache.json")),
-                read(dir.join("experiment_held_eval_cache.json")),
-            ]);
-            let from_catalog = !list.is_empty();
-            list.retain(|m| !hidden.contains(&m.id));
-            for m in vibe_config_models(&read(crate::setup::vibe_config())) {
-                if !list.iter().any(|x| x.id == m.id) {
-                    list.push(m);
-                }
-            }
+            let catalog = vibe_catalog(&read(dir.join("model_catalog_cache.json")));
+            let from_catalog = !catalog.is_empty();
+            let list = vibe_current(
+                catalog,
+                &vibe_hidden(&[
+                    read(dir.join("experiment_eval_cache.json")),
+                    read(dir.join("experiment_held_eval_cache.json")),
+                ]),
+                vibe_config_models(&read(crate::setup::vibe_config())),
+            );
             // A catalog whose every model is hidden or out of the plan: not the names written
             // in Orchestra, which Vibe would refuse just as well.
             if from_catalog && list.is_empty() {
@@ -292,6 +288,38 @@ fn vibe_hidden(texts: &[String]) -> Vec<String> {
         .flatten()
         .filter_map(|h| h.as_str().map(str::to_string))
         .collect()
+}
+
+/// Vibe's current list: the models of its `catalog`, then those of its settings (`own`),
+/// less the `hidden` ones wherever they come from (its settings may still name them). Vibe
+/// refuses to start a turn on a hidden model (« not available ») and runs another one.
+fn vibe_current(catalog: Vec<ModelInfo>, hidden: &[String], own: Vec<ModelInfo>) -> Vec<ModelInfo> {
+    let mut list = catalog;
+    for m in own {
+        if !list.iter().any(|x| x.id == m.id) {
+            list.push(m);
+        }
+    }
+    list.retain(|m| !hidden.contains(&m.id));
+    list
+}
+
+/// Whether `agent` may be given `model` (empty: its default, always fine). Vibe only takes a
+/// model of `list`, its current one (`choosable`: empty without a list of its own). The other
+/// AIs may be given a name no list knows yet.
+fn offered(agent: Agent, model: &str, list: &[ModelInfo]) -> bool {
+    let model = model.trim();
+    agent != Agent::Vibe || model.is_empty() || list.iter().any(|m| m.id == model)
+}
+
+/// `model` when `agent` may still be given it, else empty: a session started again must not
+/// pass Vibe the model first chosen once it has left Vibe's list.
+pub fn still_offered(agent: Agent, model: &str) -> &str {
+    if agent != Agent::Vibe || offered(agent, model, &choosable(agent)) {
+        model
+    } else {
+        ""
+    }
 }
 
 /// The `[[models]]` of Vibe's `config.toml`, by their `alias` (the name `active_model` takes),
@@ -597,8 +625,9 @@ pub struct Imposed {
 /// The model the person imposed for the session about to start with `agent`: that of the
 /// step it takes first (`step_model`), else the project's (`project_model`). A name that
 /// another AI offers and `agent` doesn't is set aside (the AI would refuse it and the session
-/// stop at once); a name no list knows is kept, the person may know a newer one. `lists`:
-/// the models of each AI (`available`).
+/// stop at once); a name no list knows is kept, the person may know a newer one — except for
+/// Vibe, only given a model of its current list (`offered`). `lists`: the models of each AI
+/// (`available`).
 pub fn imposed_from(
     step_model: &str,
     project_model: &str,
@@ -611,6 +640,12 @@ pub fn imposed_from(
                 .iter()
                 .any(|(x, ms)| *x == a && ms.iter().any(|m| m.id == name))
         };
+        if agent == Agent::Vibe {
+            // The names written in Orchestra are no list of Vibe's (see `choosable`).
+            return lists.iter().any(|(a, ms)| {
+                *a == agent && *ms != builtin(agent) && offered(agent, name, ms)
+            });
+        }
         has(agent) || !Agent::ALL.iter().any(|&a| a != agent && has(a))
     };
     [
@@ -1162,6 +1197,35 @@ mod tests {
         // A name no list knows is kept (a newer model); one unsafe on a command line isn't.
         assert_eq!(got("claude-opus-9", "", cc).unwrap().model, "claude-opus-9");
         assert_eq!(got("opus; rm -rf ~", "sonnet", cc).unwrap().model, "sonnet");
+    }
+
+    #[test]
+    fn vibe_is_never_given_a_model_absent_from_its_current_list() {
+        let m = |id: &str| ModelInfo::new(id, id);
+        let ids = |l: &[ModelInfo]| l.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        // A hidden model doesn't come back through the person's settings.
+        let list = vibe_current(
+            vec![m("mistral-medium-latest"), m("devstral")],
+            &["devstral".to_string()],
+            vec![m("devstral"), m("local"), m("mistral-medium-latest")],
+        );
+        assert_eq!(ids(&list), ["mistral-medium-latest", "local"]);
+        // Imposed: only a listed name, for the step else for the project.
+        let lists = [(Agent::Vibe, list.clone())];
+        let got = |s: &str, p: &str| imposed_from(s, p, Agent::Vibe, &lists).map(|i| i.model);
+        assert_eq!(got("local", ""), Some("local".to_string()));
+        assert_eq!(got("devstral", "local"), Some("local".to_string()));
+        assert_eq!(got("mistral-next", "devstral"), None);
+        // Without a list of its own, no name at all, not even the one written in Orchestra.
+        for ms in [builtin(Agent::Vibe), Vec::new()] {
+            let lists = [(Agent::Vibe, ms)];
+            assert_eq!(imposed_from("mistral-medium-latest", "", Agent::Vibe, &lists), None);
+        }
+        // A restart: the same rule; the other AIs keep a name no list knows.
+        assert!(offered(Agent::Vibe, " local ", &list) && offered(Agent::Vibe, "", &[]));
+        assert!(!offered(Agent::Vibe, "devstral", &list) && !offered(Agent::Vibe, "local", &[]));
+        assert!(offered(Agent::ClaudeCode, "claude-opus-9", &[]));
+        assert_eq!(still_offered(Agent::Codex, "gpt-9"), "gpt-9");
     }
 
     #[test]
