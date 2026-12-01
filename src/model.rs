@@ -754,6 +754,10 @@ pub struct InboxMsg {
     /// act. Empty: never sorted (asked before, or the responder couldn't run).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub triage: String,
+    /// With `TRIAGE_CHOICE`: the options the responder found, each whole enough to be the
+    /// answer by itself, its recommendation first. The person picks one or writes their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 pub const TRIAGE_RUNNING: &str = "en_cours";

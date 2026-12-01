@@ -1104,17 +1104,56 @@ pub(super) fn answer_box(
             let mut draft = ui
                 .data(|d| d.get_temp::<String>(draft_id))
                 .unwrap_or_default();
+            // The responder's options: one picked with a click, sent whole, which the AI
+            // understands better than « B ». The field stays, to add to it or answer otherwise.
+            let pick_id = egui::Id::unique(("inbox-pick", &m.id));
+            let mut pick = ui
+                .data(|d| d.get_temp::<Option<usize>>(pick_id))
+                .flatten()
+                .filter(|i| *i < m.options.len());
+            if !m.options.is_empty() {
+                for (i, o) in m.options.iter().enumerate() {
+                    let mut label = egui::text::LayoutJob::default();
+                    label.append(
+                        o,
+                        0.0,
+                        egui::TextFormat::simple(FontId::proportional(13.5), t.text),
+                    );
+                    if i == 0 {
+                        label.append(
+                            crate::tr!("  recommandé", "  recommended"),
+                            0.0,
+                            egui::TextFormat::simple(
+                                FontId::proportional(11.5),
+                                super::projects::GREEN,
+                            ),
+                        );
+                    }
+                    if ui.radio(pick == Some(i), label).clicked() {
+                        pick = if pick == Some(i) { None } else { Some(i) };
+                    }
+                }
+                ui.add_space(4.0);
+            }
+            let hint = match (m.options.is_empty(), pick.is_some()) {
+                (true, _) => crate::tr!("Répondre à l'IA…", "Answer the AI…"),
+                (false, true) => crate::tr!(
+                    "Ajouter une précision (facultatif)…",
+                    "Add a detail (optional)…"
+                ),
+                (false, false) => crate::tr!("Ou répondre autrement…", "Or answer otherwise…"),
+            };
             let te = ui.add(
                 egui::TextEdit::multiline(&mut draft)
                     .desired_rows(2)
                     .desired_width(f32::INFINITY)
-                    .hint_text(crate::tr!("Répondre à l'IA…", "Answer the AI…")),
+                    .hint_text(hint),
             );
             let send_key = te.has_focus()
                 && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
             let mut send = false;
             ui.horizontal(|ui| {
-                let ok = !draft.trim().is_empty();
+                let ok = pick.is_some() || !draft.trim().is_empty();
                 send = ui
                     .add_enabled(ok, egui::Button::new(crate::tr!("Répondre", "Answer")))
                     .clicked()
@@ -1132,14 +1171,29 @@ pub(super) fn answer_box(
                 ui.label(RichText::new(hint).size(11.5).color(t.tertiary));
             });
             if send {
-                out = Some(crate::richtext::clean(draft.trim(), 4000));
+                let text = picked_answer(pick.and_then(|i| m.options.get(i)), &draft);
+                out = Some(crate::richtext::clean(&text, 4000));
                 draft.clear();
+                pick = None;
                 ui.data_mut(|d| d.insert_temp(edit_id, false));
             }
-            ui.data_mut(|d| d.insert_temp(draft_id, draft));
+            ui.data_mut(|d| {
+                d.insert_temp(draft_id, draft);
+                d.insert_temp(pick_id, pick);
+            });
         });
     });
     out
+}
+
+/// The answer sent: the option picked, whole, then what the person added; or only what
+/// they wrote.
+pub(super) fn picked_answer(option: Option<&String>, written: &str) -> String {
+    match (option, written.trim()) {
+        (Some(o), "") => o.trim().to_string(),
+        (Some(o), w) => format!("{}\n\n{w}", o.trim()),
+        (None, w) => w.to_string(),
+    }
 }
 
 /// Under an answer: where it goes. An answer reaches an AI through its project's state of

@@ -1539,3 +1539,15 @@ fn inbox_text_drops_markdown_marks() {
     let s = "### Fait\n- **une** chose\n\n\n### Reste\n- rien\n\n";
     assert_eq!(super::plain_text(s), "Fait\n- une chose\n\nReste\n- rien");
 }
+
+/// An option picked is sent whole, with what the person added after it.
+#[test]
+fn a_picked_option_is_sent_whole() {
+    let o = "Garder l'ancienne API jusqu'à la v1".to_string();
+    assert_eq!(super::picked_answer(Some(&o), "  "), o);
+    assert_eq!(
+        super::picked_answer(Some(&o), "et prévenir les clients"),
+        format!("{o}\n\net prévenir les clients")
+    );
+    assert_eq!(super::picked_answer(None, " B "), "B");
+}

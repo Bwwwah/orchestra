@@ -90,8 +90,46 @@ fn prompt(folder: &str, project: &str, question: &str) -> String {
          d'une ligne vide : c'est la seule partie visible tant que l'analyse est repliée ;\n\
          - puis des points courts (options, raisons), une idée par ligne, sans long paragraphe ;\n\
          - chaque commande à taper seule dans un bloc de code ;\n\
-         - ni titre ni tableau, une douzaine de lignes au plus."
+         - ni titre ni tableau, une douzaine de lignes au plus.\n\n\
+         Pour CHOIX seulement, termine par une ligne « OPTIONS: » suivie d'une option par ligne, \
+         chacune commençant par « - », ta recommandation en premier, de deux à cinq options. \
+         La personne en choisira une d'un clic et l'IA ne recevra que ce texte : chaque option \
+         est une phrase complète qui se comprend seule, sans lettre ni numéro ni renvoi \
+         (« Garder l'ancienne API jusqu'à la v1 », pas « Option A »)."
     )
+}
+
+/// The « OPTIONS: » block ending a choice: (the text before it, the options). No block,
+/// or fewer than two options: the text whole and none.
+pub fn split_options(text: &str) -> (String, Vec<String>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(i) = lines.iter().rposition(|l| {
+        l.trim()
+            .trim_matches(|c: char| c == '*' || c == '`')
+            .trim_end_matches(':')
+            .trim()
+            .eq_ignore_ascii_case("options")
+    }) else {
+        return (text.trim().to_string(), vec![]);
+    };
+    let options: Vec<String> = lines[i + 1..]
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            l.trim_start_matches(['-', '*', '•'])
+                .trim()
+                .chars()
+                .take(300)
+                .collect::<String>()
+        })
+        .filter(|l| !l.is_empty())
+        .take(5)
+        .collect();
+    if options.len() < 2 {
+        return (text.trim().to_string(), vec![]);
+    }
+    (lines[..i].join("\n").trim().to_string(), options)
 }
 
 /// The verdict line and the text after it. A reply without a readable verdict goes to the
@@ -186,7 +224,16 @@ pub fn run(id: Option<&str>) -> i32 {
                 Verdict::Action(t) => (TRIAGE_ACTION, t),
                 Verdict::Choice(t) | Verdict::Answered(t) => (TRIAGE_CHOICE, t),
             };
+            let (t, options) = split_options(&t);
             m.triage = kind.into();
+            m.options = if kind == TRIAGE_CHOICE {
+                options
+                    .iter()
+                    .map(|o| crate::richtext::clean(o, 300))
+                    .collect()
+            } else {
+                vec![]
+            };
             m.text = crate::richtext::clean(
                 &format!("{}\n\n{}\n{t}", m.text.trim(), model::ANALYSIS_MARK),
                 6000,
@@ -214,6 +261,27 @@ pub fn run(id: Option<&str>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_options_ending_a_choice_are_taken_apart() {
+        let (text, options) = split_options(
+            "Garder l'API.\n\n- A : simple\n- B : propre\n\n**OPTIONS:**\n- Garder l'ancienne API jusqu'à la v1\n* Passer tout de suite à la nouvelle API\n",
+        );
+        assert_eq!(text, "Garder l'API.\n\n- A : simple\n- B : propre");
+        assert_eq!(
+            options,
+            vec![
+                "Garder l'ancienne API jusqu'à la v1".to_string(),
+                "Passer tout de suite à la nouvelle API".to_string()
+            ]
+        );
+        // No block, or a single option: nothing to pick from.
+        assert_eq!(split_options("Fais X.").1, Vec::<String>::new());
+        assert_eq!(
+            split_options("Fais X.\nOPTIONS:\n- X").0,
+            "Fais X.\nOPTIONS:\n- X"
+        );
+    }
 
     #[test]
     fn the_verdict_is_read_from_the_first_line() {
