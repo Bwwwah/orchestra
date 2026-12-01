@@ -393,29 +393,86 @@ fn danger_button_if(ui: &mut egui::Ui, text: &str, ready: bool, t: &Tone) -> egu
     resp
 }
 
-/// A danger zone action: a first click on `label` arms it (`armed` keeps its `key`), then
-/// « Confirmer » or « Annuler » take its place. True on the confirming click only. One
-/// action is armed at a time, and closing the page disarms it.
-fn confirmed_button(
+/// A danger zone row for what reaches further than it looks: `label` arms it (`armed` keeps
+/// its `key`), then its `consequences` are listed under the row, with `confirm` and
+/// « Annuler » below them (so that a double click can't do it). True on the confirming click
+/// only. One action is armed at a time, and closing the page disarms it.
+#[allow(clippy::too_many_arguments)]
+fn explained_confirmation_row(
     ui: &mut egui::Ui,
     armed: &mut Option<String>,
     key: &str,
-    label: &str,
-    confirm: &str,
+    (title, desc): (&str, &str),
+    consequences: &[&str],
+    (label, confirm): (&str, &str),
     t: &Tone,
     l: &Look,
 ) -> bool {
-    if armed.as_deref() != Some(key) {
-        if danger_button(ui, label, t).clicked() {
+    let open = armed.as_deref() == Some(key);
+    let mut arming = false;
+    row(ui, title, desc, t, |ui| {
+        if !open && danger_button(ui, label, t).clicked() {
             *armed = Some(key.to_string());
+            arming = true;
         }
+    });
+    // The page scrolls down to what appears, once.
+    let reveal = egui::Id::unique(("reveal-confirmation", key));
+    if arming {
+        ui.data_mut(|d| d.insert_temp(reveal, true));
+        ui.ctx().request_repaint();
+    }
+    if !open {
         return false;
     }
-    let confirmed = danger_button(ui, confirm, t).clicked();
-    if cancel_button(ui, t, l) || confirmed {
-        *armed = None;
+    for line in consequences {
+        ui.add(egui::Label::new(RichText::new(format!("• {line}")).size(13.0).color(t.text)).wrap());
+        ui.add_space(4.0);
+    }
+    ui.add_space(4.0);
+    let mut confirmed = false;
+    let buttons = ui.horizontal_wrapped(|ui| {
+        confirmed = danger_button(ui, confirm, t).clicked();
+        if cancel_button(ui, t, l) || confirmed {
+            *armed = None;
+        }
+    });
+    ui.add_space(8.0);
+    if ui.data_mut(|d| d.remove_temp::<bool>(reveal)).is_some() {
+        buttons.response.scroll_to_me(None);
     }
     confirmed
+}
+
+/// What « Tout débrancher de cet ordinateur » does beyond the settings' page, told before the
+/// confirming click. `replug_at_start`: the AIs are plugged in again when Orchestra starts
+/// (« Au démarrage », see `setup::plug_all`).
+fn unplug_consequences(replug_at_start: bool) -> [&'static str; 4] {
+    [
+        crate::tr!(
+            "Toutes les IA installées sur cet ordinateur perdent le tableau de bord et les serveurs des apps Craft ajoutés par Orchestra, dans tous vos projets.",
+            "Every AI installed on this computer loses the dashboard and the Craft app servers Orchestra added, in all your projects."
+        ),
+        crate::tr!(
+            "Les sessions ouvertes dans vos terminaux ou dans les apps des IA n'auront plus ces outils une fois relancées. Les sessions autonomes lancées par Orchestra ont leur propre configuration du tableau de bord, qui n'est pas retirée.",
+            "The sessions open in your terminals or in the AIs' apps won't have these tools once restarted. The autonomous sessions Orchestra starts have their own dashboard configuration, which isn't removed."
+        ),
+        crate::tr!(
+            "L'usage de Claude Code n'est plus suivi : arrêtez d'abord ses sessions autonomes en cours, leurs limites ne seraient plus vérifiées. En lancer une nouvelle réactive le suivi.",
+            "Claude Code's usage is no longer tracked: first stop its running autonomous sessions, their limits would no longer be checked. Starting a new one turns tracking back on."
+        ),
+        if replug_at_start {
+            crate::tr!(
+                "Au prochain lancement d'Orchestra, les IA seront rebranchées (réglage « Au démarrage », onglet IA). Avant une désinstallation, ne le relancez pas.",
+                "The next time Orchestra starts, the AIs are plugged in again (“At startup” setting, AI tab). Before uninstalling, don't start it again."
+            )
+        } else {
+            crate::tr!(
+                "Les IA restent débranchées jusqu'à ce que vous les rebranchiez (onglet IA).",
+                "The AIs stay unplugged until you plug them in again (AI tab)."
+            )
+        },
+    ]
 }
 
 fn cancel_button(ui: &mut egui::Ui, t: &Tone, l: &Look) -> bool {
@@ -1200,39 +1257,38 @@ impl NotesApp {
     /// this undoes, first, what Orchestra set up outside its folder (Windows' uninstaller
     /// runs it by itself).
     fn uninstall_row(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        row(
+        if explained_confirmation_row(
             ui,
-            crate::tr!("Avant de désinstaller", "Before uninstalling"),
-            crate::tr!(
-                "Remet la ligne d'état de Claude Code comme avant et débranche Orchestra des IA, pour que rien ne tente de le relancer une fois supprimé. Vos pages restent dans le dossier des données.",
-                "Puts Claude Code's status line back as before and unplugs Orchestra from the AIs, so that nothing tries to start it once removed. Your pages stay in the data folder."
+            &mut self.danger_armed,
+            "unplug",
+            (
+                crate::tr!("Avant de désinstaller", "Before uninstalling"),
+                crate::tr!(
+                    "Remet la ligne d'état de Claude Code comme avant et débranche Orchestra des IA, pour que rien ne tente de le relancer une fois supprimé. Vos pages restent dans le dossier des données.",
+                    "Puts Claude Code's status line back as before and unplugs Orchestra from the AIs, so that nothing tries to start it once removed. Your pages stay in the data folder."
+                ),
+            ),
+            &unplug_consequences(!self.ws.settings.no_auto_mcp),
+            (
+                crate::tr!(
+                    "Tout débrancher de cet ordinateur…",
+                    "Unplug everything from this computer…"
+                ),
+                crate::tr!(
+                    "Confirmer : tout débrancher de cet ordinateur",
+                    "Confirm: unplug everything from this computer"
+                ),
             ),
             t,
-            |ui| {
-                if confirmed_button(
-                    ui,
-                    &mut self.danger_armed,
-                    "unplug",
-                    crate::tr!(
-                        "Tout débrancher de cet ordinateur…",
-                        "Unplug everything from this computer…"
-                    ),
-                    crate::tr!(
-                        "Confirmer : tout débrancher de cet ordinateur",
-                        "Confirm: unplug everything from this computer"
-                    ),
-                    t,
-                    l,
-                ) {
-                    // Runs the AIs' CLIs: off the UI thread, the result comes back as a message.
-                    let (done, c) = (self.uninstall_report.clone(), ui.ctx().clone());
-                    std::thread::spawn(move || {
-                        *done.lock_or_recover() = Some(crate::setup::clean_up_for_uninstall());
-                        c.request_repaint();
-                    });
-                }
-            },
-        );
+            l,
+        ) {
+            // Runs the AIs' CLIs: off the UI thread, the result comes back as a message.
+            let (done, c) = (self.uninstall_report.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                *done.lock_or_recover() = Some(crate::setup::clean_up_for_uninstall());
+                c.request_repaint();
+            });
+        }
     }
 
     /// « Changer de dossier »: pick another data folder, used from the next launch (see
@@ -2374,11 +2430,18 @@ mod danger_zone_tests {
                 let dark = ui.visuals().dark_mode;
                 let (t, l) = (tone(dark), look(dark));
                 danger_zone(ui, &t, |ui| {
-                    ui.horizontal(|ui| {
-                        if confirmed_button(ui, &mut s.armed, "a", "Effacer…", "Oui", &t, &l) {
-                            s.done += 1;
-                        }
-                    });
+                    if explained_confirmation_row(
+                        ui,
+                        &mut s.armed,
+                        "a",
+                        ("Débrancher", "Description"),
+                        &["Première conséquence"],
+                        ("Effacer…", "Oui"),
+                        &t,
+                        &l,
+                    ) {
+                        s.done += 1;
+                    }
                 });
             },
             S::default(),
@@ -2393,17 +2456,29 @@ mod danger_zone_tests {
             h.get_by_label(label).click();
             h.run();
         };
+        // The consequences are told only once asked for.
+        let told = "• Première conséquence";
+        assert!(h.query_by_label(told).is_none());
         press(&mut h, "Effacer…");
         let at = |h: &Harness<'static, S>| (h.state().armed.clone(), h.state().done);
         assert_eq!(at(&h), (Some("a".into()), 0));
+        h.get_by_label(told);
         press(&mut h, cancel);
         assert_eq!(at(&h), (None, 0));
+        assert!(h.query_by_label(told).is_none());
         press(&mut h, "Effacer…");
         press(&mut h, "Oui");
         assert_eq!(at(&h), (None, 1));
         // Back to the first button: nothing left to confirm.
         assert!(h.query_by_label("Oui").is_none());
         h.get_by_label("Effacer…");
+    }
+
+    #[test]
+    fn unplugging_says_whether_the_ais_come_back_at_startup() {
+        let (back, stay) = (unplug_consequences(true), unplug_consequences(false));
+        assert_eq!(back[..3], stay[..3]);
+        assert_ne!(back[3], stay[3]);
     }
 
     #[test]
