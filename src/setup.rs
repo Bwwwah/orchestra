@@ -208,10 +208,21 @@ fn toml_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// The `command` of a Mistral Vibe MCP server: a TOML string, or a list holding it when the
+/// path has a space (`Application Support`). Vibe 3 splits a string command at its spaces,
+/// so the server never starts (`mcp_transport_failed`); a list is taken as it is.
+pub(crate) fn vibe_command(path: &str) -> String {
+    if path.contains(char::is_whitespace) {
+        format!("[{}]", toml_string(path))
+    } else {
+        toml_string(path)
+    }
+}
+
 fn toml_entry(exe: &Path) -> String {
     format!(
         "[[mcp_servers]]\nname = \"{NAME}\"\ntransport = \"stdio\"\ncommand = {}\nargs = [\"mcp\"]\n",
-        toml_string(&exe.display().to_string())
+        vibe_command(&exe.display().to_string())
     )
 }
 
@@ -374,13 +385,22 @@ fn claude_present(text: &str) -> Present {
 }
 
 /// A TOML string value of `key` in a table (`key = "…"` or `key = '…'`).
+/// A string value of `table`, or the first string of a list (`command = ["/a b/x"]`, which
+/// Vibe may spread over several lines when it rewrites its settings).
 fn toml_value(table: &str, key: &str) -> Option<String> {
-    table.lines().skip(1).find_map(|l| {
+    let lines: Vec<&str> = table.lines().collect();
+    lines.iter().enumerate().skip(1).find_map(|(i, l)| {
         let (k, v) = l.split_once('=')?;
         if k.trim() != key {
             return None;
         }
-        let v = v.trim();
+        let mut v = v.trim();
+        if let Some(rest) = v.strip_prefix('[') {
+            v = rest.trim_start();
+            if v.is_empty() {
+                v = lines.get(i + 1)?.trim();
+            }
+        }
         if let Some(rest) = v.strip_prefix('\'') {
             return rest.split_once('\'').map(|(s, _)| s.to_string());
         }
@@ -509,7 +529,7 @@ fn vibe_craft_table(c: &crate::catalog::CraftLaunch) -> String {
     format!(
         "[[mcp_servers]]\nname = {}\ntransport = \"stdio\"\ncommand = {}\nargs = [{}]\n",
         toml_string(c.name),
-        toml_string(&c.command.to_string_lossy()),
+        vibe_command(&c.command.to_string_lossy()),
         args.join(", ")
     )
 }
@@ -1204,6 +1224,20 @@ pub fn summary(r: &Report) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn vibe_command_with_a_space_is_a_list() {
+        assert_eq!(vibe_command("/a/orchestra"), "\"/a/orchestra\"");
+        let c = vibe_command("/Users/x/Library/Application Support/w-cli");
+        assert_eq!(c, "[\"/Users/x/Library/Application Support/w-cli\"]");
+        // Read back as written, and as Vibe rewrites it (one item per line).
+        let want = Some("/Users/x/Library/Application Support/w-cli".to_string());
+        let t = format!("[[mcp_servers]]\nname = \"w\"\ncommand = {c}\n");
+        assert_eq!(toml_value(&t, "command"), want);
+        let t = "[[mcp_servers]]\nname = \"w\"\ncommand = [\n    \"/Users/x/Library/Application Support/w-cli\",\n]\n";
+        assert_eq!(toml_value(t, "command"), want);
+    }
+
     use super::*;
 
     /// A desktop app counts only when its bundle is there, not from its settings folder.
@@ -1374,7 +1408,7 @@ mod tests {
         assert!(
             std::fs::read_to_string(&new)
                 .unwrap()
-                .contains(r#"command = "/a \"b\"/orchestra""#)
+                .contains(r#"command = ["/a \"b\"/orchestra"]"#)
         );
         let _ = std::fs::remove_dir_all(dir);
     }

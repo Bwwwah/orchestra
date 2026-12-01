@@ -335,7 +335,7 @@ impl Agent {
                 let s = mcp_server("vibe");
                 let mut ours = format!(
                     "[[mcp_servers]]\nname = \"orchestra\"\ntransport = \"stdio\"\ncommand = {}\nargs = [\"mcp\"]\n",
-                    toml_string(s["command"].as_str().unwrap_or("orchestra"))
+                    crate::setup::vibe_command(s["command"].as_str().unwrap_or("orchestra"))
                 );
                 let mut env = Vec::new();
                 if let Some(d) = s["env"]["ORCHESTRA_DIR"].as_str() {
@@ -970,7 +970,7 @@ fn vibe_craft_tables(craft: &[crate::catalog::CraftLaunch]) -> String {
             format!(
                 "[[mcp_servers]]\nname = {}\ntransport = \"stdio\"\ncommand = {}\nargs = [{}]\n\n",
                 toml_string(c.name),
-                toml_string(&c.command.to_string_lossy()),
+                crate::setup::vibe_command(&c.command.to_string_lossy()),
                 args.join(", ")
             )
         })
@@ -1317,6 +1317,13 @@ impl Agent {
                 {
                     if !allow {
                         push(&mut r.denied_paths, path.to_string());
+                    }
+                } else if rule == "mcp__orchestra" && self == Agent::Vibe {
+                    // Vibe 3 allows an MCP tool by its exact name only; left to ask, each
+                    // call is refused, nobody answers a headless run.
+                    let v = if allow { &mut r.allowed_tools } else { &mut r.denied_tools };
+                    for n in crate::mcp::tool_names() {
+                        push(v, format!("orchestra_{n}"));
                     }
                 } else if rule.starts_with("mcp__") {
                     // Wired with each agent's MCP configuration.
@@ -5037,6 +5044,11 @@ mod tests {
         assert!(!r.allowed_commands.iter().any(|a| a == "git commit"));
         assert!(Agent::Antigravity.rules(false, "").denied_tools.is_empty());
         assert!(Agent::Vibe.rules(false, "").allowed_tools.contains(&"grep".to_string()));
+        // Vibe: Orchestra's own tools by their exact names, never asked in a headless run.
+        let v = Agent::Vibe.rules_config(false, "");
+        for t in ["orchestra_get_project_state", "orchestra_update_step", "orchestra_copy_document"] {
+            assert!(v.contains(&format!("[tools.{t}]\npermission = \"always\"")), "{t}");
+        }
         assert!(Agent::Antigravity.rules_config(false, "").is_empty());
         // Vibe: TOML tables.
         let v = Agent::Vibe.rules_config(false, "");

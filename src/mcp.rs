@@ -371,6 +371,16 @@ fn in_autonomous_session() -> bool {
     crate::doc_copy::offered(std::env::var("ORCHESTRA_HOLDER").ok().as_deref())
 }
 
+/// The names of every tool this server can list, `copy_document` included: Mistral Vibe
+/// allows an MCP tool by its exact name only (`[tools.orchestra_<name>]`).
+pub fn tool_names() -> Vec<String> {
+    tools()
+        .iter()
+        .chain(std::iter::once(&copy_document_tool()))
+        .filter_map(|t| t["name"].as_str().map(str::to_string))
+        .collect()
+}
+
 fn copy_document_tool() -> Value {
     tool(
         "copy_document",

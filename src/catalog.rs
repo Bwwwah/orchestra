@@ -165,10 +165,23 @@ pub fn available(agent: Agent) -> Vec<ModelInfo> {
                 .map(PathBuf::from)
                 .unwrap_or_default();
             let mut list = vibe_catalog(&read(dir.join("model_catalog_cache.json")));
+            // What its experiments hide from this account: Vibe refuses to start a turn on
+            // it (« not available ») and runs another model.
+            let hidden = vibe_hidden(&[
+                read(dir.join("experiment_eval_cache.json")),
+                read(dir.join("experiment_held_eval_cache.json")),
+            ]);
+            let from_catalog = !list.is_empty();
+            list.retain(|m| !hidden.contains(&m.id));
             for m in vibe_config_models(&read(crate::setup::vibe_config())) {
                 if !list.iter().any(|x| x.id == m.id) {
                     list.push(m);
                 }
+            }
+            // A catalog whose every model is hidden or out of the plan: not the names written
+            // in Orchestra, which Vibe would refuse just as well.
+            if from_catalog && list.is_empty() {
+                return list;
             }
             list
         }
@@ -241,6 +254,44 @@ fn vibe_catalog(text: &str) -> Vec<ModelInfo> {
         out.push(info);
     }
     out
+}
+
+/// The models Vibe's experiments hide from the account (`vibe_cli_model_catalog_filter`, its
+/// `hide` list), from its caches `experiment_eval_cache.json` (`{"payload": {"features"}}`)
+/// and `experiment_held_eval_cache.json` (`{"payload": {"response": {"features"}}}`), one
+/// entry per account: the newest entry of all is read. A rule that forces a value without
+/// condition wins over the default value; a conditional rule can't be judged here and is
+/// passed over.
+fn vibe_hidden(texts: &[String]) -> Vec<String> {
+    let newest = texts
+        .iter()
+        .filter_map(|t| match serde_json::from_str::<Value>(t) {
+            Ok(Value::Object(entries)) => Some(entries),
+            _ => None,
+        })
+        .flat_map(|entries| entries.into_iter().map(|(_, e)| e))
+        .filter_map(|e| {
+            let p = &e["payload"];
+            let f = if p["features"].is_object() { &p["features"] } else { &p["response"]["features"] };
+            let filter = f.get("vibe_cli_model_catalog_filter")?.clone();
+            Some((e["stored_at_timestamp"].as_u64().unwrap_or(0), filter))
+        })
+        .max_by_key(|(at, _)| *at);
+    let Some((_, filter)) = newest else {
+        return Vec::new();
+    };
+    let forced = filter["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r.get("condition").is_none() && r.get("force").is_some())
+        .map(|r| &r["force"]);
+    forced.unwrap_or(&filter["defaultValue"])["hide"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h.as_str().map(str::to_string))
+        .collect()
 }
 
 /// The `[[models]]` of Vibe's `config.toml`, by their `alias` (the name `active_model` takes),
@@ -814,6 +865,26 @@ fn plain(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn vibe_hidden_reads_the_newest_filter() {
+        let eval = r#"{"a":{"stored_at_timestamp":10,"payload":{"features":{"vibe_cli_model_catalog_filter":
+            {"defaultValue":{"default":"glm-free","hide":["glm-flash"]},"rules":[]}}}},
+            "b":{"stored_at_timestamp":30,"payload":{"features":{"vibe_cli_model_catalog_filter":
+            {"defaultValue":{"default":"glm-free","hide":["glm-flash","mistral-medium-latest"]},"rules":[]}}}}}"#;
+        let held = r#"{"c":{"stored_at_timestamp":20,"payload":{"response":{"features":{"vibe_cli_model_catalog_filter":
+            {"defaultValue":{"hide":["other"]},"rules":[]}}}}}}"#;
+        assert_eq!(
+            vibe_hidden(&[eval.into(), held.into()]),
+            ["glm-flash", "mistral-medium-latest"]
+        );
+        // The held cache newer: its filter; a forced rule without condition wins.
+        let held = r#"{"c":{"stored_at_timestamp":40,"payload":{"response":{"features":{"vibe_cli_model_catalog_filter":
+            {"defaultValue":{"hide":["other"]},"rules":[{"condition":{"x":1},"force":{"hide":["cond"]}},{"force":{"hide":["forced"]}}]}}}}}}"#;
+        assert_eq!(vibe_hidden(&[eval.into(), held.into()]), ["forced"]);
+        assert!(vibe_hidden(&["".into(), "{}".into()]).is_empty());
+    }
+
     use super::*;
 
     #[test]
