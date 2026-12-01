@@ -10,9 +10,6 @@ use super::{AUTH_ERROR, PER_PROJECT, Weight};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-/// The provider that answers when Claude Code can't renew its sign-in (`AUTH_ERROR`).
-const BACKUP: &str = "codex";
-
 /// One question to an AI that works without a window, read-only.
 #[derive(Clone, Copy, Debug)]
 pub struct Request<'a> {
@@ -98,8 +95,9 @@ pub fn answered(reply: Reply) -> Result<Reply, String> {
 }
 
 /// Ask one of these providers: `prefer` when it is there and allowed, else the first allowed
-/// one. When Claude Code can't renew its sign-in, Codex answers instead if it is there, unless
-/// it was already the one preferred. Returns the answer and who gave it.
+/// one. When Claude Code can't renew its sign-in, the other allowed providers are asked in
+/// turn, in the order given, and the first to answer does; none does: the first error is the
+/// one returned. Returns the answer and who gave it.
 pub fn ask_first<'p, P: Provider>(
     providers: &'p [P],
     prefer: Option<&str>,
@@ -129,12 +127,11 @@ pub fn ask_first<'p, P: Provider>(
     };
     let result = ask(first);
     if matches!(&result, Err(e) if e == AUTH_ERROR)
-        && prefer != Some(BACKUP)
-        && let Some(backup) = allowed
+        && let Some(other) = allowed
             .iter()
             .copied()
-            .find(|p| p.id() == BACKUP && p.id() != first.id())
-        && let Ok(other) = ask(backup)
+            .filter(|p| p.id() != first.id())
+            .find_map(|p| ask(p).ok())
     {
         return Ok(other);
     }
@@ -224,20 +221,33 @@ mod tests {
     }
 
     #[test]
-    fn codex_answers_when_claude_code_cannot_sign_in() {
-        let all = [fake("claude-code", Err(AUTH_ERROR)), fake("codex", Ok("b"))];
-        assert_eq!(who(&all, Some("claude-code")), ok("codex", "b"));
-        assert_eq!(who(&all, None), ok("codex", "b"));
-        // Codex failing too, or answering nothing: Claude Code's own error is the one shown.
-        for second in [Err("panne"), Ok("  ")] {
-            let all = [fake("claude-code", Err(AUTH_ERROR)), fake("codex", second)];
-            assert_eq!(who(&all, None), Err(AUTH_ERROR.into()));
-            assert_eq!(all[1].asked.get(), 1);
+    fn another_ai_answers_when_claude_code_cannot_sign_in() {
+        for other in ["codex", "local"] {
+            let all = [fake("claude-code", Err(AUTH_ERROR)), fake(other, Ok("b"))];
+            assert_eq!(who(&all, Some("claude-code")), ok(other, "b"));
+            assert_eq!(who(&all, None), ok(other, "b"));
         }
-        // No Codex: nobody else is asked.
-        let all = [fake("claude-code", Err(AUTH_ERROR)), fake("local", Ok("b"))];
+        // They are asked in turn until one says something, and not the ones after it.
+        let all = [
+            fake("claude-code", Err(AUTH_ERROR)),
+            fake("codex", Err("panne")),
+            fake("vibe", Ok("  ")),
+            fake("local", Ok("d")),
+            fake("autre", Ok("e")),
+        ];
+        assert_eq!(who(&all, None), ok("local", "d"));
+        assert_eq!(all.each_ref().map(|p| p.asked.get()), [1, 1, 1, 1, 0]);
+        // Preferred and not first in the list: the ones before it are backups too.
+        let all = [fake("local", Ok("a")), fake("claude-code", Err(AUTH_ERROR))];
+        assert_eq!(who(&all, Some("claude-code")), ok("local", "a"));
+        // All failing too, or answering nothing: Claude Code's own error is the one shown.
+        let all = [
+            fake("claude-code", Err(AUTH_ERROR)),
+            fake("codex", Err("panne")),
+            fake("local", Ok("  ")),
+        ];
         assert_eq!(who(&all, None), Err(AUTH_ERROR.into()));
-        assert_eq!(all[1].asked.get(), 0);
+        assert_eq!(all.each_ref().map(|p| p.asked.get()), [1, 1, 1]);
     }
 
     #[test]
