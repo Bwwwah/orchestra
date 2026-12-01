@@ -573,18 +573,101 @@ pub fn faces(ui: &mut egui::Ui, names: &[String], bg: Color32) {
         let c = egui::pos2(rect.left() + 12.0 + i as f32 * 16.0, rect.center().y);
         ui.painter().circle_filled(c, 12.0, bg);
         ui.painter().circle_filled(c, 10.5, peer_color(name));
-        let initial: String = name
-            .chars()
-            .next()
-            .map(|ch| ch.to_uppercase().collect())
-            .unwrap_or_default();
         ui.painter().text(
             c,
             egui::Align2::CENTER_CENTER,
-            initial,
+            initial(name),
             semibold(11.0),
             Color32::WHITE,
         );
     }
     resp.on_hover_text(names.join(", "));
+}
+
+/// The first letter of a name, as a capital: what a face or a bubble shows.
+fn initial(name: &str) -> String {
+    name.trim()
+        .chars()
+        .next()
+        .map(|ch| ch.to_uppercase().collect())
+        .unwrap_or_default()
+}
+
+const BUBBLE_RADIUS: f32 = 8.0;
+/// How far apart two bubbles sit when their carets are at the same place.
+const BUBBLE_STEP: f32 = 14.0;
+
+/// Where the bubble of each caret goes: just above it, moved to the right of the bubbles
+/// already there so every initial stays readable.
+fn bubble_centers(carets: &[egui::Rect]) -> Vec<egui::Pos2> {
+    let mut placed: Vec<egui::Pos2> = Vec::with_capacity(carets.len());
+    for r in carets {
+        let mut c = egui::pos2(r.left(), r.top() - BUBBLE_RADIUS);
+        // Each move goes further right, so this ends.
+        while let Some(other) = placed.iter().find(|o| {
+            (o.y - c.y).abs() < 2.0 * BUBBLE_RADIUS && (o.x - c.x).abs() < BUBBLE_STEP - 0.1
+        }) {
+            c.x = other.x + BUBBLE_STEP;
+        }
+        placed.push(c);
+    }
+    placed
+}
+
+/// The others' carets in a block: a bar of their colour, topped by a round bubble with
+/// their initial. `bg` rings the bubble, to set it apart from the text behind.
+pub fn remote_carets(painter: &egui::Painter, carets: &[(egui::Rect, &str)], bg: Color32) {
+    for (r, name) in carets {
+        painter.line_segment(
+            [r.left_top(), r.left_bottom()],
+            egui::Stroke::new(2.0, peer_color(name)),
+        );
+    }
+    let rects: Vec<egui::Rect> = carets.iter().map(|(r, _)| *r).collect();
+    // After every bar, so none crosses a bubble.
+    for (c, (_, name)) in bubble_centers(&rects).into_iter().zip(carets) {
+        painter.circle_filled(c, BUBBLE_RADIUS + 1.0, bg);
+        painter.circle_filled(c, BUBBLE_RADIUS, peer_color(name));
+        painter.text(
+            c,
+            egui::Align2::CENTER_CENTER,
+            initial(name),
+            semibold(10.0),
+            Color32::WHITE,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caret(x: f32, y: f32) -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(0.0, 20.0))
+    }
+
+    #[test]
+    fn a_bubble_sits_on_its_caret() {
+        let at = bubble_centers(&[caret(100.0, 50.0), caret(200.0, 50.0)]);
+        assert_eq!(at, [egui::pos2(100.0, 42.0), egui::pos2(200.0, 42.0)]);
+    }
+
+    #[test]
+    fn bubbles_at_the_same_place_stand_side_by_side() {
+        let at = bubble_centers(&[
+            caret(100.0, 50.0),
+            caret(100.0, 50.0),
+            caret(105.0, 50.0),
+            // Another line: it stays on its caret.
+            caret(100.0, 90.0),
+        ]);
+        let xs: Vec<f32> = at.iter().map(|c| c.x).collect();
+        assert_eq!(xs, [100.0, 114.0, 128.0, 100.0]);
+    }
+
+    #[test]
+    fn the_initial_is_a_capital() {
+        assert_eq!(initial(" émile"), "É");
+        assert_eq!(initial(""), "");
+    }
 }

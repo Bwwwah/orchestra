@@ -2725,33 +2725,19 @@ fn blocks_view(
                 let mine: (String, String, usize) = (page_id.clone(), b.id.clone(), r.primary.index.0);
                 ui.data_mut(|d| d.insert_temp(live_ui::my_caret_key(), mine));
             }
-            // …and where they write: a bar of their colour with their initial above.
-            for (_, at, name) in remote_carets.iter().filter(|c| c.0 == b.id) {
-                let r = out
-                    .galley
-                    .pos_from_cursor(egui::text::CCursor::new(*at))
-                    .translate(out.galley_pos.to_vec2());
-                let col = live_ui::peer_color(name);
-                let p = ui.painter();
-                p.line_segment([r.left_top(), r.left_bottom()], egui::Stroke::new(2.0, col));
-                let tag = egui::Rect::from_min_size(
-                    r.left_top() + egui::vec2(-1.0, -13.0),
-                    egui::vec2(13.0, 13.0),
-                );
-                p.rect_filled(tag, 3.0, col);
-                let initial: String = name
-                    .chars()
-                    .next()
-                    .map(|c| c.to_uppercase().collect())
-                    .unwrap_or_default();
-                p.text(
-                    tag.center(),
-                    egui::Align2::CENTER_CENTER,
-                    initial,
-                    FontId::proportional(9.0),
-                    Color32::WHITE,
-                );
-            }
+            // …and where they write: a bar of their colour with a bubble of their initial.
+            let theirs: Vec<(egui::Rect, &str)> = remote_carets
+                .iter()
+                .filter(|c| c.0 == b.id)
+                .map(|(_, at, name)| {
+                    let r = out
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(*at))
+                        .translate(out.galley_pos.to_vec2());
+                    (r, name.as_str())
+                })
+                .collect();
+            live_ui::remote_carets(ui.painter(), &theirs, ui.visuals().panel_fill);
             let resp = out.response.response.clone();
             // Screen readers announce the block's type ("Titre 1", "Liste de tâches"...).
             let kind_label = b.kind.label();
