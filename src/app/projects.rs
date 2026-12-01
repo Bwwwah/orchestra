@@ -2412,8 +2412,11 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                 if !s.assignee.is_empty() {
                     assignee_face(ui, &pr.members, &s.assignee, me, t);
                 }
+                // Someone else's step: its AI is their choice, nothing of ours shows on it.
+                let reserved = s.ai_reserved_from(me);
+                let agent = s.agent.filter(|_| !reserved);
                 // Entrusted to an AI: said on the row, in that AI's colour.
-                if let Some(ag) = s.agent.filter(|_| s.status != StepStatus::Done) {
+                if let Some(ag) = agent.filter(|_| s.status != StepStatus::Done) {
                     let (r, g, b) = ag.ai().accent();
                     chip(ui, ag.short_name(), Color32::from_rgb(r, g, b), egui::Sense::hover())
                         .on_hover_text(crate::trf!("Confiée à {}", "Entrusted to {}", ag.label()));
@@ -2429,7 +2432,7 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                 let mine = !me.is_empty() && s.assignee == me;
                 let offer = !ro
                     && autonomous
-                    && (mine || s.agent.is_some())
+                    && (mine || agent.is_some())
                     && s.status != StepStatus::Done
                     && !(running && s.status == StepStatus::Doing)
                     && !sessions.iter().any(|x| x.step == s.id);
@@ -2498,7 +2501,21 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                                 set_assignee = Some((s.id.clone(), who));
                             }
                         }
-                        if !ro && s.status != StepStatus::Done {
+                        if !ro && s.status != StepStatus::Done && reserved {
+                            let who = assignee_name(&pr.members, &s.assignee, me);
+                            let line = match who {
+                                Some(name) => crate::trf!(
+                                    "IA au choix de {name}, responsable de l'étape",
+                                    "AI chosen by {name}, responsible for the step"
+                                ),
+                                None => crate::tr!(
+                                    "IA au choix de la personne responsable de l'étape",
+                                    "AI chosen by the person responsible for the step"
+                                )
+                                .to_string(),
+                            };
+                            ui.label(RichText::new(line).size(12.0).color(t.tertiary));
+                        } else if !ro && s.status != StepStatus::Done {
                             let (mut a, mut m) = (s.agent, s.model.clone());
                             step_assign_pick(ui, &s.id, &mut a, &mut m, t);
                             if a != s.agent || m != s.model {
@@ -2553,7 +2570,7 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                         );
                         let r = r
                             .on_disabled_hover_text(why.unwrap_or_default())
-                            .on_hover_text(match s.agent {
+                            .on_hover_text(match agent {
                                 Some(ag) => crate::trf!(
                                     "Lancer {} sur cette étape seule, avec les réglages de ce projet.",
                                     "Start {} on this step alone, with this project's settings.",
@@ -2771,6 +2788,7 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         }
         if let Some((id, who)) = set_assignee {
             pr.set_step_assignee(&id, &who);
+            pr.drop_reserved_ai(&id, me);
         }
         // "+ Ajouter une étape": a quiet line aligned with the steps; click to type.
         if ro {
@@ -3439,6 +3457,38 @@ mod new_step_field_tests {
         h.state_mut().pr.set_step_status(&id, crate::project::StepStatus::Done);
         h.run();
         assert!(h.query_by_label("Lancer avec mon IA").is_none(), "finished");
+    }
+
+    /// The AI of a step someone else is responsible for is their choice: no menu, chip or
+    /// « Lancer » here, and taking the step on gives them back.
+    #[test]
+    fn the_ai_of_a_step_is_left_to_its_responsible_person() {
+        let mut h = harness(|ui, cx| {
+            cx.team.me = "b".into();
+            steps_card(ui, cx, 0.0);
+        });
+        let pr = &mut h.state_mut().pr;
+        pr.folder = "/tmp/projet".into();
+        pr.members = vec![crate::project::ProjectMember {
+            id: "a".into(),
+            name: "Ana".into(),
+            role: Default::default(),
+            ai: String::new(),
+        }];
+        let id = pr.add_step("Tester", "moi");
+        pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
+        pr.steps[0].assignee = "a".into();
+        h.run();
+        assert!(h.query_by_label("Lancer").is_none());
+        assert!(h.query_by_label("Codex").is_none(), "no chip");
+        h.get_by_label("Tester").click();
+        h.run();
+        h.get_by_label("IA au choix de Ana, responsable de l'étape");
+        assert!(h.query_by_label("Confiée à").is_none());
+        h.state_mut().pr.steps[0].assignee = "b".into();
+        h.run();
+        h.get_by_label("Confiée à");
+        h.get_by_label("Lancer avec mon IA");
     }
 
     /// A session at work on a step shows live under its row, folded or not: where it

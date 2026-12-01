@@ -1120,9 +1120,9 @@ impl NotesApp {
         if let Some(sid) = step {
             let pr = self.ws.page(id).and_then(|p| p.project.as_ref())?;
             let s = pr.steps.iter().find(|s| s.id == sid)?;
-            step_agent = s.agent;
+            let me = crate::app::members_ui::my_id(ctx);
+            step_agent = s.agent.filter(|_| !s.ai_reserved_from(&me));
             if step_agent.is_none() {
-                let me = crate::app::members_ui::my_id(ctx);
                 if me.is_empty() || s.assignee != me {
                     return None;
                 }

@@ -255,6 +255,12 @@ impl Step {
     pub fn by_person(&self) -> bool {
         self.received || self.source == SOURCE_PERSON || self.source == SOURCE_ACCEPTED
     }
+
+    /// Someone other than the person `me` (a `ProjectMember::id`, empty: unknown) is
+    /// responsible for the step: choosing its AI is theirs alone.
+    pub fn ai_reserved_from(&self, me: &str) -> bool {
+        !self.assignee.is_empty() && self.assignee != me
+    }
 }
 
 /// Longest title of a step received from another computer.
@@ -700,7 +706,13 @@ impl Project {
                     s.updated = ts.updated;
                     s.held_by = ts.held_by.clone();
                     s.held_at = ts.held_at;
-                    s.assignee = received_person(&ts.assignee);
+                    let who = received_person(&ts.assignee);
+                    // A new responsible person: the AI chosen here before no longer holds.
+                    if who != s.assignee && !who.is_empty() {
+                        s.agent = None;
+                        s.model.clear();
+                    }
+                    s.assignee = who;
                     s.blocked = crate::richtext::one_line(&ts.blocked, BLOCKED_MAX);
                     changed = true;
                 }
@@ -833,6 +845,16 @@ impl Project {
             self.last_activity = s.updated;
         }
         true
+    }
+
+    /// Forget the AI and model chosen on this computer for step `id` when someone other
+    /// than the person `me` is responsible for it (`Step::ai_reserved_from`), so that no
+    /// session here follows a choice that isn't ours to make.
+    pub fn drop_reserved_ai(&mut self, id: &str, me: &str) {
+        if self.steps.iter().any(|s| s.id == id && s.ai_reserved_from(me)) {
+            self.set_step_agent(id, None);
+            self.set_step_model(id, "");
+        }
     }
 
     /// An AI of computer `me` takes step `id`: « doing », reserved for `me`. Refused while an
@@ -2168,6 +2190,40 @@ mod tests {
         assert!(ours.set_step_assignee(&a, ""));
         theirs.merge_steps(&ours.steps, &Default::default());
         assert!(theirs.steps[0].assignee.is_empty());
+    }
+
+    #[test]
+    fn the_ai_chosen_for_a_step_goes_when_someone_else_takes_charge() {
+        use crate::auto::Agent;
+        let mut ours = Project::default();
+        let a = ours.add_step("A", "moi");
+        ours.set_step_agent(&a, Some(Agent::Codex));
+        ours.set_step_model(&a, "gpt");
+        // Nobody's, or ours: the choice stays.
+        for who in ["", "moi-id"] {
+            ours.steps[0].assignee = who.into();
+            assert!(!ours.steps[0].ai_reserved_from("moi-id"));
+            ours.drop_reserved_ai(&a, "moi-id");
+            assert_eq!(ours.steps[0].agent, Some(Agent::Codex));
+        }
+        // Someone else's, received from another copy: dropped.
+        let mut theirs = ours.clone();
+        theirs.steps[0].assignee = "ana".into();
+        theirs.steps[0].updated += 1;
+        let mut merged = ours.clone();
+        assert!(merged.merge_steps(&theirs.steps, &Default::default()));
+        assert_eq!((merged.steps[0].agent, merged.steps[0].model.as_str()), (None, ""));
+        // Another edit of theirs, the responsible person unchanged: ours is left alone.
+        let mut kept = ours.clone();
+        let mut renamed = ours.clone();
+        renamed.steps[0].title = "B".into();
+        renamed.steps[0].updated += 1;
+        kept.merge_steps(&renamed.steps, &Default::default());
+        assert_eq!(kept.steps[0].agent, Some(Agent::Codex));
+        // Given to someone else here.
+        ours.steps[0].assignee = "ana".into();
+        ours.drop_reserved_ai(&a, "moi-id");
+        assert_eq!((ours.steps[0].agent, ours.steps[0].model.as_str()), (None, ""));
     }
 
     #[test]
