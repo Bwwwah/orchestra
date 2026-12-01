@@ -535,6 +535,10 @@ pub struct Settings {
     /// Who fills projects in and suggests their steps.
     #[serde(default, skip_serializing_if = "TextModel::is_unset")]
     pub text_model: TextModel,
+    /// The AI for small tasks (commit messages, release notes, splitting a text into tasks),
+    /// by its `sync::provider::Provider::id`. "": automatic, the default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub small_tasks_ai: String,
     #[serde(default)]
     pub orch: OrchSettings,
     /// Repository the updates come from (owner/name); empty: the one built in.
