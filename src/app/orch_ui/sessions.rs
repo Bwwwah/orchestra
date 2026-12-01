@@ -412,12 +412,17 @@ impl NotesApp {
         if space != crate::space::LOCAL {
             envs.push(("ORCHESTRA_SPACE".into(), space));
         }
+        // A Rust project's copies share one build folder (`cargo_share`).
+        let mut session_env = agent.session_env(cwd);
+        session_env
+            .vars
+            .extend(crate::cargo_share::vars(agent, &copy.root, &copy.worktree));
         let mut term = Term::spawn_once_env(
             &crate::trf!("Autonome · {title}", "Autonomous · {title}"),
             &copy.worktree,
             &cmd,
             &envs,
-            &agent.session_env(cwd),
+            &session_env,
             move || c2.request_repaint_after(Duration::from_millis(200)),
         )?;
         term.resize(42, 140);
@@ -2111,7 +2116,9 @@ fn start_check(
         return None;
     }
     let dir = std::path::PathBuf::from(&r.worktree);
-    let plan = crate::verify::plan(&dir);
+    let mut plan = crate::verify::plan(&dir);
+    // The build folder the session itself builds in: nothing compiled twice.
+    plan.env = crate::cargo_share::vars(r.agent, &r.root, &r.worktree);
     if plan.checks.is_empty() {
         r.checked.extend(steps.iter().map(|(id, _)| id.clone()));
         if !plan.skipped.is_empty() {

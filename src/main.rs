@@ -12,6 +12,7 @@ mod app;
 mod audit;
 mod auto;
 mod awake;
+mod cargo_share;
 mod catalog;
 mod claude_account;
 mod clip;

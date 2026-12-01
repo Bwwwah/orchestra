@@ -53,6 +53,8 @@ impl Check {
 pub struct Plan {
     pub checks: Vec<Check>,
     pub skipped: Vec<String>,
+    /// Variables the commands are given besides the PATH (`cargo_share::vars`).
+    pub env: Vec<(&'static str, String)>,
 }
 
 /// « cargo build, cargo test ».
@@ -233,7 +235,7 @@ pub fn run(dir: &Path, plan: &Plan, path: &str, limit: Duration, cancel: &Atomic
             ));
             continue;
         };
-        match run_one(dir, check, &program, path, start + limit, cancel) {
+        match run_one(dir, check, &program, path, &plan.env, start + limit, cancel) {
             Ok(()) => out.passed.push(command),
             Err((timed_out, output)) => {
                 out.failed = Some(Failure {
@@ -254,6 +256,7 @@ fn run_one(
     check: &Check,
     program: &Path,
     path: &str,
+    env: &[(&str, String)],
     deadline: Instant,
     cancel: &AtomicBool,
 ) -> Result<(), (bool, String)> {
@@ -272,6 +275,7 @@ fn run_one(
             .env("PATH", path)
             // Test runners that would otherwise wait for changes run once.
             .env("CI", "1")
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(std::process::Stdio::null())
             .stdout(file.try_clone()?)
             .stderr(file.try_clone()?);
@@ -521,7 +525,7 @@ mod tests {
         let dir = folder(&[]);
         let plan = Plan {
             checks,
-            skipped: vec![],
+            ..Default::default()
         };
         let o = run(&dir, &plan, "/bin:/usr/bin", limit, &AtomicBool::new(false));
         let _ = std::fs::remove_dir_all(dir);
