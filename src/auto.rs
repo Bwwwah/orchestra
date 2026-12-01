@@ -3020,6 +3020,19 @@ pub fn craft_copy_rule(agent: Agent, craft: &[crate::catalog::CraftLaunch]) -> S
     .to_string()
 }
 
+/// What a session of a project without the Crafting Apps module is told: those apps aren't
+/// there, and a step asking for a PowerPoint, Word, Excel or PDF file is a question to the
+/// person, not something to get around with another tool. Empty when the module is on.
+pub fn craft_off_rule(module_on: bool) -> &'static str {
+    if module_on {
+        return "";
+    }
+    crate::tr!(
+        "\nApps Craft : le module Apps Craft n'est pas activé pour ce projet, les apps Craft ne sont pas disponibles. Si une étape demande un fichier PowerPoint, Word, Excel ou PDF, pose une question avec ask_human proposant d'activer ce module, sans contourner avec un autre outil.",
+        "\nCrafting Apps: the Crafting Apps module is not on for this project, so the Craft apps are not available. If a step asks for a PowerPoint, Word, Excel or PDF file, ask with ask_human, proposing to turn this module on, and do not get around it with another tool."
+    )
+}
+
 fn mission_text(
     title: &str,
     project_id: &str,
@@ -3879,6 +3892,14 @@ pub fn daily_report(day: &str, runs: &[&crate::model::RunRecord]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_without_craft_is_told_to_ask_instead_of_working_around() {
+        let off = craft_off_rule(false);
+        assert!(off.contains("ask_human"), "{off}");
+        assert!(off.contains("PowerPoint") && off.contains("Excel"), "{off}");
+        assert_eq!(craft_off_rule(true), "");
+    }
 
     #[test]
     fn the_session_brief_imposes_unchanged_behaviour_on_refactor_steps() {

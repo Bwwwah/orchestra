@@ -455,6 +455,7 @@ impl NotesApp {
             &mission,
             commits,
         ) + &auto::craft_copy_rule(agent, &craft)
+            + auto::craft_off_rule(pr.has_module(crate::project::Module::Craft))
             + &endless
             .as_ref()
             .map(|c| auto::endless_rule(project, !c.when_done))
