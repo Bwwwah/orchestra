@@ -1408,6 +1408,72 @@ fn only_our_status_line_is_given_back() {
     assert_eq!(v["statusLine"]["command"], "~/bin/autre.sh");
 }
 
+/// Windows without Git Bash: the real `orchestra.exe` started by PowerShell alone, in both
+/// forms of the command, gets the JSON on its input, keeps the figures and shows its line.
+/// Ignored by default: it needs the program (`cargo build` first); the Windows CI runs it.
+#[test]
+#[ignore = "Windows only, after `cargo build`"]
+fn the_status_line_runs_with_powershell_alone() {
+    if !cfg!(windows) {
+        return;
+    }
+    // target/<profile>/deps/<this test>.exe, next to target/<profile>/orchestra.exe.
+    let built = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("orchestra.exe");
+    assert!(built.is_file(), "{} missing: run `cargo build` first", built.display());
+    let root = std::env::temp_dir().join(format!("orchestra-statusline-{}", std::process::id()));
+    let input = json!({
+        "model": { "display_name": "Modèle d'essai" },
+        "rate_limits": { "five_hour": { "used_percentage": 23.4 } }
+    })
+    .to_string();
+    // A plain path (run as it is), then one that needs the PowerShell script and gives the
+    // data folder.
+    for (folder, scripted) in [("simple", false), ("avec espace l'é", true)] {
+        let dir = root.join(folder);
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let exe = dir.join("orchestra.exe");
+        std::fs::copy(&built, &exe).unwrap();
+        let data_text = data.display().to_string();
+        let cmd = command_for(
+            &exe.display().to_string(),
+            scripted.then_some(data_text.as_str()),
+            true,
+        );
+        assert_eq!(cmd.starts_with(WIN_START), scripted, "{cmd}");
+        let mut powershell = crate::proc::command("powershell");
+        powershell
+            .args(["-NoProfile", "-NonInteractive", "-Command", &cmd])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        // The plain command inherits the data folder; the script must set it by itself.
+        if scripted {
+            powershell.env_remove("ORCHESTRA_DIR");
+        } else {
+            powershell.env("ORCHESTRA_DIR", &data);
+        }
+        let mut child = powershell.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let shown = String::from_utf8_lossy(&out.stdout);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        println!("{cmd}\n  output: {shown:?}\n  errors: {errors:?}");
+        assert!(out.status.success(), "{cmd}: {errors}");
+        assert!(shown.contains("Modèle d'essai · 5 h 23 %"), "{cmd}: {shown:?} {errors}");
+        let kept = std::fs::read_to_string(data.join("claude-usage.json"))
+            .unwrap_or_else(|e| panic!("{cmd}: nothing kept ({e}) {errors}"));
+        let kept: Value = serde_json::from_str(&kept).unwrap();
+        assert_eq!(kept["rate_limits"]["five_hour"]["used_percentage"], 23.4);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// `orchestra statusline`: called by Claude Code with its JSON on stdin.
 pub fn statusline_main() {
     let mut input = String::new();

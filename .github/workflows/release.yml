@@ -59,6 +59,13 @@ jobs:
           git config --global user.email ci@example.com
           git config --global user.name CI
           cargo test
+      # The real program through PowerShell alone, as Claude Code starts it without Git
+      # Bash (src/usage.rs). The test needs orchestra.exe, which `cargo test` doesn't make.
+      - name: Ligne d'état avec PowerShell seul
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build
+          cargo test the_status_line_runs_with_powershell_alone -- --ignored --nocapture
 
   # Compiles the Mac programs, one job per architecture, on main: a run on a tag can restore
   # a cache saved on main, never one saved on another tag.
