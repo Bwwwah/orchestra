@@ -10,6 +10,8 @@ chacha20poly1305 = "0.10"
 dirs = "7.0.0"
 eframe = "0.37.0"
 hkdf = "0.12"
+# Lists the network interfaces, to pick the address given to the others (src/live.rs).
+if-addrs = "0.13"
 portable-pty = "0.9"
 # Reads RTK's database of savings (src/rtk_stats.rs); bundled: no SQLite needed on the machine.
 rusqlite = { version = "0.32", features = ["bundled"] }

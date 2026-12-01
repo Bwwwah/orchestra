@@ -17,7 +17,7 @@ use crate::model::{Page, observe_clock};
 use crate::secure;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::net::{IpAddr, Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -168,14 +168,102 @@ fn note_clock(msg: &LiveMsg) {
 
 /// This computer's address on the local network, to give to the others.
 pub fn local_ip() -> String {
-    // Connecting a UDP socket sends nothing; it only picks the outgoing interface.
-    std::net::UdpSocket::bind("0.0.0.0:0")
-        .and_then(|s| {
-            s.connect("192.168.1.1:9")?;
-            s.local_addr()
+    let interfaces: Vec<(String, Ipv4Addr)> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|i| match i.ip() {
+            IpAddr::V4(ip) => Some((i.name, ip)),
+            IpAddr::V6(_) => None,
         })
-        .map(|a| a.ip().to_string())
-        .unwrap_or_else(|_| "127.0.0.1".into())
+        .collect();
+    pick_ip(&interfaces, routed_ip())
+        .unwrap_or(Ipv4Addr::LOCALHOST)
+        .to_string()
+}
+
+/// The address the system would send from. With a VPN on, it is often the VPN's one.
+fn routed_ip() -> Option<Ipv4Addr> {
+    // Connecting a UDP socket sends nothing; it only picks the outgoing interface.
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.168.1.1:9").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    }
+}
+
+/// Among the (name, address) of every interface, the one others on the same network can
+/// reach: loopback, VPNs, Docker and virtual machines are left out. A private address wins,
+/// then the one in `routed`, then a wired or Wi-Fi card. With nothing left, `routed` (a VPN
+/// address, or a Hyper-V switch carrying the real network) is better than nothing.
+fn pick_ip(interfaces: &[(String, Ipv4Addr)], routed: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    let usable = |ip: &Ipv4Addr| !(ip.is_loopback() || ip.is_link_local() || ip.is_unspecified());
+    interfaces
+        .iter()
+        .filter(|(name, ip)| usable(ip) && !is_shared_range(*ip) && !is_virtual_interface(name))
+        .min_by_key(|(name, ip)| {
+            let range = match ip.octets() {
+                [192, 168, ..] => 0,
+                [10, ..] => 1,
+                _ => 2,
+            };
+            (
+                !ip.is_private(),
+                routed != Some(*ip),
+                !is_physical_interface(name),
+                range,
+                name,
+                *ip,
+            )
+        })
+        .map(|(_, ip)| *ip)
+        .or_else(|| routed.filter(usable))
+}
+
+/// 100.64.0.0/10: Tailscale and other VPNs give their addresses there.
+fn is_shared_range(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (64..128).contains(&b)
+}
+
+/// A VPN, a container or virtual machine network, or a peer-to-peer link, told by its name
+/// (the system one on macOS and Linux, the displayed one on Windows).
+fn is_virtual_interface(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        // VPNs
+        "utun", "tun", "tap", "ppp", "ipsec", "wg", "zt", "nordlynx", "proton",
+        // Containers and virtual machines
+        "docker", "br-", "veth", "virbr", "vbox", "vmnet", "vmenet", "bridge10", "lxc", "lxd",
+        "podman", "cni", "flannel", "cali",
+        // Apple's peer-to-peer links
+        "awdl", "llw",
+    ];
+    const PARTS: &[&str] = &[
+        "vpn",
+        "wireguard",
+        "wintun",
+        "tailscale",
+        "zerotier",
+        "hamachi",
+        "cloudflarewarp",
+        "docker",
+        "vethernet",
+        "virtualbox",
+        "vmware",
+        "hyper-v",
+        "wsl",
+    ];
+    let name = name.to_lowercase();
+    PREFIXES.iter().any(|p| name.starts_with(p)) || PARTS.iter().any(|p| name.contains(p))
+}
+
+/// A wired or Wi-Fi card, by its usual name.
+fn is_physical_interface(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["en", "eth", "wl"].iter().any(|p| name.starts_with(p))
+        || ["ethernet", "wi-fi", "wifi"]
+            .iter()
+            .any(|p| name.contains(p))
 }
 
 struct Client {
@@ -667,6 +755,74 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         None
+    }
+
+    fn pick(interfaces: &[(&str, &str)], routed: &str) -> Option<String> {
+        let list: Vec<(String, Ipv4Addr)> = interfaces
+            .iter()
+            .map(|(name, ip)| (name.to_string(), ip.parse().unwrap()))
+            .collect();
+        pick_ip(&list, routed.parse().ok()).map(|ip| ip.to_string())
+    }
+
+    #[test]
+    fn local_ip_leaves_out_vpns_containers_and_loopback() {
+        // The VPN takes the default route: the Wi-Fi card is still the one to give.
+        let mac = [
+            ("lo0", "127.0.0.1"),
+            ("utun4", "10.8.0.2"),
+            ("bridge100", "192.168.64.1"),
+            ("en5", "169.254.10.1"),
+            ("en0", "192.168.1.23"),
+        ];
+        assert_eq!(pick(&mac, "10.8.0.2").as_deref(), Some("192.168.1.23"));
+
+        let linux = [
+            ("docker0", "172.17.0.1"),
+            ("br-3f2a", "172.18.0.1"),
+            ("virbr0", "192.168.122.1"),
+            ("tailscale0", "100.101.2.3"),
+            ("wg0", "10.0.0.2"),
+            ("wlp2s0", "10.12.0.40"),
+        ];
+        assert_eq!(pick(&linux, "10.0.0.2").as_deref(), Some("10.12.0.40"));
+
+        let windows = [
+            ("vEthernet (WSL)", "172.29.0.1"),
+            ("VMware Network Adapter VMnet8", "192.168.80.1"),
+            ("Tailscale", "100.90.0.1"),
+            ("OpenVPN TAP-Windows6", "10.9.0.6"),
+            ("Wi-Fi", "192.168.0.12"),
+        ];
+        assert_eq!(pick(&windows, "10.9.0.6").as_deref(), Some("192.168.0.12"));
+    }
+
+    #[test]
+    fn local_ip_ranks_the_remaining_addresses() {
+        // Two real networks: the one the system sends from.
+        let two = [("en0", "192.168.1.23"), ("en7", "10.0.4.8")];
+        assert_eq!(pick(&two, "10.0.4.8").as_deref(), Some("10.0.4.8"));
+        // A host-only card with a name that says nothing loses to the routed one.
+        let host_only = [("Ethernet 2", "192.168.56.1"), ("Wi-Fi", "192.168.1.5")];
+        assert_eq!(
+            pick(&host_only, "192.168.1.5").as_deref(),
+            Some("192.168.1.5")
+        );
+        // A private address before a public one, even routed.
+        let public = [("eth0", "203.0.113.7"), ("eth1", "192.168.1.5")];
+        assert_eq!(pick(&public, "203.0.113.7").as_deref(), Some("192.168.1.5"));
+        // No route: a real card before an unknown one.
+        let unknown = [("xyz0", "192.168.1.9"), ("en0", "10.0.0.9")];
+        assert_eq!(pick(&unknown, "").as_deref(), Some("10.0.0.9"));
+    }
+
+    #[test]
+    fn local_ip_falls_back_on_the_routed_address() {
+        let only_vpn = [("lo0", "127.0.0.1"), ("utun4", "100.64.0.9")];
+        assert_eq!(pick(&only_vpn, "100.64.0.9").as_deref(), Some("100.64.0.9"));
+        assert_eq!(pick(&[], "192.168.1.2").as_deref(), Some("192.168.1.2"));
+        assert_eq!(pick(&[("lo0", "127.0.0.1")], "127.0.0.1"), None);
+        assert_eq!(pick(&only_vpn, ""), None);
     }
 
     #[test]
