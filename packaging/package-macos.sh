@@ -31,14 +31,25 @@ fi
 rm -rf dist
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-# One program for both kinds of Mac.
-lipo -create -output "$APP/Contents/MacOS/orchestra" "$ARM" "$INTEL"
-chmod 755 "$APP/Contents/MacOS/orchestra"
+# One program for both kinds of Mac: join <name> <Apple chip program> <Intel program>.
+# Stops if the result doesn't run on both.
+join() {
+  lipo -create -output "$APP/Contents/MacOS/$1" "$2" "$3"
+  # One architecture per call: some versions of lipo refuse two at once.
+  for arch in arm64 x86_64; do
+    lipo "$APP/Contents/MacOS/$1" -verify_arch "$arch" || {
+      echo "package-macos.sh : $1 n'est pas universel (architecture $arch absente)." >&2
+      exit 1
+    }
+  done
+  chmod 755 "$APP/Contents/MacOS/$1"
+  echo "$1 universel : $(lipo -archs "$APP/Contents/MacOS/$1")"
+}
+join orchestra "$ARM" "$INTEL"
 
 # RTK next to the program, with its licence. Left out with ORCHESTRA_NO_RTK=1.
 if [ "${ORCHESTRA_NO_RTK:-0}" != "1" ]; then
-  lipo -create -output "$APP/Contents/MacOS/rtk" "$RTK_ARM" "$RTK_INTEL"
-  chmod 755 "$APP/Contents/MacOS/rtk"
+  join rtk "$RTK_ARM" "$RTK_INTEL"
   cp packaging/licenses/LICENCES-TIERCES.txt packaging/licenses/rtk-LICENSE.txt "$APP/Contents/Resources/"
 fi
 
