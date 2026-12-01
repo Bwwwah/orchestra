@@ -1213,8 +1213,14 @@ impl NotesApp {
                     ui,
                     &mut self.danger_armed,
                     "unplug",
-                    crate::tr!("Tout débrancher…", "Unplug everything…"),
-                    crate::tr!("Confirmer : tout débrancher", "Confirm: unplug everything"),
+                    crate::tr!(
+                        "Tout débrancher de cet ordinateur…",
+                        "Unplug everything from this computer…"
+                    ),
+                    crate::tr!(
+                        "Confirmer : tout débrancher de cet ordinateur",
+                        "Confirm: unplug everything from this computer"
+                    ),
                     t,
                     l,
                 ) {
