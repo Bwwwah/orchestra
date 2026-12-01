@@ -4966,7 +4966,9 @@ mod tests {
         let (path, text) = &files[0];
         assert_eq!(path, &Agent::Vibe.config_dir(cwd).join("config.toml"));
         assert_eq!(text.matches("[[mcp_servers]]").count(), 1);
-        assert!(text.contains("[[mcp_servers]]\nname = \"orchestra\"\ntransport = \"stdio\"\ncommand = \""));
+        // A string, or a list when the path of the program has a space.
+        let command = crate::setup::vibe_command(mcp_server("vibe")["command"].as_str().unwrap());
+        assert!(text.contains(&format!("[[mcp_servers]]\nname = \"orchestra\"\ntransport = \"stdio\"\ncommand = {command}\n")), "{text}");
         // The person's own settings come along, less their MCP servers and tool permissions.
         let own = "# mes réglages\nactive_model = \"devstral\"\n\n[[mcp_servers]]\nname = \"fetch\"\ntransport = \"stdio\"\ncommand = \"uvx\"\n\n[tools.bash]\npermission = \"always\"\n\n[[providers]]\nname = \"mistral\"\n";
         let ours = "[[mcp_servers]]\nname = \"orchestra\"\n\n[tools.bash]\nallowlist = [\"ls\"]\n";
