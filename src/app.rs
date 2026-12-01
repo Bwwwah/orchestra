@@ -19,6 +19,8 @@ enum View {
     Home,
     Trash,
     Projects,
+    /// « Mes tâches »: the steps the person is responsible for (my_tasks.rs).
+    Tasks,
     Orchestra,
     Inbox,
 }
@@ -1866,6 +1868,12 @@ impl eframe::App for NotesApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| self.projects_view(ui, &mut actions));
                 }
+                View::Tasks => {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .id_salt("my-tasks")
+                        .show(ui, |ui| self.my_tasks_view(ui, &mut actions));
+                }
                 View::Orchestra => {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -3248,6 +3256,7 @@ mod invite_ui;
 mod lan_ui;
 mod live_ui;
 mod members_ui;
+mod my_tasks;
 mod notices;
 mod orch_ui;
 mod page_versions;

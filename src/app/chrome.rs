@@ -193,6 +193,7 @@ fn view_label(v: View) -> Option<&'static str> {
         View::Home => Some(crate::tr!("Accueil", "Home")),
         View::Trash => Some(crate::tr!("Corbeille", "Trash")),
         View::Projects => Some(crate::tr!("Projets", "Projects")),
+        View::Tasks => Some(crate::tr!("Mes tâches", "My tasks")),
         View::Orchestra => Some(crate::tr!("Orchestration", "Orchestration")),
         View::Inbox => Some(crate::tr!("Boîte de réception", "Inbox")),
     }
@@ -384,6 +385,29 @@ impl NotesApp {
         .clicked()
         {
             self.view = View::Projects;
+        }
+        // Only where a step can be given to someone, or one is the person's.
+        let me = super::members_ui::my_id(ui.ctx());
+        let tasks = super::my_tasks::sidebar_count(&self.ws, &me)
+            .or((self.view == View::Tasks).then_some(0));
+        if let Some(n) = tasks {
+            let label = if n > 0 {
+                crate::trf!("Mes tâches ({n})", "My tasks ({n})")
+            } else {
+                crate::tr!("Mes tâches", "My tasks").to_string()
+            };
+            if side_item(
+                ui,
+                SideIcon::Line(Icon::People),
+                &label,
+                self.view == View::Tasks,
+                0.0,
+                &t,
+            )
+            .clicked()
+            {
+                self.view = View::Tasks;
+            }
         }
         let n = self.orch.runs.len();
         let label = if n > 0 {

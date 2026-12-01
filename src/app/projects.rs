@@ -166,7 +166,7 @@ fn step_color(s: StepStatus, t: &Tone) -> Color32 {
 }
 
 /// A small rounded tag with coloured text.
-fn chip(ui: &mut egui::Ui, text: &str, color: Color32, sense: egui::Sense) -> egui::Response {
+pub(super) fn chip(ui: &mut egui::Ui, text: &str, color: Color32, sense: egui::Sense) -> egui::Response {
     let g = ui
         .painter()
         .layout_no_wrap(text.to_string(), FontId::proportional(12.0), color);
@@ -951,7 +951,7 @@ fn drag_handle(ui: &mut egui::Ui, height: f32, shown: bool, held: bool, t: &Tone
 
 /// A folded step: its text on one line, cut with "…". When it is cut, hovering shows all
 /// of it; a click (the caller's) unfolds it in place.
-fn step_line(ui: &mut egui::Ui, job: egui::text::LayoutJob, width: f32) -> egui::Response {
+pub(super) fn step_line(ui: &mut egui::Ui, job: egui::text::LayoutJob, width: f32) -> egui::Response {
     let width = width.max(30.0);
     let mut full = job.clone();
     let mut job = job;
@@ -977,7 +977,7 @@ fn step_line(ui: &mut egui::Ui, job: egui::text::LayoutJob, width: f32) -> egui:
 }
 
 /// Status of a step as a round icon: ○ to do, ◐ in progress, ● done.
-fn step_icon(ui: &mut egui::Ui, step_id: &str, st: StepStatus, t: &Tone) -> egui::Response {
+pub(super) fn step_icon(ui: &mut egui::Ui, step_id: &str, st: StepStatus, t: &Tone) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(18.0, 20.0), egui::Sense::click());
     let c = r.center();
     let hov = ui
@@ -1784,6 +1784,15 @@ fn launch_block_line(ui: &mut egui::Ui, block: LaunchBlock, t: &Tone) -> bool {
 
 fn steps_scroll_key(page_id: &str) -> egui::Id {
     egui::Id::unique(("steps-scroll-once", page_id))
+}
+
+/// For a project about to be opened from one of its steps (« Mes tâches »): its page opens
+/// on the tab holding the Steps card, brought into view.
+pub(super) fn show_steps(ctx: &egui::Context, page_id: &str) {
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(("project-tab", page_id)), ProjectTab::Overview);
+        d.insert_temp(steps_scroll_key(page_id), true);
+    });
 }
 
 /// Opens the « Ajouter une étape » field of this project's Steps card and brings it into view.
