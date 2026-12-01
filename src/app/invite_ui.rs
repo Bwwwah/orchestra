@@ -61,9 +61,177 @@ fn invite_address(c: &CollabSettings, local: &str) -> Option<String> {
     invite::remote_address(&c.live_remote_address, port)
 }
 
+/// The address a team invitation holds. `url`: where this computer reaches the space's
+/// server; `hosted`: the port it serves that space on itself, when it does. Then `url` only
+/// works here: the link gets this computer's address on the local network (`ip`), or the one
+/// typed for afar. None while that one is missing or unusable.
+fn team_invite_base(
+    c: &CollabSettings,
+    url: &str,
+    hosted: Option<u16>,
+    ip: &str,
+) -> Option<String> {
+    match hosted {
+        Some(port) => invite_address(c, &format!("{ip}:{port}")).map(|a| format!("ws://{a}")),
+        None => Some(url.to_string()),
+    }
+}
+
 /// A new live code. Nobody types it (it travels in the link), so it can be long.
 pub(super) fn new_code() -> String {
     crate::identity::random_hex(16)
+}
+
+/// The invitation just made, shown until the person closes its window.
+pub(super) struct InviteCard {
+    /// What the other pastes in « Rejoindre ».
+    link: String,
+    /// Where the link leads, as it holds it.
+    address: String,
+    kind: CardKind,
+    /// The link was put on the clipboard again from the window.
+    copied_again: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CardKind {
+    /// This computer hosts live; `remote`: the person invited is away.
+    Live { remote: bool },
+    /// A team space: the link works once.
+    Team,
+}
+
+impl InviteCard {
+    fn new(link: String, address: impl Into<String>, kind: CardKind) -> Self {
+        InviteCard {
+            link,
+            address: address.into(),
+            kind,
+            copied_again: false,
+        }
+    }
+}
+
+/// The black squares of `qr` as horizontal runs (column, row, length): fewer shapes to paint,
+/// and no seam between two neighbours of a line.
+fn dark_runs(qr: &qrcodegen::QrCode) -> Vec<(i32, i32, i32)> {
+    let mut runs = vec![];
+    for y in 0..qr.size() {
+        let mut x = 0;
+        while x < qr.size() {
+            if !qr.get_module(x, y) {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            // Past the edge, `get_module` says light: the run ends there.
+            while qr.get_module(x, y) {
+                x += 1;
+            }
+            runs.push((start, y, x - start));
+        }
+    }
+    runs
+}
+
+/// Paint `link` as a QR code about `side` points wide: black on white whatever the theme,
+/// with the white margin readers expect. False (nothing painted) when it doesn't fit in one.
+fn qr_code(ui: &mut egui::Ui, link: &str, side: f32) -> bool {
+    let Ok(qr) = qrcodegen::QrCode::encode_text(link, qrcodegen::QrCodeEcc::Medium) else {
+        return false;
+    };
+    const MARGIN: i32 = 4;
+    let count = (qr.size() + 2 * MARGIN) as f32;
+    // A whole number of screen pixels per square keeps the edges sharp.
+    let ppp = ui.ctx().pixels_per_point();
+    let module = (side * ppp / count).floor().max(1.0) / ppp;
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::Vec2::splat(module * count), egui::Sense::hover());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::accesskit::Role::Image,
+            true,
+            crate::tr!("QR code de l'invitation", "Invitation QR code"),
+        )
+    });
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, Color32::WHITE);
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let origin = egui::pos2(snap(rect.min.x), snap(rect.min.y));
+    for (x, y, len) in dark_runs(&qr) {
+        let min = origin + egui::vec2((x + MARGIN) as f32, (y + MARGIN) as f32) * module;
+        painter.rect_filled(
+            egui::Rect::from_min_size(min, egui::vec2(len as f32 * module, module)),
+            0.0,
+            Color32::BLACK,
+        );
+    }
+    true
+}
+
+/// The inside of the invitation window. True once the person asks to close it.
+fn invite_card_ui(ui: &mut egui::Ui, card: &mut InviteCard) -> bool {
+    let t = tone(ui.visuals().dark_mode);
+    ui.heading(crate::tr!("Invitation", "Invitation"));
+    let how = match card.kind {
+        CardKind::Live { remote: false } => crate::tr!(
+            "Sur le même réseau. L'autre personne colle ce lien dans « Rejoindre » (menu des espaces). Gardez Orchestra ouvert.",
+            "On the same network. The other person pastes this link in “Join” (spaces menu). Keep Orchestra open."
+        ),
+        CardKind::Live { remote: true } => crate::tr!(
+            "À distance. L'autre personne colle ce lien dans « Rejoindre » (menu des espaces). Gardez Orchestra ouvert.",
+            "Away. The other person pastes this link in “Join” (spaces menu). Keep Orchestra open."
+        ),
+        CardKind::Team => crate::tr!(
+            "L'autre personne colle ce lien dans « Rejoindre » (menu des espaces). Il ne sert qu'une fois.",
+            "The other person pastes this link in “Join” (spaces menu). It works once."
+        ),
+    };
+    note(ui, how, t.secondary);
+    ui.add_space(6.0);
+    ui.vertical_centered(|ui| {
+        if qr_code(ui, &card.link, 240.0) {
+            note(
+                ui,
+                crate::tr!(
+                    "Le QR code contient le même lien : ne le montrez qu'à la personne invitée.",
+                    "The QR code holds the same link: show it only to the person you invite."
+                ),
+                t.tertiary,
+            );
+        }
+    });
+    ui.add_space(6.0);
+    let address = &card.address;
+    note(
+        ui,
+        crate::trf!("Adresse : {address}", "Address: {address}"),
+        t.secondary,
+    );
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .corner_radius(6.0)
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(&card.link).monospace().size(12.0)).wrap());
+        });
+    ui.add_space(6.0);
+    let mut close = false;
+    ui.horizontal(|ui| {
+        if primary(ui, crate::tr!("Copier", "Copy")).clicked() {
+            ui.ctx().copy_text(card.link.clone());
+            card.copied_again = true;
+        }
+        close = ui.button(crate::tr!("Fermer", "Close")).clicked();
+        let state = if card.copied_again {
+            crate::tr!("Copié.", "Copied.")
+        } else {
+            crate::tr!("Lien déjà copié.", "Link already copied.")
+        };
+        note(ui, state, t.tertiary);
+    });
+    close
 }
 
 fn note(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) {
@@ -113,7 +281,12 @@ impl NotesApp {
                         super::style::ORANGE,
                     );
                 }
-                ui.add_enabled_ui(connected, |ui| {
+                // Served from here: the link needs an address that leads here.
+                let ready = match self.hosted_port() {
+                    Some(port) => self.where_choice(ui, port, false),
+                    None => true,
+                };
+                ui.add_enabled_ui(connected && ready, |ui| {
                     if primary(
                         ui,
                         crate::tr!("Copier une invitation", "Copy an invitation"),
@@ -253,7 +426,8 @@ impl NotesApp {
                     "Share and copy the invitation link"
                 )
             };
-            let ready = self.where_choice(ui);
+            let port = host_port(&self.ws.settings.collab);
+            let ready = self.where_choice(ui, port, true);
             ui.add_enabled_ui(ready, |ui| {
                 if primary(ui, label).clicked() {
                     self.invite_to_project(&pid);
@@ -311,10 +485,11 @@ impl NotesApp {
         });
     }
 
-    /// Same network or away: which address the link will hold. True once a link can be made.
-    fn where_choice(&mut self, ui: &mut egui::Ui) -> bool {
+    /// Same network or away: which address the link will hold, to reach `port` here. True
+    /// once a link can be made. `encrypted`: the live sharing is; the team server run here
+    /// isn't, so away it is only advised over a private network.
+    fn where_choice(&mut self, ui: &mut egui::Ui, port: u16, encrypted: bool) -> bool {
         let t = tone(ui.visuals().dark_mode);
-        let port = host_port(&self.ws.settings.collab);
         let c = &mut self.ws.settings.collab;
         let mut changed = false;
         ui.add_space(4.0);
@@ -337,14 +512,18 @@ impl NotesApp {
             }
         });
         if c.live_remote {
-            note(
-                ui,
+            let how = if encrypted {
                 crate::trf!(
                     "Il faut une adresse qui mène à cet ordinateur : son adresse Tailscale, ZeroTier ou WireGuard (la personne rejoint ce réseau privé), ou celle de votre box avec le port {port} redirigé ici, ou celle d'un tunnel TCP.",
                     "You need an address that leads to this computer: its Tailscale, ZeroTier or WireGuard address (the person joins that private network), or your router's with port {port} forwarded here, or a TCP tunnel's."
-                ),
-                t.tertiary,
-            );
+                )
+            } else {
+                crate::trf!(
+                    "Il faut l'adresse Tailscale, ZeroTier ou WireGuard de cet ordinateur (port {port}), et que la personne rejoigne ce réseau privé : ce serveur ne chiffre pas la connexion.",
+                    "You need this computer's Tailscale, ZeroTier or WireGuard address (port {port}), and the person must join that private network: this server doesn't encrypt the connection."
+                )
+            };
+            note(ui, how, t.tertiary);
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(&mut c.live_remote_address)
@@ -463,19 +642,46 @@ impl NotesApp {
         };
         let link = invite::live_link(&address, c.live_code.trim());
         let remote = c.live_remote;
-        self.ctx.copy_text(link);
-        self.ack(if remote {
-            crate::trf!(
-                "Lien d'invitation à distance copié (vers {address}) : l'autre personne le colle dans « Rejoindre » (menu des espaces). Gardez Orchestra ouvert.",
-                "Remote invitation link copied (to {address}): the other person pastes it in “Join” (spaces menu). Keep Orchestra open."
-            )
-        } else {
-            crate::tr!(
-                "Lien d'invitation copié : l'autre personne le colle dans « Rejoindre » (menu des espaces). Gardez Orchestra ouvert.",
-                "Invitation link copied: the other person pastes it in “Join” (spaces menu). Keep Orchestra open."
-            )
-            .to_string()
+        self.show_invitation(InviteCard::new(link, address, CardKind::Live { remote }));
+    }
+
+    /// Copy the new invitation and show it, with its QR code.
+    fn show_invitation(&mut self, card: InviteCard) {
+        self.ctx.copy_text(card.link.clone());
+        self.invite_card = Some(card);
+    }
+
+    /// The window of the invitation just made, above the one it was made from.
+    pub(super) fn invite_card_window(&mut self, ctx: &egui::Context) {
+        let Some(card) = &mut self.invite_card else {
+            return;
+        };
+        let resp = egui::Modal::new(egui::Id::unique("invitation-card")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            invite_card_ui(ui, card)
         });
+        if resp.inner || resp.should_close() {
+            self.invite_card = None;
+        }
+    }
+
+    /// Copy a team space's new invitation (`token`), its server reached from here at `url`.
+    pub(super) fn copy_team_invitation(&mut self, url: &str, token: &str) {
+        let c = &self.ws.settings.collab;
+        let Some(base) = team_invite_base(c, url, self.hosted_port(), &crate::live::local_ip())
+        else {
+            self.fail(crate::tr!(
+                "Lien non copié : dans « Inviter », indiquez l'adresse qui mène à cet ordinateur à distance, ou choisissez « Sur le même réseau ».",
+                "Link not copied: in “Invite”, enter the address that leads to this computer from afar, or choose “On the same network”."
+            ));
+            return;
+        };
+        let link = format!("{base}/?invitation={token}");
+        let address = base
+            .split_once("://")
+            .map_or(base.as_str(), |(_, a)| a)
+            .to_string();
+        self.show_invitation(InviteCard::new(link, address, CardKind::Team));
     }
 
     /// Join what a pasted link invites to: a team server becomes a space of its own; a live
@@ -545,6 +751,86 @@ mod tests {
             c.live_remote_address = typed.into();
             assert_eq!(invite_address(&c, local), None, "{typed}");
         }
+    }
+
+    #[test]
+    fn a_team_link_never_holds_the_address_only_the_host_reaches() {
+        let mut c = CollabSettings::default();
+        let own = "ws://127.0.0.1:7879";
+        let base =
+            |c: &CollabSettings, url, hosted| team_invite_base(c, url, hosted, "192.168.1.20");
+        assert_eq!(
+            base(&c, own, Some(7879)).as_deref(),
+            Some("ws://192.168.1.20:7879")
+        );
+        // Someone else's server: its address as it is.
+        assert_eq!(
+            base(&c, "wss://equipe.example", None).as_deref(),
+            Some("wss://equipe.example")
+        );
+        c.live_remote = true;
+        assert_eq!(base(&c, own, Some(7879)), None);
+        c.live_remote_address = "100.101.102.103".into();
+        let link = base(&c, own, Some(7879)).unwrap();
+        assert_eq!(link, "ws://100.101.102.103:7879");
+        // What the other pastes reads as a team invitation.
+        let token = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            crate::team::parse_invitation(&format!("{link}/?invitation={token}")),
+            Some((link, token.into()))
+        );
+    }
+
+    #[test]
+    fn the_runs_painted_are_exactly_the_black_squares() {
+        let link = invite::live_link("192.168.1.20:7878", &new_code());
+        let qr = qrcodegen::QrCode::encode_text(&link, qrcodegen::QrCodeEcc::Medium).unwrap();
+        let mut painted = std::collections::HashSet::new();
+        for (x, y, len) in dark_runs(&qr) {
+            for i in x..x + len {
+                assert!(painted.insert((i, y)), "painted twice");
+            }
+            // A run stops only at a light square or at the edge.
+            assert!(!qr.get_module(x - 1, y) && !qr.get_module(x + len, y));
+        }
+        for y in 0..qr.size() {
+            for x in 0..qr.size() {
+                assert_eq!(painted.contains(&(x, y)), qr.get_module(x, y), "{x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_invitation_window_shows_the_link_its_qr_code_and_copies_it() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let link = "orchestra://invitation/192.168.1.20:7878?code=abc";
+        let card = InviteCard::new(
+            link.into(),
+            "192.168.1.20:7878",
+            CardKind::Live { remote: false },
+        );
+        let mut h = Harness::builder().with_size([420.0, 640.0]).build_ui_state(
+            |ui, s: &mut (InviteCard, bool)| s.1 |= invite_card_ui(ui, &mut s.0),
+            (card, false),
+        );
+        h.run();
+        h.get_by_label(link);
+        h.get_by_label(crate::tr!("QR code de l'invitation", "Invitation QR code"));
+        h.get_by_label(crate::tr!("Copier", "Copy")).click();
+        h.step();
+        assert!(
+            h.output()
+                .platform_output
+                .commands
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == link))
+        );
+        h.run();
+        assert!(h.state().0.copied_again && !h.state().1);
+        h.get_by_label(crate::tr!("Fermer", "Close")).click();
+        h.run();
+        assert!(h.state().1);
     }
 
     #[test]

@@ -159,6 +159,13 @@ accès au code). La documentation d'hébergement doit le dire.
     retirer, réintégrer), invitation copiée, IA de l'espace (ajout, clé pour tous, quota,
     suppression), appels du jour. Jamais une clé n'est renvoyée. Un administrateur ne peut ni
     se retirer ni changer son propre rôle. Vérifié : Bob retiré depuis la fenêtre, coupé.
+  * [x] Hébergement depuis l'appli, sans ligne de commande : « Paramètres › Collaboration ›
+    Serveur d'espace d'équipe » (`team::start`, `src/app/host_ui.rs`). Mêmes données que
+    `orchestra equipe` (`serveur-equipe/`) ; le serveur redémarre avec l'appli tant qu'il est
+    en marche ; cet ordinateur rejoint son espace (neuf, il commence vide) comme
+    administrateur. Ses invitations portent l'adresse de l'ordinateur sur le réseau local, ou
+    celle saisie pour « À distance » : la connexion n'étant pas chiffrée, par un réseau privé.
+    Reste à faire : y déplacer les pages d'un espace existant.
 * [x] Étape 3 — IA d'espace.
   * Le serveur garde les IA de l'espace (`orchestra equipe ia-espace ajouter <nom>
     <claude-code|codex> <url> [modèle] [chat]`) et une clé par membre ou pour tous

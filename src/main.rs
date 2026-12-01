@@ -20,6 +20,7 @@ mod collab;
 mod craft;
 mod crdt;
 mod data_folder;
+mod discovery;
 mod doc_copy;
 mod docs;
 mod drive;
@@ -222,7 +223,7 @@ fn main() {
 /// work isn't lost when the others are offline. Runs until stopped (Ctrl+C).
 fn run_server(port: u16, code: &str) -> i32 {
     use live::LiveMsg;
-    let server = match live::host(port, code, std::sync::Arc::new(|| {})) {
+    let mut server = match live::host(port, code, std::sync::Arc::new(|| {})) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("orchestra: impossible d'écouter sur le port {port} : {e}");
@@ -239,6 +240,7 @@ fn run_server(port: u16, code: &str) -> i32 {
         invite::live_link(&server.status().address, code)
     );
     println!("Données : {}", store::workspace_path().display());
+    server.announce("Orchestra".into());
     loop {
         for msg in server.drain() {
             match msg {
@@ -302,7 +304,7 @@ fn absorb(ws: &mut model::Workspace, msg: live::LiveMsg) -> bool {
 /// `orchestra equipe …`: the team server and its settings (team.rs). Its space is kept in
 /// `<data folder>/serveur-equipe/`.
 fn run_team(args: &[String]) -> i32 {
-    let dir = store::data_dir().join("serveur-equipe");
+    let dir = team::server_dir();
     let db = match team::Db::open(&dir) {
         Ok(d) => d,
         Err(e) => {
@@ -507,8 +509,12 @@ fn run_team(args: &[String]) -> i32 {
                 "Sur Internet : derrière un proxy HTTPS (Caddy, Traefik…), invitations en wss://votre-domaine ; sinon, réseau privé (Tailscale, WireGuard…)."
             );
             drop(db);
-            match team::serve(&dir, port) {
-                Ok(()) => 0,
+            match team::start(&dir, port) {
+                Ok(mut server) => {
+                    server.announce();
+                    server.wait();
+                    0
+                }
                 Err(e) => {
                     eprintln!("orchestra: impossible d'écouter sur le port {port} : {e}");
                     1

@@ -1210,17 +1210,94 @@ fn ws_config() -> tungstenite::protocol::WebSocketConfig {
         .max_frame_size(Some(MAX_MESSAGE))
 }
 
-/// Serve the space kept in `dir` on `port`, until the process stops.
-pub fn serve(dir: &std::path::Path, port: u16) -> Result<(), String> {
+/// Where the server keeps its space: the same folder for the app and `orchestra equipe`.
+pub fn server_dir() -> std::path::PathBuf {
+    crate::store::data_dir().join("serveur-equipe")
+}
+
+/// The connections open, by number: what stopping the server cuts.
+type Sockets = Arc<Mutex<BTreeMap<u64, TcpStream>>>;
+
+/// A server running in this process. Dropping it stops it: the port is free again and
+/// every connection is cut.
+pub struct Server {
+    port: u16,
+    db: Arc<Mutex<Db>>,
+    stop: Arc<AtomicBool>,
+    sockets: Sockets,
+    accept: Option<std::thread::JoinHandle<()>>,
+    /// Dropped with the server: ends the hourly lightening.
+    _compact: Sender<()>,
+    /// What tells the local network about the space, until dropped.
+    announcement: Option<crate::discovery::Announcement>,
+}
+
+impl Server {
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Tell the local network that the space is served here, under its name (discovery.rs).
+    /// The server goes on without it when it can't be done.
+    pub fn announce(&mut self) {
+        // The tests of the window run a server too: nothing of theirs leaves on the network.
+        if cfg!(test) {
+            return;
+        }
+        let db = self.db.clone();
+        let name = move || db.lock().unwrap_or_else(|e| e.into_inner()).info().name;
+        match crate::discovery::Announcement::start(crate::discovery::Kind::Team, self.port, name) {
+            Ok(a) => self.announcement = Some(a),
+            Err(e) => eprintln!("orchestra: annonce sur le réseau local impossible : {e}"),
+        }
+    }
+
+    /// The space served, for what its host does without being connected (invite oneself).
+    pub fn with_db<T>(&self, f: impl FnOnce(&Db) -> T) -> T {
+        f(&self.db.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Serve until the process stops.
+    pub fn wait(mut self) {
+        if let Some(t) = self.accept.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let Some(accept) = self.accept.take() else {
+            return;
+        };
+        self.stop.store(true, Ordering::SeqCst);
+        // A connection to itself wakes the accepting thread, which then closes the port.
+        let here = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+        if TcpStream::connect_timeout(&here, Duration::from_secs(2)).is_ok() {
+            let _ = accept.join();
+        }
+        if let Ok(sockets) = self.sockets.lock() {
+            for s in sockets.values() {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+}
+
+/// Serve the space kept in `dir` on `port` (0 picks a free one) in the background. An error
+/// (port taken, unreadable space) is returned at once.
+pub fn start(dir: &std::path::Path, port: u16) -> Result<Server, String> {
     let db = Arc::new(Mutex::new(Db::open(dir).map_err(|e| e.to_string())?));
     let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| e.to_string())?;
-    let conns: Conns = Arc::new(Mutex::new(vec![]));
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     // Every hour, the documents of blocks untouched for a week are lightened.
+    let (alive, ended) = channel::<()>();
     {
         let db = db.clone();
         std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(COMPACT_EVERY);
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                ended.recv_timeout(COMPACT_EVERY)
+            {
                 if let Ok(d) = db.lock() {
                     let n = d.compact_idle(COMPACT_IDLE_MS);
                     if n > 0 {
@@ -1230,17 +1307,47 @@ pub fn serve(dir: &std::path::Path, port: u16) -> Result<(), String> {
             }
         });
     }
+    let stop = Arc::new(AtomicBool::new(false));
+    let sockets: Sockets = Arc::new(Mutex::new(BTreeMap::new()));
+    let accept = {
+        let (db, stop, sockets) = (db.clone(), stop.clone(), sockets.clone());
+        std::thread::spawn(move || accept_loop(listener, db, stop, sockets))
+    };
+    Ok(Server {
+        port,
+        db,
+        stop,
+        sockets,
+        accept: Some(accept),
+        _compact: alive,
+        announcement: None,
+    })
+}
+
+fn accept_loop(listener: TcpListener, db: Arc<Mutex<Db>>, stop: Arc<AtomicBool>, sockets: Sockets) {
+    let conns: Conns = Arc::new(Mutex::new(vec![]));
     let open = Arc::new(AtomicUsize::new(0));
     let next = AtomicU64::new(1);
     for stream in listener.incoming() {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
         let Ok(stream) = stream else { continue };
         // Counted from the first byte (a connection still greeting holds a thread too).
         if open.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
             continue;
         }
+        // Kept aside to be cut if the server stops; one that can't be is not taken.
+        let Ok(cut) = stream.try_clone() else {
+            continue;
+        };
         open.fetch_add(1, Ordering::SeqCst);
         let id = next.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut s) = sockets.lock() {
+            s.insert(id, cut);
+        }
         let (db, conns, open2) = (db.clone(), conns.clone(), open.clone());
+        let sockets2 = sockets.clone();
         let spawned = std::thread::Builder::new()
             .stack_size(THREAD_STACK)
             .spawn(move || {
@@ -1266,13 +1373,18 @@ pub fn serve(dir: &std::path::Path, port: u16) -> Result<(), String> {
                 if let Ok(mut l) = conns.lock() {
                     l.retain(|c| c.id != id);
                 }
+                if let Ok(mut s) = sockets2.lock() {
+                    s.remove(&id);
+                }
                 open2.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
+            if let Ok(mut s) = sockets.lock() {
+                s.remove(&id);
+            }
             open.fetch_sub(1, Ordering::SeqCst);
         }
     }
-    Ok(())
 }
 
 /// A connection whose first bytes were already read (to tell WebSocket from HTTP): they are
@@ -2153,6 +2265,33 @@ mod tests {
         );
         d.set_role(&key, Role::Reader).unwrap();
         assert_eq!(d.find_member("Ana").unwrap().role, Role::Reader);
+    }
+
+    /// Started in the background and stopped: it answers meanwhile; stopping cuts the
+    /// connections and frees the port.
+    #[test]
+    fn a_server_starts_in_the_background_and_stops() {
+        let dir = std::env::temp_dir().join(format!("orchestra-serveur-{}", crate::model::new_id()));
+        let server = start(&dir, 0).unwrap();
+        let port = server.port();
+        assert_ne!(port, 0);
+        assert_eq!(server.with_db(|d| d.members()), 0);
+        // Taken: said at once.
+        assert!(start(&dir, port).is_err());
+        let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (mut ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}/"), tcp).unwrap();
+        let hello: Greeting = read_json(&mut ws).unwrap();
+        assert!(matches!(hello, Greeting::Challenge { .. }));
+        drop(server);
+        // Cut well before the greeting's own time limit.
+        let cut = Instant::now();
+        assert!(ws.read().is_err() || ws.read().is_err());
+        assert!(cut.elapsed() < Duration::from_secs(4), "{:?}", cut.elapsed());
+        let again = start(&dir, port).unwrap();
+        assert_eq!(again.port(), port);
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

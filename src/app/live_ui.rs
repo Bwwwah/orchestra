@@ -71,8 +71,10 @@ impl NotesApp {
         let c = &self.ws.settings.collab;
         if c.live_host {
             let port = super::invite_ui::host_port(c);
+            let name = self.my_name();
             match live::host(port, &code, wake) {
-                Ok(l) => {
+                Ok(mut l) => {
+                    l.announce(name);
                     self.info(crate::trf!(
                         "En direct : hébergé à l'adresse {}",
                         "Live: hosted at {}",
@@ -184,12 +186,7 @@ impl NotesApp {
                                 .server()
                                 .map(|(u, _)| u.to_string())
                                 .unwrap_or_default();
-                            let link = format!("{url}/?invitation={}", view.invite);
-                            self.ctx.copy_text(link);
-                            self.ack(crate::tr!(
-                                "Invitation copiée : envoyez-la à la personne (elle ne sert qu'une fois).",
-                                "Invitation copied: send it to the person (it works once)."
-                            ));
+                            self.copy_team_invitation(&url, &view.invite);
                         }
                         self.team_admin = Some(view);
                     }

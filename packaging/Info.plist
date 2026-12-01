@@ -34,5 +34,10 @@
 	<string>Orchestra pilote d'autres apps pour choisir un dossier, lire le presse-papiers et capturer la fenêtre d'une app à la demande d'une IA.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Orchestra se connecte aux autres ordinateurs de votre réseau pour la collaboration en direct.</string>
+	<!-- The service the shared spaces are announced as (src/discovery.rs). -->
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_orchestra._tcp</string>
+	</array>
 </dict>
 </plist>

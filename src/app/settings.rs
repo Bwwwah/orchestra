@@ -2213,6 +2213,7 @@ impl NotesApp {
         {
             self.live_settings(ui, t, l);
         }
+        self.server_settings(ui, t, l);
     }
 
     /// The live sharing once set up: where it stands, stop or resume, the invitation link,
@@ -2276,8 +2277,8 @@ impl NotesApp {
                 ui,
                 crate::tr!("Port", "Port"),
                 crate::tr!(
-                    "7878 par défaut. À ouvrir dans le pare-feu si on vous le demande.",
-                    "7878 by default. Allow it in the firewall if asked."
+                    "7878 par défaut. À ouvrir dans le pare-feu si on vous le demande. Tant que vous hébergez, le réseau local voit votre nom et ce port.",
+                    "7878 by default. Allow it in the firewall if asked. While you host, the local network sees your name and this port."
                 ),
                 t,
                 |ui| {
