@@ -1,7 +1,7 @@
 # Orchestra
 
 **Un tableau de bord de bureau pour suivre vos projets et les IA qui travaillent dessus**
-(Claude Code, Codex, Antigravity CLI, l'app Claude…). Tout reste sur votre ordinateur : pas de
+(Claude Code, Codex, GitHub Copilot CLI, Antigravity CLI, l'app Claude…). Tout reste sur votre ordinateur : pas de
 compte, pas d'abonnement, pas de serveur d'entreprise.
 
 ![L'accueil d'Orchestra : les premiers pas, les projets et leur avancement](docs/captures/accueil.png)
@@ -109,7 +109,7 @@ l'utilisateur (`~/Library/Application Support/orchestra` sur macOS), fichier `wo
 ## Brancher une IA
 
 Rien à faire en général : au démarrage, Orchestra s'ajoute comme serveur MCP à Claude Code,
-Codex, Antigravity CLI et l'app Claude quand ils sont installés (une copie `.bak` des fichiers de
+Codex, GitHub Copilot CLI, Antigravity CLI et l'app Claude quand ils sont installés (une copie `.bak` des fichiers de
 réglages est gardée). Réglages → IA (MCP) permet de brancher ou débrancher chacune.
 
 Pas encore de Claude Code ? Au même endroit, « Installer » lance son installation dans le terminal

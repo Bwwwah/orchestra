@@ -236,14 +236,17 @@ pub fn read() -> Option<Usage> {
 /// rests on it).
 pub fn reports_usage(agent: crate::auto::Agent) -> bool {
     use crate::auto::Agent;
-    matches!(agent, Agent::ClaudeCode | Agent::Codex | Agent::Vibe)
+    matches!(
+        agent,
+        Agent::ClaudeCode | Agent::Codex | Agent::Vibe | Agent::Copilot
+    )
 }
 
 /// Why an agent's quota can't be shown, in a few words (None when Orchestra reads it).
 pub fn unreadable_reason(agent: crate::auto::Agent) -> Option<&'static str> {
     use crate::auto::Agent;
     match agent {
-        Agent::ClaudeCode | Agent::Codex | Agent::Vibe => None,
+        Agent::ClaudeCode | Agent::Codex | Agent::Vibe | Agent::Copilot => None,
         Agent::Antigravity => Some(crate::tr!(
             "Quota compté par Google, jamais écrit sur cet ordinateur.",
             "Quota counted by Google, never written on this computer."
@@ -258,6 +261,7 @@ pub fn read_for(agent: crate::auto::Agent) -> Option<Usage> {
         Agent::ClaudeCode => read(),
         Agent::Codex => read_codex(),
         Agent::Vibe => vibe_budget_state().0,
+        Agent::Copilot => copilot_quota_state().0,
         Agent::Antigravity => None,
     }
 }
@@ -642,6 +646,271 @@ fn vibe_budget_state_of(kept: &Value, now: u64) -> (Option<Usage>, Option<String
 /// asked yet).
 pub fn vibe_budget_problem() -> Option<String> {
     vibe_budget_state().1
+}
+
+// ------------------------------------------------------------------ GitHub Copilot's quota
+//
+// A Copilot plan gives a monthly allowance of premium requests (or AI credits) that GitHub
+// never writes on the computer: Copilot CLI asks for it at each `/usage`. Orchestra asks the
+// same question (the person agreed to it): `GET https://api.github.com/copilot_internal/user`,
+// with the GitHub sign-in, answers `quota_snapshots.premium_interactions` (`percent_remaining`,
+// `unlimited`) and `quota_reset_date_utc`. Not a documented API: a missing field reads as « not
+// shown », never as a figure. The token is read where Copilot CLI looks for it (its variables,
+// then `gh`), only sent to api.github.com on curl's standard input (never on a command line);
+// the answer, never the token, is kept in the data folder.
+
+const COPILOT_QUOTA_URL: &str = "https://api.github.com/copilot_internal/user";
+
+fn copilot_quota_file() -> PathBuf {
+    crate::store::data_dir().join("copilot-quota.json")
+}
+
+/// GitHub's answer, as a monthly window; None when the plan has no limit on premium requests
+/// (`unlimited`) or the answer doesn't give it.
+fn copilot_quota_usage(v: &Value, at: u64) -> Option<Usage> {
+    let p = &v["quota_snapshots"]["premium_interactions"];
+    if p["unlimited"].as_bool() != Some(false) {
+        return None;
+    }
+    let left = p["percent_remaining"].as_f64()? as f32;
+    Some(Usage {
+        windows: vec![Window {
+            label: MONTH.into(),
+            pct: (100.0 - left).clamp(0.0, 100.0),
+            resets_at: v
+                .get("quota_reset_date_utc")
+                .and_then(time_ms)
+                .or_else(|| v.get("quota_reset_date").and_then(time_ms)),
+        }],
+        at,
+    })
+}
+
+/// Why the quota couldn't be read, from GitHub's HTTP status.
+fn copilot_quota_status_problem(status: u16) -> String {
+    match status {
+        401 => crate::tr!(
+            "GitHub a refusé la connexion : reconnectez-vous (gh auth login, ou copilot login).",
+            "GitHub refused the sign-in: sign in again (gh auth login, or copilot login)."
+        )
+        .into(),
+        403 | 404 => crate::tr!(
+            "Pas d'abonnement Copilot sur ce compte GitHub.",
+            "No Copilot subscription on this GitHub account."
+        )
+        .into(),
+        s => crate::trf!("GitHub a répondu {}.", "GitHub answered {}.", s),
+    }
+}
+
+/// The GitHub sign-in, in Copilot CLI's order: its variables (`COPILOT_GITHUB_TOKEN`,
+/// `GH_TOKEN`, `GITHUB_TOKEN`), then the account of GitHub's own CLI (`gh auth token`), which
+/// Copilot CLI uses too. Err with the reason when there is none.
+fn copilot_token() -> Result<String, String> {
+    for k in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
+        if let Ok(t) = std::env::var(k)
+            && !t.trim().is_empty()
+        {
+            return Ok(t.trim().to_string());
+        }
+    }
+    let p = crate::sync::shell_path();
+    let token = crate::sync::which("gh", &p).and_then(|gh| {
+        crate::proc::command(gh)
+            .args(["auth", "token"])
+            .env("PATH", &p)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|t| !t.is_empty())
+    });
+    token.ok_or_else(|| {
+        crate::tr!(
+            "Connexion GitHub introuvable : installez GitHub CLI (gh) et lancez « gh auth login ».",
+            "GitHub sign-in not found: install GitHub CLI (gh) and run « gh auth login »."
+        )
+        .into()
+    })
+}
+
+/// Asks GitHub for the quota (a few seconds at most), as JSON to keep:
+/// `{"at", "quota"}` or `{"at", "error"}`. Only what the window needs is kept.
+fn fetch_copilot_quota(now: u64) -> Value {
+    let fail = |e: String| json!({ "at": now, "error": e });
+    let lasting = |e: String| json!({ "at": now, "error": e, "lasting": true });
+    let token = match copilot_token() {
+        Ok(t) => t,
+        Err(e) => return lasting(e),
+    };
+    let p = crate::sync::shell_path();
+    let Some(curl) = crate::sync::which("curl", &p) else {
+        return lasting(crate::tr!("« curl » introuvable.", "« curl » not found.").into());
+    };
+    let child = crate::proc::command(curl)
+        .args([
+            "-sS",
+            "--max-time",
+            "8",
+            "-H",
+            "@-",
+            "-H",
+            "Accept: application/json",
+            "-w",
+            "\n%{http_code}",
+            COPILOT_QUOTA_URL,
+        ])
+        .env("PATH", &p)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => return fail(e.to_string()),
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "Authorization: Bearer {token}");
+    }
+    let o = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(e) => return fail(e.to_string()),
+    };
+    let text = String::from_utf8_lossy(&o.stdout);
+    let (body, status) = text.rsplit_once('\n').unwrap_or(("", &text));
+    match status.trim().parse::<u16>() {
+        Ok(200) => match serde_json::from_str::<Value>(body) {
+            Ok(v) => json!({ "at": now, "quota": {
+                "quota_snapshots": { "premium_interactions": v["quota_snapshots"]["premium_interactions"].clone() },
+                "quota_reset_date_utc": v["quota_reset_date_utc"].clone(),
+                "quota_reset_date": v["quota_reset_date"].clone(),
+                "copilot_plan": v["copilot_plan"].clone(),
+            }}),
+            Err(_) => fail(
+                crate::tr!(
+                    "Réponse de GitHub illisible.",
+                    "GitHub's answer unreadable."
+                )
+                .into(),
+            ),
+        },
+        Ok(s @ (401 | 403 | 404)) => lasting(copilot_quota_status_problem(s)),
+        Ok(s) if s > 0 => fail(copilot_quota_status_problem(s)),
+        _ => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let err = err
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim();
+            fail(crate::trf!(
+                "GitHub injoignable ({}).",
+                "GitHub unreachable ({}).",
+                err
+            ))
+        }
+    }
+}
+
+/// The quota kept from the last answer, and why there is none: (figures, problem).
+fn copilot_quota_state_of(kept: &Value, now: u64) -> (Option<Usage>, Option<String>) {
+    if kept.is_null() {
+        return (None, None);
+    }
+    if let Some(e) = kept["error"].as_str() {
+        return (None, Some(e.to_string()));
+    }
+    let at = kept["at"].as_u64().unwrap_or(0);
+    if at + VIBE_BUDGET_STALE_MS < now {
+        return (None, None);
+    }
+    match copilot_quota_usage(&kept["quota"], at) {
+        Some(mut u) => {
+            u.windows.retain(|w| w.resets_at.is_none_or(|r| r > now));
+            if u.windows.is_empty() { (None, None) } else { (Some(u), None) }
+        }
+        None if kept["quota"]["quota_snapshots"]["premium_interactions"]["unlimited"].as_bool() == Some(true) => (
+            None,
+            Some(
+                crate::tr!(
+                    "Requêtes premium illimitées sur cet abonnement Copilot : pas de % à suivre.",
+                    "Unlimited premium requests on this Copilot plan: no % to follow."
+                )
+                .into(),
+            ),
+        ),
+        None => (
+            None,
+            Some(
+                crate::tr!(
+                    "GitHub ne donne pas de quota Copilot pour ce compte.",
+                    "GitHub gives no Copilot quota for this account."
+                )
+                .into(),
+            ),
+        ),
+    }
+}
+
+static COPILOT_FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The last answer kept; asks GitHub again in the background when it is old (never in tests),
+/// and only once Copilot CLI is on this computer (its folder exists).
+fn copilot_quota_state() -> (Option<Usage>, Option<String>) {
+    use std::sync::atomic::Ordering;
+    let now = crate::model::now_ms();
+    let kept: Value = std::fs::read_to_string(copilot_quota_file())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let at = kept["at"]
+        .as_u64()
+        .unwrap_or(0)
+        .max(kept["tried"].as_u64().unwrap_or(0));
+    if !cfg!(test)
+        && (at + VIBE_BUDGET_EVERY_MS < now || at > now)
+        && crate::setup::copilot_home().is_dir()
+        && !COPILOT_FETCHING.swap(true, Ordering::SeqCst)
+    {
+        std::thread::spawn(move || {
+            let file = copilot_quota_file();
+            let old: Value = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(Value::Null);
+            let v = copilot_quota_merge(&old, fetch_copilot_quota(now), now);
+            let _ = crate::store::write_atomic(&file, v.to_string().as_bytes());
+            COPILOT_FETCHING.store(false, Ordering::SeqCst);
+        });
+    }
+    copilot_quota_state_of(&kept, now)
+}
+
+/// As `vibe_budget_merge`: a passing failure keeps figures still fresh.
+fn copilot_quota_merge(old: &Value, new: Value, now: u64) -> Value {
+    let passing = new["error"].is_string() && !new["lasting"].as_bool().unwrap_or(false);
+    let old_fresh = old["quota"].is_object()
+        && old["at"]
+            .as_u64()
+            .is_some_and(|at| at + VIBE_BUDGET_STALE_MS >= now);
+    if passing && old_fresh {
+        let mut kept = old.clone();
+        kept["tried"] = json!(now);
+        return kept;
+    }
+    let mut new = new;
+    if let Some(o) = new.as_object_mut() {
+        o.remove("lasting");
+    }
+    new
+}
+
+/// Why Copilot's quota isn't shown, when its last reading failed or has nothing to show (None:
+/// read, or not asked yet).
+pub fn copilot_quota_problem() -> Option<String> {
+    copilot_quota_state().1
 }
 
 /// "8 k", "1,2 M": a number of tokens in a few characters.
@@ -1817,6 +2086,42 @@ mod tests {
         );
         assert_eq!((u.tokens_day, u.tokens_week, u.at), (1000, 1500, now - HOUR));
         assert_eq!(vibe_totals(None, &[], now), VibeUse::default());
+    }
+
+    #[test]
+    fn copilot_quota_is_a_monthly_window_that_measures_sessions() {
+        // September 2026, before the reset of the answer below.
+        let now = 1_790_000_000_000;
+        let answer = json!({"quota_snapshots": {"premium_interactions": {"percent_remaining": 99.7,
+            "unlimited": false, "entitlement": 200}}, "quota_reset_date_utc": "2027-01-01T00:00:00.000Z"});
+        let u = copilot_quota_usage(&answer, now).unwrap();
+        assert_eq!(u.windows.len(), 1);
+        assert_eq!(u.windows[0].label, MONTH);
+        assert!((u.windows[0].pct - 0.3).abs() < 0.01);
+        assert!(u.windows[0].resets_at.is_some());
+        assert_eq!(u.measured().unwrap().label, MONTH);
+        // Unlimited, or nothing readable: no figure.
+        let unlimited = json!({"quota_snapshots": {"premium_interactions": {"percent_remaining": 100.0, "unlimited": true}}});
+        assert!(copilot_quota_usage(&unlimited, now).is_none());
+        assert!(copilot_quota_usage(&json!({}), now).is_none());
+        let kept = json!({"at": now, "quota": unlimited});
+        assert!(
+            copilot_quota_state_of(&kept, now)
+                .1
+                .unwrap()
+                .contains("illimit")
+                || crate::i18n::en()
+        );
+        let kept = json!({"at": now, "quota": answer});
+        // The reset of 2027 is after `now`: the window stays.
+        assert!(copilot_quota_state_of(&kept, now).0.is_some());
+        let refused = json!({"at": now, "error": copilot_quota_status_problem(401)});
+        assert!(copilot_quota_state_of(&refused, now).1.is_some());
+        // A passing failure keeps fresh figures; a refusal replaces them.
+        let blip = json!({"at": now + 1, "error": "x"});
+        assert!(copilot_quota_merge(&kept, blip, now + 1)["quota"].is_object());
+        let gone = json!({"at": now + 1, "error": "x", "lasting": true});
+        assert!(copilot_quota_merge(&kept, gone, now + 1)["error"].is_string());
     }
 
     #[test]

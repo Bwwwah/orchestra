@@ -342,13 +342,24 @@ pub fn detect(path: &str) -> Vec<Agent> {
 /// The tools Mistral Vibe may use for a question: reading only.
 const VIBE_READ_TOOLS: [&str; 2] = ["read_file", "grep"];
 
+/// The tools GitHub Copilot CLI may use for a question: reading files and searching only
+/// (`--available-tools`: every other one, shell and MCP included, is unknown to the model).
+const COPILOT_READ_TOOLS: [&str; 3] = ["view", "rg", "glob"];
+
 /// The agents that can answer a question run without a window: `detect`'s, and Mistral Vibe
-/// in read-only mode, with no MCP (`cli_args`, `vibe_question_home`). Never for the
-/// synchronisation, which needs the dashboard's MCP tools, nor to carry a conversation on.
+/// and GitHub Copilot CLI in read-only mode, with no MCP (`cli_args`, `vibe_question_home`,
+/// `copilot_question_home`). Never for the synchronisation, which needs the dashboard's MCP
+/// tools, nor to carry a conversation on.
 pub fn detect_headless(path: &str) -> Vec<Agent> {
     let mut all = detect(path);
     if let Some(bin) = which("vibe", path) {
         all.push(Agent { tool: Tool::Vibe, bin });
+    }
+    if let Some(bin) = which("copilot", path) {
+        all.push(Agent {
+            tool: Tool::Copilot,
+            bin,
+        });
     }
     all
 }
@@ -461,6 +472,10 @@ fn run_agent(
     // Never the person's own Vibe home: see `vibe_question_home`.
     if agent.tool == Tool::Vibe {
         cmd.env("VIBE_HOME", crate::auto::vibe_question_home()?);
+    }
+    // Nor the person's own Copilot folder (its MCP servers, hooks, permissions).
+    if agent.tool == Tool::Copilot {
+        cmd.env("COPILOT_HOME", crate::auto::copilot_question_home()?);
     }
     // The space's own AI for this agent, if it provides one: its gateway, its key, its model.
     let args = match crate::space::ai_run(agent.tool.name()) {
@@ -636,7 +651,7 @@ pub fn resume_command(tool: Tool, session: &str) -> Option<String> {
         Tool::Codex => Some(format!("codex resume {session}")),
         // Its questions run in a home of their own (`vibe_question_home`): no conversation to
         // reopen from a terminal.
-        Tool::Vibe => None,
+        Tool::Vibe | Tool::Copilot => None,
     }
 }
 
@@ -1093,6 +1108,39 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
             }
             a
         }
+        // Read-only (`COPILOT_READ_TOOLS`), no MCP server (its own are off, and its folder for
+        // questions has none of the person's), nothing asked of anyone; the answer alone on
+        // its output (`-s`). Images go with `--attachment`. No conversation to carry on.
+        Tool::Copilot => {
+            if resume.is_some() {
+                return None;
+            }
+            let mut a: Vec<String> = vec![
+                "-p".into(),
+                prompt.into(),
+                "-s".into(),
+                "--no-auto-update".into(),
+                "--no-ask-user".into(),
+                "--disable-builtin-mcps".into(),
+                format!("--available-tools={}", COPILOT_READ_TOOLS.join(",")),
+            ];
+            let effort = match weight {
+                Weight::Light => Some("low"),
+                Weight::Strong => Some("high"),
+                Weight::Full => None,
+            };
+            // Only with a model chosen: « auto », its default, refuses a thinking level.
+            if let Some(m) = model {
+                a.push(format!("--model={m}"));
+                if let Some(e) = effort {
+                    a.push(format!("--reasoning-effort={e}"));
+                }
+            }
+            for i in images {
+                a.push(format!("--attachment={i}"));
+            }
+            a
+        }
     })
 }
 
@@ -1105,6 +1153,7 @@ fn weight_model(tool: Tool, weight: Weight) -> Option<String> {
         Tool::ClaudeCode => crate::auto::Agent::ClaudeCode,
         Tool::Codex => crate::auto::Agent::Codex,
         Tool::Vibe => crate::auto::Agent::Vibe,
+        Tool::Copilot => crate::auto::Agent::Copilot,
     };
     let models = crate::catalog::available(agent);
     match weight {

@@ -1778,8 +1778,9 @@ pub(super) fn agent_limits(
         });
         return;
     }
-    // Mistral Vibe is measured on its monthly budget, in place of a 5-hour window.
-    let first = if a == Agent::Vibe {
+    // Mistral Vibe and GitHub Copilot are measured on their month, in place of a 5-hour window.
+    let monthly = matches!(a, Agent::Vibe | Agent::Copilot);
+    let first = if monthly {
         crate::tr!("Mois", "Month")
     } else {
         crate::tr!("5 h", "5 h")
@@ -1788,7 +1789,7 @@ pub(super) fn agent_limits(
     if limit_line(ui, first, fig.five, &mut five, LimitKind::Stop, t) {
         o.set_five_limit(a, five);
     }
-    if a != Agent::Vibe {
+    if !monthly {
         let mut week = o.week_limit_of(a);
         if limit_line(ui, crate::tr!("Semaine", "Week"), fig.week, &mut week, LimitKind::Reserve, t) {
             o.set_reserve_of(a, 100.0 - week);

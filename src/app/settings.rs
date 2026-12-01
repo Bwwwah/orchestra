@@ -2218,7 +2218,12 @@ impl NotesApp {
                         }
                     }
                     (None, why) => {
-                        let why = why.map(str::to_string).unwrap_or_else(|| {
+                        let why = why.map(str::to_string).or_else(|| {
+                            (*agent == crate::auto::Agent::Copilot)
+                                .then(crate::usage::copilot_quota_problem)
+                                .flatten()
+                        });
+                        let why = why.unwrap_or_else(|| {
                             crate::trf!(
                                 "Les chiffres arrivent à la prochaine réponse de {}.",
                                 "The figures arrive with {}'s next answer.",

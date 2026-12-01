@@ -27,12 +27,14 @@ pub enum Tool {
     /// Mistral Vibe: only for the questions run without a window (`sync::detect_headless`),
     /// read-only and without MCP; its sessions are not scanned here.
     Vibe,
+    /// GitHub Copilot CLI: the same, for the questions only (`sync::detect_headless`).
+    Copilot,
 }
 
 impl Tool {
     /// The agent named `name` (see `name`); None for any other.
     pub fn from_name(name: &str) -> Option<Tool> {
-        [Tool::ClaudeCode, Tool::Codex, Tool::Vibe]
+        [Tool::ClaudeCode, Tool::Codex, Tool::Vibe, Tool::Copilot]
             .into_iter()
             .find(|t| t.name() == name)
     }
@@ -42,6 +44,7 @@ impl Tool {
             Tool::ClaudeCode => "claude-code",
             Tool::Codex => "codex",
             Tool::Vibe => "vibe",
+            Tool::Copilot => "copilot",
         }
     }
     pub fn label(self) -> &'static str {
@@ -49,6 +52,7 @@ impl Tool {
             Tool::ClaudeCode => "Claude Code",
             Tool::Codex => "Codex",
             Tool::Vibe => "Mistral Vibe",
+            Tool::Copilot => "GitHub Copilot CLI",
         }
     }
 }
@@ -182,7 +186,7 @@ impl SessionInfo {
             Tool::ClaudeCode => format!("claude --resume {}", self.id),
             Tool::Codex => format!("codex resume {}", self.id),
             // Never scanned, so never listed.
-            Tool::Vibe => return None,
+            Tool::Vibe | Tool::Copilot => return None,
         })
     }
 
@@ -401,7 +405,7 @@ impl Scanner {
                 match tool {
                     Tool::ClaudeCode => claude_line(&mut st.info, &mut st.seen_messages, &v),
                     Tool::Codex => codex_line(&mut st.info, &v),
-                    Tool::Vibe => {}
+                    Tool::Vibe | Tool::Copilot => {}
                 }
             }
         }
@@ -454,7 +458,7 @@ impl Scanner {
                     None => true,
                 }
             }
-            Tool::Vibe => false,
+            Tool::Vibe | Tool::Copilot => false,
         }
     }
 
@@ -478,7 +482,7 @@ fn list_session_files(tool: Tool, root: &Path) -> Vec<(PathBuf, u64, SystemTime)
     let depth = match tool {
         Tool::ClaudeCode => 1,
         Tool::Codex => 3,
-        Tool::Vibe => 0,
+        Tool::Vibe | Tool::Copilot => 0,
     };
     walk(root, depth, &mut out);
     out
@@ -908,7 +912,7 @@ pub fn transcript(tool: Tool, path: &Path, tail_bytes: u64, max: usize) -> Vec<T
                     _ => {}
                 }
             }
-            Tool::Vibe => {}
+            Tool::Vibe | Tool::Copilot => {}
         }
     }
     let n = out.len();

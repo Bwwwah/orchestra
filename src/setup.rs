@@ -2,14 +2,14 @@
 //! can all read and write the projects without any manual setup:
 //!
 //! - Claude Code and Codex, through their own `mcp add` command;
-//! - the Claude desktop app and Cursor, by adding one entry to their JSON settings
-//!   (a `.bak` copy of the file is kept the first time).
+//! - the Claude desktop app, Cursor and GitHub Copilot CLI, by adding one entry to their
+//!   JSON settings (a `.bak` copy of the file is kept the first time).
 //!
 //! An entry that already points to this program is left alone; one that points to an older
 //! copy (moved or rebuilt elsewhere) is updated. Nothing else in those files is touched.
 //!
-//! The Crafting Apps switched on join Orchestra's entry in Claude Code, Codex and Mistral
-//! Vibe, for the terminals the person opens (see « Crafting Apps » below).
+//! The Crafting Apps switched on join Orchestra's entry in Claude Code, Codex, Mistral Vibe and
+//! GitHub Copilot CLI, for the terminals the person opens (see « Crafting Apps » below).
 
 use crate::claude_account::Account;
 use crate::sessions::Tool;
@@ -73,12 +73,24 @@ pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
             .into(),
         );
     }
+    // Nor GitHub Copilot CLI: its servers are in its JSON settings (`copilot_mcp_config`).
+    if agent.tool == Tool::Copilot {
+        return Outcome::Failed(
+            crate::tr!(
+                "GitHub Copilot CLI se branche par son fichier mcp-config.json",
+                "GitHub Copilot CLI is plugged through its mcp-config.json file"
+            )
+            .into(),
+        );
+    }
     let exe_s = exe.display().to_string();
     for old in OLD_NAMES {
         let rm: Vec<&str> = match agent.tool {
             Tool::ClaudeCode => vec!["mcp", "remove", old, "-s", "user"],
             Tool::Codex => vec!["mcp", "remove", old],
-            Tool::Vibe => unreachable!("plug_cli returns before for Mistral Vibe"),
+            Tool::Vibe | Tool::Copilot => {
+                unreachable!("plug_cli returns before for Mistral Vibe and Copilot")
+            }
         };
         let _ = cli(&agent.bin, &rm, path);
     }
@@ -87,7 +99,9 @@ pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
         Tool::Codex => cli(&agent.bin, &["mcp", "list"], path)
             .ok()
             .filter(|o| o.contains(NAME)),
-        Tool::Vibe => unreachable!("plug_cli returns before for Mistral Vibe"),
+        Tool::Vibe | Tool::Copilot => {
+            unreachable!("plug_cli returns before for Mistral Vibe and Copilot")
+        }
     };
     if let Some(out) = &existing {
         if out.contains(&exe_s) {
@@ -96,14 +110,18 @@ pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
         let rm: Vec<&str> = match agent.tool {
             Tool::ClaudeCode => vec!["mcp", "remove", NAME, "-s", "user"],
             Tool::Codex => vec!["mcp", "remove", NAME],
-            Tool::Vibe => unreachable!("plug_cli returns before for Mistral Vibe"),
+            Tool::Vibe | Tool::Copilot => {
+                unreachable!("plug_cli returns before for Mistral Vibe and Copilot")
+            }
         };
         let _ = cli(&agent.bin, &rm, path);
     }
     let add: Vec<&str> = match agent.tool {
         Tool::ClaudeCode => vec!["mcp", "add", "--scope", "user", NAME, "--", &exe_s, "mcp"],
         Tool::Codex => vec!["mcp", "add", NAME, "--", &exe_s, "mcp"],
-        Tool::Vibe => unreachable!("plug_cli returns before for Mistral Vibe"),
+        Tool::Vibe | Tool::Copilot => {
+            unreachable!("plug_cli returns before for Mistral Vibe and Copilot")
+        }
     };
     match cli(&agent.bin, &add, path) {
         Ok(_) if existing.is_some() => Outcome::Updated,
@@ -114,7 +132,20 @@ pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
 
 /// Apps configured by a JSON file with an `mcpServers` object (Claude desktop, Cursor).
 pub fn plug_json(file: &Path, exe: &Path) -> Outcome {
-    let entry = json!({ "command": exe.display().to_string(), "args": ["mcp"] });
+    plug_json_entry(
+        file,
+        json!({ "command": exe.display().to_string(), "args": ["mcp"] }),
+    )
+}
+
+/// GitHub Copilot CLI's servers: an `mcpServers` object too, each local server with its
+/// type and the tools it exposes (all of them).
+fn copilot_entry(command: &str, args: &[String]) -> Value {
+    json!({ "type": "local", "command": command, "args": args, "tools": ["*"] })
+}
+
+/// `plug_json` with the entry written for Orchestra (`entry`).
+fn plug_json_entry(file: &Path, entry: Value) -> Outcome {
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let mut v: Value = if text.trim().is_empty() {
         json!({})
@@ -464,6 +495,19 @@ fn vibe_present(text: &str) -> Present {
         .collect()
 }
 
+/// GitHub Copilot CLI's folder: `$COPILOT_HOME`, by default `~/.copilot`.
+pub(crate) fn copilot_home() -> PathBuf {
+    std::env::var_os("COPILOT_HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".copilot"))
+}
+
+/// GitHub Copilot CLI's user servers: `mcp-config.json` of its folder.
+pub(crate) fn copilot_mcp_config() -> PathBuf {
+    copilot_home().join("mcp-config.json")
+}
+
 fn codex_config() -> PathBuf {
     crate::catalog::codex_home().join("config.toml")
 }
@@ -493,7 +537,9 @@ fn craft_sync_cli(
         match agent.tool {
             Tool::ClaudeCode => cli(&agent.bin, &["mcp", "remove", id, "-s", "user"], path),
             Tool::Codex => cli(&agent.bin, &["mcp", "remove", id], path),
-            Tool::Vibe => unreachable!("Ai::agent never gives Mistral Vibe"),
+            Tool::Vibe | Tool::Copilot => {
+                unreachable!("Ai::agent never gives Mistral Vibe nor Copilot")
+            }
         }
     };
     let add = |c: &crate::catalog::CraftLaunch| -> Result<String, String> {
@@ -536,6 +582,107 @@ fn craft_sync_cli(
             CraftChange::Foreign(id) => (id, Ok(foreign(id))),
         };
         out.push((id, o.unwrap_or_else(Outcome::Failed)));
+    }
+    out
+}
+
+/// GitHub Copilot CLI: the Craft servers `want` as entries of the `mcpServers` of its
+/// settings (`file`), the ones Orchestra wrote (`ours`, kept up to date) and no longer wanted
+/// removed. Everything else stays; a file it can't read as JSON (Copilot accepts comments)
+/// is left as is.
+fn craft_sync_json(
+    file: &Path,
+    want: &[crate::catalog::CraftLaunch],
+    ours: &mut Present,
+) -> CraftReport {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let plan = craft_plan(want, &claude_present(&text), ours);
+    if plan.is_empty() || plan.iter().all(|c| matches!(c, CraftChange::Foreign(_))) {
+        return plan
+            .iter()
+            .filter_map(|c| match c {
+                CraftChange::Foreign(id) => Some((*id, foreign(id))),
+                _ => None,
+            })
+            .collect();
+    }
+    let ids = || {
+        plan.iter().map(|c| match c {
+            CraftChange::Add(c) | CraftChange::Replace(c) => c.name,
+            CraftChange::Remove(id) | CraftChange::Foreign(id) => *id,
+        })
+    };
+    let mut v: Value = if text.trim().is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                let e = crate::trf!(
+                    "{} illisible ({e}), laissé tel quel",
+                    "{} unreadable ({e}), left as is",
+                    file.display()
+                );
+                return ids().map(|id| (id, Outcome::Failed(e.clone()))).collect();
+            }
+        }
+    };
+    let Some(servers) = v
+        .as_object_mut()
+        .map(|o| o.entry("mcpServers").or_insert_with(|| json!({})))
+        .and_then(Value::as_object_mut)
+    else {
+        let e = crate::tr!(
+            "format inattendu, laissé tel quel",
+            "unexpected format, left as is"
+        );
+        return ids().map(|id| (id, Outcome::Failed(e.into()))).collect();
+    };
+    let mut out = vec![];
+    for ch in &plan {
+        match ch {
+            CraftChange::Add(c) | CraftChange::Replace(c) => {
+                servers.insert(
+                    c.name.to_string(),
+                    copilot_entry(&c.command.to_string_lossy(), &c.args),
+                );
+                let o = if matches!(ch, CraftChange::Add(_)) {
+                    Outcome::Added
+                } else {
+                    Outcome::Updated
+                };
+                out.push((c.name, o));
+            }
+            CraftChange::Remove(id) => {
+                servers.remove(*id);
+            }
+            CraftChange::Foreign(id) => out.push((*id, foreign(id))),
+        }
+    }
+    if !text.is_empty() {
+        let bak = file.with_extension("json.bak");
+        if !bak.exists() {
+            let _ = std::fs::write(&bak, &text);
+        }
+    }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(
+        file,
+        serde_json::to_string_pretty(&v).unwrap_or_default() + "\n",
+    ) {
+        let e = e.to_string();
+        return ids().map(|id| (id, Outcome::Failed(e.clone()))).collect();
+    }
+    for ch in &plan {
+        match ch {
+            CraftChange::Add(c) | CraftChange::Replace(c) => {
+                remember(ours, c.name, Some(&c.command.to_string_lossy()))
+            }
+            CraftChange::Remove(id) => remember(ours, id, None),
+            CraftChange::Foreign(_) => {}
+        }
     }
     out
 }
@@ -636,7 +783,7 @@ fn craft_sync_toml(
 }
 
 /// Put the Craft servers `want` in `ai`'s settings (none: take out those Orchestra wrote).
-/// Nothing for the AIs other than Claude Code, Codex and Mistral Vibe.
+/// Nothing for the AIs other than Claude Code, Codex, Mistral Vibe and GitHub Copilot CLI.
 fn craft_sync(ai: Ai, want: &[crate::catalog::CraftLaunch], path: &str) -> CraftReport {
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
     let mut record = craft_record();
@@ -647,12 +794,17 @@ fn craft_sync(ai: Ai, want: &[crate::catalog::CraftLaunch], path: &str) -> Craft
         let present = match a.tool {
             Tool::ClaudeCode => claude_present(&read(crate::usage::claude_json())),
             Tool::Codex => codex_present(&read(codex_config())),
-            Tool::Vibe => unreachable!("Ai::agent never gives Mistral Vibe"),
+            Tool::Vibe | Tool::Copilot => {
+                unreachable!("Ai::agent never gives Mistral Vibe nor Copilot")
+            }
         };
         craft_sync_cli(&a, want, &present, &mut ours, path)
     } else {
         match ai.toml_file() {
             Some(f) if installed(ai, path) => craft_sync_toml(&f, want, &mut ours),
+            _ if ai == Ai::Copilot && installed(ai, path) => {
+                craft_sync_json(&copilot_mcp_config(), want, &mut ours)
+            }
             _ => vec![],
         }
     };
@@ -717,14 +869,17 @@ pub enum Ai {
     Cursor,
     /// Mistral Vibe, Mistral's coding agent in the terminal (`vibe`).
     Vibe,
+    /// GitHub Copilot CLI, GitHub's coding agent in the terminal (`copilot`).
+    Copilot,
 }
 
 impl Ai {
-    pub const ALL: [Ai; 6] = [
+    pub const ALL: [Ai; 7] = [
         Ai::ClaudeCode,
         Ai::Codex,
         Ai::Antigravity,
         Ai::Vibe,
+        Ai::Copilot,
         Ai::ClaudeDesktop,
         Ai::Cursor,
     ];
@@ -738,6 +893,7 @@ impl Ai {
             Ai::ClaudeDesktop => "claude-desktop",
             Ai::Cursor => "cursor",
             Ai::Vibe => "vibe",
+            Ai::Copilot => "copilot",
         }
     }
     pub fn label(self) -> &'static str {
@@ -748,6 +904,7 @@ impl Ai {
             Ai::ClaudeDesktop => crate::tr!("Claude (app de bureau)", "Claude (desktop app)"),
             Ai::Cursor => "Cursor",
             Ai::Vibe => "Mistral Vibe",
+            Ai::Copilot => "GitHub Copilot CLI",
         }
     }
     pub fn what(self) -> &'static str {
@@ -776,6 +933,10 @@ impl Ai {
                 "Agent de code de Mistral, sur votre compte Mistral",
                 "Mistral's coding agent, on your Mistral account"
             ),
+            Ai::Copilot => crate::tr!(
+                "Agent de code de GitHub, sur votre abonnement Copilot",
+                "GitHub's coding agent, on your Copilot subscription"
+            ),
         }
     }
     /// Command to start it in a terminal, for the agents that run in one.
@@ -785,6 +946,7 @@ impl Ai {
             Ai::Codex => Some("codex"),
             Ai::Antigravity => Some("agy"),
             Ai::Vibe => Some("vibe"),
+            Ai::Copilot => Some("copilot"),
             _ => None,
         }
     }
@@ -815,6 +977,8 @@ impl Ai {
             Ai::Antigravity => Some(("agy", "")),
             // Its first start asks for the Mistral key.
             Ai::Vibe => Some(("vibe", "")),
+            // Opens GitHub in the browser; Copilot also uses the account of `gh` when signed in.
+            Ai::Copilot => Some(("copilot login", "")),
             _ => None,
         }
     }
@@ -832,6 +996,7 @@ impl Ai {
             Ai::Antigravity => (52, 168, 83),
             Ai::Cursor => (150, 150, 150),
             Ai::Vibe => (250, 82, 15),
+            Ai::Copilot => (137, 87, 229),
         }
     }
     /// For the AIs set up in a TOML file (Mistral Vibe).
@@ -853,6 +1018,7 @@ impl Ai {
         match self {
             Ai::ClaudeDesktop => claude_desktop_config(),
             Ai::Cursor => Some(cursor_settings()),
+            Ai::Copilot => Some(copilot_mcp_config()),
             _ => None,
         }
     }
@@ -944,6 +1110,8 @@ pub fn install_plan(ai: Ai, has: impl Fn(&str) -> bool) -> Option<Install> {
             "curl -LsSf https://astral.sh/uv/install.sh | sh && ~/.local/bin/uv tool install mistral-vibe".into(),
             crate::tr!("installe d'abord uv avec l'installateur d'Astral", "installs uv first, with Astral's installer"),
         )),
+        // GitHub's npm package; it updates itself afterwards.
+        Ai::Copilot => npm("@github/copilot"),
         Ai::ClaudeDesktop | Ai::Cursor => ai.download_page().map(|u| Install::Download(u, crate::tr!("page de téléchargement officielle", "official download page"))),
     }
 }
@@ -955,6 +1123,7 @@ fn installed(ai: Ai, path: &str) -> bool {
         Ai::ClaudeDesktop => claude_desktop_config().is_some() && app_present("Claude"),
         Ai::Cursor => cursor_settings().parent().is_some_and(Path::is_dir) && app_present("Cursor"),
         Ai::Vibe => crate::sync::which("vibe", path).is_some(),
+        Ai::Copilot => crate::sync::which("copilot", path).is_some(),
     }
 }
 
@@ -996,7 +1165,9 @@ fn plugged(ai: Ai, path: &str) -> bool {
         return match a.tool {
             Tool::ClaudeCode => cli(&a.bin, &["mcp", "get", NAME], path).is_ok(),
             Tool::Codex => cli(&a.bin, &["mcp", "list"], path).is_ok_and(|o| o.contains(NAME)),
-            Tool::Vibe => unreachable!("Ai::agent never gives Mistral Vibe"),
+            Tool::Vibe | Tool::Copilot => {
+                unreachable!("Ai::agent never gives Mistral Vibe nor Copilot")
+            }
         };
     }
     if let Some(f) = ai.toml_file() {
@@ -1074,12 +1245,25 @@ fn plug_orchestra(ai: Ai, exe: &Path) -> Outcome {
         };
     }
     match ai.json_file() {
-        Some(f) if installed(ai, &path) => plug_json(&f, exe),
+        Some(f) if installed(ai, &path) => plug_json_for(ai, &f, exe),
         _ => Outcome::Failed(crate::trf!(
             "{} n'est pas installé",
             "{} isn't installed",
             ai.label()
         )),
+    }
+}
+
+/// `plug_json`, with the entry in the AI's own form (GitHub Copilot CLI's has a type and its
+/// tools).
+fn plug_json_for(ai: Ai, file: &Path, exe: &Path) -> Outcome {
+    if ai == Ai::Copilot {
+        plug_json_entry(
+            file,
+            copilot_entry(&exe.display().to_string(), &["mcp".to_string()]),
+        )
+    } else {
+        plug_json(file, exe)
     }
 }
 
@@ -1104,7 +1288,9 @@ fn unplug_orchestra(ai: Ai, path: &str) -> Result<(), String> {
         let rm: Vec<&str> = match a.tool {
             Tool::ClaudeCode => vec!["mcp", "remove", NAME, "-s", "user"],
             Tool::Codex => vec!["mcp", "remove", NAME],
-            Tool::Vibe => unreachable!("Ai::agent never gives Mistral Vibe"),
+            Tool::Vibe | Tool::Copilot => {
+                unreachable!("Ai::agent never gives Mistral Vibe nor Copilot")
+            }
         };
         return cli(&a.bin, &rm, &path).map(|_| ());
     }
@@ -1186,7 +1372,7 @@ pub fn plug_all(exe: &Path, off: &[String], craft_on: &[String]) -> Report {
             (Some(a), _) => plug_cli(&a, exe, &path),
             (None, Some(f)) => plug_toml(&f, exe),
             (None, None) => match ai.json_file() {
-                Some(f) => plug_json(&f, exe),
+                Some(f) => plug_json_for(ai, &f, exe),
                 None => continue,
             },
         };
@@ -1315,6 +1501,10 @@ mod tests {
             run(Ai::Cursor, &["npm"]),
             "page https://cursor.com/download"
         );
+        assert_eq!(
+            run(Ai::Copilot, &["npm"]),
+            "npm install -g --prefix \"$HOME/.npm-global\" @github/copilot"
+        );
         // Every AI gets something to click.
         assert!(
             Ai::ALL
@@ -1343,6 +1533,41 @@ mod tests {
         );
         assert_eq!(state(Ai::Codex, None).login(), Some(("codex login", "")));
         assert_eq!(state(Ai::Cursor, None).login(), None);
+    }
+
+    #[test]
+    fn copilot_gets_orchestra_and_the_craft_servers_in_its_json() {
+        let dir =
+            std::env::temp_dir().join(format!("tia-copilot-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("mcp-config.json");
+        std::fs::write(
+            &f,
+            r#"{"mcpServers":{"mine":{"type":"local","command":"x"}}}"#,
+        )
+        .unwrap();
+        let exe = Path::new("/apps/orchestra");
+        assert_eq!(plug_json_for(Ai::Copilot, &f, exe), Outcome::Added);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"][NAME]["type"], "local");
+        assert_eq!(v["mcpServers"][NAME]["args"], json!(["mcp"]));
+        assert_eq!(v["mcpServers"][NAME]["tools"], json!(["*"]));
+        assert_eq!(v["mcpServers"]["mine"]["command"], "x");
+        assert_eq!(plug_json_for(Ai::Copilot, &f, exe), Outcome::AlreadyThere);
+        // A Craft server in, then out; the person's own under an app's name is left alone.
+        let w = launch("wordcraft", "/bin/wordcraft");
+        let mut ours = Present::new();
+        let r = craft_sync_json(&f, std::slice::from_ref(&w), &mut ours);
+        assert_eq!(r, vec![("wordcraft", Outcome::Added)]);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["wordcraft"]["command"], "/bin/wordcraft");
+        assert_eq!(v["mcpServers"]["wordcraft"]["type"], "local");
+        assert!(craft_sync_json(&f, std::slice::from_ref(&w), &mut ours).is_empty());
+        assert!(craft_sync_json(&f, &[], &mut ours).is_empty());
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert!(v["mcpServers"].get("wordcraft").is_none());
+        assert!(v["mcpServers"].get(NAME).is_some() && v["mcpServers"].get("mine").is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

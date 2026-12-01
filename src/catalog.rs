@@ -147,7 +147,9 @@ pub fn builtin(agent: Agent) -> Vec<ModelInfo> {
             ("gemini-2.5-pro", "Gemini 2.5 Pro"),
             ("gemini-2.5-flash", "Gemini 2.5 Flash"),
         ],
-        Agent::Vibe => &[],
+        // GitHub Copilot CLI: « auto » by default (Copilot picks per request); no list of its
+        // models on the computer to check a name against.
+        Agent::Vibe | Agent::Copilot => &[],
     };
     list.iter()
         .map(|(id, label)| ModelInfo::new(id, label))
@@ -175,7 +177,7 @@ pub fn available(agent: Agent) -> Vec<ModelInfo> {
                 vibe_config_models(&read(crate::setup::vibe_config())),
             )
         }
-        Agent::ClaudeCode | Agent::Antigravity => Vec::new(),
+        Agent::ClaudeCode | Agent::Antigravity | Agent::Copilot => Vec::new(),
     };
     if found.is_empty() {
         builtin(agent)
@@ -645,8 +647,11 @@ pub fn strong(models: &[ModelInfo]) -> Option<&ModelInfo> {
 /// Codex through `-c model_reasoning_effort=…`. Gemini CLI and Mistral Vibe have no such
 /// option, so the saving slider only acts on them through the choice of model.
 pub fn accepts_effort(agent: Agent) -> bool {
-    // Antigravity: `--effort low|medium|high|xhigh|max`.
-    matches!(agent, Agent::ClaudeCode | Agent::Codex | Agent::Antigravity)
+    // Antigravity: `--effort low|medium|high|xhigh|max`; Copilot: `--reasoning-effort`.
+    matches!(
+        agent,
+        Agent::ClaudeCode | Agent::Codex | Agent::Antigravity | Agent::Copilot
+    )
 }
 
 /// The model the person imposed, and why it is used.
@@ -996,7 +1001,7 @@ mod tests {
     #[test]
     fn only_claude_and_codex_take_a_thinking_level() {
         let yes: Vec<Agent> = Agent::ALL.into_iter().filter(|a| accepts_effort(*a)).collect();
-        assert_eq!(yes, vec![Agent::ClaudeCode, Agent::Codex, Agent::Antigravity]);
+        assert_eq!(yes, vec![Agent::ClaudeCode, Agent::Codex, Agent::Antigravity, Agent::Copilot]);
     }
 
     #[test]
@@ -1004,7 +1009,12 @@ mod tests {
         for a in Agent::ALL {
             let b = builtin(a);
             // Vibe: no name written, so that without its own list the person's default stays.
-            assert_eq!(b.is_empty(), a == Agent::Vibe, "{a:?}");
+            // Copilot picks its model itself (« auto »): no list written here either.
+            assert_eq!(
+                b.is_empty(),
+                matches!(a, Agent::Vibe | Agent::Copilot),
+                "{a:?}"
+            );
             assert!(b.iter().all(|m| plain(&m.id) && !m.label.is_empty()));
             // The « Sessions IA » card offers the same names (Vibe: none, it has no --model).
             let ids: Vec<&str> = b.iter().map(|m| m.id.as_str()).collect();

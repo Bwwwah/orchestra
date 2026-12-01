@@ -35,11 +35,19 @@ pub enum Agent {
     #[serde(alias = "gemini")]
     Antigravity,
     Vibe,
+    /// GitHub Copilot CLI (`copilot`).
+    Copilot,
 }
 
 #[allow(dead_code)]
 impl Agent {
-    pub const ALL: [Agent; 4] = [Agent::ClaudeCode, Agent::Codex, Agent::Antigravity, Agent::Vibe];
+    pub const ALL: [Agent; 5] = [
+        Agent::ClaudeCode,
+        Agent::Codex,
+        Agent::Antigravity,
+        Agent::Vibe,
+        Agent::Copilot,
+    ];
 
     pub fn label(self) -> &'static str {
         self.ai().label()
@@ -53,6 +61,7 @@ impl Agent {
             Agent::ClaudeCode => "claude-code",
             Agent::Codex => "codex",
             Agent::Vibe => "vibe",
+            Agent::Copilot => "copilot",
             Agent::Antigravity => "",
         }
     }
@@ -65,6 +74,7 @@ impl Agent {
             Agent::Codex => "Codex",
             Agent::Antigravity => "Antigravity",
             Agent::Vibe => "Mistral",
+            Agent::Copilot => "Copilot",
         }
     }
 
@@ -76,6 +86,7 @@ impl Agent {
             Agent::Codex => Ai::Codex,
             Agent::Antigravity => Ai::Antigravity,
             Agent::Vibe => Ai::Vibe,
+            Agent::Copilot => Ai::Copilot,
         }
     }
 
@@ -91,6 +102,7 @@ impl Agent {
             Agent::Codex => "codex",
             Agent::Antigravity => "agy",
             Agent::Vibe => "vibe",
+            Agent::Copilot => "copilot",
         }
     }
 
@@ -104,6 +116,8 @@ impl Agent {
         let wired = match self {
             Agent::ClaudeCode => true,
             Agent::Vibe => cfg!(unix),
+            // Driven turn by turn in its headless mode, as Vibe (`COPILOT_TURNS`).
+            Agent::Copilot => cfg!(unix),
             Agent::Codex => true,
             Agent::Antigravity => false,
         };
@@ -116,8 +130,12 @@ impl Agent {
     /// interactive mode would wait for an answer nobody gives. Orchestra hands each prompt
     /// over with `send_turn`; the loop of `VIBE_TURNS` runs it and leaves the answer and the
     /// exit code in the session's `turn` folder, read by `Reader`.
+    ///
+    /// GitHub Copilot CLI the same way (`copilot -p`): a tool call no rule allows is refused
+    /// (« Permission denied because no interactive user response was available »), the loop of
+    /// `COPILOT_TURNS` runs its turns.
     pub fn headless(self) -> bool {
-        self == Agent::Vibe
+        matches!(self, Agent::Vibe | Agent::Copilot)
     }
 
     /// Hand the next prompt to a headless agent's loop (`VIBE_TURNS`): the previous turn's
@@ -150,6 +168,13 @@ impl Agent {
             Agent::ClaudeCode => claude_env(rtk_binary().as_deref(), &self.config_dir(cwd)),
             Agent::Vibe => SessionEnv {
                 vars: vec![("VIBE_HOME", self.config_dir(cwd).display().to_string())],
+                path_first: None,
+            },
+            // Its own folder for the session (settings, MCP servers, sessions): the person's
+            // `~/.copilot` is never touched. The sign-in stays the person's (GitHub's account,
+            // through `gh` or the system keychain), not a file of that folder.
+            Agent::Copilot => SessionEnv {
+                vars: vec![("COPILOT_HOME", self.config_dir(cwd).display().to_string())],
                 path_first: None,
             },
             Agent::Codex | Agent::Antigravity => SessionEnv::default(),
@@ -224,10 +249,26 @@ impl Agent {
             // A home of its own for the session (`config_files`, named by VIBE_HOME in
             // `session_env`): its settings, its sessions and the loop running its turns in
             // headless mode (`VIBE_TURNS`).
-            Agent::Vibe => format!(
-                "sh {}",
-                crate::sessions::launch_quote(&self.config_dir(cwd).join("turns.sh").display().to_string())
-            ),
+            // GitHub Copilot CLI the same way, in its own folder (COPILOT_HOME): the loop of
+            // `COPILOT_TURNS`, its options written in by `config_files`.
+            Agent::Vibe | Agent::Copilot => {
+                let mut c = format!(
+                    "sh {}",
+                    crate::sessions::launch_quote(
+                        &self.config_dir(cwd).join("turns.sh").display().to_string()
+                    )
+                );
+                // Copilot's thinking level, handed to each run by the loop (`"$@"`). Only with
+                // a model chosen: « auto », its default, refuses any (« Model "auto" does not
+                // support reasoning effort configuration »).
+                if self == Agent::Copilot
+                    && model_arg(model).is_some()
+                    && let Some(e) = saving.effort()
+                {
+                    c.push_str(&format!(" --reasoning-effort={e}"));
+                }
+                c
+            }
             Agent::ClaudeCode => {
                 let (allowed, denied) = match mode {
                     SessionMode::Careful => permissions(allow_commits, extra),
@@ -283,6 +324,9 @@ impl Agent {
             // Mistral Vibe: `logs/session/session_….json`, in the home of the session
             // (`config_dir`, given as VIBE_HOME by `command`).
             Agent::Vibe => self.config_dir(cwd).join("logs").join("session"),
+            // GitHub Copilot CLI: `session-state/<id>/events.jsonl`, in the folder of the session
+            // (COPILOT_HOME, see `session_env`).
+            Agent::Copilot => self.config_dir(cwd).join("session-state"),
         }
     }
 
@@ -335,6 +379,20 @@ impl Agent {
                 files
             }
             Agent::Codex | Agent::Antigravity => Vec::new(),
+            // GitHub Copilot CLI: its folder for the session holds its MCP servers (Orchestra's
+            // and the Craft servers switched on, never the person's own) and the loop of its
+            // turns, with the rules and the model as options of each run.
+            Agent::Copilot => vec![
+                (dir.join("mcp-config.json"), copilot_mcp(craft)),
+                (dir.join("settings.json"), "{}\n".to_string()),
+                (
+                    dir.join("turns.sh"),
+                    COPILOT_TURNS.replace(
+                        "@OPTIONS@",
+                        &copilot_options(&self.rules(allow_commits, extra), craft, model),
+                    ),
+                ),
+            ],
             Agent::Vibe => {
                 let s = mcp_server("vibe");
                 let mut ours = format!(
@@ -402,7 +460,7 @@ impl Agent {
     /// Its session files: one JSON record per line, appended (Claude Code, Codex), or one
     /// JSON document rewritten after each message (Vibe).
     fn appends(self) -> bool {
-        matches!(self, Agent::ClaudeCode | Agent::Codex)
+        matches!(self, Agent::ClaudeCode | Agent::Codex | Agent::Copilot)
     }
 
     /// How deep its session files are under `session_dir`.
@@ -411,6 +469,8 @@ impl Agent {
             Agent::Codex => 4,
             // unified/<session>/generations/<n>/projection-state.json (older versions: 1).
             Agent::Vibe => 5,
+            // session-state/<id>/events.jsonl.
+            Agent::Copilot => 2,
             _ => 1,
         }
     }
@@ -444,6 +504,138 @@ while :; do
   sleep 1
 done
 "#;
+
+/// The loop of a GitHub Copilot CLI session, run in the hidden terminal with COPILOT_HOME set
+/// to the session's own folder: as `VIBE_TURNS`, one headless run (`-p`) for each prompt left
+/// in `turn/next.md`, the prompt given on its standard input (never on a command line). Every
+/// run of a conversation names the same session (`--session-id`, a new one when the
+/// conversation starts again: `fresh`), so Copilot goes on with what it did. `@OPTIONS@`: the
+/// rules, servers and model (`copilot_options`); the script's own arguments (the thinking level,
+/// see `command_mode`) follow. Only the answer on standard output (`-s`).
+const COPILOT_TURNS: &str = r#"# Orchestra : un tour de GitHub Copilot CLI pour chaque consigne déposée dans turn/next.md
+d="$COPILOT_HOME/turn"
+mkdir -p "$d"
+sid=
+echo "Orchestra : GitHub Copilot attend sa consigne…"
+while :; do
+  if [ -f "$d/next.md" ]; then
+    mv -f "$d/next.md" "$d/prompt.md"
+    if [ -f "$d/fresh" ]; then rm -f "$d/fresh"; sid=; fi
+    if [ -z "$sid" ]; then
+      sid=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)
+      sid=$(printf '%s' "$sid" | tr 'A-Z' 'a-z')
+    fi
+    copilot -p "" -s --session-id "$sid" @OPTIONS@ "$@" <"$d/prompt.md" >"$d/answer.part"
+    code=$?
+    cat "$d/answer.part"
+    mv -f "$d/answer.part" "$d/answer.txt"
+    echo "$code" >"$d/exit.part"
+    mv -f "$d/exit.part" "$d/exit"
+    echo "Orchestra : tour fini (code $code)"
+  fi
+  sleep 1
+done
+"#;
+
+/// The programs whose subcommand GitHub Copilot CLI reads as part of a shell rule's name
+/// (`shell(git push)`); for any other program, only its name counts. Only the first
+/// subcommand: `shell(npm run)` would cover every script.
+const COPILOT_SUBCOMMANDS: &[&str] = &[
+    "git", "gh", "npm", "pnpm", "yarn", "cargo", "go", "pip", "pip3", "mvn", "gradle", "dotnet",
+];
+
+/// An allowed command prefix as a rule of GitHub Copilot CLI, only when the rule allows that
+/// and nothing more: `git status` → `shell(git status)`, `ls` → `shell(ls)`. A longer prefix
+/// (`npm run build`, `make test`) can't be written for it without allowing more (`npm run`,
+/// `make`): left out, so Copilot is refused it rather than given a wider right.
+fn copilot_allow(cmd: &str) -> Option<String> {
+    let w: Vec<&str> = cmd.split_whitespace().collect();
+    match (
+        w.as_slice(),
+        w.first().is_some_and(|f| COPILOT_SUBCOMMANDS.contains(f)),
+    ) {
+        ([one], false) => Some(format!("shell({one})")),
+        ([prog, sub], true) => Some(format!("shell({prog} {sub})")),
+        _ => None,
+    }
+}
+
+/// A refused command prefix as a rule of GitHub Copilot CLI, as wide as needed to cover it:
+/// `git push origin` → `shell(git push)`, `python -c` → `shell(python)`.
+fn copilot_deny(cmd: &str) -> Option<String> {
+    let w: Vec<&str> = cmd.split_whitespace().collect();
+    let first = *w.first()?;
+    Some(match w.get(1) {
+        Some(sub) if COPILOT_SUBCOMMANDS.contains(&first) => format!("shell({first} {sub})"),
+        _ => format!("shell({first})"),
+    })
+}
+
+/// GitHub Copilot CLI's options for an autonomous session's runs: the rules of `rules` as its
+/// `--allow-tool` / `--deny-tool` (`copilot_allow`, `copilot_deny`), file edits allowed (Copilot
+/// keeps them to the working folder), the refused paths refused to reading and writing, no
+/// network (`url`) nor memory, its own MCP servers (GitHub's) off and only the session's on
+/// (`orchestra` and the Craft servers of `craft`), and `model` (see `model_arg`). Each word
+/// quoted for a POSIX shell.
+fn copilot_options(
+    rules: &AgentRules,
+    craft: &[crate::catalog::CraftLaunch],
+    model: &str,
+) -> String {
+    let mut o: Vec<String> = vec![
+        "--no-auto-update".into(),
+        "--no-ask-user".into(),
+        "--disable-builtin-mcps".into(),
+    ];
+    let mut allow: Vec<String> = vec!["write".into(), "orchestra".into()];
+    for c in craft.iter().filter(|c| craft_name_fits(c.name)) {
+        allow.push(c.name.to_string());
+    }
+    allow.extend(
+        rules
+            .allowed_commands
+            .iter()
+            .filter_map(|c| copilot_allow(c)),
+    );
+    let mut deny: Vec<String> = vec!["url".into(), "memory".into()];
+    deny.extend(rules.denied_commands.iter().filter_map(|c| copilot_deny(c)));
+    for p in &rules.denied_paths {
+        deny.push(format!("read({p})"));
+        deny.push(format!("write({p})"));
+    }
+    let mut seen = HashSet::new();
+    for (flag, list) in [("--allow-tool", allow), ("--deny-tool", deny)] {
+        for r in list {
+            if seen.insert(r.clone()) {
+                o.push(format!("{flag}={r}"));
+            }
+        }
+    }
+    if let Some(m) = model_arg(model) {
+        o.push(format!("--model={m}"));
+    }
+    o.iter()
+        .map(|w| crate::sessions::shell_quote(w))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// GitHub Copilot CLI's `mcp-config.json` for a session: Orchestra's server and the Craft
+/// servers switched on (`craft`), each local, all their tools exposed.
+fn copilot_mcp(craft: &[crate::catalog::CraftLaunch]) -> String {
+    let mut servers = serde_json::Map::new();
+    for c in craft.iter().filter(|c| craft_name_fits(c.name)) {
+        let mut e = c.json();
+        e["type"] = "local".into();
+        e["tools"] = serde_json::json!(["*"]);
+        servers.insert(c.name.to_string(), e);
+    }
+    let mut ours = mcp_server("copilot");
+    ours["type"] = "local".into();
+    ours["tools"] = serde_json::json!(["*"]);
+    servers.insert("orchestra".into(), ours);
+    serde_json::json!({ "mcpServers": servers }).to_string()
+}
 
 /// Mistral Vibe's own log, in the home of the session.
 const VIBE_LOG: &str = "logs/vibe.log";
@@ -494,6 +686,19 @@ pub fn vibe_question_home() -> Result<PathBuf, String> {
             std::os::unix::fs::symlink(&own, &link).map_err(|e| e.to_string())?;
         }
     }
+    Ok(dir)
+}
+
+/// The folder GitHub Copilot CLI's questions run in (COPILOT_HOME): no MCP server nor hook nor
+/// permission of the person's (`~/.copilot` stays untouched); the sign-in is GitHub's, not a
+/// file of that folder.
+pub fn copilot_question_home() -> Result<PathBuf, String> {
+    let dir = crate::store::data_dir()
+        .join("agents")
+        .join("copilot-questions");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("mcp-config.json"), "{\"mcpServers\": {}}\n")
+        .map_err(|e| e.to_string())?;
     Ok(dir)
 }
 
@@ -1431,7 +1636,8 @@ impl Agent {
         }
         match self {
             // No per-session rules file known for Antigravity: its sandbox and mode do the work.
-            Agent::ClaudeCode | Agent::Antigravity => String::new(),
+            // GitHub Copilot CLI's rules are options of each run (`copilot_options`).
+            Agent::ClaudeCode | Agent::Antigravity | Agent::Copilot => String::new(),
             Agent::Vibe => {
                 let list = |v: &[String]| -> String {
                     let items: Vec<String> = v.iter().map(|s| toml_string(s)).collect();
@@ -2510,7 +2716,9 @@ impl Reader {
         if agent.headless() {
             let home = agent.config_dir(cwd);
             self.headless_turn(&home.join("turn"));
-            self.read_model_swap(&home.join(VIBE_LOG));
+            if agent == Agent::Vibe {
+                self.read_model_swap(&home.join(VIBE_LOG));
+            }
         }
     }
 
@@ -2583,6 +2791,10 @@ impl Reader {
                         n == VIBE_STATE || n.to_string_lossy().starts_with("session_")
                     })
                 }),
+                // Copilot: a session's event log, never its other files.
+                Agent::Copilot => files
+                    .into_iter()
+                    .find(|p| p.file_name().is_some_and(|n| n == "events.jsonl")),
                 _ => files.into_iter().next(),
             };
         }
@@ -2633,6 +2845,10 @@ impl Reader {
             self.records += 1;
             if agent == Agent::Codex {
                 self.codex_record(&v, cwd);
+                continue;
+            }
+            if agent == Agent::Copilot {
+                self.copilot_record(&v, cwd);
                 continue;
             }
             match v["type"].as_str() {
@@ -2736,6 +2952,55 @@ impl Reader {
     fn act_with_text(&mut self, id: &str, tool: &str, arguments: &Value, cwd: &Path) {
         let parsed = arguments.as_str().and_then(|a| serde_json::from_str::<Value>(a).ok());
         self.act(id, tool, parsed.as_ref().unwrap_or(arguments), cwd);
+    }
+
+    /// One event of a GitHub Copilot CLI session (`{"type", "id", "data": {…}}`): its answers
+    /// and tool calls (`assistant.message`), the tokens of each call to the model
+    /// (`session.usage_record`: input not read from the cache, and output) and the tool calls
+    /// that failed or were refused (`tool.execution_complete`). The end of a turn is the end
+    /// of its run (`headless_turn`).
+    fn copilot_record(&mut self, v: &Value, cwd: &Path) {
+        let d = &v["data"];
+        match v["type"].as_str() {
+            Some("assistant.message") => {
+                if let Some(t) = d["content"].as_str()
+                    && !t.trim().is_empty()
+                {
+                    self.last_text = t.to_string();
+                }
+                for t in d["toolRequests"].as_array().into_iter().flatten() {
+                    let id = t["toolCallId"].as_str().unwrap_or("");
+                    if let Some(name) = t["name"].as_str() {
+                        self.act_with_text(id, name, &t["arguments"], cwd);
+                    }
+                }
+            }
+            Some("session.usage_record") => {
+                let id = v["id"].as_str().unwrap_or("").to_string();
+                if !id.is_empty() && self.seen.insert(id) {
+                    let u = &d["usage"];
+                    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                    self.tokens +=
+                        n("inputTokens").saturating_sub(n("cacheReadTokens")) + n("outputTokens");
+                    self.cost_micro += crate::pricing::cost_micro(
+                        u["model"].as_str().unwrap_or(""),
+                        crate::pricing::Counts {
+                            input: n("inputTokens")
+                                .saturating_sub(n("cacheReadTokens") + n("cacheWriteTokens")),
+                            output: n("outputTokens"),
+                            cache_write: n("cacheWriteTokens"),
+                            cache_read: n("cacheReadTokens"),
+                        },
+                    );
+                }
+            }
+            Some("tool.execution_complete") if d["success"].as_bool() == Some(false) => {
+                if let Some(id) = d["toolCallId"].as_str() {
+                    self.risks.failed(id);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// One record of a Codex session (`{"type": …, "payload": {…}}`).
@@ -2868,7 +3133,7 @@ impl Reader {
                     .max(self.tokens_before + n("session_prompt_tokens") + n("session_completion_tokens"));
             }
             // Antigravity's session format is not known yet (nothing to read).
-            Agent::ClaudeCode | Agent::Codex | Agent::Antigravity => {}
+            Agent::ClaudeCode | Agent::Codex | Agent::Antigravity | Agent::Copilot => {}
         }
     }
 
@@ -3504,6 +3769,12 @@ pub fn is_limit_message(text: &str) -> bool {
         || t.contains("usage limit")
         // Antigravity CLI (Google's quota) and Mistral Vibe (the API's rate limit).
         || t.contains("quota exceeded")
+        // GitHub Copilot CLI: « You've hit your rate limit », « …your weekly rate limit »,
+        // and its plan's budget used up (« Plan: 100% used »).
+        || t.contains("hit your rate limit")
+        || t.contains("hit your session rate limit")
+        || t.contains("reached your weekly rate limit")
+        || t.contains("100% used")
         || t.contains("resource_exhausted")
         || t.contains("rate limit exceeded")
 }
@@ -3962,7 +4233,10 @@ mod tests {
     #[test]
     fn short_names_have_no_subscription_or_quota_prefix() {
         let names: Vec<_> = Agent::ALL.iter().map(|a| a.short_name()).collect();
-        assert_eq!(names, ["Claude", "Codex", "Antigravity", "Mistral"]);
+        assert_eq!(
+            names,
+            ["Claude", "Codex", "Antigravity", "Mistral", "Copilot"]
+        );
     }
 
     #[test]
@@ -4760,9 +5034,11 @@ mod tests {
         use crate::model::Saving;
         let cwd = Path::new("/x");
         for agent in Agent::ALL {
-            let plain = agent.command(cwd, false, "", "");
+            // Copilot takes a thinking level only with a model chosen (« auto » refuses any).
+            let model = if agent == Agent::Copilot { "gpt-x" } else { "" };
+            let plain = agent.command(cwd, false, "", model);
             for s in [Saving::Economical, Saving::Balanced, Saving::Quality] {
-                let c = agent.command_saving(cwd, false, "", "", s);
+                let c = agent.command_saving(cwd, false, "", model, s);
                 if s.effort().is_some() && crate::catalog::accepts_effort(agent) {
                     assert_ne!(c, plain, "{agent:?} {s:?}");
                 } else {
@@ -5382,6 +5658,158 @@ mod tests {
         assert!(c.contains("prefix_rule(pattern=[\"rm\"], decision=\"forbidden\")\n"));
         assert!(!c.contains("git commit"));
         assert!(Agent::ClaudeCode.rules_config(false, "").is_empty());
+    }
+
+    /// GitHub Copilot CLI only reads a program's first subcommand in a rule: a longer allowed
+    /// prefix is left out rather than widened, a refused one is refused at least as wide.
+    #[test]
+    fn copilot_rules_never_widen_what_is_allowed() {
+        assert_eq!(
+            copilot_allow("git status").as_deref(),
+            Some("shell(git status)")
+        );
+        assert_eq!(copilot_allow("ls").as_deref(), Some("shell(ls)"));
+        assert_eq!(
+            copilot_allow("cargo test").as_deref(),
+            Some("shell(cargo test)")
+        );
+        // `shell(npm run)` would run any script, `shell(make)` any target.
+        assert_eq!(copilot_allow("npm run build"), None);
+        assert_eq!(copilot_allow("make test"), None);
+        assert_eq!(copilot_allow("git submodule status"), None);
+        assert_eq!(copilot_allow("git"), None);
+        assert_eq!(copilot_deny("git push").as_deref(), Some("shell(git push)"));
+        assert_eq!(
+            copilot_deny("npm install -g").as_deref(),
+            Some("shell(npm install)")
+        );
+        assert_eq!(copilot_deny("python -c").as_deref(), Some("shell(python)"));
+        assert_eq!(copilot_deny("rm").as_deref(), Some("shell(rm)"));
+
+        let o = copilot_options(&Agent::Copilot.rules(false, ""), &[], "gpt-x");
+        for want in [
+            "'--allow-tool=shell(git status)'",
+            "--allow-tool=write",
+            "--allow-tool=orchestra",
+            "'--deny-tool=shell(git push)'",
+            "'--deny-tool=shell(rm)'",
+            "--deny-tool=url",
+            "'--deny-tool=read(~/.ssh/**)'",
+            "'--deny-tool=write(~/.ssh/**)'",
+            "--disable-builtin-mcps",
+            "--model=gpt-x",
+        ] {
+            assert!(o.contains(want), "{want} in {o}");
+        }
+        assert!(
+            !o.contains("shell(npm run)") && !o.contains("git commit"),
+            "{o}"
+        );
+        assert!(!o.contains("rtk"), "{o}");
+        let with = copilot_options(&Agent::Copilot.rules(true, ""), &[], "");
+        assert!(with.contains("'--allow-tool=shell(git commit)'") && !with.contains("--model"));
+    }
+
+    #[test]
+    fn copilot_session_has_its_own_folder_servers_and_loop() {
+        let cwd =
+            std::env::temp_dir().join(format!("orch-copilot-{}", uuid::Uuid::new_v4().simple()));
+        let files = Agent::Copilot.config_files(&cwd, false, "", "", &[]);
+        let dir = Agent::Copilot.config_dir(&cwd);
+        let get = |n: &str| {
+            files
+                .iter()
+                .find(|(p, _)| *p == dir.join(n))
+                .map(|(_, t)| t.clone())
+                .unwrap()
+        };
+        let mcp: Value = serde_json::from_str(&get("mcp-config.json")).unwrap();
+        let servers = mcp["mcpServers"].as_object().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(mcp["mcpServers"]["orchestra"]["type"], "local");
+        assert_eq!(
+            mcp["mcpServers"]["orchestra"]["args"],
+            serde_json::json!(["mcp"])
+        );
+        assert_eq!(
+            mcp["mcpServers"]["orchestra"]["env"]["ORCHESTRA_HOLDER"],
+            "copilot"
+        );
+        let turns = get("turns.sh");
+        assert!(
+            turns.contains("copilot -p \"\" -s --session-id \"$sid\" "),
+            "{turns}"
+        );
+        assert!(turns.contains(" \"$@\" <\"$d/prompt.md\""), "{turns}");
+        assert!(!turns.contains("@OPTIONS@"));
+        // Its folder named for the terminal, the loop started, the thinking level given on.
+        let env = Agent::Copilot.session_env(&cwd);
+        assert_eq!(env.vars, vec![("COPILOT_HOME", dir.display().to_string())]);
+        let c = Agent::Copilot.command_saving(
+            &cwd,
+            false,
+            "",
+            "gpt-x",
+            crate::model::Saving::Economical,
+        );
+        assert!(
+            c.starts_with("sh ") && c.ends_with(" --reasoning-effort=low"),
+            "{c}"
+        );
+        // « auto », its default model, refuses a thinking level.
+        let c =
+            Agent::Copilot.command_saving(&cwd, false, "", "", crate::model::Saving::Economical);
+        assert!(!c.contains("--reasoning-effort"), "{c}");
+        assert!(Agent::Copilot.headless());
+        assert_eq!(Agent::Copilot.session_dir(&cwd), dir.join("session-state"));
+    }
+
+    #[test]
+    fn reader_reads_copilot_events() {
+        let cwd =
+            std::env::temp_dir().join(format!("orch-copilot-{}", uuid::Uuid::new_v4().simple()));
+        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+        let sess = Agent::Copilot.session_dir(&cwd).join("1111");
+        std::fs::create_dir_all(&sess).unwrap();
+        std::fs::write(sess.join("workspace.yaml"), "id: 1111\n").unwrap();
+        std::fs::write(sess.join("events.jsonl"), concat!(
+            "{\"type\":\"session.start\",\"id\":\"e1\",\"data\":{}}\n",
+            "{\"type\":\"assistant.message\",\"id\":\"e2\",\"data\":{\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"c1\",\"name\":\"bash\",\"arguments\":{\"command\":\"git status\"}}]}}\n",
+            "{\"type\":\"session.usage_record\",\"id\":\"e3\",\"data\":{\"usage\":{\"model\":\"m\",\"inputTokens\":1000,\"outputTokens\":20,\"cacheReadTokens\":600,\"cacheWriteTokens\":0}}}\n",
+            "{\"type\":\"tool.execution_complete\",\"id\":\"e4\",\"data\":{\"toolCallId\":\"c1\",\"success\":false}}\n",
+            "{\"type\":\"assistant.message\",\"id\":\"e5\",\"data\":{\"content\":\"fait [[FINI]]\",\"toolRequests\":[]}}\n",
+        )).unwrap();
+        let mut r = Reader::default();
+        r.poll(Agent::Copilot, &cwd, since);
+        assert_eq!(r.path.as_deref(), Some(sess.join("events.jsonl").as_path()));
+        assert_eq!(r.tokens, 420);
+        assert_eq!(signal(&r.last_text), Signal::Done);
+        assert_eq!(r.risks.actions.len(), 1);
+        assert!(r.risks.actions[0].failed);
+        // Headless: the turn ends with its run.
+        assert!(!r.turn_over);
+        let turn = Agent::Copilot.config_dir(&cwd).join("turn");
+        std::fs::create_dir_all(&turn).unwrap();
+        std::fs::write(turn.join("answer.txt"), "fait [[FINI]]").unwrap();
+        std::fs::write(turn.join("exit"), "0").unwrap();
+        r.poll(Agent::Copilot, &cwd, since);
+        assert!(r.turn_over);
+        assert_eq!(r.exit_code, Some(0));
+        // Read again: the same call to the model isn't counted twice.
+        r.offset = 0;
+        r.poll(Agent::Copilot, &cwd, since);
+        assert_eq!(r.tokens, 420);
+        let _ = std::fs::remove_dir_all(Agent::Copilot.config_dir(&cwd));
+    }
+
+    #[test]
+    fn copilot_limits_are_recognised() {
+        assert!(is_limit_message(
+            "You've hit your rate limit. Your limit resets in 2 hours."
+        ));
+        assert!(is_limit_message("You've reached your weekly rate limit."));
+        assert!(is_limit_message("Plan: 100% used, resets Jan 1"));
+        assert!(!is_limit_message("All tests pass."));
     }
 
     #[test]

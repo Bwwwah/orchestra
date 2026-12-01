@@ -1336,6 +1336,7 @@ pub fn agent_key(agent: crate::auto::Agent) -> &'static str {
         Agent::Codex => "codex",
         Agent::Antigravity => "antigravity",
         Agent::Vibe => "vibe",
+        Agent::Copilot => "copilot",
     }
 }
 

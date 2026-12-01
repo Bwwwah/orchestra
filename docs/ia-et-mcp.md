@@ -66,13 +66,15 @@ terminaux que vous ouvrez ne sont pas liés à un projet et ne suivent pas ce mo
 | Claude Code | oui (`mcp.json` de la session, avec `--strict-mcp-config`) | oui (portée « user ») |
 | Codex | oui (table `mcp_servers` en ligne de commande) | oui |
 | Mistral Vibe | oui (`config.toml` propre à la session) | oui |
+| GitHub Copilot CLI | oui (`mcp-config.json` du dossier propre à la session, `COPILOT_HOME`) | oui (`~/.copilot/mcp-config.json`) |
 | Antigravity CLI | non : il n'a qu'une configuration MCP globale | non |
 
 Autorisations en mode prudent : Claude Code reçoit une règle `mcp__<app>` par serveur, qui
 autorise **tous** ses outils, sans tri. Codex n'a pas de liste d'outils. Pour Mistral Vibe,
 Orchestra n'ajoute aucune règle (Vibe n'autorise un outil que par son nom exact) : son mode
 sans tête, qui refuse tout outil demandant une approbation, peut donc refuser ceux des apps
-Craft. Ce cas n'a pas été essayé.
+Craft. Ce cas n'a pas été essayé. GitHub Copilot CLI reçoit `--allow-tool=<app>` par serveur,
+qui autorise tous ses outils, comme `--allow-tool=orchestra` pour Orchestra.
 
 Dans les terminaux que vous ouvrez (`src/setup.rs`), les serveurs sont inscrits dans les
 réglages de l'IA. Orchestra note ce qu'il y a écrit (`craft/inscribed.json`) et ne modifie ou
@@ -88,7 +90,7 @@ quel.
 
 La limite est posée avec `--automation-read-root` et `--automation-write-root`, sur le chemin
 résolu du dossier de la session. Le mode auto n'existe que pour Claude Code : dans un projet en
-mode auto, Codex et Mistral Vibe restent prudents et ne reçoivent pas les trois apps sans
+mode auto, Codex, Mistral Vibe et GitHub Copilot CLI restent prudents et ne reçoivent pas les trois apps sans
 limite. Avant d'activer le mode auto, ou à l'activation d'une de ces apps, un avertissement
 dit ce que cela ouvre.
 
@@ -161,3 +163,26 @@ partagé, et sont supprimées quand la session sort de l'historique.
   propose, vous choisissez.
 - En mode autonome, l'IA travaille dans une copie du dépôt et ne pousse jamais (voir
   [mode-autonome.md](mode-autonome.md)).
+
+## GitHub Copilot CLI
+
+Copilot travaille seul comme Mistral Vibe : un tour par consigne, en mode sans tête
+(`copilot -p`, la consigne sur l'entrée standard), dans un dossier propre à la session
+(`COPILOT_HOME`, dans le dossier des données d'Orchestra) qui tient ses serveurs MCP et ses
+sessions. Le `~/.copilot` de la personne n'est jamais touché ; la connexion reste celle de
+GitHub (`gh`, ou le trousseau). Tous les tours d'une conversation nomment la même session
+(`--session-id`), une nouvelle à chaque conversation neuve.
+
+Règles en mode prudent (`--allow-tool` / `--deny-tool`) : Copilot ne lit dans une règle que le
+programme et, pour git, npm, cargo, go…, sa première sous-commande. Une commande autorisée plus
+longue (`npm run build`, `make test`) n'est donc pas donnée, plutôt que d'ouvrir `npm run`
+ou `make` en entier ; une commande refusée l'est au moins aussi largement (`python -c` →
+`shell(python)`). En mode sans tête, tout ce qu'aucune règle n'autorise est refusé.
+
+RTK n'est pas branché pour Copilot : son hook réécrit `git push` en `rtk git push` avant les
+règles, et Copilot ne verrait plus que le programme `rtk`. Autoriser `shell(rtk)` laisserait
+passer ce que les règles refusent.
+
+Quota : la part du mois des requêtes premium est demandée à GitHub
+(`api.github.com/copilot_internal/user`, point d'accès non documenté) avec la connexion de
+`gh`, toutes les 2 minutes ; une session s'arrête sur cette fenêtre « Mois ».

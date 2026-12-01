@@ -556,10 +556,12 @@ fn rate(tool: &str, input: &Value, cwd: &Path) -> (Risk, String) {
             let r = command_risk(&command, base.as_deref().unwrap_or(cwd), cwd, 0);
             (r, command)
         }
-        "Read" | "NotebookRead" | "Glob" | "Grep" | "LS" | "read_file" | "read" | "grep" => {
+        // GitHub Copilot CLI: `view`, `glob`, `rg`.
+        "Read" | "NotebookRead" | "Glob" | "Grep" | "LS" | "read_file" | "read" | "grep"
+        | "view" | "glob" | "rg" => {
             let mut p = path();
             // Glob's pattern names files; Grep's is the text searched, not a file.
-            if p.is_empty() && tool == "Glob" {
+            if p.is_empty() && matches!(tool, "Glob" | "glob") {
                 p = text(&["pattern"]);
             }
             let r = read_risk(&p, cwd, cwd);

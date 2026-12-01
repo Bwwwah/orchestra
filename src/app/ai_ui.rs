@@ -775,6 +775,12 @@ fn other_usage_tile(
                     "{} tokens / 24 h",
                     crate::usage::tokens_short(v.tokens_day)
                 ),
+                // Copilot's quota is asked to GitHub: said when that failed.
+                None if agent == crate::auto::Agent::Copilot
+                    && crate::usage::copilot_quota_problem().is_some() =>
+                {
+                    crate::tr!("non lu", "not read").into()
+                }
                 None if crate::usage::reports_usage(agent) => {
                     crate::tr!("en attente…", "waiting…").into()
                 }
@@ -808,6 +814,16 @@ fn other_usage_tile(
                     vibe_budget_note(ui, v, t);
                 }
             }
+            (None, None) if agent == crate::auto::Agent::Copilot => {
+                let why = crate::usage::copilot_quota_problem().unwrap_or_else(|| {
+                    crate::tr!(
+                        "Le quota mensuel de requêtes premium est demandé à GitHub toutes les 2 minutes.",
+                        "The monthly quota of premium requests is asked to GitHub every 2 minutes."
+                    )
+                    .into()
+                });
+                ui.label(RichText::new(why).size(12.5).color(t.secondary));
+            }
             (None, None) => {
                 ui.label(RichText::new(crate::trf!(
                     "Les chiffres arrivent à la prochaine réponse de {} (ils sont lus dans ses fichiers de session).",
@@ -835,6 +851,8 @@ fn other_usage_tile(
                 }
                 let from = if agent == crate::auto::Agent::Vibe {
                     "Mistral".to_string()
+                } else if agent == crate::auto::Agent::Copilot {
+                    "GitHub".to_string()
                 } else {
                     agent.label().to_string()
                 };
