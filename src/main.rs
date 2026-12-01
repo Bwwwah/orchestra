@@ -689,7 +689,9 @@ mod icon_tests {
         let read = |p: &str| std::fs::read(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
         let text = |p: &str| String::from_utf8(read(p)).unwrap();
         // macOS: the .icns copied into the app.
-        assert!(text("packaging/build-macos.sh").contains("cp assets/AppIcon.icns"));
+        let build = text("packaging/build-macos.sh");
+        assert!(build.contains("sh packaging/package-macos.sh"));
+        assert!(text("packaging/package-macos.sh").contains("cp assets/AppIcon.icns"));
         assert_eq!(&read("assets/AppIcon.icns")[..4], b"icns");
         // Windows: the installer's icon, and the one set into orchestra.exe.
         assert!(text("packaging/orchestra.iss").contains(r"SetupIconFile=..\assets\icon.ico"));
