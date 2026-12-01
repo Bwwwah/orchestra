@@ -11,11 +11,32 @@
 //! It is an estimate to point at what is worth a look: it blocks nothing, and a clean scan
 //! doesn't prove the project is safe. The result is a list of `Issue`s, never a secret's value.
 
-// Not called yet: the next step ("n'afficher qu'un avertissement…") shows its result.
-#![allow(dead_code)]
-
 use serde_json::Value;
 use std::path::Path;
+
+/// Issues listed in a warning; the others are counted.
+const SHOWN: usize = 5;
+
+/// The warning to show before a session when the scan found something: one message, never
+/// a block. `None` when the scan is clean.
+pub fn warning(issues: &[Issue]) -> Option<String> {
+    if issues.is_empty() {
+        return None;
+    }
+    let n = issues.len();
+    let mut text = if n == 1 {
+        "Le scan du projet avant la session a trouvé 1 point à vérifier (la session n'est pas bloquée) :".to_string()
+    } else {
+        format!("Le scan du projet avant la session a trouvé {n} points à vérifier (la session n'est pas bloquée) :")
+    };
+    for i in issues.iter().take(SHOWN) {
+        text.push_str(&format!("\n- {} · {} : {}", i.area.label(), i.file, i.what));
+    }
+    if n > SHOWN {
+        text.push_str(&format!("\n… et {} autre(s).", n - SHOWN));
+    }
+    Some(text)
+}
 
 /// What part of the project an issue is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,6 +292,17 @@ mod tests {
         check_mcp("s.json", &json, &mut out);
         check_permissions("s.json", &json, &mut out);
         out
+    }
+
+    #[test]
+    fn warning_is_one_message_and_none_when_clean() {
+        assert_eq!(warning(&[]), None);
+        let one = Issue { area: Area::Hook, file: "a".into(), what: "x".into() };
+        let w = warning(std::slice::from_ref(&one)).unwrap();
+        assert!(w.contains("1 point") && w.contains("Hook · a : x"));
+        let many = vec![one; 7];
+        let w = warning(&many).unwrap();
+        assert!(w.contains("7 points") && w.contains("et 2 autre(s)"));
     }
 
     #[test]
