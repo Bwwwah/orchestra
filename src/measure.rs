@@ -8,6 +8,8 @@
 
 mod deps;
 mod duplicates;
+/// A rough cost, in tokens, of an AI review.
+pub mod estimate;
 /// The linter's warnings: unlike the rest, it runs programs, on request only.
 pub mod lint;
 mod parts;

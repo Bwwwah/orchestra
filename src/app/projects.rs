@@ -1876,6 +1876,17 @@ fn code_measures(ui: &mut egui::Ui, t: &Tone, m: &crate::measure::Measures) {
             ),
         );
     }
+    if !m.files.is_empty() {
+        measure_note(
+            ui,
+            t,
+            crate::trf!(
+                "Coût estimé d'une relecture par une IA : {} tokens pour tout le code (ordre de grandeur, avant tout lancement).",
+                "Estimated cost of an AI review: {} tokens for all the code (rough, before any launch).",
+                crate::measure::estimate::range(m.lines())
+            ),
+        );
+    }
     code_parts(ui, t, &m.parts);
     code_lengths(ui, t, m);
     code_copies(ui, t, m);
@@ -1924,7 +1935,12 @@ fn code_parts(ui: &mut egui::Ui, t: &Tone, parts: &[crate::measure::Part]) {
         ),
     );
     for p in parts.iter().take(SHOWN_PARTS) {
-        let text = format!("{:>5}  {}", p.lines, part_name(p));
+        let text = format!(
+            "{:>5}  {}  ~{} tok",
+            p.lines,
+            part_name(p),
+            crate::measure::estimate::range(p.lines)
+        );
         let mut files: Vec<String> = p.files.iter().take(HOVERED_FILES).cloned().collect();
         if p.files.len() > HOVERED_FILES {
             files.push(crate::trf!(
