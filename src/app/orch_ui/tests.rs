@@ -1448,6 +1448,60 @@ fn a_silent_ai_is_said_with_its_last_output() {
     assert!(silent_note(&"a".repeat(2000), "").chars().count() < 300);
 }
 
+/// A failed merge's message offers to sort it out with the AI while the work still waits in
+/// its copy; the AI is told the branch, the copy, the folder and the error.
+#[test]
+fn a_failed_merge_offers_the_ai_to_sort_it_out() {
+    use super::{Unblock, inbox_unblock, merge_fix_prompt};
+    use crate::model::{InboxMsg, RunRecord};
+    let mut runs = vec![RunRecord {
+        id: "r1".into(),
+        project: "p".into(),
+        title: "Site".into(),
+        root: "/code/site".into(),
+        worktree: "/copies/site-1".into(),
+        branch: "orchestra/auto-site-1".into(),
+        report: Some("rapport".into()),
+        outcome: "terminée".into(),
+        ..Default::default()
+    }];
+    let failed = InboxMsg {
+        kind: "erreur".into(),
+        project: "p".into(),
+        title: "Fusion impossible : Site".into(),
+        text: "src/a.rs modifié aussi dans « main »".into(),
+        page: Some("rapport".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        inbox_unblock(&failed, &[], &runs, None, &[]),
+        Some(Unblock::Fix {
+            run: "r1".into(),
+            error: failed.text.clone()
+        })
+    );
+    // An error about nothing of the kind: no button.
+    let other = InboxMsg {
+        page: None,
+        ..failed.clone()
+    };
+    assert_eq!(inbox_unblock(&other, &[], &runs, None, &[]), None);
+    let prompt = merge_fix_prompt(&runs[0], &failed.text);
+    for want in [
+        "orchestra/auto-site-1",
+        "/copies/site-1",
+        "/code/site",
+        "src/a.rs",
+        "Site",
+    ] {
+        assert!(prompt.contains(want), "{want} in {prompt}");
+    }
+    assert!(!prompt.contains('\n'));
+    // Once merged or discarded, nothing left to sort out.
+    runs[0].closed = "fusionné".into();
+    assert_eq!(inbox_unblock(&failed, &[], &runs, None, &[]), None);
+}
+
 #[test]
 fn a_blocked_ai_comes_with_a_button_while_it_is_of_use() {
     use super::{Unblock, Wait, inbox_unblock, waiting_title};

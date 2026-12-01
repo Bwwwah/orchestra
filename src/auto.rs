@@ -106,6 +106,19 @@ impl Agent {
         }
     }
 
+    /// The command that opens it interactively with `prompt` as its first message, sent once it
+    /// has started (after its own questions, such as whether the folder is trusted): its
+    /// positional prompt, `-i` for GitHub Copilot CLI. None when its way is not known
+    /// (Antigravity CLI).
+    pub fn with_first_prompt(self, prompt: &str) -> Option<String> {
+        let q = crate::sessions::launch_quote(prompt);
+        match self {
+            Agent::ClaudeCode | Agent::Codex | Agent::Vibe => Some(format!("{} {q}", self.bin())),
+            Agent::Copilot => Some(format!("copilot -i {q}")),
+            Agent::Antigravity => None,
+        }
+    }
+
     /// Autonomous work is wired for it: its command (with permissions), its session files
     /// and the reading of its turns. Claude Code, and Mistral Vibe driven turn by turn in its
     /// headless mode (`headless`; a POSIX shell runs its turns, so not on Windows); Codex in
@@ -5800,6 +5813,25 @@ mod tests {
         r.poll(Agent::Copilot, &cwd, since);
         assert_eq!(r.tokens, 420);
         let _ = std::fs::remove_dir_all(Agent::Copilot.config_dir(&cwd));
+    }
+
+    #[test]
+    fn an_ai_opens_with_its_first_message() {
+        let p = "Règle la fusion de « x »";
+        for a in [Agent::ClaudeCode, Agent::Codex, Agent::Vibe] {
+            let c = a.with_first_prompt(p).unwrap();
+            assert!(
+                c.starts_with(&format!("{} ", a.bin())) && c.contains("Règle la fusion"),
+                "{c}"
+            );
+        }
+        assert!(
+            Agent::Copilot
+                .with_first_prompt(p)
+                .unwrap()
+                .starts_with("copilot -i ")
+        );
+        assert_eq!(Agent::Antigravity.with_first_prompt(p), None);
     }
 
     #[test]

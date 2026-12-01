@@ -360,6 +360,7 @@ impl NotesApp {
                 super::projects::focus_steps(ui.ctx(), &project);
                 actions.push(Action::Open(project));
             }
+            Some(Unblock::Fix { run, error }) => self.fix_merge(ui.ctx(), &run, &error),
             None => {}
         }
         if let Some((id, a)) = run_act {
@@ -604,6 +605,9 @@ pub(super) enum Unblock {
     Terminal(String),
     /// It stopped, nothing asked: the project's steps (its id), to change them or start again.
     Steps(String),
+    /// Its work couldn't be merged: the project's AI in a terminal, in the project's folder,
+    /// told what failed (`merge_fix_prompt`), to sort it out with the person.
+    Fix { run: String, error: String },
 }
 
 impl Unblock {
@@ -612,6 +616,7 @@ impl Unblock {
             Unblock::Answer => crate::tr!("Répondre à sa question", "Answer its question"),
             Unblock::Terminal(_) => crate::tr!("Ouvrir le terminal", "Open the terminal"),
             Unblock::Steps(_) => crate::tr!("Voir les étapes du projet", "See the project's steps"),
+            Unblock::Fix { .. } => crate::tr!("Résoudre avec l'IA", "Sort it out with the AI"),
         }
     }
 
@@ -634,6 +639,16 @@ pub(super) fn inbox_unblock(
     run: Option<&crate::model::RunRecord>,
     paused: &[(String, String, Wait)],
 ) -> Option<Unblock> {
+    if m.kind == "erreur" {
+        return merge_failure_run(m, runs).map(|r| Unblock::Fix {
+            run: r.id.clone(),
+            error: if m.text.trim().is_empty() {
+                m.title.clone()
+            } else {
+                m.text.clone()
+            },
+        });
+    }
     if m.kind == "info" {
         let (id, title, why) = paused.iter().find(|(id, title, _)| {
             runs.iter().any(|r| &r.id == id && r.project == m.project)
@@ -660,6 +675,35 @@ pub(super) fn inbox_unblock(
         } else {
             Unblock::Steps(run.project.clone())
         },
+    )
+}
+
+/// The session whose merge failed, for an error message about it: the one whose report the
+/// message opens, while its work still waits in its copy (neither merged nor discarded).
+pub(super) fn merge_failure_run<'a>(
+    m: &crate::model::InboxMsg,
+    runs: &'a [crate::model::RunRecord],
+) -> Option<&'a crate::model::RunRecord> {
+    let page = m.page.as_ref().filter(|p| !p.is_empty())?;
+    runs.iter()
+        .find(|r| r.report.as_ref() == Some(page))
+        .filter(|r| r.closed.is_empty() && !r.branch.is_empty())
+}
+
+/// What the project's AI is told when the person asks it to sort out a failed merge: the
+/// session's branch and copy, the project's folder, the error, and how to go about it without
+/// losing anything. One paragraph: it is typed into the AI's prompt.
+pub(super) fn merge_fix_prompt(r: &crate::model::RunRecord, error: &str) -> String {
+    let error = crate::richtext::one_line(error.trim(), 1500);
+    crate::trf!(
+        "Orchestra n'a pas pu fusionner le travail d'une session autonome du projet « {} ». Son travail est sur la branche « {} », dans la copie {} ; le dossier du projet est {} (tu y es). Erreur de la fusion : {}. Aide-moi à régler le problème : regarde d'abord l'état (git status, git log des deux branches, les fichiers en cause) et explique-moi la cause en quelques lignes. Puis fusionne la branche « {} » dans la branche actuelle de ce dossier en résolvant les conflits de façon à garder le travail des deux côtés, et vérifie que le projet compile et que ses tests passent. Ne pousse rien, ne supprime ni la copie ni la branche, et demande-moi avant toute action qu'on ne peut pas annuler.",
+        "Orchestra couldn't merge the work of an autonomous session of the project « {} ». Its work is on the branch « {} », in the copy {}; the project's folder is {} (you are in it). Merge error: {}. Help me sort it out: first look at the state (git status, the git log of both branches, the files involved) and explain the cause to me in a few lines. Then merge the branch « {} » into this folder's current branch, resolving the conflicts so that the work of both sides is kept, and check that the project builds and its tests pass. Don't push anything, don't delete the copy or the branch, and ask me before anything that can't be undone.",
+        r.title,
+        r.branch,
+        r.worktree,
+        r.root,
+        error,
+        r.branch
     )
 }
 

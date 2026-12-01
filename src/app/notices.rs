@@ -49,6 +49,20 @@ impl NotesApp {
         self.notice(Notice::Error(msg.into()));
     }
 
+    /// A failed merge of a session's work: an error message about its project, opening its
+    /// report (so the inbox offers to sort it out with the AI, `Unblock::Fix`), and a popup.
+    pub(super) fn fail_merge(
+        &mut self,
+        project: &str,
+        title: &str,
+        body: &str,
+        report: Option<String>,
+    ) {
+        self.ws.notify("erreur", project, title, body, report);
+        self.push_toast(format!("{title} : {body}"), true);
+        self.dirty_since.get_or_insert_with(Instant::now);
+    }
+
     pub(super) fn notice(&mut self, n: Notice) {
         let (text, kind) = match n {
             Notice::Ack(m) => {

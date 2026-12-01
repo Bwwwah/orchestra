@@ -1745,6 +1745,8 @@ impl NotesApp {
         // The merges held back by their tests, told in the inbox too: they can end long
         // after anyone was looking.
         let mut held = vec![];
+        // The merges that failed for another reason (a conflict, a review…), told the same way.
+        let mut failed = vec![];
         self.orch.copy_jobs.retain(|j| match j.done.try_recv() {
             Ok(res) => {
                 if let Some(o) = j.tests.lock().ok().and_then(|mut g| g.take()) {
@@ -1775,19 +1777,18 @@ impl NotesApp {
                 false
             }
         });
+        let told: Vec<String> = held.iter().map(|(id, _, _)| id.clone()).collect();
         for (id, title, why) in held {
             let Some(rec) = self.ws.runs.iter().find(|x| x.id == id) else {
                 continue;
             };
             let (project, report) = (rec.project.clone(), rec.report.clone());
-            self.ws.notify(
-                "erreur",
+            self.fail_merge(
                 &project,
                 &crate::trf!("Fusion arrêtée sur {}", "Merge stopped on {}", title),
                 &why,
                 report,
             );
-            self.dirty_since.get_or_insert_with(Instant::now);
         }
         // The tests run before a merge and the reviewer's opinion.
         for (id, section) in sections {
@@ -1818,8 +1819,63 @@ impl NotesApp {
                     self.detect_changes();
                     self.info(format!("{title} : {m}"));
                 }
+                // A merge: about its project and its report, so the inbox offers to sort it
+                // out with the AI. Held by its tests: already told above.
+                Err(e) if merge == 1 => {
+                    if !told.contains(&id) {
+                        failed.push((id, title, e));
+                    }
+                }
                 Err(e) => self.fail(format!("{title} : {e}")),
             }
+        }
+        for (id, title, e) in failed {
+            match self.ws.runs.iter().find(|x| x.id == id) {
+                Some(rec) => {
+                    let (project, report) = (rec.project.clone(), rec.report.clone());
+                    self.fail_merge(
+                        &project,
+                        &crate::trf!("Fusion impossible : {}", "Merge failed: {}", title),
+                        &e,
+                        report,
+                    );
+                }
+                None => self.fail(format!("{title} : {e}")),
+            }
+        }
+    }
+
+    /// Open the project's AI (the one its sessions start with) in the built-in terminal, in
+    /// the project's folder, told what failed in the merge of session `id` (`merge_fix_prompt`).
+    pub(super) fn fix_merge(&mut self, ctx: &egui::Context, id: &str, error: &str) {
+        let Some(rec) = self.ws.runs.iter().find(|r| r.id == id).cloned() else {
+            return;
+        };
+        let agent = self
+            .ws
+            .page(&rec.project)
+            .and_then(|p| p.project.as_ref())
+            .and_then(|pr| pr.launch.as_ref())
+            .and_then(|l| l.agent)
+            .unwrap_or(crate::auto::Agent::ClaudeCode);
+        let prompt = super::inbox::merge_fix_prompt(&rec, error);
+        let title = crate::trf!(
+            "Fusion · {} · {}",
+            "Merge · {} · {}",
+            rec.title,
+            agent.label()
+        );
+        // Given as its first message rather than typed in: a question it asks first (is the
+        // folder trusted?) would take the keys.
+        match agent.with_first_prompt(&prompt) {
+            Some(cmd) => super::super::term_ui::request(ctx, &title, &rec.root, Some(cmd)),
+            None => super::super::term_ui::request_with_input(
+                ctx,
+                &title,
+                &rec.root,
+                agent.ai().launch().map(str::to_string),
+                Some(prompt),
+            ),
         }
     }
 
