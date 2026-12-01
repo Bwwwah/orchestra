@@ -36,6 +36,7 @@ mod mentions;
 mod model;
 mod netdiag;
 mod opener;
+mod preflight;
 mod previews;
 mod proc;
 mod proxy;
