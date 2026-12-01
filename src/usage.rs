@@ -1787,14 +1787,15 @@ fn the_status_line_runs_with_powershell_alone() {
     if !cfg!(windows) {
         return;
     }
-    // target/<profile>/deps/<this test>.exe, next to target/<profile>/orchestra.exe.
-    let built = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("orchestra.exe");
-    assert!(built.is_file(), "{} missing: run `cargo build` first", built.display());
+    // This test runs from somewhere under target/<profile>/ (deps/, or with Cargo's newer
+    // layout build/orchestra/<hash>/out/): the program is in the nearest folder up holding it.
+    let here = std::env::current_exe().unwrap();
+    let built = here
+        .ancestors()
+        .skip(1)
+        .map(|d| d.join("orchestra.exe"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("no orchestra.exe above {}: run `cargo build` first", here.display()));
     let root = std::env::temp_dir().join(format!("orchestra-statusline-{}", std::process::id()));
     let input = json!({
         "model": { "display_name": "Modèle d'essai" },
