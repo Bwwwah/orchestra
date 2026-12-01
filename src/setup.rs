@@ -62,17 +62,22 @@ fn cli(bin: &Path, args: &[&str], path: &str) -> Result<String, String> {
 
 /// Claude Code or Codex: register `exe mcp` under NAME, or fix the path if it moved.
 pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
+    // Mistral Vibe is never plugged through its command line (`sync::detect` doesn't give it):
+    // its servers are in its TOML settings.
+    if agent.tool == Tool::Vibe {
+        return Outcome::Failed("Mistral Vibe se branche par son fichier config.toml".into());
+    }
     let exe_s = exe.display().to_string();
     for old in OLD_NAMES {
         let rm: Vec<&str> = match agent.tool {
             Tool::ClaudeCode => vec!["mcp", "remove", old, "-s", "user"],
-            Tool::Codex => vec!["mcp", "remove", old],
+            Tool::Codex | Tool::Vibe => vec!["mcp", "remove", old],
         };
         let _ = cli(&agent.bin, &rm, path);
     }
     let existing = match agent.tool {
         Tool::ClaudeCode => cli(&agent.bin, &["mcp", "get", NAME], path).ok(),
-        Tool::Codex => cli(&agent.bin, &["mcp", "list"], path)
+        Tool::Codex | Tool::Vibe => cli(&agent.bin, &["mcp", "list"], path)
             .ok()
             .filter(|o| o.contains(NAME)),
     };
@@ -82,13 +87,13 @@ pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
         }
         let rm: Vec<&str> = match agent.tool {
             Tool::ClaudeCode => vec!["mcp", "remove", NAME, "-s", "user"],
-            Tool::Codex => vec!["mcp", "remove", NAME],
+            Tool::Codex | Tool::Vibe => vec!["mcp", "remove", NAME],
         };
         let _ = cli(&agent.bin, &rm, path);
     }
     let add: Vec<&str> = match agent.tool {
         Tool::ClaudeCode => vec!["mcp", "add", "--scope", "user", NAME, "--", &exe_s, "mcp"],
-        Tool::Codex => vec!["mcp", "add", NAME, "--", &exe_s, "mcp"],
+        Tool::Codex | Tool::Vibe => vec!["mcp", "add", NAME, "--", &exe_s, "mcp"],
     };
     match cli(&agent.bin, &add, path) {
         Ok(_) if existing.is_some() => Outcome::Updated,
@@ -477,7 +482,7 @@ fn craft_sync_cli(
     let rm = |id: &str| -> Result<String, String> {
         match agent.tool {
             Tool::ClaudeCode => cli(&agent.bin, &["mcp", "remove", id, "-s", "user"], path),
-            Tool::Codex => cli(&agent.bin, &["mcp", "remove", id], path),
+            Tool::Codex | Tool::Vibe => cli(&agent.bin, &["mcp", "remove", id], path),
         }
     };
     let add = |c: &crate::catalog::CraftLaunch| -> Result<String, String> {
@@ -630,7 +635,7 @@ fn craft_sync(ai: Ai, want: &[crate::catalog::CraftLaunch], path: &str) -> Craft
     let report = if let Some(a) = ai.agent(path) {
         let present = match a.tool {
             Tool::ClaudeCode => claude_present(&read(crate::usage::claude_json())),
-            Tool::Codex => codex_present(&read(codex_config())),
+            Tool::Codex | Tool::Vibe => codex_present(&read(codex_config())),
         };
         craft_sync_cli(&a, want, &present, &mut ours, path)
     } else {
@@ -978,7 +983,9 @@ fn plugged(ai: Ai, path: &str) -> bool {
     if let Some(a) = ai.agent(path) {
         return match a.tool {
             Tool::ClaudeCode => cli(&a.bin, &["mcp", "get", NAME], path).is_ok(),
-            Tool::Codex => cli(&a.bin, &["mcp", "list"], path).is_ok_and(|o| o.contains(NAME)),
+            Tool::Codex | Tool::Vibe => {
+                cli(&a.bin, &["mcp", "list"], path).is_ok_and(|o| o.contains(NAME))
+            }
         };
     }
     if let Some(f) = ai.toml_file() {
@@ -1085,7 +1092,7 @@ fn unplug_orchestra(ai: Ai, path: &str) -> Result<(), String> {
     if let Some(a) = ai.agent(&path) {
         let rm: Vec<&str> = match a.tool {
             Tool::ClaudeCode => vec!["mcp", "remove", NAME, "-s", "user"],
-            Tool::Codex => vec!["mcp", "remove", NAME],
+            Tool::Codex | Tool::Vibe => vec!["mcp", "remove", NAME],
         };
         return cli(&a.bin, &rm, &path).map(|_| ());
     }

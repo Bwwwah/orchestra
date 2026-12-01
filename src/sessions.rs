@@ -24,24 +24,31 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub enum Tool {
     ClaudeCode,
     Codex,
+    /// Mistral Vibe: only for the questions run without a window (`sync::detect_headless`),
+    /// read-only and without MCP; its sessions are not scanned here.
+    Vibe,
 }
 
 impl Tool {
     /// The agent named `name` (see `name`); None for any other.
     pub fn from_name(name: &str) -> Option<Tool> {
-        [Tool::ClaudeCode, Tool::Codex].into_iter().find(|t| t.name() == name)
+        [Tool::ClaudeCode, Tool::Codex, Tool::Vibe]
+            .into_iter()
+            .find(|t| t.name() == name)
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Tool::ClaudeCode => "claude-code",
             Tool::Codex => "codex",
+            Tool::Vibe => "vibe",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Tool::ClaudeCode => "Claude Code",
             Tool::Codex => "Codex",
+            Tool::Vibe => "Mistral Vibe",
         }
     }
 }
@@ -174,6 +181,7 @@ impl SessionInfo {
         Some(match self.tool {
             Tool::ClaudeCode => format!("claude --resume {}", self.id),
             Tool::Codex => format!("codex resume {}", self.id),
+            Tool::Vibe => format!("vibe --resume {}", self.id),
         })
     }
 
@@ -392,6 +400,7 @@ impl Scanner {
                 match tool {
                     Tool::ClaudeCode => claude_line(&mut st.info, &mut st.seen_messages, &v),
                     Tool::Codex => codex_line(&mut st.info, &v),
+                    Tool::Vibe => {}
                 }
             }
         }
@@ -444,6 +453,7 @@ impl Scanner {
                     None => true,
                 }
             }
+            Tool::Vibe => false,
         }
     }
 
@@ -467,6 +477,7 @@ fn list_session_files(tool: Tool, root: &Path) -> Vec<(PathBuf, u64, SystemTime)
     let depth = match tool {
         Tool::ClaudeCode => 1,
         Tool::Codex => 3,
+        Tool::Vibe => 0,
     };
     walk(root, depth, &mut out);
     out
@@ -896,6 +907,7 @@ pub fn transcript(tool: Tool, path: &Path, tail_bytes: u64, max: usize) -> Vec<T
                     _ => {}
                 }
             }
+            Tool::Vibe => {}
         }
     }
     let n = out.len();

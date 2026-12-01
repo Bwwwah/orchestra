@@ -74,6 +74,8 @@ pub fn request_times(path: &Path, tool: crate::sessions::Tool) -> Vec<u64> {
                     let p = v.get("payload")?;
                     (p.get("type")?.as_str()? == "token_count").then_some(at)
                 }
+                // Its sessions are not scanned.
+                Tool::Vibe => None,
             }
         })
         .collect();

@@ -339,6 +339,17 @@ pub fn detect(path: &str) -> Vec<Agent> {
         .collect()
 }
 
+/// The agents that can answer a question run without a window: `detect`'s, and Mistral Vibe
+/// in read-only mode, with no MCP (`vibe -p` refuses the tools that ask for an approval).
+/// Never for the synchronisation, which needs the dashboard's MCP tools.
+pub fn detect_headless(path: &str) -> Vec<Agent> {
+    let mut all = detect(path);
+    if let Some(bin) = which("vibe", path) {
+        all.push(Agent { tool: Tool::Vibe, bin });
+    }
+    all
+}
+
 /// Make sure the agent knows the dashboard's MCP server (added once, for every folder).
 pub fn ensure_mcp(agent: &Agent, exe: &Path, path: &str) -> Result<&'static str, String> {
     use crate::setup::Outcome;
@@ -609,6 +620,7 @@ pub fn resume_command(tool: Tool, session: &str) -> Option<String> {
     Some(match tool {
         Tool::ClaudeCode => format!("claude --resume {session}"),
         Tool::Codex => format!("codex resume {session}"),
+        Tool::Vibe => format!("vibe --resume {session}"),
     })
 }
 
@@ -1041,6 +1053,24 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
             a.push(prompt.into());
             a
         }
+        // Read-only, no MCP: Vibe refuses by itself any tool call needing an approval. No
+        // image and no conversation to carry on here.
+        Tool::Vibe => {
+            if resume.is_some() || !images.is_empty() {
+                return None;
+            }
+            let mut a: Vec<String> = vec![
+                "-p".into(),
+                prompt.into(),
+                "--max-turns".into(),
+                max_turns.to_string(),
+            ];
+            if let Some(m) = model {
+                a.push("--model".into());
+                a.push(m.into());
+            }
+            a
+        }
     })
 }
 
@@ -1052,6 +1082,7 @@ fn weight_model(tool: Tool, weight: Weight) -> Option<String> {
     let agent = match tool {
         Tool::ClaudeCode => crate::auto::Agent::ClaudeCode,
         Tool::Codex => crate::auto::Agent::Codex,
+        Tool::Vibe => crate::auto::Agent::Vibe,
     };
     let models = crate::catalog::available(agent);
     match weight {
@@ -1234,7 +1265,7 @@ fn ask_full(
     images: &[String],
     weight: Weight,
 ) -> Result<(String, Tool, Option<String>), String> {
-    let agents = detect(&shell_path());
+    let agents = detect_headless(&shell_path());
     let request = Request {
         tools: claude_tools,
         max_turns,
@@ -1514,7 +1545,7 @@ pub fn ask_followup(resume: &Resume, tool: Tool, reply: &str) -> Result<Question
     if !is_session_id(&resume.session) {
         return Err(cannot_resume().into());
     }
-    let agent = detect(&shell_path())
+    let agent = detect_headless(&shell_path())
         .into_iter()
         .find(|a| a.tool == tool)
         .ok_or(crate::tr!(
@@ -2230,6 +2261,36 @@ mod tests {
         );
         let c = cli_args(Tool::Codex, &request, None).unwrap().join(" ");
         assert!(c.contains("read-only"));
+    }
+
+    /// Vibe answers quick questions read-only, with no MCP and no conversation to carry on;
+    /// the synchronisation never gets it.
+    #[cfg(unix)]
+    #[test]
+    fn vibe_answers_headless_questions_only() {
+        let base = std::env::temp_dir().join(format!("tia-vibe-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let bin = base.join("vibe");
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        let path = base.display().to_string();
+        assert!(detect(&path).iter().all(|a| a.tool != Tool::Vibe));
+        let all = detect_headless(&path);
+        assert!(all.iter().any(|a| a.tool == Tool::Vibe));
+
+        let request = Request {
+            max_turns: 3,
+            ..Request::new("/x", "bonjour")
+        };
+        let a = cli_args(Tool::Vibe, &request, None).unwrap().join(" ");
+        assert_eq!(a, "-p bonjour --max-turns 3");
+        assert!(!a.contains("mcp") && !a.contains("auto-approve"));
+        let resumed = Request {
+            resume: Some("abcdef12-3456"),
+            ..request
+        };
+        assert!(cli_args(Tool::Vibe, &resumed, None).is_none());
+        assert_eq!(Tool::from_name("vibe"), Some(Tool::Vibe));
+        let _ = std::fs::remove_dir_all(base);
     }
 
     // The stand-in is a shell script: Unix only.
