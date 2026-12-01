@@ -31,6 +31,7 @@ mod identity;
 mod invite;
 mod live;
 mod mcp;
+mod measure;
 mod mentions;
 mod model;
 mod netdiag;

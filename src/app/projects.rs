@@ -1601,7 +1601,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if offers_code_review(pr) {
-                    code_review_button(ui, t);
+                    code_review_button(ui, t, &pr.folder);
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if editing_folder {
@@ -1711,11 +1711,12 @@ fn offers_code_review(pr: &Project) -> bool {
     !pr.read_only && pr.has_module(Module::Git) && crate::verify::detected_tests(&pr.folder)
 }
 
-/// « Relecture du code »: says what the review is. Nothing is started from it yet.
-fn code_review_button(ui: &mut egui::Ui, t: &Tone) {
+/// « Relecture du code »: says what the review is and what the code measures, without AI.
+/// Nothing is started from it yet.
+fn code_review_button(ui: &mut egui::Ui, t: &Tone, folder: &str) {
     let r = super::style::secondary(ui, crate::tr!("Relecture du code", "Code review"));
     egui::Popup::menu(&r).show(|ui| {
-        ui.set_max_width(300.0);
+        ui.set_width(380.0);
         ui.label(
             RichText::new(crate::tr!("Relecture du code", "Code review"))
                 .font(semibold(14.0))
@@ -1733,7 +1734,112 @@ fn code_review_button(ui: &mut egui::Ui, t: &Tone) {
             )
             .wrap(),
         );
+        ui.add_space(6.0);
+        ui.separator();
+        let ctx = ui.ctx().clone();
+        match crate::measure::of_folder(folder, move || ctx.request_repaint()) {
+            Some(m) => code_measures(ui, t, &m),
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new(crate::tr!("Mesure du code…", "Measuring the code…"))
+                            .size(12.5)
+                            .color(t.secondary),
+                    );
+                });
+            }
+        }
     });
+}
+
+/// The rows shown in each list of the code's measures.
+const MEASURED_ROWS: usize = 5;
+
+/// The longest files and functions of the project.
+fn code_measures(ui: &mut egui::Ui, t: &Tone, m: &crate::measure::Measures) {
+    use crate::measure::{LONG_FILE, LONG_FUNCTION};
+    let note = |ui: &mut egui::Ui, text: String| {
+        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.tertiary)).wrap());
+    };
+    if m.files.is_empty() {
+        note(
+            ui,
+            crate::tr!("Aucun fichier de code mesuré.", "No code file measured.").to_string(),
+        );
+    } else {
+        note(
+            ui,
+            crate::trf!(
+                "Fichiers de code : {} · lignes : {} · fonctions repérées : {}",
+                "Code files: {} · lines: {} · functions found: {}",
+                m.files.len(),
+                m.lines(),
+                m.functions.len()
+            ),
+        );
+    }
+    let title = |ui: &mut egui::Ui, text: String| {
+        ui.add_space(6.0);
+        ui.label(RichText::new(text).font(semibold(12.5)).color(t.text));
+    };
+    // The length first, so a long path is the part cut off.
+    let row = |ui: &mut egui::Ui, lines: usize, what: String, place: String| {
+        let text = RichText::new(format!("{lines:>5}  {what}"))
+            .font(FontId::monospace(11.5))
+            .color(t.secondary);
+        ui.add(egui::Label::new(text).truncate())
+            .on_hover_text(place);
+    };
+    if !m.files.is_empty() {
+        title(
+            ui,
+            crate::trf!(
+                "Fichiers les plus longs ({} de plus de {} lignes)",
+                "Longest files ({} over {} lines)",
+                m.long_files(),
+                LONG_FILE
+            ),
+        );
+        for f in m.files.iter().take(MEASURED_ROWS) {
+            row(ui, f.lines, f.path.clone(), f.path.clone());
+        }
+    }
+    if !m.functions.is_empty() {
+        title(
+            ui,
+            crate::trf!(
+                "Fonctions les plus longues ({} de plus de {} lignes)",
+                "Longest functions ({} over {} lines)",
+                m.long_functions(),
+                LONG_FUNCTION
+            ),
+        );
+        for f in m.functions.iter().take(MEASURED_ROWS) {
+            let file = f.path.rsplit('/').next().unwrap_or(&f.path);
+            let what = format!("{}  ·  {file}", f.name);
+            row(ui, f.lines, what, format!("{}:{}", f.path, f.line));
+        }
+    }
+    ui.add_space(4.0);
+    note(
+        ui,
+        crate::tr!(
+            "Longueurs en lignes ; les fonctions sont repérées dans le texte, sans compiler.",
+            "Lengths in lines; functions are found in the text, without compiling."
+        )
+        .to_string(),
+    );
+    if m.left_out > 0 {
+        note(
+            ui,
+            crate::trf!(
+                "Fichiers laissés de côté (trop gros ou produits automatiquement) : {}",
+                "Files left out (too big or generated): {}",
+                m.left_out
+            ),
+        );
+    }
 }
 
 /// What keeps « Lancer une IA » greyed out.
