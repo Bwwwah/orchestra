@@ -1142,7 +1142,17 @@ pub fn delete_branch(root: &str, b: &Branch, here: bool, there: bool) -> Result<
         done.push(crate::tr!("ici", "here"));
     }
     if there && b.remote {
-        git(&rd, &["push", "origin", "--delete", &b.name])?;
+        if let Err(e) = git(&rd, &["push", "origin", "--delete", &b.name]) {
+            // Already gone from GitHub (deleted there by hand, not fetched since): only this
+            // folder's copy of its ref is left, dropped below. Any other failure stands.
+            let head = format!("refs/heads/{}", b.name);
+            let gone = git(&rd, &["ls-remote", "--heads", "origin", &head])
+                .is_ok_and(|o| o.trim().is_empty());
+            if !gone {
+                return Err(e);
+            }
+        }
+        let _ = git(&rd, &["update-ref", "-d", &format!("refs/remotes/origin/{}", b.name)]);
         done.push(crate::tr!("sur GitHub", "on GitHub"));
     }
     if done.is_empty() {
@@ -1492,6 +1502,16 @@ mod tests {
         assert!(travail.local && !travail.remote);
         delete_branch(&st.root, &travail, true, false).unwrap();
         assert!(branches(&st.root).unwrap().iter().all(|b| b.name != "travail"));
+        // Deleted on the remote by hand, its ref still here: deleting it there just drops it.
+        switch(&st.root, "vieille", true).unwrap();
+        switch(&st.root, "main", false).unwrap();
+        git(rd, &["push", "-q", "origin", "vieille"]).unwrap();
+        git(&bare, &["branch", "-D", "vieille"]).unwrap();
+        let vieille = branches(&st.root).unwrap().into_iter().find(|b| b.name == "vieille").unwrap();
+        assert!(vieille.remote);
+        delete_branch(&st.root, &vieille, false, true).unwrap();
+        let vieille = branches(&st.root).unwrap().into_iter().find(|b| b.name == "vieille").unwrap();
+        assert!(vieille.local && !vieille.remote);
         let _ = std::fs::remove_dir_all(&bare);
         let _ = std::fs::remove_dir_all(&dir);
     }
