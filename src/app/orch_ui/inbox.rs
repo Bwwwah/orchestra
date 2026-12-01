@@ -204,6 +204,9 @@ impl NotesApp {
                         .inner_margin(egui::Margin { left: 16, right: 10, top: 10, bottom: 10 })
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            // Top of « Afficher tout », left out of the head's click zone: that zone is
+                            // added after it and would take its click.
+                            let mut more_top: Option<f32> = None;
                             let head = ui.horizontal_top(|ui| {
                                 let text = ui.vertical(|ui| {
                                     ui.set_width(ui.available_width() - 30.0);
@@ -253,8 +256,12 @@ impl NotesApp {
                                         let galley = ui.fonts_mut(|f| f.layout_job(job));
                                         let cut = galley.elided;
                                         ui.label(galley);
-                                        if (cut || all) && super::projects::action_link(ui, if all { crate::tr!("Réduire", "Show less") } else { crate::tr!("Afficher tout", "Show all") }).clicked() {
-                                            ui.data_mut(|d| d.insert_temp(more_id, !all));
+                                        if cut || all {
+                                            let more = super::projects::action_link(ui, if all { crate::tr!("Réduire", "Show less") } else { crate::tr!("Afficher tout", "Show all") });
+                                            more_top = Some(more.rect.top());
+                                            if more.clicked() {
+                                                ui.data_mut(|d| d.insert_temp(more_id, !all));
+                                            }
                                         }
                                     }
                                 });
@@ -266,7 +273,11 @@ impl NotesApp {
                             });
                             // Only the text of the head opens the page: the answer box below stays free to
                             // type in, and the × keeps its click (a zone over it would take it).
-                            let resp = ui.interact(head.inner, egui::Id::unique(("inbox", &m.id)), egui::Sense::click());
+                            let mut zone = head.inner;
+                            if let Some(y) = more_top {
+                                zone.max.y = zone.max.y.min(y - 1.0);
+                            }
+                            let resp = ui.interact(zone, egui::Id::unique(("inbox", &m.id)), egui::Sense::click());
                             let resp = if m.page.is_some() || !m.project.is_empty() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
                             if resp.clicked() && remove.is_none() {
                                 open = Some(i);
