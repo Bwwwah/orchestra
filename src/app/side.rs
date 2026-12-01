@@ -566,7 +566,7 @@ impl NotesApp {
                 d.get_temp_mut_or_default::<Vec<ThreadReply>>(reply_key())
                     .push(ThreadReply {
                         project: pid.to_string(),
-                        text: crate::sync::plan_steps_request().to_string(),
+                        text: crate::sync::plan_steps_request(),
                         plan: false,
                     })
             });

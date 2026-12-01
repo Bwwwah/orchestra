@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
+/// The AI's word on a branch: whether its work is all in main, and why.
+type Word = Result<(crate::git::Verdict, String), String>;
 
 struct Entry {
     /// (generation asked, result): a read started before an action finished is ignored.
@@ -62,6 +64,19 @@ pub struct Versions {
     gh_checked: Option<Instant>,
     /// New GitHub repository per project: (name, private).
     new_repo: HashMap<String, (String, bool)>,
+    /// The branches of each repository (by its root), read while the Branches part is open.
+    branch_lists: HashMap<String, BranchList>,
+    /// The AI's word on a branch, by (root, branch): None while it reads.
+    verdicts: HashMap<(String, String), Slot<Word>>,
+}
+
+#[derive(Default)]
+struct BranchList {
+    /// (generation asked, result): a read started before an action finished is ignored.
+    slot: Slot<(u64, Result<Vec<crate::git::Branch>, String>)>,
+    last: Option<Result<Vec<crate::git::Branch>, String>>,
+    asked: Option<Instant>,
+    generation: u64,
 }
 
 impl Versions {
@@ -114,6 +129,34 @@ impl Versions {
             e.runs_at = None;
             e.hot = Some(Instant::now());
         }
+        for b in self.branch_lists.values_mut() {
+            b.asked = None;
+            b.generation += 1;
+        }
+    }
+
+    /// The branches of the repository at `root`, read again when older than 30 s.
+    fn branch_list(
+        &mut self,
+        root: &str,
+        ctx: &egui::Context,
+    ) -> Option<Result<Vec<crate::git::Branch>, String>> {
+        let e = self.branch_lists.entry(root.to_string()).or_default();
+        if let Some((g, r)) = e.slot.lock_or_recover().take()
+            && g == e.generation
+        {
+            e.last = Some(r);
+        }
+        if e.asked.is_none_or(|t| t.elapsed().as_secs() >= 30) {
+            e.asked = Some(Instant::now());
+            let (slot, r, c, g) = (e.slot.clone(), root.to_string(), ctx.clone(), e.generation);
+            std::thread::spawn(move || {
+                let list = crate::git::branches(&r);
+                *slot.lock_or_recover() = Some((g, list));
+                c.request_repaint();
+            });
+        }
+        e.last.clone()
     }
 
     fn stale(&self, folder: &str) -> bool {
@@ -968,7 +1011,275 @@ pub(super) fn versions_card(
                 commit_list(ui, &s, t);
             }
         }
+        let count = s.branches.len() + s.remote_branches.len();
+        if count > 1 {
+            super::projects::card_rule(ui, t);
+            branches_part(ui, v, page_id, folder, &s, count, prefer, busy.is_none(), t);
+        }
     })
+}
+
+/// « Branches »: each branch here or on GitHub, whether all its work is in main, and the
+/// ways to delete it (here, on GitHub) or to ask an AI when git can't tell. Folded at first;
+/// read only while open.
+#[allow(clippy::too_many_arguments)]
+fn branches_part(
+    ui: &mut egui::Ui,
+    v: &mut Versions,
+    page_id: &str,
+    folder: &str,
+    s: &GitState,
+    count: usize,
+    prefer: Option<crate::sessions::Tool>,
+    idle: bool,
+    t: &Tone,
+) {
+    use crate::git::Verdict;
+    let ctx = ui.ctx().clone();
+    let open_key = egui::Id::unique(("branches-open", page_id));
+    let mut open: bool = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(open_key, false));
+    let head = format!(
+        "{} {}  {}",
+        if open { "▾" } else { "▸" },
+        crate::tr!("BRANCHES", "BRANCHES"),
+        count
+    );
+    let r = ui
+        .add(
+            egui::Label::new(RichText::new(head).font(semibold(11.0)).color(t.tertiary))
+                .sense(egui::Sense::click()),
+        )
+        .on_hover_text(crate::tr!(
+            "Chaque branche, ici et sur GitHub : ce qui n'est pas dans main, et de quoi la supprimer",
+            "Each branch, here and on GitHub: what isn't in main, and how to delete it"
+        ));
+    if r.clicked() {
+        open = !open;
+        ui.ctx().data_mut(|d| d.insert_persisted(open_key, open));
+    }
+    if !open {
+        return;
+    }
+    ui.add_space(4.0);
+    let list = match v.branch_list(&s.root, &ctx) {
+        None => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.label(small(crate::tr!("Lecture des branches…", "Reading the branches…"), t.tertiary));
+            });
+            return;
+        }
+        Some(Err(e)) => {
+            ui.label(small(e, t.tertiary));
+            return;
+        }
+        Some(Ok(l)) => l,
+    };
+    let base = crate::git::main_branch(s);
+    let confirm_key = egui::Id::unique(("branch-confirm", page_id));
+    let mut confirm: Option<(String, bool, bool)> = ui.ctx().data(|d| d.get_temp(confirm_key));
+    let mut delete: Option<(crate::git::Branch, bool, bool)> = None;
+    for (i, b) in list.iter().enumerate() {
+        if i > 0 {
+            ui.add_space(6.0);
+        }
+        // Name and where it is.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(RichText::new(&b.name).font(FontId::monospace(12.5)).color(t.text));
+            let mut tags: Vec<&str> = vec![];
+            if b.current {
+                tags.push(crate::tr!("branche du dossier", "folder's branch"));
+            }
+            match (b.local, b.remote) {
+                (true, true) => tags.push(crate::tr!("ici et sur GitHub", "here and on GitHub")),
+                (true, false) => tags.push(crate::tr!("ici seulement", "here only")),
+                (false, true) => tags.push(crate::tr!("sur GitHub seulement", "on GitHub only")),
+                _ => {}
+            }
+            ui.label(small(tags.join(" · "), t.tertiary));
+            if let Some(wt) = &b.worktree {
+                ui.label(small(crate::tr!("copie de session", "session copy"), BLUE))
+                    .on_hover_text(crate::trf!("Ouverte dans {wt}", "Checked out in {wt}"));
+            }
+            if b.last_at > 0 {
+                ui.label(small(super::chrome::relative_time(b.last_at), t.tertiary))
+                    .on_hover_text(&b.last_subject);
+            }
+        });
+        if b.main {
+            continue;
+        }
+        // Where it stands against main.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if b.missing == 0 {
+                ui.label(small(crate::trf!("Tout est dans {base}", "All in {base}"), GREEN));
+            } else {
+                ui.label(small(
+                    crate::trf!(
+                        "{} commit{p} absent{p} de {base}",
+                        "{} commit{p} not in {base}",
+                        b.missing,
+                        p = crate::i18n::plural(b.missing as usize)
+                    ),
+                    ORANGE,
+                ))
+                .on_hover_text(crate::tr!(
+                    "git ne retrouve pas ces changements tels quels dans la branche principale. Après une fusion écrasée (squash) ou réécrite, ils peuvent y être quand même : demandez à l'IA.",
+                    "git doesn't find these changes as they are in the main branch. After a squash or rewritten merge they may be there anyway: ask the AI."
+                ));
+            }
+            if b.behind > 0 {
+                ui.label(small(
+                    crate::trf!("↓ {} en retard sur {base}", "↓ {} behind {base}", b.behind),
+                    t.tertiary,
+                ));
+            }
+            if b.out_of_sync {
+                ui.label(small(crate::tr!("ici et GitHub diffèrent", "here and GitHub differ"), ORANGE));
+            }
+        });
+        // The AI's word, when asked.
+        let key = (s.root.clone(), b.name.clone());
+        let word = v.verdicts.get(&key).map(|slot| slot.lock_or_recover().clone());
+        match &word {
+            Some(None) => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(11.0));
+                    ui.label(small(crate::trf!("L'IA compare avec {base}…", "The AI is comparing with {base}…"), t.tertiary));
+                });
+            }
+            Some(Some(Ok((verdict, why)))) => {
+                let (text, color) = match verdict {
+                    Verdict::InMain => (crate::trf!("L'IA : tout est dans {base}", "The AI: all in {base}"), GREEN),
+                    Verdict::Missing => (crate::trf!("L'IA : il manque du travail dans {base}", "The AI: work is missing from {base}"), ORANGE),
+                    Verdict::Unsure => (crate::tr!("L'IA n'a pas pu trancher", "The AI couldn't tell").to_string(), t.secondary),
+                };
+                ui.label(small(text, color));
+                if !why.is_empty() {
+                    ui.label(small(why.as_str(), t.secondary));
+                }
+            }
+            Some(Some(Err(e))) => {
+                ui.label(small(crate::trf!("L'IA n'a pas répondu : {e}", "The AI didn't answer: {e}"), ORANGE));
+            }
+            None => {}
+        }
+        // Confirmation before losing commits.
+        if let Some((name, here, there)) = confirm.clone()
+            && name == b.name
+        {
+            let place = match (here, there) {
+                (true, true) => crate::tr!("ici et sur GitHub", "here and on GitHub"),
+                (true, false) => crate::tr!("ici", "here"),
+                _ => crate::tr!("sur GitHub", "on GitHub"),
+            };
+            let verb = if b.missing > 1 { "seront" } else { "sera" };
+            ui.label(small(
+                crate::trf!(
+                    "{} commit{p} absent{p} de {base} {verb} perdu{p} {place}. Supprimer quand même ?",
+                    "{} commit{p} not in {base} will be lost {place}. Delete anyway?",
+                    b.missing,
+                    p = crate::i18n::plural(b.missing as usize)
+                ),
+                ORANGE,
+            ));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                if super::projects::action_link(ui, crate::tr!("Supprimer", "Delete")).clicked() && idle {
+                    delete = Some((b.clone(), here, there));
+                    confirm = None;
+                }
+                if super::projects::action_link(ui, crate::tr!("Annuler", "Cancel")).clicked() {
+                    confirm = None;
+                }
+            });
+            continue;
+        }
+        // The actions.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let mut ask = |here: bool, there: bool| {
+                if b.missing > 0 {
+                    confirm = Some((b.name.clone(), here, there));
+                } else {
+                    delete = Some((b.clone(), here, there));
+                }
+            };
+            ui.add_enabled_ui(idle, |ui| {
+                let here_ok = b.local && !b.current;
+                if here_ok {
+                    let tip = if b.worktree.is_some() {
+                        crate::tr!(
+                            "Supprime la branche sur cet ordinateur, et la copie de session qui l'utilise si rien n'y reste à enregistrer",
+                            "Deletes the branch on this computer, and the session copy using it when nothing is left unsaved there"
+                        )
+                    } else {
+                        crate::tr!("Supprime la branche sur cet ordinateur", "Deletes the branch on this computer")
+                    };
+                    if super::projects::action_link(ui, crate::tr!("Supprimer ici", "Delete here")).on_hover_text(tip).clicked() {
+                        ask(true, false);
+                    }
+                }
+                if b.remote
+                    && super::projects::action_link(ui, crate::tr!("Supprimer sur GitHub", "Delete on GitHub"))
+                        .on_hover_text(crate::tr!("Supprime la branche du dépôt distant (git push --delete)", "Deletes the branch from the remote repository (git push --delete)"))
+                        .clicked()
+                {
+                    ask(false, true);
+                }
+                if here_ok
+                    && b.remote
+                    && super::projects::action_link(ui, crate::tr!("Supprimer partout", "Delete everywhere")).clicked()
+                {
+                    ask(true, true);
+                }
+            });
+            let asking = matches!(word, Some(None));
+            if b.missing > 0
+                && !asking
+                && super::projects::action_link(ui, crate::tr!("Demander à l'IA", "Ask the AI"))
+                    .on_hover_text(crate::trf!(
+                        "Une IA compare, sans rien modifier, le travail de cette branche avec {base} : utile après une fusion écrasée ou réécrite",
+                        "An AI compares, changing nothing, this branch's work with {base}: useful after a squash or rewritten merge"
+                    ))
+                    .clicked()
+            {
+                let slot: Slot<Word> = Arc::default();
+                let (o, c, root, br) = (slot.clone(), ctx.clone(), s.root.clone(), b.clone());
+                std::thread::spawn(move || {
+                    let r = crate::git::ask_in_main(&root, &br, base, prefer);
+                    *o.lock_or_recover() = Some(r);
+                    c.request_repaint();
+                });
+                v.verdicts.insert(key.clone(), slot);
+            }
+        });
+    }
+    ui.ctx().data_mut(|d| match &confirm {
+        Some(c) => {
+            d.insert_temp(confirm_key, c.clone());
+        }
+        None => d.remove::<(String, bool, bool)>(confirm_key),
+    });
+    if let Some((b, here, there)) = delete {
+        let root = s.root.clone();
+        v.verdicts.remove(&(root.clone(), b.name.clone()));
+        v.start(
+            page_id,
+            folder,
+            crate::tr!("Suppression de la branche", "Deleting the branch"),
+            &ctx,
+            move || match crate::git::delete_branch(&root, &b, here, there) {
+                Ok(m) => Outcome::Done(m),
+                Err(e) => Outcome::Failed(e),
+            },
+        );
+    }
+    if v.verdicts.values().any(|slot| slot.lock_or_recover().is_none()) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
 }
 
 /// How to start the project for a try, read from its folder: `cargo run`, npm's `dev` or

@@ -928,6 +928,290 @@ pub fn for_ai(folder: &str) -> Option<String> {
     Some(s)
 }
 
+/// A branch of the repository as the Versions card lists it, compared with the main one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Branch {
+    pub name: String,
+    /// It exists here, and on the remote (origin).
+    pub local: bool,
+    pub remote: bool,
+    /// The branch checked out in the project's folder.
+    pub current: bool,
+    /// The main branch itself (see `main_branch`).
+    pub main: bool,
+    /// Its commits whose change isn't in main (`git cherry`: a commit copied to main with the
+    /// same change counts as there), the most of its local and remote copies.
+    pub missing: u32,
+    /// Commits of main it doesn't have.
+    pub behind: u32,
+    /// The local branch and its copy on the remote point to different commits.
+    pub out_of_sync: bool,
+    /// Its newest commit: when (ms) and its title.
+    pub last_at: u64,
+    pub last_subject: String,
+    /// Another folder (a git worktree, such as a session's copy) where it is checked out.
+    pub worktree: Option<String>,
+}
+
+impl Branch {
+    /// The ref to read it from: the local branch, else its copy on the remote.
+    pub fn rev(&self) -> String {
+        if self.local {
+            self.name.clone()
+        } else {
+            format!("origin/{}", self.name)
+        }
+    }
+}
+
+/// Lines of `git for-each-ref --format=%(refname)%1f%(committerdate:unix)%1f%(subject)` over
+/// refs/heads and refs/remotes/origin, as branches with where they are and their newest
+/// commit (the newer of the two copies). Sorted by name.
+fn parse_refs(out: &str) -> Vec<Branch> {
+    let mut list: Vec<Branch> = vec![];
+    for l in out.lines() {
+        let f: Vec<&str> = l.split('\u{1f}').collect();
+        if f.len() < 3 {
+            continue;
+        }
+        let (name, local) = match (
+            f[0].strip_prefix("refs/heads/"),
+            f[0].strip_prefix("refs/remotes/origin/"),
+        ) {
+            (Some(n), _) => (n, true),
+            (_, Some(n)) if n != "HEAD" => (n, false),
+            _ => continue,
+        };
+        let at = f[1].trim().parse::<u64>().unwrap_or(0) * 1000;
+        let i = match list.iter().position(|b| b.name == name) {
+            Some(i) => i,
+            None => {
+                list.push(Branch {
+                    name: name.to_string(),
+                    ..Default::default()
+                });
+                list.len() - 1
+            }
+        };
+        let b = &mut list[i];
+        if local {
+            b.local = true;
+        } else {
+            b.remote = true;
+        }
+        if at >= b.last_at {
+            b.last_at = at;
+            b.last_subject = f[2..].join("\u{1f}");
+        }
+    }
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list
+}
+
+/// `git worktree list --porcelain`: (folder, branch) of each worktree but the first (the
+/// repository's own folder), those on a branch.
+fn parse_worktrees(out: &str) -> Vec<(String, String)> {
+    let mut found = vec![];
+    for (i, block) in out.split("\n\n").enumerate() {
+        let mut path = None;
+        let mut branch = None;
+        for l in block.lines() {
+            if let Some(p) = l.strip_prefix("worktree ") {
+                path = Some(p.to_string());
+            } else if let Some(b) = l.strip_prefix("branch refs/heads/") {
+                branch = Some(b.to_string());
+            }
+        }
+        if i > 0
+            && let (Some(p), Some(b)) = (path, branch)
+        {
+            found.push((p, b));
+        }
+    }
+    found
+}
+
+/// The commits of `rev` whose change isn't in `base` (`git cherry`, « + » lines).
+fn not_in(rd: &Path, base: &str, rev: &str) -> u32 {
+    git(rd, &["cherry", base, rev])
+        .map(|o| o.lines().filter(|l| l.starts_with('+')).count() as u32)
+        .unwrap_or(0)
+}
+
+/// Every branch of the repository at `root`, here or on the remote, compared with the main
+/// one: the current branch first, then main, then the most recently touched.
+pub fn branches(root: &str) -> Result<Vec<Branch>, String> {
+    let rd = PathBuf::from(root);
+    let out = git(
+        &rd,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%1f%(committerdate:unix)%1f%(subject)",
+            "refs/heads",
+            "refs/remotes/origin",
+        ],
+    )?;
+    let mut list = parse_refs(&out);
+    let current = git(&rd, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let has = |n: &str| list.iter().any(|b| b.name == n);
+    let main = if !has("main") && has("master") { "master" } else { "main" };
+    let base = match list.iter().find(|b| b.name == main) {
+        Some(b) => b.rev(),
+        None => return Ok(list),
+    };
+    let trees = git(&rd, &["worktree", "list", "--porcelain"])
+        .map(|o| parse_worktrees(&o))
+        .unwrap_or_default();
+    let tip = |r: &str| git(&rd, &["rev-parse", r]).map(|h| h.trim().to_string()).ok();
+    for b in &mut list {
+        b.current = b.name == current;
+        b.main = b.name == main;
+        b.worktree = trees.iter().find(|(_, n)| *n == b.name).map(|(p, _)| p.clone());
+        if b.main {
+            continue;
+        }
+        let remote = format!("origin/{}", b.name);
+        let local_missing = if b.local { not_in(&rd, &base, &b.name) } else { 0 };
+        let remote_missing = if b.remote { not_in(&rd, &base, &remote) } else { 0 };
+        b.missing = local_missing.max(remote_missing);
+        b.behind = git(&rd, &["rev-list", "--count", &format!("{}..{base}", b.rev())])
+            .ok()
+            .and_then(|c| c.trim().parse().ok())
+            .unwrap_or(0);
+        b.out_of_sync = b.local && b.remote && tip(&b.name) != tip(&remote);
+    }
+    list.sort_by_key(|b| (!b.current, !b.main, std::cmp::Reverse(b.last_at)));
+    Ok(list)
+}
+
+/// Delete `b` here (`here`: its local branch, and the folder of the worktree holding it when
+/// nothing is left unsaved there) and/or on the remote (`there`). Never the main branch, nor
+/// here the one checked out in the project's folder.
+pub fn delete_branch(root: &str, b: &Branch, here: bool, there: bool) -> Result<String, String> {
+    let rd = PathBuf::from(root);
+    if b.main {
+        return Err(crate::tr!(
+            "la branche principale ne se supprime pas d'ici",
+            "the main branch isn't deleted from here"
+        )
+        .into());
+    }
+    let mut done = vec![];
+    if here && b.local {
+        if b.current {
+            return Err(crate::tr!(
+                "c'est la branche du dossier du projet : passez d'abord sur une autre",
+                "it's the branch of the project's folder: switch to another one first"
+            )
+            .into());
+        }
+        if let Some(wt) = &b.worktree {
+            let dirty = git(Path::new(wt), &["status", "--porcelain"])
+                .map(|o| !o.trim().is_empty())
+                .unwrap_or(false);
+            if dirty {
+                return Err(crate::trf!(
+                    "des modifications non enregistrées restent dans {wt} : rien n'a été supprimé",
+                    "unsaved changes are left in {wt}: nothing was deleted"
+                ));
+            }
+            // --force: such a copy may hold folders git won't remove otherwise (vendored
+            // submodules); nothing unsaved is in it, checked just above.
+            git(&rd, &["worktree", "remove", "--force", wt])?;
+        }
+        git(&rd, &["branch", "-D", &b.name])?;
+        done.push(crate::tr!("ici", "here"));
+    }
+    if there && b.remote {
+        git(&rd, &["push", "origin", "--delete", &b.name])?;
+        done.push(crate::tr!("sur GitHub", "on GitHub"));
+    }
+    if done.is_empty() {
+        return Err(crate::tr!("rien à supprimer", "nothing to delete").into());
+    }
+    Ok(crate::trf!(
+        "Branche {} supprimée {}.",
+        "Branch {} deleted {}.",
+        b.name,
+        done.join(crate::tr!(" et ", " and "))
+    ))
+}
+
+/// What an AI says of a branch's work: all in main already, or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    InMain,
+    Missing,
+    Unsure,
+}
+
+/// The AI's answer: its first line « VERDICT: OUI | NON | INCERTAIN » (or YES, NO, UNSURE),
+/// then a few short lines. No verdict line: unsure, the whole answer kept.
+pub fn parse_verdict(answer: &str) -> (Verdict, String) {
+    let a = clean_answer(answer);
+    let mut lines = a.lines();
+    let first = lines.next().unwrap_or("").trim();
+    let word = first
+        .split_once(':')
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("verdict"))
+        .map(|(_, w)| w.trim().trim_matches('*').trim().to_uppercase());
+    let verdict = match word.as_deref() {
+        Some("OUI" | "YES") => Verdict::InMain,
+        Some("NON" | "NO") => Verdict::Missing,
+        _ => Verdict::Unsure,
+    };
+    let rest = if word.is_some() {
+        lines.collect::<Vec<_>>().join("\n")
+    } else {
+        a.clone()
+    };
+    (verdict, rest.trim().to_string())
+}
+
+/// Ask an AI, read-only, whether all the work of branch `b` is already in `base`: git only
+/// sees commits copied as they were, not a squash or a rewritten history.
+pub fn ask_in_main(
+    root: &str,
+    b: &Branch,
+    base: &str,
+    prefer: Option<Tool>,
+) -> Result<(Verdict, String), String> {
+    let rd = PathBuf::from(root);
+    let rev = b.rev();
+    let cherry = git(&rd, &["cherry", "-v", base, &rev]).unwrap_or_default();
+    let stat = git(&rd, &["diff", "--stat", &format!("{base}...{rev}")]).unwrap_or_default();
+    let cut = |s: &str| s.chars().take(4000).collect::<String>();
+    let prompt = crate::trf!(
+        "La branche « {rev} » a des commits que git ne retrouve pas tels quels dans « {base} ». \
+         Vérifie SANS RIEN MODIFIER si tout son travail est quand même dans {base} (fusion écrasée, \
+         commits réécrits, changements refaits autrement) : compare ses changements avec le code de {base} \
+         (git diff, git show, git log). \
+         Réponds en français, en 4 lignes au plus : la première exactement « VERDICT: OUI », « VERDICT: NON » \
+         ou « VERDICT: INCERTAIN », puis ce qui manque dans {base} (commit et fichier) ou pourquoi tout y est.\n\n\
+         Commits de la branche (« + » : absent de {base} tel quel, « - » : déjà dedans) :\n{}\n\nFichiers touchés :\n{}",
+        "The branch « {rev} » has commits git doesn't find as they are in « {base} ». \
+         Check WITHOUT CHANGING ANYTHING whether all its work is in {base} anyway (squash merge, rewritten \
+         commits, changes redone another way): compare its changes with the code of {base} \
+         (git diff, git show, git log). \
+         Answer in English, in 4 lines at most: the first exactly « VERDICT: YES », « VERDICT: NO » \
+         or « VERDICT: UNSURE », then what is missing from {base} (commit and file) or why it is all there.\n\n\
+         Commits of the branch (« + »: not in {base} as is, « - »: already there):\n{}\n\nFiles touched:\n{}",
+        cut(&cherry),
+        cut(&stat)
+    );
+    let (answer, _) = crate::sync::ask_light(
+        root,
+        prompt,
+        "Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git cherry:*),Read,Grep",
+        10,
+        prefer,
+    )?;
+    Ok(parse_verdict(&answer))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1110,6 +1394,29 @@ mod tests {
     }
 
     #[test]
+    fn refs_worktrees_and_verdicts_are_read() {
+        let refs = "refs/heads/main\u{1f}100\u{1f}Init\n\
+                    refs/heads/essai\u{1f}300\u{1f}Essai : a\u{1f}b\n\
+                    refs/remotes/origin/HEAD\u{1f}100\u{1f}Init\n\
+                    refs/remotes/origin/essai\u{1f}200\u{1f}Ancien\n\
+                    refs/remotes/origin/loin\u{1f}50\u{1f}Loin\n\
+                    refs/tags/v1\u{1f}1\u{1f}x\n";
+        let list = parse_refs(refs);
+        let names: Vec<&str> = list.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["essai", "loin", "main"]);
+        assert!(list[0].local && list[0].remote);
+        assert_eq!((list[0].last_at, list[0].last_subject.as_str()), (300_000, "Essai : a\u{1f}b"));
+        assert!(!list[1].local && list[1].remote && list[1].rev() == "origin/loin");
+        let wt = "worktree /r\nHEAD 1\nbranch refs/heads/main\n\n\
+                  worktree /w/a\nHEAD 2\nbranch refs/heads/essai\n\n\
+                  worktree /w/b\nHEAD 3\ndetached\n";
+        assert_eq!(parse_worktrees(wt), vec![("/w/a".to_string(), "essai".to_string())]);
+        assert_eq!(parse_verdict("VERDICT: OUI\nfusion écrasée 391beb3").0, Verdict::InMain);
+        assert_eq!(parse_verdict("```\nverdict : **no**\nmanque a.rs\n```"), (Verdict::Missing, "manque a.rs".into()));
+        assert_eq!(parse_verdict("Je ne sais pas"), (Verdict::Unsure, "Je ne sais pas".into()));
+    }
+
+    #[test]
     fn real_repo() {
         let dir = std::env::temp_dir().join(format!("orch-git-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1138,6 +1445,38 @@ mod tests {
         let st = state(&d).unwrap();
         assert!(st.changes.is_empty());
         assert_eq!(st.since_tag, 2);
+        // « essai » has nothing main hasn't: deleted here; main and the current one never.
+        let list = branches(&st.root).unwrap();
+        assert_eq!(list[0].name, "main");
+        assert!(list[0].current && list[0].main);
+        let essai = list.iter().find(|b| b.name == "essai").unwrap().clone();
+        assert_eq!((essai.missing, essai.local, essai.remote), (0, true, false));
+        assert!(delete_branch(&st.root, &list[0], true, true).is_err());
+        delete_branch(&st.root, &essai, true, false).unwrap();
+        // A branch with its own commit: counted as missing from main.
+        switch(&st.root, "travail", true).unwrap();
+        std::fs::write(dir.join("c.txt"), "z").unwrap();
+        commit(&st.root, "Ajoute c").unwrap();
+        switch(&st.root, "main", false).unwrap();
+        let list = branches(&st.root).unwrap();
+        assert_eq!(list.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["main", "travail"]);
+        assert_eq!(list[1].missing, 1);
+        assert_eq!(list[1].last_subject, "Ajoute c");
+        // On a remote too: deleted there only, then here only.
+        let bare = std::env::temp_dir().join(format!("orch-git-remote-{}", std::process::id()));
+        let rd = Path::new(&st.root);
+        git(rd, &["init", "--bare", "-q", &bare.display().to_string()]).unwrap();
+        git(rd, &["remote", "add", "origin", &bare.display().to_string()]).unwrap();
+        git(rd, &["push", "-q", "origin", "main", "travail"]).unwrap();
+        let travail = branches(&st.root).unwrap().into_iter().find(|b| b.name == "travail").unwrap();
+        assert!(travail.local && travail.remote && !travail.out_of_sync);
+        delete_branch(&st.root, &travail, false, true).unwrap();
+        git(rd, &["fetch", "-q", "--prune", "origin"]).unwrap();
+        let travail = branches(&st.root).unwrap().into_iter().find(|b| b.name == "travail").unwrap();
+        assert!(travail.local && !travail.remote);
+        delete_branch(&st.root, &travail, true, false).unwrap();
+        assert!(branches(&st.root).unwrap().iter().all(|b| b.name != "travail"));
+        let _ = std::fs::remove_dir_all(&bare);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

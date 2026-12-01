@@ -334,7 +334,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "add_steps",
-            "Add steps to follow to a project, in order. Each item is written « Theme: action » (in French « Thème : action à l'infinitif »): a short theme of 1 to 4 words, a colon, then ONE action with its verb first, e.g. « Sécurité : échapper le nom du dossier passé à git (src/git.rs) ». One action per step (no « ; », « puis », « then »), under ~140 characters, no Markdown, no numbering. If one item doesn't fit, nothing is added and the error says which to rewrite.",
+            "Add steps to follow to a project, in order. Each item is written « Theme: action » (in French « Thème : action à l'infinitif »): a short theme of 1 to 4 words, a colon, then ONE action with its verb first, e.g. « Sécurité : échapper le nom du dossier passé à git (src/git.rs) ». One action per step (no « ; », « puis », « then »), 400 characters at most, no Markdown, no numbering. Each step must stand on its own: it will be done later by an AI starting a new conversation that sees only the step's text, the project's state and the code, so name the place concerned (file, module or screen), the expected result and the details that matter (values, rules, names), and never refer to « the previous step », « above » or the text it came from. If one item doesn't fit, nothing is added and the error says which to rewrite.",
             json!({"project": project, "steps":{"type":"array","items":{"type":"string"}},"source":source,
                 "assignee": assignee("The person responsible for all the steps added")}),
             &["project", "steps"],

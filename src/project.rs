@@ -17,6 +17,31 @@ use std::time::{Duration, Instant};
 pub const SUMMARY_MAX: usize = 4000;
 pub const STEP_MAX: usize = 2000;
 
+/// The longest step the AIs are asked to write (characters): room for the details a step
+/// needs to stand on its own (see `self_contained_steps`).
+pub const STEP_ASKED_MAX: usize = 400;
+
+/// Said to every AI that writes steps. Each finished step closes the autonomous session's
+/// conversation: the AI doing the next one starts from zero, with only the step's text, the
+/// project's state and the code. A step that leans on the text it came from, or on the
+/// steps around it, can't be done well.
+pub fn self_contained_steps() -> &'static str {
+    crate::tr!(
+        "Chaque étape sera faite plus tard par une IA qui part de zéro, dans une nouvelle conversation : \
+         elle ne verra que le texte de l'étape, l'état du projet et le code, ni cette demande ni les autres étapes. \
+         Chaque étape doit donc se suffire à elle-même : nomme l'endroit concerné (fichier, module ou écran) et le \
+         résultat attendu, et reprends les précisions utiles (valeurs, règles, noms, contraintes). \
+         Ne renvoie jamais à « l'étape précédente », à « ci-dessus » ni au texte d'origine. \
+         Les précisions restent dans la même phrase, entre virgules ou parenthèses, 400 caractères au plus.",
+        "Each step will be done later by an AI starting from zero, in a new conversation: it will see only \
+         the step's text, the project's state and the code, neither this request nor the other steps. \
+         So each step must stand on its own: name the place concerned (file, module or screen) and the \
+         expected result, and carry over the details that matter (values, rules, names, constraints). \
+         Never refer to « the previous step », « above » or the original text. \
+         The details stay in the same sentence, between commas or brackets, 400 characters at most."
+    )
+}
+
 /// How an AI must write a step, said in its prompts and in the MCP tools' errors.
 pub const AI_STEP_FORMAT: &str = "« Theme: action » — a short theme (1 to 4 words), a colon, then ONE action with its verb first (in French: « Thème : action à l'infinitif »), e.g. « Sécurité : échapper le nom du dossier passé à git (src/git.rs) ». One action per step: no « ; », « puis », « then », no second sentence.";
 

@@ -853,6 +853,43 @@ pub fn ai_steps_only(steps: Vec<String>) -> Vec<String> {
     out
 }
 
+/// The prompt of `ask_tasks`: `have`, the steps already there, one per line.
+fn tasks_prompt(folder: &str, have: &str) -> String {
+    let rule = crate::project::self_contained_steps();
+    crate::trf!(
+        "Tu prépares le travail d'une IA qui va avancer SEULE sur le projet du dossier « {folder} ». \
+         Lis-le SANS RIEN MODIFIER, et lis vraiment le code, pas seulement le README : structure, manifestes \
+         (Cargo.toml, package.json…), les fichiers source principaux, les tests, `git log --oneline -15`, `git status`.\n\
+         Propose ensuite 4 à 8 étapes, réparties entre ces trois domaines :\n\
+         - Fonctionnalité : une fonction utile qui manque ou qui est inachevée, vue dans le code ;\n\
+         - Technique : un bug probable, une fragilité, un manque de tests sur du code critique, une lenteur, du code dupliqué ;\n\
+         - Sécurité : secrets en clair, entrées non validées, commandes shell construites à partir d'entrées, permissions, dépendances à risque.\n\
+         Chaque étape doit pouvoir être faite et vérifiée par une IA seule : précise, concrète, \
+         elle nomme le fichier, le module ou la fonction concernés. {rule} \
+         Interdit : les étapes vagues (« améliorer l'UX », « optimiser le code »), la doc ou le README, les tâches de routine \
+         (commit, push, publier une version), et ce qui demande une décision ou un accès humain. \
+         Ne répète pas les étapes déjà là :\n{have}\n\n\
+         Réponds UNIQUEMENT par la liste, la plus importante d'abord, une étape par ligne au format \
+         « - Domaine : action à l'infinitif (fichier ou module) ». \
+         Exemple : « - Sécurité : échapper le nom de dossier passé à la commande git (src/git.rs) ».",
+        "You are preparing the work of an AI that will move the project in the folder « {folder} » forward ON ITS OWN. \
+         Read it WITHOUT CHANGING ANYTHING, and really read the code, not just the README: structure, manifests \
+         (Cargo.toml, package.json…), the main source files, the tests, `git log --oneline -15`, `git status`.\n\
+         Then propose 4 to 8 steps, spread across these three areas:\n\
+         - Feature: a useful function that is missing or unfinished, seen in the code;\n\
+         - Technical: a likely bug, a fragile spot, missing tests on critical code, something slow, duplicated code;\n\
+         - Security: secrets in clear, unchecked input, shell commands built from input, permissions, risky dependencies.\n\
+         Each step must be doable and checkable by an AI alone: precise, concrete, \
+         naming the file, module or function concerned. {rule} \
+         Not allowed: vague steps (« improve the UX », « optimise the code »), docs or README, routine chores \
+         (commit, push, publish a release), and anything needing a human decision or access. \
+         Don't repeat the steps already there:\n{have}\n\n\
+         Answer ONLY with the list, the most important first, one step per line as \
+         « - Area: action (file or module) ». \
+         Example: « - Security: escape the folder name passed to the git command (src/git.rs) »."
+    )
+}
+
 /// Next tasks for a project, proposed by an AI that reads it (read-only). `existing`: the
 /// steps already there, not to repeat.
 pub fn ask_tasks(
@@ -873,38 +910,7 @@ pub fn ask_tasks(
     };
     // These steps are what the AIs work on when they run on their own (Orchestration page):
     // each must be a real piece of work, precise enough to be done and checked without a human.
-    let prompt = crate::trf!(
-        "Tu prépares le travail d'une IA qui va avancer SEULE sur le projet du dossier « {folder} ». \
-         Lis-le SANS RIEN MODIFIER, et lis vraiment le code, pas seulement le README : structure, manifestes \
-         (Cargo.toml, package.json…), les fichiers source principaux, les tests, `git log --oneline -15`, `git status`.\n\
-         Propose ensuite 4 à 8 étapes, réparties entre ces trois domaines :\n\
-         - Fonctionnalité : une fonction utile qui manque ou qui est inachevée, vue dans le code ;\n\
-         - Technique : un bug probable, une fragilité, un manque de tests sur du code critique, une lenteur, du code dupliqué ;\n\
-         - Sécurité : secrets en clair, entrées non validées, commandes shell construites à partir d'entrées, permissions, dépendances à risque.\n\
-         Chaque étape doit pouvoir être faite et vérifiée par une IA seule en une session : précise, concrète, \
-         elle nomme le fichier, le module ou la fonction concernés. \
-         Interdit : les étapes vagues (« améliorer l'UX », « optimiser le code »), la doc ou le README, les tâches de routine \
-         (commit, push, publier une version), et ce qui demande une décision ou un accès humain. \
-         Ne répète pas les étapes déjà là :\n{have}\n\n\
-         Réponds UNIQUEMENT par la liste, la plus importante d'abord, une étape par ligne au format \
-         « - Domaine : action à l'infinitif (fichier ou module) », 140 caractères au plus. \
-         Exemple : « - Sécurité : échapper le nom de dossier passé à la commande git (src/git.rs) ».",
-        "You are preparing the work of an AI that will move the project in the folder « {folder} » forward ON ITS OWN. \
-         Read it WITHOUT CHANGING ANYTHING, and really read the code, not just the README: structure, manifests \
-         (Cargo.toml, package.json…), the main source files, the tests, `git log --oneline -15`, `git status`.\n\
-         Then propose 4 to 8 steps, spread across these three areas:\n\
-         - Feature: a useful function that is missing or unfinished, seen in the code;\n\
-         - Technical: a likely bug, a fragile spot, missing tests on critical code, something slow, duplicated code;\n\
-         - Security: secrets in clear, unchecked input, shell commands built from input, permissions, risky dependencies.\n\
-         Each step must be doable and checkable by an AI alone in one session: precise, concrete, \
-         naming the file, module or function concerned. \
-         Not allowed: vague steps (« improve the UX », « optimise the code »), docs or README, routine chores \
-         (commit, push, publish a release), and anything needing a human decision or access. \
-         Don't repeat the steps already there:\n{have}\n\n\
-         Answer ONLY with the list, the most important first, one step per line as \
-         « - Area: action (file or module) », 140 characters at most. \
-         Example: « - Security: escape the folder name passed to the git command (src/git.rs) »."
-    );
+    let prompt = tasks_prompt(folder, &have);
     let (answer, _) = ask_about(
         folder,
         prompt,
@@ -1066,6 +1072,25 @@ pub fn is_image(path: &Path) -> bool {
     })
 }
 
+/// The prompt of `text_to_tasks`: `tools_rule`, what it may use to read the images.
+fn text_tasks_prompt(text: &str, tools_rule: &str) -> String {
+    let rule = crate::project::self_contained_steps();
+    crate::trf!(
+        "Transforme ce texte en tâches claires et actionnables pour un projet : regroupe ce qui va ensemble, retire les doublons \
+         et le bavardage mais garde chaque précision utile, garde l'ordre logique. {rule}\n\
+         Chaque tâche s'écrit OBLIGATOIREMENT « Thème : action à l'infinitif » : \
+         un thème court (1 à 4 mots), deux-points, puis UNE seule action (pas de « ; », pas de « puis », pas de seconde phrase ; \
+         deux actions = deux tâches). Exemple : « Inscription : envoyer le dossier au secrétariat ».\n\
+         Réponds UNIQUEMENT par la liste, une tâche par ligne commençant par « - ». {tools_rule}\n\nTexte :\n{text}",
+        "Turn this text into clear, actionable tasks for a project: group what belongs together, drop duplicates \
+         and chatter but keep every useful detail, keep a logical order. {rule}\n\
+         Each task MUST be written « Theme: action »: a short theme (1 to 4 words), \
+         a colon, then ONE action, verb first (no « ; », no « then », no second sentence; two actions = two tasks). \
+         Example: « Enrolment: send the file to the office ».\n\
+         Answer ONLY with the list, one task per line starting with « - ». {tools_rule}\n\nText:\n{text}"
+    )
+}
+
 /// A pasted text (notes, an email, a list…) and joined images (screenshots…) turned into
 /// tasks by an AI. It reads nothing else.
 pub fn text_to_tasks(
@@ -1108,18 +1133,8 @@ pub fn text_to_tasks(
             "Images are joined (screenshots, photos…): look at them (Read tool on each path) and take them into account as much as the text. Don't use any other tool.\nImages:\n{list}"
         )
     };
-    let prompt = crate::trf!(
-        "Transforme ce texte en tâches claires et actionnables pour un projet : regroupe ce qui va ensemble, retire les doublons \
-         et le bavardage, garde l'ordre logique. Chaque tâche s'écrit OBLIGATOIREMENT « Thème : action à l'infinitif » : \
-         un thème court (1 à 4 mots), deux-points, puis UNE seule action (pas de « ; », pas de « puis », pas de seconde phrase ; \
-         deux actions = deux tâches). Exemple : « Inscription : envoyer le dossier au secrétariat ».\n\
-         Réponds UNIQUEMENT par la liste, une tâche par ligne commençant par « - ». {tools_rule}\n\nTexte :\n{text}",
-        "Turn this text into clear, actionable tasks for a project: group what belongs together, drop duplicates \
-         and chatter, keep a logical order. Each task MUST be written « Theme: action »: a short theme (1 to 4 words), \
-         a colon, then ONE action, verb first (no « ; », no « then », no second sentence; two actions = two tasks). \
-         Example: « Enrolment: send the file to the office ».\n\
-         Answer ONLY with the list, one task per line starting with « - ». {tools_rule}\n\nText:\n{text}"
-    );
+    let prompt = text_tasks_prompt(&text, &tools_rule);
+
     let dir = if !folder.trim().is_empty() && crate::project::normalize_folder(folder).is_dir() {
         folder.to_string()
     } else {
@@ -1256,6 +1271,8 @@ fn question_prompt(folder: &str, question: &str, code: bool) -> String {
          ```steps code block, one step per line, written « Theme: action », one action per step, 10 at \
          most; they will be proposed in the Steps box. Otherwise, no block."
     ));
+    p.push(' ');
+    p.push_str(crate::project::self_contained_steps());
     p
 }
 
@@ -1314,7 +1331,7 @@ pub fn split_answer_steps(answer: &str) -> (String, Vec<String>) {
         }
         .trim();
         // Only steps in the AI step format are proposed.
-        let Ok(s) = crate::project::ai_step(&crate::richtext::one_line(s, 200)) else {
+        let Ok(s) = crate::project::ai_step(&crate::richtext::one_line(s, crate::project::STEP_ASKED_MAX)) else {
             continue;
         };
         if !steps.contains(&s) && steps.len() < ANSWER_STEPS_MAX {
@@ -1344,8 +1361,8 @@ pub fn plan_request() -> &'static str {
 /// The reply that asks the AI of a framing conversation for the steps of the validated plan.
 /// They come back as a ```etapes block, which goes to the Steps box where the person ticks
 /// the ones to add (nothing is added by itself).
-pub fn plan_steps_request() -> &'static str {
-    crate::tr!(
+pub fn plan_steps_request() -> String {
+    let ask = crate::tr!(
         "À partir du plan validé (objectif, périmètre, hors périmètre), propose les étapes du projet. \
          Termine ta réponse par un bloc de code ```etapes avec une étape par ligne, au format « Thème : \
          action à l'infinitif », une seule action par étape, dans l'ordre où les faire, 10 au plus, rien \
@@ -1353,7 +1370,8 @@ pub fn plan_steps_request() -> &'static str {
         "From the validated plan (goal, scope, out of scope), propose the project's steps. End your answer \
          with a ```steps code block, one step per line, written « Theme: action », one action per step, in \
          the order to do them, 10 at most, nothing that is out of scope. Change nothing."
-    )
+    );
+    format!("{ask} {}", crate::project::self_contained_steps())
 }
 
 /// An answer split into the text to show and the plan it holds: the content of its last
@@ -1690,6 +1708,34 @@ impl SyncRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each finished step opens a new conversation of the autonomous session: every AI
+    /// that writes steps is told the next one starts from zero, and not to cut them short.
+    #[test]
+    fn every_step_writer_is_told_steps_must_stand_alone() {
+        let rule = crate::project::self_contained_steps();
+        let prompts = [
+            ("ask_tasks", tasks_prompt("/p", "- Déjà : là")),
+            ("text_to_tasks", text_tasks_prompt("un mail", "")),
+            ("question", question_prompt("/p", "propose des étapes", true)),
+            ("plan", plan_steps_request()),
+        ];
+        for (name, p) in &prompts {
+            assert!(p.contains(rule), "{name} : {p}");
+            assert!(!p.contains("140 caract") && !p.contains("140 charact"), "{name}");
+        }
+        assert!(rule.contains(&crate::project::STEP_ASKED_MAX.to_string()));
+        // A detailed step written as asked is accepted whole.
+        let long = format!(
+            "- Formulaire : refuser l'envoi du formulaire d'inscription (src/app/form.rs) quand l'e-mail \
+             n'a pas de « @ » ou que le mot de passe fait moins de 12 caractères, {}",
+            "avec le message d'erreur sous le champ".repeat(3)
+        );
+        assert!(long.chars().count() < crate::project::STEP_ASKED_MAX);
+        let (_, steps) = split_answer_steps(&format!("```etapes\n{long}\n```"));
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0].ends_with("champ"), "{}", steps[0]);
+    }
 
     #[test]
     fn a_chosen_model_fills_a_project_in_and_suggests_its_steps() {
