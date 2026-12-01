@@ -3,15 +3,18 @@
 //! doesn't seem to use (`deps`). All is found from the text alone, comments and strings
 //! blanked out, so it is an estimate: unusual syntax (macros, JSX holding a lone
 //! quote…) may hide a function or stretch one. The warnings of the language's linter
-//! (`lint`) are collected apart, since that runs programs.
+//! (`lint`) are collected apart, since that runs programs. A large project is also cut
+//! into modules (`parts`), to be reviewed one at a time.
 
 mod deps;
 mod duplicates;
 /// The linter's warnings: unlike the rest, it runs programs, on request only.
 pub mod lint;
+mod parts;
 
 pub use deps::Dependencies;
 pub use duplicates::{COPY_LINES, Duplicate};
+pub use parts::{LARGE_PROJECT, Part};
 
 use crate::LockOrRecover;
 use std::path::{Path, PathBuf};
@@ -99,6 +102,9 @@ pub struct Measures {
     /// Blocks of code found in several places, the most lines to spare first.
     pub duplicates: Vec<Duplicate>,
     pub dependencies: Dependencies,
+    /// The modules to review one at a time, the biggest first; none unless the code is
+    /// longer than `LARGE_PROJECT` lines.
+    pub parts: Vec<Part>,
     /// Source files left out: too big, minified, or past `MAX_FILES`.
     pub left_out: usize,
 }
@@ -179,6 +185,7 @@ pub fn measure(dir: &Path) -> Measures {
     m.files.sort_by_key(|f| std::cmp::Reverse(f.lines));
     m.functions.sort_by_key(|f| std::cmp::Reverse(f.lines));
     m.duplicates = copies.found();
+    m.parts = parts::cut(&m.files, LARGE_PROJECT);
     m
 }
 
@@ -982,5 +989,15 @@ print("def three():")
             println!("{:6} {}", d.lines, places.join(" "));
         }
         println!("{:?}", m.dependencies);
+        for p in &m.parts {
+            println!(
+                "{:6} '{}' direct={} slice={:?} files={}",
+                p.lines,
+                p.folder,
+                p.direct,
+                p.slice,
+                p.files.len()
+            );
+        }
     }
 }

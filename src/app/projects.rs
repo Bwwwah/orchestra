@@ -1876,6 +1876,7 @@ fn code_measures(ui: &mut egui::Ui, t: &Tone, m: &crate::measure::Measures) {
             ),
         );
     }
+    code_parts(ui, t, &m.parts);
     code_lengths(ui, t, m);
     code_copies(ui, t, m);
     unused_dependencies(ui, t, &m.dependencies);
@@ -1891,6 +1892,73 @@ fn code_measures(ui: &mut egui::Ui, t: &Tone, m: &crate::measure::Measures) {
             ),
         );
     }
+}
+
+/// The modules shown of a large project; the others are listed on hover.
+const SHOWN_PARTS: usize = 10;
+
+/// The files named on hovering a module.
+const HOVERED_FILES: usize = 20;
+
+/// A large project: the review proposed module by module, and what each one holds.
+fn code_parts(ui: &mut egui::Ui, t: &Tone, parts: &[crate::measure::Part]) {
+    if parts.is_empty() {
+        return;
+    }
+    measure_title(
+        ui,
+        t,
+        crate::trf!(
+            "Relecture module par module proposée ({} modules)",
+            "Review module by module proposed ({} modules)",
+            parts.len()
+        ),
+    );
+    measure_note(
+        ui,
+        t,
+        crate::trf!(
+            "Ce projet dépasse {} lignes de code : mieux vaut le relire un module à la fois. Le découpage suit les dossiers.",
+            "This project is over {} lines of code: better to review it one module at a time. The cut follows the folders.",
+            crate::measure::LARGE_PROJECT
+        ),
+    );
+    for p in parts.iter().take(SHOWN_PARTS) {
+        let text = format!("{:>5}  {}", p.lines, part_name(p));
+        let mut files: Vec<String> = p.files.iter().take(HOVERED_FILES).cloned().collect();
+        if p.files.len() > HOVERED_FILES {
+            files.push(crate::trf!(
+                "et {} de plus",
+                "and {} more",
+                p.files.len() - HOVERED_FILES
+            ));
+        }
+        measure_row(ui, t, text, files.join("\n"));
+    }
+    if parts.len() > SHOWN_PARTS {
+        let rest: Vec<String> = parts[SHOWN_PARTS..]
+            .iter()
+            .map(|p| format!("{:>5}  {}", p.lines, part_name(p)))
+            .collect();
+        let more = crate::trf!("et {} de plus", "and {} more", parts.len() - SHOWN_PARTS);
+        measure_row(ui, t, more, rest.join("\n"));
+    }
+}
+
+/// A module's name: its folder, and what of it when it isn't the whole.
+fn part_name(p: &crate::measure::Part) -> String {
+    let mut name = if p.folder.is_empty() {
+        crate::tr!("Racine du projet", "Project root").to_string()
+    } else {
+        format!("{}/", p.folder)
+    };
+    if p.direct {
+        name.push_str(crate::tr!(" (hors sous-dossiers)", " (without subfolders)"));
+    }
+    if let Some((n, count)) = p.slice {
+        name.push_str(&format!("  {n}/{count}"));
+    }
+    name
 }
 
 fn code_lengths(ui: &mut egui::Ui, t: &Tone, m: &crate::measure::Measures) {
