@@ -583,6 +583,8 @@ impl NotesApp {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.add_space(10.0);
             let name = self.space_name();
+            // Bottom up: this comes out under the switcher.
+            self.space_connected_line(ui, &t);
             ui.horizontal(|ui| {
                 let w = ui.available_width() - 40.0;
                 let (rect, resp) =

@@ -81,6 +81,53 @@ pub(super) fn switcher_face(ui: &egui::Ui, rect: egui::Rect, name: &str, t: &Ton
     );
 }
 
+/// What the line under the switcher says of the `others` connected to the shared space;
+/// None: the connection is down, so who is there isn't known.
+fn connected_label(others: Option<usize>) -> String {
+    match others {
+        None => crate::tr!(
+            "Hors ligne : présence inconnue",
+            "Offline: presence unknown"
+        )
+        .to_string(),
+        Some(0) => {
+            crate::tr!("Aucun autre membre connecté", "No other member connected").to_string()
+        }
+        Some(1) => crate::tr!("1 autre membre connecté", "1 other member connected").to_string(),
+        Some(n) => crate::trf!(
+            "{n} autres membres connectés",
+            "{n} other members connected"
+        ),
+    }
+}
+
+/// The line under the switcher, laid out like its face: a dot under the square (green when
+/// someone is there), then `connected_label` under the name.
+fn connected_line(ui: &mut egui::Ui, others: Option<usize>, t: &Tone) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
+    let dot = if others.is_some_and(|n| n > 0) {
+        super::style::GREEN
+    } else {
+        t.tertiary
+    };
+    ui.painter()
+        .circle_filled(egui::pos2(rect.left() + 18.0, rect.center().y), 3.5, dot);
+    let left = rect.left() + 36.0;
+    let mut job = egui::text::LayoutJob::single_section(
+        connected_label(others),
+        egui::TextFormat::simple(FontId::proportional(12.0), t.secondary),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - left);
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    ui.painter().galley(
+        egui::pos2(left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        t.secondary,
+    );
+    resp
+}
+
 /// The room between two groups of the switcher's menus: no line, only space.
 const GROUP_GAP: f32 = 10.0;
 
@@ -250,6 +297,21 @@ impl NotesApp {
             .get(&id)
             .map(|s| s.name.clone())
             .unwrap_or_else(|| crate::tr!("Espace", "Space").to_string())
+    }
+
+    /// How many others are connected to the space shown, their names on hover. Nothing for
+    /// a space of this computer while no live sharing runs.
+    pub(super) fn space_connected_line(&self, ui: &mut egui::Ui, t: &Tone) {
+        let connected = self.live.as_ref().map(|l| l.status().connected);
+        if connected.is_none() && space::current().server().is_none() {
+            return;
+        }
+        let online = connected == Some(true);
+        let line = connected_line(ui, online.then_some(self.peers.len()), t);
+        if online && !self.peers.is_empty() {
+            let names: Vec<&str> = self.peers.keys().map(String::as_str).collect();
+            line.on_hover_text(names.join("\n"));
+        }
     }
 
     /// Why the space can't be changed right now (an AI or a terminal at work), if so.
@@ -1214,6 +1276,18 @@ mod tests {
         // Shared, but no way to reach anyone was set up.
         ws.settings.collab.connector = ConnectorKind::None;
         assert_eq!(reach(mine, Some(&ws)), Reach::Private);
+    }
+
+    #[test]
+    fn the_connected_line_never_counts_nobody_while_offline() {
+        let said: Vec<String> = [None, Some(0), Some(1), Some(3)]
+            .into_iter()
+            .map(connected_label)
+            .collect();
+        assert!(!said[0].contains(char::is_numeric), "{said:?}");
+        assert_ne!(said[0], said[1]);
+        assert!(said[2].starts_with('1'), "{said:?}");
+        assert!(said[3].starts_with('3'), "{said:?}");
     }
 
     #[test]
