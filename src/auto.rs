@@ -688,7 +688,7 @@ fn claude_command(
         allowed.extend(craft_allowed_tools(craft));
     }
     denied.extend(UNUSED_TOOLS.iter().map(|t| t.to_string()));
-    let mut settings = String::new();
+    let settings = format!(" --settings {}", file(CLAUDE_SETTINGS));
     if rtk.is_some() {
         if !auto {
             allowed = with_rtk_rules(&allowed);
@@ -699,7 +699,6 @@ fn claude_command(
                 denied.push(r.to_string());
             }
         }
-        settings = format!(" --settings {}", file(CLAUDE_SETTINGS));
     }
     let model = model_arg(model).map(|m| format!(" --model {}", q(m))).unwrap_or_default();
     let rules = if auto {
@@ -739,16 +738,32 @@ const RTK_DB: &str = "rtk.db";
 /// The JSON files `claude_command` names, in the session's folder `dir`: the MCP servers
 /// (`mcp_config`), and with `rtk`, the settings holding its hook (`rtk_hook`).
 fn claude_files(dir: &Path, rtk: Option<&Path>, craft: &[crate::catalog::CraftLaunch]) -> Vec<(PathBuf, String)> {
-    let mut files = vec![(dir.join(CLAUDE_MCP), mcp_config("claude-code", craft))];
-    if let Some(rtk) = rtk {
-        files.push((dir.join(CLAUDE_SETTINGS), rtk_hook(rtk)));
-    }
-    files
+    vec![
+        (dir.join(CLAUDE_MCP), mcp_config("claude-code", craft)),
+        (dir.join(CLAUDE_SETTINGS), claude_settings(rtk)),
+    ]
 }
 
-/// Claude Code's settings giving the session RTK's hook, which reads its own settings from a
+/// What Claude Code is told to keep when it compacts its context (hook PreCompact, whose output
+/// is read as instructions for the summary). Plain words, no quote or shell sign: the same
+/// `echo` runs in a POSIX shell and in cmd.
+const PRECOMPACT_NOTE: &str = "Orchestra: in the summary, write where you are in the project: the step in progress with its step_id, what is done, what remains, the decisions taken and the files touched. After the compaction, call get_project_state before going on.";
+
+/// The settings of a Claude Code session: the hook PreCompact, which makes the summary keep the
+/// state of the project (`PRECOMPACT_NOTE`), and with `rtk`, its hook (`rtk_hook`).
+fn claude_settings(rtk: Option<&Path>) -> String {
+    let mut hooks = serde_json::json!({ "PreCompact": [{
+        "hooks": [{ "type": "command", "command": format!("echo {PRECOMPACT_NOTE}") }]
+    }]});
+    if let Some(rtk) = rtk {
+        hooks["PreToolUse"] = rtk_hook(rtk);
+    }
+    serde_json::json!({ "hooks": hooks }).to_string()
+}
+
+/// The PreToolUse hooks giving the session RTK's, which reads its own settings from a
 /// home of its own (`rtk_config_files`), never the person's RTK settings.
-fn rtk_hook(rtk: &Path) -> String {
+fn rtk_hook(rtk: &Path) -> serde_json::Value {
     let q = crate::sessions::shell_quote;
     let home = rtk_home();
     let command = format!(
@@ -757,11 +772,10 @@ fn rtk_hook(rtk: &Path) -> String {
         q(&home.join(".config").display().to_string()),
         q(&rtk.display().to_string())
     );
-    serde_json::json!({ "hooks": { "PreToolUse": [{
+    serde_json::json!([{
         "matcher": "Bash",
         "hooks": [{ "type": "command", "command": command }]
-    }]}})
-    .to_string()
+    }])
 }
 
 /// A model name fit for `--model`: a word of letters, digits and `. _ : - [ ]` starting with
@@ -4520,7 +4534,7 @@ mod tests {
         assert!(c.contains(&format!("--strict-mcp-config --mcp-config {mcp} ")), "{c}");
         assert!(!c.contains('{') && !c.contains("wordcraft-cli"), "{c}");
         let files = claude_files(Path::new("/d"), None, &[word]);
-        assert_eq!(files.len(), 1);
+        assert_eq!(files.len(), 2);
         assert_eq!(files[0].0, Path::new("/d").join("mcp.json"));
         assert!(files[0].1.contains("wordcraft-cli") && files[0].1.contains("--automation-write-root"), "{}", files[0].1);
     }
@@ -4935,7 +4949,13 @@ mod tests {
         let dir = Path::new("/d");
         let plain = claude_command(&allowed, &denied, None, dir, "", SessionMode::Careful, &[]);
         assert!(plain.starts_with("claude --setting-sources user "), "{plain}");
-        assert!(!plain.contains("rtk") && !plain.contains("--settings "), "{plain}");
+        assert!(!plain.contains("rtk") && plain.contains(" --settings "), "{plain}");
+        // Without RTK, the settings still hold the PreCompact hook, and no PreToolUse one.
+        let bare: Value = serde_json::from_str(&claude_files(dir, None, &[])[1].1).unwrap();
+        assert!(bare["hooks"]["PreToolUse"].is_null());
+        let note = bare["hooks"]["PreCompact"][0]["hooks"][0]["command"].as_str().unwrap();
+        assert!(note.starts_with("echo ") && note.contains("get_project_state") && note.contains("step_id"), "{note}");
+        assert!(!note.contains(['\'', '"', '&', '|', '<', '>', '%', '^', ';']), "{note}");
         // Tools of no use alone are refused, so their definitions don't weigh on each start;
         // the tools of the work stay.
         let refused = plain.split(" --disallowedTools ").nth(1).unwrap_or("");
@@ -4969,6 +4989,7 @@ mod tests {
         let written = claude_files(dir, Some(Path::new(rtk)), &[]);
         assert_eq!(written[1].0, settings);
         let v: Value = serde_json::from_str(&written[1].1).unwrap();
+        assert_eq!(v["hooks"]["PreCompact"][0]["hooks"][0]["type"], "command");
         let h = &v["hooks"]["PreToolUse"][0];
         assert_eq!(h["matcher"], "Bash");
         let home = rtk_home().display().to_string();
