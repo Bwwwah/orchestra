@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::invite::{self, Invitation};
+use crate::model::CollabSettings;
 use crate::space::{self, LOCAL};
 use crate::team::{AdminOp, Role};
 
@@ -29,6 +30,35 @@ fn way(team_role: Option<&str>, connected: bool, joined: bool) -> Way {
         None if joined => Way::Guest,
         None => Way::Host,
     }
+}
+
+/// The popup holding the « Inviter » menu: it stays open while the person chooses and types
+/// in it; its buttons close it themselves.
+pub(super) fn popup(resp: &egui::Response) -> egui::Popup<'_> {
+    egui::Popup::menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
+/// The port this computer hosts on.
+pub(super) fn host_port(c: &CollabSettings) -> u16 {
+    if c.live_port == 0 {
+        crate::live::DEFAULT_PORT
+    } else {
+        c.live_port
+    }
+}
+
+/// The address the invitation link holds: `local`, the one on the local network, or the one
+/// that leads here from afar, with the same port unless the person typed another. None while
+/// the person invited is away and that address is missing or unusable.
+fn invite_address(c: &CollabSettings, local: &str) -> Option<String> {
+    if !c.live_remote {
+        return Some(local.to_string());
+    }
+    let port = local
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse().ok())
+        .unwrap_or_else(|| host_port(c));
+    invite::remote_address(&c.live_remote_address, port)
 }
 
 /// A new live code. Nobody types it (it travels in the link), so it can be long.
@@ -223,10 +253,13 @@ impl NotesApp {
                     "Share and copy the invitation link"
                 )
             };
-            if primary(ui, label).clicked() {
-                self.invite_to_project(&pid);
-                ui.close();
-            }
+            let ready = self.where_choice(ui);
+            ui.add_enabled_ui(ready, |ui| {
+                if primary(ui, label).clicked() {
+                    self.invite_to_project(&pid);
+                    ui.close();
+                }
+            });
         }
         if shared {
             ui.horizontal(|ui| {
@@ -276,6 +309,76 @@ impl NotesApp {
                 ui.close();
             }
         });
+    }
+
+    /// Same network or away: which address the link will hold. True once a link can be made.
+    fn where_choice(&mut self, ui: &mut egui::Ui) -> bool {
+        let t = tone(ui.visuals().dark_mode);
+        let port = host_port(&self.ws.settings.collab);
+        let c = &mut self.ws.settings.collab;
+        let mut changed = false;
+        ui.add_space(4.0);
+        note(
+            ui,
+            crate::tr!("La personne invitée est :", "The person you invite is:"),
+            t.secondary,
+        );
+        ui.horizontal(|ui| {
+            for (remote, label) in [
+                (
+                    false,
+                    crate::tr!("Sur le même réseau", "On the same network"),
+                ),
+                (true, crate::tr!("À distance", "Away")),
+            ] {
+                changed |= ui
+                    .selectable_value(&mut c.live_remote, remote, label)
+                    .changed();
+            }
+        });
+        if c.live_remote {
+            note(
+                ui,
+                crate::trf!(
+                    "Il faut une adresse qui mène à cet ordinateur : son adresse Tailscale, ZeroTier ou WireGuard (la personne rejoint ce réseau privé), ou celle de votre box avec le port {port} redirigé ici, ou celle d'un tunnel TCP.",
+                    "You need an address that leads to this computer: its Tailscale, ZeroTier or WireGuard address (the person joins that private network), or your router's with port {port} forwarded here, or a TCP tunnel's."
+                ),
+                t.tertiary,
+            );
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut c.live_remote_address)
+                        .hint_text(crate::tr!("ex. 100.101.102.103", "e.g. 100.101.102.103"))
+                        .desired_width(f32::INFINITY),
+                )
+                .changed();
+        } else {
+            note(
+                ui,
+                crate::tr!(
+                    "Même maison, même bureau : rien à régler.",
+                    "Same home, same office: nothing to set up."
+                ),
+                t.tertiary,
+            );
+        }
+        let usable =
+            !c.live_remote || invite::remote_address(&c.live_remote_address, port).is_some();
+        if !usable && !c.live_remote_address.trim().is_empty() {
+            note(
+                ui,
+                crate::tr!(
+                    "Adresse non reconnue. Un nom ou une adresse IP, avec ou sans « :port », sans « https:// ».",
+                    "Address not recognized. A name or an IP address, with or without “:port”, without “https://”."
+                ),
+                super::style::ORANGE,
+            );
+        }
+        if changed {
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+        ui.add_space(2.0);
+        usable
     }
 
     /// Where the live sharing stands, in one line.
@@ -348,13 +451,31 @@ impl NotesApp {
         self.copy_live_invitation(&status.address);
     }
 
-    pub(super) fn copy_live_invitation(&mut self, address: &str) {
-        let link = invite::live_link(address, self.ws.settings.collab.live_code.trim());
+    /// Copy the link to send; `local` is where this computer hosts on the local network.
+    pub(super) fn copy_live_invitation(&mut self, local: &str) {
+        let c = &self.ws.settings.collab;
+        let Some(address) = invite_address(c, local) else {
+            self.fail(crate::tr!(
+                "Lien non copié : dans « Inviter », indiquez l'adresse qui mène à cet ordinateur à distance, ou choisissez « Sur le même réseau ».",
+                "Link not copied: in “Invite”, enter the address that leads to this computer from afar, or choose “On the same network”."
+            ));
+            return;
+        };
+        let link = invite::live_link(&address, c.live_code.trim());
+        let remote = c.live_remote;
         self.ctx.copy_text(link);
-        self.ack(crate::tr!(
-            "Lien d'invitation copié : l'autre personne le colle dans « Rejoindre » (menu des espaces). Gardez Orchestra ouvert.",
-            "Invitation link copied: the other person pastes it in “Join” (spaces menu). Keep Orchestra open."
-        ));
+        self.ack(if remote {
+            crate::trf!(
+                "Lien d'invitation à distance copié (vers {address}) : l'autre personne le colle dans « Rejoindre » (menu des espaces). Gardez Orchestra ouvert.",
+                "Remote invitation link copied (to {address}): the other person pastes it in “Join” (spaces menu). Keep Orchestra open."
+            )
+        } else {
+            crate::tr!(
+                "Lien d'invitation copié : l'autre personne le colle dans « Rejoindre » (menu des espaces). Gardez Orchestra ouvert.",
+                "Invitation link copied: the other person pastes it in “Join” (spaces menu). Keep Orchestra open."
+            )
+            .to_string()
+        });
     }
 
     /// Join what a pasted link invites to: a team server becomes a space of its own; a live
@@ -399,6 +520,32 @@ impl NotesApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_link_holds_the_address_of_the_choice_made() {
+        let local = "192.168.1.20:7900";
+        let mut c = CollabSettings {
+            live_remote_address: "100.101.102.103".into(),
+            ..Default::default()
+        };
+        // Same network: the address typed for afar is kept, not used.
+        assert_eq!(invite_address(&c, local).as_deref(), Some(local));
+        c.live_remote = true;
+        assert_eq!(
+            invite_address(&c, local).as_deref(),
+            Some("100.101.102.103:7900")
+        );
+        c.live_remote_address = "0.tcp.ngrok.io:15432".into();
+        assert_eq!(
+            invite_address(&c, local).as_deref(),
+            Some("0.tcp.ngrok.io:15432")
+        );
+        // Away with nothing usable: no link rather than one that only works here.
+        for typed in ["", "https://exemple.net"] {
+            c.live_remote_address = typed.into();
+            assert_eq!(invite_address(&c, local), None, "{typed}");
+        }
+    }
 
     #[test]
     fn invite_does_what_the_place_allows() {

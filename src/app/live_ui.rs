@@ -70,11 +70,7 @@ impl NotesApp {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
         let c = &self.ws.settings.collab;
         if c.live_host {
-            let port = if c.live_port == 0 {
-                live::DEFAULT_PORT
-            } else {
-                c.live_port
-            };
+            let port = super::invite_ui::host_port(c);
             match live::host(port, &code, wake) {
                 Ok(l) => {
                     self.info(crate::trf!(

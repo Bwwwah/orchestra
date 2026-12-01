@@ -2271,11 +2271,7 @@ impl NotesApp {
             );
         }
         if self.ws.settings.collab.live_host {
-            let mut port = if self.ws.settings.collab.live_port == 0 {
-                crate::live::DEFAULT_PORT.to_string()
-            } else {
-                self.ws.settings.collab.live_port.to_string()
-            };
+            let mut port = super::invite_ui::host_port(&self.ws.settings.collab).to_string();
             row(
                 ui,
                 crate::tr!("Port", "Port"),
@@ -2339,7 +2335,7 @@ impl NotesApp {
         }
         ui.add_space(8.0);
         ui.label(
-            RichText::new(crate::tr!("La connexion est chiffrée avec le code que contient le lien : sans lui, rien n'est lisible. N'envoyez le lien qu'aux personnes invitées. Sur un même réseau (maison, bureau) cela marche tel quel. À distance, reliez vos ordinateurs avec un réseau privé (Tailscale, ZeroTier, WireGuard…) ou lancez « orchestra serveur » sur une machine à vous.", "The connection is encrypted with the code the link holds: without it, nothing can be read. Send the link only to the people you invite. On the same network (home, office) it works as is. From afar, link your computers with a private network (Tailscale, ZeroTier, WireGuard…) or run « orchestra serveur » on a machine of yours."))
+            RichText::new(crate::tr!("La connexion est chiffrée avec le code que contient le lien : sans lui, rien n'est lisible. N'envoyez le lien qu'aux personnes invitées. Dans « Inviter », choisissez « Sur le même réseau » (maison, bureau : cela marche tel quel) ou « À distance » (il faut alors une adresse qui mène à cet ordinateur : réseau privé comme Tailscale, ZeroTier ou WireGuard, port redirigé ou tunnel TCP). Vous pouvez aussi lancer « orchestra serveur » sur une machine à vous.", "The connection is encrypted with the code the link holds: without it, nothing can be read. Send the link only to the people you invite. In “Invite”, choose “On the same network” (home, office: it works as is) or “Away” (then you need an address that leads to this computer: a private network such as Tailscale, ZeroTier or WireGuard, a forwarded port or a TCP tunnel). You can also run « orchestra serveur » on a machine of yours."))
                 .size(13.0)
                 .color(t.tertiary),
         );

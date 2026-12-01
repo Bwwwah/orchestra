@@ -50,8 +50,9 @@ bases de données affichées en tableau, en Kanban ou en liste.
 
 - **les versions** : enregistrer (commit), envoyer (push), publier une version GitHub ;
 - **le travail à plusieurs** : « Inviter », en haut d'une page, copie un lien que
-  l'autre personne colle dans « Rejoindre » (menu des espaces). En direct, chiffré, ou
-  par le serveur d'un espace d'équipe (voir [docs/collaboration-serveur.md](docs/collaboration-serveur.md)).
+  l'autre personne colle dans « Rejoindre » (menu des espaces). En direct, chiffré, en
+  choisissant « Sur le même réseau » ou « À distance » (avec une adresse qui mène à votre
+  ordinateur : Tailscale, port redirigé, tunnel TCP…), ou par le serveur d'un espace d'équipe (voir [docs/collaboration-serveur.md](docs/collaboration-serveur.md)).
 
 ---
 

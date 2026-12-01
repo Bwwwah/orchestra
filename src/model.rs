@@ -466,6 +466,13 @@ pub struct CollabSettings {
     pub live_address: String,
     #[serde(default)]
     pub live_port: u16,
+    /// Hosting: the person invited is away, so the link holds `live_remote_address` rather
+    /// than this computer's address on the local network.
+    #[serde(default)]
+    pub live_remote: bool,
+    /// The address that leads here from afar, as typed (see `invite::remote_address`).
+    #[serde(default)]
+    pub live_remote_address: String,
     /// Kept in the Keychain (secret.rs), never written to workspace.json: read from it only
     /// to move the code of older versions there.
     #[serde(default, skip_serializing)]

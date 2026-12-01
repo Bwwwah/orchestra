@@ -27,6 +27,33 @@ pub fn live_link(address: &str, code: &str) -> String {
     out
 }
 
+/// The `host:port` a link can hold, from what the person typed as the address that leads to
+/// their computer from afar; `port` is added when they gave none (a tunnel often gives its
+/// own). None when it can't be one, such as a web address: the connection is plain TCP.
+pub fn remote_address(typed: &str, port: u16) -> Option<String> {
+    let text = typed.trim();
+    let text = text.strip_prefix("tcp://").unwrap_or(text);
+    let text = text.strip_suffix('/').unwrap_or(text);
+    if text.is_empty() || text.contains(|c: char| c.is_whitespace() || "/?#@".contains(c)) {
+        return None;
+    }
+    // A bare IPv6 address (Tailscale gives one too) needs brackets before a port.
+    if text.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Some(format!("[{text}]:{port}"));
+    }
+    let (host, port) = match text.rsplit_once(':') {
+        // The last « : » of « [::1] » is inside the brackets: no port was given.
+        Some((host, given)) if !given.ends_with(']') => (host, given.parse::<u16>().ok()?),
+        _ => (text, port),
+    };
+    let bracketed = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .is_some_and(|h| h.parse::<std::net::Ipv6Addr>().is_ok());
+    let plain = !host.is_empty() && !host.contains([':', '[', ']']);
+    (port != 0 && (bracketed || plain)).then(|| format!("{host}:{port}"))
+}
+
 /// What `link` invites to, if it is an invitation.
 pub fn parse(link: &str) -> Option<Invitation> {
     let link = link.trim();
@@ -117,6 +144,49 @@ mod tests {
                 token: token.into()
             })
         );
+    }
+
+    #[test]
+    fn a_remote_address_gets_the_port_unless_it_has_one() {
+        for (typed, address) in [
+            ("100.101.102.103", "100.101.102.103:7878"),
+            (
+                "  mon-mac.tail1234.ts.net \n",
+                "mon-mac.tail1234.ts.net:7878",
+            ),
+            ("0.tcp.ngrok.io:15432", "0.tcp.ngrok.io:15432"),
+            ("tcp://0.tcp.ngrok.io:15432/", "0.tcp.ngrok.io:15432"),
+            ("fd7a:115c:a1e0::1", "[fd7a:115c:a1e0::1]:7878"),
+            ("[fd7a:115c:a1e0::1]", "[fd7a:115c:a1e0::1]:7878"),
+            ("[fd7a:115c:a1e0::1]:9000", "[fd7a:115c:a1e0::1]:9000"),
+        ] {
+            let got = remote_address(typed, 7878);
+            assert_eq!(got.as_deref(), Some(address), "{typed}");
+            // What goes in a link comes out of it unchanged.
+            assert_eq!(parse(&live_link(address, "abc")), live(address, "abc"));
+        }
+    }
+
+    #[test]
+    fn what_cannot_lead_to_a_computer_is_not_a_remote_address() {
+        for typed in [
+            "",
+            "   ",
+            "https://exemple.trycloudflare.com",
+            "wss://equipe.example",
+            "mon ordinateur",
+            "exemple.net/chemin",
+            "moi@exemple.net",
+            "exemple.net:",
+            "exemple.net:0",
+            "exemple.net:99999",
+            ":7878",
+            "a:b:7878",
+            "[exemple.net]",
+            "[::1",
+        ] {
+            assert_eq!(remote_address(typed, 7878), None, "{typed}");
+        }
     }
 
     #[test]

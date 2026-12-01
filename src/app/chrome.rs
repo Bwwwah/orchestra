@@ -1248,7 +1248,7 @@ impl NotesApp {
             ui.painter().text(rect.left_center() + egui::vec2(24.0, 0.0), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), if live_on { super::style::GREEN } else { t.tertiary });
             icons::paint(ui.painter(), egui::Rect::from_center_size(rect.right_center() - egui::vec2(10.0, 0.0), egui::vec2(11.0, 11.0)), Icon::ChevronDown, t.tertiary);
             let resp = resp.on_hover_text(crate::tr!("Qui voit cette page", "Who sees this page"));
-            egui::Popup::menu(&resp).show(|ui| self.invite_menu(ui, cur, actions));
+            super::invite_ui::popup(&resp).show(|ui| self.invite_menu(ui, cur, actions));
             }
             // Why nothing can be edited here; unticked in the project's « … » menu.
             if self.ws.is_locked(cur) {
@@ -1339,7 +1339,7 @@ impl NotesApp {
                 // For a screen reader and the tests: a painted button says nothing by itself.
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, crate::tr!("Inviter", "Invite")));
                 let resp = resp.on_hover_text(crate::tr!("Inviter quelqu'un à travailler avec vous", "Invite someone to work with you"));
-                egui::Popup::menu(&resp).show(|ui| self.invite_menu(ui, cur, actions));
+                super::invite_ui::popup(&resp).show(|ui| self.invite_menu(ui, cur, actions));
                 // The project's side panel (team discussion, AI conversation).
                 if in_project.is_some() {
                     let on = self.side_open;
