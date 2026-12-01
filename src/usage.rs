@@ -1469,10 +1469,12 @@ fn previous_shell(cmd: &str) -> (PathBuf, Vec<String>) {
 
 #[test]
 fn git_bash_is_found_as_claude_code_finds_it() {
+    // Absolute on this computer: on Windows a path needs a drive letter to be absolute.
+    let abs = |rest: &str| PathBuf::from(if cfg!(windows) { format!("D:{rest}") } else { rest.to_string() });
     let usual = PathBuf::from(r"C:\Program Files\Git\bin\bash.exe");
-    let wanted = PathBuf::from("/outils/Git/bin/Bash.exe");
-    let git = PathBuf::from("/d/Git/cmd/git.exe");
-    let beside = PathBuf::from("/d/Git/bin/bash.exe");
+    let wanted = abs("/outils/Git/bin/Bash.exe");
+    let git = abs("/d/Git/cmd/git.exe");
+    let beside = abs("/d/Git/bin/bash.exe");
     let all = [usual.clone(), wanted.clone(), beside.clone()];
     let there = |p: &Path| all.iter().any(|x| x == p);
     // The one asked for, then the usual install, then the one next to git.
@@ -1480,9 +1482,9 @@ fn git_bash_is_found_as_claude_code_finds_it() {
     assert_eq!(git_bash(None, Some(git.clone()), there), Some(usual));
     assert_eq!(git_bash(None, Some(git.clone()), |p| p == beside), Some(beside.clone()));
     // Asked for but missing, relative or not a shell: looked for as if nothing was asked.
-    for wrong in ["/nulle/part/bash.exe", "bash.exe", "/outils/Git/git-bash.exe"] {
-        let found = git_bash(Some(wrong.into()), Some(git.clone()), |p| p == beside || !p.is_absolute());
-        assert_ne!(found, Some(PathBuf::from(wrong)), "{wrong}");
+    for wrong in [abs("/nulle/part/bash.exe"), "bash.exe".into(), abs("/outils/Git/git-bash.exe")] {
+        let found = git_bash(Some(wrong.clone()), Some(git.clone()), |p| p == beside || !p.is_absolute());
+        assert_ne!(found, Some(wrong.clone()), "{}", wrong.display());
     }
     assert_eq!(git_bash(None, Some(git), |_| false), None);
     assert_eq!(git_bash(None, None, |_| false), None);
