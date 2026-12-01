@@ -3050,7 +3050,8 @@ fn mission_text(
          3. Prends les étapes ouvertes une par une, quel que soit leur auteur (« ajoutée par la personne » ne veut pas dire « réservée à la personne ») : passe-la « doing » avec update_step, fais le travail, vérifie-le \
          (compilation, tests ; take_screenshot pour voir une interface à l'écran) quand c'est possible, puis passe-la « done ». \
          Pendant une étape, ne lance que les tests du module touché (par exemple cargo test -- nom_du_module::), pas la suite complète, sauf si ton changement dépasse un module (dépendances, racine du projet). \
-         Si update_step refuse « doing » parce qu'une IA d'un autre ordinateur a déjà réservé l'étape, prends l'étape ouverte suivante.\n\
+         Si update_step refuse « doing » parce qu'une IA d'un autre ordinateur a déjà réservé l'étape, prends l'étape ouverte suivante. \
+         Une étape dont le titre commence par « Refactor » (ou qui demande de simplifier du code) suit la règle « le comportement ne change pas » : ne change ni ce que le code fait, ni ses entrées et sorties, ni les messages affichés, ni les tests existants pour les faire passer ; lance les tests du module avant et après et compare ; si un test échoue ou si le comportement devrait changer, annule la modification et pose une question avec ask_human.\n\
          4. {commit_rule}\n\
          5. Si une décision humaine est nécessaire, appelle ask_human (project = « {project_id} ») avec une question courte, puis continue sur autre chose. \
          Les réponses de la personne apparaissent dans get_project_state (section « Questions posées ») : rappelle get_project_state avant chaque nouvelle étape et applique-les.\n\
@@ -3072,7 +3073,8 @@ fn mission_text(
          3. Take the open steps one by one, whoever wrote them (« added by the person » does not mean « kept for the person »): set it to « doing » with update_step, do the work, check it \
          (build, tests; take_screenshot to see an interface on screen) when possible, then set it to « done ». \
          While on a step, run only the tests of the module you touched (for example cargo test -- module_name::), not the whole suite, unless your change reaches beyond a module (dependencies, the project's root). \
-         If update_step refuses « doing » because an AI on another computer already reserved the step, take the next open step.\n\
+         If update_step refuses « doing » because an AI on another computer already reserved the step, take the next open step. \
+         A step whose title starts with « Refactor » (or that asks to simplify code) follows the rule « behaviour does not change »: change neither what the code does, nor its inputs and outputs, nor the messages shown, nor the existing tests to make them pass; run the module's tests before and after and compare; if a test fails or the behaviour would have to change, undo the change and ask with ask_human.\n\
          4. {commit_rule}\n\
          5. If a human decision is needed, call ask_human (project = « {project_id} ») with a short question, then go on with something else. \
          The person's answers show up in get_project_state (section « Questions posées »): call it again before each new step and apply them.\n\
@@ -3863,6 +3865,16 @@ pub fn daily_report(day: &str, runs: &[&crate::model::RunRecord]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_session_brief_imposes_unchanged_behaviour_on_refactor_steps() {
+        let text = mission_prompt("P", "id1", "b", "m", true);
+        assert!(
+            text.contains("le comportement ne change pas")
+                || text.contains("behaviour does not change"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn the_daily_report_comes_for_one_project_and_once_a_day() {
