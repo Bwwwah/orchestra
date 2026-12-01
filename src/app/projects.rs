@@ -1795,8 +1795,8 @@ fn code_review_button(ui: &mut egui::Ui, t: &Tone, folder: &str) {
         ui.add(
             egui::Label::new(
                 RichText::new(crate::tr!(
-                    "Chercher comment simplifier le code sans changer ce qu'il fait. Les simplifications trouvées ne sont pas encore classées ni proposées comme étapes.",
-                    "Looking for ways to simplify the code without changing what it does. The simplifications found aren't ranked or proposed as steps yet."
+                    "Chercher comment simplifier le code sans changer ce qu'il fait. Les simplifications trouvées sont classées par gain et risque, pas encore proposées comme étapes.",
+                    "Looking for ways to simplify the code without changing what it does. The simplifications found are ranked by gain and risk, not yet proposed as steps."
                 ))
                 .size(12.5)
                 .color(t.secondary),
@@ -2140,13 +2140,40 @@ fn ai_review(ui: &mut egui::Ui, t: &Tone, folder: &str, m: &std::sync::Arc<crate
         session::State::Done(answer) => Some(answer),
     };
     match answer.as_deref() {
-        Some(Ok((ai, text))) => {
+        Some(Ok(review)) => {
             measure_note(
                 ui,
                 t,
-                crate::trf!("Relecture par {}", "Reviewed by {}", ai),
+                crate::trf!("Relecture par {}", "Reviewed by {}", review.ai),
             );
-            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.secondary)).wrap());
+            if review.ranked.is_empty() {
+                // The AI ignored the format: show what it wrote.
+                ui.add(
+                    egui::Label::new(RichText::new(&review.text).size(12.0).color(t.secondary))
+                        .wrap(),
+                );
+            }
+            for (i, s) in review.ranked.iter().enumerate() {
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{}. {}", i + 1, s.title))
+                            .size(13.0)
+                            .strong()
+                            .color(t.text),
+                    )
+                    .wrap(),
+                );
+                let line = crate::trf!(
+                    "Gain {} · risque {} · {}",
+                    "Gain {} · risk {} · {}",
+                    s.gain.label(),
+                    s.risk.label(),
+                    s.place
+                );
+                measure_note(ui, t, line);
+                ui.add(egui::Label::new(RichText::new(&s.change).size(12.0).color(t.secondary)).wrap());
+            }
         }
         Some(Err(why)) => {
             let text = crate::trf!("La relecture a échoué : {}", "The review failed: {}", why);

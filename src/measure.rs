@@ -13,6 +13,8 @@ pub mod estimate;
 /// The linter's warnings: unlike the rest, it runs programs, on request only.
 pub mod lint;
 mod parts;
+/// Ranking of the AI's simplifications by gain and risk.
+pub mod rank;
 /// The read-only AI session that starts from the measures.
 pub mod session;
 

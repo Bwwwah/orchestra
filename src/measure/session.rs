@@ -28,8 +28,10 @@ pub fn prompt(m: &Measures, linter: Option<&super::lint::Report>) -> String {
          retirer, abstractions inutiles. Ignore les goûts de style.\n\
          Pour chaque simplification, donne : le fichier et la fonction, ce qu'il faut changer, le \
          gain attendu (lignes ou complexité en moins) et le risque de changer le comportement. \
-         Réponds en français, en une liste numérotée, la plus utile d'abord.\n\n",
+         Réponds en français.\n",
     );
+    p.push_str(super::rank::FORMAT);
+    p.push_str("\n\n");
     p.push_str(&format!(
         "## Mesures\n\nCode : {} fichiers, {} lignes.\n",
         m.files.len(),
@@ -110,13 +112,23 @@ fn section(p: &mut String, title: &str, rows: impl Iterator<Item = String>) {
     }
 }
 
+/// What a finished review gave.
+#[derive(Debug)]
+pub struct Review {
+    pub ai: String,
+    /// The answer as written, shown when it could not be read as a list.
+    pub text: String,
+    pub ranked: Vec<super::rank::Simplification>,
+}
+
 /// Where the review of a folder stands.
 #[derive(Clone, Debug)]
 pub enum State {
     NotRun,
     Running,
-    /// The AI's name and its answer, or why it failed.
-    Done(Arc<Result<(String, String), String>>),
+    /// The AI's name, its answer and the simplifications read from it (ranked, possibly
+    /// none when the AI ignored the format), or why it failed.
+    Done(Arc<Result<Review, String>>),
 }
 
 static SEEN: LazyLock<Mutex<HashMap<String, State>>> = LazyLock::new(Default::default);
@@ -147,10 +159,12 @@ pub fn start(
         let result = std::panic::catch_unwind(|| {
             crate::sync::ask(&dir.to_string_lossy(), text, TOOLS, MAX_TURNS, None).map(
                 |(answer, tool)| {
-                    (
-                        tool.name().to_string(),
-                        crate::richtext::clean(&answer, 20_000),
-                    )
+                    let text = crate::richtext::clean(&answer, 20_000);
+                    Review {
+                        ai: tool.name().to_string(),
+                        ranked: super::rank::parse(&text),
+                        text,
+                    }
                 },
             )
         })
