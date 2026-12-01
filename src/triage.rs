@@ -188,7 +188,7 @@ pub fn run(id: Option<&str>) -> i32 {
             };
             m.triage = kind.into();
             m.text = crate::richtext::clean(
-                &format!("{}\n\n— Analyse du répondeur :\n{t}", m.text.trim()),
+                &format!("{}\n\n{}\n{t}", m.text.trim(), model::ANALYSIS_MARK),
                 6000,
             );
             m.at = now;

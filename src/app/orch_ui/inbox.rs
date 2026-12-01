@@ -830,15 +830,7 @@ pub(super) fn plain_text(text: &str) -> String {
     out.join("\n")
 }
 
-/// A question's text split from the responder's analysis appended to it by `triage`
-/// (« — Analyse du répondeur : »).
-pub(super) fn split_analysis(text: &str) -> (&str, Option<&str>) {
-    const MARK: &str = "— Analyse du répondeur :";
-    match text.find(MARK) {
-        Some(i) => (text[..i].trim_end(), Some(text[i + MARK.len()..].trim())),
-        None => (text, None),
-    }
-}
+pub(super) use crate::model::split_analysis;
 
 /// Lines of a message's text shown before « Afficher tout ».
 pub(super) const TEXT_LINES: usize = 4;

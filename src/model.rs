@@ -761,6 +761,20 @@ pub const TRIAGE_ANSWERED: &str = "repondu";
 pub const TRIAGE_CHOICE: &str = "choix";
 pub const TRIAGE_ACTION: &str = "action";
 
+/// What `triage` puts between a question and the responder's analysis appended to it.
+pub const ANALYSIS_MARK: &str = "— Analyse du répondeur :";
+
+/// A question's text split from the responder's analysis appended to it by `triage`.
+pub fn split_analysis(text: &str) -> (&str, Option<&str>) {
+    match text.find(ANALYSIS_MARK) {
+        Some(i) => (
+            text[..i].trim_end(),
+            Some(text[i + ANALYSIS_MARK.len()..].trim()),
+        ),
+        None => (text, None),
+    }
+}
+
 impl InboxMsg {
     /// A question the person has to answer: unanswered, and not with the responder.
     pub fn waits_for_person(&self) -> bool {
@@ -1171,7 +1185,10 @@ impl Workspace {
         {
             if !m.answer.trim().is_empty() && !m.answer_seen() {
                 m.seen_at = now.max(m.answered_at);
-                out.push(crate::richtext::one_line(m.text.trim(), 120));
+                out.push(crate::richtext::one_line(
+                    split_analysis(&m.text).0.trim(),
+                    120,
+                ));
             }
         }
         out
@@ -1190,14 +1207,26 @@ impl Workspace {
         }
         let mut out = String::new();
         for m in qs {
-            let q = m.text.trim().replace('\n', "\n  ");
+            let (q, analysis) = split_analysis(&m.text);
+            let q = q.trim().replace('\n', "\n  ");
+            out.push_str(&format!("- Question : {q}\n"));
+            // The person answered after reading this: an answer like « B », « oui » or « ok »
+            // refers to its options or its recommendation, not to the question's own wording.
+            if let Some(a) = analysis.filter(|a| !a.is_empty()) {
+                let a = a.replace('\n', "\n    ");
+                out.push_str(&format!(
+                    "  Analyse d'une autre IA (le répondeur), montrée à la personne avec ta question ; \
+                     sa réponse s'y réfère peut-être (une lettre ou un numéro = une option ci-dessous, \
+                     « ok » ou « oui » = la recommandation) :\n    {a}\n"
+                ));
+            }
             if m.answer.trim().is_empty() {
                 let wait = if m.triage == TRIAGE_RUNNING {
                     "(une autre IA la cherche dans le projet ; passe à autre chose)"
                 } else {
                     "(pas encore de réponse)"
                 };
-                out.push_str(&format!("- Question : {q}\n  Réponse : {wait}\n"));
+                out.push_str(&format!("  Réponse : {wait}\n"));
             } else {
                 let a = m.answer.trim().replace('\n', "\n  ");
                 let who = if m.triage == TRIAGE_ANSWERED {
@@ -1205,7 +1234,7 @@ impl Workspace {
                 } else {
                     "Réponse de la personne"
                 };
-                out.push_str(&format!("- Question : {q}\n  {who} : {a}\n"));
+                out.push_str(&format!("  {who} : {a}\n"));
             }
         }
         Some(out)
@@ -3000,6 +3029,31 @@ mod tests {
         ws.inbox[0].answer = "Oui, jusqu'à la v1.".into();
         let md = ws.questions_markdown("p1").unwrap();
         assert!(md.contains("Réponse de la personne : Oui, jusqu'à la v1."));
+    }
+
+    /// The responder's analysis reaches the AI apart from its question and labelled, so that
+    /// an answer naming one of its options is understood.
+    #[test]
+    fn the_analysis_the_person_read_reaches_the_ai_labelled() {
+        let mut ws = super::Workspace::default();
+        ws.notify("question", "p", "Q", "Quel cache ?", None);
+        ws.inbox[0].text = format!(
+            "Quel cache ?\n\n{}\nPrends B.\n- A : mémoire\n- B : disque",
+            super::ANALYSIS_MARK
+        );
+        ws.inbox[0].triage = super::TRIAGE_CHOICE.into();
+        ws.inbox[0].answer = "B".into();
+        let md = ws.questions_markdown("p").unwrap();
+        assert!(
+            md.contains("- Question : Quel cache ?\n  Analyse d'une autre IA"),
+            "{md}"
+        );
+        assert!(md.contains("- B : disque") && md.contains("Réponse de la personne : B"));
+        assert!(!md.contains(super::ANALYSIS_MARK));
+        assert_eq!(
+            ws.mark_answers_seen("p", 1),
+            vec!["Quel cache ?".to_string()]
+        );
     }
 
     /// An answer is marked received once, when an AI gets it; again after an edit; never
