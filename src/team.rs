@@ -1228,11 +1228,28 @@ pub struct Server {
     accept: Option<std::thread::JoinHandle<()>>,
     /// Dropped with the server: ends the hourly lightening.
     _compact: Sender<()>,
+    /// What tells the local network about the space, until dropped.
+    announcement: Option<crate::discovery::Announcement>,
 }
 
 impl Server {
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Tell the local network that the space is served here, under its name (discovery.rs).
+    /// The server goes on without it when it can't be done.
+    pub fn announce(&mut self) {
+        // The tests of the window run a server too: nothing of theirs leaves on the network.
+        if cfg!(test) {
+            return;
+        }
+        let db = self.db.clone();
+        let name = move || db.lock().unwrap_or_else(|e| e.into_inner()).info().name;
+        match crate::discovery::Announcement::start(crate::discovery::Kind::Team, self.port, name) {
+            Ok(a) => self.announcement = Some(a),
+            Err(e) => eprintln!("orchestra: annonce sur le réseau local impossible : {e}"),
+        }
     }
 
     /// The space served, for what its host does without being connected (invite oneself).
@@ -1303,6 +1320,7 @@ pub fn start(dir: &std::path::Path, port: u16) -> Result<Server, String> {
         sockets,
         accept: Some(accept),
         _compact: alive,
+        announcement: None,
     })
 }
 

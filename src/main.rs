@@ -20,6 +20,7 @@ mod collab;
 mod craft;
 mod crdt;
 mod data_folder;
+mod discovery;
 mod doc_copy;
 mod docs;
 mod drive;
@@ -222,7 +223,7 @@ fn main() {
 /// work isn't lost when the others are offline. Runs until stopped (Ctrl+C).
 fn run_server(port: u16, code: &str) -> i32 {
     use live::LiveMsg;
-    let server = match live::host(port, code, std::sync::Arc::new(|| {})) {
+    let mut server = match live::host(port, code, std::sync::Arc::new(|| {})) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("orchestra: impossible d'écouter sur le port {port} : {e}");
@@ -239,6 +240,7 @@ fn run_server(port: u16, code: &str) -> i32 {
         invite::live_link(&server.status().address, code)
     );
     println!("Données : {}", store::workspace_path().display());
+    server.announce("Orchestra".into());
     loop {
         for msg in server.drain() {
             match msg {
@@ -508,7 +510,8 @@ fn run_team(args: &[String]) -> i32 {
             );
             drop(db);
             match team::start(&dir, port) {
-                Ok(server) => {
+                Ok(mut server) => {
+                    server.announce();
                     server.wait();
                     0
                 }

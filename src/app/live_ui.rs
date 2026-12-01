@@ -71,8 +71,10 @@ impl NotesApp {
         let c = &self.ws.settings.collab;
         if c.live_host {
             let port = super::invite_ui::host_port(c);
+            let name = self.my_name();
             match live::host(port, &code, wake) {
-                Ok(l) => {
+                Ok(mut l) => {
+                    l.announce(name);
                     self.info(crate::trf!(
                         "En direct : hébergé à l'adresse {}",
                         "Live: hosted at {}",

@@ -61,7 +61,8 @@ impl NotesApp {
         }
         let port = port_of(self.ws.settings.collab.server_port);
         match team::start(&team::server_dir(), port) {
-            Ok(server) => {
+            Ok(mut server) => {
+                server.announce();
                 self.server = Some(server);
                 if !self.ws.settings.collab.server_on {
                     self.ws.settings.collab.server_on = true;
@@ -217,8 +218,8 @@ impl NotesApp {
         ui.add_space(8.0);
         ui.label(
             RichText::new(crate::tr!(
-                "Seuls les membres invités y entrent, mais ce serveur ne chiffre pas la connexion : gardez-le sur un réseau de confiance. À distance, passez par un réseau privé (Tailscale, ZeroTier, WireGuard).",
-                "Only invited members get in, but this server doesn't encrypt the connection: keep it on a network you trust. From afar, go through a private network (Tailscale, ZeroTier, WireGuard)."
+                "Seuls les membres invités y entrent, mais ce serveur ne chiffre pas la connexion : gardez-le sur un réseau de confiance. Tant qu'il tourne, le réseau local voit le nom de l'espace et son port. À distance, passez par un réseau privé (Tailscale, ZeroTier, WireGuard).",
+                "Only invited members get in, but this server doesn't encrypt the connection: keep it on a network you trust. While it runs, the local network sees the space's name and port. From afar, go through a private network (Tailscale, ZeroTier, WireGuard)."
             ))
             .size(13.0)
             .color(t.tertiary),

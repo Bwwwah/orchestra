@@ -11,7 +11,7 @@ dirs = "7.0.0"
 eframe = "0.37.0"
 hkdf = "0.12"
 # Lists the network interfaces, to pick the address given to the others (src/live.rs).
-if-addrs = "0.13"
+if-addrs = "0.15"
 portable-pty = "0.9"
 # Reads RTK's database of savings (src/rtk_stats.rs); bundled: no SQLite needed on the machine.
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -31,6 +31,9 @@ loro = "1.19.0"
 base64 = "0.23.1"
 # The invitation's QR code, made on this computer (src/app/invite_ui.rs); no dependencies.
 qrcodegen = "1.8"
+# Announces the spaces served here on the local network, as Bonjour does (src/discovery.rs);
+# pure Rust: no system service needed on Windows or Linux.
+mdns-sd = "0.22.0"
 
 [target.'cfg(windows)'.dependencies]
 # The user and system PATH, read again for each new terminal (src/sync.rs, terminal_path);

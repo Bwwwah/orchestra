@@ -13,6 +13,7 @@
 //! tunnel of your choice.
 
 use crate::LockOrRecover;
+use crate::discovery::{Announcement, Kind};
 use crate::model::{Page, observe_clock};
 use crate::secure;
 use serde::{Deserialize, Serialize};
@@ -102,9 +103,25 @@ pub struct Live {
     pub status: Arc<Mutex<Status>>,
     stop: Arc<AtomicBool>,
     listener_addr: Option<std::net::SocketAddr>,
+    /// Hosting: what tells the local network about it, until dropped.
+    announcement: Option<Announcement>,
 }
 
 impl Live {
+    /// When hosting, tell the local network that `name` shares here (discovery.rs). Hosting
+    /// goes on without it when it can't be done.
+    pub fn announce(&mut self, name: String) {
+        let Some(port) = self.port() else { return };
+        // The tests of the window host too: nothing of theirs leaves on the network.
+        if cfg!(test) {
+            return;
+        }
+        match Announcement::start(Kind::Live, port, move || name.clone()) {
+            Ok(a) => self.announcement = Some(a),
+            Err(e) => eprintln!("orchestra: annonce sur le réseau local impossible : {e}"),
+        }
+    }
+
     /// A connection made elsewhere (the team server's client, team.rs) behind the same face.
     pub fn from_parts(
         inbox: Receiver<LiveMsg>,
@@ -118,6 +135,7 @@ impl Live {
             status,
             stop,
             listener_addr: None,
+            announcement: None,
         }
     }
 
@@ -228,7 +246,7 @@ fn is_shared_range(ip: Ipv4Addr) -> bool {
 
 /// A VPN, a container or virtual machine network, or a peer-to-peer link, told by its name
 /// (the system one on macOS and Linux, the displayed one on Windows).
-fn is_virtual_interface(name: &str) -> bool {
+pub(crate) fn is_virtual_interface(name: &str) -> bool {
     const PREFIXES: &[&str] = &[
         // VPNs
         "utun", "tun", "tap", "ppp", "ipsec", "wg", "zt", "nordlynx", "proton",
@@ -479,6 +497,7 @@ pub fn host(port: u16, code: &str, wake: Wake) -> std::io::Result<Live> {
         status,
         stop,
         listener_addr: Some(addr),
+        announcement: None,
     })
 }
 
@@ -722,6 +741,7 @@ pub fn join(address: &str, name: &str, code: &str, wake: Wake) -> Live {
         status,
         stop,
         listener_addr: None,
+        announcement: None,
     }
 }
 
