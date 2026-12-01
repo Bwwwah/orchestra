@@ -480,7 +480,9 @@ impl NotesApp {
     fn merge_remote(&mut self, pages: Vec<Page>, deleted: BTreeMap<String, u64>) -> bool {
         let mut changed = false;
         let me = self.mention_me();
-        // Each page received, with what mentioned the person in it before.
+        let my_id = super::members_ui::my_id(&self.ctx);
+        // Each page received, with what mentioned the person in it before, and the steps
+        // that were theirs.
         let mut received = vec![];
         // Only pages of shared projects come in: never one of our private pages, nor a page
         // slipped under one.
@@ -507,14 +509,15 @@ impl NotesApp {
                 continue;
             }
             let incoming_json = serde_json::to_string(&incoming).unwrap_or_default();
-            if let Some(me) = &me {
-                let before = self
-                    .ws
-                    .page(&incoming.id)
-                    .map(|p| crate::mentions::in_page(p, me))
-                    .unwrap_or_default();
-                received.push((incoming.id.clone(), before));
-            }
+            let ours = self.ws.page(&incoming.id);
+            received.push((
+                incoming.id.clone(),
+                ours.zip(me.as_ref())
+                    .map(|(p, me)| crate::mentions::in_page(p, me))
+                    .unwrap_or_default(),
+                ours.map(|p| crate::assignments::in_page(p, &my_id))
+                    .unwrap_or_default(),
+            ));
             match self.ws.pages.iter_mut().find(|p| p.id == incoming.id) {
                 Some(ours) => {
                     // Edited by the others: it waits for its version too (history.rs).
@@ -543,11 +546,13 @@ impl NotesApp {
             }
         }
         // Once all are in: a new page's project may have come after it.
-        if let Some(me) = &me {
-            for (id, before) in received {
+        for (id, mentioned, mine) in received {
+            if let Some(me) = &me {
                 self.ws
-                    .notify_page_mentions(&id, &before, me, &self.inbox_removed);
+                    .notify_page_mentions(&id, &mentioned, me, &self.inbox_removed);
             }
+            self.ws
+                .notify_assigned_steps(&id, &mine, &my_id, &self.inbox_removed);
         }
         if let Some(c) = &self.current
             && self.ws.page(c).is_none()

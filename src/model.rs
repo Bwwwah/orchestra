@@ -725,7 +725,8 @@ pub struct Workspace {
 pub struct InboxMsg {
     pub id: String,
     pub at: u64,
-    /// "question", "fin", "rapport", "info", "erreur", "mention" (mentions.rs).
+    /// "question", "fin", "rapport", "info", "erreur", "mention" (mentions.rs),
+    /// "assignation" (assignments.rs).
     pub kind: String,
     /// Project page id, when it is about one.
     #[serde(default)]
