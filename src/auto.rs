@@ -2406,6 +2406,9 @@ pub struct Reader {
     /// The earlier conversations of the session (their file, or for Vibe their folder):
     /// never read again.
     old: Vec<PathBuf>,
+    /// When the current conversation began (`new_conversation`): a file left still since
+    /// then isn't its own, even when the new one isn't written yet.
+    conversation_since: Option<std::time::SystemTime>,
     /// Claude Code's calls to a Crafting App still without their result: call id, app.
     craft_calls: std::collections::HashMap<String, &'static str>,
     /// The pictures the Crafting Apps sent back, not yet kept (`previews::save`). Claude
@@ -2426,6 +2429,7 @@ impl Reader {
         }
         self.tokens_before = self.tokens;
         self.cost_before = self.cost_micro;
+        self.conversation_since = Some(std::time::SystemTime::now());
         self.offset = 0;
         self.carry.clear();
         self.turn_over = false;
@@ -2475,9 +2479,13 @@ impl Reader {
     fn poll_files(&mut self, agent: Agent, cwd: &Path, since: std::time::SystemTime) {
         if self.path.is_none() {
             let ext = if agent.appends() { "jsonl" } else { "json" };
+            let since = self.conversation_since.map_or(since, |c| c.max(since));
             let files = session_files(&agent.session_dir(cwd), agent.session_depth(), ext, since)
                 .into_iter()
-                .filter(|p| !self.old.iter().any(|o| p.starts_with(o)));
+                .filter(|p| !self.old.iter().any(|o| p.starts_with(o)))
+                // Orchestra's own `claude -p` (commit message, small tasks…) run in the same
+                // folder and write their conversation beside the session's: never ours.
+                .filter(|p| agent != Agent::ClaudeCode || !claude_print_file(p));
             self.path = match agent {
                 // One folder of sessions for every project: only one working in `cwd`.
                 Agent::Codex => files.into_iter().find(|p| codex_cwd(p).as_deref() == Some(cwd)),
@@ -2826,6 +2834,22 @@ const VIBE_STATE: &str = "projection-state.json";
 
 /// What holds one conversation of an agent: its file, or for Mistral Vibe's public state
 /// (`unified/<session>/generations/<n>/projection-state.json`) the session's folder.
+/// A Claude Code conversation written by `claude -p` (its records say `"entrypoint":"sdk-cli"`),
+/// not by the terminal the session drives (`"cli"`).
+fn claude_print_file(path: &Path) -> bool {
+    use std::io::BufRead;
+    let Ok(f) = std::fs::File::open(path) else {
+        return false;
+    };
+    std::io::BufReader::new(f.take(256 * 1024))
+        .lines()
+        .map_while(Result::ok)
+        .take(40)
+        .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
+        .find_map(|v| v["entrypoint"].as_str().map(|e| e.starts_with("sdk")))
+        .unwrap_or(false)
+}
+
 fn conversation_root(path: &Path) -> PathBuf {
     if path.file_name().is_some_and(|n| n == VIBE_STATE)
         && let Some(root) = path.ancestors().nth(3)
@@ -5672,10 +5696,29 @@ mod tests {
         .unwrap();
         let mut r = Reader::default();
         r.poll(Agent::ClaudeCode, &cwd, since);
-        unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") };
         assert!(r.turn_over);
         assert_eq!(r.tokens, 20);
         assert_eq!(signal(&r.last_text), Signal::Done);
+
+        // After `/clear`: neither Orchestra's own `claude -p` beside it, nor a conversation
+        // left still since, is the new one, even while that one isn't written yet.
+        let older = sd.join("older.jsonl");
+        std::fs::write(&older, "{\"type\":\"user\",\"entrypoint\":\"cli\",\"message\":{\"content\":\"x\"}}\n").unwrap();
+        std::fs::File::options().write(true).open(&older).unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2)).unwrap();
+        r.new_conversation();
+        std::fs::write(sd.join("print.jsonl"), concat!(
+            "{\"type\":\"session-owner\"}\n",
+            "{\"type\":\"user\",\"entrypoint\":\"sdk-cli\",\"message\":{\"content\":\"Écris le message de commit\"}}\n",
+            "{\"type\":\"assistant\",\"entrypoint\":\"sdk-cli\",\"message\":{\"id\":\"p1\",\"stop_reason\":\"end_turn\",\"content\":[]}}\n",
+        )).unwrap();
+        r.poll(Agent::ClaudeCode, &cwd, since);
+        assert!(r.path.is_none(), "{:?}", r.path);
+        let new = sd.join("new.jsonl");
+        std::fs::write(&new, "{\"type\":\"user\",\"entrypoint\":\"cli\",\"message\":{\"content\":\"go\"}}\n").unwrap();
+        r.poll(Agent::ClaudeCode, &cwd, since);
+        assert_eq!(r.path.as_deref(), Some(new.as_path()));
+        unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") };
         let _ = std::fs::remove_dir_all(dir);
     }
 
