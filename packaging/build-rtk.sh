@@ -37,7 +37,7 @@ fi
 
 [ $# -gt 0 ] || set -- "$(rustc -vV | sed -n 's/^host: //p')"
 for t in "$@"; do
-  echo "Compilation de RTK (rtk-oss) pour $t…"
+  echo "Compilation de RTK (rtk-oss) pour ${t}…"
   # No telemetry address compiled in: RTK never sends usage reports.
   env -u RTK_TELEMETRY_URL cargo build --release --locked --no-default-features \
     --manifest-path "$SRC/Cargo.toml" --target "$t" --target-dir target/rtk/build

@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 [ $# -gt 0 ] || set -- aarch64-apple-darwin x86_64-apple-darwin
 
 for t in "$@"; do
-  echo "Compilation d'Orchestra pour $t…"
+  echo "Compilation d'Orchestra pour ${t}…"
   cargo build --release --target "$t"
 done
 

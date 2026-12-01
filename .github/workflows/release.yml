@@ -86,8 +86,9 @@ jobs:
       # The compilation of the release, without making the app.
       - run: sh packaging/compile-macos.sh ${{ matrix.target }}
 
-  # The release's Mac programs, one job per architecture, side by side. Each one publishes
-  # its program as the artifact "orchestra-<target>", which the macos job downloads.
+  # The release's Mac programs, one job per architecture, side by side. Each one compiles
+  # Orchestra and RTK for its architecture only, and publishes them as the artifacts
+  # "orchestra-<target>" and "rtk-<target>", which the macos job downloads.
   macos-compile:
     if: github.ref_type == 'tag'
     strategy:
@@ -115,18 +116,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: macos-${{ matrix.target }}
-      # Orchestra only: RTK is built by the macos job.
+      # Orchestra, then RTK (packaging/build-rtk.sh), for this architecture.
       - run: sh packaging/compile-macos.sh ${{ matrix.target }}
-        env:
-          ORCHESTRA_NO_RTK: "1"
       - uses: actions/upload-artifact@v4
         with:
           name: orchestra-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/orchestra
           if-no-files-found: error
           retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rtk-${{ matrix.target }}
+          path: target/rtk/${{ matrix.target }}/rtk
+          if-no-files-found: error
+          retention-days: 1
 
-  # The Mac files of the release, made from the two programs of macos-compile.
+  # The Mac files of the release, made from the programs of macos-compile. Compiles nothing.
   macos:
     needs: macos-compile
     runs-on: macos-latest
@@ -141,7 +146,7 @@ jobs:
           perl -0pi -e 's/^version = "[^"]*"/version = "'"$v"'"/m' Cargo.toml
           grep -m1 '^version' Cargo.toml
       # Where packaging/package-macos.sh looks for them. An artifact doesn't keep the
-      # "executable" permission: the script gives it back.
+      # "executable" permission: the script gives it back to the files of the app.
       - uses: actions/download-artifact@v4
         with:
           name: orchestra-aarch64-apple-darwin
@@ -150,11 +155,14 @@ jobs:
         with:
           name: orchestra-x86_64-apple-darwin
           path: target/x86_64-apple-darwin/release
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - name: RTK pour les deux architectures
-        run: sh packaging/build-rtk.sh aarch64-apple-darwin x86_64-apple-darwin
+          name: rtk-aarch64-apple-darwin
+          path: target/rtk/aarch64-apple-darwin
+      - uses: actions/download-artifact@v4
+        with:
+          name: rtk-x86_64-apple-darwin
+          path: target/rtk/x86_64-apple-darwin
 
       - name: macOS (app universelle, .dmg et .zip)
         env:
