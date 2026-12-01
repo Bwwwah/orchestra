@@ -785,6 +785,21 @@ pub fn craft_server(id: &str) -> Option<CraftServer> {
     craft_servers().into_iter().find(|s| s.app.id == id)
 }
 
+/// Whether a step title asks for a file the Crafting Apps make (a presentation, a Word,
+/// Excel or PDF file), found by keywords in French and English, without any AI. Words are
+/// matched whole, so "keyword" or "password" do not count as "word".
+pub fn asks_craft_file(title: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "presentation", "presentations", "présentation", "présentations", "diapositive",
+        "diapositives", "slide", "slides", "powerpoint", "pptx", "ppt", "word", "docx",
+        "tableur", "excel", "xlsx", "spreadsheet", "pdf",
+    ];
+    title
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| WORDS.contains(&w))
+}
+
 /// The names of the apps switched on (`on`, `Settings::craft_on`) whose server takes no
 /// folder limit, in the order of `craft::APPS`: a session in auto mode gets them and they
 /// reach every folder of the account; a prudent one never does.
@@ -1485,5 +1500,30 @@ mod tests {
         pr.set_step_model(&b, "haiku");
         pr.strip_local();
         assert!(pr.steps.iter().all(|s| s.model.is_empty()) && pr.launch.is_none());
+    }
+
+    #[test]
+    fn asks_craft_file_spots_office_requests() {
+        for t in [
+            "Rapport : écrire une présentation pour le client",
+            "Docs: export the roadmap as a PDF",
+            "Faire des diapositives du bilan",
+            "Générer report.pptx",
+            "Produire un tableur des coûts",
+            "Create an Excel budget",
+            "Draft the spec in Word",
+            "Fill summary.docx and data.xlsx",
+            "Build a slide deck",
+        ] {
+            assert!(asks_craft_file(t), "{t}");
+        }
+        for t in [
+            "Relecture : corriger le keyword matching",
+            "Sécurité : chiffrer le password",
+            "Réglages : renommer le bouton",
+            "",
+        ] {
+            assert!(!asks_craft_file(t), "{t}");
+        }
     }
 }
