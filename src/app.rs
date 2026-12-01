@@ -19,6 +19,8 @@ enum View {
     Home,
     Trash,
     Projects,
+    /// « Mes tâches »: the steps the person is responsible for (my_tasks.rs).
+    Tasks,
     Orchestra,
     Inbox,
 }
@@ -49,7 +51,8 @@ enum Action {
     LocalCopy(String),
     /// « Lancer une IA » on a project's page: an autonomous session with its kept choices.
     LaunchAuto(String),
-    /// « Lancer » on a step entrusted to an AI (project id, step id): a session on it alone.
+    /// « Lancer » on a step entrusted to an AI, or « Lancer avec mon IA » on one of the
+    /// person's (project id, step id): a session on it alone.
     LaunchStep(String, String),
     /// Show the Orchestration page.
     ShowOrchestra,
@@ -119,6 +122,8 @@ pub struct NotesApp {
     team_admin: Option<crate::team::AdminView>,
     /// The invitation just made, while its window is open (invite_ui.rs).
     invite_card: Option<invite_ui::InviteCard>,
+    /// The search for the local network's spaces, while the spaces menu is open (lan_ui.rs).
+    lan: Option<lan_ui::LanSearch>,
     /// The team space's server, while the app runs it (host_ui.rs).
     server: Option<crate::team::Server>,
     tabs: Vec<Tab>,
@@ -269,6 +274,7 @@ impl NotesApp {
             admin_open: false,
             team_admin: None,
             invite_card: None,
+            lan: None,
             server: None,
             tabs: vec![],
             active_tab: 0,
@@ -1863,6 +1869,12 @@ impl eframe::App for NotesApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| self.projects_view(ui, &mut actions));
                 }
+                View::Tasks => {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .id_salt("my-tasks")
+                        .show(ui, |ui| self.my_tasks_view(ui, &mut actions));
+                }
                 View::Orchestra => {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -1893,6 +1905,7 @@ impl eframe::App for NotesApp {
         self.page_versions_window(&ctx);
         self.team_admin_window(&ctx);
         self.invite_card_window(&ctx);
+        self.lan_tick();
         let had_actions = !actions.is_empty();
         // Starting a session needs the context (its terminal, its repaints): done here.
         let launches: Vec<(String, Option<String>)> = actions
@@ -2375,6 +2388,12 @@ fn blocks_view(
         .filter(|(p, _)| *p == page_id)
         .map(|(_, c)| c)
         .unwrap_or_default();
+    // Whose caret to bring into view, after a click on their face. Asked once: a caret gone
+    // meanwhile must not move the view later.
+    let jump_to: Option<String> = ui
+        .data_mut(|d| d.remove_temp::<(String, String)>(live_ui::jump_key()))
+        .filter(|(p, _)| *p == page_id)
+        .map(|(_, name)| name);
     ui.spacing_mut().item_spacing.y = 6.0;
     for i in 0..n {
         let prev_id = if i > 0 {
@@ -2721,33 +2740,22 @@ fn blocks_view(
                 let mine: (String, String, usize) = (page_id.clone(), b.id.clone(), r.primary.index.0);
                 ui.data_mut(|d| d.insert_temp(live_ui::my_caret_key(), mine));
             }
-            // …and where they write: a bar of their colour with their initial above.
-            for (_, at, name) in remote_carets.iter().filter(|c| c.0 == b.id) {
-                let r = out
-                    .galley
-                    .pos_from_cursor(egui::text::CCursor::new(*at))
-                    .translate(out.galley_pos.to_vec2());
-                let col = live_ui::peer_color(name);
-                let p = ui.painter();
-                p.line_segment([r.left_top(), r.left_bottom()], egui::Stroke::new(2.0, col));
-                let tag = egui::Rect::from_min_size(
-                    r.left_top() + egui::vec2(-1.0, -13.0),
-                    egui::vec2(13.0, 13.0),
-                );
-                p.rect_filled(tag, 3.0, col);
-                let initial: String = name
-                    .chars()
-                    .next()
-                    .map(|c| c.to_uppercase().collect())
-                    .unwrap_or_default();
-                p.text(
-                    tag.center(),
-                    egui::Align2::CENTER_CENTER,
-                    initial,
-                    FontId::proportional(9.0),
-                    Color32::WHITE,
-                );
+            // …and where they write: a bar of their colour with a bubble of their initial.
+            let theirs: Vec<(egui::Rect, &str)> = remote_carets
+                .iter()
+                .filter(|c| c.0 == b.id)
+                .map(|(_, at, name)| {
+                    let r = out
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(*at))
+                        .translate(out.galley_pos.to_vec2());
+                    (r, name.as_str())
+                })
+                .collect();
+            if let Some((r, _)) = theirs.iter().find(|c| Some(c.1) == jump_to.as_deref()) {
+                live_ui::scroll_to_caret(ui, *r);
             }
+            live_ui::remote_carets(ui, &theirs, ui.visuals().panel_fill);
             let resp = out.response.response.clone();
             // Screen readers announce the block's type ("Titre 1", "Liste de tâches"...).
             let kind_label = b.kind.label();
@@ -3246,8 +3254,10 @@ mod craft_ui;
 mod first_run;
 mod host_ui;
 mod invite_ui;
+mod lan_ui;
 mod live_ui;
 mod members_ui;
+mod my_tasks;
 mod notices;
 mod orch_ui;
 mod page_versions;

@@ -1080,6 +1080,12 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
             }
             if let Some(who) = who {
                 pr.set_step_assignee(&sid, &who);
+                if !who.is_empty() {
+                    let me = crate::identity::key()
+                        .map(|k| crate::identity::public_hex(&k))
+                        .unwrap_or_default();
+                    pr.drop_reserved_ai(&sid, &me);
+                }
             }
             p.touch();
             save(&ws)?;

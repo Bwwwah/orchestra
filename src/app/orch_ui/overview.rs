@@ -1010,11 +1010,17 @@ impl NotesApp {
 
     /// The AI a project's next session starts with: the one chosen, or with « Automatique »
     /// the one Orchestra picks now (see `pick_auto`), with the reason to tell the person.
-    pub(super) fn pick_agent(&self, id: &str, d: &Draft) -> (Agent, Option<String>) {
+    /// `aim`: for a session on one step, the project as it sees it (`Project::focused_on`).
+    pub(super) fn pick_agent(
+        &self,
+        id: &str,
+        d: &Draft,
+        aim: Option<&crate::project::Project>,
+    ) -> (Agent, Option<String>) {
         if !d.auto {
             return (d.agent, None);
         }
-        let Some(pr) = self.ws.page(id).and_then(|p| p.project.as_ref()) else {
+        let Some(pr) = aim.or_else(|| self.ws.page(id).and_then(|p| p.project.as_ref())) else {
             return (d.agent, None);
         };
         // The step taken first is entrusted to an AI: that one (the start does the same).
@@ -1081,8 +1087,10 @@ impl NotesApp {
     /// ceiling, commits, endless). What needs a decision first (an endless session merging
     /// into main) opens its launch settings, which ask for it.
     ///
-    /// `step`: « Lancer » on the line of a step entrusted to an AI. A session on that step
-    /// alone, with its AI, never endless; another AI's session on the project may be running.
+    /// `step`: « Lancer » on the line of a step entrusted to an AI, or « Lancer avec mon IA »
+    /// on a step the person is responsible for. A session on that step alone, with its AI
+    /// (none on it: the one the project's launch settings give), never endless; another
+    /// AI's session on the project may be running.
     pub(in crate::app) fn launch_from_project(
         &mut self,
         ctx: &egui::Context,
@@ -1105,18 +1113,23 @@ impl NotesApp {
             self.view = View::Orchestra;
             return None;
         }
-        let step_agent = match step {
-            Some(sid) => Some(
-                self.ws
-                    .page(id)
-                    .and_then(|p| p.project.as_ref())?
-                    .steps
-                    .iter()
-                    .find(|s| s.id == sid)?
-                    .agent?,
-            ),
-            None => None,
-        };
+        // The step sent on: its own AI, and the project as its session sees it when it has
+        // none (only the person's own steps may then be started).
+        let mut step_agent = None;
+        let mut aim = None;
+        if let Some(sid) = step {
+            let pr = self.ws.page(id).and_then(|p| p.project.as_ref())?;
+            let s = pr.steps.iter().find(|s| s.id == sid)?;
+            let me = crate::app::members_ui::my_id(ctx);
+            step_agent = s.agent.filter(|_| !s.ai_reserved_from(&me));
+            if step_agent.is_none() {
+                if me.is_empty() || s.assignee != me {
+                    return None;
+                }
+                // None: it can't be taken, which the start says.
+                aim = pr.focused_on(sid, &crate::store::computer_id(), crate::model::now_ms());
+            }
+        }
         let dc = self.ws.settings.orch.allow_commits;
         let pr = self.ws.page(id).and_then(|p| p.project.as_ref())?;
         let main = on_main(pr);
@@ -1140,7 +1153,8 @@ impl NotesApp {
         // A step's own AI is the person's choice: nothing to pick.
         let (agent, why) = match step_agent {
             Some(a) => (a, None),
-            None => self.pick_agent(id, &d),
+            // « Automatique » picks for that step, not for the project's next one.
+            None => self.pick_agent(id, &d, aim.as_ref()),
         };
         let d = Draft {
             agent,

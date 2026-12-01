@@ -9,6 +9,7 @@
 #[macro_use]
 mod i18n;
 mod app;
+mod assignments;
 mod audit;
 mod auto;
 mod awake;
@@ -32,6 +33,7 @@ mod live;
 mod mcp;
 mod mentions;
 mod model;
+mod netdiag;
 mod opener;
 mod previews;
 mod proc;

@@ -18,19 +18,23 @@ pub(super) struct TeamCx {
     pub connected: bool,
 }
 
-/// What the card needs in the team space this process shows.
-pub(super) fn team_cx(ctx: &egui::Context, connected: bool) -> TeamCx {
+/// The person's own member id (empty when their key can't be read).
+pub(super) fn my_id(ctx: &egui::Context) -> String {
     // The key is a file: read once, not at each frame.
     let id = egui::Id::unique("my-member-id");
-    let me = ctx.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| {
+    ctx.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| {
         let me = crate::identity::key()
             .map(|k| crate::identity::public_hex(&k))
             .unwrap_or_default();
         ctx.data_mut(|d| d.insert_temp(id, me.clone()));
         me
-    });
+    })
+}
+
+/// What the card needs in the team space this process shows.
+pub(super) fn team_cx(ctx: &egui::Context, connected: bool) -> TeamCx {
     TeamCx {
-        me,
+        me: my_id(ctx),
         admin: crate::team::Role::from_key(&crate::space::current().role)
             == Some(crate::team::Role::Admin),
         connected,

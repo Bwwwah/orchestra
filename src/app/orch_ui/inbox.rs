@@ -123,7 +123,7 @@ impl NotesApp {
                         }
                     });
                 });
-                ui.label(RichText::new(crate::tr!("Questions des IA, mentions, fins de session, rapports et messages de l'application.", "AI questions, mentions, session ends, reports and the app's messages.")).color(t.secondary));
+                ui.label(RichText::new(crate::tr!("Questions des IA, mentions, tâches assignées, fins de session, rapports et messages de l'application.", "AI questions, mentions, assigned tasks, session ends, reports and the app's messages.")).color(t.secondary));
                 ui.add_space(14.0);
                 // Filters: everything, the questions still waiting for an answer, the unread.
                 let filter_id = inbox_filter_id();
@@ -189,6 +189,7 @@ impl NotesApp {
                         "rapport" => (super::projects::BLUE, crate::tr!("Rapport", "Report")),
                         "erreur" => (super::style::RED, crate::tr!("Erreur", "Error")),
                         crate::mentions::KIND => (super::projects::ORANGE, "Mention"),
+                        crate::assignments::KIND => (super::projects::BLUE, crate::tr!("Tâche", "Task")),
                         _ => (t.tertiary, crate::tr!("Info", "Info")),
                     };
                     let project = (!m.project.is_empty()).then(|| self.ws.page(&m.project).map(|p| p.display_title())).flatten();
@@ -360,6 +361,9 @@ impl NotesApp {
         } else if let Some(i) = open {
             let m = &mut self.ws.inbox[i];
             m.read = true;
+            if m.kind == crate::assignments::KIND {
+                super::projects::show_steps(ui.ctx(), &m.project);
+            }
             if let Some(p) = m.page.clone().filter(|p| !p.is_empty()) {
                 actions.push(Action::Open(p));
             } else if !m.project.is_empty() {

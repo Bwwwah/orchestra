@@ -193,6 +193,7 @@ fn view_label(v: View) -> Option<&'static str> {
         View::Home => Some(crate::tr!("Accueil", "Home")),
         View::Trash => Some(crate::tr!("Corbeille", "Trash")),
         View::Projects => Some(crate::tr!("Projets", "Projects")),
+        View::Tasks => Some(crate::tr!("Mes tâches", "My tasks")),
         View::Orchestra => Some(crate::tr!("Orchestration", "Orchestration")),
         View::Inbox => Some(crate::tr!("Boîte de réception", "Inbox")),
     }
@@ -385,6 +386,29 @@ impl NotesApp {
         {
             self.view = View::Projects;
         }
+        // Only where a step can be given to someone, or one is the person's.
+        let me = super::members_ui::my_id(ui.ctx());
+        let tasks = super::my_tasks::sidebar_count(&self.ws, &me)
+            .or((self.view == View::Tasks).then_some(0));
+        if let Some(n) = tasks {
+            let label = if n > 0 {
+                crate::trf!("Mes tâches ({n})", "My tasks ({n})")
+            } else {
+                crate::tr!("Mes tâches", "My tasks").to_string()
+            };
+            if side_item(
+                ui,
+                SideIcon::Line(Icon::People),
+                &label,
+                self.view == View::Tasks,
+                0.0,
+                &t,
+            )
+            .clicked()
+            {
+                self.view = View::Tasks;
+            }
+        }
         let n = self.orch.runs.len();
         let label = if n > 0 {
             crate::trf!(
@@ -559,6 +583,8 @@ impl NotesApp {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.add_space(10.0);
             let name = self.space_name();
+            // Bottom up: this comes out under the switcher.
+            self.space_connected_line(ui, &t);
             ui.horizontal(|ui| {
                 let w = ui.available_width() - 40.0;
                 let (rect, resp) =
@@ -1350,7 +1376,10 @@ impl NotesApp {
                 // Faces of the people looking at this page right now.
                 if !here.is_empty() {
                     ui.add_space(6.0);
-                    live_ui::faces(ui, &here, ui.visuals().panel_fill);
+                    let bg = ui.visuals().panel_fill;
+                    if let Some(name) = live_ui::clickable_faces(ui, &here, bg) {
+                        self.jump_to_peer(cur, &name);
+                    }
                 }
             });
         });

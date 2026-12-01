@@ -15,6 +15,7 @@
 use crate::LockOrRecover;
 use crate::discovery::{Announcement, Kind};
 use crate::model::{Page, observe_clock};
+use crate::netdiag::{self, Target};
 use crate::secure;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -82,6 +83,11 @@ pub enum LiveMsg {
     },
     /// Local only: the connection dropped (the joiner retries on its own).
     Disconnected {
+        reason: String,
+    },
+    /// Local only: an attempt to connect failed (netdiag.rs says why in plain words). Said
+    /// once, not again while the next attempts fail the same way.
+    Unreachable {
         reason: String,
     },
 }
@@ -586,6 +592,7 @@ fn serve_peer(
             msg,
             LiveMsg::Connected
                 | LiveMsg::Disconnected { .. }
+                | LiveMsg::Unreachable { .. }
                 | LiveMsg::Hello { .. }
                 | LiveMsg::Synced { .. }
                 | LiveMsg::Admin { .. }
@@ -611,6 +618,47 @@ fn serve_peer(
     wake();
 }
 
+/// One attempt to get through to the host at `target` ("machine:7878"): the connection and
+/// its keys, or why not, in plain words.
+fn reach(
+    target: &str,
+    code: &str,
+) -> Result<(TcpStream, (secure::Sender, secure::Receiver)), String> {
+    let (host, port) = target.rsplit_once(':').unwrap_or((target, ""));
+    let port = port.parse().unwrap_or(DEFAULT_PORT);
+    let mut addrs: Vec<_> = target
+        .to_socket_addrs()
+        .map_err(|e| netdiag::lookup(host, &e.to_string()))?
+        .collect();
+    // The host listens on IPv4: those first, and their failure is the one to explain.
+    addrs.sort_by_key(|a| a.is_ipv6());
+    let mut failed = None;
+    let mut found = None;
+    for a in addrs {
+        match TcpStream::connect_timeout(&a, Duration::from_secs(5)) {
+            Ok(s) => {
+                found = Some(s);
+                break;
+            }
+            Err(e) => {
+                failed.get_or_insert((a.ip(), e));
+            }
+        }
+    }
+    let Some(mut stream) = found else {
+        return Err(match failed {
+            Some((ip, e)) => netdiag::connect(Target::Live, host, port, Some(ip), &e),
+            None => netdiag::lookup(host, crate::tr!("aucune adresse", "no address")),
+        });
+    };
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let keys = secure::handshake(&mut stream, code, false)
+        .map_err(|e| netdiag::greeting(Target::Live, host, port, Some(e.kind()), &e.to_string()))?;
+    let _ = stream.set_read_timeout(None);
+    Ok((stream, keys))
+}
+
 /// Join the host at `address` ("192.168.1.20:7878" or "nom-de-machine:7878"). Retries every
 /// 3 seconds when the connection drops.
 pub fn join(address: &str, name: &str, code: &str, wake: Wake) -> Live {
@@ -631,28 +679,12 @@ pub fn join(address: &str, name: &str, code: &str, wake: Wake) -> Live {
             code.to_string(),
         );
         std::thread::spawn(move || {
+            // The failure last said, until a connection gets through.
+            let mut said: Option<String> = None;
             while !stop.load(Ordering::SeqCst) {
-                let target = with_port(&address);
-                let conn = target
-                    .to_socket_addrs()
-                    .ok()
-                    .and_then(|mut a| a.next())
-                    .ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::NotFound,
-                            crate::tr!("adresse introuvable", "address not found"),
-                        )
-                    })
-                    .and_then(|a| TcpStream::connect_timeout(&a, Duration::from_secs(5)))
-                    .and_then(|mut stream| {
-                        let _ = stream.set_nodelay(true);
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                        let keys = secure::handshake(&mut stream, &code, false)?;
-                        let _ = stream.set_read_timeout(None);
-                        Ok((stream, keys))
-                    });
-                match conn {
+                match reach(&with_port(&address), &code) {
                     Ok((stream, (mut sealer, mut opener))) => {
+                        said = None;
                         let hello = LiveMsg::Hello {
                             name: name.clone(),
                             code: String::new(),
@@ -671,8 +703,11 @@ pub fn join(address: &str, name: &str, code: &str, wake: Wake) -> Live {
                         let _ = tx.send(LiveMsg::Connected);
                         wake();
                         let mut reader = stream;
-                        let mut reason =
-                            crate::tr!("connexion perdue", "connection lost").to_string();
+                        let mut reason = crate::tr!(
+                            "connexion perdue (partage arrêté, ordinateur en veille ou réseau coupé)",
+                            "connection lost (sharing stopped, computer asleep or network down)"
+                        )
+                        .to_string();
                         while !stop.load(Ordering::SeqCst) {
                             match opener.recv(&mut reader) {
                                 Err(secure::RecvError::Closed) => break,
@@ -702,13 +737,14 @@ pub fn join(address: &str, name: &str, code: &str, wake: Wake) -> Live {
                         let _ = tx.send(LiveMsg::Disconnected { reason });
                         wake();
                     }
-                    Err(e) => {
+                    Err(reason) => {
                         if let Ok(mut st) = status.lock() {
                             st.connected = false;
-                            st.error = Some(crate::trf!(
-                                "connexion impossible : {e}",
-                                "connection failed: {e}"
-                            ));
+                            st.error = Some(reason.clone());
+                        }
+                        if said.as_ref() != Some(&reason) {
+                            said = Some(reason.clone());
+                            let _ = tx.send(LiveMsg::Unreachable { reason });
                         }
                         wake();
                     }
@@ -1033,5 +1069,50 @@ mod tests {
             .is_some()
         );
         assert_eq!(h.status().peers, 1);
+    }
+
+    #[test]
+    fn a_stopped_share_is_said_in_plain_words() {
+        // A port nobody listens on any more.
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let j = join(
+            &format!("127.0.0.1:{port}"),
+            "Camille",
+            "secret",
+            Arc::new(|| {}),
+        );
+        let Some(LiveMsg::Unreachable { reason }) =
+            wait_for(&j, |m| matches!(m, LiveMsg::Unreachable { .. }))
+        else {
+            panic!("nothing said: {:?}", j.status());
+        };
+        let stopped = crate::tr!("Partage arrêté", "Sharing stopped");
+        assert!(reason.starts_with(stopped), "{reason}");
+        assert_eq!(j.status().error.as_ref(), Some(&reason));
+    }
+
+    #[test]
+    fn something_else_on_the_port_is_not_taken_for_a_share() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            use std::io::{Read, Write};
+            let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+            // Left open until the other side leaves.
+            let _ = s.read_to_end(&mut Vec::new());
+        });
+        let Err(why) = reach(&address, "secret") else {
+            panic!("taken for a share");
+        };
+        let not = crate::tr!(
+            "n'est pas un partage en direct",
+            "isn't an Orchestra live share"
+        );
+        assert!(why.contains(not), "{why}");
     }
 }
