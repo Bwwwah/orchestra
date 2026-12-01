@@ -174,8 +174,8 @@ impl NotesApp {
                     let mut v = on;
                     if super::settings::switch(ui, &mut v, l)
                         .on_hover_text(crate::tr!(
-                            "Activée : les sessions autonomes la reçoivent, limitée à leur copie quand l'app le permet. Elle est aussi inscrite dans Claude Code, Codex et Mistral Vibe pour les terminaux que vous ouvrez : là, elle n'a pas de limite de dossier et suit les permissions que vous donnez à l'IA. Antigravity CLI ne la reçoit pas.",
-                            "On: autonomous sessions get it, kept to their copy when the app allows it. It's also added to Claude Code, Codex and Mistral Vibe for the terminals you open: there it has no folder limit and follows the permissions you give the AI. Antigravity CLI doesn't get it."
+                            "Activée : les sessions autonomes des projets dont le module « Apps Craft » est activé (menu « … » du projet) la reçoivent, limitée à leur copie quand l'app le permet. Elle est aussi inscrite dans Claude Code, Codex et Mistral Vibe pour les terminaux que vous ouvrez : là, elle n'a pas de limite de dossier et suit les permissions que vous donnez à l'IA. Antigravity CLI ne la reçoit pas.",
+                            "On: autonomous sessions of projects whose “Crafting Apps” module is on (the project's “…” menu) get it, kept to their copy when the app allows it. It's also added to Claude Code, Codex and Mistral Vibe for the terminals you open: there it has no folder limit and follows the permissions you give the AI. Antigravity CLI doesn't get it."
                         ))
                         .changed()
                     {

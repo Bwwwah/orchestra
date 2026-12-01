@@ -161,7 +161,7 @@ impl Agent {
     }
 
     /// `command` with the project's economy slider: the thinking level it asks of the AI
-    /// (`Saving::effort`), for those that take one.
+    /// (`Saving::effort`), for those that take one. Without Craft server.
     pub fn command_saving(
         self,
         cwd: &Path,
@@ -170,12 +170,14 @@ impl Agent {
         model: &str,
         saving: crate::model::Saving,
     ) -> String {
-        self.command_mode(cwd, allow_commits, extra, model, saving, SessionMode::Careful)
+        self.command_mode(cwd, allow_commits, extra, model, saving, SessionMode::Careful, &[])
     }
 
     /// `command_saving` in the project's session mode: in « auto », Claude Code decides by
     /// itself what it runs (`--permission-mode auto`), without Orchestra's lists of commands
-    /// (see `claude_command`). The other AIs keep their prudent command for now.
+    /// (see `claude_command`). The other AIs keep their prudent command for now. `craft`:
+    /// the session's Craft servers (`session_craft`).
+    #[allow(clippy::too_many_arguments)]
     pub fn command_mode(
         self,
         cwd: &Path,
@@ -184,14 +186,14 @@ impl Agent {
         model: &str,
         saving: crate::model::Saving,
         mode: SessionMode,
+        craft: &[crate::catalog::CraftLaunch],
     ) -> String {
         match self {
-            // Orchestra's MCP server and the Craft servers switched on, and only them, on the
+            // Orchestra's MCP server and the session's Craft servers, and only them, on the
             // command line (`codex_command`).
             Agent::Codex => {
                 let git_dirs = if allow_commits { codex_git_dirs(cwd) } else { Vec::new() };
-                let craft = self.session_craft(cwd, mode);
-                let mut c = codex_command(&git_dirs, model, &craft);
+                let mut c = codex_command(&git_dirs, model, craft);
                 if let Some(e) = saving.effort() {
                     c.push_str(" -c ");
                     c.push_str(&crate::sessions::launch_quote(&format!("model_reasoning_effort=\"{e}\"")));
@@ -236,7 +238,7 @@ impl Agent {
                     &self.config_dir(cwd),
                     model,
                     mode,
-                    &self.session_craft(cwd, mode),
+                    craft,
                 );
                 if let Some(e) = saving.effort() {
                     c.push_str(" --effort ");
@@ -364,26 +366,20 @@ impl Agent {
 
     /// Write the files of `config_files` before the agent starts. For Mistral Vibe, its own
     /// home also gets a link to the person's sign-in (`~/.vibe/.env`), never a copy of it.
-    /// The Craft servers switched on follow the session's `mode` (`catalog::session_craft`).
+    /// `craft`: the session's Craft servers (`session_craft`).
     pub fn write_config(
         self,
         cwd: &Path,
         allow_commits: bool,
         extra: &str,
         model: &str,
-        mode: SessionMode,
+        craft: &[crate::catalog::CraftLaunch],
     ) -> Result<(), String> {
         // A headless agent's turns of an earlier session in this copy: not this one's.
         if self.headless() {
             let _ = std::fs::remove_dir_all(self.config_dir(cwd).join("turn"));
         }
-        // Codex and Antigravity have no file to put them in.
-        let craft = if matches!(self, Agent::ClaudeCode | Agent::Vibe) {
-            self.session_craft(cwd, mode)
-        } else {
-            Vec::new()
-        };
-        for (path, text) in self.config_files(cwd, allow_commits, extra, model, &craft) {
+        for (path, text) in self.config_files(cwd, allow_commits, extra, model, craft) {
             if let Some(d) = path.parent() {
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
@@ -3575,16 +3571,26 @@ impl Agent {
         }
     }
 
-    /// The Craft servers of this AI's session in `cwd`, for a project in `mode`. Those without
-    /// folder limit follow the mode the AI really starts with (`effective_mode`), not the
-    /// project's: a prudent AI never gets them.
-    pub fn session_craft(self, cwd: &Path, mode: SessionMode) -> Vec<crate::catalog::CraftLaunch> {
-        crate::catalog::session_craft(cwd, self.craft_auto(mode))
+    /// The Craft servers of this AI's session of `project` in `cwd`: none unless the
+    /// project's Craft module is on. Those without folder limit follow the mode the AI really
+    /// starts with (`effective_mode`), not the project's: a prudent AI never gets them.
+    pub fn session_craft(
+        self,
+        cwd: &Path,
+        project: &crate::project::Project,
+    ) -> Vec<crate::catalog::CraftLaunch> {
+        match self.craft_auto(project) {
+            Some(auto) => crate::catalog::session_craft(cwd, auto),
+            None => Vec::new(),
+        }
     }
 
-    /// Whether `session_craft` hands this AI the servers without folder limit.
-    fn craft_auto(self, mode: SessionMode) -> bool {
-        self.effective_mode(mode) == SessionMode::Auto
+    /// None: the project's sessions get no Craft server. Else whether `session_craft` hands
+    /// this AI those without folder limit.
+    fn craft_auto(self, project: &crate::project::Project) -> Option<bool> {
+        project
+            .has_module(crate::project::Module::Craft)
+            .then(|| self.effective_mode(project.session_mode()) == SessionMode::Auto)
     }
 }
 
@@ -4376,7 +4382,7 @@ mod tests {
         let a = Agent::ClaudeCode;
         let dir = a.config_dir(&cwd);
         assert!(!dir.starts_with(&cwd));
-        a.write_config(&cwd, false, "", "", SessionMode::Careful).unwrap();
+        a.write_config(&cwd, false, "", "", &[]).unwrap();
         let path = dir.join("mcp.json");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["mcpServers"]["orchestra"]["args"][0], "mcp");
@@ -4389,14 +4395,36 @@ mod tests {
     /// servers without folder limit.
     #[test]
     fn only_an_ai_in_auto_mode_gets_the_unconfined_craft_servers() {
+        let mut careful = crate::project::Project::new("");
+        careful.set_module(crate::project::Module::Craft, Some(true));
+        let mut auto = careful.clone();
+        auto.launch = Some(
+            serde_json::from_value(serde_json::json!({"mode": "auto"})).unwrap(),
+        );
         for agent in Agent::ALL {
-            assert!(!agent.craft_auto(SessionMode::Careful), "{agent:?}");
+            assert_eq!(agent.craft_auto(&careful), Some(false), "{agent:?}");
             assert_eq!(
-                agent.craft_auto(SessionMode::Auto),
-                agent == Agent::ClaudeCode,
+                agent.craft_auto(&auto),
+                Some(agent == Agent::ClaudeCode),
                 "{agent:?}"
             );
         }
+    }
+
+    /// A project without the Craft module gives its sessions no Craft server: by default for
+    /// a code project, or when the person turned it off.
+    #[test]
+    fn only_a_project_with_the_craft_module_gets_craft_servers() {
+        use crate::project::Module;
+        let mut p = crate::project::Project::new("");
+        p.code = Some(true);
+        for agent in Agent::ALL {
+            assert_eq!(agent.craft_auto(&p), None, "{agent:?}");
+        }
+        p.code = Some(false);
+        assert!(Agent::ClaudeCode.craft_auto(&p).is_some());
+        p.set_module(Module::Craft, Some(false));
+        assert_eq!(Agent::ClaudeCode.craft_auto(&p), None);
     }
 
     /// A prudent session allows the tools of its Craft servers (`mcp__<id>`), as Orchestra's,
@@ -4473,7 +4501,7 @@ mod tests {
     fn auto_mode_drops_the_lists_of_commands() {
         use crate::model::Saving;
         let cwd = Path::new("/x");
-        let run = |m| Agent::ClaudeCode.command_mode(cwd, true, "Bash(make:*)", "opus", Saving::Quality, m);
+        let run = |m| Agent::ClaudeCode.command_mode(cwd, true, "Bash(make:*)", "opus", Saving::Quality, m, &[]);
         assert_eq!(
             run(SessionMode::Careful),
             Agent::ClaudeCode.command_saving(cwd, true, "Bash(make:*)", "opus", Saving::Quality)
@@ -4498,7 +4526,7 @@ mod tests {
         // The other AIs keep their prudent command for now.
         for agent in [Agent::Codex, Agent::Antigravity, Agent::Vibe] {
             assert_eq!(
-                agent.command_mode(cwd, false, "", "", Saving::Balanced, SessionMode::Auto),
+                agent.command_mode(cwd, false, "", "", Saving::Balanced, SessionMode::Auto, &[]),
                 agent.command(cwd, false, "", "")
             );
         }
@@ -5868,7 +5896,7 @@ fn main() {
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
 
         let extra = "Bash(make:*)";
-        agent.write_config(&cwd, false, extra, "", SessionMode::Careful).unwrap();
+        agent.write_config(&cwd, false, extra, "", &[]).unwrap();
         let model = "claude-sonnet-5-5[1m]";
         let cmd = agent.command_mode(
             &cwd,
@@ -5877,6 +5905,7 @@ fn main() {
             model,
             crate::model::Saving::Balanced,
             SessionMode::Careful,
+            &[],
         );
         // The stand-in comes before any real `claude` of this computer.
         let mut session = agent.session_env(&cwd);

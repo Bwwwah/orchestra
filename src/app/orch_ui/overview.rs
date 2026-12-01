@@ -1223,7 +1223,17 @@ impl NotesApp {
         let ceilings_run: Vec<(Agent, Option<f32>)> =
             self.orch.runs.iter().map(|r| (r.agent, r.ceiling)).collect();
         let dc = self.ws.settings.orch.allow_commits;
-        let craft_open = crate::catalog::craft_unconfined_on(&self.ws.settings.craft_on);
+        // Only a project with the Craft module gets them: no warning elsewhere.
+        let craft_open = if self
+            .ws
+            .page(&id)
+            .and_then(|p| p.project.as_ref())
+            .is_some_and(|p| p.has_module(crate::project::Module::Craft))
+        {
+            crate::catalog::craft_unconfined_on(&self.ws.settings.craft_on)
+        } else {
+            Vec::new()
+        };
         if !self.orch.drafts.contains_key(&id) {
             let d = Draft::new(self.ws.page(&id).and_then(|p| p.project.as_ref()), dc);
             self.orch.drafts.insert(id.clone(), d);
