@@ -60,10 +60,14 @@ jobs:
           git config --global user.name CI
           cargo test
 
-  # Compiles the Mac programs, both architectures, on main: a run on a tag can restore a
-  # cache saved on main, never one saved on another tag.
+  # Compiles the Mac programs, one job per architecture, on main: a run on a tag can restore
+  # a cache saved on main, never one saved on another tag.
   macos-cache:
     if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     runs-on: macos-latest
     timeout-minutes: 60
     env:
@@ -73,24 +77,132 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      # One key per set of Mac architectures compiled, here both, in place of the job's
-      # name: the same as in the release build, which then reads this cache. A job that
-      # compiles only one of them needs that architecture's own key, in both places.
+          targets: ${{ matrix.target }}
+      # One key per Mac architecture, in place of the job's name: the same as in
+      # macos-compile, which then reads this cache.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: macos-aarch64-x86_64
-      # The compilation of the release (packaging/build-macos.sh), without making the app.
-      - run: sh packaging/compile-macos.sh
+          shared-key: macos-${{ matrix.target }}
+      # The compilation of the release, without making the app.
+      - run: sh packaging/compile-macos.sh ${{ matrix.target }}
 
+  # The release's Mac programs, one job per architecture, side by side. Each one publishes
+  # its program as the artifact "orchestra-<target>", which the macos job downloads.
+  macos-compile:
+    if: github.ref_type == 'tag'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      # The app checks this repository's releases for updates.
+      ORCHESTRA_UPDATE_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version from the tag
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          perl -0pi -e 's/^version = "[^"]*"/version = "'"$v"'"/m' Cargo.toml
+          grep -m1 '^version' Cargo.toml
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      # The cache saved on main by the macos-cache job (same key). The version written in
+      # Cargo.toml above doesn't change the key: rust-cache leaves it out.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-${{ matrix.target }}
+      # Orchestra only: RTK is built by the macos job.
+      - run: sh packaging/compile-macos.sh ${{ matrix.target }}
+        env:
+          ORCHESTRA_NO_RTK: "1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orchestra-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/orchestra
+          if-no-files-found: error
+          retention-days: 1
+
+  # The Mac files of the release, made from the two programs of macos-compile.
+  macos:
+    needs: macos-compile
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # Info.plist and the file names take the version from Cargo.toml.
+      - name: Version from the tag
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          perl -0pi -e 's/^version = "[^"]*"/version = "'"$v"'"/m' Cargo.toml
+          grep -m1 '^version' Cargo.toml
+      # Where packaging/package-macos.sh looks for them. An artifact doesn't keep the
+      # "executable" permission: the script gives it back.
+      - uses: actions/download-artifact@v4
+        with:
+          name: orchestra-aarch64-apple-darwin
+          path: target/aarch64-apple-darwin/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: orchestra-x86_64-apple-darwin
+          path: target/x86_64-apple-darwin/release
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: RTK pour les deux architectures
+        run: sh packaging/build-rtk.sh aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: macOS (app universelle, .dmg et .zip)
+        env:
+          # Always the same signing certificate, so that macOS keeps the app's permissions
+          # (Screen Recording…) after an update. Without these secrets: ad-hoc signature,
+          # with a warning. See packaging/sign-macos.sh and docs/permissions-macos.md.
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          # Notarization by Apple (Developer ID): see packaging/notarize-macos.sh.
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          # The secrets are in place: a release must never ship ad-hoc signed.
+          MACOS_REQUIRE_IDENTITY: "1"
+        run: |
+          sh packaging/package-macos.sh
+          mkdir -p out
+          # .dmg to install (drag onto Applications), .zip for the app's own updates.
+          cp dist/*.dmg out/Orchestra-${GITHUB_REF_NAME}-macOS.dmg
+          cp dist/*.zip out/Orchestra-${GITHUB_REF_NAME}-macOS.zip
+
+      # Checksum of the .zip the app installs by itself: it refuses an update whose
+      # SHA-256 doesn't match "<file>.sha256".
+      - name: Empreintes SHA-256
+        shell: bash
+        run: |
+          cd out
+          for f in *.zip; do
+            h=$(shasum -a 256 "$f" | cut -d' ' -f1)
+            printf '%s  %s\n' "$h" "$f" > "$f.sha256"
+          done
+          ls -l
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/*.sha256
+            out/*.dmg
+            out/*.zip
+
+  # Windows and Linux; macOS has its own jobs above, which they don't wait for.
   build:
     if: github.ref_type == 'tag'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            name: macOS
           - os: windows-latest
             name: Windows
           - os: ubuntu-22.04
@@ -108,36 +220,7 @@ jobs:
           perl -0pi -e 's/^version = "[^"]*"/version = "'"$v"'"/m' Cargo.toml
           grep -m1 '^version' Cargo.toml
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.name == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
-        with:
-          # macOS: the cache saved on main by the macos-cache job (same key). Empty for
-          # Windows and Linux, which keeps rust-cache's own key, by job. The version written
-          # in Cargo.toml above doesn't change the key: rust-cache leaves it out.
-          shared-key: ${{ matrix.name == 'macOS' && 'macos-aarch64-x86_64' || '' }}
-
-      - name: macOS (app universelle, .dmg et .zip)
-        if: matrix.name == 'macOS'
-        env:
-          # Always the same signing certificate, so that macOS keeps the app's permissions
-          # (Screen Recording…) after an update. Without these secrets: ad-hoc signature,
-          # with a warning. See packaging/sign-macos.sh and docs/permissions-macos.md.
-          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
-          # Notarization by Apple (Developer ID): see packaging/notarize-macos.sh.
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          # The secrets are in place: a release must never ship ad-hoc signed.
-          MACOS_REQUIRE_IDENTITY: "1"
-        run: |
-          sh packaging/build-macos.sh
-          mkdir -p out
-          # .dmg to install (drag onto Applications), .zip for the app's own updates.
-          cp dist/*.dmg out/Orchestra-${GITHUB_REF_NAME}-macOS.dmg
-          cp dist/*.zip out/Orchestra-${GITHUB_REF_NAME}-macOS.zip
 
       - name: Windows (installateur .exe, .exe portable et .zip)
         if: matrix.name == 'Windows'
@@ -193,7 +276,6 @@ jobs:
         with:
           files: |
             out/*.sha256
-            out/*.dmg
             out/*.zip
             out/*.exe
             out/*.deb
