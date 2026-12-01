@@ -1451,6 +1451,36 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// The commit the copy is at; empty without git.
+pub fn head_of(worktree: &str) -> String {
+    git(Path::new(worktree), &["rev-parse", "HEAD"])
+        .map(|h| h.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// The files of the copy that differ from `commit`, committed or not, new ones included, as
+/// paths from its root. None when that can't be told.
+pub fn changed_since(worktree: &str, commit: &str) -> Option<Vec<String>> {
+    if commit.is_empty() {
+        return None;
+    }
+    let wt = Path::new(worktree);
+    // Both names of a renamed file; -z: names as they are, never quoted.
+    let diff = git(
+        wt,
+        &["diff", "--name-only", "--no-renames", "-z", commit, "--"],
+    )
+    .ok()?;
+    let new = git(wt, &["ls-files", "--others", "--exclude-standard", "-z"]).ok()?;
+    Some(
+        diff.split('\0')
+            .chain(new.split('\0'))
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect(),
+    )
+}
+
 /// Where a session works. A copy of the repository on a branch of its own; or, for a
 /// project without code that has no git repository, the project's folder itself (`branch`
 /// and `base` empty: nothing to merge, discard or commit).
@@ -2910,6 +2940,7 @@ fn mission_text(
          2. Mission : {mission}\n\
          3. Prends les étapes ouvertes une par une, quel que soit leur auteur (« ajoutée par la personne » ne veut pas dire « réservée à la personne ») : passe-la « doing » avec update_step, fais le travail, vérifie-le \
          (compilation, tests ; take_screenshot pour voir une interface à l'écran) quand c'est possible, puis passe-la « done ». \
+         Pendant une étape, ne lance que les tests du module touché (par exemple cargo test -- nom_du_module::), pas la suite complète, sauf si ton changement dépasse un module (dépendances, racine du projet). \
          Si update_step refuse « doing » parce qu'une IA d'un autre ordinateur a déjà réservé l'étape, prends l'étape ouverte suivante.\n\
          4. {commit_rule}\n\
          5. Si une décision humaine est nécessaire, appelle ask_human (project = « {project_id} ») avec une question courte, puis continue sur autre chose. \
@@ -2931,6 +2962,7 @@ fn mission_text(
          2. Mission: {mission}\n\
          3. Take the open steps one by one, whoever wrote them (« added by the person » does not mean « kept for the person »): set it to « doing » with update_step, do the work, check it \
          (build, tests; take_screenshot to see an interface on screen) when possible, then set it to « done ». \
+         While on a step, run only the tests of the module you touched (for example cargo test -- module_name::), not the whole suite, unless your change reaches beyond a module (dependencies, the project's root). \
          If update_step refuses « doing » because an AI on another computer already reserved the step, take the next open step.\n\
          4. {commit_rule}\n\
          5. If a human decision is needed, call ask_human (project = « {project_id} ») with a short question, then go on with something else. \
@@ -5139,6 +5171,39 @@ mod tests {
         let branches = git(&repo, &["branch"]).unwrap();
         assert_eq!(branches.lines().count(), 2, "{branches}");
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn what_changed_since_a_commit_committed_or_not() {
+        let repo =
+            std::env::temp_dir().join(format!("orch-changed-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&repo).unwrap();
+        let ok = |a: &[&str]| git(&repo, a).is_ok();
+        if !ok(&["init", "-b", "main"]) {
+            return;
+        }
+        let _ = git(&repo, &["config", "user.email", "t@t"]);
+        let _ = git(&repo, &["config", "user.name", "T"]);
+        let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+        write(".gitignore", "ignored\n");
+        write("kept", "k");
+        write("old name", "renamed, same text");
+        write("edited", "a");
+        assert!(ok(&["add", "-A"]) && ok(&["commit", "-m", "a"]));
+        let wt = repo.display().to_string();
+        let start = head_of(&wt);
+        assert_eq!(changed_since(&wt, &start), Some(vec![]));
+        assert!(ok(&["mv", "old name", "été.rs"]) && ok(&["commit", "-m", "b"]));
+        write("edited", "b");
+        write("new file", "n");
+        write("ignored", "i");
+        let mut changed = changed_since(&wt, &start).unwrap();
+        changed.sort();
+        assert_eq!(changed, ["edited", "new file", "old name", "été.rs"]);
+        // Can't be told: without a commit, or with one git doesn't know.
+        assert_eq!(changed_since(&wt, ""), None);
+        assert_eq!(changed_since(&wt, "0000000000000000000000000000000000000000"), None);
+        let _ = std::fs::remove_dir_all(repo);
     }
 
     #[test]

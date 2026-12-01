@@ -495,6 +495,7 @@ impl NotesApp {
             week_turn: 0.0,
             reader: auto::Reader::default(),
             since: std::time::SystemTime::now() - Duration::from_secs(2),
+            verified_at: copy.base.clone(),
             base: copy.base,
             root: copy.root,
             worktree: copy.worktree,
@@ -2125,6 +2126,9 @@ fn start_check(
     let mut plan = crate::verify::plan(&dir);
     // The build folder the session itself builds in: nothing compiled twice.
     plan.env = crate::cargo_share::vars(r.agent, &r.root, &r.worktree);
+    let head = crate::auto::head_of(&r.worktree);
+    let changed = crate::auto::changed_since(&r.worktree, &r.verified_at);
+    crate::verify::narrow(&dir, &mut plan, changed.as_deref());
     if plan.checks.is_empty() {
         r.checked.extend(steps.iter().map(|(id, _)| id.clone()));
         if !plan.skipped.is_empty() {
@@ -2146,6 +2150,7 @@ fn start_check(
         steps,
         labels,
         queued: false,
+        head,
     })
 }
 
@@ -2279,6 +2284,14 @@ fn end_check(
         )
         .to_string(),
     };
+    // Passed: the next checks only look at what changes from here. After a failure, or
+    // when nothing ran, what changed is still to be tested.
+    if outcome
+        .as_ref()
+        .is_some_and(|o| o.failed.is_none() && !o.passed.is_empty())
+    {
+        r.verified_at = check.head;
+    }
     let line = check_line(&check.steps, &result);
     let failed = outcome.and_then(|o| o.failed);
     let record = match &failed {

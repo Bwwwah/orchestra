@@ -3,7 +3,9 @@
 //! enough.
 //!
 //! The commands are a fixed list, chosen from the files at the root of the session's copy:
-//! nothing the AI or a page writes becomes a command line. They run the project's code (its
+//! nothing the AI or a page writes becomes a command line. The one exception is made harmless:
+//! `cargo test` is limited to the modules of the files changed (`narrow`), whose names are
+//! passed as test filters only when they are plain Rust identifiers. They run the project's code (its
 //! tests, build scripts) as the person, outside any sandbox. That is what Claude Code and
 //! Mistral Vibe are already allowed to do in a session (`cargo test`, `npm test`…), but not
 //! an AI kept in a sandbox (`runs_for`): nothing is run after one.
@@ -38,18 +40,21 @@ const TAIL_BYTES: u64 = 4000;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Check {
     pub program: &'static str,
-    pub args: &'static [&'static str],
+    pub args: Vec<String>,
 }
 
 impl Check {
-    const fn new(program: &'static str, args: &'static [&'static str]) -> Check {
-        Check { program, args }
+    fn new(program: &'static str, args: &[&str]) -> Check {
+        Check {
+            program,
+            args: args.iter().map(|a| a.to_string()).collect(),
+        }
     }
 
     /// As typed: « cargo test ».
     pub fn label(&self) -> String {
         std::iter::once(self.program)
-            .chain(self.args.iter().copied())
+            .chain(self.args.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -110,6 +115,112 @@ pub fn plan(dir: &Path) -> Plan {
         p.checks.push(Check::new("make", &["test"]));
     }
     p
+}
+
+/// What `cargo test` has to run after some files changed.
+#[derive(Debug, PartialEq)]
+enum Tests {
+    /// The whole suite: what changed can't be tied to modules.
+    All,
+    /// The tests whose name holds one of these (« app::orch_ui:: »); none: nothing to test.
+    Modules(Vec<String>),
+}
+
+/// While a step is worked on, only the tests of the modules it touched: `cargo test` in the
+/// plan is limited to the modules of the files `changed` (paths from the root of `dir`;
+/// None: not known, the whole suite stays). `cargo build` and other languages' commands are
+/// left as they are.
+pub fn narrow(dir: &Path, plan: &mut Plan, changed: Option<&[String]>) {
+    let Some(at) = plan
+        .checks
+        .iter()
+        .position(|c| c.program == "cargo" && c.args == ["test"])
+    else {
+        return;
+    };
+    let Some(changed) = changed else {
+        return;
+    };
+    match tests_for(dir, changed) {
+        Tests::All => {}
+        Tests::Modules(m) if m.is_empty() => {
+            plan.checks.remove(at);
+            plan.skipped.push(
+                crate::tr!(
+                    "cargo test : aucun module Rust touché",
+                    "cargo test: no Rust module touched"
+                )
+                .to_string(),
+            );
+        }
+        Tests::Modules(m) => {
+            let args = &mut plan.checks[at].args;
+            args.push("--".into());
+            args.extend(m);
+        }
+    }
+}
+
+fn tests_for(dir: &Path, changed: &[String]) -> Tests {
+    let mut filters = vec![];
+    for path in changed {
+        // Neither compiled nor read by tests.
+        if path.ends_with(".md") || path.starts_with(".github/") {
+            continue;
+        }
+        match module_filters(dir, path) {
+            Some(f) => filters.extend(f),
+            None => return Tests::All,
+        }
+    }
+    filters.sort();
+    filters.dedup();
+    // A filter also runs what is under it: « app:: » covers « app::settings:: ».
+    let all = filters.clone();
+    filters.retain(|f| !all.iter().any(|o| o != f && f.starts_with(o.as_str())));
+    Tests::Modules(filters)
+}
+
+/// The test filters for one changed file; None when only the whole suite will do: not a
+/// module under src/ (manifest, embedded file, integration test…), the crate's root, a
+/// program of its own, or a name that isn't a plain identifier.
+fn module_filters(dir: &Path, path: &str) -> Option<Vec<String>> {
+    let inner = path.strip_prefix("src/")?.strip_suffix(".rs")?;
+    let mut names: Vec<&str> = inner.split('/').collect();
+    if names.last() == Some(&"mod") {
+        names.pop();
+    }
+    let identifier = |n: &&str| {
+        n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    if names.is_empty()
+        || !names.iter().all(identifier)
+        || matches!(names[0], "main" | "lib" | "bin")
+    {
+        return None;
+    }
+    let filter = |names: &[&str]| format!("{}::", names.join("::"));
+    let text = std::fs::read_to_string(dir.join(path));
+    let parent = &names[..names.len() - 1];
+    if parent.is_empty() {
+        // A deleted file at the top: what used it is anywhere in the crate.
+        return text.ok().map(|_| vec![filter(&names)]);
+    }
+    // The tests of a folder's modules are often next to them, in its tests.rs.
+    let beside = dir
+        .join("src")
+        .join(parent.join("/"))
+        .join("tests.rs")
+        .is_file();
+    let own = text.is_ok_and(|t| t.contains("#[test]"));
+    Some(match (own, beside) {
+        (true, false) => vec![filter(&names)],
+        (true, true) => vec![filter(&names), filter(&[parent, &["tests"]].concat())],
+        (false, true) => vec![filter(&[parent, &["tests"]].concat())],
+        // No test of its own: those of the module it belongs to.
+        (false, false) => vec![filter(parent)],
+    })
 }
 
 /// The « build » and « test » scripts of package.json, with the manager of its lock file.
@@ -316,7 +427,7 @@ fn run_one(
         .map_err(|e| (false, e.to_string()))?;
     let result = (|| {
         let mut c = crate::proc::command(program);
-        c.args(check.args)
+        c.args(&check.args)
             .current_dir(dir)
             .env("PATH", path)
             // Test runners that would otherwise wait for changes run once.
@@ -588,6 +699,71 @@ mod tests {
             planned(&[("package.json", deps), ("node_modules/jest/x", "")]),
             ("npm test".into(), 0)
         );
+    }
+
+    #[test]
+    fn during_a_step_only_the_touched_modules_are_tested() {
+        let dir = folder(&[
+            ("Cargo.toml", ""),
+            ("src/git.rs", "#[test]\nfn a() {}"),
+            ("src/app.rs", ""),
+            ("src/app/settings.rs", ""),
+            ("src/app/ui.rs", ""),
+            ("src/app/ui/runs.rs", ""),
+            ("src/app/ui/cards.rs", "#[test]\nfn a() {}"),
+            ("src/app/ui/tests.rs", "#[test]\nfn a() {}"),
+            ("src/sync/provider.rs", "#[test]\nfn a() {}"),
+        ]);
+        let command = |changed: &[&str]| {
+            let changed: Vec<String> = changed.iter().map(|c| c.to_string()).collect();
+            let mut p = plan(&dir);
+            narrow(&dir, &mut p, Some(&changed));
+            (labels(&p.checks), p.skipped.len())
+        };
+        let only = |filters: &str| (format!("cargo build, cargo test -- {filters}"), 0);
+        let all = ("cargo build, cargo test".to_string(), 0);
+        assert_eq!(command(&["src/git.rs", "docs/a.md"]), only("git::"));
+        assert_eq!(command(&["src/sync/provider.rs"]), only("sync::provider::"));
+        // Tests kept beside the module.
+        assert_eq!(command(&["src/app/ui/runs.rs"]), only("app::ui::tests::"));
+        assert_eq!(
+            command(&["src/app/ui/cards.rs"]),
+            only("app::ui::cards:: app::ui::tests::")
+        );
+        // No test of its own nor beside: its parent's.
+        assert_eq!(command(&["src/app/settings.rs"]), only("app::"));
+        // A filter covers what is under it.
+        assert_eq!(
+            command(&["src/app/ui/runs.rs", "src/app.rs", "src/git.rs"]),
+            only("app:: git::")
+        );
+        // Nothing Rust touched: built, not tested, and said so.
+        let none = ("cargo build".to_string(), 1);
+        assert_eq!(command(&["README.md", ".github/workflows/ci.yml"]), none);
+        assert_eq!(command(&[]), none);
+        // What can't be tied to a module: everything.
+        for path in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "build.rs",
+            "tests/end.rs",
+            "assets/icon.png",
+            "src/main.rs",
+            "src/lib.rs",
+            "src/bin/tool.rs",
+            "src/data.json",
+            "src/gone.rs",
+            // Never a word of the AI's on the command line.
+            "src/a b.rs",
+            "src/--config.rs",
+        ] {
+            assert_eq!(command(&["src/git.rs", path]), all, "{path}");
+        }
+        // Changes not known: everything.
+        let mut p = plan(&dir);
+        narrow(&dir, &mut p, None);
+        assert_eq!(labels(&p.checks), all.0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
