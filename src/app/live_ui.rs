@@ -63,7 +63,7 @@ impl NotesApp {
     pub(super) fn start_live(&mut self) {
         self.stop_live();
         if self.ws.settings.collab.live_code.trim().is_empty() {
-            self.ws.settings.collab.live_code = crate::model::new_id()[..8].to_string();
+            self.ws.settings.collab.live_code = super::invite_ui::new_code();
         }
         let code = self.ws.settings.collab.live_code.trim().to_string();
         let ctx = self.ctx.clone();

@@ -362,10 +362,11 @@ impl NotesApp {
         }
         ui.data_mut(|d| d.insert_temp(key, draft));
 
-        // Join a team space with the invitation link its server gave.
+        // Join someone with the invitation link they sent (team server or live host).
         let jkey = egui::Id::unique("join-space-link");
         let mut link: String = ui.data(|d| d.get_temp(jkey)).unwrap_or_default();
-        let parsed = crate::team::parse_invitation(&link);
+        let parsed = crate::invite::parse(&link);
+        let mut invitation = None;
         let join = entry_row(
             ui,
             &mut link,
@@ -376,26 +377,25 @@ impl NotesApp {
         if !link.trim().is_empty() && parsed.is_none() {
             ui.label(
                 RichText::new(crate::tr!(
-                    "Lien attendu : ws://adresse:port/?invitation=…",
-                    "Expected link: ws://address:port/?invitation=…"
+                    "Collez le lien d'invitation en entier.",
+                    "Paste the whole invitation link."
                 ))
                 .size(11.5)
                 .color(super::style::RED),
             );
         }
-        if join && let Some((url, invite)) = parsed {
-            let mut list = space::load();
-            let id = list.add(
-                crate::tr!("Espace d'équipe", "Team space"),
-                space::SpaceKind::Server { url, invite },
+        if matches!(parsed, Some(crate::invite::Invitation::Live { .. })) {
+            ui.label(
+                RichText::new(crate::tr!(
+                    "Vos projets déjà partagés seront visibles des personnes reliées.",
+                    "Your already shared projects will be visible to the people connected."
+                ))
+                .size(11.5)
+                .color(t.tertiary),
             );
-            match space::save(&list) {
-                Ok(()) => pick = Some(id),
-                Err(e) => self.fail(crate::trf!(
-                    "Espace non ajouté : {e}",
-                    "Space not added: {e}"
-                )),
-            }
+        }
+        if join && parsed.is_some() {
+            invitation = parsed;
             link.clear();
             ui.close();
         }
@@ -418,6 +418,9 @@ impl NotesApp {
         }
         if let Some(id) = pick {
             self.switch_space(&id);
+        }
+        if let Some(invitation) = invitation {
+            self.join_invitation(invitation);
         }
     }
 

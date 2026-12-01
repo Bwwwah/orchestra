@@ -26,6 +26,7 @@ mod drive;
 mod git;
 mod history;
 mod identity;
+mod invite;
 mod live;
 mod mcp;
 mod mentions;
@@ -232,6 +233,10 @@ fn run_server(port: u16, code: &str) -> i32 {
         "Serveur en direct sur {} (port {}), code « {code} »",
         server.status().address,
         server.port().unwrap_or(port)
+    );
+    println!(
+        "Lien d'invitation (à coller dans « Rejoindre ») : {}",
+        invite::live_link(&server.status().address, code)
     );
     println!("Données : {}", store::workspace_path().display());
     loop {

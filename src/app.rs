@@ -3233,6 +3233,7 @@ mod comments_ui;
 mod conductor;
 mod craft_ui;
 mod first_run;
+mod invite_ui;
 mod live_ui;
 mod members_ui;
 mod notices;
