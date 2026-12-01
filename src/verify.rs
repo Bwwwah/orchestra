@@ -538,7 +538,7 @@ fn run_one(
 }
 
 /// Stop the command and every process it started.
-fn stop_tree(pid: u32) {
+pub(crate) fn stop_tree(pid: u32) {
     #[cfg(unix)]
     {
         unsafe extern "C" {

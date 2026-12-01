@@ -2,10 +2,13 @@
 //! and each of its functions, what is copied (`duplicates`) and the dependencies it
 //! doesn't seem to use (`deps`). All is found from the text alone, comments and strings
 //! blanked out, so it is an estimate: unusual syntax (macros, JSX holding a lone
-//! quote…) may hide a function or stretch one.
+//! quote…) may hide a function or stretch one. The warnings of the language's linter
+//! (`lint`) are collected apart, since that runs programs.
 
 mod deps;
 mod duplicates;
+/// The linter's warnings: unlike the rest, it runs programs, on request only.
+pub mod lint;
 
 pub use deps::Dependencies;
 pub use duplicates::{COPY_LINES, Duplicate};

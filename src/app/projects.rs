@@ -1813,7 +1813,10 @@ fn code_review_button(ui: &mut egui::Ui, t: &Tone, folder: &str) {
                 egui::ScrollArea::vertical()
                     .max_height(height)
                     .min_scrolled_height(height)
-                    .show(ui, |ui| code_measures(ui, t, &m));
+                    .show(ui, |ui| {
+                        code_measures(ui, t, &m);
+                        linter_warnings(ui, t, folder);
+                    });
             }
             None => {
                 ui.horizontal(|ui| {
@@ -2026,6 +2029,120 @@ fn unused_dependencies(ui: &mut egui::Ui, t: &Tone, d: &crate::measure::Dependen
             d.checked.join(", ")
         ),
     );
+}
+
+/// The linter's warnings, run on a click only: unlike the other measures, it runs code.
+fn linter_warnings(ui: &mut egui::Ui, t: &Tone, folder: &str) {
+    use crate::measure::lint::{self, State};
+    measure_title(
+        ui,
+        t,
+        crate::tr!("Avertissements du linter", "Linter warnings"),
+    );
+    let report = match lint::state(folder) {
+        State::Running => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new(crate::tr!(
+                        "Linter en cours, parfois plusieurs minutes…",
+                        "Linter running, sometimes for several minutes…"
+                    ))
+                    .size(12.5)
+                    .color(t.secondary),
+                );
+            });
+            return;
+        }
+        State::NotRun => None,
+        State::Done(report) => Some(report),
+    };
+    if let Some(report) = &report {
+        linter_report(ui, t, report);
+    }
+    ui.add_space(4.0);
+    let label = if report.is_some() {
+        crate::tr!("Relancer le linter", "Run the linter again")
+    } else {
+        crate::tr!("Lancer le linter", "Run the linter")
+    };
+    if super::style::secondary(ui, label).clicked() {
+        let ctx = ui.ctx().clone();
+        lint::start(folder, move || ctx.request_repaint());
+        ui.ctx().request_repaint();
+    }
+    measure_note(
+        ui,
+        t,
+        crate::tr!(
+            "Clippy, ESLint ou Ruff, s'ils sont installés. Cela peut exécuter du code du projet sur cet ordinateur (scripts de compilation, configuration d'ESLint). Aucune correction n'est appliquée.",
+            "Clippy, ESLint or Ruff, when installed. This may run the project's code on this computer (build scripts, ESLint's configuration). No fix is applied."
+        ),
+    );
+}
+
+/// For each linter run, how many warnings it gave and the first ones.
+fn linter_report(ui: &mut egui::Ui, t: &Tone, report: &crate::measure::lint::Report) {
+    if report.runs.is_empty() && report.skipped.is_empty() {
+        measure_note(
+            ui,
+            t,
+            crate::tr!(
+                "Aucun linter pris en charge à la racine du projet (Cargo, npm, Python).",
+                "No supported linter at the project's root (Cargo, npm, Python)."
+            ),
+        );
+    }
+    for run in &report.runs {
+        let errors = run.warnings.iter().filter(|w| w.error).count();
+        // Nothing to count when it couldn't give its list.
+        if run.failure.is_none() || !run.warnings.is_empty() {
+            measure_note(
+                ui,
+                t,
+                crate::trf!(
+                    "{} · avertissements : {} · erreurs : {}",
+                    "{} · warnings: {} · errors: {}",
+                    run.linter.name(),
+                    run.warnings.len() - errors,
+                    errors
+                ),
+            );
+        }
+        if let Some(why) = &run.failure {
+            let text = format!("{} : {why}", run.linter.name());
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.secondary)).wrap());
+        }
+        for w in run.warnings.iter().take(MEASURED_ROWS) {
+            let file = w.path.rsplit('/').next().unwrap_or(&w.path);
+            let rule = if w.rule.is_empty() {
+                &w.message
+            } else {
+                &w.rule
+            };
+            let text = format!("{file}:{}  {rule}", w.line);
+            measure_row(
+                ui,
+                t,
+                text,
+                format!("{}:{}\n{}\n{}", w.path, w.line, w.rule, w.message),
+            );
+        }
+        if run.warnings.len() > MEASURED_ROWS {
+            measure_note(
+                ui,
+                t,
+                crate::trf!(
+                    "et {} de plus",
+                    "and {} more",
+                    run.warnings.len() - MEASURED_ROWS
+                ),
+            );
+        }
+    }
+    for skipped in &report.skipped {
+        measure_note(ui, t, skipped.clone());
+    }
 }
 
 /// What keeps « Lancer une IA » greyed out.
