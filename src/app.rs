@@ -2737,7 +2737,7 @@ fn blocks_view(
                     (r, name.as_str())
                 })
                 .collect();
-            live_ui::remote_carets(ui.painter(), &theirs, ui.visuals().panel_fill);
+            live_ui::remote_carets(ui, &theirs, ui.visuals().panel_fill);
             let resp = out.response.response.clone();
             // Screen readers announce the block's type ("Titre 1", "Liste de tâches"...).
             let kind_label = b.kind.label();

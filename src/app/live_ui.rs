@@ -615,8 +615,10 @@ fn bubble_centers(carets: &[egui::Rect]) -> Vec<egui::Pos2> {
 }
 
 /// The others' carets in a block: a bar of their colour, topped by a round bubble with
-/// their initial. `bg` rings the bubble, to set it apart from the text behind.
-pub fn remote_carets(painter: &egui::Painter, carets: &[(egui::Rect, &str)], bg: Color32) {
+/// their initial, and their name when the pointer is on it. `bg` rings the bubble, to set
+/// it apart from the text behind. Called after the text is shown, so the bubbles are on top.
+pub fn remote_carets(ui: &egui::Ui, carets: &[(egui::Rect, &str)], bg: Color32) {
+    let painter = ui.painter();
     for (r, name) in carets {
         painter.line_segment(
             [r.left_top(), r.left_bottom()],
@@ -635,6 +637,14 @@ pub fn remote_carets(painter: &egui::Painter, carets: &[(egui::Rect, &str)], bg:
             semibold(10.0),
             Color32::WHITE,
         );
+        // One caret per person on a page: the name tells the bubbles apart.
+        let area = egui::Rect::from_center_size(c, egui::Vec2::splat(2.0 * BUBBLE_RADIUS));
+        ui.interact(
+            area,
+            egui::Id::unique(("remote-bubble", name)),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(*name);
     }
 }
 
@@ -663,6 +673,54 @@ mod tests {
         ]);
         let xs: Vec<f32> = at.iter().map(|c| c.x).collect();
         assert_eq!(xs, [100.0, 114.0, 128.0, 100.0]);
+    }
+
+    /// Every text drawn once the pointer has rested at `at`, over a text field with the
+    /// caret of « Émile » in it.
+    fn texts_with_the_pointer_at(at: egui::Pos2) -> Vec<String> {
+        fn collect(shape: &egui::Shape, into: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => into.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, into)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        // The app's fonts, `semibold` among them.
+        crate::app::setup_fonts(&ctx);
+        let mut text = String::from("Bonjour");
+        let mut seen = vec![];
+        // The pointer arrives, then stays still long enough for a tooltip to open.
+        for frame in 0..20 {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                time: Some(frame as f64 * 0.2),
+                ..Default::default()
+            };
+            if frame == 2 {
+                raw.events.push(egui::Event::PointerMoved(at));
+            }
+            let mut out = ctx.run_ui(raw, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut text));
+                remote_carets(ui, &[(caret(100.0, 50.0), "Émile")], Color32::BLACK);
+            });
+            // Nothing is painted here: the font textures are of no use.
+            out.textures_delta.clear();
+            seen.clear();
+            out.shapes.iter().for_each(|s| collect(&s.shape, &mut seen));
+        }
+        seen
+    }
+
+    #[test]
+    fn hovering_a_bubble_shows_the_name() {
+        let on_it = texts_with_the_pointer_at(egui::pos2(100.0, 42.0));
+        assert!(on_it.iter().any(|t| t == "Émile"), "{on_it:?}");
+        let away = texts_with_the_pointer_at(egui::pos2(250.0, 200.0));
+        assert!(!away.iter().any(|t| t == "Émile"), "{away:?}");
     }
 
     #[test]
