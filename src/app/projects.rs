@@ -1597,20 +1597,28 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
             !pr.read_only && (flag(ui, ("edit-folder", page_id)) || pr.folder.trim().is_empty());
         // Line 2: the folder. Code, Lecture seule and Privé are in the page's « … » menu
         // (`project_menu`).
+        // The code review's button stays at the end of this line.
         ui.horizontal(|ui| {
-            if editing_folder {
-                let r = ui.add(egui::TextEdit::singleline(&mut pr.folder).hint_text(crate::tr!("Dossier du projet, ex. ~/Code/mon-projet", "Project folder, e.g. ~/Code/my-project")).font(FontId::monospace(12.5)).desired_width(f32::INFINITY));
-                if r.lost_focus() && !pr.folder.trim().is_empty() && flag(ui, ("edit-folder", page_id)) {
-                    toggle_flag(ui, ("edit-folder", page_id));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if offers_code_review(pr) {
+                    code_review_button(ui, t);
                 }
-            } else {
-                // The folder's name only (the full path shows under the pointer).
-                let r = ui.add(egui::Label::new(RichText::new(format!("📁 {}", short_folder(&pr.folder))).size(12.5).color(t.tertiary)).sense(egui::Sense::click()).truncate());
-                let tip = if pr.read_only { crate::tr!("Lecture seule", "Read-only") } else { crate::tr!("Cliquer pour modifier le dossier", "Click to change the folder") };
-                if r.on_hover_text(format!("{}\n{tip}", tilde(&pr.folder))).clicked() && !pr.read_only {
-                    toggle_flag(ui, ("edit-folder", page_id));
-                }
-            }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if editing_folder {
+                        let r = ui.add(egui::TextEdit::singleline(&mut pr.folder).hint_text(crate::tr!("Dossier du projet, ex. ~/Code/mon-projet", "Project folder, e.g. ~/Code/my-project")).font(FontId::monospace(12.5)).desired_width(f32::INFINITY));
+                        if r.lost_focus() && !pr.folder.trim().is_empty() && flag(ui, ("edit-folder", page_id)) {
+                            toggle_flag(ui, ("edit-folder", page_id));
+                        }
+                    } else {
+                        // The folder's name only (the full path shows under the pointer).
+                        let r = ui.add(egui::Label::new(RichText::new(format!("📁 {}", short_folder(&pr.folder))).size(12.5).color(t.tertiary)).sense(egui::Sense::click()).truncate());
+                        let tip = if pr.read_only { crate::tr!("Lecture seule", "Read-only") } else { crate::tr!("Cliquer pour modifier le dossier", "Click to change the folder") };
+                        if r.on_hover_text(format!("{}\n{tip}", tilde(&pr.folder))).clicked() && !pr.read_only {
+                            toggle_flag(ui, ("edit-folder", page_id));
+                        }
+                    }
+                });
+            });
         });
         ui.add_space(12.0);
         cx_launch = launch;
@@ -1695,6 +1703,37 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         }
     }
     cx.msg.take()
+}
+
+/// Whether the project's page has « Relecture du code »: the Git module is on and the
+/// folder has tests, what lets a simplification be checked to change nothing.
+fn offers_code_review(pr: &Project) -> bool {
+    !pr.read_only && pr.has_module(Module::Git) && crate::verify::detected_tests(&pr.folder)
+}
+
+/// « Relecture du code »: says what the review is. Nothing is started from it yet.
+fn code_review_button(ui: &mut egui::Ui, t: &Tone) {
+    let r = super::style::secondary(ui, crate::tr!("Relecture du code", "Code review"));
+    egui::Popup::menu(&r).show(|ui| {
+        ui.set_max_width(300.0);
+        ui.label(
+            RichText::new(crate::tr!("Relecture du code", "Code review"))
+                .font(semibold(14.0))
+                .color(t.text),
+        );
+        ui.add_space(2.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Chercher comment simplifier le code sans changer ce qu'il fait. La relecture ne peut pas encore être lancée.",
+                    "Looking for ways to simplify the code without changing what it does. The review can't be started yet."
+                ))
+                .size(12.5)
+                .color(t.secondary),
+            )
+            .wrap(),
+        );
+    });
 }
 
 /// What keeps « Lancer une IA » greyed out.
@@ -3796,6 +3835,34 @@ mod card_layout_tests {
         // One provider only: one group (its rows go straight in the card).
         assert_eq!(provider_groups(&s(&["Claude Code"]), &s(&["Claude Code"])).len(), 1);
         assert!(provider_groups(&[], &[]).is_empty());
+    }
+
+    /// « Relecture du code » asks for the Git module and for tests in the folder, and is
+    /// left out of a read-only project.
+    #[test]
+    fn the_code_review_asks_for_git_and_tests() {
+        let dir = |tests: bool| {
+            let dir = std::env::temp_dir().join(format!("orch-review-{}", crate::model::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            if tests {
+                std::fs::write(dir.join("Cargo.toml"), "").unwrap();
+            }
+            dir
+        };
+        let (with, without) = (dir(true), dir(false));
+        let mut pr = crate::project::Project::new(&*with.to_string_lossy());
+        pr.set_module(Module::Git, Some(true));
+        assert!(super::offers_code_review(&pr));
+        pr.set_module(Module::Git, Some(false));
+        assert!(!super::offers_code_review(&pr));
+        pr.set_module(Module::Git, Some(true));
+        pr.read_only = true;
+        assert!(!super::offers_code_review(&pr));
+        pr.read_only = false;
+        pr.folder = without.to_string_lossy().into_owned();
+        assert!(!super::offers_code_review(&pr));
+        let _ = std::fs::remove_dir_all(with);
+        let _ = std::fs::remove_dir_all(without);
     }
 
     /// The page opens on the overview; versions and the watch only with their modules (a

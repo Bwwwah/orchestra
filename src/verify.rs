@@ -11,12 +11,13 @@
 //! Mistral Vibe are already allowed to do in a session (`cargo test`, `npm test`…), but not
 //! an AI kept in a sandbox (`runs_for`): nothing is run after one.
 
+use crate::LockOrRecover;
 use crate::auto::Agent;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// The most all the checks of one step may take together.
@@ -116,6 +117,37 @@ pub fn plan(dir: &Path) -> Plan {
         p.checks.push(Check::new("make", &["test"]));
     }
     p
+}
+
+/// Whether the project in `dir` has tests: a test command among its checks. A package.json
+/// « test » script counts even when its dependencies aren't installed (`plan` skips it then).
+fn has_tests(dir: &Path) -> bool {
+    plan(dir)
+        .checks
+        .iter()
+        .any(|c| c.program == "pytest" || c.args.first().is_some_and(|a| a == "test"))
+        || package_json(dir).is_some_and(|json| script(&json, "test"))
+}
+
+/// `has_tests` for a project's folder, remembered for a few seconds: asked at every frame,
+/// and it reads the disk.
+pub fn detected_tests(folder: &str) -> bool {
+    type Seen = std::collections::HashMap<String, (Instant, bool)>;
+    static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Default::default);
+    let folder = folder.trim();
+    if folder.is_empty() {
+        return false;
+    }
+    if let Some((at, tests)) = SEEN.lock_or_recover().get(folder)
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return *tests;
+    }
+    // Looked at without the lock: a slow disk holds up this folder only.
+    let tests = has_tests(&crate::project::normalize_folder(folder));
+    SEEN.lock_or_recover()
+        .insert(folder.to_string(), (Instant::now(), tests));
+    tests
 }
 
 /// What `cargo test` has to run after some files changed.
@@ -224,24 +256,28 @@ fn module_filters(dir: &Path, path: &str) -> Option<Vec<String>> {
     })
 }
 
+fn package_json(dir: &Path) -> Option<serde_json::Value> {
+    std::fs::read_to_string(dir.join("package.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+}
+
+/// Whether package.json has a script of this name that does something.
+fn script(json: &serde_json::Value, name: &str) -> bool {
+    json["scripts"][name]
+        .as_str()
+        // What `npm init` writes: it always fails.
+        .is_some_and(|s| !s.contains("no test specified"))
+}
+
 /// The « build » and « test » scripts of package.json, with the manager of its lock file.
 fn javascript(dir: &Path, p: &mut Plan) {
-    let Some(json) = std::fs::read_to_string(dir.join("package.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-    else {
-        p.skipped.push(
-            crate::tr!("package.json illisible", "package.json can't be read").to_string(),
-        );
+    let Some(json) = package_json(dir) else {
+        p.skipped
+            .push(crate::tr!("package.json illisible", "package.json can't be read").to_string());
         return;
     };
-    let script = |name: &str| {
-        json["scripts"][name]
-            .as_str()
-            // What `npm init` writes: it always fails.
-            .filter(|s| !s.contains("no test specified"))
-    };
-    let (build, test) = (script("build").is_some(), script("test").is_some());
+    let (build, test) = (script(&json, "build"), script(&json, "test"));
     if !build && !test {
         return;
     }
@@ -725,6 +761,32 @@ mod tests {
             ("make test".into(), 0)
         );
         assert_eq!(planned(&[("Makefile", "all:\n\ttrue\n")]).0, "");
+    }
+
+    #[test]
+    fn tests_are_found_from_the_project_files() {
+        let found = |files: &[(&str, &str)]| {
+            let dir = folder(files);
+            let found = has_tests(&dir);
+            let _ = std::fs::remove_dir_all(dir);
+            found
+        };
+        assert!(!found(&[]));
+        assert!(found(&[("Cargo.toml", "")]));
+        assert!(found(&[("go.mod", "")]));
+        assert!(found(&[("conftest.py", "")]));
+        assert!(found(&[("Makefile", "test:\n\ttrue\n")]));
+        assert!(!found(&[("Makefile", "all:\n\ttrue\n")]));
+        // Without node_modules the script isn't run, but the project does have tests.
+        let needs = r#"{"scripts":{"test":"vitest"},"devDependencies":{"vitest":"1"}}"#;
+        assert!(found(&[("package.json", needs)]));
+        assert!(!found(&[(
+            "package.json",
+            r#"{"scripts":{"build":"tsc"}}"#
+        )]));
+        let init = r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#;
+        assert!(!found(&[("package.json", init)]));
+        assert!(!detected_tests("  "));
     }
 
     #[test]
