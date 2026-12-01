@@ -101,6 +101,101 @@ fn menu_title(ui: &mut egui::Ui, text: &str, t: &Tone) {
         });
 }
 
+/// Who sees what a space holds: what its badge in the switcher says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reach {
+    /// A space of this computer, nothing of it going to anyone.
+    Private,
+    /// A team space: all its pages are the members'.
+    Team,
+    /// A space of this computer some of whose projects are shared with others.
+    SharedProjects,
+}
+
+/// `shown` is the workspace of `space` when it is the one on screen. The other spaces of this
+/// computer share nothing meanwhile: the sharing only ever runs for the space shown. As on a
+/// page's own « Partagée » chip, a shared project counts once a way of sharing is set up.
+fn reach(space: &space::Space, shown: Option<&Workspace>) -> Reach {
+    if space.server().is_some() {
+        return Reach::Team;
+    }
+    let shares = shown.is_some_and(|ws| {
+        ws.settings.collab.connector != ConnectorKind::None
+            && ws
+                .pages
+                .iter()
+                .any(|p| p.project.as_ref().is_some_and(|x| x.shared))
+    });
+    if shares {
+        Reach::SharedProjects
+    } else {
+        Reach::Private
+    }
+}
+
+impl Reach {
+    fn badge(self) -> &'static str {
+        match self {
+            Reach::Private => crate::tr!("Privé", "Private"),
+            Reach::Team | Reach::SharedProjects => crate::tr!("Partagé", "Shared"),
+        }
+    }
+
+    fn explanation(self) -> &'static str {
+        match self {
+            Reach::Private => crate::tr!("Sur cet ordinateur seulement.", "On this computer only."),
+            Reach::Team => crate::tr!(
+                "Espace d'équipe : ses pages sont visibles par ses membres.",
+                "Team space: its members see its pages."
+            ),
+            Reach::SharedProjects => crate::tr!(
+                "Seuls ses projets partagés sont visibles par d'autres personnes.",
+                "Only its shared projects are visible to other people."
+            ),
+        }
+    }
+}
+
+/// A space in the switcher's menu: a menu row with its name, cut short if needed, then its
+/// badge, left of the tick's place so that all the badges line up.
+fn space_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    reach: Reach,
+    checked: bool,
+    t: &Tone,
+) -> egui::Response {
+    let row = menu_item(ui, None, "", checked, t);
+    let rect = row.rect;
+    let p = ui.painter();
+    let (ink, fill) = if reach == Reach::Private {
+        (t.secondary, t.fill)
+    } else {
+        (super::style::BLUE, super::style::BLUE.gamma_multiply(0.14))
+    };
+    let badge = p.layout_no_wrap(reach.badge().to_string(), FontId::proportional(11.5), ink);
+    let size = badge.size() + egui::vec2(12.0, 4.0);
+    let pill = egui::Rect::from_min_size(
+        egui::pos2(rect.right() - 30.0 - size.x, rect.center().y - size.y / 2.0),
+        size,
+    );
+    p.rect_filled(pill, 4.0, fill);
+    p.galley(pill.center() - badge.size() / 2.0, badge, ink);
+    let left = rect.left() + f32::from(MENU_INDENT);
+    let mut job = egui::text::LayoutJob::single_section(
+        name.to_string(),
+        egui::TextFormat::simple(FontId::proportional(MENU_TEXT), t.text),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(pill.left() - 8.0 - left);
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    ui.painter().galley(
+        egui::pos2(left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        t.text,
+    );
+    row.on_hover_text(reach.explanation())
+}
+
 /// The row that opens a submenu, with the size and the margins of `menu_item`'s rows. It
 /// stays open on a click inside: several things can be set in a row.
 fn submenu_row(ui: &mut egui::Ui, text: &str, content: impl FnOnce(&mut egui::Ui)) {
@@ -323,7 +418,8 @@ impl NotesApp {
             } else {
                 s.name.clone()
             };
-            if menu_item(ui, None, &name, s.id == here, &t).clicked() {
+            let shown = (s.id == here).then_some(&self.ws);
+            if space_row(ui, &name, reach(s, shown), s.id == here, &t).clicked() {
                 pick = Some(s.id.clone());
                 ui.close();
             }
@@ -1091,6 +1187,90 @@ mod tests {
         h.state_mut().draw = true;
         h.run();
         h
+    }
+
+    #[test]
+    fn a_space_is_private_unless_something_of_it_reaches_others() {
+        let mut spaces = space::Spaces::default();
+        spaces.add(
+            "Boîte",
+            space::SpaceKind::Server {
+                url: "ws://o.example".into(),
+                invite: String::new(),
+            },
+        );
+        let (mine, team) = (&spaces.spaces[0], &spaces.spaces[1]);
+        assert_eq!(reach(team, None), Reach::Team);
+        assert_eq!(reach(mine, None), Reach::Private);
+
+        let mut ws = Workspace::default();
+        let id = ws.create_page("Projet", None);
+        ws.page_mut(&id).unwrap().project = Some(Default::default());
+        ws.settings.collab.connector = ConnectorKind::Live;
+        // A project that isn't shared leaves nothing.
+        assert_eq!(reach(mine, Some(&ws)), Reach::Private);
+        ws.page_mut(&id).unwrap().project.as_mut().unwrap().shared = true;
+        assert_eq!(reach(mine, Some(&ws)), Reach::SharedProjects);
+        // Shared, but no way to reach anyone was set up.
+        ws.settings.collab.connector = ConnectorKind::None;
+        assert_eq!(reach(mine, Some(&ws)), Reach::Private);
+    }
+
+    #[test]
+    fn the_badges_line_up_after_names_cut_short() {
+        let long = "Un nom d'espace vraiment beaucoup trop long pour la ligne";
+        let mut h = Harness::builder().with_size([500.0, 300.0]).build_ui_state(
+            move |ui, draw: &mut bool| {
+                if !*draw {
+                    return;
+                }
+                ui.allocate_ui_with_layout(
+                    egui::vec2(260.0, 200.0),
+                    egui::Layout::top_down_justified(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_max_width(260.0);
+                        let t = tone(ui.visuals().dark_mode);
+                        space_row(ui, "Perso", Reach::Private, true, &t);
+                        space_row(ui, long, Reach::Team, false, &t);
+                    },
+                );
+            },
+            false,
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        *h.state_mut() = true;
+        h.run();
+        let mut found: Vec<(String, egui::Rect, usize)> = vec![];
+        fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect, usize)>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                egui::Shape::Text(s) if !s.galley.job.text.is_empty() => out.push((
+                    s.galley.job.text.clone(),
+                    s.galley.rect.translate(s.pos.to_vec2()),
+                    s.galley.rows.len(),
+                )),
+                _ => {}
+            }
+        }
+        for s in &h.output().shapes {
+            collect(&s.shape, &mut found);
+        }
+        let of = |label: &str| {
+            found
+                .iter()
+                .find(|f| f.0 == label)
+                .unwrap_or_else(|| panic!("{label} not painted: {found:?}"))
+        };
+        let (private, shared) = (of(Reach::Private.badge()), of(Reach::Team.badge()));
+        assert!(
+            (private.1.right() - shared.1.right()).abs() < 0.5,
+            "{found:?}"
+        );
+        let name = of(long);
+        assert_eq!(name.2, 1, "{found:?}");
+        assert!(name.1.right() <= shared.1.left() - 8.0, "{found:?}");
     }
 
     #[test]
