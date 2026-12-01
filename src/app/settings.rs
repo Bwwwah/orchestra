@@ -1158,15 +1158,7 @@ impl NotesApp {
                 "Shown at the top and bottom of the sidebar."
             ),
             t,
-            |ui| {
-                ui.add(field(
-                    &mut self.ws.settings.workspace_name,
-                    crate::tr!("Mon espace", "My workspace"),
-                    240.0,
-                    t,
-                    l,
-                ));
-            },
+            |ui| self.space_name_field(ui, t, l),
         );
         section(ui, crate::tr!("Données", "Data"), t, l);
         let dir = store::data_dir();
@@ -1204,12 +1196,53 @@ impl NotesApp {
         });
     }
 
-    /// « Supprimer l'espace »: one row per space but « Mon espace », which is the data
-    /// folder itself and stays.
+    /// The name of the space shown, as the sidebar and the list of spaces give it. Only
+    /// « Mon espace » keeps it in its settings (every other workspace.json holds a « Mon
+    /// espace » nobody reads); a team space is named by its server.
+    fn space_name_field(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        let here = store::space_id();
+        let mut list = crate::space::load();
+        let Some(i) = list.spaces.iter().position(|s| s.id == here) else {
+            return;
+        };
+        let local = list.spaces[i].is_local();
+        let mut name = if local {
+            self.ws.settings.workspace_name.clone()
+        } else {
+            list.spaces[i].name.clone()
+        };
+        let from_server = list.spaces[i].server().is_some();
+        let hint = if local {
+            crate::tr!("Mon espace", "My workspace")
+        } else {
+            crate::tr!("Espace", "Space")
+        };
+        let r = ui.add_enabled(!from_server, field(&mut name, hint, 240.0, t, l));
+        if !r.changed() {
+            return;
+        }
+        if local {
+            self.ws.settings.workspace_name = name.clone();
+        }
+        // The list keeps it too: the space menu reads it while another space is shown.
+        if !name.trim().is_empty() {
+            list.spaces[i].name = name.trim().to_string();
+            if let Err(e) = crate::space::save(&list) {
+                self.fail(crate::trf!(
+                    "Impossible d'enregistrer le nom : {e}",
+                    "Couldn't save the name: {e}"
+                ));
+            }
+        }
+    }
+
+    /// « Supprimer l'espace »: the space shown, as the settings are its own. None in « Mon
+    /// espace », which is the data folder itself and stays.
     fn delete_space_rows(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         let mut delete = None;
+        let here = store::space_id();
         for s in crate::space::load().spaces {
-            if s.is_local() {
+            if s.is_local() || s.id != here {
                 continue;
             }
             let name = if s.name.trim().is_empty() {

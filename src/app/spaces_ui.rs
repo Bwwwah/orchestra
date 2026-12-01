@@ -535,7 +535,8 @@ impl NotesApp {
         let mut pick: Option<String> = None;
         menu_title(ui, crate::tr!("Espaces", "Spaces"), &t);
         for s in &spaces.spaces {
-            let name = if s.is_local() {
+            // The settings shown are this space's: another one's name is in the list.
+            let name = if s.is_local() && s.id == here {
                 let n = self.ws.settings.workspace_name.trim();
                 if n.is_empty() {
                     s.name.clone()
