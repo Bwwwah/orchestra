@@ -51,7 +51,8 @@ enum Action {
     LocalCopy(String),
     /// « Lancer une IA » on a project's page: an autonomous session with its kept choices.
     LaunchAuto(String),
-    /// « Lancer » on a step entrusted to an AI (project id, step id): a session on it alone.
+    /// « Lancer » on a step entrusted to an AI, or « Lancer avec mon IA » on one of the
+    /// person's (project id, step id): a session on it alone.
     LaunchStep(String, String),
     /// Show the Orchestration page.
     ShowOrchestra,

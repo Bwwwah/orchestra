@@ -1750,6 +1750,8 @@ fn launch_block(can_launch: bool, folder_ok: bool, pr: &Project) -> Option<Launc
 
 /// Room kept at the end of a step's row for its « Lancer » button.
 const STEP_LAUNCH_W: f32 = 60.0;
+/// The same for the longer « Lancer avec mon IA ».
+const MY_STEP_LAUNCH_W: f32 = 132.0;
 
 /// What keeps a step's « Lancer » greyed out, said on hover.
 fn step_launch_block(can_launch: bool, folder_ok: bool, held_elsewhere: bool) -> Option<&'static str> {
@@ -2421,15 +2423,18 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     chip(ui, crate::tr!("Bloquée", "Blocked"), ORANGE, egui::Sense::hover())
                         .on_hover_text(&s.blocked);
                 }
-                // « Lancer »: a session on this step alone, with its AI. Not on the step a
-                // running session is already doing.
+                // « Lancer »: a session on this step alone, with its AI. On a step the person
+                // is responsible for, « Lancer avec mon IA », even with no AI on the step.
+                // Not on the step a running session is already doing.
+                let mine = !me.is_empty() && s.assignee == me;
                 let offer = !ro
                     && autonomous
-                    && s.agent.is_some()
+                    && (mine || s.agent.is_some())
                     && s.status != StepStatus::Done
                     && !(running && s.status == StepStatus::Doing)
                     && !sessions.iter().any(|x| x.step == s.id);
-                let room = ui.available_width() - if offer { 26.0 + STEP_LAUNCH_W } else { 26.0 };
+                let launch_w = if mine { MY_STEP_LAUNCH_W } else { STEP_LAUNCH_W };
+                let room = ui.available_width() - if offer { 26.0 + launch_w } else { 26.0 };
                 let mut job = super::rich::inline_job(text, TEXT, color, false, t);
                 if s.status == StepStatus::Done {
                     for sec in job.sections.iter_mut() {
@@ -2531,26 +2536,35 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     {
                         remove = Some(s.id.clone());
                     }
-                    if offer && let Some(ag) = s.agent {
+                    if offer {
                         let why = step_launch_block(
                             can_launch,
                             !pr.folder.trim().is_empty(),
                             s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms()),
                         );
+                        let label = if mine {
+                            crate::tr!("Lancer avec mon IA", "Start with my AI")
+                        } else {
+                            crate::tr!("Lancer", "Start")
+                        };
                         let r = ui.add_enabled(
                             why.is_none(),
-                            egui::Button::new(
-                                RichText::new(crate::tr!("Lancer", "Start")).size(12.0),
-                            )
-                            .small(),
+                            egui::Button::new(RichText::new(label).size(12.0)).small(),
                         );
                         let r = r
                             .on_disabled_hover_text(why.unwrap_or_default())
-                            .on_hover_text(crate::trf!(
-                                "Lancer {} sur cette étape seule, avec les réglages de ce projet.",
-                                "Start {} on this step alone, with this project's settings.",
-                                ag.label()
-                            ));
+                            .on_hover_text(match s.agent {
+                                Some(ag) => crate::trf!(
+                                    "Lancer {} sur cette étape seule, avec les réglages de ce projet.",
+                                    "Start {} on this step alone, with this project's settings.",
+                                    ag.label()
+                                ),
+                                None => crate::tr!(
+                                    "Lancer sur cette étape seule l'IA choisie dans les réglages de lancement de ce projet, sur cet ordinateur.",
+                                    "Start the AI chosen in this project's launch settings, on this computer, on this step alone."
+                                )
+                                .to_string(),
+                            });
                         if r.clicked() {
                             actions.push(Action::LaunchStep(page_id.to_string(), s.id.clone()));
                         }
@@ -3394,6 +3408,37 @@ mod new_step_field_tests {
         h.state_mut().pr.set_step_status(&id, crate::project::StepStatus::Done);
         h.run();
         assert!(h.query_by_label("Lancer").is_none(), "finished");
+    }
+
+    /// A step the person is responsible for offers « Lancer avec mon IA », with or without
+    /// an AI on it; someone else's doesn't, nor does any step while the person is unknown.
+    #[test]
+    fn a_step_of_mine_can_be_started_with_my_ai() {
+        let mut h = harness(|ui, cx| {
+            cx.team.me = "b".into();
+            steps_card(ui, cx, 0.0);
+        });
+        let pr = &mut h.state_mut().pr;
+        pr.folder = "/tmp/projet".into();
+        let id = pr.add_step("Tester", "moi");
+        pr.steps[0].assignee = "a".into();
+        h.run();
+        assert!(h.query_by_label("Lancer avec mon IA").is_none(), "someone else's");
+        h.state_mut().pr.steps[0].assignee = "b".into();
+        h.run();
+        assert!(h.query_by_label("Lancer").is_none(), "one button only");
+        h.get_by_label("Lancer avec mon IA").click();
+        h.run();
+        assert!(h.state().actions.iter().any(
+            |a| matches!(a, Action::LaunchStep(p, s) if p == "p1" && *s == id)
+        ));
+        // An AI chosen on it: still the same button.
+        h.state_mut().pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
+        h.run();
+        h.get_by_label("Lancer avec mon IA");
+        h.state_mut().pr.set_step_status(&id, crate::project::StepStatus::Done);
+        h.run();
+        assert!(h.query_by_label("Lancer avec mon IA").is_none(), "finished");
     }
 
     /// A session at work on a step shows live under its row, folded or not: where it
