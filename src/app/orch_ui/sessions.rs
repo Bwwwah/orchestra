@@ -444,6 +444,7 @@ impl NotesApp {
         // A problem found in the project is only a warning: the session goes on.
         let scan_warning =
             crate::preflight::warning(&crate::preflight::scan(std::path::Path::new(&copy.worktree)));
+        let craft_proposal = crate::catalog::craft_module_proposal(pr);
         let first_prompt = auto::mission_prompt(
             &self
                 .ws
@@ -538,6 +539,9 @@ impl NotesApp {
         });
         if let Some(text) = scan_warning {
             self.ws.notify("info", project, "Sécurité : à vérifier avant la session", &text, None);
+        }
+        if let Some(text) = craft_proposal {
+            self.ws.notify("info", project, "Apps Craft : activer le module ?", &text, None);
         }
         // The step a replaced restart was waiting on is released.
         for left in replaced {
