@@ -686,6 +686,9 @@ impl NotesApp {
             }
             r.reader
                 .poll(r.agent, std::path::Path::new(&r.worktree), r.since);
+            if r.agent.headless() && note_model_swap(&mut self.ws.runs, &r.id, &r.reader.model_swap) {
+                self.dirty_since.get_or_insert_with(Instant::now);
+            }
             if !r.reader.previews.is_empty()
                 && let Some(dir) = crate::previews::dir(&r.id)
             {
@@ -2161,6 +2164,18 @@ fn check_line(steps: &[(String, String)], result: &str) -> String {
         .map(|(_, t)| format!("« {} »", crate::richtext::one_line(t, 100)))
         .collect();
     crate::trf!("{} : {result}", "{}: {result}", names.join(", "))
+}
+
+/// Keep in the record of session `id` the model its AI said it runs in place of the one set,
+/// for its card and its report. True: the record changed.
+fn note_model_swap(runs: &mut [crate::model::RunRecord], id: &str, swap: &Option<crate::model::ModelSwap>) -> bool {
+    match runs.iter_mut().find(|x| x.id == id) {
+        Some(x) if x.model_swap != *swap => {
+            x.model_swap.clone_from(swap);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Add a line about the checks to the record of session `id`, for its report.

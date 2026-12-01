@@ -624,20 +624,23 @@ impl NotesApp {
                 Some((r.id.clone(), step.title.clone()))
             })
             .collect();
-        // Each session's model, and why it was chosen (its record, written at launch).
-        let models: HashMap<String, (String, String)> = self
+        // Each session's model, and why it was chosen (its record); true: the AI said it
+        // runs another one than the one set.
+        let models: HashMap<String, (String, String, bool)> = self
             .ws
             .runs
             .iter()
             .filter(|x| self.orch.runs.iter().any(|r| r.id == x.id))
             .filter_map(|x| {
                 let why = auto::model_note(x)?.replace('`', "");
-                let name = if x.model.is_empty() {
+                let name = if let Some(swap) = &x.model_swap {
+                    crate::trf!("{} (remplacement)", "{} (replacement)", swap.running)
+                } else if x.model.is_empty() {
                     crate::tr!("modèle par défaut", "default model").to_string()
                 } else {
                     x.model.clone()
                 };
-                Some((x.id.clone(), (name, why)))
+                Some((x.id.clone(), (name, why, x.model_swap.is_some())))
             })
             .collect();
         // Each session's permission mode, as it started (its record; prudent when unknown).
@@ -760,8 +763,9 @@ impl NotesApp {
                                 t.tertiary
                             };
                             ui.label(RichText::new(state).size(12.5).color(state_color));
-                            if let Some((name, why)) = models.get(&r.id) {
-                                ui.label(RichText::new(name).size(12.5).color(t.secondary))
+                            if let Some((name, why, swapped)) = models.get(&r.id) {
+                                let color = if *swapped { super::projects::ORANGE } else { t.secondary };
+                                ui.label(RichText::new(name).size(12.5).color(color))
                                     .on_hover_text(crate::trf!(
                                         "Modèle : {why}",
                                         "Model: {why}"

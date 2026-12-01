@@ -129,6 +129,8 @@ impl Agent {
         for f in ["exit", "answer.txt"] {
             let _ = std::fs::remove_file(d.join(f));
         }
+        // Vibe's log then tells about this turn only (`Reader::read_model_swap`).
+        let _ = std::fs::remove_file(self.config_dir(cwd).join(VIBE_LOG));
         std::fs::write(d.join("next.part"), text).map_err(|e| e.to_string())?;
         std::fs::rename(d.join("next.part"), d.join("next.md")).map_err(|e| e.to_string())
     }
@@ -378,6 +380,7 @@ impl Agent {
         // A headless agent's turns of an earlier session in this copy: not this one's.
         if self.headless() {
             let _ = std::fs::remove_dir_all(self.config_dir(cwd).join("turn"));
+            let _ = std::fs::remove_file(self.config_dir(cwd).join(VIBE_LOG));
         }
         for (path, text) in self.config_files(cwd, allow_commits, extra, model, craft) {
             if let Some(d) = path.parent() {
@@ -441,6 +444,30 @@ while :; do
   sleep 1
 done
 "#;
+
+/// Mistral Vibe's own log, in the home of the session.
+const VIBE_LOG: &str = "logs/vibe.log";
+
+/// The model Vibe ran in place of the one set, from its log. Vibe 3.1.4 logs it once per run,
+/// when the `active_model` is not among its models (`_apply_active_model_fallback`):
+/// « <time> <ppid> <pid> WARNING Model 'X' is not available — running 'Y'. Pick another model
+/// to stop this notice. », with « run=… » or « channel=… » before « Model » in some processes.
+fn vibe_model_swap(log: &str) -> Option<crate::model::ModelSwap> {
+    log.lines().rev().find_map(|line| {
+        let mut said = line.split_once(" WARNING ")?.1;
+        while said.starts_with("run=") || said.starts_with("channel=") {
+            said = said.split_once(' ')?.1;
+        }
+        // At the start of the message only: not a text it quotes.
+        let said = said.strip_prefix("Model '")?;
+        let (missing, said) = said.split_once("' is not available — running '")?;
+        let (running, _) = said.rsplit_once("'. Pick another model")?;
+        Some(crate::model::ModelSwap {
+            missing: crate::richtext::one_line(missing, 80),
+            running: crate::richtext::one_line(running, 80),
+        })
+    })
+}
 
 /// The person's own home of Mistral Vibe (its settings and sign-in).
 fn vibe_own_home() -> PathBuf {
@@ -2396,6 +2423,11 @@ pub struct Reader {
     pub exit_code: Option<i32>,
     /// The stamp of that turn's end, so it is read once.
     turn_stamp: u64,
+    /// The model Vibe said it runs in place of the one set, as of its latest turn.
+    pub model_swap: Option<crate::model::ModelSwap>,
+    /// Vibe's log when last read (its size and date), and what it said then.
+    log_stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    log_swap: Option<crate::model::ModelSwap>,
     /// Tokens of the session's earlier conversations (`new_conversation`): the agents that
     /// give a conversation's total add theirs to it.
     tokens_before: u64,
@@ -2441,7 +2473,27 @@ impl Reader {
     pub fn poll(&mut self, agent: Agent, cwd: &Path, since: std::time::SystemTime) {
         self.poll_files(agent, cwd, since);
         if agent.headless() {
-            self.headless_turn(&agent.config_dir(cwd).join("turn"));
+            let home = agent.config_dir(cwd);
+            self.headless_turn(&home.join("turn"));
+            self.read_model_swap(&home.join(VIBE_LOG));
+        }
+    }
+
+    /// `model_swap` from Vibe's log, emptied before each turn: said as soon as the turn
+    /// starts; no longer true only once a whole turn went by without it.
+    fn read_model_swap(&mut self, log: &Path) {
+        let stamp = std::fs::metadata(log).ok().map(|m| (m.len(), m.modified().ok()));
+        if stamp != self.log_stamp {
+            self.log_stamp = stamp;
+            // Said when the run starts: its beginning is enough.
+            let mut head = Vec::new();
+            if let Ok(f) = std::fs::File::open(log) {
+                let _ = f.take(512 * 1024).read_to_end(&mut head);
+            }
+            self.log_swap = vibe_model_swap(&String::from_utf8_lossy(&head));
+        }
+        if self.log_swap.is_some() || self.exit_code.is_some() {
+            self.model_swap = self.log_swap.clone();
         }
     }
 
@@ -3637,16 +3689,28 @@ pub fn mode_note(mode: SessionMode) -> String {
 /// l'IA ») — why it was chosen (difficulty estimated : …). None for an older record that
 /// knows neither the model nor why.
 pub fn model_note(r: &crate::model::RunRecord) -> Option<String> {
-    if r.model.is_empty() && r.model_reason.is_empty() {
+    if r.model.is_empty() && r.model_reason.is_empty() && r.model_swap.is_none() {
         return None;
     }
-    let mut s = if r.model.is_empty() {
+    let mut s = if let Some(x) = &r.model_swap {
+        crate::trf!(
+            "`{}`, utilisé à la place de `{}`, que Vibe dit indisponible",
+            "`{}`, used in place of `{}`, which Vibe says is not available",
+            x.running,
+            x.missing
+        )
+    } else if r.model.is_empty() {
         crate::tr!("réglage par défaut de l'IA", "the AI's own default").to_string()
     } else {
         format!("`{}`", r.model)
     };
     if !r.model_reason.is_empty() {
-        s.push_str(" — ");
+        // After a replacement, the reason was for the model set, not for the one used.
+        s.push_str(if r.model_swap.is_some() {
+            crate::tr!(" — au départ : ", " — at the start: ")
+        } else {
+            " — "
+        });
         s.push_str(&r.model_reason);
     }
     if !r.difficulty.is_empty() {
@@ -4229,6 +4293,57 @@ mod tests {
             std::env::remove_var("VIBE_HOME");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn vibe_model_replacement_is_read_from_its_log() {
+        let said = "Model 'mistral-large' is not available — running 'Mistral Medium 3.5'. \
+                    Pick another model to stop this notice.";
+        let line = format!("2026-12-01T10:00:00.000000+00:00 10 11 WARNING {said}\n");
+        let swap = crate::model::ModelSwap {
+            missing: "mistral-large".into(),
+            running: "Mistral Medium 3.5".into(),
+        };
+        assert_eq!(vibe_model_swap(&line), Some(swap.clone()));
+        let tagged = format!("2026-12-01T10:00:00+00:00 10 11 WARNING run=a channel=b {said}");
+        assert_eq!(vibe_model_swap(&tagged), Some(swap.clone()));
+        // Another warning, or the same words quoted by another message: nothing.
+        for other in [
+            "x 1 2 WARNING Model 'a' is not available on provider 'mistral' (HTTP 404); x".to_string(),
+            format!("x 1 2 WARNING Tool failed: {said}"),
+            format!("x 1 2 DEBUG {said}"),
+        ] {
+            assert_eq!(vibe_model_swap(&other), None, "{other}");
+        }
+
+        let dir = std::env::temp_dir().join(format!("orch-swap-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("vibe.log");
+        let mut r = Reader::default();
+        std::fs::write(&log, &line).unwrap();
+        r.read_model_swap(&log);
+        assert_eq!(r.model_swap, Some(swap.clone()));
+        // The next turn starts (log emptied): kept until that turn is over.
+        std::fs::remove_file(&log).unwrap();
+        r.read_model_swap(&log);
+        assert_eq!(r.model_swap, Some(swap.clone()));
+        // Over without the warning: the model set is back.
+        r.exit_code = Some(0);
+        r.read_model_swap(&log);
+        assert_eq!(r.model_swap, None);
+        let _ = std::fs::remove_dir_all(dir);
+
+        let rec = crate::model::RunRecord {
+            model: "mistral-large".into(),
+            model_reason: "imposé pour l'étape".into(),
+            model_swap: Some(swap),
+            ..Default::default()
+        };
+        assert_eq!(
+            model_note(&rec).unwrap(),
+            "`Mistral Medium 3.5`, utilisé à la place de `mistral-large`, que Vibe dit indisponible \
+             — au départ : imposé pour l'étape"
+        );
     }
 
     #[test]
