@@ -1795,8 +1795,8 @@ fn code_review_button(ui: &mut egui::Ui, t: &Tone, folder: &str) {
         ui.add(
             egui::Label::new(
                 RichText::new(crate::tr!(
-                    "Chercher comment simplifier le code sans changer ce qu'il fait. La relecture ne peut pas encore être lancée.",
-                    "Looking for ways to simplify the code without changing what it does. The review can't be started yet."
+                    "Chercher comment simplifier le code sans changer ce qu'il fait. Les simplifications trouvées ne sont pas encore classées ni proposées comme étapes.",
+                    "Looking for ways to simplify the code without changing what it does. The simplifications found aren't ranked or proposed as steps yet."
                 ))
                 .size(12.5)
                 .color(t.secondary),
@@ -1816,6 +1816,7 @@ fn code_review_button(ui: &mut egui::Ui, t: &Tone, folder: &str) {
                     .show(ui, |ui| {
                         code_measures(ui, t, &m);
                         linter_warnings(ui, t, folder);
+                        ai_review(ui, t, folder, &m);
                     });
             }
             None => {
@@ -2111,6 +2112,70 @@ fn unused_dependencies(ui: &mut egui::Ui, t: &Tone, d: &crate::measure::Dependen
             "Fichiers vérifiés : {}. À confirmer avant de retirer une dépendance : un outil ou un module chargé sans être nommé dans le code peut apparaître ici. Les dépendances de développement npm ne sont pas vérifiées.",
             "Files checked: {}. Confirm before removing a dependency: a tool or a plugin loaded without being named in the code may be listed. npm development dependencies aren't checked.",
             d.checked.join(", ")
+        ),
+    );
+}
+
+/// The review by an AI, read-only, started on a click from the measures (and the linter's
+/// warnings when they were collected). It only gives its list: nothing is changed.
+fn ai_review(ui: &mut egui::Ui, t: &Tone, folder: &str, m: &std::sync::Arc<crate::measure::Measures>) {
+    use crate::measure::{lint, session};
+    measure_title(ui, t, crate::tr!("Relecture par une IA", "AI review"));
+    let answer = match session::state(folder) {
+        session::State::Running => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new(crate::tr!(
+                        "Relecture en cours, souvent plusieurs minutes…",
+                        "Review running, often for several minutes…"
+                    ))
+                    .size(12.5)
+                    .color(t.secondary),
+                );
+            });
+            return;
+        }
+        session::State::NotRun => None,
+        session::State::Done(answer) => Some(answer),
+    };
+    match answer.as_deref() {
+        Some(Ok((ai, text))) => {
+            measure_note(
+                ui,
+                t,
+                crate::trf!("Relecture par {}", "Reviewed by {}", ai),
+            );
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.secondary)).wrap());
+        }
+        Some(Err(why)) => {
+            let text = crate::trf!("La relecture a échoué : {}", "The review failed: {}", why);
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.secondary)).wrap());
+        }
+        None => {}
+    }
+    ui.add_space(4.0);
+    let label = if answer.is_some() {
+        crate::tr!("Relancer la relecture", "Run the review again")
+    } else {
+        crate::tr!("Lancer la relecture", "Start the review")
+    };
+    if super::style::secondary(ui, label).clicked() {
+        let report = match lint::state(folder) {
+            lint::State::Done(r) => Some(r),
+            _ => None,
+        };
+        let ctx = ui.ctx().clone();
+        session::start(folder, m.clone(), report, move || ctx.request_repaint());
+        ui.ctx().request_repaint();
+    }
+    measure_note(
+        ui,
+        t,
+        crate::trf!(
+            "Une IA lit le code, sans rien modifier (lecture seule, sans commande qui écrit), et propose des simplifications. Coût estimé : {} tokens.",
+            "An AI reads the code without changing anything (read-only, no command that writes) and proposes simplifications. Estimated cost: {} tokens.",
+            crate::measure::estimate::range(m.lines())
         ),
     );
 }
