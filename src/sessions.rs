@@ -181,7 +181,8 @@ impl SessionInfo {
         Some(match self.tool {
             Tool::ClaudeCode => format!("claude --resume {}", self.id),
             Tool::Codex => format!("codex resume {}", self.id),
-            Tool::Vibe => format!("vibe --resume {}", self.id),
+            // Never scanned, so never listed.
+            Tool::Vibe => return None,
         })
     }
 

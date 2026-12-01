@@ -339,9 +339,12 @@ pub fn detect(path: &str) -> Vec<Agent> {
         .collect()
 }
 
+/// The tools Mistral Vibe may use for a question: reading only.
+const VIBE_READ_TOOLS: [&str; 2] = ["read_file", "grep"];
+
 /// The agents that can answer a question run without a window: `detect`'s, and Mistral Vibe
-/// in read-only mode, with no MCP (`vibe -p` refuses the tools that ask for an approval).
-/// Never for the synchronisation, which needs the dashboard's MCP tools.
+/// in read-only mode, with no MCP (`cli_args`, `vibe_question_home`). Never for the
+/// synchronisation, which needs the dashboard's MCP tools, nor to carry a conversation on.
 pub fn detect_headless(path: &str) -> Vec<Agent> {
     let mut all = detect(path);
     if let Some(bin) = which("vibe", path) {
@@ -409,6 +412,13 @@ impl Provider for Agent {
     }
 
     fn run(&self, request: &Request, cancel: &AtomicBool) -> Result<Reply, String> {
+        if self.tool == Tool::Vibe && !request.images.is_empty() {
+            return Err(crate::tr!(
+                "Mistral Vibe ne lit pas les images jointes à une question.",
+                "Mistral Vibe doesn't read the images attached to a question."
+            )
+            .into());
+        }
         let model = weight_model(self.tool, request.weight);
         let args = cli_args(self.tool, request, model.as_deref()).ok_or(cannot_resume())?;
         run_agent(
@@ -447,6 +457,10 @@ fn run_agent(
     let mut cmd = crate::proc::command(&agent.bin);
     for k in API_KEY_VARS.iter().chain(&HOST_SESSION_VARS) {
         cmd.env_remove(k);
+    }
+    // Never the person's own Vibe home: see `vibe_question_home`.
+    if agent.tool == Tool::Vibe {
+        cmd.env("VIBE_HOME", crate::auto::vibe_question_home()?);
     }
     // The space's own AI for this agent, if it provides one: its gateway, its key, its model.
     let args = match crate::space::ai_run(agent.tool.name()) {
@@ -617,11 +631,13 @@ pub fn resume_command(tool: Tool, session: &str) -> Option<String> {
     if !is_session_id(session) {
         return None;
     }
-    Some(match tool {
-        Tool::ClaudeCode => format!("claude --resume {session}"),
-        Tool::Codex => format!("codex resume {session}"),
-        Tool::Vibe => format!("vibe --resume {session}"),
-    })
+    match tool {
+        Tool::ClaudeCode => Some(format!("claude --resume {session}")),
+        Tool::Codex => Some(format!("codex resume {session}")),
+        // Its questions run in a home of their own (`vibe_question_home`): no conversation to
+        // reopen from a terminal.
+        Tool::Vibe => None,
+    }
 }
 
 /// What the agent is asked for the "Regard extérieur" card. `code`: a code project
@@ -1053,8 +1069,10 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
             a.push(prompt.into());
             a
         }
-        // Read-only, no MCP: Vibe refuses by itself any tool call needing an approval. No
-        // image and no conversation to carry on here.
+        // Read-only: in headless mode `--enabled-tools` switches every other tool off, MCP
+        // ones included (and its home, `vibe_question_home`, has no MCP server nor the
+        // person's tool permissions). No image and no conversation to carry on here: `run`
+        // says so before.
         Tool::Vibe => {
             if resume.is_some() || !images.is_empty() {
                 return None;
@@ -1065,6 +1083,10 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
                 "--max-turns".into(),
                 max_turns.to_string(),
             ];
+            for t in VIBE_READ_TOOLS {
+                a.push("--enabled-tools".into());
+                a.push(t.into());
+            }
             if let Some(m) = model {
                 a.push("--model".into());
                 a.push(m.into());
@@ -1275,6 +1297,29 @@ fn ask_full(
     };
     provider::ask_first(&agents, prefer.map(Tool::name), &request)
         .map(|(reply, agent)| (reply.text, agent.tool, reply.session))
+}
+
+/// A question asked of `tool` only, never answered by another AI in its place (no fallback
+/// as in `ask_first`): for the cross review, which picks its reviewer itself.
+pub fn ask_only(
+    folder: &str,
+    prompt: String,
+    claude_tools: &str,
+    max_turns: u32,
+    tool: Tool,
+    weight: Weight,
+) -> Result<String, String> {
+    let agents: Vec<Agent> = detect(&shell_path())
+        .into_iter()
+        .filter(|a| a.tool == tool)
+        .collect();
+    let request = Request {
+        tools: claude_tools,
+        max_turns,
+        weight,
+        ..Request::new(folder, &prompt)
+    };
+    provider::ask_first(&agents, Some(tool.name()), &request).map(|(reply, _)| reply.text)
 }
 
 /// The longest quick question sent to an agent (characters).
@@ -1545,7 +1590,8 @@ pub fn ask_followup(resume: &Resume, tool: Tool, reply: &str) -> Result<Question
     if !is_session_id(&resume.session) {
         return Err(cannot_resume().into());
     }
-    let agent = detect_headless(&shell_path())
+    // Not `detect_headless`: Mistral Vibe doesn't carry a conversation on here.
+    let agent = detect(&shell_path())
         .into_iter()
         .find(|a| a.tool == tool)
         .ok_or(crate::tr!(
@@ -2282,8 +2328,18 @@ mod tests {
             ..Request::new("/x", "bonjour")
         };
         let a = cli_args(Tool::Vibe, &request, None).unwrap().join(" ");
-        assert_eq!(a, "-p bonjour --max-turns 3");
+        assert_eq!(
+            a,
+            "-p bonjour --max-turns 3 --enabled-tools read_file --enabled-tools grep"
+        );
         assert!(!a.contains("mcp") && !a.contains("auto-approve"));
+        let light = Request {
+            weight: Weight::Light,
+            ..request
+        };
+        let light = cli_args(Tool::Vibe, &light, Some("devstral-small")).unwrap().join(" ");
+        assert!(light.ends_with("--model devstral-small"));
+        assert_eq!(resume_command(Tool::Vibe, "abcdef12-3456"), None);
         let resumed = Request {
             resume: Some("abcdef12-3456"),
             ..request
