@@ -74,7 +74,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      # One key per set of Mac architectures compiled, here both, in place of the job's
+      # name: the same as in the release build, which then reads this cache. A job that
+      # compiles only one of them needs that architecture's own key, in both places.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-aarch64-x86_64
       # The compilation of the release (packaging/build-macos.sh), without making the app.
       - run: sh packaging/compile-macos.sh
 
@@ -106,6 +111,11 @@ jobs:
         with:
           targets: ${{ matrix.name == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          # macOS: the cache saved on main by the macos-cache job (same key). Empty for
+          # Windows and Linux, which keeps rust-cache's own key, by job. The version written
+          # in Cargo.toml above doesn't change the key: rust-cache leaves it out.
+          shared-key: ${{ matrix.name == 'macOS' && 'macos-aarch64-x86_64' || '' }}
 
       - name: macOS (app universelle, .dmg et .zip)
         if: matrix.name == 'macOS'
