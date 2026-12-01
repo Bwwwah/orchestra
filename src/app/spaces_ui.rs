@@ -203,6 +203,56 @@ impl Reach {
     }
 }
 
+/// What the line at the top of `page` reminds: that the space's members see it. None for a
+/// page that stays on this computer. As in `reach`: all of a team space, and elsewhere the
+/// shared projects and what is under them, once a way of sharing is set up. Nothing for a
+/// reader of a team space: what they write there doesn't leave this computer.
+fn members_notice(ws: &Workspace, page: &str, role: &str) -> Option<&'static str> {
+    if ws.whole_shared {
+        return (role != "reader").then(|| {
+            crate::tr!(
+                "Espace partagé : cette page est visible par ses membres.",
+                "Shared space: its members see this page."
+            )
+        });
+    }
+    let shared = ws.settings.collab.connector != ConnectorKind::None
+        && ws.path_of(page).iter().any(|id| {
+            ws.page(id)
+                .is_some_and(|p| p.project.as_ref().is_some_and(|x| x.shared))
+        });
+    shared.then(|| {
+        crate::tr!(
+            "Projet partagé : cette page est visible par ses membres.",
+            "Shared project: its members see this page."
+        )
+    })
+}
+
+/// The reminder's line: the people icon then `text`, in the blue of the « Shared » badge,
+/// level with the top bar's breadcrumb. It wraps in a narrow window.
+fn notice_line(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 18,
+            right: 12,
+            top: 2,
+            bottom: 2,
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (icon, _) =
+                    ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                super::icons::paint(ui.painter(), icon, Icon::People, super::style::BLUE);
+                ui.add(
+                    egui::Label::new(RichText::new(text).size(12.5).color(super::style::BLUE))
+                        .wrap(),
+                );
+            });
+        });
+}
+
 /// A space in the switcher's menu: a menu row with its name, cut short if needed, then its
 /// badge, left of the tick's place so that all the badges line up.
 fn space_row(
@@ -312,6 +362,21 @@ impl NotesApp {
             let names: Vec<&str> = self.peers.keys().map(String::as_str).collect();
             line.on_hover_text(names.join("\n"));
         }
+    }
+
+    /// Under the page's top bar, outside what scrolls: the reminder that others see this
+    /// page. Nothing on a page that stays on this computer.
+    pub(super) fn page_members_notice(&self, ui: &mut egui::Ui, page: &str) {
+        // The role is only read in a team space: the list of spaces is a file.
+        let role = if self.ws.whole_shared {
+            space::current().role
+        } else {
+            String::new()
+        };
+        let Some(text) = members_notice(&self.ws, page, &role) else {
+            return;
+        };
+        notice_line(ui, text);
     }
 
     /// Why the space can't be changed right now (an AI or a terminal at work), if so.
@@ -487,36 +552,33 @@ impl NotesApp {
             }
         }
         ui.add_space(GROUP_GAP);
-        let key = egui::Id::unique("new-space-name");
-        let mut draft: String = ui.data(|d| d.get_temp(key)).unwrap_or_default();
-        let ready = !draft.trim().is_empty();
-        let create = entry_row(
-            ui,
-            &mut draft,
-            crate::tr!("Nouvel espace…", "New space…"),
-            crate::tr!("Créer", "Create"),
-            ready,
-        );
-        ui.label(
-            RichText::new(crate::tr!(
-                "Un espace sur cet ordinateur seulement.",
-                "A space on this computer only."
-            ))
-            .size(11.5)
-            .color(t.tertiary),
-        );
-        if create {
-            let mut list = space::load();
-            let id = list.add(&draft, space::SpaceKind::Local);
-            match space::save(&list) {
-                Ok(()) => pick = Some(id),
-                Err(e) => self.fail(crate::trf!(
-                    "Espace non créé : {e}",
-                    "Space not created: {e}"
-                )),
+        let key = egui::Id::unique("new-space");
+        let mut draft: NewSpace = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+        let mut shared: Option<String> = None;
+        match new_space_rows(ui, &mut draft, || self.served_space_taken(), &t) {
+            Some(NewSpaceAction::Create) => {
+                let made = std::mem::take(&mut draft);
+                if made.choice == Some(NewReach::Private) {
+                    let mut list = space::load();
+                    let id = list.add(&made.name, space::SpaceKind::Local);
+                    match space::save(&list) {
+                        Ok(()) => pick = Some(id),
+                        Err(e) => self.fail(crate::trf!(
+                            "Espace non créé : {e}",
+                            "Space not created: {e}"
+                        )),
+                    }
+                } else {
+                    shared = Some(made.name);
+                }
+                ui.close();
             }
-            draft.clear();
-            ui.close();
+            Some(NewSpaceAction::ServerSettings) => {
+                draft = NewSpace::default();
+                self.open_settings(SettingsTab::Collab);
+                ui.close();
+            }
+            None => {}
         }
         ui.data_mut(|d| d.insert_temp(key, draft));
 
@@ -577,6 +639,9 @@ impl NotesApp {
         }
         if let Some(id) = pick {
             self.switch_space(&id);
+        }
+        if let Some(name) = shared {
+            self.create_shared_space(&name);
         }
         if let Some(invitation) = invitation {
             self.join_invitation(invitation);
@@ -900,6 +965,116 @@ impl NotesApp {
             }
         }
     }
+}
+
+/// The space being made in the switcher's menu.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct NewSpace {
+    name: String,
+    /// Who will see it: nothing until the person says.
+    choice: Option<NewReach>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum NewReach {
+    Private,
+    /// `taken`: the shared space this computer already serves, which leaves no room for
+    /// another one. Asked once, when « Shared » is ticked.
+    Shared {
+        taken: Option<String>,
+    },
+}
+
+impl NewSpace {
+    fn ready(&self) -> bool {
+        !self.name.trim().is_empty()
+            && matches!(
+                self.choice,
+                Some(NewReach::Private | NewReach::Shared { taken: None })
+            )
+    }
+}
+
+/// What to do once the new space's rows were used.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NewSpaceAction {
+    Create,
+    /// To the settings of the server that already serves a space.
+    ServerSettings,
+}
+
+/// The rows that make a space: its name and « Create », then, once a name is typed, private
+/// or shared, with what the choice means. `taken` is asked when « Shared » is ticked.
+fn new_space_rows(
+    ui: &mut egui::Ui,
+    draft: &mut NewSpace,
+    taken: impl FnOnce() -> Option<String>,
+    t: &Tone,
+) -> Option<NewSpaceAction> {
+    let ready = draft.ready();
+    let create = entry_row(
+        ui,
+        &mut draft.name,
+        crate::tr!("Nouvel espace…", "New space…"),
+        crate::tr!("Créer", "Create"),
+        ready,
+    );
+    let mut action = create.then_some(NewSpaceAction::Create);
+    if draft.name.trim().is_empty() {
+        return action;
+    }
+    let private = draft.choice == Some(NewReach::Private);
+    let shared = matches!(draft.choice, Some(NewReach::Shared { .. }));
+    ui.horizontal(|ui| {
+        ui.add_space(f32::from(MENU_INDENT));
+        if ui.radio(private, Reach::Private.badge()).clicked() {
+            draft.choice = Some(NewReach::Private);
+        }
+        if ui.radio(shared, Reach::Team.badge()).clicked() && !shared {
+            draft.choice = Some(NewReach::Shared { taken: taken() });
+        }
+    });
+    let said = match &draft.choice {
+        None => crate::tr!(
+            "Choisissez qui le verra : privé ou partagé.",
+            "Choose who will see it: private or shared."
+        )
+        .to_string(),
+        Some(NewReach::Private) => crate::tr!(
+            "Sur cet ordinateur seulement.",
+            "On this computer only."
+        )
+        .to_string(),
+        Some(NewReach::Shared { taken: None }) => crate::tr!(
+            "Pour les membres que vous inviterez. Le serveur d'espace démarre sur cet ordinateur, visible du réseau local ; il ne chiffre pas la connexion : réseau de confiance seulement.",
+            "For the members you invite. The space server starts on this computer, visible to the local network; it doesn't encrypt the connection: trusted networks only."
+        )
+        .to_string(),
+        Some(NewReach::Shared { taken: Some(other) }) => crate::trf!(
+            "Cet ordinateur sert déjà l'espace partagé « {other} » : il n'en sert qu'un.",
+            "This computer already serves the shared space « {other} »: it serves only one."
+        ),
+    };
+    // Level with the menu's labels.
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: MENU_INDENT,
+            ..egui::Margin::ZERO
+        })
+        .show(ui, |ui| {
+            // Not the menu's justified layout, which would spread the words apart.
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(RichText::new(said).size(11.5).color(t.tertiary)).wrap());
+            });
+        });
+    if matches!(&draft.choice, Some(NewReach::Shared { taken: Some(_) }))
+        && ui
+            .button(crate::tr!("Réglages du serveur…", "Server settings…"))
+            .clicked()
+    {
+        action = Some(NewSpaceAction::ServerSettings);
+    }
+    action
 }
 
 /// Export every page of `ws` into `dir`, and say what happened: how many pages and in
@@ -1276,6 +1451,104 @@ mod tests {
         // Shared, but no way to reach anyone was set up.
         ws.settings.collab.connector = ConnectorKind::None;
         assert_eq!(reach(mine, Some(&ws)), Reach::Private);
+    }
+
+    #[test]
+    fn a_new_space_is_made_only_once_said_private_or_shared() {
+        struct New {
+            draft: NewSpace,
+            taken: Option<String>,
+            actions: Vec<NewSpaceAction>,
+        }
+        let mut h = Harness::builder().with_size([500.0, 400.0]).build_ui_state(
+            |ui, s: &mut New| {
+                ui.allocate_ui(egui::vec2(260.0, 300.0), |ui| {
+                    ui.set_max_width(260.0);
+                    let t = tone(ui.visuals().dark_mode);
+                    let taken = s.taken.clone();
+                    s.actions
+                        .extend(new_space_rows(ui, &mut s.draft, || taken, &t));
+                });
+            },
+            New {
+                draft: NewSpace::default(),
+                taken: None,
+                actions: vec![],
+            },
+        );
+        let (private, shared) = (Reach::Private.badge(), Reach::Team.badge());
+        let create = crate::tr!("Créer", "Create");
+        h.run();
+        // No name yet: nothing to choose.
+        assert!(h.query_by_label(private).is_none());
+        h.state_mut().draft.name = "Atelier".into();
+        h.run();
+        // Named, nothing chosen: neither box ticked, « Create » does nothing.
+        assert_eq!(h.state().draft.choice, None);
+        h.get_by_label(create).click();
+        h.run();
+        assert!(h.state().actions.is_empty());
+        h.get_by_label(private).click();
+        h.run();
+        assert_eq!(h.state().draft.choice, Some(NewReach::Private));
+        h.get_by_label(create).click();
+        h.run();
+        assert_eq!(h.state().actions, [NewSpaceAction::Create]);
+
+        h.state_mut().actions.clear();
+        h.get_by_label(shared).click();
+        h.run();
+        assert_eq!(
+            h.state().draft.choice,
+            Some(NewReach::Shared { taken: None })
+        );
+        h.get_by_label(create).click();
+        h.run();
+        assert_eq!(h.state().actions, [NewSpaceAction::Create]);
+
+        // A computer that already serves a space: no other one, only the way to settings.
+        h.state_mut().actions.clear();
+        h.state_mut().draft.choice = None;
+        h.state_mut().taken = Some("Équipe".into());
+        h.run();
+        h.get_by_label(shared).click();
+        h.run();
+        h.get_by_label(create).click();
+        h.run();
+        assert!(h.state().actions.is_empty());
+        h.get_by_label(crate::tr!("Réglages du serveur…", "Server settings…"))
+            .click();
+        h.run();
+        assert_eq!(h.state().actions, [NewSpaceAction::ServerSettings]);
+    }
+
+    #[test]
+    fn only_a_page_others_see_says_so() {
+        let mut ws = Workspace::default();
+        let project = ws.create_page("Projet", None);
+        ws.page_mut(&project).unwrap().project = Some(Default::default());
+        let under = ws.create_page("Notes", Some(project.clone()));
+        let apart = ws.create_page("Journal", None);
+        ws.settings.collab.connector = ConnectorKind::Live;
+        assert_eq!(members_notice(&ws, &project, ""), None);
+        ws.page_mut(&project)
+            .unwrap()
+            .project
+            .as_mut()
+            .unwrap()
+            .shared = true;
+        assert!(members_notice(&ws, &project, "").is_some());
+        assert!(members_notice(&ws, &under, "").is_some());
+        assert_eq!(members_notice(&ws, &apart, ""), None);
+        // Shared, but no way to reach anyone was set up.
+        ws.settings.collab.connector = ConnectorKind::None;
+        assert_eq!(members_notice(&ws, &under, ""), None);
+
+        // A team space: every page, except what a reader sees.
+        ws.whole_shared = true;
+        assert!(members_notice(&ws, &apart, "admin").is_some());
+        assert!(members_notice(&ws, &apart, "member").is_some());
+        assert_eq!(members_notice(&ws, &apart, "reader"), None);
     }
 
     #[test]

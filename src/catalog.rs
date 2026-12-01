@@ -9,7 +9,8 @@
 //! - Codex: `$CODEX_HOME/models_cache.json` (the models of the account, fetched by Codex).
 //!
 //! Claude Code and Gemini CLI keep none: their names are the ones their `--model` option takes,
-//! written here (`builtin`). The same goes for Codex and Vibe while their list isn't there yet.
+//! written here (`builtin`). The same goes for Codex while its list isn't there yet; Vibe
+//! then has none, and keeps the person's default model.
 
 // Some of it is only read by the tests until the next steps (display, imposed models).
 #![allow(dead_code)]
@@ -132,7 +133,8 @@ impl ModelInfo {
 }
 
 /// The names written in Orchestra, when the AI keeps no list on this computer. Claude Code's
-/// aliases follow the latest model of each family.
+/// aliases follow the latest model of each family. None for Vibe: without a list of its own,
+/// a name written here would only replace the person's default model.
 pub fn builtin(agent: Agent) -> Vec<ModelInfo> {
     let list: &[(&str, &str)] = match agent {
         Agent::ClaudeCode => &[
@@ -145,8 +147,7 @@ pub fn builtin(agent: Agent) -> Vec<ModelInfo> {
             ("gemini-2.5-pro", "Gemini 2.5 Pro"),
             ("gemini-2.5-flash", "Gemini 2.5 Flash"),
         ],
-        // Vibe's own default, the one of its settings when the person changed nothing.
-        Agent::Vibe => &[("mistral-medium-latest", "Mistral Medium")],
+        Agent::Vibe => &[],
     };
     list.iter()
         .map(|(id, label)| ModelInfo::new(id, label))
@@ -154,7 +155,8 @@ pub fn builtin(agent: Agent) -> Vec<ModelInfo> {
 }
 
 /// The models `agent` can be started with on this computer: its own list when it keeps one,
-/// else the names written in Orchestra.
+/// else the names written in Orchestra. Empty for Vibe without a list of its own, or whose
+/// every model is hidden: it is then left to the person's default.
 pub fn available(agent: Agent) -> Vec<ModelInfo> {
     let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
     let found = match agent {
@@ -164,26 +166,14 @@ pub fn available(agent: Agent) -> Vec<ModelInfo> {
                 .parent()
                 .map(PathBuf::from)
                 .unwrap_or_default();
-            let mut list = vibe_catalog(&read(dir.join("model_catalog_cache.json")));
-            // What its experiments hide from this account: Vibe refuses to start a turn on
-            // it (« not available ») and runs another model.
-            let hidden = vibe_hidden(&[
-                read(dir.join("experiment_eval_cache.json")),
-                read(dir.join("experiment_held_eval_cache.json")),
-            ]);
-            let from_catalog = !list.is_empty();
-            list.retain(|m| !hidden.contains(&m.id));
-            for m in vibe_config_models(&read(crate::setup::vibe_config())) {
-                if !list.iter().any(|x| x.id == m.id) {
-                    list.push(m);
-                }
-            }
-            // A catalog whose every model is hidden or out of the plan: not the names written
-            // in Orchestra, which Vibe would refuse just as well.
-            if from_catalog && list.is_empty() {
-                return list;
-            }
-            list
+            vibe_current(
+                vibe_catalog(&read(dir.join("model_catalog_cache.json")), unix_now()),
+                &vibe_hidden(&[
+                    read(dir.join("experiment_eval_cache.json")),
+                    read(dir.join("experiment_held_eval_cache.json")),
+                ]),
+                vibe_config_models(&read(crate::setup::vibe_config())),
+            )
         }
         Agent::ClaudeCode | Agent::Antigravity => Vec::new(),
     };
@@ -192,6 +182,13 @@ pub fn available(agent: Agent) -> Vec<ModelInfo> {
     } else {
         found
     }
+}
+
+/// Seconds since 1970, as Vibe stamps its cache.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 pub(crate) fn codex_home() -> PathBuf {
@@ -223,35 +220,61 @@ fn codex_models(text: &str) -> Vec<ModelInfo> {
     out
 }
 
-/// Vibe's `model_catalog_cache.json`: one entry per account, `{"stored_at_timestamp",
-/// "payload": {"models": [{"id", "label", "requires"…}]}}`; the newest entry is read. A model
-/// with `requires` (`{"kind": "higher_plan"}`) isn't in the account's plan.
-fn vibe_catalog(text: &str) -> Vec<ModelInfo> {
+/// How long Vibe keeps a catalog (`MODEL_CATALOG_CACHE_TTL_SECONDS`): an older one may list
+/// retired models.
+const VIBE_CATALOG_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// A model of Vibe's catalog, with the other names Vibe knows it by (`aliases`).
+struct CatalogModel {
+    info: ModelInfo,
+    aliases: Vec<String>,
+}
+
+/// Vibe's `model_catalog_cache.json` (read as Vibe 3.1 does): one entry per account,
+/// `{"stored_at_timestamp", "payload": {"models": [{"id", "label", "aliases", "capabilities",
+/// "requires", "provider"…}]}}`; the newest entry still fresh at `now` (Unix seconds) is read.
+/// Like Vibe, it leaves out a model without label or function calling, served by another
+/// provider than Mistral, or with a requirement other than `{"kind": "higher_plan"}`; that
+/// one means the model isn't in the account's plan.
+fn vibe_catalog(text: &str, now: u64) -> Vec<CatalogModel> {
     let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
     };
-    let Some(newest) = entries
+    let oldest = now.saturating_sub(VIBE_CATALOG_TTL_SECS);
+    let Some((_, newest)) = entries
         .values()
         .filter(|e| e["payload"]["models"].is_array())
-        .max_by_key(|e| e["stored_at_timestamp"].as_u64().unwrap_or(0))
+        .filter_map(|e| Some((e["stored_at_timestamp"].as_u64()?, e)))
+        .filter(|(at, _)| *at > oldest)
+        .max_by_key(|(at, _)| *at)
     else {
         return Vec::new();
     };
-    let mut out: Vec<ModelInfo> = Vec::new();
+    let mut out: Vec<CatalogModel> = Vec::new();
     for m in newest["payload"]["models"].as_array().into_iter().flatten() {
         let Some(id) = m["id"].as_str().filter(|s| plain(s)) else {
             continue;
         };
-        if out.iter().any(|x| x.id == id) {
+        let Some(label) = m["label"].as_str().filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let needs_higher_plan = !m["requires"].is_null();
+        if (needs_higher_plan && m["requires"]["kind"].as_str() != Some("higher_plan"))
+            || (!m["provider"].is_null() && m["provider"].as_str() != Some("mistral"))
+            || m["capabilities"]["function_calling"].as_bool() != Some(true)
+            || out.iter().any(|x| x.info.id == id)
+        {
             continue;
         }
-        let label = m["label"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(id);
         let mut info = ModelInfo::new(id, label);
-        info.needs_higher_plan = !m["requires"].is_null();
-        out.push(info);
+        info.needs_higher_plan = needs_higher_plan;
+        let aliases = m["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str().map(str::to_string))
+            .collect();
+        out.push(CatalogModel { info, aliases });
     }
     out
 }
@@ -286,12 +309,63 @@ fn vibe_hidden(texts: &[String]) -> Vec<String> {
         .flatten()
         .find(|r| r.get("condition").is_none() && r.get("force").is_some())
         .map(|r| &r["force"]);
-    forced.unwrap_or(&filter["defaultValue"])["hide"]
+    let value = forced.unwrap_or(&filter["defaultValue"]);
+    // Vibe also takes the filter written as a string of JSON.
+    let parsed = value.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+    parsed.as_ref().unwrap_or(value)["hide"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|h| h.as_str().map(str::to_string))
         .collect()
+}
+
+/// Vibe's current list: the models of its `catalog`, then those of its settings (`own`),
+/// less the `hidden` ones wherever they come from (its settings may still name them). Vibe
+/// refuses to start a turn on a hidden model (« not available ») and runs another one.
+/// A hidden name that is no model of the catalog hides the one model it is an alias of.
+fn vibe_current(
+    catalog: Vec<CatalogModel>,
+    hidden: &[String],
+    own: Vec<ModelInfo>,
+) -> Vec<ModelInfo> {
+    let mut hidden = hidden.to_vec();
+    let aliased: Vec<String> = hidden
+        .iter()
+        .filter(|name| !catalog.iter().any(|m| m.info.id == **name))
+        .filter_map(|name| {
+            let mut claim = catalog.iter().filter(|m| m.aliases.contains(name));
+            let first = claim.next()?;
+            claim.next().is_none().then(|| first.info.id.clone())
+        })
+        .collect();
+    hidden.extend(aliased);
+    let mut list: Vec<ModelInfo> = catalog.into_iter().map(|m| m.info).collect();
+    for m in own {
+        if !list.iter().any(|x| x.id == m.id) {
+            list.push(m);
+        }
+    }
+    list.retain(|m| !hidden.contains(&m.id));
+    list
+}
+
+/// Whether `agent` may be given `model` (empty: its default, always fine). Vibe only takes a
+/// model of `list`, its current one (`available`: empty without a list of its own). The other
+/// AIs may be given a name no list knows yet.
+fn offered(agent: Agent, model: &str, list: &[ModelInfo]) -> bool {
+    let model = model.trim();
+    agent != Agent::Vibe || model.is_empty() || list.iter().any(|m| m.id == model)
+}
+
+/// `model` when `agent` may still be given it, else empty: a session started again must not
+/// pass Vibe the model first chosen once it has left Vibe's list.
+pub fn still_offered(agent: Agent, model: &str) -> &str {
+    if agent != Agent::Vibe || offered(agent, model, &available(agent)) {
+        model
+    } else {
+        ""
+    }
 }
 
 /// The `[[models]]` of Vibe's `config.toml`, by their `alias` (the name `active_model` takes),
@@ -567,17 +641,6 @@ pub fn strong(models: &[ModelInfo]) -> Option<&ModelInfo> {
         })
 }
 
-/// The models Orchestra may choose from for `agent`. Vibe without a list of its own on this
-/// computer gives none: the written name would only replace the person's own setting.
-pub fn choosable(agent: Agent) -> Vec<ModelInfo> {
-    let list = available(agent);
-    if agent == Agent::Vibe && list == builtin(agent) {
-        Vec::new()
-    } else {
-        list
-    }
-}
-
 /// Whether the AI takes a thinking level when started alone: Claude Code through `--effort`,
 /// Codex through `-c model_reasoning_effort=…`. Gemini CLI and Mistral Vibe have no such
 /// option, so the saving slider only acts on them through the choice of model.
@@ -597,8 +660,9 @@ pub struct Imposed {
 /// The model the person imposed for the session about to start with `agent`: that of the
 /// step it takes first (`step_model`), else the project's (`project_model`). A name that
 /// another AI offers and `agent` doesn't is set aside (the AI would refuse it and the session
-/// stop at once); a name no list knows is kept, the person may know a newer one. `lists`:
-/// the models of each AI (`available`).
+/// stop at once); a name no list knows is kept, the person may know a newer one — except for
+/// Vibe, only given a model of its current list (`offered`). `lists`: the models of each AI
+/// (`available`).
 pub fn imposed_from(
     step_model: &str,
     project_model: &str,
@@ -611,6 +675,9 @@ pub fn imposed_from(
                 .iter()
                 .any(|(x, ms)| *x == a && ms.iter().any(|m| m.id == name))
         };
+        if agent == Agent::Vibe {
+            return lists.iter().any(|(a, ms)| *a == agent && offered(agent, name, ms));
+        }
         has(agent) || !Agent::ALL.iter().any(|&a| a != agent && has(a))
     };
     [
@@ -894,16 +961,15 @@ mod tests {
     }
 
     #[test]
-    fn every_ai_has_models_and_the_written_ones_match_the_session_card() {
+    fn the_written_models_match_the_session_card_and_vibe_has_none() {
         for a in Agent::ALL {
             let b = builtin(a);
-            assert!(!b.is_empty(), "{a:?}");
+            // Vibe: no name written, so that without its own list the person's default stays.
+            assert_eq!(b.is_empty(), a == Agent::Vibe, "{a:?}");
             assert!(b.iter().all(|m| plain(&m.id) && !m.label.is_empty()));
             // The « Sessions IA » card offers the same names (Vibe: none, it has no --model).
-            if a != Agent::Vibe {
-                let ids: Vec<&str> = b.iter().map(|m| m.id.as_str()).collect();
-                assert_eq!(ids, a.ai().models(), "{a:?}");
-            }
+            let ids: Vec<&str> = b.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(ids, a.ai().models(), "{a:?}");
         }
     }
 
@@ -928,22 +994,67 @@ mod tests {
 
     #[test]
     fn vibe_reads_the_newest_catalog_and_the_plan() {
+        // The shape Vibe 3.1 writes.
         let text = r#"{
-            "old":{"stored_at_timestamp":100,"payload":{"models":[{"id":"devstral","label":"Devstral"}]}},
+            "old":{"stored_at_timestamp":100,"payload":{"models":[{"id":"devstral","label":"Devstral",
+                "capabilities":{"function_calling":true}}]}},
             "new":{"stored_at_timestamp":200,"payload":{"models":[
-                {"id":"mistral-large-4-0","label":"Mistral Large 4","requires":{"kind":"higher_plan"}},
-                {"id":"mistral-medium-latest","label":"Mistral Medium 3.5","requires":null}]}}}"#;
-        let m = vibe_catalog(text);
+                {"id":"mistral-large-4-0","label":"Mistral Large 4","aliases":["mistral-large-4"],
+                 "capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"provider":null},
+                {"id":"mistral-medium-latest","label":"Mistral Medium 3.5","aliases":[],
+                 "capabilities":{"function_calling":true},"requires":null,"provider":"mistral"},
+                {"id":"locked","label":"Locked","capabilities":{"function_calling":true},
+                 "requires":{"kind":"beta"}},
+                {"id":"elsewhere","label":"Elsewhere","capabilities":{"function_calling":true},
+                 "provider":"other"},
+                {"id":"chat-only","label":"Chat","capabilities":{"function_calling":false}},
+                {"id":"unknown","label":"No capabilities"},
+                {"id":"unnamed","capabilities":{"function_calling":true}}]}}}"#;
+        let m = vibe_catalog(text, 300);
         assert_eq!(m.len(), 2);
         assert_eq!(
-            (m[0].id.as_str(), m[0].needs_higher_plan),
+            (m[0].info.id.as_str(), m[0].info.needs_higher_plan),
             ("mistral-large-4-0", true)
         );
+        assert_eq!(m[0].aliases, ["mistral-large-4"]);
         assert_eq!(
-            (m[1].label.as_str(), m[1].needs_higher_plan),
+            (m[1].info.label.as_str(), m[1].info.needs_higher_plan),
             ("Mistral Medium 3.5", false)
         );
-        assert!(vibe_catalog("[]").is_empty());
+        // Kept 30 days, like Vibe: then the entry is as good as absent.
+        assert_eq!(vibe_catalog(text, 199 + VIBE_CATALOG_TTL_SECS).len(), 2);
+        assert!(vibe_catalog(text, 200 + VIBE_CATALOG_TTL_SECS).is_empty());
+        assert!(vibe_catalog("[]", 300).is_empty());
+    }
+
+    #[test]
+    fn vibe_hides_a_model_by_its_name_or_its_alias() {
+        let c = |id: &str, aliases: &[&str]| CatalogModel {
+            info: ModelInfo::new(id, id),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        };
+        let catalog = || {
+            vec![
+                c("medium-latest", &["medium", "shared"]),
+                c("flash", &[]),
+                c("flash-free", &["flash", "shared"]),
+            ]
+        };
+        let left = |hidden: &str| {
+            vibe_current(catalog(), &[hidden.to_string()], Vec::new())
+                .into_iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(left("medium"), ["flash", "flash-free"]);
+        // A model's own name wins over another's alias.
+        assert_eq!(left("flash"), ["medium-latest", "flash-free"]);
+        // An alias two models claim names neither.
+        assert_eq!(left("shared"), ["medium-latest", "flash", "flash-free"]);
+        // The filter written as a string of JSON.
+        let eval = r#"{"a":{"stored_at_timestamp":1,"payload":{"features":{"vibe_cli_model_catalog_filter":
+            {"defaultValue":"{\"hide\":[\"flash\"]}","rules":[]}}}}}"#;
+        assert_eq!(vibe_hidden(&[eval.into()]), ["flash"]);
     }
 
     #[test]
@@ -1162,6 +1273,35 @@ mod tests {
         // A name no list knows is kept (a newer model); one unsafe on a command line isn't.
         assert_eq!(got("claude-opus-9", "", cc).unwrap().model, "claude-opus-9");
         assert_eq!(got("opus; rm -rf ~", "sonnet", cc).unwrap().model, "sonnet");
+    }
+
+    #[test]
+    fn vibe_is_never_given_a_model_absent_from_its_current_list() {
+        let m = |id: &str| ModelInfo::new(id, id);
+        let ids = |l: &[ModelInfo]| l.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        // A hidden model doesn't come back through the person's settings.
+        let c = |id: &str| CatalogModel { info: m(id), aliases: Vec::new() };
+        let list = vibe_current(
+            vec![c("mistral-medium-latest"), c("devstral")],
+            &["devstral".to_string()],
+            vec![m("devstral"), m("local"), m("mistral-medium-latest")],
+        );
+        assert_eq!(ids(&list), ["mistral-medium-latest", "local"]);
+        // Imposed: only a listed name, for the step else for the project.
+        let lists = [(Agent::Vibe, list.clone())];
+        let got = |s: &str, p: &str| imposed_from(s, p, Agent::Vibe, &lists).map(|i| i.model);
+        assert_eq!(got("local", ""), Some("local".to_string()));
+        assert_eq!(got("devstral", "local"), Some("local".to_string()));
+        assert_eq!(got("mistral-next", "devstral"), None);
+        // Without a list of its own, no name at all: the person's default model stays.
+        let empty = [(Agent::Vibe, builtin(Agent::Vibe))];
+        assert_eq!(imposed_from("mistral-medium-latest", "", Agent::Vibe, &empty), None);
+        assert!(choose(&empty, Tier::Mid).is_none());
+        // A restart: the same rule; the other AIs keep a name no list knows.
+        assert!(offered(Agent::Vibe, " local ", &list) && offered(Agent::Vibe, "", &[]));
+        assert!(!offered(Agent::Vibe, "devstral", &list) && !offered(Agent::Vibe, "local", &[]));
+        assert!(offered(Agent::ClaudeCode, "claude-opus-9", &[]));
+        assert_eq!(still_offered(Agent::Codex, "gpt-9"), "gpt-9");
     }
 
     #[test]

@@ -854,11 +854,24 @@ pub struct RunRecord {
     /// modèles léger ou plus » or « imposé pour l'étape ».
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model_reason: String,
+    /// The AI said it runs another model than the one set, as of its latest turn (Mistral
+    /// Vibe only). `model` stays the one chosen, to start the session again with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_swap: Option<ModelSwap>,
     /// The permission mode the AI actually started with: « auto » only for Claude Code in a
     /// project in auto mode (the other AIs keep their prudent command). Older records read
     /// prudent.
     #[serde(default, skip_serializing_if = "crate::project::SessionMode::is_careful")]
     pub mode: crate::project::SessionMode,
+}
+
+/// A model an AI found unavailable, and the one it ran in its place.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelSwap {
+    /// The name set (in the session's settings or the person's).
+    pub missing: String,
+    /// The model really used, as the AI names it.
+    pub running: String,
 }
 
 /// Days of reports kept as they are in "Rapports des IA"; the older ones are too many.

@@ -35,6 +35,8 @@ fn own_space(
         && let SpaceKind::Server { url, .. } = &mut s.kind
     {
         *url = own_url(port);
+        // A team space is named by its server.
+        s.name = name.to_string();
         return Ok(s.id.clone());
     }
     let kind = SpaceKind::Server {
@@ -44,7 +46,75 @@ fn own_space(
     Ok(list.add(name, kind))
 }
 
+/// The name of the shared space the server kept in `dir` already holds, once someone is a
+/// member of it. This computer serves one space only: a new one can't take its place. None
+/// while nobody ever came in (also a server that never ran: nothing is made in `dir`).
+fn taken_in(dir: &std::path::Path) -> Option<String> {
+    if !dir.join("espace.sqlite").exists() {
+        return None;
+    }
+    taken_by(&team::Db::open(dir).ok()?)
+}
+
+fn taken_by(db: &team::Db) -> Option<String> {
+    (db.members() > 0).then(|| db.info().name)
+}
+
 impl NotesApp {
+    /// What `taken_in` says of this computer's server.
+    pub(super) fn served_space_taken(&self) -> Option<String> {
+        match &self.server {
+            Some(server) => server.with_db(taken_by),
+            None => taken_in(&team::server_dir()),
+        }
+    }
+
+    /// A new shared space called `name`: the one this computer serves, its server started,
+    /// then shown. Refused while an AI works (the space couldn't be shown), and when the
+    /// server already holds a space with members.
+    pub(super) fn create_shared_space(&mut self, name: &str) {
+        if let Some(why) = self.space_busy() {
+            self.info(crate::trf!(
+                "Espace non créé pour l'instant : {why}. Attendez la fin (ou fermez les terminaux), puis réessayez.",
+                "Space not created for now: {why}. Wait for the end (or close the terminals), then try again."
+            ));
+            return;
+        }
+        if let Some(other) = self.served_space_taken() {
+            self.fail(crate::trf!(
+                "Espace non créé : cet ordinateur sert déjà l'espace partagé « {other} ».",
+                "Space not created: this computer already serves the shared space « {other} »."
+            ));
+            return;
+        }
+        // Named before it starts: the local network is told its name.
+        let set = |db: &team::Db| db.set_meta("name", name.trim());
+        let named = match &self.server {
+            Some(server) => server.with_db(set),
+            None => team::Db::open(&team::server_dir()).and_then(|db| set(&db)),
+        };
+        if let Err(e) = named {
+            self.fail(crate::trf!(
+                "Espace non créé : {e}",
+                "Space not created: {e}"
+            ));
+            return;
+        }
+        // A copy whose invitation is spent while the server has no member is the copy of
+        // a server that is gone: it couldn't come into this one.
+        let known = &self.ws.settings.collab.server_space;
+        let of_a_gone_server = space::load()
+            .get(known)
+            .and_then(|s| s.server())
+            .is_some_and(|(_, invite)| invite.is_empty());
+        if of_a_gone_server {
+            self.ws.settings.collab.server_space.clear();
+        }
+        if self.start_server() {
+            self.open_server_space();
+        }
+    }
+
     /// The port the app serves the space shown on, when it is the one hosted here.
     pub(super) fn hosted_port(&self) -> Option<u16> {
         let port = self.server.as_ref()?.port();
@@ -241,6 +311,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_served_space_is_taken_once_someone_is_a_member() {
+        let dir = std::env::temp_dir().join(format!("orchestra-taken-{}", crate::model::new_id()));
+        // A server that never ran: nothing is made for the asking.
+        assert_eq!(taken_in(&dir), None);
+        assert!(!dir.exists());
+        let db = team::Db::open(&dir).unwrap();
+        db.set_meta("name", "Atelier").unwrap();
+        // Started and invited, but nobody came in: a new space may take its name.
+        db.invite(Role::Admin).unwrap();
+        assert_eq!(taken_in(&dir), None);
+        drop(db);
+        let raw = rusqlite::Connection::open(dir.join("espace.sqlite")).unwrap();
+        raw.execute(
+            "INSERT INTO members (key, name, role, joined) VALUES ('k', 'Ana', 'admin', 0)",
+            [],
+        )
+        .unwrap();
+        drop(raw);
+        assert_eq!(taken_in(&dir), Some("Atelier".to_string()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn this_computer_keeps_one_space_for_its_server() {
         let mut list = Spaces::default();
         let id = own_space(&mut list, "", 7879, "Équipe", || Ok("jeton".into())).unwrap();
@@ -248,9 +341,10 @@ mod tests {
             list.get(&id).unwrap().server(),
             Some(("ws://127.0.0.1:7879", "jeton"))
         );
-        // Again, on another port: the same space, no new invitation.
-        let again = own_space(&mut list, &id, 9000, "Équipe", || panic!("no invitation"));
+        // Again, on another port: the same space, no new invitation, the server's name.
+        let again = own_space(&mut list, &id, 9000, "Atelier", || panic!("no invitation"));
         assert_eq!(again, Ok(id.clone()));
+        assert_eq!(list.get(&id).unwrap().name, "Atelier");
         assert_eq!(
             list.get(&id).unwrap().server().map(|s| s.0),
             Some("ws://127.0.0.1:9000")

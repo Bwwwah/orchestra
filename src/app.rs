@@ -1122,6 +1122,7 @@ impl NotesApp {
                 .collect()
         };
         self.page_top_bar(ui, &cur, &path, &move_choices, actions);
+        self.page_members_notice(ui, &cur);
 
         let full = self.ws.page(&cur).map(|p| p.full_width).unwrap_or(false);
         // Project pages get a wide column so their cards can sit side by side.
