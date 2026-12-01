@@ -63,18 +63,14 @@ impl NotesApp {
     pub(super) fn start_live(&mut self) {
         self.stop_live();
         if self.ws.settings.collab.live_code.trim().is_empty() {
-            self.ws.settings.collab.live_code = crate::model::new_id()[..8].to_string();
+            self.ws.settings.collab.live_code = super::invite_ui::new_code();
         }
         let code = self.ws.settings.collab.live_code.trim().to_string();
         let ctx = self.ctx.clone();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
         let c = &self.ws.settings.collab;
         if c.live_host {
-            let port = if c.live_port == 0 {
-                live::DEFAULT_PORT
-            } else {
-                c.live_port
-            };
+            let port = super::invite_ui::host_port(c);
             match live::host(port, &code, wake) {
                 Ok(l) => {
                     self.info(crate::trf!(

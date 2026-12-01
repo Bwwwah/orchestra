@@ -1,6 +1,6 @@
 //! The window's frame, drawn after the reference picture of Notion: the sidebar running the
 //! full height beside the window buttons, the tab strip above the page only, the page bar
-//! ("Privée", "Partager", link, star, •••), the home and library views and the round AI button.
+//! ("Privée", "Inviter", link, star, •••), the home and library views and the round AI button.
 
 use super::icons::{self, Icon};
 use super::*;
@@ -617,14 +617,14 @@ impl NotesApp {
                 p.text(
                     rect.left_top() + egui::vec2(44.0, 24.0),
                     egui::Align2::LEFT_CENTER,
-                    crate::tr!("Brancher la collaboration", "Set up collaboration"),
+                    crate::tr!("Travailler à plusieurs", "Working together"),
                     semibold(13.0),
                     t.text,
                 );
                 p.text(
                     rect.left_top() + egui::vec2(44.0, 46.0),
                     egui::Align2::LEFT_CENTER,
-                    crate::tr!("Travaillez en équipe.", "Work as a team."),
+                    crate::tr!("« Inviter », depuis un projet.", "“Invite”, from a project."),
                     FontId::proportional(12.0),
                     t.secondary,
                 );
@@ -1201,7 +1201,7 @@ impl NotesApp {
         }
     }
 
-    /// Bar above the page: breadcrumb, "Privée" / "Partagée", then "Partager", link, star, •••.
+    /// Bar above the page: breadcrumb, "Privée" / "Partagée", then "Inviter", link, star, •••.
     pub(super) fn page_top_bar(
         &mut self,
         ui: &mut egui::Ui,
@@ -1237,7 +1237,7 @@ impl NotesApp {
             }
             ui.add_space(4.0);
             // « Partagée » or « En direct » when the page leaves this computer; a private page
-            // says nothing here (« Partager », on the right, opens the same menu).
+            // says nothing here (« Inviter », on the right, opens the same menu).
             if shared || live_on {
             let label = if live_on { crate::tr!("En direct", "Live") } else { crate::tr!("Partagée", "Shared") };
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(if live_on { 108.0 } else { 104.0 }, 26.0), egui::Sense::click());
@@ -1248,7 +1248,7 @@ impl NotesApp {
             ui.painter().text(rect.left_center() + egui::vec2(24.0, 0.0), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), if live_on { super::style::GREEN } else { t.tertiary });
             icons::paint(ui.painter(), egui::Rect::from_center_size(rect.right_center() - egui::vec2(10.0, 0.0), egui::vec2(11.0, 11.0)), Icon::ChevronDown, t.tertiary);
             let resp = resp.on_hover_text(crate::tr!("Qui voit cette page", "Who sees this page"));
-            egui::Popup::menu(&resp).show(|ui| self.share_menu(ui, cur, actions));
+            super::invite_ui::popup(&resp).show(|ui| self.invite_menu(ui, cur, actions));
             }
             // Why nothing can be edited here; unticked in the project's « … » menu.
             if self.ws.is_locked(cur) {
@@ -1329,15 +1329,17 @@ impl NotesApp {
                     ui.ctx().copy_text(format!("orchestra://page/{cur}"));
                     self.ack(crate::tr!("Lien copié.", "Link copied."));
                 }
-                let g = ui.painter().layout_no_wrap(crate::tr!("Partager", "Share").into(), FontId::proportional(14.0), t.text);
+                let g = ui.painter().layout_no_wrap(crate::tr!("Inviter", "Invite").into(), FontId::proportional(14.0), t.text);
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 36.0, 28.0), egui::Sense::click());
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, 6.0, t.hover);
                 }
-                icons::paint(ui.painter(), egui::Rect::from_center_size(rect.left_center() + egui::vec2(14.0, 0.0), egui::vec2(16.0, 16.0)), Icon::Lock, t.text);
+                icons::paint(ui.painter(), egui::Rect::from_center_size(rect.left_center() + egui::vec2(14.0, 0.0), egui::vec2(14.0, 14.0)), Icon::Plus, t.text);
                 ui.painter().galley(egui::pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, t.text);
-                let resp = resp.on_hover_text(crate::tr!("Partager le projet avec l'équipe", "Share the project with the team"));
-                egui::Popup::menu(&resp).show(|ui| self.share_menu(ui, cur, actions));
+                // For a screen reader and the tests: a painted button says nothing by itself.
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, crate::tr!("Inviter", "Invite")));
+                let resp = resp.on_hover_text(crate::tr!("Inviter quelqu'un à travailler avec vous", "Invite someone to work with you"));
+                super::invite_ui::popup(&resp).show(|ui| self.invite_menu(ui, cur, actions));
                 // The project's side panel (team discussion, AI conversation).
                 if in_project.is_some() {
                     let on = self.side_open;
@@ -1355,7 +1357,7 @@ impl NotesApp {
     }
 
     /// Shares the project with the team, or makes it private again.
-    fn set_project_shared(&mut self, pid: &str, shared: bool) {
+    pub(super) fn set_project_shared(&mut self, pid: &str, shared: bool) {
         let Some(page) = self.ws.page_mut(pid) else {
             return;
         };
@@ -1377,163 +1379,6 @@ impl NotesApp {
                 "« {title} » is private again."
             ));
         }
-    }
-
-    /// The "Partager" menu: share or unshare the page's project, and the state of the connection.
-    fn share_menu(&mut self, ui: &mut egui::Ui, cur: &str, actions: &mut Vec<Action>) {
-        let t = tone(ui.visuals().dark_mode);
-        ui.set_min_width(300.0);
-        let project = self.ws.project_of(cur).map(|p| {
-            (
-                p.id.clone(),
-                p.display_title(),
-                p.project.as_ref().is_some_and(|x| x.shared),
-            )
-        });
-        let Some((pid, title, shared)) = project else {
-            ui.label(
-                RichText::new(crate::tr!("Cette page est privée", "This page is private")).strong(),
-            );
-            ui.label(RichText::new(crate::tr!("Seuls les projets partagés quittent cette machine. Rangez la page dans un projet, puis partagez le projet.", "Only shared projects leave this computer. Put the page in a project, then share the project.")).size(12.5).color(t.tertiary));
-            return;
-        };
-        ui.label(RichText::new(crate::trf!("Partager « {title} »", "Share « {title} »")).strong());
-        ui.add_space(2.0);
-        let mut set: Option<bool> = None;
-        if shared {
-            ui.label(
-                RichText::new(crate::tr!(
-                    "Partagé : le projet, ses pages et sa discussion partent chez l'équipe.",
-                    "Shared: the project, its pages and its discussion go to the team."
-                ))
-                .size(12.5)
-                .color(super::style::GREEN),
-            );
-            ui.horizontal(|ui| {
-                if ui
-                    .button(crate::tr!("Rendre privé", "Make private"))
-                    .on_hover_text(crate::tr!(
-                        "Le projet ne part plus chez les autres ; ils gardent leur copie.",
-                        "The project no longer goes to the others; they keep their copy."
-                    ))
-                    .clicked()
-                {
-                    set = Some(false);
-                    ui.close();
-                }
-                if ui
-                    .button(crate::tr!("Garder une copie locale", "Keep a local copy"))
-                    .clicked()
-                {
-                    actions.push(Action::LocalCopy(pid.clone()));
-                    ui.close();
-                }
-            });
-        } else {
-            ui.label(
-                RichText::new(crate::tr!(
-                    "Privé : rien ne quitte cette machine.",
-                    "Private: nothing leaves this computer."
-                ))
-                .size(12.5)
-                .color(t.tertiary),
-            );
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(crate::tr!("Partager avec l'équipe", "Share with the team"))
-                            .color(Color32::WHITE),
-                    )
-                    .fill(super::style::BLUE),
-                )
-                .clicked()
-            {
-                set = Some(true);
-                ui.close();
-            }
-        }
-        if let Some(v) = set {
-            self.set_project_shared(&pid, v);
-        }
-        ui.separator();
-        // How it leaves this computer.
-        let c = &self.ws.settings.collab;
-        let line = match c.connector {
-            ConnectorKind::None => crate::tr!(
-                "Aucune collaboration branchée : le partage attend un branchement.",
-                "No collaboration set up: sharing waits for a connection."
-            )
-            .to_string(),
-            ConnectorKind::Live => match &self.live {
-                None => crate::tr!("En direct, arrêté.", "Live, stopped.").to_string(),
-                Some(l) => {
-                    let s = l.status();
-                    let n = self.peers.len();
-                    let who = if n == 0 {
-                        crate::tr!("personne de connecté", "nobody connected").to_string()
-                    } else {
-                        if crate::i18n::en() {
-                            format!("{n} connected")
-                        } else {
-                            format!("{n} connecté{}", crate::i18n::plural(n))
-                        }
-                    };
-                    if s.hosting {
-                        crate::trf!(
-                            "En direct, chez vous ({}) · {who}",
-                            "Live, hosted here ({}) · {who}",
-                            s.address
-                        )
-                    } else if s.connected {
-                        crate::trf!(
-                            "En direct, relié à {} · {who}",
-                            "Live, connected to {} · {who}",
-                            c.live_address
-                        )
-                    } else {
-                        crate::tr!("En direct : connexion en cours…", "Live: connecting…")
-                            .to_string()
-                    }
-                }
-            },
-        };
-        ui.label(RichText::new(line).size(12.5).color(t.secondary));
-        let invite = match (&self.live, c.connector == ConnectorKind::Live) {
-            (Some(l), true) if l.status().hosting => Some(crate::trf!(
-                "Adresse : {}\nCode : {}",
-                "Address: {}\nCode: {}",
-                l.status().address,
-                c.live_code
-            )),
-            _ => None,
-        };
-        let live_off = c.connector == ConnectorKind::Live && self.live.is_none();
-        ui.horizontal(|ui| {
-            if let Some(inv) = invite
-                && ui
-                    .button(crate::tr!("Copier l'invitation", "Copy the invitation"))
-                    .on_hover_text(crate::tr!(
-                        "Adresse et code à donner aux autres",
-                        "Address and code to give to the others"
-                    ))
-                    .clicked()
-            {
-                ui.ctx().copy_text(inv);
-                self.ack(crate::tr!(
-                    "Adresse et code copiés.",
-                    "Address and code copied."
-                ));
-                ui.close();
-            }
-            if live_off && ui.button(crate::tr!("Démarrer", "Start")).clicked() {
-                self.start_live();
-                ui.close();
-            }
-            if ui.button(crate::tr!("Réglages…", "Settings…")).clicked() {
-                self.open_settings(SettingsTab::Collab);
-                ui.close();
-            }
-        });
     }
 
     /// Home: what Orchestra is, where things stand now (questions, sessions, AIs,

@@ -466,6 +466,13 @@ pub struct CollabSettings {
     pub live_address: String,
     #[serde(default)]
     pub live_port: u16,
+    /// Hosting: the person invited is away, so the link holds `live_remote_address` rather
+    /// than this computer's address on the local network.
+    #[serde(default)]
+    pub live_remote: bool,
+    /// The address that leads here from afar, as typed (see `invite::remote_address`).
+    #[serde(default)]
+    pub live_remote_address: String,
     /// Kept in the Keychain (secret.rs), never written to workspace.json: read from it only
     /// to move the code of older versions there.
     #[serde(default, skip_serializing)]
@@ -1942,8 +1949,8 @@ Cmd/Ctrl+P or K to search all pages.").into();
             Block::new(
                 BlockKind::Paragraph,
                 crate::tr!(
-                    "Un projet partagé part chez votre équipe avec ses pages et sa discussion ; le reste reste privé. Le branchement se choisit dans Réglages › Collaboration : en direct (chiffré), dossier partagé ou votre propre commande.",
-                    "A shared project goes to your team with its pages and its discussion; everything else stays private. The connection is chosen in Settings › Collaboration: live (encrypted), a shared folder or your own command."
+                    "Un projet partagé part chez votre équipe avec ses pages et sa discussion ; le reste reste privé. Le bouton « Inviter », en haut d'une page du projet, donne le lien à envoyer.",
+                    "A shared project goes to your team with its pages and its discussion; everything else stays private. The “Invite” button, at the top of a page of the project, gives the link to send."
                 ),
             ),
             Block::new(BlockKind::Divider, ""),

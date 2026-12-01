@@ -388,8 +388,8 @@ impl NotesApp {
         } else {
             (
                 crate::tr!(
-                    "Partagé, mais aucune collaboration n'est branchée (Réglages › Collaboration).",
-                    "Shared, but no collaboration is set up (Settings › Collaboration)."
+                    "Partagé, mais personne n'est encore relié : « Inviter », en haut de la page.",
+                    "Shared, but nobody is linked yet: “Invite”, at the top of the page."
                 ),
                 super::style::ORANGE,
             )

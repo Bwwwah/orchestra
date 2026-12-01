@@ -775,8 +775,9 @@ fn diff_for_prompt(rd: &Path) -> String {
     )
 }
 
-/// A commit message for the current changes, in the style of the recent ones.
-pub fn suggest_commit(st: &GitState, prefer: Option<Tool>) -> Result<String, String> {
+/// A commit message for the current changes, in the style of the recent ones, and the AI
+/// that wrote it.
+pub fn suggest_commit(st: &GitState, prefer: Option<Tool>) -> Result<(String, Tool), String> {
     let rd = PathBuf::from(&st.root);
     let recent: Vec<String> = st
         .commits
@@ -805,14 +806,14 @@ pub fn suggest_commit(st: &GitState, prefer: Option<Tool>) -> Result<String, Str
         diff_for_prompt(&rd)
     );
     // Putting a diff into words: a lighter model is enough.
-    let (answer, _) = crate::sync::ask_light(
+    let (answer, by) = crate::sync::ask_light(
         &st.root,
         prompt,
         "Bash(git diff:*),Bash(git status:*),Read",
         4,
         prefer,
     )?;
-    Ok(limit_commit(&clean_answer(&answer)))
+    Ok((limit_commit(&clean_answer(&answer)), by))
 }
 
 /// Body lines a suggested commit message may keep under its title.
@@ -832,8 +833,12 @@ fn limit_commit(msg: &str) -> String {
     }
 }
 
-/// (version, notes) for the next release, from the commits since the last tag.
-pub fn suggest_release(st: &GitState, prefer: Option<Tool>) -> Result<(String, String), String> {
+/// (version, notes, the AI that wrote them) for the next release, from the commits since
+/// the last tag.
+pub fn suggest_release(
+    st: &GitState,
+    prefer: Option<Tool>,
+) -> Result<(String, String, Tool), String> {
     let rd = PathBuf::from(&st.root);
     let range = st
         .last_tag
@@ -857,7 +862,7 @@ pub fn suggest_release(st: &GitState, prefer: Option<Tool>) -> Result<(String, S
          sections), in plain language for a user.\n\nCommits since the last version:\n{log}",
         st.last_tag.as_deref().unwrap_or("aucune")
     );
-    let (answer, _) = crate::sync::ask_light(
+    let (answer, by) = crate::sync::ask_light(
         &st.root,
         prompt,
         "Bash(git log:*),Bash(git diff:*),Read",
@@ -882,7 +887,7 @@ pub fn suggest_release(st: &GitState, prefer: Option<Tool>) -> Result<(String, S
             notes.push(l);
         }
     }
-    Ok((version, notes.join("\n").trim().to_string()))
+    Ok((version, notes.join("\n").trim().to_string(), by))
 }
 
 fn clean_answer(a: &str) -> String {

@@ -35,8 +35,10 @@ enum Outcome {
     /// Finished, nothing to say.
     Quiet,
     Failed(String),
-    Message(String),
-    Release(String, String),
+    /// A commit message, and the AI that wrote it.
+    Message(String, crate::sessions::Tool),
+    /// A version number and its notes, and the AI that wrote them.
+    Release(String, String, crate::sessions::Tool),
 }
 
 struct Job {
@@ -45,10 +47,19 @@ struct Job {
     out: Slot<Outcome>,
 }
 
+/// What the person is about to save or publish. `by`: the AI that wrote the text, once it
+/// has answered.
 #[derive(Clone)]
 enum Draft {
-    Commit { msg: String },
-    Release { version: String, notes: String },
+    Commit {
+        msg: String,
+        by: Option<crate::sessions::Tool>,
+    },
+    Release {
+        version: String,
+        notes: String,
+        by: Option<crate::sessions::Tool>,
+    },
 }
 
 #[derive(Default)]
@@ -240,15 +251,17 @@ impl Versions {
                 Outcome::Failed(e) => {
                     self.status = Some(super::notices::Notice::Error(format!("{} : {e}", job.what)))
                 }
-                Outcome::Message(m) => {
-                    if let Some(Draft::Commit { msg }) = self.drafts.get_mut(&id) {
+                Outcome::Message(m, tool) => {
+                    if let Some(Draft::Commit { msg, by }) = self.drafts.get_mut(&id) {
                         *msg = m;
+                        *by = Some(tool);
                     }
                 }
-                Outcome::Release(v, n) => {
-                    if let Some(Draft::Release { version, notes }) = self.drafts.get_mut(&id) {
+                Outcome::Release(v, n, tool) => {
+                    if let Some(Draft::Release { version, notes, by }) = self.drafts.get_mut(&id) {
                         *version = v;
                         *notes = n;
+                        *by = Some(tool);
                     }
                 }
             }
@@ -664,7 +677,7 @@ pub(super) fn versions_card(
                         let can_commit = idle && !s.changes.is_empty();
                         let r = ui.add_enabled(can_commit, egui::Button::new(RichText::new(crate::tr!("Enregistrer", "Save")).size(13.0)));
                         if r.on_hover_text(crate::tr!("Un commit de toutes les modifications ; l'IA propose le message", "A commit of all the changes; the AI proposes the message")).on_disabled_hover_text(if idle { crate::tr!("Rien à enregistrer", "Nothing to save") } else { crate::tr!("Une action est en cours", "An action is running") }).clicked() {
-                            v.drafts.insert(page_id.to_string(), Draft::Commit { msg: String::new() });
+                            v.drafts.insert(page_id.to_string(), Draft::Commit { msg: String::new(), by: None });
                             suggest_commit(v, page_id, &s, prefer, &ctx);
                         }
                         if s.behind > 0 {
@@ -714,7 +727,7 @@ pub(super) fn versions_card(
                         let why = if !idle { crate::tr!("Une action est en cours", "An action is running") } else if !s.changes.is_empty() { crate::tr!("Enregistrez d'abord les modifications", "Save the changes first") } else { crate::tr!("Rien de nouveau depuis la dernière version", "Nothing new since the last version") };
                         if r.on_hover_text(crate::tr!("Un numéro de version et ses notes, proposés par l'IA ; puis l'étiquette et la page de version sur GitHub", "A version number and its notes, proposed by the AI; then the tag and the release page on GitHub")).on_disabled_hover_text(why).clicked() {
                             let [_, minor, _] = crate::git::next_versions(s.last_tag.as_deref());
-                            v.drafts.insert(page_id.to_string(), Draft::Release { version: minor, notes: String::new() });
+                            v.drafts.insert(page_id.to_string(), Draft::Release { version: minor, notes: String::new(), by: None });
                             suggest_release(v, page_id, &s, prefer, &ctx);
                         }
                     });
@@ -744,7 +757,7 @@ pub(super) fn versions_card(
                         });
                     }
                 }
-                Some(Draft::Commit { mut msg }) => {
+                Some(Draft::Commit { mut msg, by }) => {
                     ui.label(small(
                         crate::tr!("Message de l'enregistrement", "Commit message"),
                         t.secondary,
@@ -765,6 +778,9 @@ pub(super) fn versions_card(
                             .desired_width(f32::INFINITY)
                             .font(FontId::proportional(13.0)),
                     );
+                    if let Some(line) = written_by(by, &msg, busy.is_some(), false) {
+                        ui.label(small(line, t.tertiary));
+                    }
                     let mut close = false;
                     ui.horizontal(|ui| {
                         if ui
@@ -814,12 +830,13 @@ pub(super) fn versions_card(
                     if close {
                         v.drafts.remove(page_id);
                     } else if v.drafts.contains_key(page_id) {
-                        v.drafts.insert(page_id.to_string(), Draft::Commit { msg });
+                        v.drafts.insert(page_id.to_string(), Draft::Commit { msg, by });
                     }
                 }
                 Some(Draft::Release {
                     mut version,
                     mut notes,
+                    by,
                 }) => {
                     let [patch, minor, major] = crate::git::next_versions(s.last_tag.as_deref());
                     ui.horizontal_wrapped(|ui| {
@@ -872,6 +889,9 @@ pub(super) fn versions_card(
                             .desired_width(f32::INFINITY)
                             .font(FontId::proportional(13.0)),
                     );
+                    if let Some(line) = written_by(by, &notes, busy.is_some(), true) {
+                        ui.label(small(line, t.tertiary));
+                    }
                     let builds = std::path::Path::new(&s.root)
                         .join(".github/workflows")
                         .is_dir();
@@ -951,8 +971,10 @@ pub(super) fn versions_card(
                     if close {
                         v.drafts.remove(page_id);
                     } else if v.drafts.contains_key(page_id) {
-                        v.drafts
-                            .insert(page_id.to_string(), Draft::Release { version, notes });
+                        v.drafts.insert(
+                            page_id.to_string(),
+                            Draft::Release { version, notes, by },
+                        );
                     }
                 }
             }
@@ -1537,7 +1559,7 @@ fn suggest_commit(
         crate::tr!("L'IA rédige le message", "The AI is writing the message"),
         ctx,
         move || match crate::git::suggest_commit(&st, prefer) {
-            Ok(m) => Outcome::Message(m),
+            Ok((m, by)) => Outcome::Message(m, by),
             Err(e) => Outcome::Failed(e),
         },
     );
@@ -1560,10 +1582,85 @@ fn suggest_release(
         ),
         ctx,
         move || match crate::git::suggest_release(&st, prefer) {
-            Ok((ver, notes)) => Outcome::Release(ver, notes),
+            Ok((ver, notes, by)) => Outcome::Release(ver, notes, by),
             Err(e) => Outcome::Failed(e),
         },
     );
+}
+
+/// The discreet line under a commit message or release notes that says which AI wrote them.
+/// None while an action runs (another AI may be answering) or once the text is erased.
+fn written_by(
+    by: Option<crate::sessions::Tool>,
+    text: &str,
+    busy: bool,
+    notes: bool,
+) -> Option<String> {
+    let ai = by.filter(|_| !busy && !text.trim().is_empty())?.label();
+    Some(if notes {
+        crate::trf!("Notes rédigées par {ai}", "Notes written by {ai}")
+    } else {
+        crate::trf!("Message rédigé par {ai}", "Message written by {ai}")
+    })
+}
+
+#[cfg(test)]
+mod written_by_tests {
+    use super::*;
+    use crate::sessions::Tool;
+
+    /// The AI's answer reaching the draft, through the job the card started.
+    fn answered(draft: Draft, out: Outcome) -> Draft {
+        let mut v = Versions::default();
+        v.drafts.insert("p".into(), draft);
+        v.jobs.insert(
+            "p".into(),
+            Job {
+                folder: "/x".into(),
+                what: "",
+                out: Arc::new(Mutex::new(Some(out))),
+            },
+        );
+        v.tick(&egui::Context::default());
+        v.drafts.remove("p").unwrap()
+    }
+
+    #[test]
+    fn the_draft_keeps_the_ai_that_answered() {
+        let empty = Draft::Commit {
+            msg: String::new(),
+            by: None,
+        };
+        let draft = answered(empty, Outcome::Message("Corrige x".into(), Tool::Codex));
+        assert!(matches!(
+            &draft,
+            Draft::Commit { msg, by: Some(Tool::Codex) } if msg == "Corrige x"
+        ));
+        // A second proposal failing leaves the first text and its author.
+        let draft = answered(draft, Outcome::Failed("panne".into()));
+        assert!(matches!(draft, Draft::Commit { by: Some(Tool::Codex), .. }));
+        let empty = Draft::Release {
+            version: "v0.2.0".into(),
+            notes: String::new(),
+            by: None,
+        };
+        let out = Outcome::Release("v0.1.1".into(), "- x".into(), Tool::ClaudeCode);
+        assert!(matches!(
+            answered(empty, out),
+            Draft::Release { by: Some(Tool::ClaudeCode), .. }
+        ));
+    }
+
+    #[test]
+    fn the_line_names_the_ai_only_under_its_text() {
+        for notes in [false, true] {
+            let said = written_by(Some(Tool::Codex), "Corrige x", false, notes).unwrap();
+            assert!(said.ends_with("Codex"), "{said}");
+            assert_eq!(written_by(None, "Corrige x", false, notes), None);
+            assert_eq!(written_by(Some(Tool::Codex), " \n", false, notes), None);
+            assert_eq!(written_by(Some(Tool::Codex), "Corrige x", true, notes), None);
+        }
+    }
 }
 
 #[cfg(test)]

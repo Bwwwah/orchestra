@@ -2168,42 +2168,7 @@ impl NotesApp {
             ),
             t,
         );
-        section(ui, crate::tr!("Branchement", "Connection"), t, l);
-        let kinds = [
-            ConnectorKind::None,
-            ConnectorKind::Live,
-        ];
-        let cur = kinds
-            .iter()
-            .position(|k| *k == self.ws.settings.collab.connector)
-            .unwrap_or(0);
-        row(
-            ui,
-            crate::tr!("Mode", "Mode"),
-            crate::tr!(
-                "Chaque bloc garde sa modification la plus récente ; ce qui est supprimé le reste chez tous.",
-                "Each block keeps its latest change; what is deleted stays deleted for everyone."
-            ),
-            t,
-            |ui| {
-                if let Some(i) = dropdown(
-                    ui,
-                    "connector",
-                    &[
-                        crate::tr!("Aucun (travail seul)", "None (working alone)"),
-                        crate::tr!("En direct (temps réel)", "Live (real time)"),
-                    ],
-                    cur,
-                    t,
-                    l,
-                ) {
-                    if kinds[i] != ConnectorKind::Live {
-                        self.stop_live();
-                    }
-                    self.ws.settings.collab.connector = kinds[i].clone();
-                }
-            },
-        );
+        section(ui, crate::tr!("Vous", "You"), t, l);
         row(
             ui,
             crate::tr!("Votre nom", "Your name"),
@@ -2222,53 +2187,91 @@ impl NotesApp {
                 ));
             },
         );
-        match self.ws.settings.collab.connector {
-            ConnectorKind::Live => self.live_settings(ui, t, l),
-            ConnectorKind::None => {}
+        section(ui, crate::tr!("Partage", "Sharing"), t, l);
+        let how = if crate::space::current().server().is_some() {
+            crate::tr!(
+                "Cet espace est tenu par un serveur d'équipe : invitez avec le bouton « Inviter », en haut d'une page.",
+                "This space is held by a team server: invite with the “Invite” button, at the top of a page."
+            )
+        } else {
+            crate::tr!(
+                "Pour inviter : « Inviter », en haut d'une page du projet. Pour rejoindre quelqu'un : collez son lien dans « Rejoindre », dans le menu des espaces en bas de la barre latérale.",
+                "To invite: “Invite”, at the top of a page of the project. To join someone: paste their link in “Join”, in the spaces menu at the bottom of the sidebar."
+            )
+        };
+        ui.label(RichText::new(how).size(13.0).color(t.tertiary));
+        ui.label(
+            RichText::new(crate::tr!(
+                "Chaque bloc garde sa modification la plus récente ; ce qui est supprimé le reste chez tous.",
+                "Each block keeps its latest change; what is deleted stays deleted for everyone."
+            ))
+            .size(13.0)
+            .color(t.tertiary),
+        );
+        if crate::space::current().server().is_none()
+            && self.ws.settings.collab.connector == ConnectorKind::Live
+        {
+            self.live_settings(ui, t, l);
         }
     }
 
-    /// The real-time part: host here or join, the shared code, start/stop, who is connected.
+    /// The live sharing once set up: where it stands, stop or resume, the invitation link,
+    /// and who is connected.
     fn live_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        section(ui, crate::tr!("En direct", "Live"), t, l);
+        ui.add_space(8.0);
         let running = self.live.is_some();
-        let role = if self.ws.settings.collab.live_host {
-            0
-        } else {
-            1
-        };
+        let status = self.live.as_ref().map(|x| x.status());
+        let line = self.live_line();
+        let resumable = self.can_resume_live();
+        let mut toggle = false;
         row(
             ui,
-            crate::tr!("Rôle", "Role"),
-            crate::tr!(
-                "Une personne héberge (son ordinateur doit rester allumé), les autres la rejoignent.",
-                "One person hosts (their computer must stay on), the others join them."
-            ),
+            if running {
+                crate::tr!("En marche", "On")
+            } else {
+                crate::tr!("Arrêté", "Stopped")
+            },
+            &line,
             t,
             |ui| {
-                ui.add_enabled_ui(!running, |ui| {
-                    if let Some(i) = dropdown(
-                        ui,
-                        "live-role",
-                        &[
-                            crate::tr!("Héberger sur cet ordinateur", "Host on this computer"),
-                            crate::tr!("Rejoindre quelqu'un", "Join someone"),
-                        ],
-                        role,
-                        t,
-                        l,
-                    ) {
-                        self.ws.settings.collab.live_host = i == 0;
-                    }
-                });
+                let label = if running {
+                    crate::tr!("Arrêter", "Stop")
+                } else {
+                    crate::tr!("Reprendre", "Resume")
+                };
+                if (running || resumable) && button(ui, label, t, l).clicked() {
+                    toggle = true;
+                }
             },
         );
-        if self.ws.settings.collab.live_host {
-            let mut port = if self.ws.settings.collab.live_port == 0 {
-                crate::live::DEFAULT_PORT.to_string()
+        if toggle {
+            if running {
+                self.stop_live();
             } else {
-                self.ws.settings.collab.live_port.to_string()
-            };
+                self.start_live();
+            }
+        }
+        if let Some(s) = &status
+            && s.hosting
+        {
+            let address = s.address.clone();
+            row(
+                ui,
+                crate::tr!("Lien d'invitation", "Invitation link"),
+                crate::tr!(
+                    "Il donne accès à tous vos projets partagés, tant que cet ordinateur héberge.",
+                    "It gives access to all your shared projects, while this computer hosts."
+                ),
+                t,
+                |ui| {
+                    if button(ui, crate::tr!("Copier", "Copy"), t, l).clicked() {
+                        self.copy_live_invitation(&address);
+                    }
+                },
+            );
+        }
+        if self.ws.settings.collab.live_host {
+            let mut port = super::invite_ui::host_port(&self.ws.settings.collab).to_string();
             row(
                 ui,
                 crate::tr!("Port", "Port"),
@@ -2286,142 +2289,29 @@ impl NotesApp {
                     }
                 },
             );
-        } else {
+            let mut renew = false;
             row(
                 ui,
-                crate::tr!("Adresse de l'hôte", "Host's address"),
+                crate::tr!("Annuler les anciens liens", "Cancel the old links"),
                 crate::tr!(
-                    "Celle que l'hôte voit dans ses réglages, par exemple 192.168.1.20:7878.",
-                    "The one the host sees in their settings, e.g. 192.168.1.20:7878."
-                ),
-                t,
-                |_| {},
-            );
-            ui.add_enabled(
-                !running,
-                field(
-                    &mut self.ws.settings.collab.live_address,
-                    "192.168.1.20:7878",
-                    f32::INFINITY,
-                    t,
-                    l,
-                ),
-            );
-            ui.add_space(6.0);
-        }
-        row(
-            ui,
-            crate::tr!("Code d'accès", "Access code"),
-            crate::tr!(
-                "Le même pour tous ; sans lui, personne ne peut se connecter.",
-                "The same for everyone; without it, nobody can connect."
-            ),
-            t,
-            |ui| {
-                if !running
-                    && self.ws.settings.collab.live_host
-                    && ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(crate::tr!("Générer", "Generate")).size(13.0),
-                            )
-                            .frame_when_inactive(false),
-                        )
-                        .clicked()
-                {
-                    self.ws.settings.collab.live_code = crate::model::new_id()[..8].to_string();
-                }
-                ui.add_enabled(
-                    !running,
-                    field(
-                        &mut self.ws.settings.collab.live_code,
-                        crate::tr!("un code partagé", "a shared code"),
-                        160.0,
-                        t,
-                        l,
-                    ),
-                );
-            },
-        );
-        let status = self.live.as_ref().map(|x| x.status());
-        let desc = match &status {
-            None => crate::tr!("Arrêté.", "Stopped.").to_string(),
-            Some(s) if s.hosting => crate::trf!(
-                "Hébergé à l'adresse {} · {} personne(s) connectée(s)",
-                "Hosted at {} · {} person(s) connected",
-                s.address,
-                s.peers
-            ),
-            Some(s) if s.connected => crate::trf!("Connecté à {}", "Connected to {}", s.address),
-            Some(s) => crate::trf!(
-                "En attente de {} : {}",
-                "Waiting for {}: {}",
-                s.address,
-                s.error
-                    .clone()
-                    .unwrap_or_else(|| crate::tr!("connexion…", "connecting…").into())
-            ),
-        };
-        let mut toggle = false;
-        row(
-            ui,
-            if running {
-                crate::tr!("En marche", "On")
-            } else {
-                crate::tr!("Démarrer", "Start")
-            },
-            &desc,
-            t,
-            |ui| {
-                if button(
-                    ui,
-                    if running {
-                        crate::tr!("Arrêter", "Stop")
-                    } else {
-                        crate::tr!("Démarrer", "Start")
-                    },
-                    t,
-                    l,
-                )
-                .clicked()
-                {
-                    toggle = true;
-                }
-            },
-        );
-        if toggle {
-            if running {
-                self.stop_live();
-            } else {
-                self.start_live();
-            }
-        }
-        if let Some(s) = &status
-            && s.hosting
-        {
-            let addr = s.address.clone();
-            let code = self.ws.settings.collab.live_code.clone();
-            row(
-                ui,
-                crate::tr!("À donner aux autres", "To give to the others"),
-                &crate::trf!(
-                    "Adresse {addr} · code {code}",
-                    "Address {addr} · code {code}"
+                    "Change le code : les liens déjà envoyés ne marchent plus. À faire le partage arrêté.",
+                    "Changes the code: the links already sent stop working. To do while sharing is stopped."
                 ),
                 t,
                 |ui| {
-                    if button(ui, crate::tr!("Copier", "Copy"), t, l).clicked() {
-                        ui.ctx().copy_text(crate::trf!(
-                            "Adresse : {addr}\nCode : {code}",
-                            "Address: {addr}\nCode: {code}"
-                        ));
-                        self.ack(crate::tr!(
-                            "Adresse et code copiés.",
-                            "Address and code copied."
-                        ));
-                    }
+                    ui.add_enabled_ui(!running, |ui| {
+                        renew = button(ui, crate::tr!("Nouveau code", "New code"), t, l).clicked();
+                    });
                 },
             );
+            if renew {
+                self.ws.settings.collab.live_code = super::invite_ui::new_code();
+                self.dirty_since.get_or_insert_with(Instant::now);
+                self.ack(crate::tr!(
+                    "Nouveau code : les anciens liens ne marchent plus.",
+                    "New code: the old links no longer work."
+                ));
+            }
         }
         if !self.peers.is_empty() {
             section(ui, crate::tr!("Connectés", "Connected"), t, l);
@@ -2445,7 +2335,7 @@ impl NotesApp {
         }
         ui.add_space(8.0);
         ui.label(
-            RichText::new(crate::tr!("La connexion est chiffrée avec le code : sans lui, rien n'est lisible. Sur un même réseau (maison, bureau) cela marche tel quel. À distance, reliez vos ordinateurs avec un réseau privé (Tailscale, ZeroTier, WireGuard…) ou lancez « orchestra serveur » sur une machine à vous. Choisissez un code d'au moins 3 mots.", "The connection is encrypted with the code: without it, nothing can be read. On the same network (home, office) it works as is. From afar, link your computers with a private network (Tailscale, ZeroTier, WireGuard…) or run « orchestra serveur » on a machine of yours. Choose a code of at least 3 words."))
+            RichText::new(crate::tr!("La connexion est chiffrée avec le code que contient le lien : sans lui, rien n'est lisible. N'envoyez le lien qu'aux personnes invitées. Dans « Inviter », choisissez « Sur le même réseau » (maison, bureau : cela marche tel quel) ou « À distance » (il faut alors une adresse qui mène à cet ordinateur : réseau privé comme Tailscale, ZeroTier ou WireGuard, port redirigé ou tunnel TCP). Vous pouvez aussi lancer « orchestra serveur » sur une machine à vous.", "The connection is encrypted with the code the link holds: without it, nothing can be read. Send the link only to the people you invite. In “Invite”, choose “On the same network” (home, office: it works as is) or “Away” (then you need an address that leads to this computer: a private network such as Tailscale, ZeroTier or WireGuard, a forwarded port or a TCP tunnel). You can also run « orchestra serveur » on a machine of yours."))
                 .size(13.0)
                 .color(t.tertiary),
         );
