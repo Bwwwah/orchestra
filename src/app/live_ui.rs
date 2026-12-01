@@ -184,12 +184,7 @@ impl NotesApp {
                                 .server()
                                 .map(|(u, _)| u.to_string())
                                 .unwrap_or_default();
-                            let link = format!("{url}/?invitation={}", view.invite);
-                            self.ctx.copy_text(link);
-                            self.ack(crate::tr!(
-                                "Invitation copiée : envoyez-la à la personne (elle ne sert qu'une fois).",
-                                "Invitation copied: send it to the person (it works once)."
-                            ));
+                            self.copy_team_invitation(&url, &view.invite);
                         }
                         self.team_admin = Some(view);
                     }

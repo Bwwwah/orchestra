@@ -2213,6 +2213,7 @@ impl NotesApp {
         {
             self.live_settings(ui, t, l);
         }
+        self.server_settings(ui, t, l);
     }
 
     /// The live sharing once set up: where it stands, stop or resume, the invitation link,

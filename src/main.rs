@@ -302,7 +302,7 @@ fn absorb(ws: &mut model::Workspace, msg: live::LiveMsg) -> bool {
 /// `orchestra equipe …`: the team server and its settings (team.rs). Its space is kept in
 /// `<data folder>/serveur-equipe/`.
 fn run_team(args: &[String]) -> i32 {
-    let dir = store::data_dir().join("serveur-equipe");
+    let dir = team::server_dir();
     let db = match team::Db::open(&dir) {
         Ok(d) => d,
         Err(e) => {
@@ -507,8 +507,11 @@ fn run_team(args: &[String]) -> i32 {
                 "Sur Internet : derrière un proxy HTTPS (Caddy, Traefik…), invitations en wss://votre-domaine ; sinon, réseau privé (Tailscale, WireGuard…)."
             );
             drop(db);
-            match team::serve(&dir, port) {
-                Ok(()) => 0,
+            match team::start(&dir, port) {
+                Ok(server) => {
+                    server.wait();
+                    0
+                }
                 Err(e) => {
                     eprintln!("orchestra: impossible d'écouter sur le port {port} : {e}");
                     1

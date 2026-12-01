@@ -61,6 +61,17 @@ fn invite_address(c: &CollabSettings, local: &str) -> Option<String> {
     invite::remote_address(&c.live_remote_address, port)
 }
 
+/// The address a team invitation holds. `url`: where this computer reaches the space's
+/// server; `hosted`: the port it serves that space on itself, when it does. Then `url` only
+/// works here: the link gets this computer's address on the local network (`ip`), or the one
+/// typed for afar. None while that one is missing or unusable.
+fn team_invite_base(c: &CollabSettings, url: &str, hosted: Option<u16>, ip: &str) -> Option<String> {
+    match hosted {
+        Some(port) => invite_address(c, &format!("{ip}:{port}")).map(|a| format!("ws://{a}")),
+        None => Some(url.to_string()),
+    }
+}
+
 /// A new live code. Nobody types it (it travels in the link), so it can be long.
 pub(super) fn new_code() -> String {
     crate::identity::random_hex(16)
@@ -113,7 +124,12 @@ impl NotesApp {
                         super::style::ORANGE,
                     );
                 }
-                ui.add_enabled_ui(connected, |ui| {
+                // Served from here: the link needs an address that leads here.
+                let ready = match self.hosted_port() {
+                    Some(port) => self.where_choice(ui, port, false),
+                    None => true,
+                };
+                ui.add_enabled_ui(connected && ready, |ui| {
                     if primary(
                         ui,
                         crate::tr!("Copier une invitation", "Copy an invitation"),
@@ -253,7 +269,8 @@ impl NotesApp {
                     "Share and copy the invitation link"
                 )
             };
-            let ready = self.where_choice(ui);
+            let port = host_port(&self.ws.settings.collab);
+            let ready = self.where_choice(ui, port, true);
             ui.add_enabled_ui(ready, |ui| {
                 if primary(ui, label).clicked() {
                     self.invite_to_project(&pid);
@@ -311,10 +328,11 @@ impl NotesApp {
         });
     }
 
-    /// Same network or away: which address the link will hold. True once a link can be made.
-    fn where_choice(&mut self, ui: &mut egui::Ui) -> bool {
+    /// Same network or away: which address the link will hold, to reach `port` here. True
+    /// once a link can be made. `encrypted`: the live sharing is; the team server run here
+    /// isn't, so away it is only advised over a private network.
+    fn where_choice(&mut self, ui: &mut egui::Ui, port: u16, encrypted: bool) -> bool {
         let t = tone(ui.visuals().dark_mode);
-        let port = host_port(&self.ws.settings.collab);
         let c = &mut self.ws.settings.collab;
         let mut changed = false;
         ui.add_space(4.0);
@@ -337,14 +355,18 @@ impl NotesApp {
             }
         });
         if c.live_remote {
-            note(
-                ui,
+            let how = if encrypted {
                 crate::trf!(
                     "Il faut une adresse qui mène à cet ordinateur : son adresse Tailscale, ZeroTier ou WireGuard (la personne rejoint ce réseau privé), ou celle de votre box avec le port {port} redirigé ici, ou celle d'un tunnel TCP.",
                     "You need an address that leads to this computer: its Tailscale, ZeroTier or WireGuard address (the person joins that private network), or your router's with port {port} forwarded here, or a TCP tunnel's."
-                ),
-                t.tertiary,
-            );
+                )
+            } else {
+                crate::trf!(
+                    "Il faut l'adresse Tailscale, ZeroTier ou WireGuard de cet ordinateur (port {port}), et que la personne rejoigne ce réseau privé : ce serveur ne chiffre pas la connexion.",
+                    "You need this computer's Tailscale, ZeroTier or WireGuard address (port {port}), and the person must join that private network: this server doesn't encrypt the connection."
+                )
+            };
+            note(ui, how, t.tertiary);
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(&mut c.live_remote_address)
@@ -478,6 +500,24 @@ impl NotesApp {
         });
     }
 
+    /// Copy a team space's new invitation (`token`), its server reached from here at `url`.
+    pub(super) fn copy_team_invitation(&mut self, url: &str, token: &str) {
+        let c = &self.ws.settings.collab;
+        let Some(base) = team_invite_base(c, url, self.hosted_port(), &crate::live::local_ip())
+        else {
+            self.fail(crate::tr!(
+                "Lien non copié : dans « Inviter », indiquez l'adresse qui mène à cet ordinateur à distance, ou choisissez « Sur le même réseau ».",
+                "Link not copied: in “Invite”, enter the address that leads to this computer from afar, or choose “On the same network”."
+            ));
+            return;
+        };
+        self.ctx.copy_text(format!("{base}/?invitation={token}"));
+        self.ack(crate::tr!(
+            "Invitation copiée : envoyez-la à la personne (elle ne sert qu'une fois).",
+            "Invitation copied: send it to the person (it works once)."
+        ));
+    }
+
     /// Join what a pasted link invites to: a team server becomes a space of its own; a live
     /// invitation is joined from « Mon espace ».
     pub(super) fn join_invitation(&mut self, invitation: Invitation) {
@@ -545,6 +585,33 @@ mod tests {
             c.live_remote_address = typed.into();
             assert_eq!(invite_address(&c, local), None, "{typed}");
         }
+    }
+
+    #[test]
+    fn a_team_link_never_holds_the_address_only_the_host_reaches() {
+        let mut c = CollabSettings::default();
+        let own = "ws://127.0.0.1:7879";
+        let base = |c: &CollabSettings, url, hosted| team_invite_base(c, url, hosted, "192.168.1.20");
+        assert_eq!(
+            base(&c, own, Some(7879)).as_deref(),
+            Some("ws://192.168.1.20:7879")
+        );
+        // Someone else's server: its address as it is.
+        assert_eq!(
+            base(&c, "wss://equipe.example", None).as_deref(),
+            Some("wss://equipe.example")
+        );
+        c.live_remote = true;
+        assert_eq!(base(&c, own, Some(7879)), None);
+        c.live_remote_address = "100.101.102.103".into();
+        let link = base(&c, own, Some(7879)).unwrap();
+        assert_eq!(link, "ws://100.101.102.103:7879");
+        // What the other pastes reads as a team invitation.
+        let token = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            crate::team::parse_invitation(&format!("{link}/?invitation={token}")),
+            Some((link, token.into()))
+        );
     }
 
     #[test]

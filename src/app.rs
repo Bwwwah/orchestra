@@ -117,6 +117,8 @@ pub struct NotesApp {
     /// A team space's administration window: open, and the server's last answer.
     admin_open: bool,
     team_admin: Option<crate::team::AdminView>,
+    /// The team space's server, while the app runs it (host_ui.rs).
+    server: Option<crate::team::Server>,
     tabs: Vec<Tab>,
     active_tab: usize,
     closed_tabs: Vec<Tab>,
@@ -264,6 +266,7 @@ impl NotesApp {
             live_caret: None,
             admin_open: false,
             team_admin: None,
+            server: None,
             tabs: vec![],
             active_tab: 0,
             closed_tabs: vec![],
@@ -459,6 +462,10 @@ impl NotesApp {
         if app.ws.settings.collab.connector == ConnectorKind::Live && app.ws.settings.collab.live_on
         {
             app.start_live();
+        }
+        // The team space's server run from here, if it was on.
+        if app.ws.settings.collab.server_on {
+            app.start_server();
         }
         // A team space: its server.
         app.start_team();
@@ -3233,6 +3240,7 @@ mod comments_ui;
 mod conductor;
 mod craft_ui;
 mod first_run;
+mod host_ui;
 mod invite_ui;
 mod live_ui;
 mod members_ui;

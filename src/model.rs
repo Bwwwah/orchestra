@@ -480,6 +480,15 @@ pub struct CollabSettings {
     /// Live was switched on (it starts again with the app).
     #[serde(default)]
     pub live_on: bool,
+    /// This computer runs the team space's server from the app (it starts again with it).
+    #[serde(default)]
+    pub server_on: bool,
+    /// That server's port (0: `team::DEFAULT_PORT`).
+    #[serde(default)]
+    pub server_port: u16,
+    /// The space of this computer's list that is a copy of that server's.
+    #[serde(default)]
+    pub server_space: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
