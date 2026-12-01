@@ -1202,6 +1202,7 @@ impl NotesApp {
                             .iter()
                             .find(|r| r.report.as_deref() == Some(cur.as_str()))
                             .map(|r| r.id.clone());
+                        let small_tasks = self.ws.settings.small_tasks_choice();
                         let page = self.ws.page_mut(&cur).unwrap();
                         let header_key = egui::Id::unique(("page-header", &page.id));
                         let header_hovered = ui
@@ -1345,6 +1346,7 @@ impl NotesApp {
                                         can_launch,
                                         peers,
                                         vers: &mut self.versions,
+                                        small_tasks,
                                         launchers,
                                         title: page_title.clone(),
                                         ai: &mut self.ai,

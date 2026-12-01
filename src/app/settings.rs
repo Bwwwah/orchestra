@@ -1765,8 +1765,8 @@ impl NotesApp {
             ui,
             crate::tr!("IA pour les petites tâches", "AI for small tasks"),
             crate::tr!(
-                "Pour les messages de commit, les notes de version et le découpage d'un texte en tâches. Automatique : Orchestra choisit parmi les IA trouvées sur cet ordinateur.",
-                "For commit messages, release notes and splitting a text into tasks. Automatic: Orchestra picks among the AIs found on this computer."
+                "Pour les messages de commit, les notes de version et le découpage d'un texte en tâches ; passe avant le modèle choisi plus haut pour ce découpage. Automatique : Orchestra choisit parmi les IA trouvées sur cet ordinateur. Une IA choisie mais absente : une autre répond.",
+                "For commit messages, release notes and splitting a text into tasks; for that splitting, it goes before the model chosen above. Automatic: Orchestra picks among the AIs found on this computer. A chosen AI that isn't there: another one answers."
             ),
             t,
             |ui| picked = dropdown(ui, "small-tasks-ai", &labels, current, t, l),

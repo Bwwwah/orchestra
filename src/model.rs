@@ -552,6 +552,21 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The agent chosen for the small tasks (commit messages, release notes, splitting a
+    /// text into tasks); None: automatic, or a choice this version doesn't know.
+    pub fn small_tasks_choice(&self) -> Option<crate::sessions::Tool> {
+        crate::sessions::Tool::from_name(&self.small_tasks_ai)
+    }
+
+    /// The agent to ask for a small task: the person's choice, else `prefer` (the caller's
+    /// own, such as the agent that worked on the project last). Not installed: the next one.
+    pub fn small_tasks_agent(
+        &self,
+        prefer: Option<crate::sessions::Tool>,
+    ) -> Option<crate::sessions::Tool> {
+        self.small_tasks_choice().or(prefer)
+    }
+
     /// This AI (its `setup::Ai::key`) runs with an API key rather than the subscription.
     pub fn api_mode(&self, ai_key: &str) -> bool {
         self.ai_api.iter().any(|k| k == ai_key)

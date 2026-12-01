@@ -295,15 +295,24 @@ impl NotesApp {
                         continue;
                     }
                     let choice = self.ws.settings.text_model.clone();
+                    // Splitting a text is a small task: the agent chosen for those goes
+                    // before the text model, which then isn't even made.
+                    let s = &self.ws.settings;
+                    let no_model = text.is_some() && s.small_tasks_choice().is_some();
+                    let split_prefer = s.small_tasks_agent(prefer);
                     let known = self.known_of(&page_id);
                     let slot = spawn(ctx, move || {
                         // Made here: reading its key may take a moment.
-                        let model = OpenAi::chosen(&choice);
+                        let model = if no_model { None } else { OpenAi::chosen(&choice) };
                         let model = model.as_ref();
                         match text {
-                            Some(t) => {
-                                crate::sync::text_to_tasks(&folder, &t, &images, prefer, model)
-                            }
+                            Some(t) => crate::sync::text_to_tasks(
+                                &folder,
+                                &t,
+                                &images,
+                                split_prefer,
+                                model,
+                            ),
                             None => {
                                 crate::sync::ask_tasks(&folder, &existing, prefer, model, &known)
                             }

@@ -27,6 +27,11 @@ pub enum Tool {
 }
 
 impl Tool {
+    /// The agent named `name` (see `name`); None for any other.
+    pub fn from_name(name: &str) -> Option<Tool> {
+        [Tool::ClaudeCode, Tool::Codex].into_iter().find(|t| t.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Tool::ClaudeCode => "claude-code",
