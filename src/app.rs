@@ -2379,6 +2379,12 @@ fn blocks_view(
         .filter(|(p, _)| *p == page_id)
         .map(|(_, c)| c)
         .unwrap_or_default();
+    // Whose caret to bring into view, after a click on their face. Asked once: a caret gone
+    // meanwhile must not move the view later.
+    let jump_to: Option<String> = ui
+        .data_mut(|d| d.remove_temp::<(String, String)>(live_ui::jump_key()))
+        .filter(|(p, _)| *p == page_id)
+        .map(|(_, name)| name);
     ui.spacing_mut().item_spacing.y = 6.0;
     for i in 0..n {
         let prev_id = if i > 0 {
@@ -2737,6 +2743,9 @@ fn blocks_view(
                     (r, name.as_str())
                 })
                 .collect();
+            if let Some((r, _)) = theirs.iter().find(|c| Some(c.1) == jump_to.as_deref()) {
+                live_ui::scroll_to_caret(ui, *r);
+            }
             live_ui::remote_carets(ui, &theirs, ui.visuals().panel_fill);
             let resp = out.response.response.clone();
             // Screen readers announce the block's type ("Titre 1", "Liste de tâches"...).

@@ -1350,7 +1350,10 @@ impl NotesApp {
                 // Faces of the people looking at this page right now.
                 if !here.is_empty() {
                     ui.add_space(6.0);
-                    live_ui::faces(ui, &here, ui.visuals().panel_fill);
+                    let bg = ui.visuals().panel_fill;
+                    if let Some(name) = live_ui::clickable_faces(ui, &here, bg) {
+                        self.jump_to_peer(cur, &name);
+                    }
                 }
             });
         });

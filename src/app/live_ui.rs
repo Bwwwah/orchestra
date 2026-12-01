@@ -30,6 +30,29 @@ pub fn my_caret_key() -> egui::Id {
     egui::Id::unique("my-caret")
 }
 
+/// A click on someone's face asks the view to go where they write: (page, name). Set by
+/// `jump_to_peer`, used up by `blocks_view` in the same frame.
+pub fn jump_key() -> egui::Id {
+    egui::Id::unique("jump-to-caret")
+}
+
+/// Where someone writes on `page`: (block, character). None when they are on another page,
+/// out of the text, or in a block that hasn't arrived here.
+fn writing_place(page: &Page, peer: &Peer) -> Option<(String, usize)> {
+    if peer.page.as_deref() != Some(page.id.as_str()) {
+        return None;
+    }
+    let bid = peer.block.as_ref()?;
+    let b = page.blocks.iter().find(|b| &b.id == bid)?;
+    let at = crate::crdt::caret_pos(b, peer.caret.as_ref()?)?;
+    Some((bid.clone(), at))
+}
+
+/// Brings the view to `caret`, in the middle when the page is long enough.
+pub fn scroll_to_caret(ui: &egui::Ui, caret: egui::Rect) {
+    ui.scroll_to_rect(caret, Some(egui::Align::Center));
+}
+
 /// A stable colour per name, from the tag palette.
 pub fn peer_color(name: &str) -> Color32 {
     const COLORS: [[u8; 3]; 8] = [
@@ -280,8 +303,7 @@ impl NotesApp {
                     if self.ws.accept_chat(msgs) > 0 {
                         merged_any = true;
                         if let Some(me) = self.mention_me() {
-                            self.ws
-                                .notify_chat_mentions(&new, &me, &self.inbox_removed);
+                            self.ws.notify_chat_mentions(&new, &me, &self.inbox_removed);
                         }
                     }
                 }
@@ -366,8 +388,9 @@ impl NotesApp {
             None
         };
         // A team space: where this person's caret is, as a place the others can follow.
-        let mine: Option<(String, String, usize)> =
-            self.ctx.data_mut(|d| d.remove_temp(live_ui::my_caret_key()));
+        let mine: Option<(String, String, usize)> = self
+            .ctx
+            .data_mut(|d| d.remove_temp(live_ui::my_caret_key()));
         let caret_now = mine
             .filter(|(p, _, _)| self.ws.whole_shared && Some(p) == here.as_ref())
             .map(|(_, b, at)| (b, at));
@@ -423,12 +446,9 @@ impl NotesApp {
             .map(|page| {
                 self.peers
                     .iter()
-                    .filter(|(_, p)| p.page.as_deref() == Some(page.id.as_str()))
                     .filter_map(|(name, p)| {
-                        let bid = p.block.as_ref()?;
-                        let b = page.blocks.iter().find(|b| &b.id == bid)?;
-                        let at = crate::crdt::caret_pos(b, p.caret.as_ref()?)?;
-                        Some((bid.clone(), at, name.clone()))
+                        let (bid, at) = writing_place(page, p)?;
+                        Some((bid, at, name.clone()))
                     })
                     .collect()
             })
@@ -549,6 +569,32 @@ impl NotesApp {
         v
     }
 
+    /// A click on the face of `name`, in the bar of `page`: bring the view to where they
+    /// write, or say why it can't.
+    pub(super) fn jump_to_peer(&mut self, page: &str, name: &str) {
+        let known = self
+            .ws
+            .page(page)
+            .zip(self.peers.get(name))
+            .and_then(|(page, peer)| writing_place(page, peer))
+            .is_some();
+        if known {
+            let ask = (page.to_string(), name.to_string());
+            self.ctx.data_mut(|d| d.insert_temp(jump_key(), ask));
+        } else if self.ws.whole_shared {
+            self.ack(crate::trf!(
+                "{name} n'écrit pas dans le texte de cette page pour le moment.",
+                "{name} isn't writing in this page's text right now."
+            ));
+        } else {
+            // Carets are only sent in a team space (see `live_tick`).
+            self.ack(crate::tr!(
+                "L'endroit où un membre écrit n'est connu que dans un espace d'équipe.",
+                "Where a member writes is only known in a team space."
+            ));
+        }
+    }
+
     /// Small round faces of the people looking at `page`, for the page bar.
     pub(super) fn peers_on(&self, page: &str) -> Vec<String> {
         self.peers
@@ -574,11 +620,28 @@ fn face_slots(n: usize) -> (usize, usize) {
 /// Draw overlapping round faces with initials, each with its name when the pointer is on
 /// it. Too many people: the last circle counts the others and names them.
 pub fn faces(ui: &mut egui::Ui, names: &[String], bg: Color32) {
+    // Hover only: a click goes to whatever the row sits on (a project's card).
+    face_row(ui, names, bg, egui::Sense::hover());
+}
+
+/// The same row where a face can be clicked: gives the name of the one just clicked (the
+/// « +3 » circle stands for several people and gives none).
+pub fn clickable_faces(ui: &mut egui::Ui, names: &[String], bg: Color32) -> Option<String> {
+    face_row(ui, names, bg, egui::Sense::click())
+}
+
+fn face_row(
+    ui: &mut egui::Ui,
+    names: &[String],
+    bg: Color32,
+    sense: egui::Sense,
+) -> Option<String> {
     let (shown, others) = face_slots(names.len());
     let n = shown + usize::from(others > 0);
     if n == 0 {
-        return;
+        return None;
     }
+    let mut clicked = None;
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(24.0 + (n as f32 - 1.0) * 16.0, 28.0),
         egui::Sense::hover(),
@@ -604,9 +667,23 @@ pub fn faces(ui: &mut egui::Ui, names: &[String], bg: Color32) {
             Color32::WHITE,
         );
         let area = egui::Rect::from_center_size(c, egui::Vec2::splat(24.0));
-        ui.interact(area, resp.id.with(i), egui::Sense::hover())
-            .on_hover_text(tip);
+        let person = names.get(i).filter(|_| i < shown);
+        // « +3 » takes the click too, and does nothing: left to hover only, egui would give
+        // it to the face next to it.
+        let mut face = ui.interact(area, resp.id.with(i), sense);
+        if let Some(name) = person.filter(|_| sense.senses_click()) {
+            face = face.on_hover_cursor(egui::CursorIcon::PointingHand);
+            // For a screen reader: a painted face says nothing by itself.
+            face.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name)
+            });
+            if face.clicked() {
+                clicked = Some(name.clone());
+            }
+        }
+        face.on_hover_text(tip);
     }
+    clicked
 }
 
 /// The first letter of a name, as a capital: what a face or a bubble shows.
@@ -766,6 +843,126 @@ mod tests {
         let seen = texts_over_a_face(&["Ana", "Bruno", "Chloé", "David", "Emma", "Farid"], 4);
         assert!(seen.iter().any(|t| t == "+2"), "{seen:?}");
         assert!(seen.iter().any(|t| t == "Emma, Farid"), "{seen:?}");
+    }
+
+    /// Who a click on the circle number `circle` of a clickable row gives.
+    fn clicked_on_a_face(names: &[&str], circle: usize) -> Vec<String> {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let mut row = egui::Pos2::ZERO;
+        texts_drawn(egui::Pos2::ZERO, |ui| row = ui.cursor().min);
+        let at = row + egui::vec2(12.0 + circle as f32 * 16.0, 14.0);
+        let ctx = egui::Context::default();
+        crate::app::setup_fonts(&ctx);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frames = [
+            vec![],
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+            vec![],
+        ];
+        let mut clicked = vec![];
+        for (n, events) in frames.into_iter().enumerate() {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                time: Some(n as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                clicked.extend(clickable_faces(ui, &names, Color32::BLACK));
+            });
+            out.textures_delta.clear();
+        }
+        clicked
+    }
+
+    #[test]
+    fn a_click_on_a_face_gives_its_person() {
+        assert_eq!(clicked_on_a_face(&["Ana", "Bruno"], 1), ["Bruno"]);
+        // « +2 » stands for two people: it leads nowhere.
+        let six = ["Ana", "Bruno", "Chloé", "David", "Emma", "Farid"];
+        assert!(clicked_on_a_face(&six, 4).is_empty());
+    }
+
+    #[test]
+    fn the_view_goes_to_a_caret_further_down() {
+        let ctx = egui::Context::default();
+        let (mut offset, mut top) = (0.0, 0.0);
+        for frame in 0..60 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                time: Some(frame as f64 * 0.1),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let shown = egui::ScrollArea::vertical().show(ui, |ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(300.0, 2000.0), egui::Sense::hover());
+                    // Asked once, as after a click.
+                    if frame == 1 {
+                        scroll_to_caret(ui, caret(100.0, rect.top() + 1000.0));
+                    }
+                    top = rect.top();
+                });
+                offset = shown.state.offset().y;
+            });
+            out.textures_delta.clear();
+        }
+        // The caret, 1000 down the page, is now around the middle of the 300 high view.
+        let on_screen = top + 1010.0;
+        assert!(offset > 700.0, "{offset}");
+        assert!((100.0..200.0).contains(&on_screen), "{on_screen}");
+    }
+
+    #[test]
+    fn a_member_writes_only_where_their_caret_is_known() {
+        let mut b = Block::new(crate::model::BlockKind::Paragraph, "Le plan de la semaine.");
+        crate::crdt::reconcile(&mut b);
+        let mut page = Page::new("Plan", None);
+        page.blocks = vec![b.clone()];
+        let peer = Peer {
+            page: Some(page.id.clone()),
+            seen: Instant::now(),
+            project: None,
+            ai: false,
+            block: Some(b.id.clone()),
+            caret: crate::crdt::caret_mark(&b, 14),
+        };
+        assert_eq!(writing_place(&page, &peer), Some((b.id.clone(), 14)));
+        // Elsewhere, out of the text, or in a block not here yet: nowhere to go.
+        let elsewhere = Peer {
+            page: Some("autre".into()),
+            block: peer.block.clone(),
+            caret: peer.caret.clone(),
+            project: None,
+            ..peer
+        };
+        assert_eq!(writing_place(&page, &elsewhere), None);
+        let out_of_the_text = Peer {
+            page: Some(page.id.clone()),
+            block: None,
+            caret: None,
+            ..elsewhere
+        };
+        assert_eq!(writing_place(&page, &out_of_the_text), None);
+        let unknown_block = Peer {
+            block: Some("pas-encore-là".into()),
+            caret: crate::crdt::caret_mark(&b, 14),
+            ..out_of_the_text
+        };
+        assert_eq!(writing_place(&page, &unknown_block), None);
     }
 
     #[test]
