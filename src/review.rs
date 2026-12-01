@@ -27,17 +27,30 @@ pub struct Review {
     pub verdict: Verdict,
     /// The AI that reviewed.
     pub reviewer: String,
+    /// The author reviewed its own work: no other AI was installed or could answer.
+    pub own_work: bool,
     pub text: String,
 }
 
-/// The AI to review work written by `author` (a `Tool::name`): one installed that isn't the
-/// author. None when the author is the only one. Among several, the one that suits the project's
-/// language best (see `preference`) comes first.
-pub fn reviewer_for(author: &str, installed: &[Tool], language: Option<&str>) -> Option<Tool> {
+/// Whether `tool` wrote the work: `author` is the run's `tool`, its label (« Claude Code »),
+/// or its name (« claude-code »).
+fn is_author(tool: Tool, author: &str) -> bool {
+    tool.name() == author || tool.label() == author
+}
+
+/// The AIs to ask, in order, to review work written by `author`: the installed ones that
+/// aren't the author, the one that suits the project's language best first (see
+/// `preference`); then, as a last resort when none of them could answer, the author itself.
+pub fn reviewers(author: &str, installed: &[Tool], language: Option<&str>) -> Vec<Tool> {
     let order = preference(language);
-    let mut others: Vec<Tool> = installed.iter().copied().filter(|t| t.name() != author).collect();
-    others.sort_by_key(|t| order.iter().position(|o| o == t).unwrap_or(order.len()));
-    others.first().copied()
+    let mut all: Vec<Tool> = installed.to_vec();
+    all.sort_by_key(|t| {
+        (
+            is_author(*t, author),
+            order.iter().position(|o| o == t).unwrap_or(order.len()),
+        )
+    });
+    all
 }
 
 /// The project's main language, from the build file at the root of `dir`.
@@ -121,6 +134,12 @@ pub fn report_section(rv: &Review) -> String {
         "## Review by {}\n\n**Verdict**: {verdict}\n",
         rv.reviewer
     );
+    if rv.own_work {
+        s.push_str(crate::tr!(
+            "\n*Relue par l'IA qui l'a écrite : aucune autre n'était disponible.*\n",
+            "\n*Reviewed by the AI that wrote it: no other one was available.*\n"
+        ));
+    }
     if !rv.text.trim().is_empty() {
         s.push('\n');
         s.push_str(rv.text.trim());
@@ -129,35 +148,41 @@ pub fn report_section(rv: &Review) -> String {
     s
 }
 
-/// Have the branch of `r` read by another AI than the one that wrote it. Err: no other AI
-/// installed, or it failed: the merge then goes on without a review.
+/// Have the branch of `r` read by another AI than the one that wrote it, each in the order of
+/// `reviewers` until one answers; the author only when no other could. Err: no AI installed,
+/// or none answered: the merge then goes on without a review.
 pub fn review_run(r: &crate::model::RunRecord) -> Result<Review, String> {
     let path = crate::sync::shell_path();
     let installed: Vec<Tool> = crate::sync::detect(&path).iter().map(|a| a.tool).collect();
-    let tool = reviewer_for(
+    let order = reviewers(
         &r.tool,
         &installed,
         project_language(std::path::Path::new(&r.worktree)),
-    ).ok_or(crate::tr!(
-        "aucune autre IA installée pour relire",
-        "no other AI installed to review"
-    ))?;
+    );
     let range = crate::auto::review_range(r)?;
-    let (reply, used) = crate::sync::ask_with_images(
-        &r.worktree,
-        prompt(&range, &r.title),
-        TOOLS,
-        MAX_TURNS,
-        Some(tool),
-        &[],
-        crate::sync::Weight::Full,
-    )?;
-    let (verdict, text) = parse(&reply);
-    Ok(Review {
-        verdict,
-        reviewer: used.name().to_string(),
-        text: crate::richtext::clean(&text, 4000),
-    })
+    let mut last = crate::tr!("aucune IA installée pour relire", "no AI installed to review").to_string();
+    for tool in order {
+        match crate::sync::ask_only(
+            &r.worktree,
+            prompt(&range, &r.title),
+            TOOLS,
+            MAX_TURNS,
+            tool,
+            crate::sync::Weight::Full,
+        ) {
+            Ok(reply) => {
+                let (verdict, text) = parse(&reply);
+                return Ok(Review {
+                    verdict,
+                    reviewer: tool.name().to_string(),
+                    own_work: is_author(tool, &r.tool),
+                    text: crate::richtext::clean(&text, 4000),
+                });
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 #[cfg(test)]
@@ -165,11 +190,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_reviewer_is_never_the_author() {
+    fn the_author_reviews_only_as_a_last_resort() {
         let both = [Tool::ClaudeCode, Tool::Codex];
-        assert_eq!(reviewer_for("claude-code", &both, None), Some(Tool::Codex));
-        assert_eq!(reviewer_for("codex", &both, Some("rust")), Some(Tool::ClaudeCode));
-        assert_eq!(reviewer_for("claude-code", &[Tool::ClaudeCode], None), None);
+        assert_eq!(reviewers("claude-code", &both, None), [Tool::Codex, Tool::ClaudeCode]);
+        assert_eq!(reviewers("codex", &both, Some("rust")), [Tool::ClaudeCode, Tool::Codex]);
+        // A run records its AI by its label: still the author.
+        assert_eq!(reviewers("Claude Code", &both, None), [Tool::Codex, Tool::ClaudeCode]);
+        assert_eq!(reviewers("Codex", &both, Some("rust")), [Tool::ClaudeCode, Tool::Codex]);
+        // Nothing else installed: the author itself.
+        assert_eq!(reviewers("Claude Code", &[Tool::ClaudeCode], None), [Tool::ClaudeCode]);
+        assert!(reviewers("Claude Code", &[], None).is_empty());
     }
 
     #[test]
@@ -209,9 +239,18 @@ mod tests {
         let s = report_section(&Review {
             verdict: Verdict::Blocking,
             reviewer: "codex".into(),
+            own_work: false,
             text: "src/a.rs : panique.".into(),
         });
         assert!(s.contains("codex"));
+        assert!(!s.contains("aucune autre"));
+        let own = report_section(&Review {
+            verdict: Verdict::Approved,
+            reviewer: "claude-code".into(),
+            own_work: true,
+            text: String::new(),
+        });
+        assert!(own.contains("aucune autre n'était disponible") || own.contains("no other one was available"));
         assert!(s.contains("src/a.rs : panique."));
         assert!(s.starts_with("## "));
     }
