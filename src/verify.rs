@@ -1,6 +1,7 @@
 //! The project's own build and tests, run by Orchestra when an AI of an autonomous session
 //! says a step is done, before the step is marked so: what the AI says it checked isn't
-//! enough.
+//! enough. Before a session's branch is merged, the whole suite runs once more on it
+//! (`before_merge`).
 //!
 //! The commands are a fixed list, chosen from the files at the root of the session's copy:
 //! nothing the AI or a page writes becomes a command line. The one exception is made harmless:
@@ -576,6 +577,54 @@ fn without_colours(text: &str) -> String {
     out
 }
 
+/// The whole suite on the work about to be merged (`plan`, not narrowed), run on the thread
+/// that merges it. Err: don't merge, and why: a command failed or didn't end in time, or
+/// `cancel` stopped the run before its end. What can't be run (a program not found,
+/// JavaScript dependencies missing) holds no merge back. The outcome goes to the report.
+pub fn before_merge(
+    dir: &Path,
+    plan: &Plan,
+    path: &str,
+    cancel: &AtomicBool,
+) -> (Outcome, Result<(), String>) {
+    let waiting = AtomicBool::new(false);
+    let queue = Queue::new(MAX_QUEUE, &waiting);
+    let outcome = run(dir, plan, path, LIMIT, queue, cancel);
+    let gate = if cancel.load(Ordering::Relaxed) {
+        Err(crate::tr!(
+            "suite complète interrompue avant la fin : rien n'a été fusionné",
+            "full suite cut short: nothing was merged"
+        )
+        .to_string())
+    } else if outcome.failed.is_some() {
+        Err(crate::trf!(
+            "suite complète avant la fusion, {} ; rien n'a été fusionné (sortie dans le rapport de la session)",
+            "full suite before the merge, {}; nothing was merged (output in the session's report)",
+            outcome.line()
+        ))
+    } else {
+        Ok(())
+    };
+    (outcome, gate)
+}
+
+/// The section added to the session's report: how the suite run before the merge went, with
+/// the end of a failed command's output.
+pub fn merge_section(o: &Outcome) -> String {
+    let mut s = crate::trf!(
+        "## Suite complète avant la fusion\n\n{}\n",
+        "## Full suite before the merge\n\n{}\n",
+        o.line()
+    );
+    if let Some(f) = &o.failed
+        && !f.output.is_empty()
+    {
+        // The output is only quoted: none of its lines closes the block.
+        s.push_str(&format!("\n```\n{}\n```\n", f.output.replace("```", "'''")));
+    }
+    s
+}
+
 /// The checks running on their own thread; dropping it stops them.
 pub struct Job {
     done: Receiver<Outcome>,
@@ -913,6 +962,33 @@ mod tests {
         );
         assert!(o.failed.unwrap().timed_out);
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_failure_or_a_cut_holds_a_merge_back() {
+        let dir = folder(&[]);
+        let gate = |checks: Vec<Check>, cancelled: bool| {
+            let plan = Plan {
+                checks,
+                ..Default::default()
+            };
+            let cancel = AtomicBool::new(cancelled);
+            before_merge(&dir, &plan, "/bin:/usr/bin", &cancel)
+        };
+        let (o, passed) = gate(vec![sh(&["-c", "true"])], false);
+        assert!(passed.is_ok());
+        assert!(merge_section(&o).contains("sh -c true"));
+        assert!(!merge_section(&o).contains("```"));
+        // What can't be run holds nothing back.
+        let missing = vec![Check::new("orchestra-no-such-program", &[])];
+        assert!(gate(missing, false).1.is_ok());
+        let (o, failed) = gate(vec![sh(&["-c", "echo '```broken'; exit 1"])], false);
+        assert!(failed.unwrap_err().contains("exit 1"));
+        assert!(merge_section(&o).ends_with("\n```\n'''broken\n```\n"));
+        // Cut short, even before any command: nothing says the work is sound.
+        assert!(gate(vec![sh(&["-c", "true"])], true).1.is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]

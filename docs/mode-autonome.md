@@ -51,6 +51,16 @@ qui existait avant la session compte aussi.
   passent sur la ligne de commande que s'ils sont des identifiants Rust. La consigne de la
   session demande à l'IA de faire de même. Un module cassé par un changement fait ailleurs
   peut donc passer inaperçu à ce stade. Les autres langages lancent toujours toute leur suite.
+- **Avant la fusion d'une session, la suite complète** : au clic sur « Fusionner » comme à la
+  fusion automatique « sur main », Orchestra enregistre ce qui ne l'était pas, puis lance dans
+  la copie la compilation et tous les tests (`verify::before_merge`), avant la relecture
+  croisée. Au premier échec, **rien n'est fusionné** : la copie et sa branche restent, la
+  boîte de réception le dit et la sortie est ajoutée au rapport. Un échec qui existait avant
+  la session compte aussi : corrigez-le, ou fusionnez à la main. Ce que les tests écrivent
+  dans la copie n'est pas fusionné. Quitter Orchestra arrête les tests sans rien fusionner.
+  C'est la branche de la session qui est testée, pas son mélange avec ce que `main` a reçu
+  entre-temps. Une session gardée sur `dev` n'est pas fusionnée : la suite complète n'y est
+  pas lancée.
 - Ces commandes exécutent le code du projet **avec vos droits, hors de tout bac à sable**,
   comme ce que Claude Code et Mistral Vibe ont déjà le droit de lancer. Après Codex ou
   Antigravity, qui travaillent en bac à sable, Orchestra ne lance rien et le rapport le dit.

@@ -277,6 +277,12 @@ struct CopyJob {
     done: std::sync::mpsc::Receiver<Result<String, String>>,
     /// The cross review's opinion, set by the thread when there was one.
     review: std::sync::Arc<std::sync::Mutex<Option<crate::review::Review>>>,
+    /// The session's copy: never freed while its merge, or the tests before it, run.
+    worktree: String,
+    /// How the full suite run before a merge went, set by the thread when it ran.
+    tests: std::sync::Arc<std::sync::Mutex<Option<crate::verify::Outcome>>>,
+    /// Stops those tests (the app quits): nothing is then merged.
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The figures of one agent's subscription, as last read.

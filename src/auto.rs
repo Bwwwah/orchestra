@@ -1989,10 +1989,47 @@ fn conflict_message(files: &[String], into: &str) -> String {
     )
 }
 
-/// Bring the session's work into the branch checked out in the project's folder.
+/// Bring the session's work into the branch checked out in the project's folder: both
+/// halves of a merge at once, without the checks the app runs between them.
+#[cfg(test)]
 pub fn merge(r: &crate::model::RunRecord) -> Result<String, String> {
+    ready_to_merge(r, false)?;
+    merge_ready(r, false)
+}
+
+/// The same, only when the project's folder is on its main branch (main or master): what
+/// the app does by itself, where the person allowed commits on main, not elsewhere.
+#[cfg(test)]
+pub fn merge_into_main(r: &crate::model::RunRecord) -> Result<String, String> {
+    ready_to_merge(r, true)?;
+    merge_ready(r, true)
+}
+
+/// Err: the project's folder isn't on main or master.
+fn folder_on_main(r: &crate::model::RunRecord) -> Result<(), String> {
+    let into = git(&PathBuf::from(&r.root), &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if into != "main" && into != "master" {
+        return Err(crate::trf!(
+            "le dossier du projet est sur « {into} », pas sur main : fusion laissée à faire à la main",
+            "the project's folder is on « {into} », not main: merge left to do by hand"
+        ));
+    }
+    Ok(())
+}
+
+/// What comes before a merge, and before the checks run on what is about to be merged: the
+/// work left unsaved in the copy is committed (what those checks then write there isn't),
+/// and a merge that couldn't go through is refused right away. `only_main`: see
+/// `merge_into_main`. The project's folder isn't touched.
+pub fn ready_to_merge(r: &crate::model::RunRecord, only_main: bool) -> Result<(), String> {
     if in_place(r) {
-        return Ok(in_place_note().into());
+        return Ok(());
+    }
+    if only_main {
+        folder_on_main(r)?;
     }
     let wt = PathBuf::from(&r.worktree);
     if wt.is_dir()
@@ -2020,13 +2057,33 @@ pub fn merge(r: &crate::model::RunRecord) -> Result<String, String> {
         .unwrap_or_default()
         .trim()
         .to_string();
-    // Files changed on both sides, found before touching the folder: said by name, and the
-    // folder left as it is (a git too old to tell lets the merge try, as before).
-    if let Ok(files) = conflicts_between(&rd, &into, &r.branch)
-        && !files.is_empty()
-    {
-        return Err(conflict_message(&files, &into));
+    no_conflicts(&rd, &into, &r.branch)
+}
+
+/// Files changed on both sides, found before touching the folder: said by name, and the
+/// folder left as it is (a git too old to tell lets the merge try).
+fn no_conflicts(rd: &Path, into: &str, branch: &str) -> Result<(), String> {
+    match conflicts_between(rd, into, branch) {
+        Ok(files) if !files.is_empty() => Err(conflict_message(&files, into)),
+        _ => Ok(()),
     }
+}
+
+/// The merge itself, once `ready_to_merge` passed. What it checked about the project's
+/// folder is looked at again: the folder may have moved on while the work was checked.
+pub fn merge_ready(r: &crate::model::RunRecord, only_main: bool) -> Result<String, String> {
+    if in_place(r) {
+        return Ok(in_place_note().into());
+    }
+    if only_main {
+        folder_on_main(r)?;
+    }
+    let rd = PathBuf::from(&r.root);
+    let into = git(&rd, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    no_conflicts(&rd, &into, &r.branch)?;
     if let Err(e) = git(
         &rd,
         &[
@@ -2056,26 +2113,6 @@ pub fn merge(r: &crate::model::RunRecord) -> Result<String, String> {
         "Travail fusionné dans « {into} ».",
         "Work merged into « {into} »."
     ))
-}
-
-/// Merge the session's work by itself, but only when the project's folder is on its
-/// main branch (main or master): the person allowed commits on main, not elsewhere.
-pub fn merge_into_main(r: &crate::model::RunRecord) -> Result<String, String> {
-    if in_place(r) {
-        return Ok(in_place_note().into());
-    }
-    let rd = PathBuf::from(&r.root);
-    let into = git(&rd, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if into != "main" && into != "master" {
-        return Err(crate::trf!(
-            "le dossier du projet est sur « {into} », pas sur main : fusion laissée à faire à la main",
-            "the project's folder is on « {into} », not main: merge left to do by hand"
-        ));
-    }
-    merge(r)
 }
 
 /// Throw the session's copy and branch away.
@@ -5251,6 +5288,28 @@ mod tests {
         assert!(ok(&repo, &["switch", "main"]));
         discard(&rec2).unwrap();
         assert!(!git(&repo, &["branch"]).unwrap().contains("orchestra/"));
+        // The checks run between the two halves of a merge: the work is committed before
+        // them, what they write isn't merged, and the folder is looked at again after.
+        let c3 = make_copy_in(&copies, &repo.display().to_string(), "Essai trois").unwrap();
+        let wt3 = PathBuf::from(&c3.worktree);
+        let rec3 = crate::model::RunRecord {
+            root: c3.root.clone(),
+            worktree: c3.worktree.clone(),
+            branch: c3.branch.clone(),
+            ..Default::default()
+        };
+        std::fs::write(wt3.join("c.txt"), "c").unwrap();
+        ready_to_merge(&rec3, true).unwrap();
+        assert!(git(&wt3, &["status", "--porcelain"]).unwrap().is_empty());
+        assert!(!repo.join("c.txt").exists());
+        std::fs::write(wt3.join("written by the tests"), "x").unwrap();
+        assert!(ok(&repo, &["switch", "ailleurs"]));
+        assert!(merge_ready(&rec3, true).is_err());
+        assert!(ok(&repo, &["switch", "main"]));
+        merge_ready(&rec3, true).unwrap();
+        assert!(repo.join("c.txt").exists());
+        assert!(!repo.join("written by the tests").exists());
+        assert!(!wt3.exists());
         let _ = std::fs::remove_dir_all(base);
     }
 
