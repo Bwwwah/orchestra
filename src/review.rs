@@ -31,9 +31,37 @@ pub struct Review {
 }
 
 /// The AI to review work written by `author` (a `Tool::name`): one installed that isn't the
-/// author. None when the author is the only one.
-pub fn reviewer_for(author: &str, installed: &[Tool]) -> Option<Tool> {
-    installed.iter().copied().find(|t| t.name() != author)
+/// author. None when the author is the only one. Among several, the one that suits the project's
+/// language best (see `preference`) comes first.
+pub fn reviewer_for(author: &str, installed: &[Tool], language: Option<&str>) -> Option<Tool> {
+    let order = preference(language);
+    let mut others: Vec<Tool> = installed.iter().copied().filter(|t| t.name() != author).collect();
+    others.sort_by_key(|t| order.iter().position(|o| o == t).unwrap_or(order.len()));
+    others.first().copied()
+}
+
+/// The project's main language, from the build file at the root of `dir`.
+pub fn project_language(dir: &std::path::Path) -> Option<&'static str> {
+    [
+        ("Cargo.toml", "rust"),
+        ("go.mod", "go"),
+        ("package.json", "js"),
+        ("pyproject.toml", "python"),
+        ("requirements.txt", "python"),
+        ("Package.swift", "swift"),
+    ]
+    .into_iter()
+    .find(|(f, _)| dir.join(f).exists())
+    .map(|(_, l)| l)
+}
+
+/// AIs in the order they are asked to review a language: systems languages go to Codex first,
+/// the scripting and web ones to Claude Code first; unknown language: Claude Code first.
+fn preference(language: Option<&str>) -> [Tool; 2] {
+    match language {
+        Some("rust" | "go") => [Tool::Codex, Tool::ClaudeCode],
+        _ => [Tool::ClaudeCode, Tool::Codex],
+    }
 }
 
 fn prompt(range: &str, title: &str) -> String {
@@ -106,7 +134,11 @@ pub fn report_section(rv: &Review) -> String {
 pub fn review_run(r: &crate::model::RunRecord) -> Result<Review, String> {
     let path = crate::sync::shell_path();
     let installed: Vec<Tool> = crate::sync::detect(&path).iter().map(|a| a.tool).collect();
-    let tool = reviewer_for(&r.tool, &installed).ok_or(crate::tr!(
+    let tool = reviewer_for(
+        &r.tool,
+        &installed,
+        project_language(std::path::Path::new(&r.worktree)),
+    ).ok_or(crate::tr!(
         "aucune autre IA installée pour relire",
         "no other AI installed to review"
     ))?;
@@ -135,9 +167,26 @@ mod tests {
     #[test]
     fn the_reviewer_is_never_the_author() {
         let both = [Tool::ClaudeCode, Tool::Codex];
-        assert_eq!(reviewer_for("claude-code", &both), Some(Tool::Codex));
-        assert_eq!(reviewer_for("codex", &both), Some(Tool::ClaudeCode));
-        assert_eq!(reviewer_for("claude-code", &[Tool::ClaudeCode]), None);
+        assert_eq!(reviewer_for("claude-code", &both, None), Some(Tool::Codex));
+        assert_eq!(reviewer_for("codex", &both, Some("rust")), Some(Tool::ClaudeCode));
+        assert_eq!(reviewer_for("claude-code", &[Tool::ClaudeCode], None), None);
+    }
+
+    #[test]
+    fn the_language_orders_the_reviewers() {
+        assert_eq!(preference(Some("rust"))[0], Tool::Codex);
+        assert_eq!(preference(Some("python"))[0], Tool::ClaudeCode);
+        assert_eq!(preference(None)[0], Tool::ClaudeCode);
+    }
+
+    #[test]
+    fn the_language_comes_from_the_build_file() {
+        let d = std::env::temp_dir().join(format!("orch-lang-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(project_language(&d), None);
+        std::fs::write(d.join("go.mod"), "").unwrap();
+        assert_eq!(project_language(&d), Some("go"));
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]

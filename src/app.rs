@@ -1471,6 +1471,13 @@ impl NotesApp {
         if let Some((id, text)) = answered {
             self.save_answer_to(&id, text);
         }
+        if let Some(id) = orch_ui::take_removed_question(ui.ctx())
+            && let Some(i) = self.ws.inbox.iter().position(|m| m.id == id)
+        {
+            let m = self.ws.inbox.remove(i);
+            self.inbox_removed.insert(m.id);
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
         if new_focus.is_some() {
             self.focus = new_focus;
         } else if !focus_used {

@@ -83,6 +83,17 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     run_in(dir, "git", args)
 }
 
+/// The files under `dir`, relative to it: those git tracks and the new ones it doesn't
+/// ignore. Err when `dir` isn't in a repository.
+pub fn files(dir: &Path) -> Result<Vec<String>, String> {
+    let args = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+    Ok(git(dir, &args)?
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 /// `https://github.com/owner/repo` from an ssh or https remote.
 pub fn github_page(remote: &str) -> Option<String> {
     let r = remote.trim().trim_end_matches(".git");

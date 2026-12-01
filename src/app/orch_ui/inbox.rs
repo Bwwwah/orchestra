@@ -744,6 +744,18 @@ pub(in crate::app) fn question_list(
                 ui.label(RichText::new(p).size(12.0).color(t.secondary));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Delete: the app removes the message after the frame (`take_removed_question`).
+                let x = super::icons::delete_cross(
+                    ui,
+                    22.0,
+                    t.tertiary,
+                    t.text,
+                    t.selected,
+                    crate::tr!("Supprimer cette question", "Delete this question"),
+                );
+                if x.clicked() {
+                    ui.data_mut(|d| d.insert_temp(removed_question_id(), m.id.clone()));
+                }
                 ui.label(
                     RichText::new(super::chrome::relative_time(m.at))
                         .size(12.0)
@@ -774,6 +786,15 @@ pub(in crate::app) fn question_list(
         }
     }
     out
+}
+
+fn removed_question_id() -> egui::Id {
+    egui::Id::new("question-list-removed")
+}
+
+/// The id of the question whose ✕ was clicked in `question_list` this frame, if any.
+pub(in crate::app) fn take_removed_question(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(removed_question_id()))
 }
 
 /// The group of an inbox message, by its local day: today, yesterday, this week, older.

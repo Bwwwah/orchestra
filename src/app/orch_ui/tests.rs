@@ -1368,6 +1368,47 @@ fn the_project_page_shows_the_analysis_apart_and_foldable() {
 }
 
 #[test]
+fn a_question_can_be_deleted_from_its_list() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let t = super::super::tone(false);
+    let m = crate::model::InboxMsg {
+        id: "q9".into(),
+        kind: "question".into(),
+        text: "Une question ?".into(),
+        ..Default::default()
+    };
+    let mut h = Harness::builder().with_size([600.0, 400.0]).build_ui(move |ui| {
+        let ready = egui::Id::unique("fonts-ready");
+        if ui.data(|d| d.get_temp::<bool>(ready).is_none()) {
+            super::super::setup_fonts(ui.ctx());
+            ui.data_mut(|d| d.insert_temp(ready, true));
+            return;
+        }
+        super::question_list(ui, &[&m], |_| None, &t);
+    });
+    h.run();
+    let pos = egui::pos2(588.0, 18.0);
+    h.event(egui::Event::PointerMoved(pos));
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+    }
+    h.run();
+    // The click was seen: the id waits for the app to take it.
+    assert_eq!(
+        super::take_removed_question(&h.ctx).as_deref(),
+        Some("q9")
+    );
+}
+
+#[test]
 fn a_step_session_says_what_becomes_of_its_step() {
     use super::{Stop, StepIssue, step_issue};
     let done = Stop::MissionDone.text();

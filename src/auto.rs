@@ -688,7 +688,7 @@ fn claude_command(
         allowed.extend(craft_allowed_tools(craft));
     }
     denied.extend(UNUSED_TOOLS.iter().map(|t| t.to_string()));
-    let mut settings = String::new();
+    let settings = format!(" --settings {}", file(CLAUDE_SETTINGS));
     if rtk.is_some() {
         if !auto {
             allowed = with_rtk_rules(&allowed);
@@ -699,7 +699,6 @@ fn claude_command(
                 denied.push(r.to_string());
             }
         }
-        settings = format!(" --settings {}", file(CLAUDE_SETTINGS));
     }
     let model = model_arg(model).map(|m| format!(" --model {}", q(m))).unwrap_or_default();
     let rules = if auto {
@@ -739,16 +738,32 @@ const RTK_DB: &str = "rtk.db";
 /// The JSON files `claude_command` names, in the session's folder `dir`: the MCP servers
 /// (`mcp_config`), and with `rtk`, the settings holding its hook (`rtk_hook`).
 fn claude_files(dir: &Path, rtk: Option<&Path>, craft: &[crate::catalog::CraftLaunch]) -> Vec<(PathBuf, String)> {
-    let mut files = vec![(dir.join(CLAUDE_MCP), mcp_config("claude-code", craft))];
-    if let Some(rtk) = rtk {
-        files.push((dir.join(CLAUDE_SETTINGS), rtk_hook(rtk)));
-    }
-    files
+    vec![
+        (dir.join(CLAUDE_MCP), mcp_config("claude-code", craft)),
+        (dir.join(CLAUDE_SETTINGS), claude_settings(rtk)),
+    ]
 }
 
-/// Claude Code's settings giving the session RTK's hook, which reads its own settings from a
+/// What Claude Code is told to keep when it compacts its context (hook PreCompact, whose output
+/// is read as instructions for the summary). Plain words, no quote or shell sign: the same
+/// `echo` runs in a POSIX shell and in cmd.
+const PRECOMPACT_NOTE: &str = "Orchestra: in the summary, write where you are in the project: the step in progress with its step_id, what is done, what remains, the decisions taken and the files touched. After the compaction, call get_project_state before going on.";
+
+/// The settings of a Claude Code session: the hook PreCompact, which makes the summary keep the
+/// state of the project (`PRECOMPACT_NOTE`), and with `rtk`, its hook (`rtk_hook`).
+fn claude_settings(rtk: Option<&Path>) -> String {
+    let mut hooks = serde_json::json!({ "PreCompact": [{
+        "hooks": [{ "type": "command", "command": format!("echo {PRECOMPACT_NOTE}") }]
+    }]});
+    if let Some(rtk) = rtk {
+        hooks["PreToolUse"] = rtk_hook(rtk);
+    }
+    serde_json::json!({ "hooks": hooks }).to_string()
+}
+
+/// The PreToolUse hooks giving the session RTK's, which reads its own settings from a
 /// home of its own (`rtk_config_files`), never the person's RTK settings.
-fn rtk_hook(rtk: &Path) -> String {
+fn rtk_hook(rtk: &Path) -> serde_json::Value {
     let q = crate::sessions::shell_quote;
     let home = rtk_home();
     let command = format!(
@@ -757,11 +772,10 @@ fn rtk_hook(rtk: &Path) -> String {
         q(&home.join(".config").display().to_string()),
         q(&rtk.display().to_string())
     );
-    serde_json::json!({ "hooks": { "PreToolUse": [{
+    serde_json::json!([{
         "matcher": "Bash",
         "hooks": [{ "type": "command", "command": command }]
-    }]}})
-    .to_string()
+    }])
 }
 
 /// A model name fit for `--model`: a word of letters, digits and `. _ : - [ ]` starting with
@@ -3006,6 +3020,19 @@ pub fn craft_copy_rule(agent: Agent, craft: &[crate::catalog::CraftLaunch]) -> S
     .to_string()
 }
 
+/// What a session of a project without the Crafting Apps module is told: those apps aren't
+/// there, and a step asking for a PowerPoint, Word, Excel or PDF file is a question to the
+/// person, not something to get around with another tool. Empty when the module is on.
+pub fn craft_off_rule(module_on: bool) -> &'static str {
+    if module_on {
+        return "";
+    }
+    crate::tr!(
+        "\nApps Craft : le module Apps Craft n'est pas activé pour ce projet, les apps Craft ne sont pas disponibles. Si une étape demande un fichier PowerPoint, Word, Excel ou PDF, pose une question avec ask_human proposant d'activer ce module, sans contourner avec un autre outil.",
+        "\nCrafting Apps: the Crafting Apps module is not on for this project, so the Craft apps are not available. If a step asks for a PowerPoint, Word, Excel or PDF file, ask with ask_human, proposing to turn this module on, and do not get around it with another tool."
+    )
+}
+
 fn mission_text(
     title: &str,
     project_id: &str,
@@ -3050,7 +3077,8 @@ fn mission_text(
          3. Prends les étapes ouvertes une par une, quel que soit leur auteur (« ajoutée par la personne » ne veut pas dire « réservée à la personne ») : passe-la « doing » avec update_step, fais le travail, vérifie-le \
          (compilation, tests ; take_screenshot pour voir une interface à l'écran) quand c'est possible, puis passe-la « done ». \
          Pendant une étape, ne lance que les tests du module touché (par exemple cargo test -- nom_du_module::), pas la suite complète, sauf si ton changement dépasse un module (dépendances, racine du projet). \
-         Si update_step refuse « doing » parce qu'une IA d'un autre ordinateur a déjà réservé l'étape, prends l'étape ouverte suivante.\n\
+         Si update_step refuse « doing » parce qu'une IA d'un autre ordinateur a déjà réservé l'étape, prends l'étape ouverte suivante. \
+         Une étape dont le titre commence par « Refactor » (ou qui demande de simplifier du code) suit la règle « le comportement ne change pas » : ne change ni ce que le code fait, ni ses entrées et sorties, ni les messages affichés, ni les tests existants pour les faire passer ; lance les tests du module avant et après et compare ; si un test échoue ou si le comportement devrait changer, annule la modification et pose une question avec ask_human.\n\
          4. {commit_rule}\n\
          5. Si une décision humaine est nécessaire, appelle ask_human (project = « {project_id} ») avec une question courte, puis continue sur autre chose. \
          Les réponses de la personne apparaissent dans get_project_state (section « Questions posées ») : rappelle get_project_state avant chaque nouvelle étape et applique-les.\n\
@@ -3072,7 +3100,8 @@ fn mission_text(
          3. Take the open steps one by one, whoever wrote them (« added by the person » does not mean « kept for the person »): set it to « doing » with update_step, do the work, check it \
          (build, tests; take_screenshot to see an interface on screen) when possible, then set it to « done ». \
          While on a step, run only the tests of the module you touched (for example cargo test -- module_name::), not the whole suite, unless your change reaches beyond a module (dependencies, the project's root). \
-         If update_step refuses « doing » because an AI on another computer already reserved the step, take the next open step.\n\
+         If update_step refuses « doing » because an AI on another computer already reserved the step, take the next open step. \
+         A step whose title starts with « Refactor » (or that asks to simplify code) follows the rule « behaviour does not change »: change neither what the code does, nor its inputs and outputs, nor the messages shown, nor the existing tests to make them pass; run the module's tests before and after and compare; if a test fails or the behaviour would have to change, undo the change and ask with ask_human.\n\
          4. {commit_rule}\n\
          5. If a human decision is needed, call ask_human (project = « {project_id} ») with a short question, then go on with something else. \
          The person's answers show up in get_project_state (section « Questions posées »): call it again before each new step and apply them.\n\
@@ -3865,6 +3894,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_project_without_craft_is_told_to_ask_instead_of_working_around() {
+        let off = craft_off_rule(false);
+        assert!(off.contains("ask_human"), "{off}");
+        assert!(off.contains("PowerPoint") && off.contains("Excel"), "{off}");
+        assert_eq!(craft_off_rule(true), "");
+    }
+
+    #[test]
+    fn the_session_brief_imposes_unchanged_behaviour_on_refactor_steps() {
+        let text = mission_prompt("P", "id1", "b", "m", true);
+        assert!(
+            text.contains("le comportement ne change pas")
+                || text.contains("behaviour does not change"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn the_daily_report_comes_for_one_project_and_once_a_day() {
         let now = crate::model::now_ms();
         let today = local_day(now);
@@ -4508,7 +4555,7 @@ mod tests {
         assert!(c.contains(&format!("--strict-mcp-config --mcp-config {mcp} ")), "{c}");
         assert!(!c.contains('{') && !c.contains("wordcraft-cli"), "{c}");
         let files = claude_files(Path::new("/d"), None, &[word]);
-        assert_eq!(files.len(), 1);
+        assert_eq!(files.len(), 2);
         assert_eq!(files[0].0, Path::new("/d").join("mcp.json"));
         assert!(files[0].1.contains("wordcraft-cli") && files[0].1.contains("--automation-write-root"), "{}", files[0].1);
     }
@@ -4923,7 +4970,13 @@ mod tests {
         let dir = Path::new("/d");
         let plain = claude_command(&allowed, &denied, None, dir, "", SessionMode::Careful, &[]);
         assert!(plain.starts_with("claude --setting-sources user "), "{plain}");
-        assert!(!plain.contains("rtk") && !plain.contains("--settings "), "{plain}");
+        assert!(!plain.contains("rtk") && plain.contains(" --settings "), "{plain}");
+        // Without RTK, the settings still hold the PreCompact hook, and no PreToolUse one.
+        let bare: Value = serde_json::from_str(&claude_files(dir, None, &[])[1].1).unwrap();
+        assert!(bare["hooks"]["PreToolUse"].is_null());
+        let note = bare["hooks"]["PreCompact"][0]["hooks"][0]["command"].as_str().unwrap();
+        assert!(note.starts_with("echo ") && note.contains("get_project_state") && note.contains("step_id"), "{note}");
+        assert!(!note.contains(['\'', '"', '&', '|', '<', '>', '%', '^', ';']), "{note}");
         // Tools of no use alone are refused, so their definitions don't weigh on each start;
         // the tools of the work stay.
         let refused = plain.split(" --disallowedTools ").nth(1).unwrap_or("");
@@ -4957,6 +5010,7 @@ mod tests {
         let written = claude_files(dir, Some(Path::new(rtk)), &[]);
         assert_eq!(written[1].0, settings);
         let v: Value = serde_json::from_str(&written[1].1).unwrap();
+        assert_eq!(v["hooks"]["PreCompact"][0]["hooks"][0]["type"], "command");
         let h = &v["hooks"]["PreToolUse"][0];
         assert_eq!(h["matcher"], "Bash");
         let home = rtk_home().display().to_string();
