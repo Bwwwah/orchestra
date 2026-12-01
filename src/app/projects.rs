@@ -166,7 +166,12 @@ fn step_color(s: StepStatus, t: &Tone) -> Color32 {
 }
 
 /// A small rounded tag with coloured text.
-pub(super) fn chip(ui: &mut egui::Ui, text: &str, color: Color32, sense: egui::Sense) -> egui::Response {
+pub(super) fn chip(
+    ui: &mut egui::Ui,
+    text: &str,
+    color: Color32,
+    sense: egui::Sense,
+) -> egui::Response {
     let g = ui
         .painter()
         .layout_no_wrap(text.to_string(), FontId::proportional(12.0), color);
@@ -254,7 +259,10 @@ fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, t: &Tone) {
             let pages: Vec<&str> = template.pages().iter().map(|p| p.title).collect();
             let pages = pages.join(", ");
             let description = template.description();
-            crate::trf!("{description} Pages : {pages}.", "{description} Pages: {pages}.")
+            crate::trf!(
+                "{description} Pages : {pages}.",
+                "{description} Pages: {pages}."
+            )
         }
         None => crate::tr!(
             "Un projet vide : ses modules suivent le contenu de son dossier.",
@@ -706,10 +714,18 @@ pub(super) fn smooth(
 pub(super) fn card_title(ui: &mut egui::Ui, title: &str, extra: &str, t: &Tone) {
     // A plain title: colour is kept for meaning (running, waiting, error), not decoration.
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(semibold(super::style::SMALL)).color(t.secondary));
+        ui.label(
+            RichText::new(title)
+                .font(semibold(super::style::SMALL))
+                .color(t.secondary),
+        );
         if !extra.is_empty() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(extra).size(super::style::SMALL).color(t.tertiary));
+                ui.label(
+                    RichText::new(extra)
+                        .size(super::style::SMALL)
+                        .color(t.tertiary),
+                );
             });
         }
     });
@@ -930,7 +946,13 @@ fn order_with(ids: &[String], moved: &str, before: Option<&str>) -> Vec<String> 
 
 /// The six dots of a drag handle, in a space `height` tall. `shown`: false leaves the
 /// space empty (nothing to reorder).
-fn drag_handle(ui: &mut egui::Ui, height: f32, shown: bool, held: bool, t: &Tone) -> egui::Response {
+fn drag_handle(
+    ui: &mut egui::Ui,
+    height: f32,
+    shown: bool,
+    held: bool,
+    t: &Tone,
+) -> egui::Response {
     let (r, h) = ui.allocate_exact_size(egui::vec2(10.0, height), egui::Sense::drag());
     if !shown {
         return h;
@@ -951,7 +973,11 @@ fn drag_handle(ui: &mut egui::Ui, height: f32, shown: bool, held: bool, t: &Tone
 
 /// A folded step: its text on one line, cut with "…". When it is cut, hovering shows all
 /// of it; a click (the caller's) unfolds it in place.
-pub(super) fn step_line(ui: &mut egui::Ui, job: egui::text::LayoutJob, width: f32) -> egui::Response {
+pub(super) fn step_line(
+    ui: &mut egui::Ui,
+    job: egui::text::LayoutJob,
+    width: f32,
+) -> egui::Response {
     let width = width.max(30.0);
     let mut full = job.clone();
     let mut job = job;
@@ -977,7 +1003,12 @@ pub(super) fn step_line(ui: &mut egui::Ui, job: egui::text::LayoutJob, width: f3
 }
 
 /// Status of a step as a round icon: ○ to do, ◐ in progress, ● done.
-pub(super) fn step_icon(ui: &mut egui::Ui, step_id: &str, st: StepStatus, t: &Tone) -> egui::Response {
+pub(super) fn step_icon(
+    ui: &mut egui::Ui,
+    step_id: &str,
+    st: StepStatus,
+    t: &Tone,
+) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(18.0, 20.0), egui::Sense::click());
     let c = r.center();
     let hov = ui
@@ -1315,7 +1346,10 @@ fn draw(ui: &mut egui::Ui, cx: &mut Cx, k: CardKind, extra: f32) -> f32 {
         }
         let h = draw_card(ui, cx, k, extra);
         // Where the card is, for the tutorial to point at.
-        let w = ui.min_rect().width().max(ui.available_width().min(ui.min_rect().width()));
+        let w = ui
+            .min_rect()
+            .width()
+            .max(ui.available_width().min(ui.min_rect().width()));
         super::tutorial::mark(
             ui,
             card_key_name(k),
@@ -1605,15 +1639,44 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if editing_folder {
-                        let r = ui.add(egui::TextEdit::singleline(&mut pr.folder).hint_text(crate::tr!("Dossier du projet, ex. ~/Code/mon-projet", "Project folder, e.g. ~/Code/my-project")).font(FontId::monospace(12.5)).desired_width(f32::INFINITY));
-                        if r.lost_focus() && !pr.folder.trim().is_empty() && flag(ui, ("edit-folder", page_id)) {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut pr.folder)
+                                .hint_text(crate::tr!(
+                                    "Dossier du projet, ex. ~/Code/mon-projet",
+                                    "Project folder, e.g. ~/Code/my-project"
+                                ))
+                                .font(FontId::monospace(12.5))
+                                .desired_width(f32::INFINITY),
+                        );
+                        if r.lost_focus()
+                            && !pr.folder.trim().is_empty()
+                            && flag(ui, ("edit-folder", page_id))
+                        {
                             toggle_flag(ui, ("edit-folder", page_id));
                         }
                     } else {
                         // The folder's name only (the full path shows under the pointer).
-                        let r = ui.add(egui::Label::new(RichText::new(format!("📁 {}", short_folder(&pr.folder))).size(12.5).color(t.tertiary)).sense(egui::Sense::click()).truncate());
-                        let tip = if pr.read_only { crate::tr!("Lecture seule", "Read-only") } else { crate::tr!("Cliquer pour modifier le dossier", "Click to change the folder") };
-                        if r.on_hover_text(format!("{}\n{tip}", tilde(&pr.folder))).clicked() && !pr.read_only {
+                        let r = ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("📁 {}", short_folder(&pr.folder)))
+                                    .size(12.5)
+                                    .color(t.tertiary),
+                            )
+                            .sense(egui::Sense::click())
+                            .truncate(),
+                        );
+                        let tip = if pr.read_only {
+                            crate::tr!("Lecture seule", "Read-only")
+                        } else {
+                            crate::tr!(
+                                "Cliquer pour modifier le dossier",
+                                "Click to change the folder"
+                            )
+                        };
+                        if r.on_hover_text(format!("{}\n{tip}", tilde(&pr.folder)))
+                            .clicked()
+                            && !pr.read_only
+                        {
                             toggle_flag(ui, ("edit-folder", page_id));
                         }
                     }
@@ -1632,7 +1695,8 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         cx.actions.push(Action::ShowOrchestra);
     }
     if cx_settings {
-        cx.actions.push(Action::LaunchSettings(cx.page_id.to_string()));
+        cx.actions
+            .push(Action::LaunchSettings(cx.page_id.to_string()));
     }
     quick_question(ui, cx);
     ui.add_space(14.0);
@@ -1660,7 +1724,10 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     super::tutorial::mark(
         ui,
         "project:tabs",
-        egui::Rect::from_min_max(tabs_top, egui::pos2(ui.max_rect().right(), ui.cursor().min.y)),
+        egui::Rect::from_min_max(
+            tabs_top,
+            egui::pos2(ui.max_rect().right(), ui.cursor().min.y),
+        ),
     );
     ui.ctx().data_mut(|d| d.insert_temp(tab_key, tab));
     ui.add_space(14.0);
@@ -1715,7 +1782,9 @@ fn offers_code_review(pr: &Project) -> bool {
 /// Nothing is started from it yet.
 fn code_review_button(ui: &mut egui::Ui, t: &Tone, folder: &str) {
     let r = super::style::secondary(ui, crate::tr!("Relecture du code", "Code review"));
-    egui::Popup::menu(&r).show(|ui| {
+    // A click inside, such as on the scroll bar, must not close it.
+    let popup = egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    popup.show(|ui| {
         ui.set_width(380.0);
         ui.label(
             RichText::new(crate::tr!("Relecture du code", "Code review"))
@@ -1738,7 +1807,14 @@ fn code_review_button(ui: &mut egui::Ui, t: &Tone, folder: &str) {
         ui.separator();
         let ctx = ui.ctx().clone();
         match crate::measure::of_folder(folder, move || ctx.request_repaint()) {
-            Some(m) => code_measures(ui, t, &m),
+            Some(m) => {
+                let height = ui.ctx().content_rect().height() * 0.6;
+                // Else the popup keeps the few lines of height it had while measuring.
+                egui::ScrollArea::vertical()
+                    .max_height(height)
+                    .min_scrolled_height(height)
+                    .show(ui, |ui| code_measures(ui, t, &m));
+            }
             None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -1756,20 +1832,38 @@ fn code_review_button(ui: &mut egui::Ui, t: &Tone, folder: &str) {
 /// The rows shown in each list of the code's measures.
 const MEASURED_ROWS: usize = 5;
 
-/// The longest files and functions of the project.
+fn measure_note(ui: &mut egui::Ui, t: &Tone, text: impl Into<String>) {
+    let text = RichText::new(text).size(12.0).color(t.tertiary);
+    ui.add(egui::Label::new(text).wrap());
+}
+
+fn measure_title(ui: &mut egui::Ui, t: &Tone, text: impl Into<String>) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(text).font(semibold(12.5)).color(t.text));
+}
+
+/// One line of a list, cut off when too long; `more` shows on hover.
+fn measure_row(ui: &mut egui::Ui, t: &Tone, text: String, more: String) {
+    let text = RichText::new(text)
+        .font(FontId::monospace(11.5))
+        .color(t.secondary);
+    ui.add(egui::Label::new(text).truncate())
+        .on_hover_text(more);
+}
+
+/// What was measured: the longest files and functions, the copied code and the
+/// dependencies without use.
 fn code_measures(ui: &mut egui::Ui, t: &Tone, m: &crate::measure::Measures) {
-    use crate::measure::{LONG_FILE, LONG_FUNCTION};
-    let note = |ui: &mut egui::Ui, text: String| {
-        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.tertiary)).wrap());
-    };
     if m.files.is_empty() {
-        note(
+        measure_note(
             ui,
-            crate::tr!("Aucun fichier de code mesuré.", "No code file measured.").to_string(),
+            t,
+            crate::tr!("Aucun fichier de code mesuré.", "No code file measured."),
         );
     } else {
-        note(
+        measure_note(
             ui,
+            t,
             crate::trf!(
                 "Fichiers de code : {} · lignes : {} · fonctions repérées : {}",
                 "Code files: {} · lines: {} · functions found: {}",
@@ -1779,21 +1873,30 @@ fn code_measures(ui: &mut egui::Ui, t: &Tone, m: &crate::measure::Measures) {
             ),
         );
     }
-    let title = |ui: &mut egui::Ui, text: String| {
-        ui.add_space(6.0);
-        ui.label(RichText::new(text).font(semibold(12.5)).color(t.text));
-    };
-    // The length first, so a long path is the part cut off.
-    let row = |ui: &mut egui::Ui, lines: usize, what: String, place: String| {
-        let text = RichText::new(format!("{lines:>5}  {what}"))
-            .font(FontId::monospace(11.5))
-            .color(t.secondary);
-        ui.add(egui::Label::new(text).truncate())
-            .on_hover_text(place);
-    };
-    if !m.files.is_empty() {
-        title(
+    code_lengths(ui, t, m);
+    code_copies(ui, t, m);
+    unused_dependencies(ui, t, &m.dependencies);
+    if m.left_out > 0 {
+        ui.add_space(4.0);
+        measure_note(
             ui,
+            t,
+            crate::trf!(
+                "Fichiers laissés de côté (trop gros ou produits automatiquement) : {}",
+                "Files left out (too big or generated): {}",
+                m.left_out
+            ),
+        );
+    }
+}
+
+fn code_lengths(ui: &mut egui::Ui, t: &Tone, m: &crate::measure::Measures) {
+    use crate::measure::{LONG_FILE, LONG_FUNCTION};
+    // The length first, so a long path is the part cut off.
+    if !m.files.is_empty() {
+        measure_title(
+            ui,
+            t,
             crate::trf!(
                 "Fichiers les plus longs ({} de plus de {} lignes)",
                 "Longest files ({} over {} lines)",
@@ -1802,12 +1905,14 @@ fn code_measures(ui: &mut egui::Ui, t: &Tone, m: &crate::measure::Measures) {
             ),
         );
         for f in m.files.iter().take(MEASURED_ROWS) {
-            row(ui, f.lines, f.path.clone(), f.path.clone());
+            let text = format!("{:>5}  {}", f.lines, f.path);
+            measure_row(ui, t, text, f.path.clone());
         }
     }
     if !m.functions.is_empty() {
-        title(
+        measure_title(
             ui,
+            t,
             crate::trf!(
                 "Fonctions les plus longues ({} de plus de {} lignes)",
                 "Longest functions ({} over {} lines)",
@@ -1817,29 +1922,110 @@ fn code_measures(ui: &mut egui::Ui, t: &Tone, m: &crate::measure::Measures) {
         );
         for f in m.functions.iter().take(MEASURED_ROWS) {
             let file = f.path.rsplit('/').next().unwrap_or(&f.path);
-            let what = format!("{}  ·  {file}", f.name);
-            row(ui, f.lines, what, format!("{}:{}", f.path, f.line));
+            let text = format!("{:>5}  {}  ·  {file}", f.lines, f.name);
+            measure_row(ui, t, text, format!("{}:{}", f.path, f.line));
         }
     }
     ui.add_space(4.0);
-    note(
+    measure_note(
         ui,
+        t,
         crate::tr!(
             "Longueurs en lignes ; les fonctions sont repérées dans le texte, sans compiler.",
             "Lengths in lines; functions are found in the text, without compiling."
-        )
-        .to_string(),
+        ),
     );
-    if m.left_out > 0 {
-        note(
+}
+
+/// The copied blocks with the most lines to spare.
+fn code_copies(ui: &mut egui::Ui, t: &Tone, m: &crate::measure::Measures) {
+    if m.files.is_empty() {
+        return;
+    }
+    measure_title(
+        ui,
+        t,
+        crate::trf!(
+            "Code répété (blocs : {} · lignes en trop : {})",
+            "Copied code (blocks: {} · lines to spare: {})",
+            m.duplicates.len(),
+            m.copied_lines()
+        ),
+    );
+    for d in m.duplicates.iter().take(MEASURED_ROWS) {
+        let mut files: Vec<&str> = d
+            .places
+            .iter()
+            .map(|p| p.path.rsplit('/').next().unwrap_or(&p.path))
+            .collect();
+        files.dedup();
+        let text = format!("{:>5}  ×{}  {}", d.lines, d.places.len(), files.join(", "));
+        let places: Vec<String> = d
+            .places
+            .iter()
+            .map(|p| format!("{}:{}-{}", p.path, p.line, p.end))
+            .collect();
+        measure_row(ui, t, text, places.join("\n"));
+    }
+    ui.add_space(4.0);
+    measure_note(
+        ui,
+        t,
+        crate::trf!(
+            "Au moins {} lignes identiques, sans compter les lignes vides, les commentaires, les accolades seules et les imports. Une copie aux noms changés n'est pas repérée.",
+            "At least {} identical lines, not counting blank lines, comments, lone braces and imports. A copy with renamed names isn't found.",
+            crate::measure::COPY_LINES
+        ),
+    );
+}
+
+fn unused_dependencies(ui: &mut egui::Ui, t: &Tone, d: &crate::measure::Dependencies) {
+    measure_title(
+        ui,
+        t,
+        crate::trf!(
+            "Dépendances sans usage trouvé : {}",
+            "Dependencies with no use found: {}",
+            d.unused.len()
+        ),
+    );
+    if d.checked.is_empty() {
+        measure_note(
             ui,
-            crate::trf!(
-                "Fichiers laissés de côté (trop gros ou produits automatiquement) : {}",
-                "Files left out (too big or generated): {}",
-                m.left_out
+            t,
+            crate::tr!(
+                "Non vérifiées : seuls Cargo (Cargo.toml) et npm (package.json) le sont.",
+                "Not checked: only Cargo (Cargo.toml) and npm (package.json) are."
             ),
         );
+        return;
     }
+    for u in d.unused.iter().take(MEASURED_ROWS) {
+        let text = format!("{}  ·  {}", u.name, u.manifest);
+        measure_row(ui, t, text.clone(), text);
+    }
+    // All of them on hover: each one may be removed.
+    if d.unused.len() > MEASURED_ROWS {
+        let rest: Vec<String> = d.unused[MEASURED_ROWS..]
+            .iter()
+            .map(|u| format!("{}  ·  {}", u.name, u.manifest))
+            .collect();
+        let more = crate::trf!(
+            "et {} de plus",
+            "and {} more",
+            d.unused.len() - MEASURED_ROWS
+        );
+        measure_row(ui, t, more, rest.join("\n"));
+    }
+    measure_note(
+        ui,
+        t,
+        crate::trf!(
+            "Fichiers vérifiés : {}. À confirmer avant de retirer une dépendance : un outil ou un module chargé sans être nommé dans le code peut apparaître ici. Les dépendances de développement npm ne sont pas vérifiées.",
+            "Files checked: {}. Confirm before removing a dependency: a tool or a plugin loaded without being named in the code may be listed. npm development dependencies aren't checked.",
+            d.checked.join(", ")
+        ),
+    );
 }
 
 /// What keeps « Lancer une IA » greyed out.
@@ -1899,7 +2085,11 @@ const STEP_LAUNCH_W: f32 = 60.0;
 const MY_STEP_LAUNCH_W: f32 = 132.0;
 
 /// What keeps a step's « Lancer » greyed out, said on hover.
-fn step_launch_block(can_launch: bool, folder_ok: bool, held_elsewhere: bool) -> Option<&'static str> {
+fn step_launch_block(
+    can_launch: bool,
+    folder_ok: bool,
+    held_elsewhere: bool,
+) -> Option<&'static str> {
     if held_elsewhere {
         Some(crate::tr!(
             "Une IA d'un autre ordinateur a réservé cette étape.",
@@ -1919,9 +2109,7 @@ fn step_launch_block(can_launch: bool, folder_ok: bool, held_elsewhere: bool) ->
 fn launch_block_line(ui: &mut egui::Ui, block: LaunchBlock, t: &Tone) -> bool {
     let mut add = false;
     ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-        ui.add(
-            egui::Label::new(RichText::new(block.why()).size(12.5).color(t.secondary)).wrap(),
-        );
+        ui.add(egui::Label::new(RichText::new(block.why()).size(12.5).color(t.secondary)).wrap());
         if matches!(block, LaunchBlock::NoStep | LaunchBlock::AllDone) {
             add = link(ui, crate::tr!("+ Ajouter une étape", "+ Add a step"));
         }
@@ -1937,7 +2125,10 @@ fn steps_scroll_key(page_id: &str) -> egui::Id {
 /// on the tab holding the Steps card, brought into view.
 pub(super) fn show_steps(ctx: &egui::Context, page_id: &str) {
     ctx.data_mut(|d| {
-        d.insert_temp(egui::Id::unique(("project-tab", page_id)), ProjectTab::Overview);
+        d.insert_temp(
+            egui::Id::unique(("project-tab", page_id)),
+            ProjectTab::Overview,
+        );
         d.insert_temp(steps_scroll_key(page_id), true);
     });
 }
@@ -2176,8 +2367,9 @@ pub(super) fn project_tabs(team: bool, modules: &[Module]) -> Vec<ProjectTab> {
 /// The tab holding a tour's mark (« card:versions »…).
 pub(super) fn tab_of_mark(mark: &str) -> Option<ProjectTab> {
     Some(match mark {
-        "card:summary" | "card:steps" | "card:questions" | "card:sessions"
-        | "card:new-session" => ProjectTab::Overview,
+        "card:summary" | "card:steps" | "card:questions" | "card:sessions" | "card:new-session" => {
+            ProjectTab::Overview
+        }
         "card:versions" => ProjectTab::Versions,
         "card:watch" => ProjectTab::Watch,
         "card:pages" => ProjectTab::Pages,
@@ -2200,7 +2392,11 @@ fn tab_bar(
         for &k in tabs {
             let on = k == open;
             let text = k.label().to_string();
-            let font = if on { semibold(super::style::BODY) } else { FontId::proportional(super::style::BODY) };
+            let font = if on {
+                semibold(super::style::BODY)
+            } else {
+                FontId::proportional(super::style::BODY)
+            };
             let g = ui.painter().layout_no_wrap(text.clone(), font, t.text);
             let (rect, resp) =
                 ui.allocate_exact_size(egui::vec2(g.size().x, 30.0), egui::Sense::click());
@@ -2227,7 +2423,10 @@ fn tab_bar(
                 );
             }
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, &text));
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
                 picked = Some(k);
             }
         }
@@ -2332,7 +2531,11 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
         // text that reaches the fold unfolds the card, so it can go on to the last line.
         if overflows && !open {
             let reach = ui.input(|i| {
-                (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.interact_pos())
+                (
+                    i.pointer.primary_down(),
+                    i.pointer.press_origin(),
+                    i.pointer.interact_pos(),
+                )
             });
             if selection_reaches_fold(reach.0, reach.1, reach.2, shown_rect) {
                 toggle_flag(ui, key);
@@ -2378,21 +2581,49 @@ fn selection_reaches_fold(
     pos: Option<egui::Pos2>,
     shown: egui::Rect,
 ) -> bool {
-    down
-        && origin.is_some_and(|p| shown.contains(p))
+    down && origin.is_some_and(|p| shown.contains(p))
         && pos.is_some_and(|p| p.y > shown.bottom() - 12.0)
 }
 
 #[test]
 fn a_selection_reaching_the_fold_unfolds_the_state_of_play() {
     let shown = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 200.0));
-    let (inside, near, past) = (egui::pos2(20.0, 10.0), egui::pos2(30.0, 195.0), egui::pos2(30.0, 260.0));
-    assert!(selection_reaches_fold(true, Some(inside), Some(near), shown));
-    assert!(selection_reaches_fold(true, Some(inside), Some(past), shown));
+    let (inside, near, past) = (
+        egui::pos2(20.0, 10.0),
+        egui::pos2(30.0, 195.0),
+        egui::pos2(30.0, 260.0),
+    );
+    assert!(selection_reaches_fold(
+        true,
+        Some(inside),
+        Some(near),
+        shown
+    ));
+    assert!(selection_reaches_fold(
+        true,
+        Some(inside),
+        Some(past),
+        shown
+    ));
     // Still in the visible lines, button up, or a drag begun elsewhere: stays folded.
-    assert!(!selection_reaches_fold(true, Some(inside), Some(egui::pos2(30.0, 100.0)), shown));
-    assert!(!selection_reaches_fold(false, Some(inside), Some(past), shown));
-    assert!(!selection_reaches_fold(true, Some(egui::pos2(30.0, 300.0)), Some(past), shown));
+    assert!(!selection_reaches_fold(
+        true,
+        Some(inside),
+        Some(egui::pos2(30.0, 100.0)),
+        shown
+    ));
+    assert!(!selection_reaches_fold(
+        false,
+        Some(inside),
+        Some(past),
+        shown
+    ));
+    assert!(!selection_reaches_fold(
+        true,
+        Some(egui::pos2(30.0, 300.0)),
+        Some(past),
+        shown
+    ));
 }
 
 fn steps_focus_key() -> egui::Id {
@@ -2744,13 +2975,7 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     actions.push(Action::WatchRun(live.run.clone()));
                 }
             }
-            hover_end(
-                ui,
-                bg,
-                row_rect,
-                egui::Id::unique(("step-row", &s.id)),
-                t,
-            );
+            hover_end(ui, bg, row_rect, egui::Id::unique(("step-row", &s.id)), t);
             let moving = dragging.as_ref().is_some_and(|(whole, k)| {
                 if *whole {
                     *k == group.key()
@@ -2801,7 +3026,11 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                 ui.painter().hline(x, y, egui::Stroke::new(2.0, BLUE));
                 if released && whole {
                     let ids = |g: usize| -> Vec<String> {
-                        groups[g].open.iter().map(|&i| pr.steps[i].id.clone()).collect()
+                        groups[g]
+                            .open
+                            .iter()
+                            .map(|&i| pr.steps[i].id.clone())
+                            .collect()
                     };
                     let from = blocks.iter().find(|b| groups[b.0].key() == d).map(|b| b.0);
                     if let Some(from) = from.filter(|&f| target.is_none_or(|p| p.0 != f)) {
@@ -2881,9 +3110,7 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     if ui
                         .add(
                             egui::Label::new(
-                                RichText::new(sure)
-                                    .size(13.0)
-                                    .color(super::style::RED),
+                                RichText::new(sure).size(13.0).color(super::style::RED),
                             )
                             .sense(egui::Sense::click()),
                         )
@@ -3263,10 +3490,16 @@ mod session_pick_tests {
         ];
         // Nothing chosen yet: the first AI, its default model.
         let p = new_session_pick(&l, "", "");
-        assert_eq!((p.label, p.cmd, p.model.as_str()), ("Claude Code", Some("claude"), ""));
+        assert_eq!(
+            (p.label, p.cmd, p.model.as_str()),
+            ("Claude Code", Some("claude"), "")
+        );
         assert!(p.models.contains(&"opus"));
         // A model it offers is kept; another AI's model goes back to « par défaut ».
-        assert_eq!(new_session_pick(&l, "Claude Code", "sonnet").model, "sonnet");
+        assert_eq!(
+            new_session_pick(&l, "Claude Code", "sonnet").model,
+            "sonnet"
+        );
         assert_eq!(new_session_pick(&l, "Claude Code", "gpt-5").model, "");
         // An AI without a model list (Vibe, the shell): only « par défaut ».
         let p = new_session_pick(&l, "Mistral Vibe", "opus");
@@ -3276,17 +3509,29 @@ mod session_pick_tests {
         assert_eq!(new_session_pick(&l, "Codex", "gpt-5").label, "Claude Code");
         assert_eq!(new_session_pick(&[], "Codex", "").label, "Shell");
         // The command: --model for a chosen model, nothing added for « par défaut ».
-        assert_eq!(new_session_pick(&l, "Claude Code", "").command().as_deref(), Some("claude"));
         assert_eq!(
-            new_session_pick(&l, "Claude Code", "opus").command().as_deref(),
+            new_session_pick(&l, "Claude Code", "").command().as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            new_session_pick(&l, "Claude Code", "opus")
+                .command()
+                .as_deref(),
             Some("claude --model opus")
         );
         // A model not offered never reaches the command line.
         assert_eq!(
-            new_session_pick(&l, "Claude Code", "x; rm -rf ~").command().as_deref(),
+            new_session_pick(&l, "Claude Code", "x; rm -rf ~")
+                .command()
+                .as_deref(),
             Some("claude")
         );
-        assert_eq!(new_session_pick(&l, "Mistral Vibe", "opus").command().as_deref(), Some("vibe"));
+        assert_eq!(
+            new_session_pick(&l, "Mistral Vibe", "opus")
+                .command()
+                .as_deref(),
+            Some("vibe")
+        );
         assert_eq!(new_session_pick(&l, "Shell", "opus").command(), None);
         // Every AI that opens in a terminal knows its models (possibly none).
         for a in crate::setup::Ai::ALL {
@@ -3303,8 +3548,14 @@ mod step_group_tests {
 
     #[test]
     fn a_step_s_theme_is_what_comes_before_its_colon() {
-        assert_eq!(split_theme("Ergonomie : réduire le titre"), (Some("Ergonomie"), "réduire le titre"));
-        assert_eq!(split_theme("Écriture simultanée en équipe: tester"), (Some("Écriture simultanée en équipe"), "tester"));
+        assert_eq!(
+            split_theme("Ergonomie : réduire le titre"),
+            (Some("Ergonomie"), "réduire le titre")
+        );
+        assert_eq!(
+            split_theme("Écriture simultanée en équipe: tester"),
+            (Some("Écriture simultanée en équipe"), "tester")
+        );
         for plain in [
             "Corriger le bouton",
             "Voir https://exemple.org/a",
@@ -3396,17 +3647,36 @@ mod new_step_field_tests {
         let mut h = harness(|ui, cx| {
             steps_card(ui, cx, 0.0);
         });
-        for title in ["Membres : lister", "Modules : masquer", "Membres : inviter", "Modules : activer"] {
+        for title in [
+            "Membres : lister",
+            "Modules : masquer",
+            "Membres : inviter",
+            "Modules : activer",
+        ] {
             h.state_mut().pr.add_step(title, "moi");
         }
         h.run();
-        let (from, to) = (h.get_by_label("Modules").rect(), h.get_by_label("Membres").rect());
+        let (from, to) = (
+            h.get_by_label("Modules").rect(),
+            h.get_by_label("Membres").rect(),
+        );
         let gap = h.ctx.global_style().spacing.item_spacing.x;
         drag_by_handle(&mut h, from, gap + 5.0, to, -4.0);
-        let titles: Vec<&str> = h.state().pr.steps.iter().map(|s| s.title.as_str()).collect();
+        let titles: Vec<&str> = h
+            .state()
+            .pr
+            .steps
+            .iter()
+            .map(|s| s.title.as_str())
+            .collect();
         assert_eq!(
             titles,
-            ["Modules : masquer", "Modules : activer", "Membres : lister", "Membres : inviter"]
+            [
+                "Modules : masquer",
+                "Modules : activer",
+                "Membres : lister",
+                "Membres : inviter"
+            ]
         );
         assert!(h.get_by_label("Modules").rect().top() < h.get_by_label("Membres").rect().top());
     }
@@ -3518,7 +3788,10 @@ mod new_step_field_tests {
         ];
         h.state_mut().pr.add_step("Relire", "moi");
         h.run();
-        assert!(h.query_by_label("Responsable").is_none(), "not before unfolding");
+        assert!(
+            h.query_by_label("Responsable").is_none(),
+            "not before unfolding"
+        );
         h.get_by_label("Relire").click();
         h.run();
         h.get_by_label("Responsable");
@@ -3561,14 +3834,21 @@ mod new_step_field_tests {
         let id = pr.add_step("Tester", "moi");
         h.run();
         assert!(h.query_by_label("Lancer").is_none(), "no AI, no button");
-        h.state_mut().pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
+        h.state_mut()
+            .pr
+            .set_step_agent(&id, Some(crate::auto::Agent::Codex));
         h.run();
         h.get_by_label("Lancer").click();
         h.run();
-        assert!(h.state().actions.iter().any(
-            |a| matches!(a, Action::LaunchStep(p, s) if p == "p1" && *s == id)
-        ));
-        h.state_mut().pr.set_step_status(&id, crate::project::StepStatus::Done);
+        assert!(
+            h.state()
+                .actions
+                .iter()
+                .any(|a| matches!(a, Action::LaunchStep(p, s) if p == "p1" && *s == id))
+        );
+        h.state_mut()
+            .pr
+            .set_step_status(&id, crate::project::StepStatus::Done);
         h.run();
         assert!(h.query_by_label("Lancer").is_none(), "finished");
     }
@@ -3586,20 +3866,30 @@ mod new_step_field_tests {
         let id = pr.add_step("Tester", "moi");
         pr.steps[0].assignee = "a".into();
         h.run();
-        assert!(h.query_by_label("Lancer avec mon IA").is_none(), "someone else's");
+        assert!(
+            h.query_by_label("Lancer avec mon IA").is_none(),
+            "someone else's"
+        );
         h.state_mut().pr.steps[0].assignee = "b".into();
         h.run();
         assert!(h.query_by_label("Lancer").is_none(), "one button only");
         h.get_by_label("Lancer avec mon IA").click();
         h.run();
-        assert!(h.state().actions.iter().any(
-            |a| matches!(a, Action::LaunchStep(p, s) if p == "p1" && *s == id)
-        ));
+        assert!(
+            h.state()
+                .actions
+                .iter()
+                .any(|a| matches!(a, Action::LaunchStep(p, s) if p == "p1" && *s == id))
+        );
         // An AI chosen on it: still the same button.
-        h.state_mut().pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
+        h.state_mut()
+            .pr
+            .set_step_agent(&id, Some(crate::auto::Agent::Codex));
         h.run();
         h.get_by_label("Lancer avec mon IA");
-        h.state_mut().pr.set_step_status(&id, crate::project::StepStatus::Done);
+        h.state_mut()
+            .pr
+            .set_step_status(&id, crate::project::StepStatus::Done);
         h.run();
         assert!(h.query_by_label("Lancer avec mon IA").is_none(), "finished");
     }
@@ -3649,7 +3939,10 @@ mod new_step_field_tests {
         pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
         h.run();
         h.get_by_label("Lancer");
-        assert!(h.query_by_label("Regarder").is_none(), "no session, no line");
+        assert!(
+            h.query_by_label("Regarder").is_none(),
+            "no session, no line"
+        );
         h.state_mut().sessions = vec![StepSession {
             run: "r1".into(),
             step: id.clone(),
@@ -3663,9 +3956,12 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Lancer").is_none(), "already at work");
         h.get_by_label("Regarder").click();
         h.run_steps(3);
-        assert!(h.state().actions.iter().any(
-            |a| matches!(a, Action::WatchRun(r) if r == "r1")
-        ));
+        assert!(
+            h.state()
+                .actions
+                .iter()
+                .any(|a| matches!(a, Action::WatchRun(r) if r == "r1"))
+        );
         // Paused: the reason alone.
         let live = &mut h.state_mut().sessions[0];
         live.waiting = true;
@@ -3705,7 +4001,10 @@ mod new_step_field_tests {
         }
         let mut ws = Workspace::default();
         let event = h.state().create_in(&mut ws);
-        let pages = ws.pages.iter().filter(|p| p.parent.as_ref() == Some(&event));
+        let pages = ws
+            .pages
+            .iter()
+            .filter(|p| p.parent.as_ref() == Some(&event));
         assert_eq!(pages.count(), Template::Event.pages().len());
 
         h.get_by_label(crate::tr!("Aucun", "None")).click();
@@ -3750,7 +4049,10 @@ mod new_step_field_tests {
         h.get_by_label("Revenir à l'automatique").click();
         h.run();
         // A code project's defaults: every module but Craft.
-        let defaults: Vec<Module> = Module::ALL.into_iter().filter(|m| *m != Module::Craft).collect();
+        let defaults: Vec<Module> = Module::ALL
+            .into_iter()
+            .filter(|m| *m != Module::Craft)
+            .collect();
         assert_eq!(h.state().modules(), defaults);
         assert!(h.state().module_choices.is_empty());
     }
@@ -3917,7 +4219,13 @@ mod new_step_field_tests {
         assert_eq!(h.state().new_step, "Deuxième");
         h.key_press(egui::Key::Enter);
         h.run();
-        let titles: Vec<&str> = h.state().pr.steps.iter().map(|s| s.title.as_str()).collect();
+        let titles: Vec<&str> = h
+            .state()
+            .pr
+            .steps
+            .iter()
+            .map(|s| s.title.as_str())
+            .collect();
         assert_eq!(titles, ["Première", "Étape d'une IA", "Deuxième"]);
     }
 }
@@ -3932,14 +4240,20 @@ mod card_layout_tests {
     fn sessions_are_grouped_by_provider() {
         use super::provider_groups;
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let g = provider_groups(&s(&["Claude Code", "Codex", "Claude Code"]), &s(&["Gemini", "Codex"]));
+        let g = provider_groups(
+            &s(&["Claude Code", "Codex", "Claude Code"]),
+            &s(&["Gemini", "Codex"]),
+        );
         let labels: Vec<&str> = g.iter().map(|x| x.0.as_str()).collect();
         assert_eq!(labels, ["Claude Code", "Codex", "Gemini"]);
         assert_eq!((g[0].1.clone(), g[0].2.clone()), (vec![0, 2], vec![]));
         assert_eq!((g[1].1.clone(), g[1].2.clone()), (vec![1], vec![1]));
         assert_eq!((g[2].1.clone(), g[2].2.clone()), (vec![], vec![0]));
         // One provider only: one group (its rows go straight in the card).
-        assert_eq!(provider_groups(&s(&["Claude Code"]), &s(&["Claude Code"])).len(), 1);
+        assert_eq!(
+            provider_groups(&s(&["Claude Code"]), &s(&["Claude Code"])).len(),
+            1
+        );
         assert!(provider_groups(&[], &[]).is_empty());
     }
 
@@ -3979,13 +4293,28 @@ mod card_layout_tests {
         use ProjectTab::*;
         let mut pr = crate::project::Project::new("");
         pr.code = Some(true);
-        assert_eq!(project_tabs(false, &pr.modules()), [Overview, Versions, Watch, Pages, Review]);
+        assert_eq!(
+            project_tabs(false, &pr.modules()),
+            [Overview, Versions, Watch, Pages, Review]
+        );
         pr.code = Some(false);
-        assert_eq!(project_tabs(false, &pr.modules()), [Overview, Pages, Review]);
-        assert_eq!(project_tabs(true, &pr.modules()), [Overview, Pages, Review, Members]);
+        assert_eq!(
+            project_tabs(false, &pr.modules()),
+            [Overview, Pages, Review]
+        );
+        assert_eq!(
+            project_tabs(true, &pr.modules()),
+            [Overview, Pages, Review, Members]
+        );
         // A module turned off takes its tabs with it; versions need git too.
-        assert_eq!(project_tabs(false, &[Module::Git]), [Overview, Watch, Pages, Review]);
-        assert_eq!(project_tabs(false, &[Module::Versions]), [Overview, Pages, Review]);
+        assert_eq!(
+            project_tabs(false, &[Module::Git]),
+            [Overview, Watch, Pages, Review]
+        );
+        assert_eq!(
+            project_tabs(false, &[Module::Versions]),
+            [Overview, Pages, Review]
+        );
         assert_eq!(tab_of_mark("card:members"), Some(Members));
         assert_eq!(ProjectTab::default(), Overview);
         assert_eq!(tab_of_mark("card:versions"), Some(Versions));
@@ -4362,7 +4691,11 @@ fn new_session_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                 // The model just chosen in the list, if any.
                 let pick = new_session_pick(&launchers, &ai, &model);
                 let label = pick.label;
-                let accent = if pick.cmd.is_none() { t.secondary } else { pick.accent };
+                let accent = if pick.cmd.is_none() {
+                    t.secondary
+                } else {
+                    pick.accent
+                };
                 if launch_pill(ui, crate::tr!("Ouvrir", "Open"), accent, t)
                     .on_hover_text(crate::trf!(
                         "Ouvrir {label} dans {name}, dans le terminal intégré",
@@ -4387,7 +4720,10 @@ fn new_session_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
 /// sessions (`others`), both given as their providers' labels.
 fn provider_groups(live: &[String], others: &[String]) -> Vec<(String, Vec<usize>, Vec<usize>)> {
     let mut groups: Vec<(String, Vec<usize>, Vec<usize>)> = vec![];
-    fn slot<'a>(g: &'a mut Vec<(String, Vec<usize>, Vec<usize>)>, l: &str) -> &'a mut (String, Vec<usize>, Vec<usize>) {
+    fn slot<'a>(
+        g: &'a mut Vec<(String, Vec<usize>, Vec<usize>)>,
+        l: &str,
+    ) -> &'a mut (String, Vec<usize>, Vec<usize>) {
         let i = match g.iter().position(|x| x.0 == l) {
             Some(i) => i,
             None => {
@@ -4508,7 +4844,12 @@ fn sessions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(label).font(FontId::proportional(13.0)).strong().color(accent));
+                            ui.label(
+                                RichText::new(label)
+                                    .font(FontId::proportional(13.0))
+                                    .strong()
+                                    .color(accent),
+                            );
                             let k = live_i.len() + other_i.len();
                             ui.label(RichText::new(k.to_string()).size(12.0).color(t.tertiary));
                         });
@@ -4559,9 +4900,7 @@ fn sessions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     if ui
                         .add(
                             egui::Label::new(
-                                RichText::new(sure)
-                                    .size(13.0)
-                                    .color(super::style::RED),
+                                RichText::new(sure).size(13.0).color(super::style::RED),
                             )
                             .sense(egui::Sense::click()),
                         )
@@ -5136,9 +5475,21 @@ fn new_session_pick(
         .or(launchers.first())
         .copied()
         .unwrap_or(("Shell", None, Color32::GRAY));
-    let models = crate::setup::Ai::from_label(label).map(|a| a.models()).unwrap_or(&[]);
-    let model = if models.contains(&model) { model.to_string() } else { String::new() };
-    SessionPick { label, cmd, accent, models, model }
+    let models = crate::setup::Ai::from_label(label)
+        .map(|a| a.models())
+        .unwrap_or(&[]);
+    let model = if models.contains(&model) {
+        model.to_string()
+    } else {
+        String::new()
+    };
+    SessionPick {
+        label,
+        cmd,
+        accent,
+        models,
+        model,
+    }
 }
 
 impl SessionPick {
@@ -5150,7 +5501,10 @@ impl SessionPick {
         Some(if self.model.is_empty() {
             cmd.to_string()
         } else {
-            format!("{cmd} --model {}", crate::sessions::launch_quote(&self.model))
+            format!(
+                "{cmd} --model {}",
+                crate::sessions::launch_quote(&self.model)
+            )
         })
     }
 }
@@ -5296,11 +5650,7 @@ fn review_sections(ui: &mut egui::Ui, text: &str, t: &Tone) {
         super::rich::markdown(ui, text, TEXT, t);
         return;
     }
-    let accents = [
-        super::style::PINK,
-        super::style::PURPLE,
-        GREEN,
-    ];
+    let accents = [super::style::PINK, super::style::PURPLE, GREEN];
     let gap = 12.0;
     // Tiles of a row share the tallest one's height (from the last frame); a row with
     // fewer tiles shares its width between them.
@@ -5496,7 +5846,8 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
                             ui.ctx().data_mut(|d| d.insert_temp(copied_key, now_s));
                         }
                         if just {
-                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(300));
                         }
                     }
                 });

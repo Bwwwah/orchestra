@@ -1,7 +1,14 @@
 //! « Relecture du code », measured without AI: how long each source file of a project is,
-//! and each of its functions. Functions are found from the text alone, with comments and
-//! strings blanked out, so it is an estimate: unusual syntax (macros, JSX holding a lone
+//! and each of its functions, what is copied (`duplicates`) and the dependencies it
+//! doesn't seem to use (`deps`). All is found from the text alone, comments and strings
+//! blanked out, so it is an estimate: unusual syntax (macros, JSX holding a lone
 //! quote…) may hide a function or stretch one.
+
+mod deps;
+mod duplicates;
+
+pub use deps::Dependencies;
+pub use duplicates::{COPY_LINES, Duplicate};
 
 use crate::LockOrRecover;
 use std::path::{Path, PathBuf};
@@ -86,6 +93,9 @@ pub struct Function {
 pub struct Measures {
     pub files: Vec<File>,
     pub functions: Vec<Function>,
+    /// Blocks of code found in several places, the most lines to spare first.
+    pub duplicates: Vec<Duplicate>,
+    pub dependencies: Dependencies,
     /// Source files left out: too big, minified, or past `MAX_FILES`.
     pub left_out: usize,
 }
@@ -103,6 +113,11 @@ impl Measures {
         let long = |f: &&Function| f.lines > LONG_FUNCTION;
         self.functions.iter().filter(long).count()
     }
+
+    /// The lines that would go if every copied block were kept once.
+    pub fn copied_lines(&self) -> usize {
+        self.duplicates.iter().map(Duplicate::extra_lines).sum()
+    }
 }
 
 /// Measure the source files of the project in `dir`: those git knows about, else those
@@ -112,7 +127,11 @@ pub fn measure(dir: &Path) -> Measures {
     paths.sort();
     // A file in conflict is listed once per version.
     paths.dedup();
-    let mut m = Measures::default();
+    let mut m = Measures {
+        dependencies: deps::unused(dir, &paths),
+        ..Measures::default()
+    };
+    let mut copies = duplicates::Finder::default();
     for path in paths {
         let Some(lang) = language(&path) else {
             continue;
@@ -140,7 +159,9 @@ pub fn measure(dir: &Path) -> Measures {
             m.left_out += 1;
             continue;
         }
-        for (name, line, lines) in functions(&text, lang) {
+        let code = blank(&text, lang);
+        copies.add(&path, &text, &code);
+        for (name, line, lines) in functions(&code, lang) {
             m.functions.push(Function {
                 path: path.clone(),
                 name,
@@ -154,6 +175,7 @@ pub fn measure(dir: &Path) -> Measures {
     // Stable: equal lengths stay in the order of the paths.
     m.files.sort_by_key(|f| std::cmp::Reverse(f.lines));
     m.functions.sort_by_key(|f| std::cmp::Reverse(f.lines));
+    m.duplicates = copies.found();
     m
 }
 
@@ -189,11 +211,11 @@ fn walk(dir: &Path) -> Vec<String> {
 }
 
 /// `(name, first line, number of lines)` of each function with a body.
-fn functions(text: &str, lang: Lang) -> Vec<(String, usize, usize)> {
-    let code = blank(text, lang);
+/// `code` has its comments and strings blanked out.
+fn functions(code: &[u8], lang: Lang) -> Vec<(String, usize, usize)> {
     match lang {
-        Lang::Python | Lang::Ruby => indented(&code, lang),
-        _ => braced(&code, lang),
+        Lang::Python | Lang::Ruby => indented(code, lang),
+        _ => braced(code, lang),
     }
 }
 
@@ -726,8 +748,8 @@ pub fn of_folder(folder: &str, done: impl FnOnce() + Send + 'static) -> Option<A
 mod tests {
     use super::*;
 
-    fn found(code: &str, lang: Lang) -> Vec<(String, usize, usize)> {
-        functions(code, lang)
+    fn found(text: &str, lang: Lang) -> Vec<(String, usize, usize)> {
+        functions(&blank(text, lang), lang)
     }
 
     fn of(name: &str, line: usize, lines: usize) -> (String, usize, usize) {
@@ -914,7 +936,10 @@ print("def three():")
         ];
         for text in odd {
             for lang in langs {
-                functions(text, lang);
+                found(text, lang);
+                let mut copies = duplicates::Finder::default();
+                copies.add("a", text, &blank(text, lang));
+                copies.found();
             }
         }
     }
@@ -940,5 +965,19 @@ print("def three():")
         for f in m.functions.iter().take(25) {
             println!("{:6} {}:{} {}", f.lines, f.path, f.line, f.name);
         }
+        println!(
+            "{} copied blocks, {} lines to spare",
+            m.duplicates.len(),
+            m.copied_lines()
+        );
+        for d in m.duplicates.iter().take(12) {
+            let places: Vec<String> = d
+                .places
+                .iter()
+                .map(|p| format!("{}:{}-{}", p.path, p.line, p.end))
+                .collect();
+            println!("{:6} {}", d.lines, places.join(" "));
+        }
+        println!("{:?}", m.dependencies);
     }
 }
