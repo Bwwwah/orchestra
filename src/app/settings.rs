@@ -584,7 +584,10 @@ fn keys(ui: &mut egui::Ui, combo: &str, t: &Tone, l: &Look) {
 fn small_tasks_choices() -> Vec<(&'static str, &'static str)> {
     use crate::sessions::Tool;
     std::iter::once(("", crate::tr!("Automatique", "Automatic")))
-        .chain([Tool::ClaudeCode, Tool::Codex].map(|tool| (tool.name(), tool.label())))
+        .chain(
+            [Tool::ClaudeCode, Tool::Codex, Tool::Vibe, Tool::Copilot]
+                .map(|tool| (tool.name(), tool.label())),
+        )
         .collect()
 }
 
@@ -1735,21 +1738,101 @@ impl NotesApp {
         );
     }
 
-    /// Who fills projects in, suggests their steps and talks with the person about a project
-    /// without code: Claude Code or Codex, else a model behind an OpenAI-compatible address,
-    /// with its name, address and key.
-    fn text_model_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        use crate::sync::openai::{OpenAi, Service};
+    /// Who fills projects in, who suggests their steps and who talks with the person about a
+    /// project, each on its own: automatic, an AI of this computer on the person's subscription
+    /// (Claude Code, Codex, Mistral Vibe, GitHub Copilot CLI), or the model set below.
+    fn task_ai_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        use crate::model::{AiTask, TaskAi};
         section(
             ui,
-            crate::tr!("Remplir, suggérer des étapes et discuter", "Filling in, suggesting steps and chatting"),
+            crate::tr!(
+                "Remplir, suggérer des étapes et discuter",
+                "Filling in, suggesting steps and chatting"
+            ),
+            t,
+            l,
+        );
+        let options = TaskAi::all();
+        let labels: Vec<&str> = options
+            .iter()
+            .map(|o| match o {
+                TaskAi::Auto => crate::tr!("Automatique", "Automatic"),
+                TaskAi::Agent(tool) => tool.label(),
+                TaskAi::Model => crate::tr!("Le modèle ci-dessous", "The model below"),
+            })
+            .collect();
+        for task in AiTask::ALL {
+            let (title, help) = match task {
+                AiTask::Fill => (
+                    crate::tr!("Remplir avec l'IA", "Fill in with the AI"),
+                    crate::tr!(
+                        "Écrit l'état des lieux, le statut et le regard extérieur, aussi à l'ajout d'un projet.",
+                        "Writes the state of play, the status and the outside view, also when a project is added."
+                    ),
+                ),
+                AiTask::Steps => (
+                    crate::tr!("Suggérer des étapes", "Suggest steps"),
+                    crate::tr!(
+                        "Propose des étapes depuis le dossier du projet, ou depuis un texte collé.",
+                        "Proposes steps from the project's folder, or from a pasted text."
+                    ),
+                ),
+                AiTask::Chat => (
+                    crate::tr!("Conversation", "Conversation"),
+                    crate::tr!(
+                        "Le volet de droite d'un projet : on lui pose des questions, il ne modifie rien.",
+                        "A project's right-hand panel: you ask it questions, it changes nothing."
+                    ),
+                ),
+            };
+            let current = options
+                .iter()
+                .position(|o| *o == self.ws.settings.task_ai(task))
+                .unwrap_or(0);
+            let mut picked = None;
+            row(ui, title, help, t, |ui| {
+                let id = match task {
+                    AiTask::Fill => "task-ai-fill",
+                    AiTask::Steps => "task-ai-steps",
+                    AiTask::Chat => "task-ai-chat",
+                };
+                picked = dropdown(ui, id, &labels, current, t, l)
+            });
+            if let Some(i) = picked
+                && i != current
+            {
+                self.ws.settings.set_task_ai(task, options[i]);
+                self.dirty_since.get_or_insert_with(Instant::now);
+            }
+        }
+        ui.label(
+            RichText::new(crate::tr!(
+                "Claude Code, Codex, Mistral Vibe et GitHub Copilot passent par leur programme, sur votre abonnement : pas de clé API. Ils lisent le dossier du projet sans rien modifier (Mistral Vibe et Copilot en lecture seule stricte). Automatique : le modèle ci-dessous s'il y en a un, sinon une IA de cet ordinateur, celle qui a travaillé sur le projet d'abord. Une IA choisie mais absente : une autre répond.",
+                "Claude Code, Codex, Mistral Vibe and GitHub Copilot go through their own program, on your subscription: no API key. They read the project's folder without changing anything (Mistral Vibe and Copilot strictly read-only). Automatic: the model below if there is one, else an AI of this computer, the one that worked on the project first. An AI chosen but absent: another one answers."
+            ))
+            .size(12.5)
+            .color(t.tertiary),
+        );
+    }
+
+    /// The model behind an OpenAI-compatible address (Ollama, Mistral's API…) that the tasks
+    /// set to it (or to automatic) use, with its name, address and key.
+    fn text_model_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        use crate::sync::openai::{OpenAi, Service};
+        self.task_ai_settings(ui, t, l);
+        section(
+            ui,
+            crate::tr!(
+                "Modèle par API (facultatif)",
+                "Model through an API (optional)"
+            ),
             t,
             l,
         );
         let before = self.ws.settings.text_model.clone();
         let mut choice = before.clone();
         let service = Service::from_id(&choice.service);
-        let mut choices = vec![crate::tr!("Claude Code ou Codex", "Claude Code or Codex")];
+        let mut choices = vec![crate::tr!("Aucun", "None")];
         choices.extend(Service::ALL.map(|s| match s {
             Service::Ollama => crate::tr!("Ollama (modèle local)", "Ollama (local model)"),
             Service::Mistral => crate::tr!("Mistral (clé API)", "Mistral (API key)"),
@@ -1760,10 +1843,10 @@ impl NotesApp {
             .map_or(0, |i| i + 1);
         row(
             ui,
-            crate::tr!("IA utilisée", "AI used"),
+            crate::tr!("Service", "Service"),
             crate::tr!(
-                "Pour « Remplir avec l'IA » (aussi à l'ajout d'un projet), « Suggérer des étapes » et la conversation d'un projet sans code (volet de droite). Claude Code et Codex lisent le dossier. Un autre modèle ne le peut pas : Orchestra envoie à son serveur le titre et les étapes du projet, les noms des fichiers, l'état de git, le début du README et de quelques fichiers (jamais les fichiers cachés), ou le texte et les images que vous donnez. Pour la conversation, il reçoit aussi vos messages, l'état des lieux et le texte de la page du projet.",
-                "For « Fill in with the AI » (also when a project is added), « Suggest steps » and the conversation of a project without code (right-hand panel). Claude Code and Codex read the folder. Another model can't: Orchestra sends its server the project's title and steps, the file names, the git state, the beginning of the README and of a few files (never hidden ones), or the text and images you give. For the conversation, it also gets your messages, the state of play and the text of the project's page."
+                "Pour les fonctions réglées sur « Le modèle ci-dessous » ou « Automatique ». Un tel modèle ne lit pas le dossier : Orchestra envoie à son serveur le titre et les étapes du projet, les noms des fichiers, l'état de git, le début du README et de quelques fichiers (jamais les fichiers cachés), ou le texte et les images que vous donnez. Pour la conversation, il reçoit aussi vos messages, l'état des lieux et le texte de la page du projet.",
+                "For the functions set to « The model below » or « Automatic ». Such a model doesn't read the folder: Orchestra sends its server the project's title and steps, the file names, the git state, the beginning of the README and of a few files (never hidden ones), or the text and images you give. For the conversation, it also gets your messages, the state of play and the text of the project's page."
             ),
             t,
             |ui| {
@@ -2586,7 +2669,7 @@ mod small_tasks_tests {
     fn automatic_is_the_default_and_a_choice_is_kept() {
         let choices = super::small_tasks_choices();
         let ids: Vec<&str> = choices.iter().map(|(id, _)| *id).collect();
-        assert_eq!(ids, ["", "claude-code", "codex"]);
+        assert_eq!(ids, ["", "claude-code", "codex", "vibe", "copilot"]);
         // A file from before this setting: automatic, and nothing new written for it.
         let mut s: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(s.small_tasks_ai, choices[0].0);

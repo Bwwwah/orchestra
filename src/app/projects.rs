@@ -1567,9 +1567,9 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
                                 .wrap(),
                             );
                             // A model chosen in the settings: say who gets the project's summary.
-                            if let Some(service) = crate::sync::openai::Service::from_id(&cx.ai.text_model.service) {
+                            if let Some(service) = cx.ai.fill_via {
                                 ui.add_space(2.0);
-                                ui.add(egui::Label::new(RichText::new(crate::trf!("Par {} : son serveur reçoit un résumé du dossier (Paramètres › IA).", "By {}: its server gets a summary of the folder (Settings › AI).", service.label())).size(12.5).color(t.secondary)).wrap());
+                                ui.add(egui::Label::new(RichText::new(crate::trf!("Par {} : son serveur reçoit un résumé du dossier (Paramètres › IA).", "By {}: its server gets a summary of the folder (Settings › AI).", service)).size(12.5).color(t.secondary)).wrap());
                             }
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
@@ -4929,8 +4929,8 @@ fn ai_steps(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let r = ui.add_enabled_ui(folder_ok, |ui| action_link(ui, crate::tr!("Suggérer des étapes", "Suggest steps"))).inner;
-        let how = match crate::sync::openai::Service::from_id(&ai.text_model.service) {
-            Some(service) => crate::trf!("{} reçoit un résumé du dossier (Paramètres › IA) et propose des étapes ; vous choisissez celles à garder.", "{} gets a summary of the folder (Settings › AI) and proposes steps; you choose which to keep.", service.label()),
+        let how = match ai.steps_via {
+            Some(service) => crate::trf!("{} reçoit un résumé du dossier (Paramètres › IA) et propose des étapes ; vous choisissez celles à garder.", "{} gets a summary of the folder (Settings › AI) and proposes steps; you choose which to keep.", service),
             None => crate::tr!("L'IA lit le code sans rien modifier et propose des étapes précises (fonctionnalité, technique, sécurité), faites pour être menées par une IA en autonomie ; vous choisissez celles à garder.", "The AI reads the code without changing anything and proposes precise steps (feature, technical, security), made to be carried out by an AI on its own; you choose which to keep.").to_string(),
         };
         let r = r

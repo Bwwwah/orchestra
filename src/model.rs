@@ -555,6 +555,15 @@ pub struct Settings {
     /// by its `sync::provider::Provider::id`. "": automatic, the default.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub small_tasks_ai: String,
+    /// Who does « Remplir avec l'IA », « Suggérer des étapes » and a project's conversation,
+    /// each on its own (see `TaskAi`): "" automatic, `TaskAi::MODEL` the model of
+    /// `text_model`, else an agent by its `sessions::Tool::name`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fill_ai: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub steps_ai: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chat_ai: String,
     #[serde(default)]
     pub orch: OrchSettings,
     /// Repository the updates come from (owner/name); empty: the one built in.
@@ -583,6 +592,40 @@ impl Settings {
         self.small_tasks_choice().or(prefer)
     }
 
+    /// The choice kept for `task` (`fill_ai`, `steps_ai`, `chat_ai`).
+    pub fn task_ai(&self, task: AiTask) -> TaskAi {
+        TaskAi::from_key(match task {
+            AiTask::Fill => &self.fill_ai,
+            AiTask::Steps => &self.steps_ai,
+            AiTask::Chat => &self.chat_ai,
+        })
+    }
+
+    pub fn set_task_ai(&mut self, task: AiTask, choice: TaskAi) {
+        let k = choice.key();
+        match task {
+            AiTask::Fill => self.fill_ai = k,
+            AiTask::Steps => self.steps_ai = k,
+            AiTask::Chat => self.chat_ai = k,
+        }
+    }
+
+    /// Who answers `task`: (the agent to ask first, whether the model of `text_model` answers
+    /// in their place). `prefer`: the caller's own agent (the one that worked on the project
+    /// last). Automatic keeps the way it always was: the model when one is set, else the
+    /// agents, `prefer` first. An agent chosen goes first; absent, another one answers.
+    pub fn task_route(
+        &self,
+        task: AiTask,
+        prefer: Option<crate::sessions::Tool>,
+    ) -> (Option<crate::sessions::Tool>, bool) {
+        match self.task_ai(task) {
+            TaskAi::Auto => (prefer, !self.text_model.is_unset()),
+            TaskAi::Model => (prefer, true),
+            TaskAi::Agent(t) => (Some(t), false),
+        }
+    }
+
     /// This AI (its `setup::Ai::key`) runs with an API key rather than the subscription.
     pub fn api_mode(&self, ai_key: &str) -> bool {
         self.ai_api.iter().any(|k| k == ai_key)
@@ -604,6 +647,61 @@ impl Settings {
         self.craft_on.retain(|k| k != app_id);
         if on {
             self.craft_on.push(app_id.to_string());
+        }
+    }
+}
+
+/// The three uses of an AI on a project that the person sets one by one (Settings › AI).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiTask {
+    /// « Remplir avec l'IA » (also when a project is added).
+    Fill,
+    /// « Suggérer des étapes », from the folder or from a text.
+    Steps,
+    /// The conversation of a project (right-hand panel).
+    Chat,
+}
+
+impl AiTask {
+    pub const ALL: [AiTask; 3] = [AiTask::Fill, AiTask::Steps, AiTask::Chat];
+}
+
+/// Who does an `AiTask`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskAi {
+    /// Orchestra chooses: the model of `text_model` when one is set, else the agents found.
+    Auto,
+    /// The model of `text_model` (Ollama, Mistral's API…).
+    Model,
+    /// An agent on this computer, run on the person's subscription (no API key).
+    Agent(crate::sessions::Tool),
+}
+
+impl TaskAi {
+    pub const MODEL: &'static str = "model";
+
+    /// The choices offered, in order.
+    pub fn all() -> Vec<TaskAi> {
+        use crate::sessions::Tool;
+        let mut v = vec![TaskAi::Auto];
+        v.extend([Tool::ClaudeCode, Tool::Codex, Tool::Vibe, Tool::Copilot].map(TaskAi::Agent));
+        v.push(TaskAi::Model);
+        v
+    }
+
+    /// Read back from the settings; a key this version doesn't know reads as automatic.
+    pub fn from_key(k: &str) -> TaskAi {
+        match k {
+            Self::MODEL => TaskAi::Model,
+            k => crate::sessions::Tool::from_name(k).map_or(TaskAi::Auto, TaskAi::Agent),
+        }
+    }
+
+    pub fn key(self) -> String {
+        match self {
+            TaskAi::Auto => String::new(),
+            TaskAi::Model => Self::MODEL.into(),
+            TaskAi::Agent(t) => t.name().into(),
         }
     }
 }
@@ -3013,6 +3111,50 @@ mod tests {
         assert!(!m.waits_for_person());
         assert!(ws.questions_markdown("p").unwrap().contains("IA qui a lu le projet"));
         assert!(super::same_open_question(&ws.inbox, "p", again).is_none());
+    }
+
+    /// Each use of an AI has its own choice, kept apart; automatic stays as before (the model
+    /// when one is set, else the agents with the caller's first), and nothing is written
+    /// while nothing is chosen.
+    #[test]
+    fn each_task_has_its_own_ai() {
+        use super::{AiTask, Settings, TaskAi, TextModel};
+        use crate::sessions::Tool;
+        let mut s = Settings::default();
+        for t in AiTask::ALL {
+            assert_eq!(s.task_ai(t), TaskAi::Auto);
+            assert_eq!(
+                s.task_route(t, Some(Tool::Codex)),
+                (Some(Tool::Codex), false)
+            );
+        }
+        assert!(!serde_json::to_string(&s).unwrap().contains("fill_ai"));
+        s.set_task_ai(AiTask::Chat, TaskAi::Agent(Tool::Copilot));
+        s.set_task_ai(AiTask::Steps, TaskAi::Agent(Tool::Vibe));
+        s.set_task_ai(AiTask::Fill, TaskAi::Model);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.task_ai(AiTask::Chat), TaskAi::Agent(Tool::Copilot));
+        assert_eq!(back.task_ai(AiTask::Steps), TaskAi::Agent(Tool::Vibe));
+        assert_eq!(back.task_ai(AiTask::Fill), TaskAi::Model);
+        // An agent chosen goes first, without the model; the model, with or without automatic.
+        assert_eq!(
+            s.task_route(AiTask::Chat, Some(Tool::Codex)),
+            (Some(Tool::Copilot), false)
+        );
+        assert_eq!(
+            s.task_route(AiTask::Fill, Some(Tool::Codex)),
+            (Some(Tool::Codex), true)
+        );
+        s.set_task_ai(AiTask::Fill, TaskAi::Auto);
+        s.text_model = TextModel {
+            service: "ollama".into(),
+            ..Default::default()
+        };
+        assert_eq!(s.task_route(AiTask::Fill, None), (None, true));
+        assert_eq!(TaskAi::from_key("demain"), TaskAi::Auto);
+        for o in TaskAi::all() {
+            assert_eq!(TaskAi::from_key(&o.key()), o);
+        }
     }
 
     #[test]

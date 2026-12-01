@@ -7,7 +7,7 @@ use super::chrome::relative_time;
 use super::*;
 use crate::project::{Project, StepStatus};
 use crate::sessions::Tool;
-use crate::sync::openai::{OpenAi, Service};
+use crate::sync::openai::OpenAi;
 use crate::sync::talk::{About, MESSAGE_MAX, Said};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -209,6 +209,10 @@ impl NotesApp {
             notes: crate::store::page_to_markdown(&self.ws, page),
         };
         let choice = self.ws.settings.text_model.clone();
+        let (prefer, use_model) = self
+            .ws
+            .settings
+            .task_route(crate::model::AiTask::Chat, prefer);
         let Some(talk) = self.talks.open.get_mut(path) else {
             return;
         };
@@ -231,7 +235,11 @@ impl NotesApp {
                 })
                 .collect();
             // Made here: reading its key may take a moment.
-            let model = OpenAi::chosen(&choice);
+            let model = if use_model {
+                OpenAi::chosen(&choice)
+            } else {
+                None
+            };
             let answer = crate::sync::talk::reply(
                 &folder,
                 &about,
@@ -292,11 +300,8 @@ impl NotesApp {
             );
             return;
         };
-        let service = Service::from_id(&self.ws.settings.text_model.service);
-        let who = match service {
-            Some(s) => s.label(),
-            None => crate::tr!("Claude Code ou Codex", "Claude Code or Codex"),
-        };
+        let who = super::ai_fill::task_who(&self.ws.settings, crate::model::AiTask::Chat);
+        let service = super::ai_fill::model_via(&self.ws.settings, crate::model::AiTask::Chat);
         let talk = self
             .talks
             .open

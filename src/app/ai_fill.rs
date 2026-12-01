@@ -3,7 +3,7 @@
 //! from a text the person pastes. Proposals wait for the person's choice.
 
 use super::*;
-use crate::model::TextModel;
+use crate::model::{AiTask, TextModel};
 use crate::sessions::Tool;
 use crate::sync::Fill;
 use crate::sync::openai::OpenAi;
@@ -98,6 +98,35 @@ pub struct AiJobs {
     /// The settings' choice of who fills in and suggests steps, copied at each tick for the
     /// cards to say it (they can't reach the settings).
     pub text_model: TextModel,
+    /// The service whose model fills in, and the one that suggests steps, when a model does
+    /// (Settings › AI, `Settings::task_route`): the cards say who gets the summary.
+    pub fill_via: Option<&'static str>,
+    pub steps_via: Option<&'static str>,
+}
+
+/// The service whose model does `task`, when the settings give it a model (and one is set).
+pub(super) fn model_via(s: &crate::model::Settings, task: AiTask) -> Option<&'static str> {
+    let service = crate::sync::openai::Service::from_id(&s.text_model.service)?;
+    s.task_route(task, None).1.then(|| service.label())
+}
+
+/// Who does `task` in a few words, for the cards and the conversation: the agent or the model
+/// chosen, else what automatic means here.
+pub(super) fn task_who(s: &crate::model::Settings, task: AiTask) -> String {
+    use crate::model::TaskAi;
+    match s.task_ai(task) {
+        TaskAi::Agent(t) => t.label().to_string(),
+        TaskAi::Model => model_via(s, task).map(str::to_string).unwrap_or_else(|| {
+            crate::tr!(
+                "le modèle (à choisir dans Paramètres › IA)",
+                "the model (to choose in Settings › AI)"
+            )
+            .into()
+        }),
+        TaskAi::Auto => model_via(s, task).map(str::to_string).unwrap_or_else(|| {
+            crate::tr!("une IA de cet ordinateur", "an AI of this computer").into()
+        }),
+    }
 }
 
 impl AiJobs {
@@ -272,6 +301,8 @@ impl NotesApp {
 
     pub(super) fn ai_tick(&mut self, ctx: &egui::Context) {
         self.ai.text_model.clone_from(&self.ws.settings.text_model);
+        self.ai.fill_via = model_via(&self.ws.settings, AiTask::Fill);
+        self.ai.steps_via = model_via(&self.ws.settings, AiTask::Steps);
         let reqs: Vec<AiReq> = ctx
             .data_mut(|d| d.remove_temp::<Vec<AiReq>>(req_key()))
             .unwrap_or_default();
@@ -295,10 +326,12 @@ impl NotesApp {
                         continue;
                     }
                     let choice = self.ws.settings.text_model.clone();
-                    // Splitting a text is a small task: the agent chosen for those goes
-                    // before the text model, which then isn't even made.
+                    // Who suggests steps (Settings › AI). Splitting a text is also a small
+                    // task: the agent chosen for those goes first, the model then isn't made.
                     let s = &self.ws.settings;
-                    let no_model = text.is_some() && s.small_tasks_choice().is_some();
+                    let (prefer, use_model) = s.task_route(AiTask::Steps, prefer);
+                    let no_model =
+                        !use_model || (text.is_some() && s.small_tasks_choice().is_some());
                     let split_prefer = s.small_tasks_agent(prefer);
                     let known = self.known_of(&page_id);
                     let slot = spawn(ctx, move || {
@@ -561,9 +594,14 @@ impl NotesApp {
             .to_string();
         let code = self.code_forced(&page_id);
         let choice = self.ws.settings.text_model.clone();
+        let (prefer, use_model) = self.ws.settings.task_route(AiTask::Fill, prefer);
         let known = self.known_of(&page_id);
         let slot = spawn(ctx, move || {
-            let model = OpenAi::chosen(&choice);
+            let model = if use_model {
+                OpenAi::chosen(&choice)
+            } else {
+                None
+            };
             crate::sync::ask_fill(&f, code, prefer, model.as_ref(), &known)
         });
         self.ai.fills.insert(page_id, slot);

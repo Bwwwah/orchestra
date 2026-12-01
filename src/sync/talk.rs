@@ -8,7 +8,7 @@
 
 use super::openai::OpenAi;
 use super::provider::{self, Request};
-use super::{brief, detect, shell_path};
+use super::{brief, detect_headless, shell_path};
 use crate::sessions::Tool;
 use std::path::Path;
 use std::time::Duration;
@@ -149,7 +149,8 @@ fn prompt(
 }
 
 /// The answer to `message` and who gave it. With `model` (the one chosen in the settings) it
-/// alone answers; else Claude Code or Codex, `prefer` first. `folder`: the project's, "" or
+/// alone answers; else an agent of this computer (Claude Code, Codex, Mistral Vibe, GitHub
+/// Copilot CLI, the last two read-only), `prefer` first. `folder`: the project's, "" or
 /// gone when it has none.
 pub fn reply(
     folder: &str,
@@ -191,7 +192,7 @@ pub fn reply(
     }
     .display()
     .to_string();
-    let agents = detect(&shell_path());
+    let agents = detect_headless(&shell_path());
     provider::ask_first(&agents, prefer.map(Tool::name), &request(&dir, &text))
         .map(|(reply, agent)| (reply.text, agent.tool.label().to_string()))
 }
