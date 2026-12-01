@@ -339,6 +339,20 @@ pub fn detect(path: &str) -> Vec<Agent> {
         .collect()
 }
 
+/// The tools Mistral Vibe may use for a question: reading only.
+const VIBE_READ_TOOLS: [&str; 2] = ["read_file", "grep"];
+
+/// The agents that can answer a question run without a window: `detect`'s, and Mistral Vibe
+/// in read-only mode, with no MCP (`cli_args`, `vibe_question_home`). Never for the
+/// synchronisation, which needs the dashboard's MCP tools, nor to carry a conversation on.
+pub fn detect_headless(path: &str) -> Vec<Agent> {
+    let mut all = detect(path);
+    if let Some(bin) = which("vibe", path) {
+        all.push(Agent { tool: Tool::Vibe, bin });
+    }
+    all
+}
+
 /// Make sure the agent knows the dashboard's MCP server (added once, for every folder).
 pub fn ensure_mcp(agent: &Agent, exe: &Path, path: &str) -> Result<&'static str, String> {
     use crate::setup::Outcome;
@@ -398,6 +412,13 @@ impl Provider for Agent {
     }
 
     fn run(&self, request: &Request, cancel: &AtomicBool) -> Result<Reply, String> {
+        if self.tool == Tool::Vibe && !request.images.is_empty() {
+            return Err(crate::tr!(
+                "Mistral Vibe ne lit pas les images jointes à une question.",
+                "Mistral Vibe doesn't read the images attached to a question."
+            )
+            .into());
+        }
         let model = weight_model(self.tool, request.weight);
         let args = cli_args(self.tool, request, model.as_deref()).ok_or(cannot_resume())?;
         run_agent(
@@ -436,6 +457,10 @@ fn run_agent(
     let mut cmd = crate::proc::command(&agent.bin);
     for k in API_KEY_VARS.iter().chain(&HOST_SESSION_VARS) {
         cmd.env_remove(k);
+    }
+    // Never the person's own Vibe home: see `vibe_question_home`.
+    if agent.tool == Tool::Vibe {
+        cmd.env("VIBE_HOME", crate::auto::vibe_question_home()?);
     }
     // The space's own AI for this agent, if it provides one: its gateway, its key, its model.
     let args = match crate::space::ai_run(agent.tool.name()) {
@@ -606,10 +631,13 @@ pub fn resume_command(tool: Tool, session: &str) -> Option<String> {
     if !is_session_id(session) {
         return None;
     }
-    Some(match tool {
-        Tool::ClaudeCode => format!("claude --resume {session}"),
-        Tool::Codex => format!("codex resume {session}"),
-    })
+    match tool {
+        Tool::ClaudeCode => Some(format!("claude --resume {session}")),
+        Tool::Codex => Some(format!("codex resume {session}")),
+        // Its questions run in a home of their own (`vibe_question_home`): no conversation to
+        // reopen from a terminal.
+        Tool::Vibe => None,
+    }
 }
 
 /// What the agent is asked for the "Regard extérieur" card. `code`: a code project
@@ -1041,6 +1069,30 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
             a.push(prompt.into());
             a
         }
+        // Read-only: in headless mode `--enabled-tools` switches every other tool off, MCP
+        // ones included (and its home, `vibe_question_home`, has no MCP server nor the
+        // person's tool permissions). No image and no conversation to carry on here: `run`
+        // says so before.
+        Tool::Vibe => {
+            if resume.is_some() || !images.is_empty() {
+                return None;
+            }
+            let mut a: Vec<String> = vec![
+                "-p".into(),
+                prompt.into(),
+                "--max-turns".into(),
+                max_turns.to_string(),
+            ];
+            for t in VIBE_READ_TOOLS {
+                a.push("--enabled-tools".into());
+                a.push(t.into());
+            }
+            if let Some(m) = model {
+                a.push("--model".into());
+                a.push(m.into());
+            }
+            a
+        }
     })
 }
 
@@ -1052,6 +1104,7 @@ fn weight_model(tool: Tool, weight: Weight) -> Option<String> {
     let agent = match tool {
         Tool::ClaudeCode => crate::auto::Agent::ClaudeCode,
         Tool::Codex => crate::auto::Agent::Codex,
+        Tool::Vibe => crate::auto::Agent::Vibe,
     };
     let models = crate::catalog::available(agent);
     match weight {
@@ -1234,7 +1287,7 @@ fn ask_full(
     images: &[String],
     weight: Weight,
 ) -> Result<(String, Tool, Option<String>), String> {
-    let agents = detect(&shell_path());
+    let agents = detect_headless(&shell_path());
     let request = Request {
         tools: claude_tools,
         max_turns,
@@ -1244,6 +1297,29 @@ fn ask_full(
     };
     provider::ask_first(&agents, prefer.map(Tool::name), &request)
         .map(|(reply, agent)| (reply.text, agent.tool, reply.session))
+}
+
+/// A question asked of `tool` only, never answered by another AI in its place (no fallback
+/// as in `ask_first`): for the cross review, which picks its reviewer itself.
+pub fn ask_only(
+    folder: &str,
+    prompt: String,
+    claude_tools: &str,
+    max_turns: u32,
+    tool: Tool,
+    weight: Weight,
+) -> Result<String, String> {
+    let agents: Vec<Agent> = detect(&shell_path())
+        .into_iter()
+        .filter(|a| a.tool == tool)
+        .collect();
+    let request = Request {
+        tools: claude_tools,
+        max_turns,
+        weight,
+        ..Request::new(folder, &prompt)
+    };
+    provider::ask_first(&agents, Some(tool.name()), &request).map(|(reply, _)| reply.text)
 }
 
 /// The longest quick question sent to an agent (characters).
@@ -1514,6 +1590,7 @@ pub fn ask_followup(resume: &Resume, tool: Tool, reply: &str) -> Result<Question
     if !is_session_id(&resume.session) {
         return Err(cannot_resume().into());
     }
+    // Not `detect_headless`: Mistral Vibe doesn't carry a conversation on here.
     let agent = detect(&shell_path())
         .into_iter()
         .find(|a| a.tool == tool)
@@ -2230,6 +2307,46 @@ mod tests {
         );
         let c = cli_args(Tool::Codex, &request, None).unwrap().join(" ");
         assert!(c.contains("read-only"));
+    }
+
+    /// Vibe answers quick questions read-only, with no MCP and no conversation to carry on;
+    /// the synchronisation never gets it.
+    #[cfg(unix)]
+    #[test]
+    fn vibe_answers_headless_questions_only() {
+        let base = std::env::temp_dir().join(format!("tia-vibe-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let bin = base.join("vibe");
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        let path = base.display().to_string();
+        assert!(detect(&path).iter().all(|a| a.tool != Tool::Vibe));
+        let all = detect_headless(&path);
+        assert!(all.iter().any(|a| a.tool == Tool::Vibe));
+
+        let request = Request {
+            max_turns: 3,
+            ..Request::new("/x", "bonjour")
+        };
+        let a = cli_args(Tool::Vibe, &request, None).unwrap().join(" ");
+        assert_eq!(
+            a,
+            "-p bonjour --max-turns 3 --enabled-tools read_file --enabled-tools grep"
+        );
+        assert!(!a.contains("mcp") && !a.contains("auto-approve"));
+        let light = Request {
+            weight: Weight::Light,
+            ..request
+        };
+        let light = cli_args(Tool::Vibe, &light, Some("devstral-small")).unwrap().join(" ");
+        assert!(light.ends_with("--model devstral-small"));
+        assert_eq!(resume_command(Tool::Vibe, "abcdef12-3456"), None);
+        let resumed = Request {
+            resume: Some("abcdef12-3456"),
+            ..request
+        };
+        assert!(cli_args(Tool::Vibe, &resumed, None).is_none());
+        assert_eq!(Tool::from_name("vibe"), Some(Tool::Vibe));
+        let _ = std::fs::remove_dir_all(base);
     }
 
     // The stand-in is a shell script: Unix only.

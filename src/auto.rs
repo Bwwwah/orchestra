@@ -476,6 +476,27 @@ fn vibe_own_home() -> PathBuf {
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".vibe"))
 }
 
+/// The home of Mistral Vibe for the questions run without a window (`sync`, given as
+/// VIBE_HOME): the person's settings (model, providers…) less their MCP servers and their
+/// tool permissions (`vibe_config` with nothing of ours), and a link to their sign-in. Never
+/// `~/.vibe` itself: Orchestra's own MCP servers are there, and a tool the person set to
+/// « always » would let a question write or run commands. Rewritten at each question.
+pub fn vibe_question_home() -> Result<PathBuf, String> {
+    let dir = crate::store::data_dir().join("agents").join("vibe-questions");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let own = std::fs::read_to_string(vibe_own_home().join("config.toml")).unwrap_or_default();
+    std::fs::write(dir.join("config.toml"), vibe_config(&own, "", "")).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        let own = vibe_own_home().join(".env");
+        let link = dir.join(".env");
+        if own.is_file() && std::fs::symlink_metadata(&link).is_err() {
+            std::os::unix::fs::symlink(&own, &link).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(dir)
+}
+
 /// Vibe's settings for the session: the person's own (model, providers…), less their MCP
 /// servers and their tool permissions, then Orchestra's (`ours`: its MCP server and the
 /// rules). Tables are dropped whole: TOML refuses a table defined twice, and the person's
@@ -5271,6 +5292,11 @@ mod tests {
         assert_eq!(merged.matches("[tools.bash]").count(), 1);
         assert!(merged.ends_with(ours));
         assert_eq!(vibe_config("", ours, ""), ours);
+        // The home of the questions (`vibe_question_home`): nothing of ours, so no MCP server
+        // and no tool permission at all.
+        let questions = vibe_config(own, "", "");
+        assert!(questions.contains("[[providers]]") && questions.contains("devstral"), "{questions}");
+        assert!(!questions.contains("mcp_servers") && !questions.contains("[tools"), "{questions}");
         // A model chosen: the session's `active_model`, in place of the person's, before any
         // table; without settings of their own, alone before ours.
         let chosen = vibe_config(own, ours, "codestral");

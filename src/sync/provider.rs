@@ -113,8 +113,8 @@ pub fn ask_first<'p, P: Provider>(
     else {
         return Err(providers.iter().find_map(|p| refusal(p)).unwrap_or_else(|| {
             crate::tr!(
-                "Ni Claude Code ni Codex n'ont été trouvés sur cette machine.",
-                "Neither Claude Code nor Codex was found on this computer."
+                "Aucune IA (Claude Code, Codex, Mistral Vibe) n'a été trouvée sur cette machine.",
+                "No AI (Claude Code, Codex, Mistral Vibe) was found on this computer."
             )
             .into()
         }));
