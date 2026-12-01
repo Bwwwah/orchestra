@@ -559,9 +559,23 @@ impl NotesApp {
     }
 }
 
-/// Draw overlapping round faces with initials (newest on top).
+/// The most circles a row of faces takes.
+const MAX_FACES: usize = 5;
+
+/// How many of `n` people get their own face, and how many the last circle (« +3 ») counts.
+fn face_slots(n: usize) -> (usize, usize) {
+    if n <= MAX_FACES {
+        (n, 0)
+    } else {
+        (MAX_FACES - 1, n - (MAX_FACES - 1))
+    }
+}
+
+/// Draw overlapping round faces with initials, each with its name when the pointer is on
+/// it. Too many people: the last circle counts the others and names them.
 pub fn faces(ui: &mut egui::Ui, names: &[String], bg: Color32) {
-    let n = names.len().min(5);
+    let (shown, others) = face_slots(names.len());
+    let n = shown + usize::from(others > 0);
     if n == 0 {
         return;
     }
@@ -569,19 +583,30 @@ pub fn faces(ui: &mut egui::Ui, names: &[String], bg: Color32) {
         egui::vec2(24.0 + (n as f32 - 1.0) * 16.0, 28.0),
         egui::Sense::hover(),
     );
-    for (i, name) in names.iter().take(n).enumerate() {
+    // Left to right: each one is on top of the one before, for the pointer too.
+    for i in 0..n {
         let c = egui::pos2(rect.left() + 12.0 + i as f32 * 16.0, rect.center().y);
+        let (label, fill, tip) = match names.get(i).filter(|_| i < shown) {
+            Some(name) => (initial(name), peer_color(name), name.clone()),
+            None => (
+                format!("+{others}"),
+                Color32::from_gray(110),
+                names[shown..].join(", "),
+            ),
+        };
         ui.painter().circle_filled(c, 12.0, bg);
-        ui.painter().circle_filled(c, 10.5, peer_color(name));
+        ui.painter().circle_filled(c, 10.5, fill);
         ui.painter().text(
             c,
             egui::Align2::CENTER_CENTER,
-            initial(name),
-            semibold(11.0),
+            label,
+            semibold(if i < shown { 11.0 } else { 9.5 }),
             Color32::WHITE,
         );
+        let area = egui::Rect::from_center_size(c, egui::Vec2::splat(24.0));
+        ui.interact(area, resp.id.with(i), egui::Sense::hover())
+            .on_hover_text(tip);
     }
-    resp.on_hover_text(names.join(", "));
 }
 
 /// The first letter of a name, as a capital: what a face or a bubble shows.
@@ -675,9 +700,8 @@ mod tests {
         assert_eq!(xs, [100.0, 114.0, 128.0, 100.0]);
     }
 
-    /// Every text drawn once the pointer has rested at `at`, over a text field with the
-    /// caret of « Émile » in it.
-    fn texts_with_the_pointer_at(at: egui::Pos2) -> Vec<String> {
+    /// Every text of the last frame of `draw`, once the pointer has rested at `at`.
+    fn texts_drawn(at: egui::Pos2, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
         fn collect(shape: &egui::Shape, into: &mut Vec<String>) {
             match shape {
                 egui::Shape::Text(t) => into.push(t.galley.text().to_string()),
@@ -688,7 +712,6 @@ mod tests {
         let ctx = egui::Context::default();
         // The app's fonts, `semibold` among them.
         crate::app::setup_fonts(&ctx);
-        let mut text = String::from("Bonjour");
         let mut seen = vec![];
         // The pointer arrives, then stays still long enough for a tooltip to open.
         for frame in 0..20 {
@@ -703,16 +726,54 @@ mod tests {
             if frame == 2 {
                 raw.events.push(egui::Event::PointerMoved(at));
             }
-            let mut out = ctx.run_ui(raw, |ui| {
-                ui.add(egui::TextEdit::multiline(&mut text));
-                remote_carets(ui, &[(caret(100.0, 50.0), "Émile")], Color32::BLACK);
-            });
+            let mut out = ctx.run_ui(raw, &mut draw);
             // Nothing is painted here: the font textures are of no use.
             out.textures_delta.clear();
             seen.clear();
             out.shapes.iter().for_each(|s| collect(&s.shape, &mut seen));
         }
         seen
+    }
+
+    /// A text field with the caret of « Émile » in it, the pointer at `at`.
+    fn texts_with_the_pointer_at(at: egui::Pos2) -> Vec<String> {
+        let mut text = String::from("Bonjour");
+        texts_drawn(at, |ui| {
+            ui.add(egui::TextEdit::multiline(&mut text));
+            remote_carets(ui, &[(caret(100.0, 50.0), "Émile")], Color32::BLACK);
+        })
+    }
+
+    /// A row of faces for `names`, the pointer on the circle number `circle`.
+    fn texts_over_a_face(names: &[&str], circle: usize) -> Vec<String> {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let mut row = egui::Pos2::ZERO;
+        // Where the row starts, whatever the margins around it.
+        texts_drawn(egui::Pos2::ZERO, |ui| row = ui.cursor().min);
+        let at = row + egui::vec2(12.0 + circle as f32 * 16.0, 14.0);
+        texts_drawn(at, |ui| faces(ui, &names, Color32::BLACK))
+    }
+
+    #[test]
+    fn each_face_shows_its_own_name() {
+        let seen = texts_over_a_face(&["Ana", "Bruno"], 1);
+        assert!(seen.iter().any(|t| t == "Bruno"), "{seen:?}");
+        assert!(!seen.iter().any(|t| t.contains("Ana")), "{seen:?}");
+    }
+
+    #[test]
+    fn the_last_circle_counts_and_names_the_others() {
+        let seen = texts_over_a_face(&["Ana", "Bruno", "Chloé", "David", "Emma", "Farid"], 4);
+        assert!(seen.iter().any(|t| t == "+2"), "{seen:?}");
+        assert!(seen.iter().any(|t| t == "Emma, Farid"), "{seen:?}");
+    }
+
+    #[test]
+    fn five_people_all_have_a_face() {
+        assert_eq!(face_slots(0), (0, 0));
+        assert_eq!(face_slots(5), (5, 0));
+        assert_eq!(face_slots(6), (4, 2));
+        assert_eq!(face_slots(12), (4, 8));
     }
 
     #[test]
