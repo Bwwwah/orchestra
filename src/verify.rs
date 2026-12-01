@@ -19,6 +19,13 @@ use std::time::{Duration, Instant};
 /// The most all the checks of one step may take together.
 pub const LIMIT: Duration = Duration::from_secs(20 * 60);
 
+/// The most added to `LIMIT` for the time Cargo waits its turn: another session building in
+/// the shared folder (`cargo_share`) is no fault of the step being checked.
+pub const MAX_QUEUE: Duration = Duration::from_secs(30 * 60);
+
+/// What Cargo writes when another Cargo holds a lock it needs, then nothing until it has it.
+const BLOCKED: &str = "Blocking waiting for file lock on ";
+
 /// How many times in a session the checks of one step may fail: at the last, the session
 /// stops rather than go on spending on it.
 pub const TRIES: u32 = 3;
@@ -213,10 +220,36 @@ impl Outcome {
     }
 }
 
+/// The time spent behind another Cargo, over all the commands of one run.
+pub struct Queue<'a> {
+    /// The most of it that doesn't count against the run's limit.
+    pub max: Duration,
+    /// Whether the command running is waiting right now.
+    pub now: &'a AtomicBool,
+    spent: Duration,
+}
+
+impl<'a> Queue<'a> {
+    pub fn new(max: Duration, now: &'a AtomicBool) -> Queue<'a> {
+        Queue {
+            max,
+            now,
+            spent: Duration::ZERO,
+        }
+    }
+}
+
 /// Run the plan's commands in `dir`, one after the other, up to the first failure; all of
-/// them within `limit`. `path`: the PATH they are looked up in and given. `cancel` stops the
-/// one running.
-pub fn run(dir: &Path, plan: &Plan, path: &str, limit: Duration, cancel: &AtomicBool) -> Outcome {
+/// them within `limit`, not counting what `queue` allows for waiting. `path`: the PATH they
+/// are looked up in and given. `cancel` stops the one running.
+pub fn run(
+    dir: &Path,
+    plan: &Plan,
+    path: &str,
+    limit: Duration,
+    mut queue: Queue,
+    cancel: &AtomicBool,
+) -> Outcome {
     let start = Instant::now();
     let mut out = Outcome {
         skipped: plan.skipped.clone(),
@@ -235,7 +268,18 @@ pub fn run(dir: &Path, plan: &Plan, path: &str, limit: Duration, cancel: &Atomic
             ));
             continue;
         };
-        match run_one(dir, check, &program, path, &plan.env, start + limit, cancel) {
+        let result = run_one(
+            dir,
+            check,
+            &program,
+            path,
+            &plan.env,
+            start + limit,
+            &mut queue,
+            cancel,
+        );
+        queue.now.store(false, Ordering::Relaxed);
+        match result {
             Ok(()) => out.passed.push(command),
             Err((timed_out, output)) => {
                 out.failed = Some(Failure {
@@ -251,6 +295,7 @@ pub fn run(dir: &Path, plan: &Plan, path: &str, limit: Duration, cancel: &Atomic
 }
 
 /// Err: whether it ran out of time, and the end of what it printed.
+#[allow(clippy::too_many_arguments)]
 fn run_one(
     dir: &Path,
     check: &Check,
@@ -258,6 +303,7 @@ fn run_one(
     path: &str,
     env: &[(&str, String)],
     deadline: Instant,
+    queue: &mut Queue,
     cancel: &AtomicBool,
 ) -> Result<(), (bool, String)> {
     // A file, not a pipe: a long output never blocks the command.
@@ -302,13 +348,24 @@ fn run_one(
             return Err((false, e.to_string()));
         }
     };
+    let mut looked = Instant::now();
     let ended = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) => {}
             Err(_) => break Err(false),
         }
-        let late = Instant::now() >= deadline;
+        let since = looked.elapsed();
+        // Also before saying time is up, which a wait not yet counted may deny.
+        if since >= Duration::from_millis(500) || Instant::now() >= deadline + queue.spent {
+            looked = Instant::now();
+            let blocked = waits_for_lock(&log);
+            queue.now.store(blocked, Ordering::Relaxed);
+            if blocked {
+                queue.spent = (queue.spent + since).min(queue.max);
+            }
+        }
+        let late = Instant::now() >= deadline + queue.spent;
         if late || cancel.load(Ordering::Relaxed) {
             break Err(late);
         }
@@ -361,6 +418,17 @@ fn log_path() -> PathBuf {
     std::env::temp_dir().join(format!("orchestra-verify-{}.log", crate::model::new_id()))
 }
 
+/// Whether the last thing a command wrote is Cargo saying it waits for another one. Read
+/// through its own handle: the command writes at the position of the one it was given.
+fn waits_for_lock(log: &Path) -> bool {
+    std::fs::File::open(log).is_ok_and(|f| {
+        tail(f)
+            .lines()
+            .next_back()
+            .is_some_and(|l| l.trim_start().starts_with(BLOCKED))
+    })
+}
+
 /// The last lines of what a command wrote, without terminal colours.
 fn tail(mut file: std::fs::File) -> String {
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
@@ -401,6 +469,7 @@ fn without_colours(text: &str) -> String {
 pub struct Job {
     done: Receiver<Outcome>,
     cancel: Arc<AtomicBool>,
+    queued: Arc<AtomicBool>,
 }
 
 impl Job {
@@ -409,12 +478,25 @@ impl Job {
         let (tx, done) = std::sync::mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
+        let queued = Arc::new(AtomicBool::new(false));
+        let waiting = queued.clone();
         std::thread::spawn(move || {
-            let outcome = run(&dir, &plan, &crate::sync::terminal_path(), LIMIT, &stop);
+            let path = crate::sync::terminal_path();
+            let queue = Queue::new(MAX_QUEUE, &waiting);
+            let outcome = run(&dir, &plan, &path, LIMIT, queue, &stop);
             let _ = tx.send(outcome);
             wake();
         });
-        Job { done, cancel }
+        Job {
+            done,
+            cancel,
+            queued,
+        }
+    }
+
+    /// Whether the command running waits for another Cargo to be done.
+    pub fn queued(&self) -> bool {
+        self.queued.load(Ordering::Relaxed)
     }
 
     /// The outcome, once there is one.
@@ -527,9 +609,100 @@ mod tests {
             checks,
             ..Default::default()
         };
-        let o = run(&dir, &plan, "/bin:/usr/bin", limit, &AtomicBool::new(false));
+        let waiting = AtomicBool::new(false);
+        let queue = Queue::new(Duration::from_secs(3), &waiting);
+        let cancel = AtomicBool::new(false);
+        let o = run(&dir, &plan, "/bin:/usr/bin", limit, queue, &cancel);
+        assert!(!waiting.load(Ordering::Relaxed));
         let _ = std::fs::remove_dir_all(dir);
         o
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn waiting_behind_another_cargo_does_not_count_against_the_limit() {
+        // Waits 2.5 s, then goes on: more than the limit of 1.5 s, but not its fault.
+        let o = run_in(
+            vec![sh(&[
+                "-c",
+                "echo '    Blocking waiting for file lock on build directory' >&2; sleep 2.5; echo Finished",
+            ])],
+            Duration::from_millis(1500),
+        );
+        assert!(o.failed.is_none(), "{:?}", o.failed);
+        // The wait is over: what follows counts again.
+        let o = run_in(
+            vec![sh(&[
+                "-c",
+                "echo 'Blocking waiting for file lock on build directory'; echo Compiling; sleep 30",
+            ])],
+            Duration::from_millis(1500),
+        );
+        assert!(o.failed.unwrap().timed_out);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wait_without_end_is_still_stopped() {
+        let start = Instant::now();
+        let o = run_in(
+            vec![sh(&[
+                "-c",
+                "echo 'Blocking waiting for file lock on artifact directory'; sleep 30",
+            ])],
+            Duration::from_millis(500),
+        );
+        let f = o.failed.unwrap();
+        assert!(f.timed_out);
+        assert!(f.output.contains(BLOCKED), "{}", f.output);
+        assert!(start.elapsed() >= Duration::from_secs(3));
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
+
+    /// With the real Cargo: its message while the shared folder is taken is the one expected.
+    #[cfg(unix)]
+    #[test]
+    fn cargo_says_it_waits_with_the_expected_words() {
+        let dir = folder(&[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"queued\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+            ),
+            ("src/main.rs", "fn main() {}\n"),
+        ]);
+        // A build script that stays long enough to keep the folder taken.
+        std::fs::write(
+            dir.join("build.rs"),
+            "fn main() { std::thread::sleep(std::time::Duration::from_secs(8)); }\n",
+        )
+        .unwrap();
+        let log = dir.join("second.log");
+        let cargo = || {
+            let mut c = std::process::Command::new(env!("CARGO"));
+            c.args(["build", "--offline"])
+                .current_dir(&dir)
+                .env("CARGO_TARGET_DIR", dir.join("shared"))
+                .env_remove("CARGO_BUILD_TARGET")
+                .stdout(std::process::Stdio::null());
+            c
+        };
+        let mut first = cargo().stderr(std::process::Stdio::null()).spawn().unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        let mut second = cargo()
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        let mut seen = false;
+        while !seen && start.elapsed() < Duration::from_secs(6) {
+            seen = waits_for_lock(&log);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(first.wait().unwrap().success());
+        assert!(second.wait().unwrap().success());
+        assert!(seen);
+        assert!(!waits_for_lock(&log));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]

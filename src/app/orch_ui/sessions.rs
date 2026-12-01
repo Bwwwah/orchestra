@@ -1056,6 +1056,12 @@ impl NotesApp {
                 }
                 Phase::Verifying => {
                     let Some(outcome) = r.check.as_ref().and_then(|c| c.job.poll()) else {
+                        if let Some(c) = r.check.as_mut()
+                            && c.job.queued() != c.queued
+                        {
+                            c.queued = !c.queued;
+                            r.last_line = checking_text(&c.labels, c.queued);
+                        }
                         continue;
                     };
                     if let Some(CheckEnd { line, failed }) =
@@ -2132,16 +2138,30 @@ fn start_check(
     }
     hold_for_check(pr, &steps, &holder_of(r.agent, &crate::store::computer_id()));
     page.touch();
-    r.last_line = crate::trf!(
-        "Vérification avant de terminer l'étape : {}…",
-        "Checking before the step is done: {}…",
-        crate::verify::labels(&plan.checks)
-    );
+    r.last_line = checking_text(&crate::verify::labels(&plan.checks), false);
+    let labels = crate::verify::labels(&plan.checks);
     let ctx = ctx.clone();
     Some(Verification {
         job: crate::verify::Job::start(dir, plan, move || ctx.request_repaint()),
         steps,
+        labels,
+        queued: false,
     })
+}
+
+/// The card's line while the checks run, or wait for another Cargo to be done.
+fn checking_text(labels: &str, queued: bool) -> String {
+    if queued {
+        crate::trf!(
+            "Vérification en attente : une autre compilation occupe le dossier de Cargo ({labels})…",
+            "Check waiting: another build is using Cargo's folder ({labels})…"
+        )
+    } else {
+        crate::trf!(
+            "Vérification avant de terminer l'étape : {labels}…",
+            "Checking before the step is done: {labels}…"
+        )
+    }
 }
 
 /// What came of a check (`end_check`).

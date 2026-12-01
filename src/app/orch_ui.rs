@@ -50,6 +50,10 @@ struct Verification {
     job: crate::verify::Job,
     /// The steps held « doing » until the checks end: (id, title).
     steps: Vec<(String, String)>,
+    /// The commands, as shown on the card.
+    labels: String,
+    /// What the card was last told: waiting for another Cargo, or running.
+    queued: bool,
 }
 
 /// What a paused session waits for.
