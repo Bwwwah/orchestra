@@ -167,7 +167,7 @@ pub fn available(agent: Agent) -> Vec<ModelInfo> {
                 .map(PathBuf::from)
                 .unwrap_or_default();
             vibe_current(
-                vibe_catalog(&read(dir.join("model_catalog_cache.json"))),
+                vibe_catalog(&read(dir.join("model_catalog_cache.json")), unix_now()),
                 &vibe_hidden(&[
                     read(dir.join("experiment_eval_cache.json")),
                     read(dir.join("experiment_held_eval_cache.json")),
@@ -182,6 +182,13 @@ pub fn available(agent: Agent) -> Vec<ModelInfo> {
     } else {
         found
     }
+}
+
+/// Seconds since 1970, as Vibe stamps its cache.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 pub(crate) fn codex_home() -> PathBuf {
@@ -213,35 +220,61 @@ fn codex_models(text: &str) -> Vec<ModelInfo> {
     out
 }
 
-/// Vibe's `model_catalog_cache.json`: one entry per account, `{"stored_at_timestamp",
-/// "payload": {"models": [{"id", "label", "requires"…}]}}`; the newest entry is read. A model
-/// with `requires` (`{"kind": "higher_plan"}`) isn't in the account's plan.
-fn vibe_catalog(text: &str) -> Vec<ModelInfo> {
+/// How long Vibe keeps a catalog (`MODEL_CATALOG_CACHE_TTL_SECONDS`): an older one may list
+/// retired models.
+const VIBE_CATALOG_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// A model of Vibe's catalog, with the other names Vibe knows it by (`aliases`).
+struct CatalogModel {
+    info: ModelInfo,
+    aliases: Vec<String>,
+}
+
+/// Vibe's `model_catalog_cache.json` (read as Vibe 3.1 does): one entry per account,
+/// `{"stored_at_timestamp", "payload": {"models": [{"id", "label", "aliases", "capabilities",
+/// "requires", "provider"…}]}}`; the newest entry still fresh at `now` (Unix seconds) is read.
+/// Like Vibe, it leaves out a model without label or function calling, served by another
+/// provider than Mistral, or with a requirement other than `{"kind": "higher_plan"}`; that
+/// one means the model isn't in the account's plan.
+fn vibe_catalog(text: &str, now: u64) -> Vec<CatalogModel> {
     let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
     };
-    let Some(newest) = entries
+    let oldest = now.saturating_sub(VIBE_CATALOG_TTL_SECS);
+    let Some((_, newest)) = entries
         .values()
         .filter(|e| e["payload"]["models"].is_array())
-        .max_by_key(|e| e["stored_at_timestamp"].as_u64().unwrap_or(0))
+        .filter_map(|e| Some((e["stored_at_timestamp"].as_u64()?, e)))
+        .filter(|(at, _)| *at > oldest)
+        .max_by_key(|(at, _)| *at)
     else {
         return Vec::new();
     };
-    let mut out: Vec<ModelInfo> = Vec::new();
+    let mut out: Vec<CatalogModel> = Vec::new();
     for m in newest["payload"]["models"].as_array().into_iter().flatten() {
         let Some(id) = m["id"].as_str().filter(|s| plain(s)) else {
             continue;
         };
-        if out.iter().any(|x| x.id == id) {
+        let Some(label) = m["label"].as_str().filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let needs_higher_plan = !m["requires"].is_null();
+        if (needs_higher_plan && m["requires"]["kind"].as_str() != Some("higher_plan"))
+            || (!m["provider"].is_null() && m["provider"].as_str() != Some("mistral"))
+            || m["capabilities"]["function_calling"].as_bool() != Some(true)
+            || out.iter().any(|x| x.info.id == id)
+        {
             continue;
         }
-        let label = m["label"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(id);
         let mut info = ModelInfo::new(id, label);
-        info.needs_higher_plan = !m["requires"].is_null();
-        out.push(info);
+        info.needs_higher_plan = needs_higher_plan;
+        let aliases = m["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str().map(str::to_string))
+            .collect();
+        out.push(CatalogModel { info, aliases });
     }
     out
 }
@@ -276,7 +309,10 @@ fn vibe_hidden(texts: &[String]) -> Vec<String> {
         .flatten()
         .find(|r| r.get("condition").is_none() && r.get("force").is_some())
         .map(|r| &r["force"]);
-    forced.unwrap_or(&filter["defaultValue"])["hide"]
+    let value = forced.unwrap_or(&filter["defaultValue"]);
+    // Vibe also takes the filter written as a string of JSON.
+    let parsed = value.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+    parsed.as_ref().unwrap_or(value)["hide"]
         .as_array()
         .into_iter()
         .flatten()
@@ -287,8 +323,24 @@ fn vibe_hidden(texts: &[String]) -> Vec<String> {
 /// Vibe's current list: the models of its `catalog`, then those of its settings (`own`),
 /// less the `hidden` ones wherever they come from (its settings may still name them). Vibe
 /// refuses to start a turn on a hidden model (« not available ») and runs another one.
-fn vibe_current(catalog: Vec<ModelInfo>, hidden: &[String], own: Vec<ModelInfo>) -> Vec<ModelInfo> {
-    let mut list = catalog;
+/// A hidden name that is no model of the catalog hides the one model it is an alias of.
+fn vibe_current(
+    catalog: Vec<CatalogModel>,
+    hidden: &[String],
+    own: Vec<ModelInfo>,
+) -> Vec<ModelInfo> {
+    let mut hidden = hidden.to_vec();
+    let aliased: Vec<String> = hidden
+        .iter()
+        .filter(|name| !catalog.iter().any(|m| m.info.id == **name))
+        .filter_map(|name| {
+            let mut claim = catalog.iter().filter(|m| m.aliases.contains(name));
+            let first = claim.next()?;
+            claim.next().is_none().then(|| first.info.id.clone())
+        })
+        .collect();
+    hidden.extend(aliased);
+    let mut list: Vec<ModelInfo> = catalog.into_iter().map(|m| m.info).collect();
     for m in own {
         if !list.iter().any(|x| x.id == m.id) {
             list.push(m);
@@ -942,22 +994,67 @@ mod tests {
 
     #[test]
     fn vibe_reads_the_newest_catalog_and_the_plan() {
+        // The shape Vibe 3.1 writes.
         let text = r#"{
-            "old":{"stored_at_timestamp":100,"payload":{"models":[{"id":"devstral","label":"Devstral"}]}},
+            "old":{"stored_at_timestamp":100,"payload":{"models":[{"id":"devstral","label":"Devstral",
+                "capabilities":{"function_calling":true}}]}},
             "new":{"stored_at_timestamp":200,"payload":{"models":[
-                {"id":"mistral-large-4-0","label":"Mistral Large 4","requires":{"kind":"higher_plan"}},
-                {"id":"mistral-medium-latest","label":"Mistral Medium 3.5","requires":null}]}}}"#;
-        let m = vibe_catalog(text);
+                {"id":"mistral-large-4-0","label":"Mistral Large 4","aliases":["mistral-large-4"],
+                 "capabilities":{"function_calling":true},"requires":{"kind":"higher_plan"},"provider":null},
+                {"id":"mistral-medium-latest","label":"Mistral Medium 3.5","aliases":[],
+                 "capabilities":{"function_calling":true},"requires":null,"provider":"mistral"},
+                {"id":"locked","label":"Locked","capabilities":{"function_calling":true},
+                 "requires":{"kind":"beta"}},
+                {"id":"elsewhere","label":"Elsewhere","capabilities":{"function_calling":true},
+                 "provider":"other"},
+                {"id":"chat-only","label":"Chat","capabilities":{"function_calling":false}},
+                {"id":"unknown","label":"No capabilities"},
+                {"id":"unnamed","capabilities":{"function_calling":true}}]}}}"#;
+        let m = vibe_catalog(text, 300);
         assert_eq!(m.len(), 2);
         assert_eq!(
-            (m[0].id.as_str(), m[0].needs_higher_plan),
+            (m[0].info.id.as_str(), m[0].info.needs_higher_plan),
             ("mistral-large-4-0", true)
         );
+        assert_eq!(m[0].aliases, ["mistral-large-4"]);
         assert_eq!(
-            (m[1].label.as_str(), m[1].needs_higher_plan),
+            (m[1].info.label.as_str(), m[1].info.needs_higher_plan),
             ("Mistral Medium 3.5", false)
         );
-        assert!(vibe_catalog("[]").is_empty());
+        // Kept 30 days, like Vibe: then the entry is as good as absent.
+        assert_eq!(vibe_catalog(text, 199 + VIBE_CATALOG_TTL_SECS).len(), 2);
+        assert!(vibe_catalog(text, 200 + VIBE_CATALOG_TTL_SECS).is_empty());
+        assert!(vibe_catalog("[]", 300).is_empty());
+    }
+
+    #[test]
+    fn vibe_hides_a_model_by_its_name_or_its_alias() {
+        let c = |id: &str, aliases: &[&str]| CatalogModel {
+            info: ModelInfo::new(id, id),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+        };
+        let catalog = || {
+            vec![
+                c("medium-latest", &["medium", "shared"]),
+                c("flash", &[]),
+                c("flash-free", &["flash", "shared"]),
+            ]
+        };
+        let left = |hidden: &str| {
+            vibe_current(catalog(), &[hidden.to_string()], Vec::new())
+                .into_iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(left("medium"), ["flash", "flash-free"]);
+        // A model's own name wins over another's alias.
+        assert_eq!(left("flash"), ["medium-latest", "flash-free"]);
+        // An alias two models claim names neither.
+        assert_eq!(left("shared"), ["medium-latest", "flash", "flash-free"]);
+        // The filter written as a string of JSON.
+        let eval = r#"{"a":{"stored_at_timestamp":1,"payload":{"features":{"vibe_cli_model_catalog_filter":
+            {"defaultValue":"{\"hide\":[\"flash\"]}","rules":[]}}}}}"#;
+        assert_eq!(vibe_hidden(&[eval.into()]), ["flash"]);
     }
 
     #[test]
@@ -1183,8 +1280,9 @@ mod tests {
         let m = |id: &str| ModelInfo::new(id, id);
         let ids = |l: &[ModelInfo]| l.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
         // A hidden model doesn't come back through the person's settings.
+        let c = |id: &str| CatalogModel { info: m(id), aliases: Vec::new() };
         let list = vibe_current(
-            vec![m("mistral-medium-latest"), m("devstral")],
+            vec![c("mistral-medium-latest"), c("devstral")],
             &["devstral".to_string()],
             vec![m("devstral"), m("local"), m("mistral-medium-latest")],
         );
