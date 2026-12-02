@@ -416,9 +416,14 @@ mod tests {
     #[test]
     fn the_cards_the_tour_presents_are_on_the_overview() {
         for st in tour_stops().iter().filter(|s| s.target.starts_with("card:")) {
+            let tab = if st.target == "card:steps" {
+                super::super::projects::ProjectTab::Steps
+            } else {
+                super::super::projects::ProjectTab::Overview
+            };
             assert_eq!(
                 super::super::projects::tab_of_mark(st.target),
-                Some(super::super::projects::ProjectTab::Overview),
+                Some(tab),
                 "{}",
                 st.target
             );

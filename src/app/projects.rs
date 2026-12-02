@@ -1716,6 +1716,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         tab = ProjectTab::Overview;
     }
     if add_step_asked {
+        tab = ProjectTab::Steps;
         open_new_step(ui.ctx(), cx.page_id);
     }
     let tabs_top = ui.cursor().min;
@@ -1736,17 +1737,12 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     use CardKind::*;
     match tab {
         ProjectTab::Overview => {
-            let w = ui.available_width();
             // The AIs' questions, when there are some, come first: they wait for the person.
             if !cx.questions.is_empty() {
                 columns(ui, cx, &[vec![Questions]], gap);
                 ui.add_space(gap);
             }
-            if w >= 860.0 {
-                columns(ui, cx, &[vec![Summary(380.0)], vec![Steps]], gap);
-            } else {
-                columns(ui, cx, &[vec![Summary(210.0), Steps]], gap);
-            }
+            columns(ui, cx, &[vec![Summary(380.0)]], gap);
             ui.add_space(gap);
             // The activity: starting a session, and those that ran here.
             let mut act = vec![];
@@ -1755,6 +1751,9 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
             }
             act.push(Sessions);
             columns(ui, cx, &[act], gap);
+        }
+        ProjectTab::Steps => {
+            columns(ui, cx, &[vec![Steps]], gap);
         }
         ProjectTab::Versions => {
             columns(ui, cx, &[vec![Versions]], gap);
@@ -2462,7 +2461,7 @@ pub(super) fn show_steps(ctx: &egui::Context, page_id: &str) {
     ctx.data_mut(|d| {
         d.insert_temp(
             egui::Id::unique(("project-tab", page_id)),
-            ProjectTab::Overview,
+            ProjectTab::Steps,
         );
         d.insert_temp(steps_scroll_key(page_id), true);
     });
@@ -2661,6 +2660,7 @@ pub(super) fn project_menu(
 pub(super) enum ProjectTab {
     #[default]
     Overview,
+    Steps,
     Versions,
     Watch,
     Pages,
@@ -2672,6 +2672,7 @@ impl ProjectTab {
     fn label(self) -> &'static str {
         match self {
             ProjectTab::Overview => crate::tr!("Vue d'ensemble", "Overview"),
+            ProjectTab::Steps => crate::tr!("Étapes", "Steps"),
             ProjectTab::Versions => crate::tr!("Versions", "Versions"),
             ProjectTab::Watch => crate::tr!("Veille CVE", "CVE watch"),
             ProjectTab::Pages => crate::tr!("Pages", "Pages"),
@@ -2685,7 +2686,7 @@ impl ProjectTab {
 /// (`modules`: those that are on, by default for code projects), versions with theirs too;
 /// the members only for a project of a team space.
 pub(super) fn project_tabs(team: bool, modules: &[Module]) -> Vec<ProjectTab> {
-    let mut v = vec![ProjectTab::Overview];
+    let mut v = vec![ProjectTab::Overview, ProjectTab::Steps];
     if modules.contains(&Module::Git) {
         if modules.contains(&Module::Versions) {
             v.push(ProjectTab::Versions);
@@ -2702,9 +2703,10 @@ pub(super) fn project_tabs(team: bool, modules: &[Module]) -> Vec<ProjectTab> {
 /// The tab holding a tour's mark (« card:versions »…).
 pub(super) fn tab_of_mark(mark: &str) -> Option<ProjectTab> {
     Some(match mark {
-        "card:summary" | "card:steps" | "card:questions" | "card:sessions" | "card:new-session" => {
+        "card:summary" | "card:questions" | "card:sessions" | "card:new-session" => {
             ProjectTab::Overview
         }
+        "card:steps" => ProjectTab::Steps,
         "card:versions" => ProjectTab::Versions,
         "card:watch" => ProjectTab::Watch,
         "card:pages" => ProjectTab::Pages,
@@ -4630,26 +4632,27 @@ mod card_layout_tests {
         pr.code = Some(true);
         assert_eq!(
             project_tabs(false, &pr.modules()),
-            [Overview, Versions, Watch, Pages, Review]
+            [Overview, Steps, Versions, Watch, Pages, Review]
         );
         pr.code = Some(false);
         assert_eq!(
             project_tabs(false, &pr.modules()),
-            [Overview, Pages, Review]
+            [Overview, Steps, Pages, Review]
         );
         assert_eq!(
             project_tabs(true, &pr.modules()),
-            [Overview, Pages, Review, Members]
+            [Overview, Steps, Pages, Review, Members]
         );
         // A module turned off takes its tabs with it; versions need git too.
         assert_eq!(
             project_tabs(false, &[Module::Git]),
-            [Overview, Watch, Pages, Review]
+            [Overview, Steps, Watch, Pages, Review]
         );
         assert_eq!(
             project_tabs(false, &[Module::Versions]),
-            [Overview, Pages, Review]
+            [Overview, Steps, Pages, Review]
         );
+        assert_eq!(tab_of_mark("card:steps"), Some(Steps));
         assert_eq!(tab_of_mark("card:members"), Some(Members));
         assert_eq!(ProjectTab::default(), Overview);
         assert_eq!(tab_of_mark("card:versions"), Some(Versions));
