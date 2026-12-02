@@ -55,6 +55,18 @@ fn thread_focus_key() -> egui::Id {
     egui::Id::unique("side-quick-thread-focus")
 }
 
+fn user_bubble(ui: &mut egui::Ui, text: &str, t: &Tone) {
+    egui::Frame::new()
+        .fill(t.card)
+        .stroke(egui::Stroke::new(1.0, t.border))
+        .corner_radius(12.0)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(text).size(13.5).color(t.text)).wrap());
+        });
+}
+
 /// Open this panel on the question/answer thread of a project's quick question, the cursor
 /// in its reply field.
 pub fn open_thread(ctx: &egui::Context, project: &str) {
@@ -67,14 +79,7 @@ pub fn open_thread(ctx: &egui::Context, project: &str) {
 /// A quick question and its answer as a thread of messages: the question in a bubble, the
 /// answer (Markdown) below it, or the error that came instead.
 fn thread(ui: &mut egui::Ui, q: &str, a: &Result<String, String>, by: &str, steps: usize, t: &Tone) {
-    egui::Frame::new()
-        .fill(t.fill)
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::symmetric(10, 7))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(q).size(13.5).color(t.text)).wrap());
-        });
+    user_bubble(ui, q, t);
     ui.add_space(6.0);
     ui.horizontal_top(|ui| {
         ui.label(
@@ -266,15 +271,25 @@ fn composer_focused(
             r.request_focus();
         }
         let enter = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
-        if enter {
-            // The Enter key already put a line break in: take it back out.
-            let text = draft.trim_end_matches('\n').trim().to_string();
-            draft.clear();
-            if !text.is_empty() {
-                send = Some(text);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let clickable = !draft.trim().is_empty();
+            let clicked = ui
+                .add_enabled_ui(clickable, |ui| {
+                    super::style::primary(ui, crate::tr!("Envoyer", "Send"))
+                })
+                .inner
+                .clicked();
+            if enter || clicked {
+                let text = draft.trim().to_string();
+                draft.clear();
+                if !text.is_empty() {
+                    send = Some(text);
+                }
+                if enter {
+                    r.request_focus();
+                }
             }
-            r.request_focus();
-        }
+        });
     });
     send
 }
@@ -573,7 +588,7 @@ impl NotesApp {
         let Some(a) = self.ai.answers.get(pid) else {
             return false;
         };
-        let composer_h = 90.0;
+        let composer_h = 122.0;
         egui::ScrollArea::vertical()
             .id_salt(("quick-thread", pid))
             .max_height((ui.available_height() - composer_h).max(80.0))
@@ -588,14 +603,7 @@ impl NotesApp {
                 // A reply being sent: its bubble shows at once, the answer follows.
                 if let Some(q) = self.ai.asking(pid).filter(|q| *q != a.question) {
                     ui.add_space(10.0);
-                    egui::Frame::new()
-                        .fill(t.fill)
-                        .corner_radius(10.0)
-                        .inner_margin(egui::Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.add(egui::Label::new(RichText::new(q).size(13.5).color(t.text)).wrap());
-                        });
+                    user_bubble(ui, q, t);
                 }
                 // The AI is working on it: a spinner and a line, until its answer comes.
                 if busy {
@@ -799,14 +807,28 @@ impl NotesApp {
             if self.quick_thread_view(ui, pid, t, true) {
                 return;
             }
-            // Same empty state as the Discussion tab: centred, tertiary, with room above.
-            ui.add_space(20.0);
+            ui.add_space(16.0);
             ui.vertical_centered(|ui| {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(crate::tr!("Aucune session Claude Code ou Codex dans le dossier de ce projet pour l'instant. Lancez-en une depuis la carte « Sessions IA ».", "No Claude Code or Codex session in this project's folder yet. Start one from the « AI sessions » card."))
-                            .size(12.5)
-                            .color(t.tertiary),
+                        RichText::new(crate::tr!(
+                            "Aucune session Claude Code ou Codex pour l'instant.",
+                            "No Claude Code or Codex session yet."
+                        ))
+                        .font(semibold(13.5))
+                        .color(t.secondary),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::tr!(
+                            "Lancez-en une depuis la carte « Sessions IA » du dossier de ce projet.",
+                            "Start one from this project's « AI sessions » card."
+                        ))
+                        .size(12.5)
+                        .color(t.tertiary),
                     )
                     .wrap(),
                 );
@@ -873,7 +895,7 @@ impl NotesApp {
                 tr
             }
         };
-        let composer_h = 120.0;
+        let composer_h = 152.0;
         egui::ScrollArea::vertical()
             .id_salt(("ai", &s.id))
             .max_height((ui.available_height() - composer_h).max(80.0))
@@ -883,19 +905,7 @@ impl NotesApp {
                 for turn in turns.iter() {
                     match turn.who {
                         Who::User => {
-                            egui::Frame::new()
-                                .fill(t.fill)
-                                .corner_radius(10.0)
-                                .inner_margin(egui::Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&turn.text).size(13.5).color(t.text),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
+                            user_bubble(ui, &turn.text, t);
                         }
                         Who::Agent => {
                             ui.horizontal_top(|ui| {
