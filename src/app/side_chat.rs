@@ -625,6 +625,18 @@ mod tests {
     }
 
     #[test]
+    fn the_card_gives_the_project_state_and_open_steps_first() {
+        let mut pr = Project::default();
+        pr.summary = "En bonne voie".into();
+        let done = pr.add_step("Fait", "ia");
+        pr.set_step_status(&done, StepStatus::Done);
+        pr.add_step("À faire", "ia");
+        let card = card("Orchestra", &pr);
+        assert!(card.contains("Orchestra") && card.contains("En bonne voie"));
+        assert!(card.find("[ ] À faire") < card.find("[x] Fait"));
+    }
+
+    #[test]
     fn a_project_id_never_leaves_the_conversations_folder() {
         let dir = Path::new("/x/conversations");
         assert_eq!(file_in(dir, "ab-1_2"), Some(dir.join("ab-1_2.json")));
