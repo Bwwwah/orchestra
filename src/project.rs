@@ -807,6 +807,21 @@ impl Project {
         self.last_activity = now_ms();
     }
 
+    /// Notes a decision, signed. Only ever appends: no existing decision is touched.
+    pub fn add_decision(&mut self, text: &str, author: &str, ai: &str, at: u64) -> String {
+        let d = Decision {
+            id: new_id(),
+            text: text.to_string(),
+            author: author.to_string(),
+            ai: ai.to_string(),
+            at,
+        };
+        let id = d.id.clone();
+        self.decisions.push(d);
+        self.touch();
+        id
+    }
+
     pub fn add_step(&mut self, title: &str, source: &str) -> String {
         let t = now_ms();
         let s = Step {

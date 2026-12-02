@@ -347,6 +347,13 @@ fn tools() -> Vec<Value> {
             &["project", "step"],
         ),
         tool(
+            "add_decision",
+            "Note a decision on a project (an architecture choice, a convention, something given up): one short sentence and its reason. It is signed with this computer's member and the calling AI, and only ever added: an existing decision is never changed or removed. Name the project by `project` or by `folder` (your working directory).",
+            json!({"project": project, "folder":{"type":"string","description":"A path inside the project's folder"},
+                "text":{"type":"string","description":"The decision and its reason, short Markdown"},"source":source}),
+            &["text"],
+        ),
+        tool(
             "link_session",
             "Record that an AI session worked on the project, so it can be found and resumed from the dashboard.",
             json!({"project": project, "tool":{"type":"string","description":"claude-code, codex, gemini-cli, claude-web, chatgpt…"},"session_id":{"type":"string"},"title":{"type":"string"},"location":{"type":"string","description":"Session file path or web address"}}),
@@ -1091,6 +1098,34 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
             save(&ws)?;
             Ok(format!("step {sid} updated"))
         }
+        "add_decision" => {
+            let text = need(args, "text")?.trim().to_string();
+            if text.is_empty() {
+                return Err(ToolError::Failed("`text` is empty".into()));
+            }
+            let id = match (s(args, "project"), s(args, "folder")) {
+                (Some(k), _) if !k.is_empty() => project_id(&ws, k)?,
+                (_, Some(f)) if !f.is_empty() => ws
+                    .project_for_path(std::path::Path::new(f))
+                    .map(|p| p.id.clone())
+                    .ok_or_else(|| format!("no project holds the folder {f}"))?,
+                _ => return Err(ToolError::Failed("give `project` or `folder`".into())),
+            };
+            let ai = s(args, "source")
+                .filter(|x| !x.is_empty())
+                .map(String::from)
+                .or_else(|| CLIENT.get().cloned())
+                .or_else(|| std::env::var("ORCHESTRA_HOLDER").ok())
+                .filter(|x| !x.is_empty())
+                .unwrap_or_else(|| "ia".into());
+            let author = decision_author(&ws.settings.collab.author);
+            let p = ws.page_mut(&id).unwrap();
+            let pr = p.project.as_mut().unwrap();
+            let did = pr.add_decision(&text, &author, &ai, crate::model::now_ms());
+            p.touch();
+            save(&ws)?;
+            Ok(format!("decision {did} added"))
+        }
         "link_session" => {
             let id = project_id(&ws, need(args, "project")?)?;
             let t = crate::model::now_ms();
@@ -1270,6 +1305,18 @@ fn find_person(pr: &project::Project, key: &str) -> Result<String, String> {
             ))
         }
     }
+}
+
+/// The member of this computer who signs a decision: the name chosen in the settings, else
+/// the system user.
+fn decision_author(configured: &str) -> String {
+    let a = configured.trim();
+    if !a.is_empty() {
+        return a.to_string();
+    }
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "Moi".into())
 }
 
 fn project_id(ws: &Workspace, key: &str) -> Result<String, String> {
@@ -1725,6 +1772,38 @@ mod tests {
         save(&ws).unwrap();
         let state = call("get_project_state", json!({"project": pid})).unwrap();
         assert!(state.starts_with(SHARED_NOTICE), "{state}");
+    }
+
+    #[test]
+    fn add_decision_appends_signed_and_never_edits() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let decisions = |pid: &str| {
+            store::load().page(pid).unwrap().project.as_ref().unwrap().decisions.clone()
+        };
+        assert!(call("add_decision", json!({"project": pid})).is_err());
+        assert!(call("add_decision", json!({"project": pid, "text": "  "})).is_err());
+        assert!(call("add_decision", json!({"text": "Sans projet"})).is_err());
+        assert!(decisions(&pid).is_empty());
+
+        let out = call(
+            "add_decision",
+            json!({"project": pid, "text": "SQLite : plus simple à fusionner", "source": "claude-code"}),
+        )
+        .unwrap();
+        assert!(out.starts_with("decision "), "{out}");
+        let first = decisions(&pid);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].text, "SQLite : plus simple à fusionner");
+        assert_eq!(first[0].ai, "claude-code");
+        assert!(!first[0].author.is_empty() && first[0].at > 0);
+
+        call("add_decision", json!({"project": "Projet test", "text": "Deuxième", "source": "codex"}))
+            .unwrap();
+        let both = decisions(&pid);
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0], first[0], "the first one is untouched");
+        assert_ne!(both[0].id, both[1].id);
     }
 
     #[test]
