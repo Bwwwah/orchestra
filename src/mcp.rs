@@ -895,6 +895,10 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
                 out.push_str("Tiens compte des réponses ci-dessous dans ton travail ; ne repose pas une question déjà répondue.\n\n");
                 out.push_str(&q);
             }
+            if let Some(d) = p.project.as_ref().and_then(|x| decisions_markdown(&x.decisions)) {
+                out.push_str("\n## Décisions\n\n");
+                out.push_str(&d);
+            }
             // Claude Code / Codex sessions found on this machine in the project's folder.
             let folder = p
                 .project
@@ -1309,6 +1313,36 @@ fn find_person(pr: &project::Project, key: &str) -> Result<String, String> {
 
 /// The member of this computer who signs a decision: the name chosen in the settings, else
 /// the system user.
+/// How many decisions get_project_state lists.
+const DECISIONS_SHOWN: usize = 20;
+
+/// The most recent decisions (date, member, AI, text), newest first, and how many older ones
+/// are left out. `None` when there is none.
+fn decisions_markdown(all: &[project::Decision]) -> Option<String> {
+    if all.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<&project::Decision> = all.iter().collect();
+    sorted.sort_by(|a, b| b.at.cmp(&a.at));
+    let mut out = String::new();
+    for d in sorted.iter().take(DECISIONS_SHOWN) {
+        out.push_str(&format!(
+            "- {} · {} · {} : {}\n",
+            crate::auto::local_day(d.at),
+            d.author,
+            d.ai,
+            d.text.trim()
+        ));
+    }
+    if sorted.len() > DECISIONS_SHOWN {
+        out.push_str(&format!(
+            "\n({} décision(s) plus ancienne(s) non affichée(s))\n",
+            sorted.len() - DECISIONS_SHOWN
+        ));
+    }
+    Some(out)
+}
+
 fn decision_author(configured: &str) -> String {
     let a = configured.trim();
     if !a.is_empty() {
@@ -1804,6 +1838,31 @@ mod tests {
         assert_eq!(both.len(), 2);
         assert_eq!(both[0], first[0], "the first one is untouched");
         assert_ne!(both[0].id, both[1].id);
+    }
+
+    #[test]
+    fn project_state_lists_the_latest_decisions() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let state = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(!state.contains("## Décisions"), "{state}");
+
+        let mut ws = store::load();
+        let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+        for i in 1..=23u64 {
+            pr.add_decision(&format!("Choix numéro {i}"), "Ana", "claude-code", i * 86_400_000);
+        }
+        save(&ws).unwrap();
+        let state = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(state.contains("## Décisions"), "{state}");
+        assert!(state.contains("Ana · claude-code : Choix numéro 23"), "{state}");
+        assert!(state.contains("Choix numéro 4\n"), "{state}");
+        assert!(!state.contains("Choix numéro 3\n"), "{state}");
+        assert!(state.contains("3 décision(s) plus ancienne(s)"), "{state}");
+        assert!(
+            state.find("Choix numéro 23").unwrap() < state.find("Choix numéro 22").unwrap(),
+            "newest first"
+        );
     }
 
     #[test]
