@@ -1754,6 +1754,12 @@ impl Workspace {
 
 /// The project as Markdown, for the AIs: status, folder, summary, steps, sessions.
 pub fn project_to_markdown(page: &Page) -> String {
+    project_markdown(page, false)
+}
+
+/// `compact`: for an autonomous session, which reads this at every step: the finished steps
+/// are only counted and the AI sessions are left out.
+pub fn project_markdown(page: &Page, compact: bool) -> String {
     let Some(pr) = &page.project else {
         return String::new();
     };
@@ -1832,7 +1838,12 @@ pub fn project_to_markdown(page: &Page) -> String {
     if pr.steps.is_empty() {
         out.push_str(crate::tr!("(aucune)\n", "(none)\n"));
     }
+    let mut hidden_done = 0;
     for s in &pr.steps {
+        if compact && s.status == StepStatus::Done {
+            hidden_done += 1;
+            continue;
+        }
         let mark = match s.status {
             StepStatus::Done => "x",
             StepStatus::Doing => "~",
@@ -1894,6 +1905,15 @@ pub fn project_to_markdown(page: &Page) -> String {
             "- [{mark}] {} (step_id: {}){src}{from}{who}{held}{blocked}\n",
             s.title, s.id
         ));
+    }
+    if hidden_done > 0 {
+        out.push_str(&crate::trf!(
+            "\n({hidden_done} étape(s) terminée(s) non listée(s))\n",
+            "\n({hidden_done} finished step(s) not listed)\n"
+        ));
+    }
+    if compact {
+        return out;
     }
     out.push_str(crate::tr!("\n## Sessions IA\n\n", "\n## AI sessions\n\n"));
     if pr.sessions.is_empty() {
