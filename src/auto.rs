@@ -5561,11 +5561,12 @@ mod tests {
         let mcp = codex_mcp(&[]);
         assert!(c.contains(&format!(" -c {}", crate::sessions::launch_quote(&mcp))), "{c}");
         assert!(mcp.starts_with("mcp_servers={orchestra={command=\""), "{mcp}");
-        // ORCHESTRA_DIR passed on, as the tests set it (once, for all of them).
+        // ORCHESTRA_DIR passed on, as the tests set it (once, for all of them), as a TOML
+        // string: its backslashes doubled on Windows.
         assert!(
             mcp.ends_with(&format!(
-                ",args=[\"mcp\"],env={{ORCHESTRA_DIR=\"{}\",ORCHESTRA_HOLDER=\"codex\"}}}}}}",
-                dir.display()
+                ",args=[\"mcp\"],env={{ORCHESTRA_DIR={},ORCHESTRA_HOLDER=\"codex\"}}}}}}",
+                toml_word(&dir.display().to_string())
             )),
             "{mcp}"
         );
