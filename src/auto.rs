@@ -524,7 +524,10 @@ done
 /// run of a conversation names the same session (`--session-id`, a new one when the
 /// conversation starts again: `fresh`), so Copilot goes on with what it did. `@OPTIONS@`: the
 /// rules, servers and model (`copilot_options`); the script's own arguments (the thinking level,
-/// see `command_mode`) follow. Only the answer on standard output (`-s`).
+/// see `command_mode`) follow. Not silent (`-s`): what Copilot does (its commands, the files
+/// it reads, its messages) shows in the terminal as it goes, as Claude Code's screen would,
+/// and is kept in `answer.txt` for the messages of a limit reached; the answer itself is read
+/// from its session's events (`Reader::copilot_answer`). Its own exit code, not `tee`'s.
 const COPILOT_TURNS: &str = r#"# Orchestra : un tour de GitHub Copilot CLI pour chaque consigne déposée dans turn/next.md
 d="$COPILOT_HOME/turn"
 mkdir -p "$d"
@@ -538,9 +541,8 @@ while :; do
       sid=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)
       sid=$(printf '%s' "$sid" | tr 'A-Z' 'a-z')
     fi
-    copilot -p "" -s --session-id "$sid" @OPTIONS@ "$@" <"$d/prompt.md" >"$d/answer.part"
-    code=$?
-    cat "$d/answer.part"
+    { copilot -p "" --session-id "$sid" @OPTIONS@ "$@" <"$d/prompt.md"; echo $? >"$d/code"; } | tee "$d/answer.part"
+    code=$(cat "$d/code" 2>/dev/null || echo 1)
     mv -f "$d/answer.part" "$d/answer.txt"
     echo "$code" >"$d/exit.part"
     mv -f "$d/exit.part" "$d/exit"
@@ -2677,6 +2679,9 @@ pub struct Reader {
     pub exit_code: Option<i32>,
     /// The stamp of that turn's end, so it is read once.
     turn_stamp: u64,
+    /// GitHub Copilot CLI's last message of the running turn, from its session's events: its
+    /// answer, where its terminal's output also shows the commands it ran (`COPILOT_TURNS`).
+    copilot_answer: Option<String>,
     /// The model Vibe said it runs in place of the one set, as of its latest turn.
     pub model_swap: Option<crate::model::ModelSwap>,
     /// Vibe's log when last read (its size and date), and what it said then.
@@ -2721,6 +2726,7 @@ impl Reader {
         self.turn_over = false;
         self.last_text.clear();
         self.records = 0;
+        self.copilot_answer = None;
     }
 
     /// Read what was added; `since`: session files older than this are not ours.
@@ -2776,7 +2782,10 @@ impl Reader {
             self.last_growth = Some(std::time::Instant::now());
             self.exit_code = code.trim().parse().ok();
             let answer = std::fs::read_to_string(dir.join("answer.txt")).unwrap_or_default();
-            self.last_text = answer.trim().to_string();
+            self.last_text = match self.copilot_answer.take() {
+                Some(t) => t.trim().to_string(),
+                None => answer.trim().to_string(),
+            };
             if self.exit_code != Some(0) && self.limit_hit.is_none() && is_limit_message(&answer) {
                 self.limit_hit = Some(self.last_text.clone());
             }
@@ -2980,6 +2989,7 @@ impl Reader {
                     && !t.trim().is_empty()
                 {
                     self.last_text = t.to_string();
+                    self.copilot_answer = Some(t.to_string());
                 }
                 for t in d["toolRequests"].as_array().into_iter().flatten() {
                     let id = t["toolCallId"].as_str().unwrap_or("");
@@ -5831,7 +5841,7 @@ mod tests {
         );
         let turns = get("turns.sh");
         assert!(
-            turns.contains("copilot -p \"\" -s --session-id \"$sid\" "),
+            turns.contains("copilot -p \"\" --session-id \"$sid\" "),
             "{turns}"
         );
         assert!(turns.contains(" \"$@\" <\"$d/prompt.md\""), "{turns}");
@@ -5884,11 +5894,14 @@ mod tests {
         assert!(!r.turn_over);
         let turn = Agent::Copilot.config_dir(&cwd).join("turn");
         std::fs::create_dir_all(&turn).unwrap();
-        std::fs::write(turn.join("answer.txt"), "fait [[FINI]]").unwrap();
+        // Its terminal's output, kept beside: the commands it ran, then its answer.
+        std::fs::write(turn.join("answer.txt"), " $ Shell git status\n   git status\n\nfait [[FINI]]").unwrap();
         std::fs::write(turn.join("exit"), "0").unwrap();
         r.poll(Agent::Copilot, &cwd, since);
         assert!(r.turn_over);
         assert_eq!(r.exit_code, Some(0));
+        // The answer is its last message, not what the terminal showed.
+        assert_eq!(r.last_text, "fait [[FINI]]");
         // Read again: the same call to the model isn't counted twice.
         r.offset = 0;
         r.poll(Agent::Copilot, &cwd, since);
