@@ -706,7 +706,7 @@ impl NotesApp {
                     ui.ctx().request_repaint();
                     return;
                 }
-                self.project_talk(ui, pid, live.first().map(|s| s.tool), t);
+                self.project_talk(ui, pid, t);
                 return;
             }
             if back_to_talk(ui) {

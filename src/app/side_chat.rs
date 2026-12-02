@@ -194,6 +194,17 @@ fn card(title: &str, pr: &Project) -> String {
     out
 }
 
+/// The agent of a project's conversation: the one of the project's most recent session. It
+/// belongs to the project, so every conversation of the project shares it, whatever
+/// session the panel shows.
+fn project_agent(pr: &Project) -> Option<Tool> {
+    pr.sessions
+        .iter()
+        .filter_map(|s| Tool::from_name(&s.tool).map(|t| (s.last_activity, t)))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, t)| t)
+}
+
 impl NotesApp {
     /// Send the unanswered message of the conversation at `path` to the AI.
     fn ask_talk(&mut self, ctx: &egui::Context, path: &Path, pid: &str, prefer: Option<Tool>) {
@@ -287,9 +298,13 @@ impl NotesApp {
         &mut self,
         ui: &mut egui::Ui,
         pid: &str,
-        prefer: Option<Tool>,
         t: &Tone,
     ) {
+        let prefer = self
+            .ws
+            .page(pid)
+            .and_then(|p| p.project.as_ref())
+            .and_then(project_agent);
         let Some(path) = file_of(pid) else {
             ui.label(
                 RichText::new(crate::tr!(
