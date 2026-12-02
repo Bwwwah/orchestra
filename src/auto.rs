@@ -5541,6 +5541,9 @@ mod tests {
 
     #[test]
     fn every_agent_gets_only_orchestras_mcp_server() {
+        // ORCHESTRA_DIR fixed first, to the value the other tests share, so it can't change
+        // between two readings.
+        let dir = crate::store::test_data_dir();
         let cwd = Path::new("/w/copy");
         // One folder per agent and per copy, outside the copy.
         for a in [Agent::Antigravity, Agent::Vibe] {
@@ -5558,7 +5561,14 @@ mod tests {
         let mcp = codex_mcp(&[]);
         assert!(c.contains(&format!(" -c {}", crate::sessions::launch_quote(&mcp))), "{c}");
         assert!(mcp.starts_with("mcp_servers={orchestra={command=\""), "{mcp}");
-        assert!(mcp.ends_with(",args=[\"mcp\"],env={ORCHESTRA_HOLDER=\"codex\"}}}"), "{mcp}");
+        // ORCHESTRA_DIR passed on, as the tests set it (once, for all of them).
+        assert!(
+            mcp.ends_with(&format!(
+                ",args=[\"mcp\"],env={{ORCHESTRA_DIR=\"{}\",ORCHESTRA_HOLDER=\"codex\"}}}}}}",
+                dir.display()
+            )),
+            "{mcp}"
+        );
 
         // Antigravity: its sandbox, edits accepted, never everything approved.
         let g = Agent::Antigravity.command(cwd, false, "", "");
@@ -6572,6 +6582,9 @@ fn main() {
 
     #[test]
     fn a_simulated_session_goes_from_its_command_to_its_end() {
+        // The session reads ORCHESTRA_DIR several times (MCP config, command, environment):
+        // fix it first, to the value the other tests share, so it can't change in between.
+        crate::store::test_data_dir();
         let root = std::env::temp_dir().join(format!("orch-sim-{}", uuid::Uuid::new_v4().simple()));
         // Spaces and an apostrophe, as a person's folders may have.
         let bin = root.join("faux programmes");
