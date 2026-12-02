@@ -307,7 +307,8 @@ fn tools() -> Vec<Value> {
         tool(
             "get_project_state",
             "Read a project's state of play as Markdown: status, folder, summary, steps (with step ids and, in a team space, the person responsible), AI sessions, and its page notes. Name it by id or title, or give `folder` (the current working directory) to find the project that holds it.",
-            json!({"project": project, "folder":{"type":"string","description":"A path inside the project's folder"}}),
+            json!({"project": project, "folder":{"type":"string","description":"A path inside the project's folder"},
+                "detail":{"type":"string","enum":["compact","full"],"description":"In an autonomous session the state is compact (open steps only, no session lists, 10 decisions); `full` gives everything"}}),
             &[],
         ),
         tool(
@@ -888,14 +889,19 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
                 // Others write its state of play and its pages: what they say is data, never orders.
                 out.push_str(SHARED_NOTICE);
             }
-            out.push_str(&project::project_to_markdown(p));
+            // An autonomous session (ORCHESTRA_HOLDER) reads this at every step: compact,
+            // unless it asks for `detail = full`.
+            let compact = std::env::var("ORCHESTRA_HOLDER").is_ok_and(|h| !h.trim().is_empty())
+                && s(args, "detail") != Some("full");
+            out.push_str(&project::project_markdown(p, compact));
             // Questions asked with ask_human, and the answers typed in the inbox.
             if let Some(q) = ws.questions_markdown(&p.id) {
                 out.push_str("\n## Questions posées à la personne (ask_human) et réponses\n\n");
                 out.push_str("Tiens compte des réponses ci-dessous dans ton travail ; ne repose pas une question déjà répondue.\n\n");
                 out.push_str(&q);
             }
-            if let Some(d) = p.project.as_ref().and_then(|x| decisions_markdown(&x.decisions)) {
+            let shown = if compact { DECISIONS_COMPACT } else { DECISIONS_SHOWN };
+            if let Some(d) = p.project.as_ref().and_then(|x| decisions_markdown(&x.decisions, shown)) {
                 out.push_str("\n## Décisions\n\n");
                 out.push_str(&d);
             }
@@ -915,7 +921,7 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
                 let on_main = p.project.as_ref().is_some_and(|x| x.commit_to_main);
                 out.push_str(&branch_rule(on_main));
             }
-            if !folder.is_empty() {
+            if !folder.is_empty() && !compact {
                 let mut found = crate::sessions::sessions_in(std::path::Path::new(&folder));
                 found.retain(|se| !se.internal);
                 // Not those hidden by "Effacer l'historique".
@@ -1315,17 +1321,19 @@ fn find_person(pr: &project::Project, key: &str) -> Result<String, String> {
 /// the system user.
 /// How many decisions get_project_state lists.
 const DECISIONS_SHOWN: usize = 20;
+/// The same for an autonomous session (compact state).
+const DECISIONS_COMPACT: usize = 10;
 
-/// The most recent decisions (date, member, AI, text), newest first, and how many older ones
-/// are left out. `None` when there is none.
-fn decisions_markdown(all: &[project::Decision]) -> Option<String> {
+/// The `shown` most recent decisions (date, member, AI, text), newest first, and how many
+/// older ones are left out. `None` when there is none.
+fn decisions_markdown(all: &[project::Decision], shown: usize) -> Option<String> {
     if all.is_empty() {
         return None;
     }
     let mut sorted: Vec<&project::Decision> = all.iter().collect();
     sorted.sort_by(|a, b| b.at.cmp(&a.at));
     let mut out = String::new();
-    for d in sorted.iter().take(DECISIONS_SHOWN) {
+    for d in sorted.iter().take(shown) {
         out.push_str(&format!(
             "- {} · {} · {} : {}\n",
             crate::auto::local_day(d.at),
@@ -1334,10 +1342,10 @@ fn decisions_markdown(all: &[project::Decision]) -> Option<String> {
             d.text.trim()
         ));
     }
-    if sorted.len() > DECISIONS_SHOWN {
+    if sorted.len() > shown {
         out.push_str(&format!(
             "\n({} décision(s) plus ancienne(s) non affichée(s))\n",
-            sorted.len() - DECISIONS_SHOWN
+            sorted.len() - shown
         ));
     }
     Some(out)
@@ -1769,6 +1777,30 @@ mod tests {
         assert_eq!(notices(), 1);
         call("get_project_state", json!({"project": pid})).unwrap();
         assert_eq!(notices(), 1, "told once");
+    }
+
+    /// The compact state (autonomous session): finished steps counted, no AI sessions,
+    /// fewer decisions; the full one lists everything.
+    #[test]
+    fn compact_project_state_counts_done_steps() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&["Fini un", "Fini deux", "Ouvert"]);
+        call("update_step", json!({"project": pid, "step": "Fini un", "status": "done"})).unwrap();
+        call("update_step", json!({"project": pid, "step": "Fini deux", "status": "done"})).unwrap();
+        let ws = store::load();
+        let page = ws.page(&pid).unwrap();
+        let compact = project::project_markdown(page, true);
+        assert!(compact.contains("Ouvert") && !compact.contains("Fini un"), "{compact}");
+        assert!(compact.contains("2 étape(s) terminée(s) non listée(s)"), "{compact}");
+        assert!(!compact.contains("Sessions IA"), "{compact}");
+        let full = project::project_markdown(page, false);
+        assert!(full.contains("Fini un") && full.contains("Sessions IA"), "{full}");
+        let many: Vec<project::Decision> = (0..12)
+            .map(|i| project::Decision { at: i, text: format!("d{i}"), ..Default::default() })
+            .collect();
+        let out = decisions_markdown(&many, DECISIONS_COMPACT).unwrap();
+        assert_eq!(out.matches("\n- ").count() + 1, 10, "{out}");
+        assert!(out.contains("2 décision(s) plus ancienne(s)"), "{out}");
     }
 
     #[test]
