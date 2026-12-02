@@ -200,8 +200,32 @@ impl NotesApp {
             ),
             None => std::borrow::Cow::Borrowed(pr),
         };
-        // The AI assigned to the step taken first wins over the card's; none: the card's.
-        let agent = aim.agent_for_next(agent, &crate::store::computer_id(), crate::model::now_ms());
+        // Sent on one step: that step's AI wins over the one given; none: the one given. On
+        // the whole project the AI given is kept (the caller already read the first step's,
+        // see `start_from_project`): it does its own steps and the free ones, never another
+        // AI's, so a session per AI can go on the same project at once.
+        let computer = crate::store::computer_id();
+        let agent = if step.is_some() {
+            aim.agent_for_next(agent, &computer, crate::model::now_ms())
+        } else {
+            agent
+        };
+        // What this AI's session reads as its next step (those of other AIs skipped).
+        let me = holder_of(agent, &computer);
+        // A security fix has its mission: it needs no step of its own.
+        if step.is_none()
+            && !fix
+            && endless.is_none()
+            && aim
+                .next_step_as(&me, Some(&crate::identity::my_id()), crate::model::now_ms())
+                .is_none()
+        {
+            return Err(crate::trf!(
+                "aucune étape pour {} : celles qui restent sont confiées à une autre IA ou données à un autre membre",
+                "no step for {}: those left are entrusted to another AI or given to another member",
+                agent.label()
+            ));
+        }
         // One session at a time per project and per AI. Two different AIs go in parallel: each
         // works in its own copy and reserves its steps under its own name (`Agent::holder`), so
         // they never take the same step. Merging stays per branch.
@@ -328,7 +352,7 @@ impl NotesApp {
             &aim,
             mission,
             fix,
-            &crate::store::computer_id(),
+            &me,
             crate::model::now_ms(),
         )
         .with_saving(pr.launch.as_ref().map(|l| l.saving).unwrap_or_default(), fix);
@@ -342,7 +366,7 @@ impl NotesApp {
             crate::catalog::imposed(
                 &aim,
                 agent,
-                &crate::store::computer_id(),
+                &me,
                 crate::model::now_ms(),
             )
         } else {

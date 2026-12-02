@@ -1021,16 +1021,15 @@ impl NotesApp {
         d: &Draft,
         aim: Option<&crate::project::Project>,
     ) -> (Agent, Option<String>) {
-        if !d.auto {
-            return (d.agent, None);
-        }
         let Some(pr) = aim.or_else(|| self.ws.page(id).and_then(|p| p.project.as_ref())) else {
             return (d.agent, None);
         };
-        // The step taken first is entrusted to an AI: that one (the start does the same).
+        // The step taken first is entrusted to an AI: that one, whatever the project's.
+        // Another member's steps aren't taken: they don't count.
         let me = crate::store::computer_id();
+        let person = crate::identity::my_id();
         if let Some(a) = pr
-            .next_step_for(&me, crate::model::now_ms())
+            .next_step_as(&me, Some(&person), crate::model::now_ms())
             .and_then(|s| s.agent)
         {
             return (
@@ -1041,6 +1040,9 @@ impl NotesApp {
                     a.label()
                 )),
             );
+        }
+        if !d.auto {
+            return (d.agent, None);
         }
         let figs = self.figures_by_agent();
         let o = &self.ws.settings.orch;
@@ -1113,7 +1115,53 @@ impl NotesApp {
         step: Option<&str>,
         confirmed: bool,
     ) -> Option<super::notices::Notice> {
-        if step.is_none() && self.orch.runs.iter().any(|r| r.project == id) {
+        self.start_on_project(ctx, id, step, confirmed, None)
+    }
+
+    /// « Lancer les sessions » in the plan of « Lancer une IA »: the project's session as
+    /// `launch_from_project` starts it, then one session for each other AI that open steps
+    /// are entrusted to, in parallel (each does its own steps only). What each start said,
+    /// in order; the others aren't started when the first one isn't (an error, or a yes to
+    /// give first for an endless session on main).
+    pub(in crate::app) fn launch_all_from_project(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+    ) -> Vec<super::notices::Notice> {
+        let ours = |runs: &[super::LiveRun]| runs.iter().filter(|r| r.project == id).count();
+        let before = ours(&self.orch.runs);
+        let mut said: Vec<_> = self.start_from_project(ctx, id, None, false).into_iter().collect();
+        if ours(&self.orch.runs) == before {
+            return said;
+        }
+        let (computer, now) = (crate::store::computer_id(), crate::model::now_ms());
+        let others: Vec<Agent> = self
+            .ws
+            .page(id)
+            .and_then(|p| p.project.as_ref())
+            .map(|pr| pr.launch_plan(&computer, &crate::identity::my_id(), now))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(a, _)| a)
+            .filter(|a| !self.orch.runs.iter().any(|r| r.project == id && r.agent == *a))
+            .collect();
+        for a in others {
+            said.extend(self.start_on_project(ctx, id, None, false, Some(a)));
+        }
+        said
+    }
+
+    /// `start_from_project`; `only`: the AI to start, for its own steps of the project (and
+    /// the free ones), next to the sessions already running on it; never endless.
+    fn start_on_project(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        step: Option<&str>,
+        confirmed: bool,
+        only: Option<Agent>,
+    ) -> Option<super::notices::Notice> {
+        if step.is_none() && only.is_none() && self.orch.runs.iter().any(|r| r.project == id) {
             self.view = View::Orchestra;
             return None;
         }
@@ -1143,7 +1191,7 @@ impl NotesApp {
             .entry(id.to_string())
             .or_insert_with(|| Draft::new(Some(pr), dc))
             .clone();
-        if !confirmed && step.is_none() && endless_on_main(d.endless, main) {
+        if !confirmed && step.is_none() && only.is_none() && endless_on_main(d.endless, main) {
             self.orch.confirm_main = Some(id.to_string());
             self.launch_settings = Some(id.to_string());
             return None;
@@ -1155,14 +1203,14 @@ impl NotesApp {
             .unwrap_or_default();
         // « Automatique »: the AI picked now; the rest is measured on its subscription.
         // A step's own AI is the person's choice: nothing to pick.
-        let (agent, why) = match step_agent {
-            Some(a) => (a, None),
+        let (agent, why) = match (only, step_agent) {
+            (Some(a), _) | (None, Some(a)) => (a, None),
             // « Automatique » picks for that step, not for the project's next one.
-            None => self.pick_agent(id, &d, aim.as_ref()),
+            (None, None) => self.pick_agent(id, &d, aim.as_ref()),
         };
         let d = Draft {
             agent,
-            endless: d.endless && step.is_none(),
+            endless: d.endless && step.is_none() && only.is_none(),
             ..d
         };
         let global = self.ws.settings.orch.five_limit(d.agent);
@@ -2052,7 +2100,11 @@ pub(super) fn launch_options(
     lk: &super::settings::Look,
     t: &Tone,
 ) {
-    ui.label(RichText::new(crate::tr!("IA", "AI")).size(12.0).color(t.tertiary));
+    ui.label(RichText::new(crate::tr!("IA des étapes libres", "AI for free steps")).size(12.0).color(t.tertiary))
+        .on_hover_text(crate::tr!(
+            "Les étapes « N'importe quelle IA ». Une étape confiée à une IA n'est faite que par elle.",
+            "The « Any AI » steps. A step entrusted to an AI is done by that AI only."
+        ));
     agent_pick(ui, id, d, busy, connected);
     model_pick(ui, id, d, busy);
     saving_pick(ui, id, d, busy);
@@ -2118,8 +2170,8 @@ pub(super) fn mode_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool, 
             })
             .response
             .on_hover_text(crate::tr!(
-                "Ce que les sessions autonomes de ce projet peuvent faire seules : « Prudent » (par défaut) ou « Auto ».\nGardé pour les prochaines sessions de ce projet, sur cet ordinateur seulement.",
-                "What this project's autonomous sessions may do by themselves: « Careful » (the default) or « Auto ».\nKept for this project's next sessions, on this computer only."
+                "Ce que les sessions autonomes de ce projet peuvent faire seules : « Prudent » (par défaut) ou « Libre ».\nGardé pour les prochaines sessions de ce projet, sur cet ordinateur seulement.",
+                "What this project's autonomous sessions may do by themselves: « Careful » (the default) or « Free ».\nKept for this project's next sessions, on this computer only."
             ));
     });
     if d.mode == crate::project::SessionMode::Auto {
@@ -2139,8 +2191,8 @@ pub(super) fn auto_warn_id(id: &str) -> egui::Id {
 /// What turning « Auto » on lets the AI do beyond its copy, shown before it is turned on.
 pub(super) fn auto_mode_warning() -> &'static str {
     crate::tr!(
-        "Attention : en mode auto, l'IA n'est plus limitée aux commandes autorisées par Orchestra. Elle pourra lancer n'importe quelle commande avec vos droits, lire et modifier des fichiers hors de sa copie (vos autres dossiers, vos réglages), utiliser le réseau, installer des programmes ou pousser sur GitHub. Seul le contrôle intégré de l'IA filtre les actions jugées dangereuses, sans vous demander. Réservez-le aux projets et à un ordinateur où vous l'acceptez.",
-        "Careful: in auto mode, the AI is no longer held to the commands Orchestra allows. It may run any command with your rights, read and change files outside its copy (your other folders, your settings), use the network, install programs or push to GitHub. Only the AI's own check filters the actions it deems dangerous, without asking you. Keep it for projects and a computer where you accept that."
+        "Attention : en mode libre, l'IA n'est plus limitée aux commandes autorisées par Orchestra. Elle pourra lancer n'importe quelle commande avec vos droits, lire et modifier des fichiers hors de sa copie (vos autres dossiers, vos réglages), utiliser le réseau, installer des programmes ou pousser sur GitHub. Seul le contrôle intégré de l'IA filtre les actions jugées dangereuses, sans vous demander. Réservez-le aux projets et à un ordinateur où vous l'acceptez.",
+        "Careful: in free mode, the AI is no longer held to the commands Orchestra allows. It may run any command with your rights, read and change files outside its copy (your other folders, your settings), use the network, install programs or push to GitHub. Only the AI's own check filters the actions it deems dangerous, without asking you. Keep it for projects and a computer where you accept that."
     )
 }
 
@@ -2179,7 +2231,7 @@ pub(super) fn auto_warning(ui: &mut egui::Ui, id: &str, d: &mut Draft, craft: &[
         if super::style::secondary(ui, crate::tr!("Rester en prudent", "Stay careful")).clicked() {
             ui.data_mut(|s| s.remove::<bool>(key));
         }
-        if super::style::primary(ui, crate::tr!("Activer le mode auto", "Turn auto mode on")).clicked() {
+        if super::style::primary(ui, crate::tr!("Activer le mode libre", "Turn free mode on")).clicked() {
             d.mode = crate::project::SessionMode::Auto;
             ui.data_mut(|s| s.remove::<bool>(key));
         }
@@ -2255,8 +2307,8 @@ pub(super) fn agent_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool,
             })
             .response
             .on_hover_text(crate::tr!(
-                "L'IA qui travaille sur ce projet : choisie par Orchestra à chaque lancement (« Automatique »), ou toujours la même. Une étape confiée à une IA passe avant. Gardé pour les prochaines sessions de ce projet.",
-                "The AI working on this project: picked by Orchestra at each start (« Automatic »), or always the same. A step entrusted to an AI comes first. Kept for this project's next sessions."
+                "L'IA des étapes libres de ce projet : choisie par Orchestra à chaque lancement (« Automatique »), ou toujours la même. Une étape confiée à une IA n'est faite que par elle. Gardé pour les prochaines sessions de ce projet.",
+                "The AI for this project's free steps: picked by Orchestra at each start (« Automatic »), or always the same. A step entrusted to an AI is done by that AI only. Kept for this project's next sessions."
             ));
     });
 }

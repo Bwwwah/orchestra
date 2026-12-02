@@ -1260,6 +1260,8 @@ pub(super) struct Cx<'a> {
 pub(super) struct StepSession {
     pub run: String,
     pub step: String,
+    /// The AI at work (« Codex »): with one session per AI, the row says whose it is.
+    pub ai: String,
     /// « tour 2 », « démarre »…
     pub state: String,
     /// What it last said or does; paused: why. May be empty.
@@ -1274,9 +1276,13 @@ fn step_session_line(ui: &mut egui::Ui, live: &StepSession, indent: f32, t: &Ton
     let color = if live.waiting { ORANGE } else { GREEN };
     let text = if live.waiting && !live.detail.is_empty() {
         // The reason says it is paused.
-        live.detail.clone()
+        [live.ai.as_str(), live.detail.as_str()]
+            .into_iter()
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
     } else {
-        [live.state.as_str(), live.detail.as_str()]
+        [live.ai.as_str(), live.state.as_str(), live.detail.as_str()]
             .into_iter()
             .filter(|x| !x.is_empty())
             .collect::<Vec<_>>()
@@ -1490,7 +1496,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ui.ctx()
             .data_mut(|d| d.insert_temp(appear_key(), (cx.page_id.to_string(), now_t)));
     }
-    let (cx_launch, cx_follow, cx_settings);
+    let (cx_launch, cx_launch_all, cx_follow, cx_settings);
     let mut add_step_asked = false;
     {
         let (page_id, t, live) = (cx.page_id, cx.t, cx.live);
@@ -1498,6 +1504,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         let filling = cx.ai.filling(page_id);
         let prefer = live.first().map(|s| s.tool);
         let (cx_running, cx_can_launch) = (cx.running, cx.can_launch);
+        let me = cx.team.me.clone();
         let pr = &mut *cx.pr;
         // ---- Header: status, progress, activity, tokens; folder below, small.
         let (done, total) = pr.progress();
@@ -1505,6 +1512,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         // Line 1: where the project stands on the left; on the right its main action,
         // « Lancer une IA » (or where to follow the one at work), then « Remplir avec l'IA ».
         let mut launch = false;
+        let mut launch_all = false;
         let mut follow = false;
         let mut settings = false;
         // Why « Lancer une IA » is greyed out: also said under it, not only on hover.
@@ -1527,11 +1535,26 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
                         .inner;
                     let why = blocked.map_or("", LaunchBlock::why);
                     let r = r.on_disabled_hover_text(why).on_hover_text(crate::tr!(
-                        "Une IA avance seule sur les étapes ouvertes, dans une copie à part du dossier, avec les réglages de lancement de ce projet (« Réglages… »).",
-                        "An AI works alone on the open steps, in a separate copy of the folder, with this project's launch settings (« Settings… »)."
+                        "Une IA avance seule sur ses étapes et les étapes libres, dans une copie à part du dossier, avec les réglages de lancement de ce projet (« Réglages… »). Une étape confiée à une autre IA attend la session de celle-ci.",
+                        "An AI works alone on its own steps and the free ones, in a separate copy of the folder, with this project's launch settings (« Settings… »). A step entrusted to another AI waits for that AI's session."
                     ));
-                    if r.clicked() {
-                        launch = true;
+                    // Steps entrusted to other AIs than the one starting wait for their own
+                    // session: say so before starting, instead of letting it look like the
+                    // whole project is launched.
+                    let split = launch_split(pr, &me);
+                    match split {
+                        Some(split) => {
+                            egui::Popup::menu(&r).show(|ui| {
+                                ui.set_max_width(320.0);
+                                match launch_split_ui(ui, &split, t) {
+                                    Some(true) => launch_all = true,
+                                    Some(false) => launch = true,
+                                    None => {}
+                                }
+                            });
+                        }
+                        None if r.clicked() => launch = true,
+                        None => {}
                     }
                     let rs = super::style::secondary(ui, crate::tr!("Réglages…", "Settings…"))
                         .on_hover_text(crate::tr!("L'IA, le modèle, le plafond, une consigne, le mode sans fin : gardés pour les prochaines sessions de ce projet.", "The AI, the model, the ceiling, a mission, endless mode: kept for this project's next sessions."));
@@ -1686,11 +1709,15 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         });
         ui.add_space(12.0);
         cx_launch = launch;
+        cx_launch_all = launch_all;
         cx_follow = follow;
         cx_settings = settings;
     }
     if cx_launch {
         cx.actions.push(Action::LaunchAuto(cx.page_id.to_string()));
+    }
+    if cx_launch_all {
+        cx.actions.push(Action::LaunchAll(cx.page_id.to_string()));
     }
     if cx_follow {
         cx.actions.push(Action::ShowOrchestra);
@@ -2360,6 +2387,105 @@ fn linter_report(ui: &mut egui::Ui, t: &Tone, report: &crate::measure::lint::Rep
     for skipped in &report.skipped {
         measure_note(ui, t, skipped.clone());
     }
+}
+
+/// What « Lancer une IA » starts when some open steps are entrusted to other AIs: the AI
+/// starting (None: the one Orchestra picks at the start) with how many steps it may take,
+/// and the AIs left waiting with theirs. None: one session covers every open step.
+struct LaunchSplit {
+    starter: Option<crate::auto::Agent>,
+    covered: usize,
+    left: Vec<(crate::auto::Agent, usize)>,
+}
+
+/// `me`: the person (`ProjectMember::id`); steps given to another member aren't counted.
+fn launch_split(pr: &Project, me: &str) -> Option<LaunchSplit> {
+    let (computer, now) = (crate::store::computer_id(), crate::model::now_ms());
+    let plan = pr.launch_plan(&computer, me, now);
+    let prefs = pr.launch.as_ref();
+    // The AI of the free steps: the one kept in the launch settings, unless Orchestra picks.
+    let free_ai = match prefs {
+        Some(l) if !l.auto_agent => Some(l.agent.unwrap_or(crate::auto::Agent::ClaudeCode)),
+        _ => None,
+    };
+    let starter = pr.next_step_as(&computer, Some(me), now)?.agent.or(free_ai);
+    let mut covered = 0;
+    let mut left = Vec::new();
+    for (a, n) in plan {
+        match a {
+            None => covered += n,
+            Some(a) if Some(a) == starter => covered += n,
+            Some(a) => left.push((a, n)),
+        }
+    }
+    (!left.is_empty()).then_some(LaunchSplit { starter, covered, left })
+}
+
+/// The popup of « Lancer une IA » for a `LaunchSplit`. Some(true): a session per AI;
+/// Some(false): the first one alone; None: nothing yet.
+fn launch_split_ui(ui: &mut egui::Ui, split: &LaunchSplit, t: &Tone) -> Option<bool> {
+    let who = split.starter.map_or(
+        crate::tr!("L'IA choisie par Orchestra", "The AI Orchestra picks").to_string(),
+        |a| a.label().to_string(),
+    );
+    ui.label(
+        RichText::new(crate::tr!("Une session par IA", "One session per AI"))
+            .font(semibold(14.0))
+            .color(t.text),
+    );
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(crate::trf!(
+            "▶ {who} : {} étape(s), les siennes et les étapes libres",
+            "▶ {who}: {} step(s), its own and the free ones",
+            split.covered
+        ))
+        .size(12.5)
+        .color(t.secondary),
+    );
+    ui.add_space(6.0);
+    ui.add(
+        egui::Label::new(
+            RichText::new(crate::tr!(
+                "Confiées à une autre IA, ces étapes ont leur propre session, en parallèle, chacune dans sa copie :",
+                "Entrusted to another AI, these steps get its own session, in parallel, each in its own copy:"
+            ))
+            .size(12.5)
+            .color(t.secondary),
+        )
+        .wrap(),
+    );
+    for (a, n) in &split.left {
+        ui.label(
+            RichText::new(crate::trf!("▶ {} : {n} étape(s)", "▶ {}: {n} step(s)", a.label()))
+                .size(12.5)
+                .color(t.tertiary),
+        );
+    }
+    ui.add_space(6.0);
+    let mut go = None;
+    let n = split.left.len() + 1;
+    ui.horizontal(|ui| {
+        if super::style::primary(ui, &crate::trf!("Lancer les {n} sessions", "Start the {n} sessions"))
+            .clicked()
+        {
+            go = Some(true);
+        }
+        let alone = match split.starter {
+            Some(a) => crate::trf!("Seulement {}", "Only {}", a.label()),
+            None => crate::tr!("Seulement la première", "Only the first").to_string(),
+        };
+        if ui.button(alone).clicked() {
+            go = Some(false);
+        }
+        if ui.button(crate::tr!("Annuler", "Cancel")).clicked() {
+            ui.close();
+        }
+    });
+    if go.is_some() {
+        ui.close();
+    }
+    go
 }
 
 /// What keeps « Lancer une IA » greyed out.
@@ -3813,7 +3939,7 @@ fn step_assignee_pick(
     });
 }
 
-/// « Confiée à »: who takes a step, in one menu. « Automatique » (the project's choice:
+/// « Confiée à »: who takes a step, in one menu. « N'importe quelle IA » (the project's choice:
 /// its AI, or Orchestra's pick), an AI with its model chosen by Orchestra, or an AI and one
 /// of its models. Only the AIs able to work alone are offered.
 fn step_assign_pick(
@@ -3825,7 +3951,7 @@ fn step_assign_pick(
 ) {
     use crate::auto::Agent;
     let shown = match (&agent, model.is_empty()) {
-        (None, true) => crate::tr!("Automatique", "Automatic").to_string(),
+        (None, true) => crate::tr!("N'importe quelle IA", "Any AI").to_string(),
         (None, false) => model.clone(),
         (Some(a), true) => a.label().to_string(),
         (Some(a), false) => format!("{} · {}", a.label(), model),
@@ -3844,11 +3970,11 @@ fn step_assign_pick(
                 if ui
                     .add(egui::Button::selectable(
                         agent.is_none() && model.is_empty(),
-                        crate::tr!("✨ Automatique", "✨ Automatic"),
+                        crate::tr!("✨ N'importe quelle IA", "✨ Any AI"),
                     ))
                     .on_hover_text(crate::tr!(
-                        "Comme le projet : son IA, ou celle qu'Orchestra choisit au lancement.",
-                        "As the project: its AI, or the one Orchestra picks at the start."
+                        "Une étape libre : la session lancée par « Lancer une IA » la prend, avec l'IA des réglages de lancement du projet. Une étape confiée à une IA n'est faite que par elle.",
+                        "A free step: the session started by « Start an AI » takes it, with the AI of the project's launch settings. A step entrusted to an AI is done by that AI only."
                     ))
                     .clicked()
                 {
@@ -3969,6 +4095,51 @@ mod session_pick_tests {
             assert_eq!(crate::setup::Ai::from_label(a.label()), Some(a));
             assert!(a.models().iter().all(|m| !m.is_empty() && !m.contains(' ')));
         }
+    }
+}
+
+#[cfg(test)]
+mod launch_split_tests {
+    use super::launch_split;
+    use crate::auto::Agent;
+    use crate::project::{LaunchPrefs, Project, SessionMode};
+
+    /// « Codex 1 » (Codex), « Libre », « Vibe » (Vibe).
+    fn project() -> Project {
+        let mut p = Project::default();
+        let a = p.add_step("Codex 1", "moi");
+        p.add_step("Libre", "moi");
+        let c = p.add_step("Vibe", "moi");
+        p.set_step_agent(&a, Some(Agent::Codex));
+        p.set_step_agent(&c, Some(Agent::Vibe));
+        p
+    }
+
+    #[test]
+    fn the_launch_says_which_ai_starts_and_which_wait() {
+        // The first step's AI starts, with the free step; Vibe gets its own session.
+        let s = launch_split(&project(), "moi").unwrap();
+        assert_eq!((s.starter, s.covered), (Some(Agent::Codex), 2));
+        assert_eq!(s.left, vec![(Agent::Vibe, 1)]);
+        // A free first step: the project's AI if it is kept, else Orchestra's pick (None).
+        let mut p = project();
+        p.steps.swap(0, 1);
+        assert_eq!(launch_split(&p, "moi").unwrap().starter, None);
+        p.launch = Some(LaunchPrefs {
+            commits: false,
+            endless: false,
+            end: Default::default(),
+            agent: Some(Agent::Codex),
+            model: String::new(),
+            saving: Default::default(),
+            auto_agent: false,
+            mode: SessionMode::Careful,
+        });
+        let s = launch_split(&p, "moi").unwrap();
+        assert_eq!((s.starter, s.covered, s.left.len()), (Some(Agent::Codex), 2, 1));
+        // One AI for everything: nothing to ask, the button starts at once.
+        p.set_step_agent(&p.steps[2].id.clone(), None);
+        assert!(launch_split(&p, "moi").is_none());
     }
 }
 
@@ -4406,13 +4577,14 @@ mod new_step_field_tests {
         h.state_mut().sessions = vec![StepSession {
             run: "r1".into(),
             step: id.clone(),
+            ai: "Codex".into(),
             state: "tour 2".into(),
             detail: "Lance les tests".into(),
             waiting: false,
         }];
         // The dot breathes: the card never settles, so a few frames rather than `run`.
         h.run_steps(3);
-        h.get_by_label("tour 2 · Lance les tests");
+        h.get_by_label("Codex · tour 2 · Lance les tests");
         assert!(h.query_by_label("Lancer").is_none(), "already at work");
         h.get_by_label("Regarder").click();
         h.run_steps(3);
@@ -4422,13 +4594,13 @@ mod new_step_field_tests {
                 .iter()
                 .any(|a| matches!(a, Action::WatchRun(r) if r == "r1"))
         );
-        // Paused: the reason alone.
+        // Paused: the AI and the reason.
         let live = &mut h.state_mut().sessions[0];
         live.waiting = true;
         live.state = "en pause".into();
         live.detail = "En pause : Claude Code demande une autorisation.".into();
         h.run_steps(3);
-        h.get_by_label("En pause : Claude Code demande une autorisation.");
+        h.get_by_label("Codex · En pause : Claude Code demande une autorisation.");
         // On another step, nothing here.
         h.state_mut().sessions[0].step = "ailleurs".into();
         h.run_steps(3);

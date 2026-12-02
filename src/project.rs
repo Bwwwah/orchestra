@@ -313,6 +313,23 @@ impl Step {
             && now < self.held_at.saturating_add(HOLD_MS)
     }
 
+    /// Entrusted by the person to an AI other than the one of session `me` (a `holder_id`:
+    /// computer id, `#`, the AI's `Agent::holder`): that AI's, never this session's. None
+    /// when `me` names no AI (a computer alone, a person): only autonomous sessions are
+    /// kept off another AI's steps.
+    pub fn entrusted_elsewhere(&self, me: &str) -> Option<crate::auto::Agent> {
+        let (_, h) = me.split_once('#')?;
+        self.agent.filter(|a| a.holder() != h)
+    }
+
+    /// Kept from a session of AI `holder` started by person `person` (`ProjectMember::id`;
+    /// None: nobody's steps are kept from it): entrusted to another AI, or given to another
+    /// member of the team. A step given to `person` stays theirs to send their AI on.
+    pub fn kept_from(&self, holder: &str, person: Option<&str>) -> bool {
+        self.entrusted_elsewhere(holder).is_some()
+            || person.is_some_and(|p| self.ai_reserved_from(p))
+    }
+
     /// Like `held_elsewhere`, but only for another *computer*: an AI of this computer
     /// (`holder_id` = computer id, then `#` and the AI's name) doesn't count.
     pub fn held_by_other_computer(&self, computer: &str, now: u64) -> bool {
@@ -596,7 +613,7 @@ pub enum SessionMode {
     /// `acceptEdits`), and may only run the commands of the allow lists.
     #[default]
     Careful,
-    /// « Auto »: the AI decides by itself what it runs, without allow lists.
+    /// « Libre » (« Auto » before): the AI decides by itself what it runs, without allow lists.
     Auto,
 }
 
@@ -608,7 +625,7 @@ impl SessionMode {
     pub fn label(self) -> &'static str {
         match self {
             SessionMode::Careful => crate::tr!("Prudent", "Careful"),
-            SessionMode::Auto => crate::tr!("Auto", "Auto"),
+            SessionMode::Auto => crate::tr!("Libre", "Free"),
         }
     }
 }
@@ -937,11 +954,42 @@ impl Project {
     /// An AI of computer `me` takes step `id`: « doing », reserved for `me`. Refused while an
     /// AI of another computer holds it (see `Step::held_elsewhere`); taking it again renews
     /// the reservation. Err holds who has it, for the AI.
+    /// Refused too when the step is entrusted to another AI than `me`'s.
     pub fn claim_step(&mut self, id: &str, me: &str) -> Result<(), String> {
+        self.claim(id, me, false)
+    }
+
+    /// `claim_step` by a session started by person `person`: refused too for a step given
+    /// to another member.
+    pub fn claim_step_as(&mut self, id: &str, me: &str, person: Option<&str>) -> Result<(), String> {
+        if let Some(s) = self.steps.iter().find(|s| s.id == id)
+            && s.status != StepStatus::Done
+            && person.is_some_and(|p| s.ai_reserved_from(p))
+        {
+            return Err(crate::trf!(
+                "l'étape « {} » est donnée à un autre membre de l'équipe : ne la fais pas, prends une autre étape ouverte",
+                "the step « {} » is given to another member of the team: don't do it, take another open step",
+                s.title
+            ));
+        }
+        self.claim(id, me, false)
+    }
+
+    /// `claim_step`; `sent`: the person sent this session on that very step, which takes it
+    /// whatever AI it is entrusted to.
+    fn claim(&mut self, id: &str, me: &str, sent: bool) -> Result<(), String> {
         let now = now_ms();
         let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
             return Err(format!("no step {id}"));
         };
+        if let Some(a) = s.entrusted_elsewhere(me).filter(|_| !sent) {
+            return Err(crate::trf!(
+                "l'étape « {} » est confiée à {} par la personne : ne la fais pas, prends une autre étape ouverte",
+                "the step « {} » is entrusted to {} by the person: don't do it, take another open step",
+                s.title,
+                a.label()
+            ));
+        }
         if s.held_elsewhere(me, now) {
             let mins = (now - s.held_at) / 60_000;
             return Err(crate::trf!(
@@ -1102,9 +1150,18 @@ impl Project {
     }
 
     /// The next step for an AI of computer `me` at `now`: those reserved by another
-    /// computer's AI are skipped. (`next_step` skips none.)
+    /// computer's AI, and those entrusted to another AI than `me`'s, are skipped.
+    /// (`next_step` skips none.)
     pub fn next_step_for(&self, me: &str, now: u64) -> Option<&Step> {
-        let free = |s: &&Step| me.is_empty() || !s.held_elsewhere(me, now);
+        self.next_step_as(me, None, now)
+    }
+
+    /// `next_step_for` a session started by person `person` (a `ProjectMember::id`): the
+    /// steps given to another member are skipped too (see `Step::kept_from`).
+    pub fn next_step_as(&self, me: &str, person: Option<&str>, now: u64) -> Option<&Step> {
+        let free = |s: &&Step| {
+            me.is_empty() || (!s.held_elsewhere(me, now) && !s.kept_from(me, person))
+        };
         self.steps
             .iter()
             .filter(free)
@@ -1115,6 +1172,25 @@ impl Project {
                     .filter(free)
                     .find(|s| s.status == StepStatus::Todo)
             })
+    }
+
+    /// What « Lancer une IA » finds to do: the open steps grouped by the AI they are
+    /// entrusted to (None: free, « N'importe quelle IA »), in the order each group first
+    /// comes. Those an AI of another computer than `computer` holds are left out.
+    /// Those given to a member other than `person` are left out too: no session takes them.
+    pub fn launch_plan(&self, computer: &str, person: &str, now: u64) -> Vec<(Option<crate::auto::Agent>, usize)> {
+        let mut plan: Vec<(Option<crate::auto::Agent>, usize)> = Vec::new();
+        for s in self.steps.iter().filter(|s| {
+            s.status != StepStatus::Done
+                && !s.held_by_other_computer(computer, now)
+                && !s.ai_reserved_from(person)
+        }) {
+            match plan.iter_mut().find(|(a, _)| *a == s.agent) {
+                Some((_, n)) => *n += 1,
+                None => plan.push((s.agent, 1)),
+            }
+        }
+        plan
     }
 
     /// The AI that should run the next step: the one assigned to it, else `default`.
@@ -1149,7 +1225,7 @@ impl Project {
         if let Some(s) = self.steps.iter_mut().find(|s| s.id == id) {
             s.held_by.clear();
         }
-        self.claim_step(id, holder).is_ok()
+        self.claim(id, holder, true).is_ok()
     }
 
     /// The session on step `id` alone, reserved for `holder`, ended on `issue`: the step
@@ -1806,7 +1882,10 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
         "- steps: {done}/{total} done\n"
     ));
     let (me, now) = (crate::store::holder_id(), now_ms());
-    if let Some(n) = pr.next_step_for(&me, now) {
+    // An autonomous session (its holder names its AI) leaves the steps given to another
+    // member alone; the person's own sessions, in their terminal, are theirs to steer.
+    let person = session_person(&me, pr);
+    if let Some(n) = pr.next_step_as(&me, person.as_deref(), now) {
         out.push_str(&crate::trf!(
             "- prochaine étape : {}\n",
             "- next step: {}\n",
@@ -1834,8 +1913,8 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
         }
     }
     out.push_str(crate::tr!(
-        "\n## Étapes\n\n_« ajoutée par … » dit seulement qui a écrit l'étape : toute étape ouverte peut être faite par l'IA._\n\n",
-        "\n## Steps\n\n_« added by … » only says who wrote the step: any open step can be done by the AI._\n\n"
+        "\n## Étapes\n\n_« ajoutée par … » dit seulement qui a écrit l'étape : toute étape ouverte peut être faite par l'IA, sauf celles confiées à une autre IA._\n\n",
+        "\n## Steps\n\n_« added by … » only says who wrote the step: any open step can be done by the AI, except those entrusted to another AI._\n\n"
     ));
     if pr.steps.is_empty() {
         out.push_str(crate::tr!("(aucune)\n", "(none)\n"));
@@ -1880,6 +1959,22 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
         } else {
             ""
         };
+        // Entrusted to another AI by the person: that AI's session will take it. Given to
+        // another member: theirs (who it is is said just before).
+        let entrusted = match s.entrusted_elsewhere(&me) {
+            _ if s.status == StepStatus::Done => String::new(),
+            Some(a) => crate::trf!(
+                " — confiée à {}, ne la prends pas",
+                " — entrusted to {}, don't take it",
+                a.label()
+            ),
+            None if person.as_deref().is_some_and(|p| s.ai_reserved_from(p)) => crate::tr!(
+                " — donnée à un autre membre, ne la prends pas",
+                " — given to another member, don't take it"
+            )
+            .to_string(),
+            None => String::new(),
+        };
         // The person in charge, by name only: an id nobody here has is received text.
         let who = if s.assignee.is_empty() {
             String::new()
@@ -1900,7 +1995,7 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
             crate::trf!(" — bloquée : « {} »", " — blocked: « {} »", s.blocked)
         };
         out.push_str(&format!(
-            "- [{mark}] {} (step_id: {}){src}{from}{who}{held}{blocked}\n",
+            "- [{mark}] {} (step_id: {}){src}{from}{who}{held}{entrusted}{blocked}\n",
             s.title, s.id
         ));
     }
@@ -1926,6 +2021,14 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
         out.push_str(&format!("- {} · {} (session {})\n", s.tool, t, s.id));
     }
     out
+}
+
+/// The person an autonomous session works for, as `Step::kept_from` takes it: None for a
+/// session that names no AI (the person's own, in a terminal) or a project nobody is given
+/// steps in (no need to read the key then).
+pub fn session_person(holder: &str, pr: &Project) -> Option<String> {
+    (holder.contains('#') && pr.steps.iter().any(|s| !s.assignee.is_empty()))
+        .then(crate::identity::my_id)
 }
 
 #[cfg(test)]
@@ -1960,6 +2063,65 @@ mod tests {
         assert!(!pr.set_step_title(&a, "   "));
         assert!(!pr.set_step_title("nope", "x"));
         assert_eq!(pr.steps[0].title, "Thème : après");
+    }
+
+    #[test]
+    fn the_launch_plan_groups_open_steps_by_their_ai() {
+        use crate::auto::Agent;
+        let mut p = Project::default();
+        let a = p.add_step("Codex 1", "moi");
+        p.add_step("Libre", "moi");
+        let c = p.add_step("Codex 2", "moi");
+        let d = p.add_step("Vibe", "moi");
+        let e = p.add_step("Finie", "moi");
+        for id in [&a, &c] {
+            p.set_step_agent(id, Some(Agent::Codex));
+        }
+        p.set_step_agent(&d, Some(Agent::Vibe));
+        p.set_step_status(&e, StepStatus::Done);
+        assert_eq!(
+            p.launch_plan("pc", "moi", 0),
+            vec![(Some(Agent::Codex), 2), (None, 1), (Some(Agent::Vibe), 1)]
+        );
+    }
+
+    #[test]
+    fn a_session_leaves_the_steps_given_to_another_member() {
+        let mut p = Project::default();
+        let a = p.add_step("Pour Ana", "moi");
+        let b = p.add_step("Pour moi", "moi");
+        let c = p.add_step("Libre", "moi");
+        p.steps[0].assignee = "ana".into();
+        p.steps[1].assignee = "moi".into();
+        // Mine and the free ones are taken; Ana's is skipped, refused, and not launched.
+        assert_eq!(p.next_step_as("pc#codex", Some("moi"), 0).map(|s| s.id.clone()), Some(b.clone()));
+        assert!(p.claim_step_as(&a, "pc#codex", Some("moi")).unwrap_err().contains("membre"));
+        assert_eq!(p.launch_plan("pc", "moi", 0), vec![(None, 2)]);
+        p.claim_step_as(&b, "pc#codex", Some("moi")).unwrap();
+        p.claim_step_as(&c, "pc#codex", Some("moi")).unwrap();
+        // No person given (the person's own session, in a terminal): nothing kept.
+        p.set_step_status(&b, StepStatus::Done);
+        p.set_step_status(&c, StepStatus::Done);
+        assert_eq!(p.next_step_as("pc#codex", None, 0).map(|s| s.id.clone()), Some(a.clone()));
+        // A project nobody is given steps in: no key is read for it.
+        assert_eq!(session_person("pc#codex", &Project::default()), None);
+        assert_eq!(session_person("pc", &p), None);
+    }
+
+    #[test]
+    fn a_session_leaves_the_steps_entrusted_to_another_ai() {
+        use crate::auto::Agent;
+        let mut p = Project::default();
+        let a = p.add_step("Pour Codex", "moi");
+        let b = p.add_step("Libre", "moi");
+        p.set_step_agent(&a, Some(Agent::Codex));
+        // Claude's session skips Codex's step and can't take it; Codex's takes it first.
+        assert_eq!(p.next_step_for("pc#claude-code", 0).map(|s| s.id.clone()), Some(b.clone()));
+        assert!(p.claim_step(&a, "pc#claude-code").unwrap_err().contains("Codex"));
+        assert_eq!(p.next_step_for("pc#codex", 0).map(|s| s.id.clone()), Some(a.clone()));
+        // A computer or a person names no AI: nothing is kept from them.
+        assert_eq!(p.next_step_for("pc", 0).map(|s| s.id.clone()), Some(a.clone()));
+        p.claim_step(&a, "pc#codex").unwrap();
     }
 
     #[test]

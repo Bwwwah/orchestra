@@ -51,6 +51,9 @@ enum Action {
     LocalCopy(String),
     /// « Lancer une IA » on a project's page: an autonomous session with its kept choices.
     LaunchAuto(String),
+    /// « Lancer les sessions » in the plan of « Lancer une IA »: the project's session and one
+    /// for each other AI open steps are entrusted to.
+    LaunchAll(String),
     /// « Lancer » on a step entrusted to an AI, or « Lancer avec mon IA » on one of the
     /// person's (project id, step id): a session on it alone.
     LaunchStep(String, String),
@@ -1043,7 +1046,7 @@ impl NotesApp {
                     self.navigate(target);
                     self.view = View::Page;
                 }
-                Action::LaunchAuto(_) | Action::LaunchStep(..) => {}
+                Action::LaunchAuto(_) | Action::LaunchAll(_) | Action::LaunchStep(..) => {}
                 Action::ShowOrchestra => self.view = View::Orchestra,
                 Action::WatchRun(run) => self.watch_run(run),
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
@@ -1940,17 +1943,23 @@ impl eframe::App for NotesApp {
         self.lan_tick();
         let had_actions = !actions.is_empty();
         // Starting a session needs the context (its terminal, its repaints): done here.
-        let launches: Vec<(String, Option<String>)> = actions
+        // (project, step, all): `all` for « Lancer les sessions », one per AI.
+        let launches: Vec<(String, Option<String>, bool)> = actions
             .iter()
             .filter_map(|a| match a {
-                Action::LaunchAuto(id) => Some((id.clone(), None)),
-                Action::LaunchStep(id, step) => Some((id.clone(), Some(step.clone()))),
+                Action::LaunchAuto(id) => Some((id.clone(), None, false)),
+                Action::LaunchAll(id) => Some((id.clone(), None, true)),
+                Action::LaunchStep(id, step) => Some((id.clone(), Some(step.clone()), false)),
                 _ => None,
             })
             .collect();
         self.apply(actions);
-        for (id, step) in launches {
-            if let Some(n) = self.launch_from_project(&ctx, &id, step.as_deref()) {
+        for (id, step, all) in launches {
+            if all {
+                for n in self.launch_all_from_project(&ctx, &id) {
+                    self.notice(n);
+                }
+            } else if let Some(n) = self.launch_from_project(&ctx, &id, step.as_deref()) {
                 self.notice(n);
             }
         }

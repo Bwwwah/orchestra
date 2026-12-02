@@ -823,7 +823,7 @@ impl CraftServer {
         if self.confined {
             "limitée au dossier de la copie"
         } else {
-            "sans limite de dossier : réservée au mode auto"
+            "sans limite de dossier : réservée au mode libre"
         }
     }
 }
@@ -910,13 +910,13 @@ pub fn craft_unconfined_warning(labels: &[&str]) -> Option<String> {
     };
     Some(if labels.len() == 1 {
         crate::trf!(
-            "L'app Craft {names} n'a pas de limite de dossier : en mode auto, l'IA la reçoit et peut s'en servir pour lire et écrire des fichiers partout où votre compte le peut, pas seulement dans sa copie. En mode prudent, elle n'est pas donnée à l'IA.",
-            "The Crafting App {names} has no folder limit: in auto mode, the AI gets it and may use it to read and write files wherever your account can, not only in its copy. In careful mode, the AI doesn't get it."
+            "L'app Craft {names} n'a pas de limite de dossier : en mode libre, l'IA la reçoit et peut s'en servir pour lire et écrire des fichiers partout où votre compte le peut, pas seulement dans sa copie. En mode prudent, elle n'est pas donnée à l'IA.",
+            "The Crafting App {names} has no folder limit: in free mode, the AI gets it and may use it to read and write files wherever your account can, not only in its copy. In careful mode, the AI doesn't get it."
         )
     } else {
         crate::trf!(
-            "Les apps Craft {names} n'ont pas de limite de dossier : en mode auto, l'IA les reçoit et peut s'en servir pour lire et écrire des fichiers partout où votre compte le peut, pas seulement dans sa copie. En mode prudent, elles ne sont pas données à l'IA.",
-            "The Crafting Apps {names} have no folder limit: in auto mode, the AI gets them and may use them to read and write files wherever your account can, not only in its copy. In careful mode, the AI doesn't get them."
+            "Les apps Craft {names} n'ont pas de limite de dossier : en mode libre, l'IA les reçoit et peut s'en servir pour lire et écrire des fichiers partout où votre compte le peut, pas seulement dans sa copie. En mode prudent, elles ne sont pas données à l'IA.",
+            "The Crafting Apps {names} have no folder limit: in free mode, the AI gets them and may use them to read and write files wherever your account can, not only in its copy. In careful mode, the AI doesn't get them."
         )
     })
 }
@@ -1488,7 +1488,7 @@ mod tests {
         // An app without folder options never gets them.
         let grid = craft_server("gridcraft").unwrap();
         assert_eq!(grid.command_args(Some(root)), ["mcp"]);
-        assert!(grid.limit().contains("mode auto"));
+        assert!(grid.limit().contains("mode libre"));
     }
 
     #[test]
@@ -1564,7 +1564,7 @@ mod tests {
         let one = craft_unconfined_on(&on(&["wordcraft", "gridcraft"]));
         assert_eq!(one, [grid]);
         let w = craft_unconfined_warning(&one).unwrap();
-        assert!(w.contains(grid) && (w.contains("mode auto") || w.contains("auto mode")), "{w}");
+        assert!(w.contains(grid) && (w.contains("mode libre") || w.contains("free mode")), "{w}");
         // Several, in the order of the apps, joined with « et ».
         let all = craft_unconfined_on(&on(&["lightcraft", "cadcraft", "gridcraft", "deckcraft"]));
         assert_eq!(all.len(), 3);

@@ -853,7 +853,7 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
                     json!({
                         "id": p.id, "title": p.display_title(), "status": pr.status, "folder": pr.folder,
                         "steps_done": done, "steps_total": total,
-                        "next_step": pr.next_step_for(&crate::store::holder_id(), crate::model::now_ms()).map(|s| s.title.clone()),
+                        "next_step": next_step_seen(pr),
                         "sessions": pr.sessions.len(),
                         "last_activity_ms": pr.last_activity.max(p.updated),
                     })
@@ -1082,7 +1082,9 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
                     .ok_or_else(|| format!("unknown step status {st}"))?;
                 if st == project::StepStatus::Doing {
                     // Reserved for this computer's AI; refused if another computer's AI has it.
-                    pr.claim_step(&sid, &crate::store::holder_id())?;
+                    let me = crate::store::holder_id();
+                    let person = project::session_person(&me, pr);
+                    pr.claim_step_as(&sid, &me, person.as_deref())?;
                 } else {
                     pr.set_step_status(&sid, st);
                 }
@@ -1408,6 +1410,15 @@ fn branch_rule(on_main: bool) -> String {
              (Les sessions autonomes d'Orchestra suivent leur propre mission.)\n"
         )
     }
+}
+
+/// The next step of `pr` as this server's session sees it: another AI's, another member's
+/// (for an autonomous session) or one another computer's AI holds are skipped.
+fn next_step_seen(pr: &project::Project) -> Option<String> {
+    let me = crate::store::holder_id();
+    let person = project::session_person(&me, pr);
+    pr.next_step_as(&me, person.as_deref(), crate::model::now_ms())
+        .map(|s| s.title.clone())
 }
 
 #[cfg(test)]

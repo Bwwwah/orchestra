@@ -3419,6 +3419,7 @@ fn mission_text(
          (compilation, tests ; take_screenshot pour voir une interface à l'écran) quand c'est possible, puis passe-la « done ». \
          Pendant une étape, ne lance que les tests du module touché (par exemple cargo test -- nom_du_module::), pas la suite complète, sauf si ton changement dépasse un module (dépendances, racine du projet). \
          Si update_step refuse « doing » parce qu'une IA d'un autre ordinateur a déjà réservé l'étape, prends l'étape ouverte suivante. \
+         Une étape marquée « confiée à » une autre IA n'est pas pour toi : laisse-la, et ne la compte pas parmi les étapes ouvertes. \
          Une étape dont le titre commence par « Refactor » (ou qui demande de simplifier du code) suit la règle « le comportement ne change pas » : ne change ni ce que le code fait, ni ses entrées et sorties, ni les messages affichés, ni les tests existants pour les faire passer ; lance les tests du module avant et après et compare ; si un test échoue ou si le comportement devrait changer, annule la modification et pose une question avec ask_human.\n\
          4. {commit_rule}\n\
          5. Si une décision humaine est nécessaire, appelle ask_human (project = « {project_id} ») avec une question courte, puis continue sur autre chose. \
@@ -3443,6 +3444,7 @@ fn mission_text(
          (build, tests; take_screenshot to see an interface on screen) when possible, then set it to « done ». \
          While on a step, run only the tests of the module you touched (for example cargo test -- module_name::), not the whole suite, unless your change reaches beyond a module (dependencies, the project's root). \
          If update_step refuses « doing » because an AI on another computer already reserved the step, take the next open step. \
+         A step marked « entrusted to » another AI isn't yours: leave it, and don't count it among the open steps. \
          A step whose title starts with « Refactor » (or that asks to simplify code) follows the rule « behaviour does not change »: change neither what the code does, nor its inputs and outputs, nor the messages shown, nor the existing tests to make them pass; run the module's tests before and after and compare; if a test fails or the behaviour would have to change, undo the change and ask with ask_human.\n\
          4. {commit_rule}\n\
          5. If a human decision is needed, call ask_human (project = « {project_id} ») with a short question, then go on with something else. \
@@ -5235,7 +5237,7 @@ mod tests {
             ..Default::default()
         };
         let auto = session_report(&r, &[], 0, "");
-        assert!(auto.contains("- **Mode** : Auto — l'IA décide seule"), "{auto}");
+        assert!(auto.contains("- **Mode** : Libre — l'IA décide seule"), "{auto}");
         assert_eq!(Agent::ClaudeCode.effective_mode(SessionMode::Auto), SessionMode::Auto);
         for agent in [Agent::Codex, Agent::Antigravity, Agent::Vibe] {
             assert_eq!(agent.effective_mode(SessionMode::Auto), SessionMode::Careful);

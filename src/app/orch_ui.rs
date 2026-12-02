@@ -364,6 +364,7 @@ impl Orch {
                 Some(super::projects::StepSession {
                     run: r.id.clone(),
                     step: step.id.clone(),
+                    ai: r.agent.label().to_string(),
                     state: r.state_text(),
                     // « Tour 2 en cours… » only says the state again.
                     detail: if r.last_line == turn_running(r.turns) {

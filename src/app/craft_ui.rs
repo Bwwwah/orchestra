@@ -143,8 +143,8 @@ impl NotesApp {
             let open = crate::catalog::craft_server(f.app.id).is_some_and(|s| !s.confined);
             let open_note = if open {
                 crate::tr!(
-                    " Sans limite de dossier : seules les sessions en mode auto la reçoivent.",
-                    " No folder limit: only sessions in auto mode get it."
+                    " Sans limite de dossier : seules les sessions en mode libre la reçoivent.",
+                    " No folder limit: only sessions in free mode get it."
                 )
             } else {
                 ""

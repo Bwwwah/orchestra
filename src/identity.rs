@@ -32,6 +32,16 @@ pub fn key() -> Result<SigningKey, String> {
         .unwrap_or(k))
 }
 
+/// The person's member id (`public_hex` of this computer's key), read only: empty while
+/// no key was made, when the person can't be any project's member yet.
+pub fn my_id() -> String {
+    std::fs::read_to_string(key_path())
+        .ok()
+        .and_then(|t| from_hex(t.trim()))
+        .map(|k| public_hex(&k))
+        .unwrap_or_default()
+}
+
 /// The public half, as the servers know it (64 hexadecimal characters).
 pub fn public_hex(k: &SigningKey) -> String {
     hex(k.verifying_key().as_bytes())

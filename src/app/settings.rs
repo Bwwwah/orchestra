@@ -1746,8 +1746,8 @@ impl NotesApp {
         section(
             ui,
             crate::tr!(
-                "Remplir, suggérer des étapes et discuter",
-                "Filling in, suggesting steps and chatting"
+                "Assistants : remplir, suggérer des étapes, discuter",
+                "Assistants: filling in, suggesting steps, chatting"
             ),
             t,
             l,
@@ -1807,8 +1807,8 @@ impl NotesApp {
         }
         ui.label(
             RichText::new(crate::tr!(
-                "Claude Code, Codex, Mistral Vibe et GitHub Copilot passent par leur programme, sur votre abonnement : pas de clé API. Ils lisent le dossier du projet sans rien modifier (Mistral Vibe et Copilot en lecture seule stricte). Automatique : le modèle ci-dessous s'il y en a un, sinon une IA de cet ordinateur, celle qui a travaillé sur le projet d'abord. Une IA choisie mais absente : une autre répond.",
-                "Claude Code, Codex, Mistral Vibe and GitHub Copilot go through their own program, on your subscription: no API key. They read the project's folder without changing anything (Mistral Vibe and Copilot strictly read-only). Automatic: the model below if there is one, else an AI of this computer, the one that worked on the project first. An AI chosen but absent: another one answers."
+                "Claude Code, Codex, Mistral Vibe et GitHub Copilot passent par leur programme, sur votre abonnement : pas de clé API. Ils lisent le dossier du projet sans rien modifier (Mistral Vibe et Copilot en lecture seule stricte). Automatique : le modèle ci-dessous s'il y en a un, sinon une IA de cet ordinateur, celle qui a travaillé sur le projet d'abord. Une IA choisie mais absente : une autre répond.\n\nCes choix ne règlent pas les sessions autonomes : l'IA qui travaille seule se choisit sur chaque projet (« Réglages… » à côté de « Lancer une IA ») et sur chaque étape (« Confiée à »).",
+                "Claude Code, Codex, Mistral Vibe and GitHub Copilot go through their own program, on your subscription: no API key. They read the project's folder without changing anything (Mistral Vibe and Copilot strictly read-only). Automatic: the model below if there is one, else an AI of this computer, the one that worked on the project first. An AI chosen but absent: another one answers.\n\nThese choices don't set the autonomous sessions: the AI that works alone is chosen on each project (« Settings… » next to « Start an AI ») and on each step (« Entrusted to »)."
             ))
             .size(12.5)
             .color(t.tertiary),
