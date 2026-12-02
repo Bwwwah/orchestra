@@ -847,6 +847,24 @@ impl Project {
         true
     }
 
+    /// Rewrite the title of step `id`. An edit of the step, so the other copies of a shared
+    /// project take it. False: no such step, or an empty title (nothing changes).
+    pub fn set_step_title(&mut self, id: &str, title: &str) -> bool {
+        let title = title.trim();
+        if title.is_empty() {
+            return false;
+        }
+        let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        if s.title != title {
+            s.title = title.to_string();
+            s.updated = now_ms();
+            self.last_activity = s.updated;
+        }
+        true
+    }
+
     /// Forget the AI and model chosen on this computer for step `id` when someone other
     /// than the person `me` is responsible for it (`Step::ai_reserved_from`), so that no
     /// session here follows a choice that isn't ours to make.
@@ -1854,6 +1872,17 @@ mod tests {
         let s = p.steps.iter().find(|s| s.id == a).unwrap();
         assert!(!s.held_by_other_computer("pc", now_ms()));
         assert!(s.held_by_other_computer("autre", now_ms()));
+    }
+
+    #[test]
+    fn a_step_title_can_be_rewritten_but_not_emptied() {
+        let mut pr = Project::default();
+        let a = pr.add_step("Avant", "moi");
+        assert!(pr.set_step_title(&a, "  Thème : après  "));
+        assert_eq!(pr.steps[0].title, "Thème : après");
+        assert!(!pr.set_step_title(&a, "   "));
+        assert!(!pr.set_step_title("nope", "x"));
+        assert_eq!(pr.steps[0].title, "Thème : après");
     }
 
     #[test]

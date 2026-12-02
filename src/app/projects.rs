@@ -3050,6 +3050,7 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         let mut blocks: Vec<(usize, egui::Rect)> = vec![];
         let mut set_assign: Option<(String, Option<crate::auto::Agent>, String)> = None;
         let mut set_assignee: Option<(String, String)> = None;
+        let mut set_title: Option<(String, String)> = None;
         let mut last_group = None;
         for (g, i) in rows {
             let group = &groups[g];
@@ -3161,6 +3162,39 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     ui.vertical(|ui| {
                         ui.set_max_width(room);
                         let r = ui.add(egui::Label::new(job).wrap().sense(egui::Sense::click()));
+                        if !ro {
+                            let edit_key = ("step-edit", s.id.as_str());
+                            let text_id = egui::Id::new(("step-edit-text", &s.id));
+                            if flag(ui, edit_key) {
+                                let mut draft: String = ui
+                                    .ctx()
+                                    .data(|d| d.get_temp(text_id))
+                                    .unwrap_or_else(|| s.title.clone());
+                                let edit = ui.add(
+                                    egui::TextEdit::singleline(&mut draft)
+                                        .id(text_id.with("field"))
+                                        .desired_width(room),
+                                );
+                                if !edit.has_focus() && !edit.lost_focus() {
+                                    edit.request_focus();
+                                }
+                                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                                let esc = ui.input(|i| i.key_pressed(Key::Escape));
+                                if edit.lost_focus() && enter && !draft.trim().is_empty() {
+                                    set_title = Some((s.id.clone(), draft.clone()));
+                                }
+                                if esc || set_title.is_some() || (edit.lost_focus() && !enter) {
+                                    toggle_flag(ui, edit_key);
+                                    ui.ctx().data_mut(|d| d.remove::<String>(text_id));
+                                } else {
+                                    ui.ctx().data_mut(|d| d.insert_temp(text_id, draft));
+                                }
+                            } else if quiet_link(ui, crate::tr!("Modifier le titre", "Edit title"), t)
+                                .clicked()
+                            {
+                                toggle_flag(ui, edit_key);
+                            }
+                        }
                         if !s.blocked.is_empty() {
                             let why = crate::trf!("Bloquée : {}", "Blocked: {}", s.blocked);
                             ui.add(egui::Label::new(RichText::new(why).size(12.0).color(ORANGE)).wrap());
@@ -3494,6 +3528,9 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         if let Some((id, a, m)) = set_assign {
             pr.set_step_agent(&id, a);
             pr.set_step_model(&id, &m);
+        }
+        if let Some((id, title)) = set_title {
+            pr.set_step_title(&id, &title);
         }
         if let Some((id, who)) = set_assignee {
             pr.set_step_assignee(&id, &who);
