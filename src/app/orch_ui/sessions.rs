@@ -462,6 +462,10 @@ impl NotesApp {
             .map(|c| auto::endless_rule(project, !c.when_done))
             .unwrap_or_default()
             // Last: nothing of Orchestra's follows what a page says.
+            + &auto::objectives_note(
+                &self.ws.objectives(project),
+                endless.as_ref().is_some_and(|c| !c.when_done),
+            )
             + &auto::lessons_note(&self.ws.lessons(project));
         let rec = crate::model::RunRecord {
             id: id.clone(),
@@ -536,6 +540,7 @@ impl NotesApp {
             checked: vec![],
             failures: HashMap::new(),
             redo: None,
+            switch_model: None,
         });
         if let Some(text) = scan_warning {
             self.ws.notify("info", project, "Sécurité : à vérifier avant la session", &text, None);
@@ -747,6 +752,15 @@ impl NotesApp {
                                     "Claude Code asks whether the folder is safe; open it once in « {} » and accept, then start again",
                                     r.root
                                 ), String::new()));
+                            }
+                            // The model of this step first, then its prompt once the agent
+                            // is ready again.
+                            _ if r.switch_model.is_some() => {
+                                let m = r.switch_model.take().unwrap_or_default();
+                                r.term.paste(&format!("/model {m}"));
+                                r.term.write(b"\r");
+                                r.phase = Phase::Starting(now);
+                                r.screen_changed = now;
                             }
                             _ => {
                                 if let Some(text) = r.next.take() {
@@ -1045,6 +1059,33 @@ impl NotesApp {
                                 r.send(&format!("{}{redo}", new_steps_note(&fresh)));
                             }
                             None if step_finished => {
+                                // The next step's model, chosen again for it.
+                                let planning = r.endless.as_ref().is_some_and(|c| !c.when_done);
+                                let switch = match (
+                                    self.ws.page(&r.project).and_then(|p| p.project.as_ref()),
+                                    self.ws.runs.iter().find(|x| x.id == r.id),
+                                ) {
+                                    (Some(pr), Some(rec)) => crate::catalog::step_model(
+                                        pr,
+                                        r.agent,
+                                        &rec.mission,
+                                        pr.launch.as_ref().map(|l| l.saving).unwrap_or_default(),
+                                        planning,
+                                        &rec.model,
+                                        &[(r.agent, crate::catalog::available(r.agent))],
+                                        &crate::store::computer_id(),
+                                        crate::model::now_ms(),
+                                    ),
+                                    _ => None,
+                                };
+                                if let Some((model, why)) = switch
+                                    && let Some(rec) = self.ws.runs.iter_mut().find(|x| x.id == r.id)
+                                {
+                                    rec.model = model.clone();
+                                    rec.model_reason = why;
+                                    r.switch_model = Some(model);
+                                    self.dirty_since.get_or_insert_with(Instant::now);
+                                }
                                 r.new_conversation(
                                     auto::fresh_conversation_note(false),
                                     &new_steps_note(&fresh),

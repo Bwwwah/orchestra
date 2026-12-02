@@ -715,6 +715,61 @@ pub fn imposed(
     imposed_from(step, project, agent, &lists)
 }
 
+/// The model for the next step of a running session, when it should change from `current`,
+/// and why. Each step starts a new conversation: the model is chosen again for the step taken
+/// next, as at the start (imposed for the step or the project, else the cheapest able to do
+/// it, moved by the economy `saving` slider). With no open step left and `planning` (an endless
+/// session that finds its next steps itself), that turn is design work: a high-end model.
+/// None when nothing changes, when `current` is empty (the AI's own default, or a space's AI:
+/// Orchestra doesn't know it) and for an AI other than Claude Code, the only one whose model
+/// changes within its conversation (`/model`).
+#[allow(clippy::too_many_arguments)]
+pub fn step_model(
+    pr: &crate::project::Project,
+    agent: Agent,
+    mission: &str,
+    saving: crate::model::Saving,
+    planning: bool,
+    current: &str,
+    lists: &[(Agent, Vec<ModelInfo>)],
+    me: &str,
+    now: u64,
+) -> Option<(String, String)> {
+    if agent != Agent::ClaudeCode || current.trim().is_empty() {
+        return None;
+    }
+    let models: Vec<ModelInfo> = lists
+        .iter()
+        .find(|(a, _)| *a == agent)
+        .map(|(_, ms)| ms.clone())
+        .unwrap_or_default();
+    let (model, reason) = match pr.next_step_for(me, now) {
+        Some(step) => {
+            let project = pr.launch.as_ref().map(|l| l.model.as_str()).unwrap_or("");
+            match imposed_from(&step.model, project, agent, lists) {
+                Some(i) => (i.model, i.reason),
+                None => {
+                    let need = estimate(&format!("{} {}", mission.trim(), step.title))
+                        .with_saving(saving, false);
+                    let c = choose(&[(agent, models)], need.tier)?;
+                    (c.model.id, format!("{} · {}", need.reason, c.reason))
+                }
+            }
+        }
+        None if planning => {
+            let need = Difficulty {
+                tier: Tier::High,
+                reason: "planification des prochaines étapes".into(),
+            }
+            .with_saving(saving, false);
+            let c = choose(&[(agent, models)], need.tier)?;
+            (c.model.id, format!("{} · {}", need.reason, c.reason))
+        }
+        None => return None,
+    };
+    (model != current.trim()).then_some((model, reason))
+}
+
 // ---------------------------------------------------------------------------------------------
 // The MCP servers of the Crafting Apps (`crate::craft`), described once: every place that hands
 // them to an AI (Claude Code, Codex, Vibe, Antigravity; autonomous sessions and manual
@@ -997,6 +1052,51 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn each_step_gets_the_model_it_needs_and_planning_a_high_end_one() {
+        use crate::model::Saving;
+        let m = |id: &str, tier: Tier, cost: u32| ModelInfo {
+            tier,
+            cost_cents: cost,
+            ..ModelInfo::new(id, id)
+        };
+        let lists = vec![(
+            Agent::ClaudeCode,
+            vec![
+                m("haiku", Tier::Light, 500),
+                m("sonnet", Tier::Mid, 1500),
+                m("opus", Tier::High, 2500),
+            ],
+        )];
+        let mut pr = crate::project::Project::default();
+        let a = pr.add_step("Interface : afficher la date sous chaque message (src/app/side.rs)", "moi");
+        let pick = |pr: &crate::project::Project, planning: bool, current: &str| {
+            step_model(pr, Agent::ClaudeCode, "", Saving::Balanced, planning, current, &lists, "pc", 1)
+        };
+        // An ordinary step after a high-end one: back to the cheapest intermediate model.
+        assert_eq!(pick(&pr, false, "opus").map(|x| x.0).as_deref(), Some("sonnet"));
+        // Already the right one: nothing to change.
+        assert_eq!(pick(&pr, false, "sonnet"), None);
+        // A short one: light.
+        pr.set_step_title(&a, "Interface : renommer le bouton Envoyer (src/app/side.rs)");
+        assert_eq!(pick(&pr, false, "sonnet").map(|x| x.0).as_deref(), Some("haiku"));
+        // A hard step: high-end.
+        pr.set_step_title(&a, "Architecture : refonte de la synchronisation (src/sync.rs)");
+        assert_eq!(pick(&pr, false, "sonnet").map(|x| x.0).as_deref(), Some("opus"));
+        // No open step left: planning takes high-end, and only in an endless session that plans.
+        pr.set_step_status(&a, crate::project::StepStatus::Done);
+        let (model, why) = pick(&pr, true, "sonnet").unwrap();
+        assert_eq!(model, "opus");
+        assert!(why.contains("planification"), "{why}");
+        assert_eq!(pick(&pr, false, "sonnet"), None);
+        // The AI's own default, or another AI: never changed.
+        assert_eq!(pick(&pr, true, ""), None);
+        assert_eq!(
+            step_model(&pr, Agent::Codex, "", Saving::Balanced, true, "gpt", &lists, "pc", 1),
+            None
+        );
+    }
 
     #[test]
     fn only_claude_and_codex_take_a_thinking_level() {

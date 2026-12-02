@@ -1024,6 +1024,12 @@ fn is_lessons_title(t: &str) -> bool {
     t == "Leçons" || t == "Lessons"
 }
 
+/// The title of a project's objectives page, in either language: what an endless session
+/// aims its new steps at (`Workspace::objectives`).
+fn is_objectives_title(t: &str) -> bool {
+    matches!(t.trim(), "Objectifs" | "Goals")
+}
+
 /// A lesson's words, without case, punctuation or styles: what tells two lessons apart.
 fn lesson_key(text: &str) -> String {
     text.to_lowercase()
@@ -2500,6 +2506,25 @@ Cmd/Ctrl+P or K to search all pages.").into();
             .collect()
     }
 
+    /// What the project's « Objectifs » page says (a page right under the project, written by
+    /// the person), one text per block in the page's order; headings kept, dividers and links
+    /// to pages left out. Empty without such a page.
+    pub fn objectives(&self, project: &str) -> Vec<String> {
+        use BlockKind::*;
+        let pages = self.children(Some(project));
+        let Some(page) = pages
+            .iter()
+            .find(|p| p.database.is_none() && is_objectives_title(&p.title))
+        else {
+            return vec![];
+        };
+        page.blocks
+            .iter()
+            .filter(|b| !matches!(b.kind, Divider | PageLink) && !b.text.trim().is_empty())
+            .map(|b| b.text.clone())
+            .collect()
+    }
+
     /// Add a session's lessons to the project's « Leçons » page, created when missing. Those
     /// already written there are left out, and what the person wrote stays as it is. Returns
     /// how many were added.
@@ -2706,6 +2731,28 @@ mod tests {
         assert!(!s.craft_enabled("wordcraft"));
         let json = serde_json::to_string(&s).unwrap();
         assert!(!json.contains("craft_on"), "nothing written when all are off");
+    }
+
+    #[test]
+    fn the_objectives_are_read_from_the_projects_page() {
+        use super::{Block, BlockKind};
+        let mut ws = super::Workspace::default();
+        let id = ws.create_page("Appli", None);
+        ws.page_mut(&id).unwrap().project = Some(Default::default());
+        assert!(ws.objectives(&id).is_empty());
+        // A page of that name elsewhere is not the project's.
+        let elsewhere = ws.create_page("Objectifs", None);
+        ws.page_mut(&elsewhere).unwrap().blocks = vec![Block::new(BlockKind::Bullet, "Pas celui-ci")];
+        assert!(ws.objectives(&id).is_empty());
+
+        let page = ws.create_page("Objectifs", Some(id.clone()));
+        ws.page_mut(&page).unwrap().blocks = vec![
+            Block::new(BlockKind::Heading2, "Ce trimestre"),
+            Block::new(BlockKind::Bullet, "Synchronisation fiable"),
+            Block::new(BlockKind::Divider, ""),
+            Block::new(BlockKind::Paragraph, "  "),
+        ];
+        assert_eq!(ws.objectives(&id), ["Ce trimestre", "Synchronisation fiable"]);
     }
 
     #[test]

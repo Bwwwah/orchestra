@@ -169,6 +169,9 @@ pub struct LiveRun {
     verified_at: String,
     /// After a failed check: the next prompt, which gives the AI the error to repair.
     redo: Option<String>,
+    /// The model the next conversation runs on, typed (`/model`) once the agent is ready,
+    /// before its prompt: each step gets the model it needs (`catalog::step_model`).
+    switch_model: Option<String>,
 }
 
 #[derive(Clone)]
