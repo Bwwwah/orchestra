@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 const BLUE: Color32 = super::style::BLUE;
 
-/// « Poursuivre la conversation » of a quick question: its AI conversation, to show in
+/// « Reprendre la session avec l'IA » of a quick question: its AI conversation, to show in
 /// this panel (« Conversation IA »), asked from a card deep in the project page.
 #[derive(Clone, Default)]
 pub struct ConversationRequest {
@@ -51,9 +51,17 @@ fn thread_key() -> egui::Id {
     egui::Id::unique("side-quick-thread-request")
 }
 
-/// Open this panel on the question/answer thread of a project's quick question.
+fn thread_focus_key() -> egui::Id {
+    egui::Id::unique("side-quick-thread-focus")
+}
+
+/// Open this panel on the question/answer thread of a project's quick question, the cursor
+/// in its reply field.
 pub fn open_thread(ctx: &egui::Context, project: &str) {
-    ctx.data_mut(|d| d.insert_temp(thread_key(), project.to_string()));
+    ctx.data_mut(|d| {
+        d.insert_temp(thread_key(), project.to_string());
+        d.insert_temp(thread_focus_key(), true);
+    });
 }
 
 /// A quick question and its answer as a thread of messages: the question in a bubble, the
@@ -235,6 +243,17 @@ fn tab(ui: &mut egui::Ui, label: &str, on: bool, t: &Tone) -> bool {
 
 /// A text box that sends on Enter (Maj+Entrée: new line). Returns the text to send.
 fn composer(ui: &mut egui::Ui, draft: &mut String, hint: &str, enabled: bool) -> Option<String> {
+    composer_focused(ui, draft, hint, enabled, false)
+}
+
+/// `composer`, with the cursor put in its field when `focus` is set (the panel just opened to reply).
+fn composer_focused(
+    ui: &mut egui::Ui,
+    draft: &mut String,
+    hint: &str,
+    enabled: bool,
+    focus: bool,
+) -> Option<String> {
     let mut send = None;
     ui.add_enabled_ui(enabled, |ui| {
         let r = ui.add(
@@ -243,6 +262,9 @@ fn composer(ui: &mut egui::Ui, draft: &mut String, hint: &str, enabled: bool) ->
                 .desired_rows(2)
                 .desired_width(f32::INFINITY),
         );
+        if focus && enabled {
+            r.request_focus();
+        }
         let enter = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
         if enter {
             // The Enter key already put a line break in: take it back out.
@@ -540,7 +562,12 @@ impl NotesApp {
             "Répondre à l'IA… (Entrée pour envoyer)",
             "Reply to the AI… (Enter to send)"
         );
-        if let Some(text) = composer(ui, &mut self.thread_draft, hint, !busy) {
+        // Opened by « Répondre dans le volet »: the cursor waits in the reply field.
+        let focus = ui
+            .ctx()
+            .data_mut(|d| d.remove_temp::<bool>(thread_focus_key()))
+            .unwrap_or(false);
+        if let Some(text) = composer_focused(ui, &mut self.thread_draft, hint, !busy, focus) {
             ui.ctx().data_mut(|d| {
                 d.get_temp_mut_or_default::<Vec<ThreadReply>>(reply_key())
                     .push(ThreadReply {

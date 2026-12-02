@@ -4625,10 +4625,21 @@ mod new_step_field_tests {
             tool: None,
             earlier: vec![],
         };
-        // No conversation id given back: no button.
+        // No conversation id given back: no session to resume, but the thread can be answered.
         h.state_mut().ai.answers.insert("p1".into(), answer(None));
         h.run();
-        assert!(h.query_by_label("Poursuivre la conversation").is_none());
+        assert!(h.query_by_label("Reprendre la session avec l'IA").is_none());
+        assert!(h.query_by_label("Voir en fil").is_none());
+        h.get_by_label("Répondre dans le volet").click();
+        h.run();
+        let thread = h.ctx.data_mut(|d| {
+            d.remove_temp::<String>(egui::Id::unique("side-quick-thread-request"))
+        });
+        assert_eq!(thread.as_deref(), Some("p1"), "the thread opens in the side panel");
+        let focus = h.ctx.data_mut(|d| {
+            d.remove_temp::<bool>(egui::Id::unique("side-quick-thread-focus"))
+        });
+        assert_eq!(focus, Some(true), "with the cursor in its reply field");
         let resume = crate::sync::Resume {
             session: "0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b".into(),
             cwd: "/tmp/projet".into(),
@@ -4639,7 +4650,7 @@ mod new_step_field_tests {
             .answers
             .insert("p1".into(), answer(Some(resume.clone())));
         h.run();
-        h.get_by_label("Poursuivre la conversation").click();
+        h.get_by_label("Reprendre la session avec l'IA").click();
         h.run();
         let req = h
             .ctx
@@ -6330,7 +6341,7 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
                             .color(GREEN),
                         );
                     }
-                    if !a.by.is_empty() || a.resume.is_some() {
+                    {
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
                             if !a.by.is_empty() {
@@ -6344,26 +6355,32 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
                                     .color(t.tertiary),
                                 );
                             }
-                            if action_link(ui, crate::tr!("Voir en fil", "View as thread"))
-                                .on_hover_text(crate::tr!(
-                                    "Afficher la question et la réponse en fil de messages dans le volet de droite",
-                                    "Show the question and answer as a message thread in the right-hand panel"
-                                ))
-                                .clicked()
+                            // The main action: answer in the question/answer thread of the panel.
+                            if action_link(
+                                ui,
+                                crate::tr!("Répondre dans le volet", "Reply in the panel"),
+                            )
+                            .on_hover_text(crate::tr!(
+                                "Ouvrir le fil de cette question dans le volet de droite, avec son champ pour répondre à l'IA",
+                                "Open this question's thread in the right-hand panel, with its field to reply to the AI"
+                            ))
+                            .clicked()
                             {
                                 super::side::open_thread(ui.ctx(), page_id);
                             }
+                            // Apart from it: the AI's own session, carried on where it stopped.
                             if let Some(resume) = &a.resume
-                                && action_link(
+                                && quiet_link(
                                     ui,
                                     crate::tr!(
-                                        "Poursuivre la conversation",
-                                        "Carry on the conversation"
+                                        "Reprendre la session avec l'IA",
+                                        "Resume the session with the AI"
                                     ),
+                                    t,
                                 )
                                 .on_hover_text(crate::tr!(
-                                    "Ouvrir cet échange avec l'IA dans le volet de droite, pour lui répondre ou creuser la question",
-                                    "Open this exchange with the AI in the right-hand panel, to answer it or dig further"
+                                    "Reprendre dans le volet de droite la session de l'IA qui a répondu, avec tout son contexte",
+                                    "Resume, in the right-hand panel, the session of the AI that answered, with all its context"
                                 ))
                                 .clicked()
                             {
