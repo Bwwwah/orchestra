@@ -93,8 +93,8 @@ fn thread(ui: &mut egui::Ui, q: &str, a: &Result<String, String>, by: &str, step
                         let s = crate::i18n::plural(steps);
                         ui.label(
                             RichText::new(crate::trf!(
-                                "{} étape{s} proposée{s} dans l'encadré Étapes : cochez celles à garder.",
-                                "{} step{s} proposed in the Steps box: tick the ones to keep.",
+                                "{} tâche{s} proposée{s} dans l'onglet Tâches : cochez celles à garder.",
+                                "{} task{s} proposed in the Tasks tab: tick the ones to keep.",
                                 steps
                             ))
                             .size(12.5)
@@ -633,10 +633,10 @@ impl NotesApp {
         // The validated plan turned into proposed steps, ticked by the person before any is added.
         if ui
             .add_enabled_ui(!busy, |ui| {
-                super::projects::action_link(ui, crate::tr!("Proposer les étapes", "Propose the steps"))
+                super::projects::action_link(ui, crate::tr!("Proposer les tâches", "Propose the tasks"))
                     .on_hover_text(crate::tr!(
-                        "L'IA propose les étapes du plan validé dans l'encadré Étapes ; vous cochez celles à ajouter.",
-                        "The AI proposes the validated plan's steps in the Steps box; you tick the ones to add."
+                        "L'IA propose les tâches du plan validé dans l'onglet Tâches ; vous cochez celles à ajouter.",
+                        "The AI proposes the validated plan's tasks in the Tasks tab; you tick the ones to add."
                     ))
             })
             .inner

@@ -535,8 +535,8 @@ fn bubble(ui: &mut egui::Ui, m: &Message, t: &Tone) {
                 ui.add(
                     egui::Label::new(
                         RichText::new(crate::trf!(
-                            "{} étape{s} proposée{s} dans l'encadré Étapes : cochez celles à garder.",
-                            "{} step{s} proposed in the Steps box: tick the ones to keep.",
+                            "{} tâche{s} proposée{s} dans l'onglet Tâches : cochez celles à garder.",
+                            "{} task{s} proposed in the Tasks tab: tick the ones to keep.",
                             m.steps
                         ))
                         .size(12.5)

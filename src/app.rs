@@ -1239,6 +1239,7 @@ impl NotesApp {
                             .and_then(|p| p.project.as_ref())
                             .map(|pr| self.orch.step_sessions(&cur, &pr.steps, &self.ws.runs))
                             .unwrap_or_default();
+                        let step_runs = projects::step_runs(&self.ws.runs, &cur);
                         // The session this page is the report of, if it is one.
                         let report_of = self
                             .ws
@@ -1387,6 +1388,7 @@ impl NotesApp {
                                         reviewing,
                                         running,
                                         step_sessions,
+                                        step_runs,
                                         can_launch,
                                         peers,
                                         vers: &mut self.versions,

@@ -913,6 +913,10 @@ pub struct RunRecord {
     pub root: String,
     pub worktree: String,
     pub branch: String,
+    /// The branch the work goes back into: the step's own (`Step::branch`), where the copy
+    /// started from. Empty: the one checked out in the project's folder when merging.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub into: String,
     pub started: u64,
     #[serde(default)]
     pub ended: u64,

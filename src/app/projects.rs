@@ -10,6 +10,10 @@ use crate::templates::Template;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod tasks;
+pub(super) use tasks::select_task;
+use tasks::steps_card;
+
 /// The live sessions sorted by project (the deepest project folder holding their `cwd`),
 /// recomputed only when the sessions or the projects' folders change.
 #[derive(Default)]
@@ -366,7 +370,7 @@ impl NotesApp {
                         let folder_ok = crate::project::normalize_folder(folder.trim()).is_dir();
                         ui.add_space(4.0);
                         ui.add_enabled_ui(folder_ok, |ui| {
-                            if ui.checkbox(&mut analyse, crate::tr!("Faire remplir le projet par une IA : état des lieux, statut, regard extérieur (lecture seule ; pas les étapes)", "Have an AI fill in the project: current state, status, outside view (read-only; not the steps)")).changed() {
+                            if ui.checkbox(&mut analyse, crate::tr!("Faire remplir le projet par une IA : état des lieux, statut, regard extérieur (lecture seule ; pas les tâches)", "Have an AI fill in the project: current state, status, outside view (read-only; not the tasks)")).changed() {
                                 ui.ctx().data_mut(|d| d.insert_temp(analyse_key, analyse));
                             }
                         });
@@ -484,8 +488,8 @@ impl NotesApp {
                             let w = bar.width() * done as f32 / total as f32;
                             ui2.painter().rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(w, bar.height())), 3.0, GREEN);
                         }
-                        ui2.label(RichText::new(crate::trf!("{done}/{total} étapes", "{done}/{total} steps")).size(12.0).color(t.secondary));
-                        let next = pr.next_step().map(|s| format!("→ {}", s.title)).unwrap_or_else(|| crate::tr!("Aucune étape en attente", "No step pending").into());
+                        ui2.label(RichText::new(crate::trf!("{done}/{total} tâches", "{done}/{total} tasks")).size(12.0).color(t.secondary));
+                        let next = pr.next_step().map(|s| format!("→ {}", s.title)).unwrap_or_else(|| crate::tr!("Aucune tâche en attente", "No task pending").into());
                         let mut job = egui::text::LayoutJob::single_section(next, egui::TextFormat::simple(FontId::proportional(13.0), t.text));
                         job.wrap = egui::text::TextWrapping::truncate_at_width(card_w - 34.0);
                         ui2.label(job);
@@ -1235,6 +1239,8 @@ pub(super) struct Cx<'a> {
     pub running: bool,
     /// The steps those sessions are on, with where each stands, for their rows.
     pub step_sessions: Vec<StepSession>,
+    /// The sessions of this project that are over, newest first, for each task's history.
+    pub step_runs: Vec<StepRun>,
     /// An AI able to work alone is plugged in (Claude Code): « Lancer une IA » can start.
     pub can_launch: bool,
     /// Who else is in this (shared) project right now, and whether their AI is at work.
@@ -1253,6 +1259,47 @@ pub(super) struct Cx<'a> {
     pub answered: &'a mut Option<(String, String)>,
     /// The team space of a project with members (`Project::members`), for their card.
     pub team: super::members_ui::TeamCx,
+}
+
+/// An autonomous session that is over, as a task's history lists it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct StepRun {
+    /// The step it was sent on alone (empty: the whole project).
+    pub step: String,
+    /// The titles of the steps it finished.
+    pub steps_done: Vec<String>,
+    pub started: u64,
+    /// The AI (« Claude Code »).
+    pub tool: String,
+    /// How it ended (« mission terminée », « arrêtée à la main »…).
+    pub outcome: String,
+    /// Its report page, if any.
+    pub report: Option<String>,
+}
+
+impl StepRun {
+    /// It worked on `s`: sent on it, or finished it.
+    pub fn concerns(&self, s: &crate::project::Step) -> bool {
+        self.step == s.id || self.steps_done.iter().any(|t| *t == s.title)
+    }
+}
+
+/// The sessions of `project` that are over, newest first.
+pub(super) fn step_runs(runs: &[crate::model::RunRecord], project: &str) -> Vec<StepRun> {
+    let mut list: Vec<StepRun> = runs
+        .iter()
+        .filter(|r| r.project == project && r.ended > 0)
+        .map(|r| StepRun {
+            step: r.step.clone(),
+            steps_done: r.steps_done.clone(),
+            started: r.started,
+            tool: r.tool.clone(),
+            outcome: r.outcome.clone(),
+            report: r.report.clone(),
+        })
+        .collect();
+    list.sort_by_key(|r| std::cmp::Reverse(r.started));
+    list
 }
 
 /// A running autonomous session, as the row of the step it is on says it.
@@ -1535,8 +1582,8 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
                         .inner;
                     let why = blocked.map_or("", LaunchBlock::why);
                     let r = r.on_disabled_hover_text(why).on_hover_text(crate::tr!(
-                        "Une IA avance seule sur ses étapes et les étapes libres, dans une copie à part du dossier, avec les réglages de lancement de ce projet (« Réglages… »). Une étape confiée à une autre IA attend la session de celle-ci.",
-                        "An AI works alone on its own steps and the free ones, in a separate copy of the folder, with this project's launch settings (« Settings… »). A step entrusted to another AI waits for that AI's session."
+                        "Une IA avance seule sur ses tâches et les tâches libres, dans une copie à part du dossier, avec les réglages de lancement de ce projet (« Réglages… »). Une tâche confiée à une autre IA attend la session de celle-ci.",
+                        "An AI works alone on its own tasks and the free ones, in a separate copy of the folder, with this project's launch settings (« Settings… »). A task entrusted to another AI waits for that AI's session."
                     ));
                     // Steps entrusted to other AIs than the one starting wait for their own
                     // session: say so before starting, instead of letting it look like the
@@ -1580,9 +1627,9 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(if has {
-                                        crate::tr!("L'état des lieux, le statut et le regard extérieur actuels seront remplacés. Les étapes ne sont pas touchées.", "The current state, status and outside view will be replaced. The steps aren't touched.")
+                                        crate::tr!("L'état des lieux, le statut et le regard extérieur actuels seront remplacés. Les tâches ne sont pas touchées.", "The current state, status and outside view will be replaced. The tasks aren't touched.")
                                     } else {
-                                        crate::tr!("L'IA lit le projet sans rien modifier et écrit l'état des lieux, le statut et un regard extérieur. Les étapes ne sont pas touchées.", "The AI reads the project without changing anything and writes the current state, the status and an outside view. The steps aren't touched.")
+                                        crate::tr!("L'IA lit le projet sans rien modifier et écrit l'état des lieux, le statut et un regard extérieur. Les tâches ne sont pas touchées.", "The AI reads the project without changing anything and writes the current state, the status and an outside view. The tasks aren't touched.")
                                     })
                                     .size(12.5)
                                     .color(if has { ORANGE } else { t.secondary }),
@@ -1624,7 +1671,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
                     if frac > 0.001 {
                         ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * frac, 6.0)), 3.0, GREEN);
                     }
-                    ui.label(RichText::new(crate::trf!("{done}/{total} étapes", "{done}/{total} steps")).color(t.secondary));
+                    ui.label(RichText::new(crate::trf!("{done}/{total} tâches", "{done}/{total} tasks")).color(t.secondary));
                     ui.label(RichText::new(format!("· {}", relative_time(last))).color(t.tertiary));
                     if tokens > 0 && pr.has_module(Module::Budget) {
                         ui.label(RichText::new(crate::trf!("· {} tokens", "· {} tokens", human_tokens(tokens))).color(t.tertiary))
@@ -1827,8 +1874,8 @@ fn code_review_button(
         ui.add(
             egui::Label::new(
                 RichText::new(crate::tr!(
-                    "Chercher comment simplifier le code sans changer ce qu'il fait. Les simplifications trouvées sont classées par gain et risque ; vous pouvez les proposer comme étapes.",
-                    "Looking for ways to simplify the code without changing what it does. The simplifications found are ranked by gain and risk; you can propose them as steps."
+                    "Chercher comment simplifier le code sans changer ce qu'il fait. Les simplifications trouvées sont classées par gain et risque ; vous pouvez les proposer comme tâches.",
+                    "Looking for ways to simplify the code without changing what it does. The simplifications found are ranked by gain and risk; you can propose them as tasks."
                 ))
                 .size(12.5)
                 .color(t.secondary),
@@ -2216,11 +2263,11 @@ fn ai_review(
             if !review.ranked.is_empty() {
                 ui.add_space(4.0);
                 let n = review.ranked.len();
-                let label = crate::trf!("Proposer comme étapes ({n})", "Propose as steps ({n})");
+                let label = crate::trf!("Proposer comme tâches ({n})", "Propose as tasks ({n})");
                 if super::style::secondary(ui, &label)
                     .on_hover_text(crate::tr!(
-                        "Les ajoute aux étapes proposées par une IA : vous cochez celles à garder, rien n'est ajouté sans votre clic.",
-                        "Adds them to the steps proposed by an AI: you tick the ones to keep, nothing is added without your click."
+                        "Les ajoute aux tâches proposées par une IA : vous cochez celles à garder, rien n'est ajouté sans votre clic.",
+                        "Adds them to the tasks proposed by an AI: you tick the ones to keep, nothing is added without your click."
                     ))
                     .clicked()
                 {
@@ -2236,8 +2283,8 @@ fn ai_review(
                     ui,
                     t,
                     crate::tr!(
-                        "Elles apparaissent dans l'encadré Étapes du projet.",
-                        "They appear in the project's Steps box."
+                        "Elles apparaissent dans l'encadré Tâches du projet.",
+                        "They appear in the project's Tasks box."
                     )
                     .to_string(),
                 );
@@ -2436,8 +2483,8 @@ fn launch_split_ui(ui: &mut egui::Ui, split: &LaunchSplit, t: &Tone) -> Option<b
     ui.add_space(2.0);
     ui.label(
         RichText::new(crate::trf!(
-            "▶ {who} : {} étape(s), les siennes et les étapes libres",
-            "▶ {who}: {} step(s), its own and the free ones",
+            "▶ {who} : {} tâche(s), les siennes et les tâches libres",
+            "▶ {who}: {} task(s), its own and the free ones",
             split.covered
         ))
         .size(12.5)
@@ -2447,8 +2494,8 @@ fn launch_split_ui(ui: &mut egui::Ui, split: &LaunchSplit, t: &Tone) -> Option<b
     ui.add(
         egui::Label::new(
             RichText::new(crate::tr!(
-                "Confiées à une autre IA, ces étapes ont leur propre session, en parallèle, chacune dans sa copie :",
-                "Entrusted to another AI, these steps get its own session, in parallel, each in its own copy:"
+                "Confiées à une autre IA, ces tâches ont leur propre session, en parallèle, chacune dans sa copie :",
+                "Entrusted to another AI, these tasks get its own session, in parallel, each in its own copy:"
             ))
             .size(12.5)
             .color(t.secondary),
@@ -2457,7 +2504,7 @@ fn launch_split_ui(ui: &mut egui::Ui, split: &LaunchSplit, t: &Tone) -> Option<b
     );
     for (a, n) in &split.left {
         ui.label(
-            RichText::new(crate::trf!("▶ {} : {n} étape(s)", "▶ {}: {n} step(s)", a.label()))
+            RichText::new(crate::trf!("▶ {} : {n} tâche(s)", "▶ {}: {n} task(s)", a.label()))
                 .size(12.5)
                 .color(t.tertiary),
         );
@@ -2510,12 +2557,12 @@ impl LaunchBlock {
                 "To start an AI, set the project's folder first."
             ),
             LaunchBlock::NoStep => crate::tr!(
-                "Pour lancer une IA, ajoutez d'abord une étape : elle les prend une à une.",
-                "To start an AI, add a step first: it takes them one by one."
+                "Pour lancer une IA, ajoutez d'abord une tâche : elle les prend une à une.",
+                "To start an AI, add a task first: it takes them one by one."
             ),
             LaunchBlock::AllDone => crate::tr!(
-                "Toutes les étapes sont terminées : ajoutez-en une pour relancer une IA.",
-                "All steps are finished: add one to start an AI again."
+                "Toutes les tâches sont terminées : ajoutez-en une pour relancer une IA.",
+                "All tasks are finished: add one to start an AI again."
             ),
         }
     }
@@ -2552,8 +2599,8 @@ fn step_launch_block(
 ) -> Option<&'static str> {
     if held_elsewhere {
         Some(crate::tr!(
-            "Une IA d'un autre ordinateur a réservé cette étape.",
-            "An AI on another computer has reserved this step."
+            "Une IA d'un autre ordinateur a réservé cette tâche.",
+            "An AI on another computer has reserved this task."
         ))
     } else if !can_launch {
         Some(LaunchBlock::NoAi.why())
@@ -2571,7 +2618,7 @@ fn launch_block_line(ui: &mut egui::Ui, block: LaunchBlock, t: &Tone) -> bool {
     ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
         ui.add(egui::Label::new(RichText::new(block.why()).size(12.5).color(t.secondary)).wrap());
         if matches!(block, LaunchBlock::NoStep | LaunchBlock::AllDone) {
-            add = link(ui, crate::tr!("+ Ajouter une étape", "+ Add a step"));
+            add = link(ui, crate::tr!("+ Ajouter une tâche", "+ Add a task"));
         }
     });
     add
@@ -2621,8 +2668,8 @@ fn module_texts(module: Module) -> (&'static str, &'static str) {
         Module::Autonomous => (
             crate::tr!("Sessions autonomes", "Autonomous sessions"),
             crate::tr!(
-                "Lancer une IA qui travaille seule, sur le projet ou sur une étape, et la veille automatique.",
-                "Starting an AI that works on its own, on the project or on a step, and the automatic watch."
+                "Lancer une IA qui travaille seule, sur le projet ou sur une tâche, et la veille automatique.",
+                "Starting an AI that works on its own, on the project or on a task, and the automatic watch."
             ),
         ),
         Module::Budget => (
@@ -2709,7 +2756,7 @@ pub(super) fn project_menu(
     let mut ro = pr.read_only;
     if ui
         .checkbox(&mut ro, crate::tr!("Lecture seule", "Read-only"))
-        .on_hover_text(crate::tr!("Empêche de modifier ce projet et ses pages par erreur. Les IA peuvent toujours mettre à jour l'état des lieux et les étapes.", "Prevents editing this project and its pages by mistake. The AIs can still update the current state and the steps."))
+        .on_hover_text(crate::tr!("Empêche de modifier ce projet et ses pages par erreur. Les IA peuvent toujours mettre à jour l'état des lieux et les tâches.", "Prevents editing this project and its pages by mistake. The AIs can still update the current state and the tasks."))
         .changed()
     {
         pr.read_only = ro;
@@ -2798,7 +2845,7 @@ impl ProjectTab {
     fn label(self) -> &'static str {
         match self {
             ProjectTab::Overview => crate::tr!("Vue d'ensemble", "Overview"),
-            ProjectTab::Steps => crate::tr!("Étapes", "Steps"),
+            ProjectTab::Steps => crate::tr!("Tâches", "Tasks"),
             ProjectTab::Versions => crate::tr!("Versions", "Versions"),
             ProjectTab::Watch => crate::tr!("Veille CVE", "CVE watch"),
             ProjectTab::Pages => crate::tr!("Pages", "Pages"),
@@ -3176,671 +3223,19 @@ fn take_steps_scroll(ctx: &egui::Context, page_id: &str) -> bool {
     go
 }
 
-fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
-    let (page_id, t, ro) = (cx.page_id, cx.t, cx.pr.read_only);
-    let asked = ui
-        .ctx()
-        .data_mut(|d| d.remove_temp::<bool>(steps_scroll_key(page_id)));
-    if take_steps_scroll(ui.ctx(), page_id) || asked.is_some() {
-        ui.scroll_to_cursor(Some(egui::Align::TOP));
-    }
-    let pr = &mut *cx.pr;
-    let new_step = &mut *cx.new_step;
-    let ai = &mut *cx.ai;
-    let prefer = cx.live.first().map(|s| s.tool);
-    let me = cx.team.me.as_str();
-    let (running, can_launch) = (cx.running, cx.can_launch);
-    let autonomous = pr.has_module(Module::Autonomous);
-    let actions = &mut *cx.actions;
-    let sessions = cx.step_sessions.as_slice();
-    // ---- Steps: open ones first, one line each; done ones folded.
-    let (done, total) = pr.progress();
-    let (start, width) = (ui.cursor().min, ui.available_width());
-    let h = card(ui, t, extra, |ui| {
-        card_title(
-            ui,
-            crate::tr!("ÉTAPES", "STEPS"),
-            &format!("{done} / {total}"),
-            t,
-        );
-        let mut cycle = None;
-        let mut remove = None;
-        let show_done = flag(ui, ("done-open", page_id));
-        let groups = step_groups(&pr.steps);
-        // A single group without a theme is a plain list: no heading.
-        let headed = groups.iter().any(|g| g.theme.is_some());
-        let open_groups = groups.iter().filter(|g| !g.open.is_empty()).count();
-        // The rows as shown: each theme's open steps, then its finished ones when asked.
-        let rows: Vec<(usize, usize)> = groups
-            .iter()
-            .enumerate()
-            .flat_map(|(g, group)| {
-                let done = group.done.iter().filter(move |_| show_done);
-                group.open.iter().chain(done).map(move |&i| (g, i))
-            })
-            .collect();
-        if pr.steps.is_empty() {
-            ui.label(RichText::new(crate::tr!("Aucune étape. Ajoutez-en une, demandez des suggestions à l'IA, ou collez un texte à transformer en étapes.", "No step. Add one, ask the AI for suggestions, or paste a text to turn into steps.")).color(t.tertiary).italics());
-        }
-        // Open steps are put in order within their theme by dragging them by their handle
-        // (left of the circle); a whole theme moves by the handle of its heading.
-        let drag_key = egui::Id::unique(("step-drag", page_id));
-        // (true, theme key) for a theme, (false, step id) for a step.
-        let mut dragging: Option<(bool, String)> = ui.ctx().data(|d| d.get_temp(drag_key));
-        // (group, step id, its row).
-        let mut open_rows: Vec<(usize, String, egui::Rect)> = vec![];
-        // The place each theme with open steps takes, from its heading to its last open row.
-        let mut blocks: Vec<(usize, egui::Rect)> = vec![];
-        let mut set_assign: Option<(String, Option<crate::auto::Agent>, String)> = None;
-        let mut set_assignee: Option<(String, String)> = None;
-        let mut set_title: Option<(String, String)> = None;
-        let mut last_group = None;
-        for (g, i) in rows {
-            let group = &groups[g];
-            if headed && last_group != Some(g) {
-                if last_group.is_some() {
-                    ui.add_space(6.0);
-                }
-                let held = dragging
-                    .as_ref()
-                    .is_some_and(|(whole, k)| *whole && *k == group.key());
-                let heading = ui.horizontal(|ui| {
-                    if !ro {
-                        let movable = !group.open.is_empty() && open_groups > 1;
-                        let h = drag_handle(ui, 18.0, movable, held, t);
-                        if movable {
-                            if h.drag_started() {
-                                dragging = Some((true, group.key()));
-                            }
-                            h.on_hover_text(crate::tr!(
-                                "Glisser pour déplacer tout le thème",
-                                "Drag to move the whole theme"
-                            ));
-                        }
-                    }
-                    ui.label(
-                        RichText::new(
-                            group
-                                .theme
-                                .as_deref()
-                                .unwrap_or(crate::tr!("Sans thème", "No theme")),
-                        )
-                        .size(13.0)
-                        .strong()
-                        .color(t.secondary),
-                    );
-                });
-                if !group.open.is_empty() {
-                    blocks.push((g, heading.response.rect));
-                }
-                ui.add_space(2.0);
-            }
-            last_group = Some(g);
-            let s = &pr.steps[i];
-            let open_key = ("step-open", s.id.as_str());
-            let open = flag(ui, open_key);
-            let text = split_theme(&s.title).1;
-            let held = dragging
-                .as_ref()
-                .is_some_and(|(whole, id)| !*whole && *id == s.id);
-            let color = if s.status == StepStatus::Done {
-                t.tertiary
-            } else {
-                t.text
-            };
-            let bg = hover_begin(ui);
-            let row = ui.horizontal_top(|ui| {
-                if !ro {
-                    let movable = s.status != StepStatus::Done && group.open.len() > 1;
-                    let h = drag_handle(ui, 22.0, movable, held, t);
-                    if movable {
-                        if h.drag_started() {
-                            dragging = Some((false, s.id.clone()));
-                        }
-                        h.on_hover_text(crate::tr!(
-                            "Glisser pour changer l'ordre",
-                            "Drag to change the order"
-                        ));
-                    }
-                }
-                if step_icon(ui, &s.id, s.status, t).clicked() && !ro {
-                    cycle = Some(s.id.clone());
-                }
-                if !s.assignee.is_empty() {
-                    assignee_face(ui, &pr.members, &s.assignee, me, t);
-                }
-                // Someone else's step: its AI is their choice, nothing of ours shows on it.
-                let reserved = s.ai_reserved_from(me);
-                let agent = s.agent.filter(|_| !reserved);
-                // Entrusted to an AI: said on the row, in that AI's colour.
-                if let Some(ag) = agent.filter(|_| s.status != StepStatus::Done) {
-                    let (r, g, b) = ag.ai().accent();
-                    chip(ui, ag.short_name(), Color32::from_rgb(r, g, b), egui::Sense::hover())
-                        .on_hover_text(crate::trf!("Confiée à {}", "Entrusted to {}", ag.label()));
-                }
-                // The last session sent on it stopped blocked: why, on hover and open.
-                if !s.blocked.is_empty() {
-                    chip(ui, crate::tr!("Bloquée", "Blocked"), ORANGE, egui::Sense::hover())
-                        .on_hover_text(&s.blocked);
-                }
-                // « Lancer »: a session on this step alone, with its AI. On a step the person
-                // is responsible for, « Lancer avec mon IA », even with no AI on the step.
-                // Not on the step a running session is already doing.
-                let mine = !me.is_empty() && s.assignee == me;
-                let offer = !ro
-                    && autonomous
-                    && (mine || agent.is_some())
-                    && s.status != StepStatus::Done
-                    && !(running && s.status == StepStatus::Doing)
-                    && !sessions.iter().any(|x| x.step == s.id);
-                let launch_w = if mine { MY_STEP_LAUNCH_W } else { STEP_LAUNCH_W };
-                let room = ui.available_width() - if offer { 26.0 + launch_w } else { 26.0 };
-                let mut job = super::rich::inline_job(text, TEXT, color, false, t);
-                if s.status == StepStatus::Done {
-                    for sec in job.sections.iter_mut() {
-                        sec.format.strikethrough = egui::Stroke::new(1.0, color);
-                    }
-                }
-                let resp = if open {
-                    ui.vertical(|ui| {
-                        ui.set_max_width(room);
-                        let r = ui.add(egui::Label::new(job).wrap().sense(egui::Sense::click()));
-                        if !ro {
-                            let edit_key = ("step-edit", s.id.as_str());
-                            let text_id = egui::Id::new(("step-edit-text", &s.id));
-                            if flag(ui, edit_key) {
-                                let mut draft: String = ui
-                                    .ctx()
-                                    .data(|d| d.get_temp(text_id))
-                                    .unwrap_or_else(|| s.title.clone());
-                                let edit = ui.add(
-                                    egui::TextEdit::singleline(&mut draft)
-                                        .id(text_id.with("field"))
-                                        .desired_width(room),
-                                );
-                                if !edit.has_focus() && !edit.lost_focus() {
-                                    edit.request_focus();
-                                }
-                                let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                                let esc = ui.input(|i| i.key_pressed(Key::Escape));
-                                if edit.lost_focus() && enter && !draft.trim().is_empty() {
-                                    set_title = Some((s.id.clone(), draft.clone()));
-                                }
-                                if esc || set_title.is_some() || (edit.lost_focus() && !enter) {
-                                    toggle_flag(ui, edit_key);
-                                    ui.ctx().data_mut(|d| d.remove::<String>(text_id));
-                                } else {
-                                    ui.ctx().data_mut(|d| d.insert_temp(text_id, draft));
-                                }
-                            } else if quiet_link(ui, crate::tr!("Modifier le titre", "Edit title"), t)
-                                .clicked()
-                            {
-                                toggle_flag(ui, edit_key);
-                            }
-                        }
-                        if !s.blocked.is_empty() {
-                            let why = crate::trf!("Bloquée : {}", "Blocked: {}", s.blocked);
-                            ui.add(egui::Label::new(RichText::new(why).size(12.0).color(ORANGE)).wrap());
-                        }
-                        // Another computer's AI has reserved it (shared project).
-                        let held =
-                            s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
-                        if !s.source.is_empty() || s.received || held {
-                            let by = if s.source.is_empty() {
-                                String::new()
-                            } else {
-                                crate::trf!(
-                                    "ajoutée par {} · {}",
-                                    "added by {} · {}",
-                                    s.source,
-                                    relative_time(s.created)
-                                )
-                            };
-                            // Written on another computer of the shared project.
-                            let from = if s.received {
-                                crate::tr!(
-                                    "reçue d'un autre membre du projet",
-                                    "received from another member of the project"
-                                )
-                            } else {
-                                ""
-                            };
-                            let hold = if held {
-                                crate::tr!(
-                                    "en cours par une IA d'un autre ordinateur",
-                                    "in progress by an AI on another computer"
-                                )
-                            } else {
-                                ""
-                            };
-                            let line = [by.as_str(), from, hold]
-                                .into_iter()
-                                .filter(|x| !x.is_empty())
-                                .collect::<Vec<_>>()
-                                .join(" · ");
-                            ui.label(RichText::new(line).size(12.0).color(t.tertiary));
-                        }
-                        // Only where there is someone to name (a team project), or a name
-                        // to take off.
-                        let people = pr.members.iter().any(|m| m.ai.is_empty());
-                        if !ro && s.status != StepStatus::Done && (people || !s.assignee.is_empty())
-                        {
-                            let mut who = s.assignee.clone();
-                            step_assignee_pick(ui, &s.id, &pr.members, me, &mut who, t);
-                            if who != s.assignee {
-                                set_assignee = Some((s.id.clone(), who));
-                            }
-                        }
-                        if !ro && s.status != StepStatus::Done && reserved {
-                            let who = assignee_name(&pr.members, &s.assignee, me);
-                            let line = match who {
-                                Some(name) => crate::trf!(
-                                    "IA au choix de {name}, responsable de l'étape",
-                                    "AI chosen by {name}, responsible for the step"
-                                ),
-                                None => crate::tr!(
-                                    "IA au choix de la personne responsable de l'étape",
-                                    "AI chosen by the person responsible for the step"
-                                )
-                                .to_string(),
-                            };
-                            ui.label(RichText::new(line).size(12.0).color(t.tertiary));
-                        } else if !ro && s.status != StepStatus::Done {
-                            let (mut a, mut m) = (s.agent, s.model.clone());
-                            step_assign_pick(ui, &s.id, &mut a, &mut m, t);
-                            if a != s.agent || m != s.model {
-                                set_assign = Some((s.id.clone(), a, m));
-                            }
-                        }
-                        r
-                    })
-                    .inner
-                } else {
-                    step_line(ui, job, room)
-                };
-                // The whole row up to its right edge, where the "×" sits: the cross must stay
-                // visible while the pointer is on it, not only over the text.
-                let row_rect = egui::Rect::from_min_max(
-                    ui.min_rect().min,
-                    egui::pos2(ui.max_rect().right(), ui.min_rect().bottom()),
-                );
-                let hovered = ui.rect_contains_pointer(row_rect) && !ro;
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    let rest = if hovered {
-                        t.secondary
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    if icons::delete_cross(
-                        ui,
-                        20.0,
-                        rest,
-                        t.text,
-                        t.selected,
-                        crate::tr!("Supprimer l'étape", "Delete the step"),
-                    )
-                    .clicked()
-                    {
-                        remove = Some(s.id.clone());
-                    }
-                    if offer {
-                        let why = step_launch_block(
-                            can_launch,
-                            !pr.folder.trim().is_empty(),
-                            s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms()),
-                        );
-                        let label = if mine {
-                            crate::tr!("Lancer avec mon IA", "Start with my AI")
-                        } else {
-                            crate::tr!("Lancer", "Start")
-                        };
-                        let r = ui.add_enabled(
-                            why.is_none(),
-                            egui::Button::new(RichText::new(label).size(12.0)).small(),
-                        );
-                        let r = r
-                            .on_disabled_hover_text(why.unwrap_or_default())
-                            .on_hover_text(match agent {
-                                Some(ag) => crate::trf!(
-                                    "Lancer {} sur cette étape seule, avec les réglages de ce projet.",
-                                    "Start {} on this step alone, with this project's settings.",
-                                    ag.label()
-                                ),
-                                None => crate::tr!(
-                                    "Lancer sur cette étape seule l'IA choisie dans les réglages de lancement de ce projet, sur cet ordinateur.",
-                                    "Start the AI chosen in this project's launch settings, on this computer, on this step alone."
-                                )
-                                .to_string(),
-                            });
-                        if r.clicked() {
-                            actions.push(Action::LaunchStep(page_id.to_string(), s.id.clone()));
-                        }
-                    }
-                });
-                resp
-            });
-            // The sessions at work on this step, right under it: part of its row.
-            let mut row_rect = row.response.rect;
-            for live in sessions.iter().filter(|x| x.step == s.id) {
-                let indent = if ro { 4.0 } else { 26.0 };
-                let line = ui.scope(|ui| step_session_line(ui, live, indent, t));
-                row_rect = row_rect.union(line.response.rect);
-                if line.inner {
-                    actions.push(Action::WatchRun(live.run.clone()));
-                }
-            }
-            hover_end(ui, bg, row_rect, egui::Id::unique(("step-row", &s.id)), t);
-            let moving = dragging.as_ref().is_some_and(|(whole, k)| {
-                if *whole {
-                    *k == group.key()
-                } else {
-                    *k == s.id
-                }
-            });
-            if moving {
-                ui.painter().rect_filled(
-                    row_rect.expand2(egui::vec2(6.0, 2.0)),
-                    6.0,
-                    BLUE.gamma_multiply(0.08),
-                );
-            }
-            if s.status != StepStatus::Done {
-                open_rows.push((g, s.id.clone(), row_rect));
-                if let Some((_, block)) = blocks.last_mut().filter(|b| b.0 == g) {
-                    *block = block.union(row_rect);
-                }
-            }
-            if row.inner.clicked() {
-                toggle_flag(ui, open_key);
-            }
-            ui.add_space(4.0);
-        }
-        // While dragging: a line where the step would land; it moves there on release.
-        // A step stays among its theme's rows; a theme goes between the other themes.
-        let mut reorder: Option<Vec<String>> = None;
-        let mut move_theme: Option<(Vec<String>, Option<String>)> = None;
-        if let Some((whole, d)) = dragging.clone() {
-            let released = ui.input(|i| i.pointer.any_released() || !i.pointer.primary_down());
-            // The places it can land among: (group or step id, rect).
-            let own = open_rows.iter().find(|r| r.1 == d).map(|r| r.0);
-            let places: Vec<(usize, &str, egui::Rect)> = if whole {
-                blocks.iter().map(|&(g, r)| (g, "", r)).collect()
-            } else {
-                open_rows
-                    .iter()
-                    .filter(|r| Some(r.0) == own)
-                    .map(|(g, id, r)| (*g, id.as_str(), *r))
-                    .collect()
-            };
-            if let (Some(pos), Some(last)) = (ui.ctx().pointer_latest_pos(), places.last()) {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                let target = places.iter().find(|p| pos.y < p.2.center().y);
-                let y = target.map_or(last.2.bottom() + 1.0, |p| p.2.top() - 1.0);
-                let x = ui.max_rect().x_range();
-                ui.painter().hline(x, y, egui::Stroke::new(2.0, BLUE));
-                if released && whole {
-                    let ids = |g: usize| -> Vec<String> {
-                        groups[g]
-                            .open
-                            .iter()
-                            .map(|&i| pr.steps[i].id.clone())
-                            .collect()
-                    };
-                    let from = blocks.iter().find(|b| groups[b.0].key() == d).map(|b| b.0);
-                    if let Some(from) = from.filter(|&f| target.is_none_or(|p| p.0 != f)) {
-                        // Before the target theme's first open step, as stored.
-                        let before = target.map(|p| ids(p.0).swap_remove(0));
-                        move_theme = Some((ids(from), before));
-                    }
-                } else if let Some(own) = own.filter(|_| released) {
-                    let ids: Vec<String> = groups[own]
-                        .open
-                        .iter()
-                        .map(|&i| pr.steps[i].id.clone())
-                        .collect();
-                    reorder = Some(order_with(&ids, &d, target.map(|p| p.1)));
-                }
-            }
-            if released {
-                dragging = None;
-            }
-            ui.ctx().request_repaint();
-        }
-        ui.ctx().data_mut(|data| match &dragging {
-            Some(d) => {
-                data.insert_temp(drag_key, d.clone());
-            }
-            None => data.remove::<(bool, String)>(drag_key),
-        });
-        if let Some(order) = reorder {
-            pr.reorder_steps(&order);
-        }
-        if let Some((ids, before)) = move_theme {
-            for id in ids {
-                pr.move_step(&id, before.as_deref());
-            }
-        }
-        if done > 0 {
-            // "Supprimer les terminées": a second click confirms, nothing goes on one slip.
-            let confirm_key = ("clear-done", page_id);
-            let confirming = flag(ui, confirm_key);
-            let mut clear = false;
-            ui.horizontal(|ui| {
-                if link(
-                    ui,
-                    &if show_done {
-                        crate::tr!("Masquer les étapes terminées", "Hide finished steps")
-                            .to_string()
-                    } else {
-                        if done == 1 {
-                            crate::tr!("Voir l'étape terminée", "Show the finished step")
-                                .to_string()
-                        } else {
-                            crate::trf!(
-                                "Voir les {done} étapes terminées",
-                                "Show the {done} finished steps"
-                            )
-                        }
-                    },
-                ) {
-                    toggle_flag(ui, ("done-open", page_id));
-                }
-                if ro {
-                    return;
-                }
-                if confirming {
-                    let sure = if done == 1 {
-                        crate::tr!(
-                            "Confirmer : supprimer 1 étape terminée",
-                            "Confirm: delete 1 finished step"
-                        )
-                        .to_string()
-                    } else {
-                        crate::trf!(
-                            "Confirmer : supprimer {done} étapes terminées",
-                            "Confirm: delete {done} finished steps"
-                        )
-                    };
-                    if ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(sure).size(13.0).color(super::style::RED),
-                            )
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        clear = true;
-                        toggle_flag(ui, confirm_key);
-                    }
-                    if quiet_link(ui, crate::tr!("Annuler", "Cancel"), t).clicked() {
-                        toggle_flag(ui, confirm_key);
-                    }
-                } else if quiet_link(
-                    ui,
-                    crate::tr!("Supprimer les terminées", "Delete finished ones"),
-                    t,
-                )
-                .clicked()
-                {
-                    toggle_flag(ui, confirm_key);
-                }
-            });
-            if clear {
-                pr.remove_done_steps();
-            }
-        }
-        if let Some(id) = cycle {
-            let cur = pr
-                .steps
-                .iter()
-                .find(|s| s.id == id)
-                .map(|s| s.status)
-                .unwrap_or_default();
-            let next = match cur {
-                StepStatus::Todo => StepStatus::Doing,
-                StepStatus::Doing => StepStatus::Done,
-                StepStatus::Done => StepStatus::Todo,
-            };
-            pr.set_step_status(&id, next);
-        }
-        if let Some(id) = remove {
-            pr.remove_step(&id);
-        }
-        if let Some((id, a, m)) = set_assign {
-            pr.set_step_agent(&id, a);
-            pr.set_step_model(&id, &m);
-        }
-        if let Some((id, title)) = set_title {
-            pr.set_step_title(&id, &title);
-        }
-        if let Some((id, who)) = set_assignee {
-            pr.set_step_assignee(&id, &who);
-            pr.drop_reserved_ai(&id, me);
-        }
-        // "+ Ajouter une étape": a quiet line aligned with the steps; click to type.
-        if ro {
-            return;
-        }
-        ui.add_space(2.0);
-        let adding_key = ("adding-step", page_id);
-        // Arriving from « Ajouter des tâches »: the field is open, with a word on what to do.
-        let arrived = steps_focus_age(ui.ctx(), page_id).filter(|a| *a < STEPS_HINT_SECS);
-        if arrived.is_some_and(|a| a < 0.6) && !flag(ui, adding_key) {
-            toggle_flag(ui, adding_key);
-        }
-        let adding = flag(ui, adding_key);
-        if arrived.is_some() {
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new("✎").size(14.0).color(GREEN));
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "Tapez vos tâches ici, une à la fois puis Entrée. L'IA en cours les prendra au tour suivant, sans s'arrêter.",
-                        "Type your tasks here, one at a time then Enter. The running AI takes them on its next turn, without stopping."
-                    ))
-                    .size(12.5)
-                    .color(GREEN),
-                );
-            });
-            ui.add_space(2.0);
-        }
-        // A row exactly as tall as the « + »: the text typed (or the label) is centred on it.
-        inline_row(ui, |ui| {
-            let (r, plus) =
-                ui.allocate_exact_size(egui::vec2(18.0, INLINE_H), egui::Sense::click());
-            let hover_row = ui.rect_contains_pointer(egui::Rect::from_min_size(
-                r.min,
-                egui::vec2(ui.available_width() + 18.0, 22.0),
-            ));
-            let col = if adding || hover_row {
-                t.secondary
-            } else {
-                t.tertiary
-            };
-            let c = r.center();
-            ui.painter().line_segment(
-                [c - egui::vec2(5.0, 0.0), c + egui::vec2(5.0, 0.0)],
-                egui::Stroke::new(1.5, col),
-            );
-            ui.painter().line_segment(
-                [c - egui::vec2(0.0, 5.0), c + egui::vec2(0.0, 5.0)],
-                egui::Stroke::new(1.5, col),
-            );
-            if adding {
-                // A fixed id: an automatic one follows the widgets drawn above, so a step
-                // added (by Enter, or by an AI), a step done, or the arrival hint fading would
-                // give the field a new id and take its focus away while typing.
-                let edit = ui.add(
-                    inline_edit(egui::TextEdit::singleline(new_step))
-                        .id(new_step_edit_id(page_id))
-                        .hint_text(if arrived.is_some() {
-                            crate::tr!("Votre tâche, puis Entrée", "Your task, then Enter")
-                        } else {
-                            crate::tr!("Nouvelle étape, puis Entrée", "New step, then Enter")
-                        })
-                        .desired_width(f32::INFINITY),
-                );
-                if !edit.has_focus()
-                    && !edit.lost_focus()
-                    && new_step.is_empty()
-                    && !ui.ctx().memory(|m| m.has_focus(edit.id))
-                {
-                    edit.request_focus();
-                }
-                let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                let esc = ui.input(|i| i.key_pressed(Key::Escape));
-                if edit.lost_focus() && enter && !new_step.trim().is_empty() {
-                    pr.add_step(new_step, crate::project::SOURCE_PERSON);
-                    new_step.clear();
-                    edit.request_focus();
-                } else if esc || (edit.lost_focus() && new_step.trim().is_empty()) {
-                    new_step.clear();
-                    toggle_flag(ui, adding_key);
-                }
-            } else {
-                let lbl = ui.add(
-                    egui::Label::new(
-                        RichText::new(crate::tr!("Ajouter une étape", "Add a step"))
-                            .size(TEXT)
-                            .color(col),
-                    )
-                    .sense(egui::Sense::click()),
-                );
-                if lbl.clicked() || plus.clicked() {
-                    toggle_flag(ui, adding_key);
-                }
-            }
-        });
-        // The AI's tools for the steps, set apart from the list by a thin line.
-        card_rule(ui, t);
-        ai_steps(ui, page_id, pr, ai, prefer, t);
-    });
-    // Arriving from « Ajouter des tâches »: the card glows green, then fades.
-    if let Some(glow) = steps_focus_age(ui.ctx(), page_id)
-        .map(steps_glow)
-        .filter(|g| *g > 0.0)
-    {
-        let rect = egui::Rect::from_min_size(start, egui::vec2(width, h + extra.max(0.0)));
-        let p = ui.painter();
-        p.rect_filled(rect, 12.0, GREEN.gamma_multiply(0.07 * glow));
-        p.rect_stroke(
-            rect,
-            12.0,
-            egui::Stroke::new(2.0, GREEN.gamma_multiply(glow)),
-            egui::StrokeKind::Inside,
-        );
-        p.rect_stroke(
-            rect.expand(3.0),
-            15.0,
-            egui::Stroke::new(3.0, GREEN.gamma_multiply(0.25 * glow)),
-            egui::StrokeKind::Inside,
-        );
-        ui.ctx().request_repaint();
-    }
-    h
+/// The width of a field (a menu) in a task's details, after its name.
+const FIELD_W: f32 = 180.0;
+
+/// A field's name in a task's details, in a column of the same width so the fields line up.
+fn field_label(ui: &mut egui::Ui, text: &str, t: &Tone) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(84.0, 22.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(egui::vec2(84.0, 22.0));
+            ui.label(RichText::new(text).size(12.5).color(t.tertiary));
+        },
+    );
 }
 
 /// The name of a step's responsible person, « (vous) » for oneself; None when `id` is
@@ -3905,14 +3300,10 @@ fn step_assignee_pick(
         assignee_name(members, who, me).unwrap_or_else(|| unknown_assignee().to_string())
     };
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(crate::tr!("Responsable", "Responsible"))
-                .size(12.0)
-                .color(t.tertiary),
-        );
+        field_label(ui, crate::tr!("Responsable", "Responsible"), t);
         egui::ComboBox::from_id_salt(("step-assignee", step_id))
             .selected_text(RichText::new(shown).size(12.0))
-            .width(170.0)
+            .width(FIELD_W)
             .show_ui(ui, |ui| {
                 ui.set_min_width(200.0);
                 if ui
@@ -3933,8 +3324,8 @@ fn step_assignee_pick(
             })
             .response
             .on_hover_text(crate::tr!(
-                "La personne responsable de cette étape, vue par toute l'équipe.",
-                "The person responsible for this step, seen by the whole team."
+                "La personne responsable de cette tâche, vue par toute l'équipe.",
+                "The person responsible for this task, seen by the whole team."
             ));
     });
 }
@@ -3957,14 +3348,10 @@ fn step_assign_pick(
         (Some(a), false) => format!("{} · {}", a.label(), model),
     };
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(crate::tr!("Confiée à", "Entrusted to"))
-                .size(12.0)
-                .color(t.tertiary),
-        );
+        field_label(ui, crate::tr!("Confiée à", "Entrusted to"), t);
         egui::ComboBox::from_id_salt(("step-assign", step_id))
             .selected_text(RichText::new(shown).size(12.0))
-            .width(170.0)
+            .width(FIELD_W)
             .show_ui(ui, |ui| {
                 ui.set_min_width(240.0);
                 if ui
@@ -3973,8 +3360,8 @@ fn step_assign_pick(
                         crate::tr!("✨ N'importe quelle IA", "✨ Any AI"),
                     ))
                     .on_hover_text(crate::tr!(
-                        "Une étape libre : la session lancée par « Lancer une IA » la prend, avec l'IA des réglages de lancement du projet. Une étape confiée à une IA n'est faite que par elle.",
-                        "A free step: the session started by « Start an AI » takes it, with the AI of the project's launch settings. A step entrusted to an AI is done by that AI only."
+                        "Une tâche libre : la session lancée par « Lancer une IA » la prend, avec l'IA des réglages de lancement du projet. Une tâche confiée à une IA n'est faite que par elle.",
+                        "A free task: the session started by « Start an AI » takes it, with the AI of the project's launch settings. A task entrusted to an AI is done by that AI only."
                     ))
                     .clicked()
                 {
@@ -4013,8 +3400,8 @@ fn step_assign_pick(
             })
             .response
             .on_hover_text(crate::tr!(
-                "L'IA (et le modèle) de la session qui prendra cette étape. « Automatique » : comme le projet.",
-                "The AI (and model) of the session that takes this step. « Automatic »: as the project."
+                "L'IA (et le modèle) de la session qui prendra cette tâche. « Automatique » : comme le projet.",
+                "The AI (and model) of the session that takes this task. « Automatic »: as the project."
             ));
     });
 }
@@ -4332,7 +3719,8 @@ mod new_step_field_tests {
         h.get_by_label(&meta);
     }
 
-    /// A step too long for its line: hovering shows all of it, a click unfolds it.
+    /// A task too long for its line: hovering shows all of it, a click opens its details,
+    /// where the whole title is there to read and edit.
     #[test]
     fn a_cut_step_is_read_whole_on_hover_or_click() {
         let mut h = harness(|ui, cx| {
@@ -4357,9 +3745,96 @@ mod new_step_field_tests {
         h.run();
         h.event(egui::Event::PointerGone);
         h.run();
-        let open = h.get_by_label(long).rect();
-        assert!(open.height() > folded.height() * 1.5, "{folded:?} {open:?}");
-        assert!(open.right() <= 700.0, "{open:?}");
+        // Narrow: the details open under the row, the title whole in its field.
+        let field = h.get_by_value(long).rect();
+        assert!(field.top() > folded.bottom(), "{folded:?} {field:?}");
+        assert!(field.height() > folded.height() * 1.5, "{folded:?} {field:?}");
+        assert!(field.right() <= 700.0, "{field:?}");
+        // Closed again by its cross.
+        h.get_by_label("Fermer le détail").click();
+        h.run();
+        assert!(h.query_by_value(long).is_none());
+    }
+
+    /// The details of a task edit its title and its description, and set its priority and
+    /// its day; the row then says them.
+    #[test]
+    fn a_task_s_details_are_edited_in_its_panel() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        h.state_mut().pr.add_step("Relire", "moi");
+        h.run();
+        h.get_by_label("Relire").click();
+        h.run();
+        // The description: typed, kept once the field is left.
+        let step = h.state().pr.steps[0].id.clone();
+        h.ctx.memory_mut(|m| m.request_focus(tasks::description_id(&step)));
+        h.run();
+        type_text(&mut h, "Dans src/app.rs");
+        // Left: kept.
+        h.ctx.memory_mut(|m| m.surrender_focus(tasks::description_id(&step)));
+        h.run();
+        assert_eq!(h.state().pr.steps[0].description, "Dans src/app.rs");
+        // The day: a bad one isn't kept; « Aujourd'hui » is.
+        h.get_by_label("Aujourd'hui").click();
+        h.run();
+        let today = crate::auto::local_day(crate::model::now_ms());
+        assert_eq!(h.state().pr.steps[0].due, today);
+        h.get_by_label("Retirer").click();
+        h.run();
+        assert!(h.state().pr.steps[0].due.is_empty());
+        // The state, from the panel.
+        h.get_by_label("En cours").click();
+        h.run();
+        assert_eq!(h.state().pr.steps[0].status, StepStatus::Doing);
+    }
+
+    /// The filters show some tasks only; ticked, several change at once.
+    #[test]
+    fn tasks_are_filtered_and_changed_several_at_once() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        let pr = &mut h.state_mut().pr;
+        let a = pr.add_step("Écrire", "moi");
+        let b = pr.add_step("Tester", "moi");
+        let c = pr.add_step("Publier", "moi");
+        pr.set_step_status(&c, StepStatus::Done);
+        h.run();
+        // Open ones by default.
+        h.get_by_label("Écrire");
+        assert!(h.query_by_label("Publier").is_none());
+        h.get_by_label("Terminées 1").click();
+        h.run();
+        h.get_by_label("Publier");
+        assert!(h.query_by_label("Écrire").is_none());
+        h.get_by_label("Toutes 3").click();
+        h.run();
+        // The search narrows it down.
+        h.ctx.memory_mut(|m| m.request_focus(tasks::search_id("p1")));
+        h.run();
+        type_text(&mut h, "test");
+        h.run();
+        assert!(h.query_by_label("Écrire").is_none());
+        h.get_by_label("Tester");
+        h.get_by_label("Effacer").click();
+        h.run();
+        // Two ticked: a high priority for both.
+        let id = |h: &Harness<S>, s: &str| h.state().pr.steps.iter().position(|x| x.id == s).unwrap();
+        let (ia, ib) = (id(&h, &a), id(&h, &b));
+        // Ticked by hovering their row: the boxes show up there.
+        tasks::tick(&h.ctx, "p1", &[a.clone(), b.clone()]);
+        h.run();
+        h.get_by_label("2 tâches cochées");
+        h.get_by_label("Priorité ▾").click();
+        h.run();
+        h.get_by_label("Haute").click();
+        h.run();
+        let pr = &h.state().pr;
+        assert_eq!(pr.steps[ia].priority, crate::project::StepPriority::High);
+        assert_eq!(pr.steps[ib].priority, crate::project::StepPriority::High);
+        assert_eq!(pr.steps[id(&h, &c)].priority, crate::project::StepPriority::Normal);
     }
 
     /// A greyed « Lancer une IA » says why on the page; with no step to take, a link
@@ -4388,7 +3863,7 @@ mod new_step_field_tests {
         });
         h.run();
         h.get_by_label(LaunchBlock::NoStep.why());
-        h.get_by_label("+ Ajouter une étape").click();
+        h.get_by_label("+ Ajouter une tâche").click();
         h.run();
         type_text(&mut h, "Relire");
         h.key_press(egui::Key::Enter);
@@ -4549,7 +4024,7 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Codex").is_none(), "no chip");
         h.get_by_label("Tester").click();
         h.run();
-        h.get_by_label("IA au choix de Ana, responsable de l'étape");
+        h.get_by_label("IA au choix de Ana, responsable de la tâche");
         assert!(h.query_by_label("Confiée à").is_none());
         h.state_mut().pr.steps[0].assignee = "b".into();
         h.run();
@@ -4732,6 +4207,7 @@ mod new_step_field_tests {
         ai: super::super::ai_fill::AiJobs,
         actions: Vec<Action>,
         sessions: Vec<StepSession>,
+        runs: Vec<StepRun>,
         answered: Option<(String, String)>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
@@ -4763,6 +4239,7 @@ mod new_step_field_tests {
                     reviewing: false,
                     running: false,
                     step_sessions: s.sessions.clone(),
+                    step_runs: s.runs.clone(),
                     can_launch: true,
                     peers: vec![],
                     vers: &mut s.vers,
@@ -5120,8 +4597,8 @@ fn ai_steps(
             ui.add(egui::Spinner::new().size(12.0));
             ui.label(
                 RichText::new(crate::tr!(
-                    "L'IA prépare des étapes…",
-                    "The AI is preparing steps…"
+                    "L'IA prépare des tâches…",
+                    "The AI is preparing tasks…"
                 ))
                 .size(13.0)
                 .color(t.secondary),
@@ -5135,7 +4612,7 @@ fn ai_steps(
         let mut text: String = ui.ctx().data(|d| d.get_temp(text_key)).unwrap_or_default();
         ui.add(
             egui::TextEdit::multiline(&mut text)
-                .hint_text(crate::tr!("Collez des notes, un mail, une liste en vrac… l'IA en fait des étapes claires.", "Paste notes, an email, a rough list… the AI turns it into clear steps."))
+                .hint_text(crate::tr!("Collez des notes, un mail, une liste en vrac… l'IA en fait des tâches claires.", "Paste notes, an email, a rough list… the AI turns it into clear tasks."))
                 .desired_rows(5)
                 .desired_width(f32::INFINITY)
                 .font(FontId::proportional(13.0)),
@@ -5201,7 +4678,7 @@ fn ai_steps(
             ui.spacing_mut().item_spacing.x = 12.0;
             ui.spacing_mut().button_padding = egui::vec2(12.0, 5.0);
             let ready = !text.trim().is_empty() || !images.is_empty();
-            if ui.add_enabled(ready, egui::Button::new(RichText::new(crate::tr!("Transformer en étapes", "Turn into steps")).size(13.0))).clicked() {
+            if ui.add_enabled(ready, egui::Button::new(RichText::new(crate::tr!("Transformer en tâches", "Turn into tasks")).size(13.0))).clicked() {
                 super::ai_fill::request(ui.ctx(), super::ai_fill::AiReq::Tasks { page_id: page_id.to_string(), folder: folder.clone(), existing: existing.clone(), prefer, text: Some(text.clone()), images: images.clone() });
                 close = true;
             }
@@ -5237,10 +4714,10 @@ fn ai_steps(
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let r = ui.add_enabled_ui(folder_ok, |ui| action_link(ui, crate::tr!("Suggérer des étapes", "Suggest steps"))).inner;
+        let r = ui.add_enabled_ui(folder_ok, |ui| action_link(ui, crate::tr!("Suggérer des tâches", "Suggest tasks"))).inner;
         let how = match ai.steps_via {
-            Some(service) => crate::trf!("{} reçoit un résumé du dossier (Paramètres › IA) et propose des étapes ; vous choisissez celles à garder.", "{} gets a summary of the folder (Settings › AI) and proposes steps; you choose which to keep.", service),
-            None => crate::tr!("L'IA lit le code sans rien modifier et propose des étapes précises (fonctionnalité, technique, sécurité), faites pour être menées par une IA en autonomie ; vous choisissez celles à garder.", "The AI reads the code without changing anything and proposes precise steps (feature, technical, security), made to be carried out by an AI on its own; you choose which to keep.").to_string(),
+            Some(service) => crate::trf!("{} reçoit un résumé du dossier (Paramètres › IA) et propose des tâches ; vous choisissez celles à garder.", "{} gets a summary of the folder (Settings › AI) and proposes tasks; you choose which to keep.", service),
+            None => crate::tr!("L'IA lit le code sans rien modifier et propose des tâches précises (fonctionnalité, technique, sécurité), faites pour être menées par une IA en autonomie ; vous choisissez celles à garder.", "The AI reads the code without changing anything and proposes precise tasks (feature, technical, security), made to be carried out by an AI on its own; you choose which to keep.").to_string(),
         };
         let r = r
             .on_hover_text(how)
@@ -5248,7 +4725,7 @@ fn ai_steps(
         if r.clicked() && folder_ok {
             super::ai_fill::request(ui.ctx(), super::ai_fill::AiReq::Tasks { page_id: page_id.to_string(), folder: folder.clone(), existing: existing.clone(), prefer, text: None, images: vec![] });
         }
-        if action_link(ui, crate::tr!("Depuis un texte", "From a text")).on_hover_text(crate::tr!("Collez un texte, joignez des images : l'IA en fait des étapes", "Paste a text, join images: the AI turns them into steps")).clicked() {
+        if action_link(ui, crate::tr!("Depuis un texte", "From a text")).on_hover_text(crate::tr!("Collez un texte, joignez des images : l'IA en fait des tâches", "Paste a text, join images: the AI turns them into tasks")).clicked() {
             toggle_flag(ui, paste_key);
         }
     });
@@ -6505,8 +5982,8 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
                         let s = crate::i18n::plural(a.steps);
                         ui.label(
                             RichText::new(crate::trf!(
-                                "{} étape{s} proposée{s} dans l'encadré Étapes : cochez celles à garder.",
-                                "{} step{s} proposed in the Steps box: tick the ones to keep.",
+                                "{} tâche{s} proposée{s} dans l'onglet Tâches : cochez celles à garder.",
+                                "{} task{s} proposed in the Tasks tab: tick the ones to keep.",
                                 a.steps
                             ))
                             .size(12.5)

@@ -132,8 +132,8 @@ impl NotesApp {
                 "Fix session started on a fix branch: merge it once checked."
             ).into()),
             Err(e) => super::notices::Notice::Error(crate::trf!(
-                "Étapes « Veille CVE » ajoutées, mais la session n'a pas pu partir : {e}",
-                "« CVE watch » steps added, but the session couldn't start: {e}"
+                "Tâches « Veille CVE » ajoutées, mais la session n'a pas pu partir : {e}",
+                "« CVE watch » tasks added, but the session couldn't start: {e}"
             )),
         };
         self.notice(n);
@@ -386,8 +386,16 @@ impl NotesApp {
             (None, auto::restart_model_reason().to_string())
         };
         let model = picked.as_deref().unwrap_or(model);
+        // Sent on a step done on a branch of its own: the copy starts there, and its work
+        // goes back there.
+        let into = step
+            .and_then(|id| pr.steps.iter().find(|s| s.id == id))
+            .map(|s| s.branch.clone())
+            .unwrap_or_default();
         let copy = if fix {
             auto::make_copy(&folder, &format!("fix {title}"), false, code)?
+        } else if !into.is_empty() {
+            auto::make_copy_from(&folder, &title, &into)?
         } else {
             auto::make_copy(&folder, &title, !on_main(pr), code)?
         };
@@ -499,6 +507,7 @@ impl NotesApp {
             root: copy.root.clone(),
             worktree: copy.worktree.clone(),
             branch: copy.branch.clone(),
+            into,
             started: crate::model::now_ms(),
             commits_allowed: commits,
             mission: kept_mission,

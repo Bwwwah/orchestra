@@ -1851,7 +1851,15 @@ pub fn make_copy(folder: &str, title: &str, on_dev: bool, code: bool) -> Result<
             }
         }
     }
-    make_copy_in(&copies, folder, title)
+    make_copy_in(&copies, folder, title, "")
+}
+
+/// A new worktree of the project's repository on a branch of its own made from `from`, the
+/// branch a step is done on (`Step::branch`): the session's work starts there and goes back
+/// there (`RunRecord::into`). A branch only on the remote is taken from `origin/<from>`.
+pub fn make_copy_from(folder: &str, title: &str, from: &str) -> Result<Copy, String> {
+    let copies = crate::store::data_dir().join("worktrees");
+    make_copy_in(&copies, folder, title, from)
 }
 
 /// The repositories nested in the project as gitlinks (`vendor/rtk`…), with the commit each
@@ -2086,8 +2094,9 @@ pub fn park(r: &crate::model::RunRecord) -> Result<String, String> {
     ))
 }
 
-/// The same, with the copies kept in `copies` (the tests' own folder).
-fn make_copy_in(copies: &Path, folder: &str, title: &str) -> Result<Copy, String> {
+/// The same, with the copies kept in `copies` (the tests' own folder). `from`: the branch
+/// the copy starts from (empty: HEAD).
+fn make_copy_in(copies: &Path, folder: &str, title: &str, from: &str) -> Result<Copy, String> {
     let dir = crate::project::normalize_folder(folder);
     let root = git(&dir, &["rev-parse", "--show-toplevel"])
         .map_err(|_| {
@@ -2100,7 +2109,8 @@ fn make_copy_in(copies: &Path, folder: &str, title: &str) -> Result<Copy, String
         .trim()
         .to_string();
     let rd = PathBuf::from(&root);
-    let base = git(&rd, &["rev-parse", "HEAD"])
+    let start = branch_start(&rd, from)?;
+    let base = git(&rd, &["rev-parse", &start])
         .map_err(|_| {
             crate::tr!(
                 "le dépôt n'a encore aucun commit : faites un premier enregistrement",
@@ -2130,7 +2140,7 @@ fn make_copy_in(copies: &Path, folder: &str, title: &str) -> Result<Copy, String
             "-b",
             &branch,
             &wt.display().to_string(),
-            "HEAD",
+            &start,
         ],
     )?;
     fill_nested(&rd, &wt);
@@ -2140,6 +2150,42 @@ fn make_copy_in(copies: &Path, folder: &str, title: &str) -> Result<Copy, String
         branch,
         base,
     })
+}
+
+/// Where a copy starts in the repository `rd`: HEAD, or the branch `from` (here, else on
+/// the remote). Err: no such branch, said by name.
+fn branch_start(rd: &Path, from: &str) -> Result<String, String> {
+    let from = from.trim();
+    if from.is_empty() {
+        return Ok("HEAD".into());
+    }
+    if !crate::git::valid_branch(from) {
+        return Err(crate::trf!(
+            "« {from} » n'est pas un nom de branche valable",
+            "« {from} » isn't a valid branch name"
+        ));
+    }
+    for r in [format!("refs/heads/{from}"), format!("refs/remotes/origin/{from}")] {
+        if git(rd, &["rev-parse", "--verify", "--quiet", &r]).is_ok() {
+            return Ok(r);
+        }
+    }
+    Err(crate::trf!(
+        "la branche « {from} » de l'étape n'existe pas dans le dépôt",
+        "the step's branch « {from} » doesn't exist in the repository"
+    ))
+}
+
+/// The branch a session's work goes into: its step's (`RunRecord::into`), else the one
+/// checked out in the project's folder.
+fn merge_target(r: &crate::model::RunRecord) -> String {
+    if !r.into.is_empty() {
+        return r.into.clone();
+    }
+    git(&PathBuf::from(&r.root), &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 /// Send the session's branch to the remote (`origin`), so its work shows on GitHub as it
@@ -2286,10 +2332,7 @@ pub fn merge_into_main(r: &crate::model::RunRecord) -> Result<String, String> {
 
 /// Err: the project's folder isn't on main or master.
 fn folder_on_main(r: &crate::model::RunRecord) -> Result<(), String> {
-    let into = git(&PathBuf::from(&r.root), &["rev-parse", "--abbrev-ref", "HEAD"])
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let into = merge_target(r);
     if into != "main" && into != "master" {
         return Err(crate::trf!(
             "le dossier du projet est sur « {into} », pas sur main : fusion laissée à faire à la main",
@@ -2332,10 +2375,7 @@ pub fn ready_to_merge(r: &crate::model::RunRecord, only_main: bool) -> Result<()
         )?;
     }
     let rd = PathBuf::from(&r.root);
-    let into = git(&rd, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let into = merge_target(r);
     no_conflicts(&rd, &into, &r.branch)
 }
 
@@ -2358,13 +2398,32 @@ pub fn merge_ready(r: &crate::model::RunRecord, only_main: bool) -> Result<Strin
         folder_on_main(r)?;
     }
     let rd = PathBuf::from(&r.root);
-    let into = git(&rd, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let into = merge_target(r);
     no_conflicts(&rd, &into, &r.branch)?;
-    if let Err(e) = git(
-        &rd,
+    // Where `into` is checked out: the project's folder, another worktree, or else a
+    // worktree made for the merge alone and removed after it.
+    let (at, temporary) = match checked_out_at(&rd, &into) {
+        _ if r.into.is_empty() => (rd.clone(), false),
+        Some(p) => (p, false),
+        None => {
+            // Beside the session's copy, among Orchestra's copies.
+            let tmp = Path::new(&r.worktree)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| crate::store::data_dir().join("worktrees"))
+                .join(format!("merge-{}", crate::model::new_id()));
+            let t = tmp.display().to_string();
+            git(&rd, &["worktree", "add", &t, &into]).map_err(|e| {
+                crate::trf!(
+                    "fusion impossible : la branche « {into} » n'a pas pu être ouverte ({e})",
+                    "merge failed: the branch « {into} » couldn't be opened ({e})"
+                )
+            })?;
+            (tmp, true)
+        }
+    };
+    let merged = git(
+        &at,
         &[
             "merge",
             "--no-ff",
@@ -2376,12 +2435,20 @@ pub fn merge_ready(r: &crate::model::RunRecord, only_main: bool) -> Result<Strin
                 r.title
             ),
         ],
-    ) {
-        let _ = git(&rd, &["merge", "--abort"]);
+    );
+    if let Err(e) = merged {
+        let _ = git(&at, &["merge", "--abort"]);
+        if temporary {
+            let _ = drop_copy(&rd, &at.display().to_string(), true);
+            let _ = git(&rd, &["worktree", "prune"]);
+        }
         return Err(crate::trf!(
             "fusion impossible ({e}) ; rien n'a changé dans votre dossier",
             "merge failed ({e}); nothing changed in your folder"
         ));
+    }
+    if temporary {
+        let _ = drop_copy(&rd, &at.display().to_string(), true);
     }
     let _ = drop_copy(&rd, &r.worktree, true);
     if r.branch != DEV {
@@ -6045,6 +6112,56 @@ mod tests {
     }
 
     #[test]
+    fn a_step_on_its_own_branch_starts_there_and_goes_back_there() {
+        let base =
+            std::env::temp_dir().join(format!("orch-auto-{}", uuid::Uuid::new_v4().simple()));
+        let (repo, copies) = (base.join("repo"), base.join("worktrees"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let ok = |d: &Path, a: &[&str]| git(d, a).is_ok();
+        if !ok(&repo, &["init", "-b", "main"]) {
+            return;
+        }
+        let _ = git(&repo, &["config", "user.email", "t@t"]);
+        let _ = git(&repo, &["config", "user.name", "T"]);
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
+        // A branch of its own, with a file main doesn't have; the folder stays on main.
+        assert!(ok(&repo, &["switch", "-c", "feature/x"]));
+        std::fs::write(repo.join("f.txt"), "f").unwrap();
+        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "f"]));
+        assert!(ok(&repo, &["switch", "main"]));
+        let folder = repo.display().to_string();
+        // No such branch: said, nothing made.
+        assert!(make_copy_in(&copies, &folder, "Essai", "nulle-part").is_err());
+        let c = make_copy_in(&copies, &folder, "Essai", "feature/x").unwrap();
+        let wt = PathBuf::from(&c.worktree);
+        assert!(wt.join("f.txt").exists(), "the copy starts from the step's branch");
+        std::fs::write(wt.join("b.txt"), "b").unwrap();
+        let rec = crate::model::RunRecord {
+            title: "Essai".into(),
+            root: c.root.clone(),
+            worktree: c.worktree.clone(),
+            branch: c.branch.clone(),
+            into: "feature/x".into(),
+            ..Default::default()
+        };
+        // Automatic merging goes only onto main: not onto the step's branch.
+        assert!(merge_into_main(&rec).is_err());
+        merge(&rec).unwrap();
+        // Merged into the step's branch, not into main, and the folder untouched.
+        assert!(!repo.join("b.txt").exists());
+        assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap().trim(), "main");
+        assert!(git(&repo, &["show", "feature/x:b.txt"]).is_ok());
+        assert!(!wt.exists());
+        // The worktree made for the merge is gone too.
+        let left: Vec<_> = std::fs::read_dir(&copies)
+            .map(|d| d.filter_map(Result::ok).map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn copy_merge_discard() {
         // Everything in a folder of its own: never in Orchestra's real data folder.
         let base =
@@ -6059,7 +6176,7 @@ mod tests {
         let _ = git(&repo, &["config", "user.name", "T"]);
         std::fs::write(repo.join("a.txt"), "a").unwrap();
         assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
-        let c = make_copy_in(&copies, &repo.display().to_string(), "Essai").unwrap();
+        let c = make_copy_in(&copies, &repo.display().to_string(), "Essai", "").unwrap();
         assert!(Path::new(&c.worktree).starts_with(&copies));
         let wt = PathBuf::from(&c.worktree);
         std::fs::write(wt.join("b.txt"), "b").unwrap();
@@ -6075,7 +6192,7 @@ mod tests {
         merge(&rec).unwrap();
         assert!(repo.join("b.txt").exists());
         assert!(!wt.exists());
-        let c2 = make_copy_in(&copies, &repo.display().to_string(), "Essai deux").unwrap();
+        let c2 = make_copy_in(&copies, &repo.display().to_string(), "Essai deux", "").unwrap();
         let rec2 = crate::model::RunRecord {
             root: c2.root.clone(),
             worktree: c2.worktree.clone(),
@@ -6091,7 +6208,7 @@ mod tests {
         assert!(!git(&repo, &["branch"]).unwrap().contains("orchestra/"));
         // The checks run between the two halves of a merge: the work is committed before
         // them, what they write isn't merged, and the folder is looked at again after.
-        let c3 = make_copy_in(&copies, &repo.display().to_string(), "Essai trois").unwrap();
+        let c3 = make_copy_in(&copies, &repo.display().to_string(), "Essai trois", "").unwrap();
         let wt3 = PathBuf::from(&c3.worktree);
         let rec3 = crate::model::RunRecord {
             root: c3.root.clone(),
@@ -6137,7 +6254,7 @@ mod tests {
         assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
         assert_eq!(nested_repos(&repo).len(), 1);
         let folder = repo.display().to_string();
-        let c = make_copy_in(&copies, &folder, "Essai").unwrap();
+        let c = make_copy_in(&copies, &folder, "Essai", "").unwrap();
         let wt = PathBuf::from(&c.worktree);
         assert!(wt.join("vendor/lib/lib.rs").exists());
         let status = git(&wt, &["status", "--porcelain"]).unwrap();
@@ -6146,7 +6263,7 @@ mod tests {
         assert!(!wt.exists());
         assert_eq!(git(&inner, &["worktree", "list"]).unwrap().lines().count(), 1);
         // The same through a forced removal (discard).
-        let c2 = make_copy_in(&copies, &folder, "Essai deux").unwrap();
+        let c2 = make_copy_in(&copies, &folder, "Essai deux", "").unwrap();
         assert!(PathBuf::from(&c2.worktree).join("vendor/lib/lib.rs").exists());
         let rec = crate::model::RunRecord {
             root: c2.root.clone(),
@@ -6178,7 +6295,7 @@ mod tests {
         assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
         assert!(ok(&base, &["init", "--bare", "remote.git"]));
         assert!(ok(&repo, &["remote", "add", "origin", &remote.display().to_string()]));
-        let c = make_copy_in(&copies, &repo.display().to_string(), "Essai").unwrap();
+        let c = make_copy_in(&copies, &repo.display().to_string(), "Essai", "").unwrap();
         let wt = PathBuf::from(&c.worktree);
         assert!(ok(&wt, &["push", "-u", "origin", &c.branch]));
         std::fs::write(wt.join("b.txt"), "b").unwrap();

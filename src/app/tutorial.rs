@@ -118,10 +118,10 @@ pub(super) fn tour_stops() -> Vec<Stop> {
         Stop {
             target: "card:steps",
             place: Place::Project,
-            title: crate::tr!("Étapes", "Steps"),
+            title: crate::tr!("Tâches", "Tasks"),
             text: crate::tr!(
-                "Ce qu'il reste à faire, dans l'ordre. Les IA les prennent une à une. Dépliez une étape pour la confier à une IA précise.",
-                "What is left to do, in order. The AIs take them one by one. Unfold a step to entrust it to a given AI."
+                "Ce qu'il reste à faire, dans l'ordre. Les IA les prennent une à une. Cliquez une tâche pour ouvrir son détail : son IA, sa branche, sa priorité, sa description.",
+                "What is left to do, in order. The AIs take them one by one. Click a task to open its details: its AI, its branch, its priority, its description."
             ),
         },
         Stop {

@@ -228,7 +228,65 @@ pub struct Step {
     /// project; cleared as soon as the step changes status or an AI takes it again.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub blocked: String,
+    /// What the step is about in detail (empty: the title says it all): the place in the
+    /// code, the expected result, the rules that matter. Shared with the other copies; the
+    /// AIs read it with the title in get_project_state.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// The branch the step is done on (empty: the one checked out in the project's folder):
+    /// a session sent on it starts from that branch and its work is merged back into it.
+    /// Such a step is started on its own, never taken by a session on the whole project.
+    /// Shared with the other copies, like the repository's branches.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+    /// How urgent the step is (normal unless the person says otherwise). Shared.
+    #[serde(default, skip_serializing_if = "StepPriority::is_normal")]
+    pub priority: StepPriority,
+    /// The day the step is due, « YYYY-MM-DD » (empty: no date). Shared: a day, the same
+    /// in every time zone.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub due: String,
 }
+
+/// How urgent a step is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum StepPriority {
+    High,
+    #[default]
+    Normal,
+    Low,
+}
+
+impl StepPriority {
+    pub const ALL: [StepPriority; 3] = [StepPriority::High, StepPriority::Normal, StepPriority::Low];
+
+    pub fn is_normal(&self) -> bool {
+        *self == StepPriority::Normal
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StepPriority::High => crate::tr!("Haute", "High"),
+            StepPriority::Normal => crate::tr!("Normale", "Normal"),
+            StepPriority::Low => crate::tr!("Basse", "Low"),
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        let s = s.trim().to_lowercase();
+        Self::ALL.into_iter().find(|k| {
+            k.label().to_lowercase() == s
+                || serde_json::to_value(k)
+                    .ok()
+                    .and_then(|v| v.as_str().map(|x| x == s))
+                    == Some(true)
+        })
+    }
+}
+
+/// Longest description of a step (characters).
+pub const DESCRIPTION_MAX: usize = 4000;
 
 /// Longest reason kept in `Step::blocked`.
 const BLOCKED_MAX: usize = 300;
@@ -260,6 +318,49 @@ impl Step {
     /// responsible for the step: choosing its AI is theirs alone.
     pub fn ai_reserved_from(&self, me: &str) -> bool {
         !self.assignee.is_empty() && self.assignee != me
+    }
+}
+
+/// A step's description as kept: trimmed, without control characters other than line
+/// breaks and tabs, cut at `DESCRIPTION_MAX` characters.
+pub(crate) fn clean_description(text: &str) -> String {
+    text.trim()
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .take(DESCRIPTION_MAX)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+/// « YYYY-MM-DD », a real day of the calendar.
+pub fn is_day(t: &str) -> bool {
+    let b = t.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let num = |r: std::ops::Range<usize>| t.get(r).and_then(|x| x.parse::<u32>().ok());
+    let (Some(y), Some(m), Some(d)) = (num(0..4), num(5..7), num(8..10)) else {
+        return false;
+    };
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1970..=9999).contains(&y) && (1..=days).contains(&d)
+}
+
+/// A step's branch as received: dropped unless git would accept the name.
+fn received_branch(b: &str) -> String {
+    let b = b.trim();
+    if b.len() <= 200 && crate::git::valid_branch(b) {
+        b.to_string()
+    } else {
+        String::new()
     }
 }
 
@@ -328,6 +429,14 @@ impl Step {
     pub fn kept_from(&self, holder: &str, person: Option<&str>) -> bool {
         self.entrusted_elsewhere(holder).is_some()
             || person.is_some_and(|p| self.ai_reserved_from(p))
+            || (holder.contains('#') && self.on_own_branch())
+    }
+
+    /// Done on a branch of its own (`branch`): only a session sent on this step alone
+    /// takes it, never one on the whole project (an AI session, named by a `holder_id`
+    /// with its AI after `#`, is kept from it by `kept_from`).
+    pub fn on_own_branch(&self) -> bool {
+        !self.branch.is_empty()
     }
 
     /// Like `held_elsewhere`, but only for another *computer*: an AI of this computer
@@ -775,6 +884,10 @@ impl Project {
                     }
                     s.assignee = who;
                     s.blocked = crate::richtext::one_line(&ts.blocked, BLOCKED_MAX);
+                    s.description = clean_description(&ts.description);
+                    s.branch = received_branch(&ts.branch);
+                    s.priority = ts.priority;
+                    s.due = if is_day(&ts.due) { ts.due.clone() } else { String::new() };
                     changed = true;
                 }
                 Some(_) => {}
@@ -784,6 +897,11 @@ impl Project {
                     s.received = true;
                     s.assignee = received_person(&ts.assignee);
                     s.blocked = crate::richtext::one_line(&ts.blocked, BLOCKED_MAX);
+                    s.description = clean_description(&ts.description);
+                    s.branch = received_branch(&ts.branch);
+                    if !is_day(&s.due) {
+                        s.due.clear();
+                    }
                     // Decided on each computer: another's AIs and models aren't ours.
                     s.model.clear();
                     s.agent = None;
@@ -855,6 +973,10 @@ impl Project {
             agent: None,
             assignee: String::new(),
             blocked: String::new(),
+            description: String::new(),
+            branch: String::new(),
+            priority: StepPriority::Normal,
+            due: String::new(),
         };
         let id = s.id.clone();
         self.steps.push(s);
@@ -935,6 +1057,70 @@ impl Project {
         };
         if s.title != title {
             s.title = title.to_string();
+            s.updated = now_ms();
+            self.last_activity = s.updated;
+        }
+        true
+    }
+
+    /// Rewrite the description of step `id` (empty: none). Shared like the title. False:
+    /// no such step.
+    pub fn set_step_description(&mut self, id: &str, text: &str) -> bool {
+        let text = clean_description(text);
+        let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        if s.description != text {
+            s.description = text;
+            s.updated = now_ms();
+            self.last_activity = s.updated;
+        }
+        true
+    }
+
+    /// Do step `id` on `branch` (empty: the folder's own). False: no such step, or not a
+    /// name git accepts.
+    pub fn set_step_branch(&mut self, id: &str, branch: &str) -> bool {
+        let branch = branch.trim();
+        if !branch.is_empty() && !crate::git::valid_branch(branch) {
+            return false;
+        }
+        let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        if s.branch != branch {
+            s.branch = branch.to_string();
+            s.updated = now_ms();
+            self.last_activity = s.updated;
+        }
+        true
+    }
+
+    /// Set how urgent step `id` is. False: no such step.
+    pub fn set_step_priority(&mut self, id: &str, priority: StepPriority) -> bool {
+        let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        if s.priority != priority {
+            s.priority = priority;
+            s.updated = now_ms();
+            self.last_activity = s.updated;
+        }
+        true
+    }
+
+    /// Set the day step `id` is due, « YYYY-MM-DD » (empty: no date). False: no such step,
+    /// or not such a date.
+    pub fn set_step_due(&mut self, id: &str, due: &str) -> bool {
+        let due = due.trim().to_string();
+        if !due.is_empty() && !is_day(&due) {
+            return false;
+        }
+        let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        if s.due != due {
+            s.due = due;
             s.updated = now_ms();
             self.last_activity = s.updated;
         }
@@ -1184,6 +1370,7 @@ impl Project {
             s.status != StepStatus::Done
                 && !s.held_by_other_computer(computer, now)
                 && !s.ai_reserved_from(person)
+                && !s.on_own_branch()
         }) {
             match plan.iter_mut().find(|(a, _)| *a == s.agent) {
                 Some((_, n)) => *n += 1,
@@ -1973,6 +2160,12 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
                 " — given to another member, don't take it"
             )
             .to_string(),
+            // On its own branch: a session is sent on it alone (its mission names it).
+            None if s.on_own_branch() => crate::trf!(
+                " — sur la branche « {} » : ne la prends que si ta mission la nomme",
+                " — on the branch « {} »: take it only if your mission names it",
+                s.branch
+            ),
             None => String::new(),
         };
         // The person in charge, by name only: an id nobody here has is received text.
@@ -1994,10 +2187,33 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
         } else {
             crate::trf!(" — bloquée : « {} »", " — blocked: « {} »", s.blocked)
         };
+        // How urgent and by when, when the person said so.
+        let urgency = match (s.priority, s.due.as_str()) {
+            _ if s.status == StepStatus::Done => String::new(),
+            (StepPriority::Normal, "") => String::new(),
+            (p, "") => crate::trf!(" — priorité {}", " — priority {}", p.label().to_lowercase()),
+            (p, day) => {
+                if p == StepPriority::Normal {
+                    crate::trf!(" — pour le {day}", " — due {day}")
+                } else {
+                    crate::trf!(
+                        " — priorité {}, pour le {day}",
+                        " — priority {}, due {day}",
+                        p.label().to_lowercase()
+                    )
+                }
+            }
+        };
         out.push_str(&format!(
-            "- [{mark}] {} (step_id: {}){src}{from}{who}{held}{entrusted}{blocked}\n",
+            "- [{mark}] {} (step_id: {}){src}{from}{who}{held}{entrusted}{blocked}{urgency}\n",
             s.title, s.id
         ));
+        // Its details, quoted under it, for the open steps (a done one needs only its title).
+        if s.status != StepStatus::Done && !s.description.is_empty() {
+            for line in s.description.lines().filter(|l| !l.trim().is_empty()) {
+                out.push_str(&format!("    > {}\n", line.trim_end()));
+            }
+        }
     }
     if hidden > 0 {
         out.push_str(&crate::trf!(
@@ -2409,6 +2625,70 @@ mod tests {
         let mut new_here = forged;
         new_here.keep_local(None);
         assert!(new_here.members.is_empty());
+    }
+
+    #[test]
+    fn a_steps_details_branch_priority_and_day_are_shared() {
+        let mut ours = Project::default();
+        let a = ours.add_step("Écran : refaire la liste", "moi");
+        // Nothing written for a step without them.
+        let json = serde_json::to_string(&ours.steps[0]).unwrap();
+        for k in ["description", "branch", "priority", "due"] {
+            assert!(!json.contains(k), "{json}");
+        }
+        let mut theirs = ours.clone();
+        ours.steps[0].updated = 1;
+        theirs.steps[0].updated = 1;
+        assert!(ours.set_step_description(&a, "  Dans src/app.rs\x07, garder l'ordre.\n  "));
+        assert_eq!(ours.steps[0].description, "Dans src/app.rs, garder l'ordre.");
+        assert!(!ours.set_step_branch(&a, "a..b"));
+        assert!(ours.set_step_branch(&a, "feature/liste"));
+        assert!(ours.set_step_priority(&a, StepPriority::High));
+        assert!(!ours.set_step_due(&a, "2026-02-30"));
+        assert!(ours.set_step_due(&a, "2026-12-24"));
+        assert!(theirs.merge_steps(&ours.steps, &Default::default()));
+        let t = &theirs.steps[0];
+        assert_eq!(
+            (t.description.as_str(), t.branch.as_str(), t.priority, t.due.as_str()),
+            ("Dans src/app.rs, garder l'ordre.", "feature/liste", StepPriority::High, "2026-12-24")
+        );
+        // A bad branch or day received is dropped.
+        let mut sent = ours.clone();
+        sent.steps[0].branch = "-x".into();
+        sent.steps[0].due = "demain".into();
+        let mut fresh = Project::default();
+        fresh.merge_steps(&sent.steps, &Default::default());
+        assert!(fresh.steps[0].branch.is_empty() && fresh.steps[0].due.is_empty());
+    }
+
+    #[test]
+    fn a_step_on_its_own_branch_is_only_taken_when_sent_on() {
+        let mut pr = Project::default();
+        let a = pr.add_step("A : sur sa branche", "moi");
+        let b = pr.add_step("B : libre", "moi");
+        pr.set_step_branch(&a, "feature/a");
+        // An AI session on the whole project skips it; the person's view doesn't.
+        assert_eq!(pr.next_step_as("pc#claude", None, 0).map(|s| s.id.clone()), Some(b.clone()));
+        assert_eq!(pr.next_step().map(|s| s.id.clone()), Some(a.clone()));
+        assert_eq!(pr.launch_plan("pc", "", 0), vec![(None, 1)]);
+        // Sent on it alone: it is the session's.
+        assert!(pr.start_step(&a, "pc#claude"));
+        assert_eq!(pr.steps[0].status, StepStatus::Doing);
+    }
+
+    #[test]
+    fn a_steps_details_and_urgency_reach_the_ai() {
+        let mut page = crate::model::Page::new("P", None);
+        let mut pr = Project::default();
+        let a = pr.add_step("Écran : refaire la liste", "moi");
+        pr.set_step_description(&a, "Garder l'ordre des thèmes.\nRien de nouveau.");
+        pr.set_step_priority(&a, StepPriority::High);
+        pr.set_step_due(&a, "2026-12-24");
+        pr.set_step_branch(&a, "feature/liste");
+        page.project = Some(pr);
+        let md = project_to_markdown(&page);
+        assert!(md.contains("    > Garder l'ordre des thèmes.\n    > Rien de nouveau.\n"), "{md}");
+        assert!(md.contains("2026-12-24") && md.contains("feature/liste"), "{md}");
     }
 
     #[test]

@@ -335,15 +335,18 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "add_steps",
-            "Add steps to follow to a project, in order. Each item is written « Theme: action » (in French « Thème : action à l'infinitif »): a short theme of 1 to 4 words, a colon, then ONE action with its verb first, e.g. « Sécurité : échapper le nom du dossier passé à git (src/git.rs) ». One action per step (no « ; », « puis », « then »), 400 characters at most, no Markdown, no numbering. Each step must stand on its own: it will be done later by an AI starting a new conversation that sees only the step's text, the project's state and the code, so name the place concerned (file, module or screen), the expected result and the details that matter (values, rules, names), and never refer to « the previous step », « above » or the text it came from. If one item doesn't fit, nothing is added and the error says which to rewrite.",
-            json!({"project": project, "steps":{"type":"array","items":{"type":"string"}},"source":source,
+            "Add steps to follow to a project, in order. Each item is written « Theme: action » (in French « Thème : action à l'infinitif »): a short theme of 1 to 4 words, a colon, then ONE action with its verb first, e.g. « Sécurité : échapper le nom du dossier passé à git (src/git.rs) ». One action per step (no « ; », « puis », « then »), 400 characters at most, no Markdown, no numbering. Each step must stand on its own: it will be done later by an AI starting a new conversation that sees only the step's text, the project's state and the code, so name the place concerned (file, module or screen), the expected result and the details that matter (values, rules, names), and never refer to « the previous step », « above » or the text it came from. An item may also be an object {\"title\", \"description\"}: then keep the title short (about 80 characters, still « Theme: action ») and put the details in `description` (plain text, a few lines). If one item doesn't fit, nothing is added and the error says which to rewrite.",
+            json!({"project": project, "steps":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"}},"required":["title"]}]}},"source":source,
                 "assignee": assignee("The person responsible for all the steps added")}),
             &["project", "steps"],
         ),
         tool(
             "update_step",
-            "Change a step's status (todo, doing, done), title or responsible person. Steps are named by step_id (from get_project_state) or by their title. A new title is written « Theme: action », one action, like in add_steps.",
+            "Change a step's status (todo, doing, done), title, description, priority, due day or responsible person. Steps are named by step_id (from get_project_state) or by their title. A new title is written « Theme: action », one action, like in add_steps.",
             json!({"project": project, "step":{"type":"string","description":"step_id or title"},"status":{"type":"string","enum":["todo","doing","done"]},"title":{"type":"string"},
+                "description":{"type":"string","description":"The step's details (empty: none)"},
+                "priority":{"type":"string","enum":["high","normal","low"]},
+                "due":{"type":"string","description":"YYYY-MM-DD (empty: no date)"},
                 "assignee": assignee("The person responsible for the step (empty: nobody)")}),
             &["project", "step"],
         ),
@@ -1036,10 +1039,11 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
         "add_steps" => {
             let id = project_id(&ws, need(args, "project")?)?;
             let src = s(args, "source").unwrap_or("ia").to_string();
-            let steps = str_list(args, "steps");
-            if steps.is_empty() {
+            let items = step_items(args);
+            if items.is_empty() {
                 return Err(ToolError::Failed("no steps given".into()));
             }
+            let (steps, details): (Vec<String>, Vec<String>) = items.into_iter().unzip();
             // Every step in the AI step format, or none is added: the AI rewrites them.
             let (steps, bad): (Vec<_>, Vec<_>) =
                 steps.iter().map(|t| project::ai_step(t)).partition(Result::is_ok);
@@ -1059,6 +1063,11 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
                 .transpose()?
                 .unwrap_or_default();
             let ids: Vec<String> = steps.iter().map(|t| pr.add_step(t, &src)).collect();
+            for (sid, d) in ids.iter().zip(&details) {
+                if !d.trim().is_empty() {
+                    pr.set_step_description(sid, d);
+                }
+            }
             if !who.is_empty() {
                 for sid in &ids {
                     pr.set_step_assignee(sid, &who);
@@ -1089,8 +1098,28 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
                     pr.set_step_status(&sid, st);
                 }
             }
+            // Checked before anything changes, like the title below.
+            let priority = s(args, "priority")
+                .map(|p| {
+                    project::StepPriority::from_name(p)
+                        .ok_or_else(|| format!("unknown priority {p} (high, normal or low)"))
+                })
+                .transpose()?;
+            let due = s(args, "due").map(str::trim);
+            if let Some(d) = due.filter(|d| !d.is_empty() && !project::is_day(d)) {
+                return Err(ToolError::Failed(format!("`due` must be YYYY-MM-DD, not {d}")));
+            }
             // A new title from an AI follows the AI step format too (checked before anything changes).
             let title = s(args, "title").map(project::ai_step).transpose()?;
+            if let Some(d) = s(args, "description") {
+                pr.set_step_description(&sid, d);
+            }
+            if let Some(p) = priority {
+                pr.set_step_priority(&sid, p);
+            }
+            if let Some(d) = due {
+                pr.set_step_due(&sid, d);
+            }
             if let Some(t) = title {
                 if let Some(x) = pr.steps.iter_mut().find(|x| x.id == sid) {
                     x.title = t;
@@ -1378,6 +1407,30 @@ fn project_id(ws: &Workspace, key: &str) -> Result<String, String> {
     ws.find_project(key)
         .map(|p| p.id.clone())
         .ok_or_else(|| format!("no project matches \"{key}\""))
+}
+
+/// The items of add_steps' `steps`: (title, description), each a string (no description)
+/// or an object {title, description}. Items without a title are left out.
+fn step_items(args: &Value) -> Vec<(String, String)> {
+    args.get("steps")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| match v {
+                    Value::String(t) => Some((t.trim().to_string(), String::new())),
+                    Value::Object(o) => Some((
+                        o.get("title")?.as_str()?.trim().to_string(),
+                        o.get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    )),
+                    _ => None,
+                })
+                .filter(|(t, _)| !t.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn str_list(args: &Value, key: &str) -> Vec<String> {
@@ -1854,6 +1907,33 @@ mod tests {
         save(&ws).unwrap();
         let state = call("get_project_state", json!({"project": pid})).unwrap();
         assert!(state.starts_with(SHARED_NOTICE), "{state}");
+    }
+
+    #[test]
+    fn add_steps_takes_a_title_and_its_details() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let out = call(
+            "add_steps",
+            json!({"project": pid, "steps": [{"title": "Écran : refaire la liste", "description": "Dans src/app.rs.\nGarder l'ordre."}, "Test : faire un"]}),
+        )
+        .unwrap();
+        assert!(out.starts_with("2 step(s) added"), "{out}");
+        let s = steps(&pid);
+        assert_eq!(s[0].description, "Dans src/app.rs.\nGarder l'ordre.");
+        assert!(s[1].description.is_empty());
+        let sid = s[0].id.clone();
+        assert!(call("update_step", json!({"project": pid, "step": sid, "priority": "urgente"})).is_err());
+        assert!(call("update_step", json!({"project": pid, "step": sid, "due": "demain"})).is_err());
+        call(
+            "update_step",
+            json!({"project": pid, "step": sid, "priority": "high", "due": "2026-12-24", "description": ""}),
+        )
+        .unwrap();
+        let s = steps(&pid);
+        assert_eq!(s[0].priority, project::StepPriority::High);
+        assert_eq!(s[0].due, "2026-12-24");
+        assert!(s[0].description.is_empty());
     }
 
     #[test]

@@ -131,6 +131,20 @@ impl Versions {
         e.last.clone()
     }
 
+    /// The branches of the repository at `folder`, as last read (read again every 15 s):
+    /// the one checked out, the local ones, those only on the remote. None until read, or
+    /// when the folder isn't a repository.
+    pub(super) fn branch_names(
+        &mut self,
+        folder: &str,
+        ctx: &egui::Context,
+    ) -> Option<(String, Vec<String>, Vec<String>)> {
+        match self.state(folder, ctx)? {
+            Ok(s) => Some((s.branch, s.branches, s.remote_branches)),
+            Err(_) => None,
+        }
+    }
+
     /// Read the repository again now; until then the card waits (buttons greyed).
     fn refresh(&mut self, folder: &str) {
         if let Some(e) = self.repos.get_mut(folder) {

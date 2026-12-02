@@ -1771,7 +1771,7 @@ impl NotesApp {
                     ),
                 ),
                 AiTask::Steps => (
-                    crate::tr!("Suggérer des étapes", "Suggest steps"),
+                    crate::tr!("Suggérer des tâches", "Suggest tasks"),
                     crate::tr!(
                         "Propose des étapes depuis le dossier du projet, ou depuis un texte collé.",
                         "Proposes steps from the project's folder, or from a pasted text."
