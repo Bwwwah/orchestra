@@ -689,14 +689,36 @@ impl Project {
                 self.cve_watch = o.cve_watch;
                 self.cve_seen = o.cve_seen;
                 self.members = o.members.clone();
+                // Append-only: ours and theirs are united, none lost nor doubled.
+                let theirs = std::mem::take(&mut self.decisions);
+                self.decisions = o.decisions.clone();
+                self.merge_decisions(&theirs);
             }
             None => {
+                self.merge_decisions(&[]);
                 let theirs = std::mem::take(&mut self.steps);
                 let tombs = std::mem::take(&mut self.deleted_steps);
                 self.strip_local();
                 self.merge_steps(&theirs, &tombs);
             }
         }
+    }
+
+    /// Bring another copy's decisions into ours: append-only, united by id (the one already
+    /// here is kept, never edited), those without an id dropped, sorted by date. Returns
+    /// true when ours changed.
+    pub fn merge_decisions(&mut self, theirs: &[Decision]) -> bool {
+        let before = self.decisions.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        self.decisions
+            .retain(|d| !d.id.trim().is_empty() && seen.insert(d.id.clone()));
+        for t in theirs {
+            if !t.id.trim().is_empty() && seen.insert(t.id.clone()) {
+                self.decisions.push(t.clone());
+            }
+        }
+        self.decisions.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+        self.decisions != before
     }
 
     /// Bring another copy's steps into ours, by step id: each step keeps its most recent
@@ -2936,5 +2958,31 @@ mod tests {
         assert_eq!(back.decisions, p.decisions);
         let empty = serde_json::to_string(&Project::default()).unwrap();
         assert!(!empty.contains("decisions"));
+    }
+
+    /// Two copies each add a decision: after the merge, both have both, once, by date.
+    #[test]
+    fn keep_local_unites_decisions() {
+        let dec = |id: &str, at: u64| Decision {
+            id: id.into(),
+            text: format!("t{id}"),
+            at,
+            ..Default::default()
+        };
+        let mut ours = Project::default();
+        ours.decisions = vec![dec("common", 10), dec("mine", 30)];
+        let mut theirs = Project::default();
+        theirs.decisions = vec![dec("common", 10), dec("yours", 20)];
+
+        let mut merged = theirs.clone();
+        merged.keep_local(Some(&ours));
+        let ids: Vec<_> = merged.decisions.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["common", "yours", "mine"]);
+
+        // Merging again changes nothing; a new project here takes theirs too.
+        assert!(!merged.merge_decisions(&theirs.decisions));
+        let mut fresh = theirs.clone();
+        fresh.keep_local(None);
+        assert_eq!(fresh.decisions.len(), 2);
     }
 }
