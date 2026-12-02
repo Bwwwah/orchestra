@@ -123,7 +123,7 @@ fn handle(msg: &Value) -> Option<Value> {
                 "protocolVersion": asked,
                 "capabilities": {"tools": {"listChanged": false}, "resources": {"listChanged": false}},
                 "serverInfo": {"name": "orchestra", "title": "Orchestra", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Workspace of nested pages made of blocks, some pages hold a database. Use search_pages or list_pages to find a page, read_page to read it as Markdown, then append_to_page / replace_page_content / create_page to write. Pages can be named by id or by title. AI projects: at the start of a work session call get_project_state (with `folder` = your working directory) to learn where the project stands; while working, update steps with update_step / add_steps; at the end, write the state of play with update_project (lists done / in_progress / blockers) and record your session with link_session."
+                "instructions": "Workspace of nested pages made of blocks, some pages hold a database. Use search_pages or list_pages to find a page, read_page to read it as Markdown, then append_to_page / replace_page_content / create_page to write. Pages can be named by id or by title. AI projects: at the start of a work session call get_project_state (with `folder` = your working directory) to learn where the project stands; while working, update steps with update_step / add_steps; record every architecture choice, convention or abandonment with add_decision (one short sentence and its reason); at the end, write the state of play with update_project (lists done / in_progress / blockers) and record your session with link_session."
             }))
         }
         "ping" => Ok(json!({})),
@@ -345,6 +345,13 @@ fn tools() -> Vec<Value> {
             json!({"project": project, "step":{"type":"string","description":"step_id or title"},"status":{"type":"string","enum":["todo","doing","done"]},"title":{"type":"string"},
                 "assignee": assignee("The person responsible for the step (empty: nobody)")}),
             &["project", "step"],
+        ),
+        tool(
+            "add_decision",
+            "Note a decision on a project (an architecture choice, a convention, something given up): one short sentence and its reason. It is signed with this computer's member and the calling AI, and only ever added: an existing decision is never changed or removed. Name the project by `project` or by `folder` (your working directory).",
+            json!({"project": project, "folder":{"type":"string","description":"A path inside the project's folder"},
+                "text":{"type":"string","description":"The decision and its reason, short Markdown"},"source":source}),
+            &["text"],
         ),
         tool(
             "link_session",
@@ -888,6 +895,10 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
                 out.push_str("Tiens compte des réponses ci-dessous dans ton travail ; ne repose pas une question déjà répondue.\n\n");
                 out.push_str(&q);
             }
+            if let Some(d) = p.project.as_ref().and_then(|x| decisions_markdown(&x.decisions)) {
+                out.push_str("\n## Décisions\n\n");
+                out.push_str(&d);
+            }
             // Claude Code / Codex sessions found on this machine in the project's folder.
             let folder = p
                 .project
@@ -1091,6 +1102,34 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
             save(&ws)?;
             Ok(format!("step {sid} updated"))
         }
+        "add_decision" => {
+            let text = need(args, "text")?.trim().to_string();
+            if text.is_empty() {
+                return Err(ToolError::Failed("`text` is empty".into()));
+            }
+            let id = match (s(args, "project"), s(args, "folder")) {
+                (Some(k), _) if !k.is_empty() => project_id(&ws, k)?,
+                (_, Some(f)) if !f.is_empty() => ws
+                    .project_for_path(std::path::Path::new(f))
+                    .map(|p| p.id.clone())
+                    .ok_or_else(|| format!("no project holds the folder {f}"))?,
+                _ => return Err(ToolError::Failed("give `project` or `folder`".into())),
+            };
+            let ai = s(args, "source")
+                .filter(|x| !x.is_empty())
+                .map(String::from)
+                .or_else(|| CLIENT.get().cloned())
+                .or_else(|| std::env::var("ORCHESTRA_HOLDER").ok())
+                .filter(|x| !x.is_empty())
+                .unwrap_or_else(|| "ia".into());
+            let author = decision_author(&ws.settings.collab.author);
+            let p = ws.page_mut(&id).unwrap();
+            let pr = p.project.as_mut().unwrap();
+            let did = pr.add_decision(&text, &author, &ai, crate::model::now_ms());
+            p.touch();
+            save(&ws)?;
+            Ok(format!("decision {did} added"))
+        }
         "link_session" => {
             let id = project_id(&ws, need(args, "project")?)?;
             let t = crate::model::now_ms();
@@ -1270,6 +1309,48 @@ fn find_person(pr: &project::Project, key: &str) -> Result<String, String> {
             ))
         }
     }
+}
+
+/// The member of this computer who signs a decision: the name chosen in the settings, else
+/// the system user.
+/// How many decisions get_project_state lists.
+const DECISIONS_SHOWN: usize = 20;
+
+/// The most recent decisions (date, member, AI, text), newest first, and how many older ones
+/// are left out. `None` when there is none.
+fn decisions_markdown(all: &[project::Decision]) -> Option<String> {
+    if all.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<&project::Decision> = all.iter().collect();
+    sorted.sort_by(|a, b| b.at.cmp(&a.at));
+    let mut out = String::new();
+    for d in sorted.iter().take(DECISIONS_SHOWN) {
+        out.push_str(&format!(
+            "- {} · {} · {} : {}\n",
+            crate::auto::local_day(d.at),
+            d.author,
+            d.ai,
+            d.text.trim()
+        ));
+    }
+    if sorted.len() > DECISIONS_SHOWN {
+        out.push_str(&format!(
+            "\n({} décision(s) plus ancienne(s) non affichée(s))\n",
+            sorted.len() - DECISIONS_SHOWN
+        ));
+    }
+    Some(out)
+}
+
+fn decision_author(configured: &str) -> String {
+    let a = configured.trim();
+    if !a.is_empty() {
+        return a.to_string();
+    }
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "Moi".into())
 }
 
 fn project_id(ws: &Workspace, key: &str) -> Result<String, String> {
@@ -1725,6 +1806,63 @@ mod tests {
         save(&ws).unwrap();
         let state = call("get_project_state", json!({"project": pid})).unwrap();
         assert!(state.starts_with(SHARED_NOTICE), "{state}");
+    }
+
+    #[test]
+    fn add_decision_appends_signed_and_never_edits() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let decisions = |pid: &str| {
+            store::load().page(pid).unwrap().project.as_ref().unwrap().decisions.clone()
+        };
+        assert!(call("add_decision", json!({"project": pid})).is_err());
+        assert!(call("add_decision", json!({"project": pid, "text": "  "})).is_err());
+        assert!(call("add_decision", json!({"text": "Sans projet"})).is_err());
+        assert!(decisions(&pid).is_empty());
+
+        let out = call(
+            "add_decision",
+            json!({"project": pid, "text": "SQLite : plus simple à fusionner", "source": "claude-code"}),
+        )
+        .unwrap();
+        assert!(out.starts_with("decision "), "{out}");
+        let first = decisions(&pid);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].text, "SQLite : plus simple à fusionner");
+        assert_eq!(first[0].ai, "claude-code");
+        assert!(!first[0].author.is_empty() && first[0].at > 0);
+
+        call("add_decision", json!({"project": "Projet test", "text": "Deuxième", "source": "codex"}))
+            .unwrap();
+        let both = decisions(&pid);
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0], first[0], "the first one is untouched");
+        assert_ne!(both[0].id, both[1].id);
+    }
+
+    #[test]
+    fn project_state_lists_the_latest_decisions() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let state = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(!state.contains("## Décisions"), "{state}");
+
+        let mut ws = store::load();
+        let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+        for i in 1..=23u64 {
+            pr.add_decision(&format!("Choix numéro {i}"), "Ana", "claude-code", i * 86_400_000);
+        }
+        save(&ws).unwrap();
+        let state = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(state.contains("## Décisions"), "{state}");
+        assert!(state.contains("Ana · claude-code : Choix numéro 23"), "{state}");
+        assert!(state.contains("Choix numéro 4\n"), "{state}");
+        assert!(!state.contains("Choix numéro 3\n"), "{state}");
+        assert!(state.contains("3 décision(s) plus ancienne(s)"), "{state}");
+        assert!(
+            state.find("Choix numéro 23").unwrap() < state.find("Choix numéro 22").unwrap(),
+            "newest first"
+        );
     }
 
     #[test]

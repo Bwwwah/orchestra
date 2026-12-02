@@ -1716,6 +1716,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         tab = ProjectTab::Overview;
     }
     if add_step_asked {
+        tab = ProjectTab::Steps;
         open_new_step(ui.ctx(), cx.page_id);
     }
     let tabs_top = ui.cursor().min;
@@ -1736,17 +1737,12 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     use CardKind::*;
     match tab {
         ProjectTab::Overview => {
-            let w = ui.available_width();
             // The AIs' questions, when there are some, come first: they wait for the person.
             if !cx.questions.is_empty() {
                 columns(ui, cx, &[vec![Questions]], gap);
                 ui.add_space(gap);
             }
-            if w >= 860.0 {
-                columns(ui, cx, &[vec![Summary(380.0)], vec![Steps]], gap);
-            } else {
-                columns(ui, cx, &[vec![Summary(210.0), Steps]], gap);
-            }
+            columns(ui, cx, &[vec![Summary(380.0)]], gap);
             ui.add_space(gap);
             // The activity: starting a session, and those that ran here.
             let mut act = vec![];
@@ -1755,6 +1751,9 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
             }
             act.push(Sessions);
             columns(ui, cx, &[act], gap);
+        }
+        ProjectTab::Steps => {
+            columns(ui, cx, &[vec![Steps]], gap);
         }
         ProjectTab::Versions => {
             columns(ui, cx, &[vec![Versions]], gap);
@@ -2462,7 +2461,7 @@ pub(super) fn show_steps(ctx: &egui::Context, page_id: &str) {
     ctx.data_mut(|d| {
         d.insert_temp(
             egui::Id::unique(("project-tab", page_id)),
-            ProjectTab::Overview,
+            ProjectTab::Steps,
         );
         d.insert_temp(steps_scroll_key(page_id), true);
     });
@@ -2661,6 +2660,7 @@ pub(super) fn project_menu(
 pub(super) enum ProjectTab {
     #[default]
     Overview,
+    Steps,
     Versions,
     Watch,
     Pages,
@@ -2672,6 +2672,7 @@ impl ProjectTab {
     fn label(self) -> &'static str {
         match self {
             ProjectTab::Overview => crate::tr!("Vue d'ensemble", "Overview"),
+            ProjectTab::Steps => crate::tr!("Étapes", "Steps"),
             ProjectTab::Versions => crate::tr!("Versions", "Versions"),
             ProjectTab::Watch => crate::tr!("Veille CVE", "CVE watch"),
             ProjectTab::Pages => crate::tr!("Pages", "Pages"),
@@ -2685,7 +2686,7 @@ impl ProjectTab {
 /// (`modules`: those that are on, by default for code projects), versions with theirs too;
 /// the members only for a project of a team space.
 pub(super) fn project_tabs(team: bool, modules: &[Module]) -> Vec<ProjectTab> {
-    let mut v = vec![ProjectTab::Overview];
+    let mut v = vec![ProjectTab::Overview, ProjectTab::Steps];
     if modules.contains(&Module::Git) {
         if modules.contains(&Module::Versions) {
             v.push(ProjectTab::Versions);
@@ -2702,9 +2703,10 @@ pub(super) fn project_tabs(team: bool, modules: &[Module]) -> Vec<ProjectTab> {
 /// The tab holding a tour's mark (« card:versions »…).
 pub(super) fn tab_of_mark(mark: &str) -> Option<ProjectTab> {
     Some(match mark {
-        "card:summary" | "card:steps" | "card:questions" | "card:sessions" | "card:new-session" => {
+        "card:summary" | "card:questions" | "card:sessions" | "card:new-session" => {
             ProjectTab::Overview
         }
+        "card:steps" => ProjectTab::Steps,
         "card:versions" => ProjectTab::Versions,
         "card:watch" => ProjectTab::Watch,
         "card:pages" => ProjectTab::Pages,
@@ -3048,6 +3050,7 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         let mut blocks: Vec<(usize, egui::Rect)> = vec![];
         let mut set_assign: Option<(String, Option<crate::auto::Agent>, String)> = None;
         let mut set_assignee: Option<(String, String)> = None;
+        let mut set_title: Option<(String, String)> = None;
         let mut last_group = None;
         for (g, i) in rows {
             let group = &groups[g];
@@ -3159,6 +3162,39 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     ui.vertical(|ui| {
                         ui.set_max_width(room);
                         let r = ui.add(egui::Label::new(job).wrap().sense(egui::Sense::click()));
+                        if !ro {
+                            let edit_key = ("step-edit", s.id.as_str());
+                            let text_id = egui::Id::new(("step-edit-text", &s.id));
+                            if flag(ui, edit_key) {
+                                let mut draft: String = ui
+                                    .ctx()
+                                    .data(|d| d.get_temp(text_id))
+                                    .unwrap_or_else(|| s.title.clone());
+                                let edit = ui.add(
+                                    egui::TextEdit::singleline(&mut draft)
+                                        .id(text_id.with("field"))
+                                        .desired_width(room),
+                                );
+                                if !edit.has_focus() && !edit.lost_focus() {
+                                    edit.request_focus();
+                                }
+                                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                                let esc = ui.input(|i| i.key_pressed(Key::Escape));
+                                if edit.lost_focus() && enter && !draft.trim().is_empty() {
+                                    set_title = Some((s.id.clone(), draft.clone()));
+                                }
+                                if esc || set_title.is_some() || (edit.lost_focus() && !enter) {
+                                    toggle_flag(ui, edit_key);
+                                    ui.ctx().data_mut(|d| d.remove::<String>(text_id));
+                                } else {
+                                    ui.ctx().data_mut(|d| d.insert_temp(text_id, draft));
+                                }
+                            } else if quiet_link(ui, crate::tr!("Modifier le titre", "Edit title"), t)
+                                .clicked()
+                            {
+                                toggle_flag(ui, edit_key);
+                            }
+                        }
                         if !s.blocked.is_empty() {
                             let why = crate::trf!("Bloquée : {}", "Blocked: {}", s.blocked);
                             ui.add(egui::Label::new(RichText::new(why).size(12.0).color(ORANGE)).wrap());
@@ -3492,6 +3528,9 @@ fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         if let Some((id, a, m)) = set_assign {
             pr.set_step_agent(&id, a);
             pr.set_step_model(&id, &m);
+        }
+        if let Some((id, title)) = set_title {
+            pr.set_step_title(&id, &title);
         }
         if let Some((id, who)) = set_assignee {
             pr.set_step_assignee(&id, &who);
@@ -4630,26 +4669,27 @@ mod card_layout_tests {
         pr.code = Some(true);
         assert_eq!(
             project_tabs(false, &pr.modules()),
-            [Overview, Versions, Watch, Pages, Review]
+            [Overview, Steps, Versions, Watch, Pages, Review]
         );
         pr.code = Some(false);
         assert_eq!(
             project_tabs(false, &pr.modules()),
-            [Overview, Pages, Review]
+            [Overview, Steps, Pages, Review]
         );
         assert_eq!(
             project_tabs(true, &pr.modules()),
-            [Overview, Pages, Review, Members]
+            [Overview, Steps, Pages, Review, Members]
         );
         // A module turned off takes its tabs with it; versions need git too.
         assert_eq!(
             project_tabs(false, &[Module::Git]),
-            [Overview, Watch, Pages, Review]
+            [Overview, Steps, Watch, Pages, Review]
         );
         assert_eq!(
             project_tabs(false, &[Module::Versions]),
-            [Overview, Pages, Review]
+            [Overview, Steps, Pages, Review]
         );
+        assert_eq!(tab_of_mark("card:steps"), Some(Steps));
         assert_eq!(tab_of_mark("card:members"), Some(Members));
         assert_eq!(ProjectTab::default(), Overview);
         assert_eq!(tab_of_mark("card:versions"), Some(Versions));

@@ -56,6 +56,8 @@ struct Talk {
     draft: String,
     /// « Effacer » was clicked once: a second click does it.
     clearing: bool,
+    /// An answer arrived that the person hasn't read yet.
+    unread: bool,
 }
 
 /// The conversations opened since the app started, by their file: each space has its own.
@@ -64,6 +66,20 @@ pub struct Talks {
     open: HashMap<PathBuf, Talk>,
     /// The project whose panel shows its Claude Code / Codex sessions instead.
     pub sessions_of: Option<String>,
+}
+
+impl Talk {
+    /// The answers are on screen: nothing is unread any more.
+    fn mark_read(&mut self) {
+        self.unread = false;
+    }
+}
+
+impl Talks {
+    /// True when an answer in this project's conversation hasn't been read yet.
+    pub fn has_unread(&self, pid: &str) -> bool {
+        self.open.values().any(|t| t.unread && t.project == pid)
+    }
 }
 
 /// The file of a project's conversation in `dir`. None for an id that isn't a plain name: a
@@ -139,6 +155,7 @@ impl Talk {
             Ok((answer, by)) => {
                 let (text, steps) = crate::sync::split_answer_steps(&answer);
                 self.error = None;
+                self.unread = true;
                 self.push(
                     path,
                     Message {
@@ -192,6 +209,17 @@ fn card(title: &str, pr: &Project) -> String {
         }
     }
     out
+}
+
+/// The agent of a project's conversation: the one of the project's most recent session. It
+/// belongs to the project, so every conversation of the project shares it, whatever
+/// session the panel shows.
+fn project_agent(pr: &Project) -> Option<Tool> {
+    pr.sessions
+        .iter()
+        .filter_map(|s| Tool::from_name(&s.tool).map(|t| (s.last_activity, t)))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, t)| t)
 }
 
 impl NotesApp {
@@ -287,9 +315,13 @@ impl NotesApp {
         &mut self,
         ui: &mut egui::Ui,
         pid: &str,
-        prefer: Option<Tool>,
         t: &Tone,
     ) {
+        let prefer = self
+            .ws
+            .page(pid)
+            .and_then(|p| p.project.as_ref())
+            .and_then(project_agent);
         let Some(path) = file_of(pid) else {
             ui.label(
                 RichText::new(crate::tr!(
@@ -307,6 +339,8 @@ impl NotesApp {
             .open
             .entry(path.clone())
             .or_insert_with(|| Talk::load(&path));
+        // The panel is open on this conversation: what it holds is being read.
+        talk.mark_read();
         let busy = talk.job.is_some();
         let (mut send, mut retry) = (None, false);
 
@@ -584,6 +618,26 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_unread_until_read_and_a_failure_is_not() {
+        let dir = scratch("unread");
+        let path = file_in(&dir, "p").unwrap();
+        let mut talk = Talk::load(&path);
+        talk.project = "p".into();
+        talk.push(&path, mine("un"));
+        talk.take(&path, Err("panne".into()));
+        assert!(!talk.unread);
+        talk.take(&path, Ok(("réponse".into(), "claude".into())));
+        assert!(talk.unread);
+        let mut talks = Talks::default();
+        talks.open.insert(path, talk);
+        assert!(talks.has_unread("p"));
+        assert!(!talks.has_unread("autre"));
+        talks.open.values_mut().for_each(Talk::mark_read);
+        assert!(!talks.has_unread("p"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn an_unreadable_file_is_never_written_over() {
         let dir = scratch("unreadable");
         let path = file_in(&dir, "p").unwrap();
@@ -607,6 +661,18 @@ mod tests {
         assert_eq!(talk.messages[0].text, "1");
         assert_eq!(talk.messages[KEPT - 1].text, "dernier");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_card_gives_the_project_state_and_open_steps_first() {
+        let mut pr = Project::default();
+        pr.summary = "En bonne voie".into();
+        let done = pr.add_step("Fait", "ia");
+        pr.set_step_status(&done, StepStatus::Done);
+        pr.add_step("À faire", "ia");
+        let card = card("Orchestra", &pr);
+        assert!(card.contains("Orchestra") && card.contains("En bonne voie"));
+        assert!(card.find("[ ] À faire") < card.find("[x] Fait"));
     }
 
     #[test]

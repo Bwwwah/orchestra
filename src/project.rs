@@ -433,6 +433,28 @@ pub struct Project {
     /// that a module of a newer version, in a shared project, is kept rather than refused.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub module_choices: std::collections::BTreeMap<String, bool>,
+    /// The decisions noted on the project (architecture, convention, abandon), append-only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<Decision>,
+}
+
+/// A decision noted on a project: a short sentence and its reason, signed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Decision {
+    /// Unique id, so that the copies of a shared project can be merged.
+    pub id: String,
+    /// The decision, in Markdown.
+    #[serde(default)]
+    pub text: String,
+    /// The member's name.
+    #[serde(default)]
+    pub author: String,
+    /// The AI's name and model.
+    #[serde(default)]
+    pub ai: String,
+    /// When it was noted (ms).
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// A part of the project view that a project may do without.
@@ -667,14 +689,36 @@ impl Project {
                 self.cve_watch = o.cve_watch;
                 self.cve_seen = o.cve_seen;
                 self.members = o.members.clone();
+                // Append-only: ours and theirs are united, none lost nor doubled.
+                let theirs = std::mem::take(&mut self.decisions);
+                self.decisions = o.decisions.clone();
+                self.merge_decisions(&theirs);
             }
             None => {
+                self.merge_decisions(&[]);
                 let theirs = std::mem::take(&mut self.steps);
                 let tombs = std::mem::take(&mut self.deleted_steps);
                 self.strip_local();
                 self.merge_steps(&theirs, &tombs);
             }
         }
+    }
+
+    /// Bring another copy's decisions into ours: append-only, united by id (the one already
+    /// here is kept, never edited), those without an id dropped, sorted by date. Returns
+    /// true when ours changed.
+    pub fn merge_decisions(&mut self, theirs: &[Decision]) -> bool {
+        let before = self.decisions.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        self.decisions
+            .retain(|d| !d.id.trim().is_empty() && seen.insert(d.id.clone()));
+        for t in theirs {
+            if !t.id.trim().is_empty() && seen.insert(t.id.clone()) {
+                self.decisions.push(t.clone());
+            }
+        }
+        self.decisions.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+        self.decisions != before
     }
 
     /// Bring another copy's steps into ours, by step id: each step keeps its most recent
@@ -763,6 +807,21 @@ impl Project {
         self.last_activity = now_ms();
     }
 
+    /// Notes a decision, signed. Only ever appends: no existing decision is touched.
+    pub fn add_decision(&mut self, text: &str, author: &str, ai: &str, at: u64) -> String {
+        let d = Decision {
+            id: new_id(),
+            text: text.to_string(),
+            author: author.to_string(),
+            ai: ai.to_string(),
+            at,
+        };
+        let id = d.id.clone();
+        self.decisions.push(d);
+        self.touch();
+        id
+    }
+
     pub fn add_step(&mut self, title: &str, source: &str) -> String {
         let t = now_ms();
         let s = Step {
@@ -841,6 +900,24 @@ impl Project {
         };
         if s.assignee != member {
             s.assignee = member.to_string();
+            s.updated = now_ms();
+            self.last_activity = s.updated;
+        }
+        true
+    }
+
+    /// Rewrite the title of step `id`. An edit of the step, so the other copies of a shared
+    /// project take it. False: no such step, or an empty title (nothing changes).
+    pub fn set_step_title(&mut self, id: &str, title: &str) -> bool {
+        let title = title.trim();
+        if title.is_empty() {
+            return false;
+        }
+        let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        if s.title != title {
+            s.title = title.to_string();
             s.updated = now_ms();
             self.last_activity = s.updated;
         }
@@ -1857,6 +1934,17 @@ mod tests {
     }
 
     #[test]
+    fn a_step_title_can_be_rewritten_but_not_emptied() {
+        let mut pr = Project::default();
+        let a = pr.add_step("Avant", "moi");
+        assert!(pr.set_step_title(&a, "  Thème : après  "));
+        assert_eq!(pr.steps[0].title, "Thème : après");
+        assert!(!pr.set_step_title(&a, "   "));
+        assert!(!pr.set_step_title("nope", "x"));
+        assert_eq!(pr.steps[0].title, "Thème : après");
+    }
+
+    #[test]
     fn a_step_keeps_its_assigned_ai_on_this_computer_only() {
         use crate::auto::Agent;
         let mut pr = Project::default();
@@ -2865,5 +2953,51 @@ mod tests {
                 .unwrap();
         assert!(ws.pages[0].project.is_none());
         assert!(ws.projects().is_empty());
+    }
+
+    /// A project saved before decisions existed still loads; decisions survive a round trip.
+    #[test]
+    fn decisions_default_to_empty_and_round_trip() {
+        let old: Project = serde_json::from_str(r#"{"folder":"~/x","summary":"s"}"#).unwrap();
+        assert!(old.decisions.is_empty());
+        let mut p = old;
+        p.decisions.push(Decision {
+            id: "d1".into(),
+            text: "Choix **A** : plus simple".into(),
+            author: "Marie".into(),
+            ai: "claude-code · opus".into(),
+            at: 42,
+        });
+        let json = serde_json::to_string(&p).unwrap();
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.decisions, p.decisions);
+        let empty = serde_json::to_string(&Project::default()).unwrap();
+        assert!(!empty.contains("decisions"));
+    }
+
+    /// Two copies each add a decision: after the merge, both have both, once, by date.
+    #[test]
+    fn keep_local_unites_decisions() {
+        let dec = |id: &str, at: u64| Decision {
+            id: id.into(),
+            text: format!("t{id}"),
+            at,
+            ..Default::default()
+        };
+        let mut ours = Project::default();
+        ours.decisions = vec![dec("common", 10), dec("mine", 30)];
+        let mut theirs = Project::default();
+        theirs.decisions = vec![dec("common", 10), dec("yours", 20)];
+
+        let mut merged = theirs.clone();
+        merged.keep_local(Some(&ours));
+        let ids: Vec<_> = merged.decisions.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["common", "yours", "mine"]);
+
+        // Merging again changes nothing; a new project here takes theirs too.
+        assert!(!merged.merge_decisions(&theirs.decisions));
+        let mut fresh = theirs.clone();
+        fresh.keep_local(None);
+        assert_eq!(fresh.decisions.len(), 2);
     }
 }

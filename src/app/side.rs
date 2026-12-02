@@ -530,7 +530,7 @@ impl NotesApp {
                         ui.label(
                             RichText::new(crate::tr!("L'IA répond…", "The AI is answering…"))
                                 .size(12.5)
-                                .color(t.secondary),
+                                .color(t.tertiary),
                         );
                     });
                 }
@@ -706,7 +706,7 @@ impl NotesApp {
                     ui.ctx().request_repaint();
                     return;
                 }
-                self.project_talk(ui, pid, live.first().map(|s| s.tool), t);
+                self.project_talk(ui, pid, t);
                 return;
             }
             if back_to_talk(ui) {
@@ -719,14 +719,18 @@ impl NotesApp {
             if self.quick_thread_view(ui, pid, t) {
                 return;
             }
-            ui.add_space(10.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(crate::tr!("Aucune session Claude Code ou Codex dans le dossier de ce projet pour l'instant. Lancez-en une depuis la carte « Sessions IA ».", "No Claude Code or Codex session in this project's folder yet. Start one from the « AI sessions » card."))
-                        .color(t.tertiary),
-                )
-                .wrap(),
-            );
+            // Same empty state as the Discussion tab: centred, tertiary, with room above.
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::tr!("Aucune session Claude Code ou Codex dans le dossier de ce projet pour l'instant. Lancez-en une depuis la carte « Sessions IA ».", "No Claude Code or Codex session in this project's folder yet. Start one from the « AI sessions » card."))
+                            .size(12.5)
+                            .color(t.tertiary),
+                    )
+                    .wrap(),
+                );
+            });
             return;
         }
         // Which session: the chosen one if still there, else the most recent.
@@ -740,26 +744,6 @@ impl NotesApp {
             .find(|s| s.id == sel)
             .unwrap_or(&live[0])
             .clone();
-        egui::ComboBox::from_id_salt(("ai-session", pid))
-            .width(ui.available_width() - 8.0)
-            .selected_text(format!(
-                "{} · {}",
-                s.tool.label(),
-                crate::richtext::one_line(&s.display_title(), 40)
-            ))
-            .show_ui(ui, |ui| {
-                for o in live.iter().take(30) {
-                    let label = format!(
-                        "{} · {} · {}",
-                        o.tool.label(),
-                        crate::richtext::one_line(&o.display_title(), 40),
-                        relative_time(o.last_activity)
-                    );
-                    if ui.selectable_label(o.id == s.id, label).clicked() {
-                        self.ai_session = Some(o.id.clone());
-                    }
-                }
-            });
         ui.add_space(4.0);
         // The conversation, re-read only when the file grew.
         let len = std::fs::metadata(&s.path).map(|m| m.len()).unwrap_or(0);
