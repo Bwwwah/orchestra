@@ -112,16 +112,28 @@ pub(super) fn look(dark: bool) -> Look {
 /// Title and subtitle at the top of a settings page.
 fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str, t: &Tone) {
     ui.add_space(40.0);
-    ui.label(RichText::new(title).font(bold(26.0)).color(t.text));
+    ui.label(
+        RichText::new(title)
+            .font(bold(super::style::TITLE))
+            .color(t.text),
+    );
     ui.add_space(6.0);
-    ui.label(RichText::new(subtitle).size(15.0).color(t.secondary));
+    ui.label(
+        RichText::new(subtitle)
+            .size(super::style::BODY)
+            .color(t.secondary),
+    );
     ui.add_space(14.0);
 }
 
 /// A section title with its line under it.
 pub(super) fn section(ui: &mut egui::Ui, title: &str, t: &Tone, l: &Look) {
     ui.add_space(32.0);
-    ui.label(RichText::new(title).font(semibold(16.0)).color(t.text));
+    ui.label(
+        RichText::new(title)
+            .font(semibold(super::style::HEADING))
+            .color(t.text),
+    );
     ui.add_space(10.0);
     let w = ui.available_width();
     let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
@@ -132,7 +144,8 @@ pub(super) fn section(ui: &mut egui::Ui, title: &str, t: &Tone, l: &Look) {
 
 /// One setting: name and description on the left, its control on the right.
 /// On a wide window the control sits at the right and the text wraps in the room left of it;
-/// on a narrow one (half a screen) the control goes under the text.
+/// on a narrow one (half a screen) the control goes under the text. Both layouts grow with
+/// their text so long descriptions aren't clipped.
 pub(super) fn row(
     ui: &mut egui::Ui,
     name: &str,
@@ -144,21 +157,35 @@ pub(super) fn row(
     let text = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(name).font(semibold(14.0)).color(t.text)).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(name)
+                    .font(semibold(super::style::BODY))
+                    .color(t.text),
+            )
+            .wrap(),
+        );
         if !desc.is_empty() {
-            ui.add(egui::Label::new(RichText::new(desc).size(13.0).color(t.secondary)).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(desc)
+                        .size(super::style::SMALL)
+                        .color(t.secondary),
+                )
+                .wrap(),
+            );
         }
         ui.add_space(8.0);
     };
     if w >= 460.0 {
         ui.allocate_ui_with_layout(
-            egui::vec2(w, 52.0),
+            egui::vec2(w, 0.0),
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
                 control(ui);
                 ui.add_space(16.0);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 52.0),
+                    egui::vec2(ui.available_width(), 0.0),
                     egui::Layout::top_down(egui::Align::Min),
                     text,
                 );
@@ -710,6 +737,7 @@ impl NotesApp {
                     .id_salt("settings-nav")
                     .show(&mut nav, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
+                        let mut found = false;
                         for (group, tabs) in groups() {
                             let shown: Vec<SettingsTab> = tabs
                                 .iter()
@@ -723,6 +751,7 @@ impl NotesApp {
                             if shown.is_empty() {
                                 continue;
                             }
+                            found = true;
                             ui.add_space(12.0);
                             if compact {
                                 let w = ui.available_width();
@@ -776,6 +805,17 @@ impl NotesApp {
                                     self.settings_tab = Some(x);
                                 }
                             }
+                        }
+                        if !found && !q.is_empty() {
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new(crate::tr!(
+                                    "Aucun paramètre trouvé",
+                                    "No settings found"
+                                ))
+                                .size(super::style::SMALL)
+                                .color(t.tertiary),
+                            );
                         }
                     });
                 // Content.
@@ -2052,7 +2092,24 @@ impl NotesApp {
         let installing = self.ais.installing.map(|(a, ..)| a);
         let signing_in = self.ais.signing_in.is_some();
         let mut sign_in = false;
+        let checking = states.is_none();
+        if checking {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(16.0));
+                ui.label(
+                    RichText::new(crate::tr!(
+                        "Recherche des IA installées…",
+                        "Checking for installed AIs…"
+                    ))
+                    .size(super::style::SMALL)
+                    .color(t.secondary),
+                );
+            });
+        }
         for ai in Ai::ALL {
+            if checking {
+                continue;
+            }
             let st = states
                 .as_ref()
                 .and_then(|s| s.iter().find(|x| x.ai == ai).cloned());
