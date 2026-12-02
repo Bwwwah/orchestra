@@ -68,6 +68,13 @@ pub struct Talks {
     pub sessions_of: Option<String>,
 }
 
+impl Talk {
+    /// The answers are on screen: nothing is unread any more.
+    fn mark_read(&mut self) {
+        self.unread = false;
+    }
+}
+
 impl Talks {
     /// True when an answer in this project's conversation hasn't been read yet.
     pub fn has_unread(&self, pid: &str) -> bool {
@@ -332,6 +339,8 @@ impl NotesApp {
             .open
             .entry(path.clone())
             .or_insert_with(|| Talk::load(&path));
+        // The panel is open on this conversation: what it holds is being read.
+        talk.mark_read();
         let busy = talk.job.is_some();
         let (mut send, mut retry) = (None, false);
 
@@ -623,6 +632,8 @@ mod tests {
         talks.open.insert(path, talk);
         assert!(talks.has_unread("p"));
         assert!(!talks.has_unread("autre"));
+        talks.open.values_mut().for_each(Talk::mark_read);
+        assert!(!talks.has_unread("p"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
