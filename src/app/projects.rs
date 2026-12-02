@@ -6174,7 +6174,7 @@ fn review_sections(ui: &mut egui::Ui, text: &str, t: &Tone) {
 }
 
 /// The tab title of a quick question carried on in a terminal: the question, short.
-fn resume_title(question: &str) -> String {
+pub(super) fn resume_title(question: &str) -> String {
     let q = crate::richtext::one_line(question, 40);
     if q.is_empty() {
         crate::tr!("Question rapide", "Quick question").to_string()

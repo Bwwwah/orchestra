@@ -515,11 +515,64 @@ impl NotesApp {
     /// The thread of the project's quick question with a field under it to answer the AI.
     /// False when the project has no quick answer. A reply sent is queued as a
     /// `ThreadReply`, for whoever carries the conversation on.
-    fn quick_thread_view(&mut self, ui: &mut egui::Ui, pid: &str, t: &Tone) -> bool {
+    /// `offer_resume`: propose « Reprendre la session avec l'IA » when the answer left one
+    /// (not while that session is already on its way).
+    fn quick_thread_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        pid: &str,
+        t: &Tone,
+        offer_resume: bool,
+    ) -> bool {
         let Some(a) = self.ai.answers.get(pid) else {
             return false;
         };
         let busy = self.ai.asking(pid).is_some();
+        // What this is: a local thread, not the AI's own session (which has its own view).
+        ui.label(
+            RichText::new(crate::tr!("Fil de la question rapide", "Quick question thread"))
+                .font(semibold(13.5))
+                .color(t.text),
+        )
+        .on_hover_text(crate::tr!(
+            "La question posée depuis la page du projet et ses réponses, gardées dans Orchestra. Vos réponses sont envoyées à l'IA qui a répondu, sans ouvrir de terminal.",
+            "The question asked from the project page and its answers, kept in Orchestra. Your replies are sent to the AI that answered, without opening a terminal."
+        ));
+        let resume = a.resume.clone().filter(|_| offer_resume);
+        let question = a.question.clone();
+        if let Some(resume) = resume {
+            if super::projects::quiet_link(
+                ui,
+                crate::tr!("Reprendre la session avec l'IA", "Resume the session with the AI"),
+                t,
+            )
+            .on_hover_text(crate::tr!(
+                "Quitter ce fil pour la session Claude Code ou Codex de l'IA qui a répondu, avec tout son contexte ; vous lui écrivez ensuite par son terminal.",
+                "Leave this thread for the Claude Code or Codex session of the AI that answered, with all its context; you then write to it through its terminal."
+            ))
+            .clicked()
+            {
+                open_conversation(
+                    ui.ctx(),
+                    pid,
+                    &super::projects::resume_title(&question),
+                    resume,
+                );
+            }
+        } else if a.resume.is_none() {
+            ui.label(
+                RichText::new(crate::tr!(
+                    "Pas de session IA à reprendre pour cette réponse.",
+                    "No AI session to resume for this answer."
+                ))
+                .size(11.5)
+                .color(t.tertiary),
+            );
+        }
+        ui.add_space(6.0);
+        let Some(a) = self.ai.answers.get(pid) else {
+            return false;
+        };
         let composer_h = 90.0;
         egui::ScrollArea::vertical()
             .id_salt(("quick-thread", pid))
@@ -663,7 +716,7 @@ impl NotesApp {
                 ui.ctx().request_repaint();
                 return;
             }
-            if self.quick_thread_view(ui, pid, t) {
+            if self.quick_thread_view(ui, pid, t, true) {
                 if self.ai.asking(pid).is_some() {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                 }
@@ -684,7 +737,7 @@ impl NotesApp {
                         .data_mut(|d| d.remove::<ConversationRequest>(pending_key()));
                 }
                 Waiting::Wait => {
-                    if self.quick_thread_view(ui, pid, t) {
+                    if self.quick_thread_view(ui, pid, t, false) {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                         return;
                     }
@@ -743,7 +796,7 @@ impl NotesApp {
             }
         }
         if live.is_empty() {
-            if self.quick_thread_view(ui, pid, t) {
+            if self.quick_thread_view(ui, pid, t, true) {
                 return;
             }
             // Same empty state as the Discussion tab: centred, tertiary, with room above.
@@ -771,6 +824,43 @@ impl NotesApp {
             .find(|s| s.id == sel)
             .unwrap_or(&live[0])
             .clone();
+        // What this is: the AI's own session, apart from the quick question's local thread.
+        if self.ai.answers.contains_key(pid)
+            && super::projects::action_link(
+                ui,
+                crate::tr!("‹ Fil de la question rapide", "‹ Quick question thread"),
+            )
+            .on_hover_text(crate::tr!(
+                "Revenir au fil local de la question rapide, où vous répondez sans terminal",
+                "Back to the quick question's local thread, where you reply without a terminal"
+            ))
+            .clicked()
+        {
+            self.thread_pid = Some(pid.to_string());
+            ui.ctx().request_repaint();
+            return;
+        }
+        ui.label(
+            RichText::new(crate::trf!(
+                "Session {} reprenable",
+                "Resumable {} session",
+                s.tool.label()
+            ))
+            .font(semibold(13.5))
+            .color(t.text),
+        )
+        .on_hover_text(crate::tr!(
+            "La session de l'IA dans le dossier du projet, avec tout son contexte. Ce que vous écrivez ici part dans son terminal, qui s'ouvre au besoin.",
+            "The AI's session in the project's folder, with all its context. What you write here goes to its terminal, opened if needed."
+        ));
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::richtext::one_line(&s.display_title(), 60))
+                    .size(11.5)
+                    .color(t.tertiary),
+            )
+            .truncate(),
+        );
         ui.add_space(4.0);
         // The conversation, re-read only when the file grew.
         let len = std::fs::metadata(&s.path).map(|m| m.len()).unwrap_or(0);
