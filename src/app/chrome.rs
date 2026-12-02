@@ -1369,8 +1369,14 @@ impl NotesApp {
                 // The project's side panel (team discussion, AI conversation).
                 if in_project.is_some() {
                     let on = self.side_open;
-                    if icons::button(ui, Icon::People, 28.0, if on { super::style::BLUE } else { t.text }, t.hover, crate::tr!("Discussion et conversation IA du projet", "Project discussion and AI conversation")).clicked() {
+                    let btn = icons::button(ui, Icon::People, 28.0, if on { super::style::BLUE } else { t.text }, t.hover, crate::tr!("Discussion et conversation IA du projet", "Project discussion and AI conversation"));
+                    if btn.clicked() {
                         self.side_open = !on;
+                    }
+                    // A small red dot while an AI answer hasn't been read yet.
+                    if self.ws.project_of(cur).is_some_and(|p| self.talks.has_unread(&p.id)) {
+                        let c = btn.rect.right_top() + egui::vec2(-6.0, 6.0);
+                        ui.painter().circle_filled(c, 4.0, egui::Color32::from_rgb(229, 62, 62));
                     }
                 }
                 // Faces of the people looking at this page right now.
