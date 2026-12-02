@@ -674,27 +674,24 @@ impl NotesApp {
         // A team space is named by its server.
         let from_server = cur.server().is_some();
         ui.add_enabled_ui(!from_server, |ui| {
-            ui.horizontal(|ui| {
-                let r = ui.add(menu_field(ui, &mut name, "", 160.0));
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let ok = !name.trim().is_empty() && name.trim() != self.space_name();
-                if (ui
-                    .add_enabled(ok, egui::Button::new(crate::tr!("Renommer", "Rename")))
-                    .clicked()
-                    || enter)
-                    && ok
-                {
-                    let n = name.trim().to_string();
-                    if cur.is_local() {
-                        // « Mon espace » keeps its name in the settings, as before.
-                        self.ws.settings.workspace_name = n.clone();
-                    }
-                    if let Some(s) = list.spaces.iter_mut().find(|s| s.id == here) {
-                        s.name = n;
-                    }
-                    changed = true;
+            let ready = !name.trim().is_empty() && name.trim() != self.space_name();
+            if entry_row(
+                ui,
+                &mut name,
+                crate::tr!("Nom de l'espace…", "Space name…"),
+                crate::tr!("Renommer", "Rename"),
+                ready,
+            ) {
+                let n = name.trim().to_string();
+                if cur.is_local() {
+                    // « Mon espace » keeps its name in the settings, as before.
+                    self.ws.settings.workspace_name = n.clone();
                 }
-            })
+                if let Some(s) = list.spaces.iter_mut().find(|s| s.id == here) {
+                    s.name = n;
+                }
+                changed = true;
+            }
         });
         ui.data_mut(|d| d.insert_temp(key, name));
         if let Some((url, _)) = cur.server() {
@@ -1640,7 +1637,14 @@ mod tests {
     #[test]
     fn the_rows_fill_the_menu_with_equal_fields() {
         let mut edges = vec![];
-        for button in ["Créer", "Rejoindre", "Create", "Join"] {
+        for button in [
+            "Créer",
+            "Renommer",
+            "Rejoindre",
+            "Create",
+            "Rename",
+            "Join",
+        ] {
             let h = harness(button, true);
             let w = h.state().width;
             assert!((w - 260.0).abs() < 0.5, "{button}: {w}");
