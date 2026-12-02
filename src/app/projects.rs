@@ -2828,10 +2828,67 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
             if !cx.ai.filling(page_id) {
                 ui.label(RichText::new(crate::tr!("Pas encore écrit. Cliquez sur « Remplir avec l'IA » en haut, ou demandez à votre IA : « fais l'état des lieux de ce projet dans le tableau de bord ».", "Not written yet. Click « Fill in with the AI » at the top, or ask your AI: « write the current state of this project in the dashboard ».")).color(t.tertiary).italics());
             }
-            return;
+        } else {
+            summary_text(ui, page_id, pr, folded_h, cx.ai.filling(page_id), t);
         }
+        decisions_section(ui, page_id, &pr.decisions, t);
+    })
+}
+
+/// The decisions noted by the AIs (`add_decision`), under the state of play: a folded
+/// line « Décisions (n) » that unfolds to the list, newest first, read only.
+fn decisions_section(ui: &mut egui::Ui, page_id: &str, all: &[crate::project::Decision], t: &Tone) {
+    if all.is_empty() {
+        return;
+    }
+    card_rule(ui, t);
+    let key = ("decisions-open", page_id);
+    let open = flag(ui, key);
+    let label = format!(
+        "{} ({}) {}",
+        crate::tr!("Décisions", "Decisions"),
+        all.len(),
+        if open { "▴" } else { "▾" }
+    );
+    if link(ui, &label) {
+        toggle_flag(ui, key);
+    }
+    if !open {
+        return;
+    }
+    ui.add_space(4.0);
+    let mut sorted: Vec<&crate::project::Decision> = all.iter().collect();
+    sorted.sort_by(|a, b| b.at.cmp(&a.at));
+    let w = 760.0f32.min(ui.available_width());
+    for (i, d) in sorted.into_iter().enumerate() {
+        if i > 0 {
+            ui.add_space(8.0);
+        }
+        ui.scope(|ui| {
+            ui.set_max_width(w);
+            let meta = [crate::auto::local_day(d.at), d.author.clone(), d.ai.clone()]
+                .into_iter()
+                .filter(|x| !x.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            ui.label(RichText::new(meta).size(12.5).color(t.tertiary));
+            super::rich::markdown(ui, d.text.trim(), TEXT, t);
+        });
+    }
+}
+
+/// The state of play's text, folded to `folded_h` unless unfolded.
+fn summary_text(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    pr: &Project,
+    folded_h: f32,
+    filling: bool,
+    t: &Tone,
+) {
+    {
         // Above the text, so it shows while the card is folded.
-        if !cx.ai.filling(page_id)
+        if !filling
             && let Some(note) = pr.stale_summary_note()
         {
             ui.label(RichText::new(note).size(12.5).color(ORANGE));
@@ -2907,7 +2964,7 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
         {
             toggle_flag(ui, key);
         }
-    })
+    }
 }
 
 /// A drag (button `down`, begun at `origin`) in a folded text shown in `shown`, whose pointer
@@ -4075,6 +4132,35 @@ mod new_step_field_tests {
         h.get_by_label("Sans thème");
     }
 
+    /// The decisions sit folded under the state of play, even when it is not written yet;
+    /// unfolded, they read newest first, with date, member and AI.
+    #[test]
+    fn the_decisions_unfold_under_the_state_of_play_newest_first() {
+        let mut h = harness(|ui, cx| {
+            summary_card(ui, cx, 120.0, 0.0);
+        });
+        assert!(h.query_by_label_contains("Décisions").is_none(), "no decision, no section");
+        let day = 86_400_000;
+        for (id, text, at) in [("a", "Garder SQLite", 10 * day), ("b", "Abandonner Electron", 20 * day)] {
+            h.state_mut().pr.decisions.push(crate::project::Decision {
+                id: id.into(),
+                text: text.into(),
+                author: "Damien".into(),
+                ai: "Claude Code · opus".into(),
+                at,
+            });
+        }
+        h.run();
+        assert!(h.query_by_label("Garder SQLite").is_none(), "folded at first");
+        h.get_by_label_contains("Décisions (2)").click();
+        h.run();
+        let old = h.get_by_label("Garder SQLite").rect();
+        let new = h.get_by_label("Abandonner Electron").rect();
+        assert!(new.top() < old.top(), "newest first: {new:?} {old:?}");
+        let meta = format!("{} · Damien · Claude Code · opus", crate::auto::local_day(20 * day));
+        h.get_by_label(&meta);
+    }
+
     /// A step too long for its line: hovering shows all of it, a click unfolds it.
     #[test]
     fn a_cut_step_is_read_whole_on_hover_or_click() {
@@ -4539,10 +4625,21 @@ mod new_step_field_tests {
             tool: None,
             earlier: vec![],
         };
-        // No conversation id given back: no button.
+        // No conversation id given back: no session to resume, but the thread can be answered.
         h.state_mut().ai.answers.insert("p1".into(), answer(None));
         h.run();
-        assert!(h.query_by_label("Poursuivre la conversation").is_none());
+        assert!(h.query_by_label("Reprendre la session avec l'IA").is_none());
+        assert!(h.query_by_label("Voir en fil").is_none());
+        h.get_by_label("Répondre dans le volet").click();
+        h.run();
+        let thread = h.ctx.data_mut(|d| {
+            d.remove_temp::<String>(egui::Id::unique("side-quick-thread-request"))
+        });
+        assert_eq!(thread.as_deref(), Some("p1"), "the thread opens in the side panel");
+        let focus = h.ctx.data_mut(|d| {
+            d.remove_temp::<bool>(egui::Id::unique("side-quick-thread-focus"))
+        });
+        assert_eq!(focus, Some(true), "with the cursor in its reply field");
         let resume = crate::sync::Resume {
             session: "0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b".into(),
             cwd: "/tmp/projet".into(),
@@ -4553,7 +4650,7 @@ mod new_step_field_tests {
             .answers
             .insert("p1".into(), answer(Some(resume.clone())));
         h.run();
-        h.get_by_label("Poursuivre la conversation").click();
+        h.get_by_label("Reprendre la session avec l'IA").click();
         h.run();
         let req = h
             .ctx
@@ -6077,7 +6174,7 @@ fn review_sections(ui: &mut egui::Ui, text: &str, t: &Tone) {
 }
 
 /// The tab title of a quick question carried on in a terminal: the question, short.
-fn resume_title(question: &str) -> String {
+pub(super) fn resume_title(question: &str) -> String {
     let q = crate::richtext::one_line(question, 40);
     if q.is_empty() {
         crate::tr!("Question rapide", "Quick question").to_string()
@@ -6244,7 +6341,7 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
                             .color(GREEN),
                         );
                     }
-                    if !a.by.is_empty() || a.resume.is_some() {
+                    {
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
                             if !a.by.is_empty() {
@@ -6258,26 +6355,32 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
                                     .color(t.tertiary),
                                 );
                             }
-                            if action_link(ui, crate::tr!("Voir en fil", "View as thread"))
-                                .on_hover_text(crate::tr!(
-                                    "Afficher la question et la réponse en fil de messages dans le volet de droite",
-                                    "Show the question and answer as a message thread in the right-hand panel"
-                                ))
-                                .clicked()
+                            // The main action: answer in the question/answer thread of the panel.
+                            if action_link(
+                                ui,
+                                crate::tr!("Répondre dans le volet", "Reply in the panel"),
+                            )
+                            .on_hover_text(crate::tr!(
+                                "Ouvrir le fil de cette question dans le volet de droite, avec son champ pour répondre à l'IA",
+                                "Open this question's thread in the right-hand panel, with its field to reply to the AI"
+                            ))
+                            .clicked()
                             {
                                 super::side::open_thread(ui.ctx(), page_id);
                             }
+                            // Apart from it: the AI's own session, carried on where it stopped.
                             if let Some(resume) = &a.resume
-                                && action_link(
+                                && quiet_link(
                                     ui,
                                     crate::tr!(
-                                        "Poursuivre la conversation",
-                                        "Carry on the conversation"
+                                        "Reprendre la session avec l'IA",
+                                        "Resume the session with the AI"
                                     ),
+                                    t,
                                 )
                                 .on_hover_text(crate::tr!(
-                                    "Ouvrir cet échange avec l'IA dans le volet de droite, pour lui répondre ou creuser la question",
-                                    "Open this exchange with the AI in the right-hand panel, to answer it or dig further"
+                                    "Reprendre dans le volet de droite la session de l'IA qui a répondu, avec tout son contexte",
+                                    "Resume, in the right-hand panel, the session of the AI that answered, with all its context"
                                 ))
                                 .clicked()
                             {

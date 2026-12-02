@@ -429,6 +429,30 @@ impl NotesApp {
                         );
                     }
                 }
+                // The quick question's thread in the side panel; « thread:none » without a
+                // session to resume.
+                "thread" => {
+                    if let Some(c) = app.current.clone() {
+                        let resume = (!demo.ends_with(":none")).then(|| crate::sync::Resume {
+                            session: "demo".into(),
+                            cwd: "/tmp".into(),
+                            cmd: "true".into(),
+                        });
+                        app.ai.answers.insert(
+                            c.clone(),
+                            ai_fill::QuickAnswer {
+                                question: "Faut-il un mode hors ligne ?".into(),
+                                answer: Ok("Oui, pour les déplacements.".into()),
+                                by: "Claude Code".into(),
+                                steps: 0,
+                                resume,
+                                tool: None,
+                                earlier: vec![],
+                            },
+                        );
+                        side::open_thread(&cc.egui_ctx, &c);
+                    }
+                }
                 "search" => {
                     app.search_open = true;
                     app.search_focus = true;

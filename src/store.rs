@@ -35,6 +35,21 @@ pub fn forced_data_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Tests only: the temporary data folder every test that reads or writes `ORCHESTRA_DIR`
+/// shares. It is made and set once, before the first such test reads it, and never changes
+/// afterwards, so tests of different modules running at once all see the same value.
+#[cfg(test)]
+pub fn test_data_dir() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let d = std::env::temp_dir()
+            .join(format!("orchestra-test-{}", uuid::Uuid::new_v4().simple()));
+        // SAFETY: set once, before any test relying on it reads the variable.
+        unsafe { std::env::set_var("ORCHESTRA_DIR", &d) };
+        d
+    })
+}
+
 /// The data folder when nothing else was chosen.
 pub fn usual_data_dir() -> PathBuf {
     let base = crate::data_folder::base_dir();

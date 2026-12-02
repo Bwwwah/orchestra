@@ -1394,21 +1394,15 @@ fn branch_rule(on_main: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, MutexGuard, OnceLock};
+    use std::sync::{Mutex, MutexGuard};
 
     /// call_tool reads and writes the workspace file: every test here runs alone, against a
     /// workspace of its own in a temporary folder (never the real one).
     fn fresh_workspace() -> MutexGuard<'static, ()> {
         static LOCK: Mutex<()> = Mutex::new(());
-        static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
         let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = DIR.get_or_init(|| {
-            let d = std::env::temp_dir()
-                .join(format!("orchestra-mcp-{}", uuid::Uuid::new_v4().simple()));
-            // SAFETY: set once, before any test of this module touches the workspace.
-            unsafe { std::env::set_var("ORCHESTRA_DIR", &d) };
-            d
-        });
+        // Shared with the other modules' tests: set once, never changed afterwards.
+        let dir = store::test_data_dir();
         assert!(
             store::workspace_path().starts_with(dir),
             "tests must not touch the real workspace"
