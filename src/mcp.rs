@@ -123,7 +123,7 @@ fn handle(msg: &Value) -> Option<Value> {
                 "protocolVersion": asked,
                 "capabilities": {"tools": {"listChanged": false}, "resources": {"listChanged": false}},
                 "serverInfo": {"name": "orchestra", "title": "Orchestra", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Workspace of nested pages made of blocks, some pages hold a database. Use search_pages or list_pages to find a page, read_page to read it as Markdown, then append_to_page / replace_page_content / create_page to write. Pages can be named by id or by title. AI projects: at the start of a work session call get_project_state (with `folder` = your working directory) to learn where the project stands; while working, update steps with update_step / add_steps; at the end, write the state of play with update_project (lists done / in_progress / blockers) and record your session with link_session."
+                "instructions": "Workspace of nested pages made of blocks, some pages hold a database. Use search_pages or list_pages to find a page, read_page to read it as Markdown, then append_to_page / replace_page_content / create_page to write. Pages can be named by id or by title. AI projects: at the start of a work session call get_project_state (with `folder` = your working directory) to learn where the project stands; while working, update steps with update_step / add_steps; record every architecture choice, convention or abandonment with add_decision (one short sentence and its reason); at the end, write the state of play with update_project (lists done / in_progress / blockers) and record your session with link_session."
             }))
         }
         "ping" => Ok(json!({})),
