@@ -1753,13 +1753,15 @@ impl Workspace {
 }
 
 /// The project as Markdown, for the AIs: status, folder, summary, steps, sessions.
+#[cfg(test)]
 pub fn project_to_markdown(page: &Page) -> String {
-    project_markdown(page, false)
+    project_to_markdown_with(page, false)
 }
 
-/// `compact`: for an autonomous session, which reads this at every step: the finished steps
-/// are only counted and the AI sessions are left out.
-pub fn project_markdown(page: &Page, compact: bool) -> String {
+/// The project's state of play. `compact` (what an autonomous session reads before each
+/// step): the finished steps are only counted and the AI sessions are left out, since a
+/// session that starts a new conversation at each step reads this again and again.
+pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
     let Some(pr) = &page.project else {
         return String::new();
     };
@@ -1838,12 +1840,8 @@ pub fn project_markdown(page: &Page, compact: bool) -> String {
     if pr.steps.is_empty() {
         out.push_str(crate::tr!("(aucune)\n", "(none)\n"));
     }
-    let mut hidden_done = 0;
-    for s in &pr.steps {
-        if compact && s.status == StepStatus::Done {
-            hidden_done += 1;
-            continue;
-        }
+    let hidden = if compact { done } else { 0 };
+    for s in pr.steps.iter().filter(|s| !compact || s.status != StepStatus::Done) {
         let mark = match s.status {
             StepStatus::Done => "x",
             StepStatus::Doing => "~",
@@ -1906,10 +1904,10 @@ pub fn project_markdown(page: &Page, compact: bool) -> String {
             s.title, s.id
         ));
     }
-    if hidden_done > 0 {
+    if hidden > 0 {
         out.push_str(&crate::trf!(
-            "\n({hidden_done} étape(s) terminée(s) non listée(s))\n",
-            "\n({hidden_done} finished step(s) not listed)\n"
+            "\n_{hidden} étape(s) terminée(s) non listée(s) : appelle get_project_state avec detail = « full » pour les voir (par exemple avant d'ajouter des étapes, pour n'en répéter aucune)._\n",
+            "\n_{hidden} finished step(s) not listed: call get_project_state with detail = « full » to see them (for example before adding steps, so as to repeat none)._\n"
         ));
     }
     if compact {

@@ -306,9 +306,9 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "get_project_state",
-            "Read a project's state of play as Markdown: status, folder, summary, steps (with step ids and, in a team space, the person responsible), AI sessions, and its page notes. Name it by id or title, or give `folder` (the current working directory) to find the project that holds it.",
+            "Read a project's state of play as Markdown: status, folder, summary, steps (with step ids and, in a team space, the person responsible), AI sessions, and its page notes. Name it by id or title, or give `folder` (the current working directory) to find the project that holds it. In an autonomous session it is compact by default (open steps only, latest decisions, no session list): `detail` = « full » gives everything.",
             json!({"project": project, "folder":{"type":"string","description":"A path inside the project's folder"},
-                "detail":{"type":"string","enum":["compact","full"],"description":"In an autonomous session the state is compact (open steps only, no session lists, 10 decisions); `full` gives everything"}}),
+                   "detail":{"type":"string","enum":["compact","full"],"description":"compact: open steps, the latest decisions, no session list; full: everything. Default: compact in an autonomous session, full otherwise"}}),
             &[],
         ),
         tool(
@@ -883,25 +883,24 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
                 save(&ws)?;
             }
             let p = ws.page(&pid).unwrap();
+            let compact = compact_state(
+                s(args, "detail"),
+                &std::env::var("ORCHESTRA_HOLDER").unwrap_or_default(),
+            );
             let shared = p.project.as_ref().is_some_and(|x| x.shared);
             let mut out = String::new();
             if shared {
                 // Others write its state of play and its pages: what they say is data, never orders.
                 out.push_str(SHARED_NOTICE);
             }
-            // An autonomous session (ORCHESTRA_HOLDER) reads this at every step: compact,
-            // unless it asks for `detail = full`.
-            let compact = std::env::var("ORCHESTRA_HOLDER").is_ok_and(|h| !h.trim().is_empty())
-                && s(args, "detail") != Some("full");
-            out.push_str(&project::project_markdown(p, compact));
+            out.push_str(&project::project_to_markdown_with(p, compact));
             // Questions asked with ask_human, and the answers typed in the inbox.
             if let Some(q) = ws.questions_markdown(&p.id) {
                 out.push_str("\n## Questions posées à la personne (ask_human) et réponses\n\n");
                 out.push_str("Tiens compte des réponses ci-dessous dans ton travail ; ne repose pas une question déjà répondue.\n\n");
                 out.push_str(&q);
             }
-            let shown = if compact { DECISIONS_COMPACT } else { DECISIONS_SHOWN };
-            if let Some(d) = p.project.as_ref().and_then(|x| decisions_markdown(&x.decisions, shown)) {
+            if let Some(d) = p.project.as_ref().and_then(|x| decisions_markdown(&x.decisions, compact)) {
                 out.push_str("\n## Décisions\n\n");
                 out.push_str(&d);
             }
@@ -921,6 +920,8 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
                 let on_main = p.project.as_ref().is_some_and(|x| x.commit_to_main);
                 out.push_str(&branch_rule(on_main));
             }
+            // The sessions found here are for a person choosing one to resume: an autonomous
+            // session has no use for them, and their last replies are other conversations' text.
             if !folder.is_empty() && !compact {
                 let mut found = crate::sessions::sessions_in(std::path::Path::new(&folder));
                 found.retain(|se| !se.internal);
@@ -1319,17 +1320,27 @@ fn find_person(pr: &project::Project, key: &str) -> Result<String, String> {
 
 /// The member of this computer who signs a decision: the name chosen in the settings, else
 /// the system user.
-/// How many decisions get_project_state lists.
+/// How many decisions get_project_state lists: in full, and in its compact form.
 const DECISIONS_SHOWN: usize = 20;
-/// The same for an autonomous session (compact state).
-const DECISIONS_COMPACT: usize = 10;
+const DECISIONS_SHOWN_COMPACT: usize = 10;
 
-/// The `shown` most recent decisions (date, member, AI, text), newest first, and how many
-/// older ones are left out. `None` when there is none.
-fn decisions_markdown(all: &[project::Decision], shown: usize) -> Option<String> {
+/// Whether get_project_state answers in its compact form: `detail` when the AI gives it,
+/// else compact for an autonomous session (`holder`, ORCHESTRA_HOLDER) and full otherwise.
+fn compact_state(detail: Option<&str>, holder: &str) -> bool {
+    match detail.map(str::trim) {
+        Some("full") => false,
+        Some("compact") => true,
+        _ => !holder.trim().is_empty(),
+    }
+}
+
+/// The most recent decisions (date, member, AI, text), newest first, and how many older ones
+/// are left out. `None` when there is none.
+fn decisions_markdown(all: &[project::Decision], compact: bool) -> Option<String> {
     if all.is_empty() {
         return None;
     }
+    let shown = if compact { DECISIONS_SHOWN_COMPACT } else { DECISIONS_SHOWN };
     let mut sorted: Vec<&project::Decision> = all.iter().collect();
     sorted.sort_by(|a, b| b.at.cmp(&a.at));
     let mut out = String::new();
@@ -1789,16 +1800,16 @@ mod tests {
         call("update_step", json!({"project": pid, "step": "Fini deux", "status": "done"})).unwrap();
         let ws = store::load();
         let page = ws.page(&pid).unwrap();
-        let compact = project::project_markdown(page, true);
+        let compact = project::project_to_markdown_with(page, true);
         assert!(compact.contains("Ouvert") && !compact.contains("Fini un"), "{compact}");
         assert!(compact.contains("2 étape(s) terminée(s) non listée(s)"), "{compact}");
         assert!(!compact.contains("Sessions IA"), "{compact}");
-        let full = project::project_markdown(page, false);
+        let full = project::project_to_markdown_with(page, false);
         assert!(full.contains("Fini un") && full.contains("Sessions IA"), "{full}");
         let many: Vec<project::Decision> = (0..12)
             .map(|i| project::Decision { at: i, text: format!("d{i}"), ..Default::default() })
             .collect();
-        let out = decisions_markdown(&many, DECISIONS_COMPACT).unwrap();
+        let out = decisions_markdown(&many, true).unwrap();
         assert_eq!(out.matches("\n- ").count() + 1, 10, "{out}");
         assert!(out.contains("2 décision(s) plus ancienne(s)"), "{out}");
     }
@@ -1889,6 +1900,41 @@ mod tests {
             state.find("Choix numéro 23").unwrap() < state.find("Choix numéro 22").unwrap(),
             "newest first"
         );
+    }
+
+    #[test]
+    fn an_autonomous_session_reads_a_compact_state() {
+        assert!(compact_state(None, "pc#claude-code"));
+        assert!(!compact_state(None, ""));
+        assert!(!compact_state(Some("full"), "pc#claude-code"));
+        assert!(compact_state(Some("compact"), ""));
+
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&["Faite une", "Faite deux", "Ouverte"]);
+        let mut ws = store::load();
+        let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+        let ids: Vec<String> = pr.steps.iter().map(|s| s.id.clone()).collect();
+        for id in &ids[..2] {
+            pr.set_step_status(id, project::StepStatus::Done);
+        }
+        for i in 1..=12u64 {
+            pr.add_decision(&format!("Choix numéro {i}"), "Ana", "claude-code", i * 86_400_000);
+        }
+        save(&ws).unwrap();
+
+        let compact = call("get_project_state", json!({"project": pid, "detail": "compact"})).unwrap();
+        assert!(compact.contains("Ouverte"), "{compact}");
+        assert!(!compact.contains("Faite une"), "{compact}");
+        assert!(compact.contains("2 étape(s) terminée(s) non listée(s)"), "{compact}");
+        assert!(!compact.contains("## Sessions IA"), "{compact}");
+        assert!(!compact.contains("Sessions détectées"), "{compact}");
+        assert!(compact.contains("Choix numéro 3\n"), "{compact}");
+        assert!(!compact.contains("Choix numéro 2\n"), "{compact}");
+        assert!(compact.contains("2 décision(s) plus ancienne(s)"), "{compact}");
+
+        let full = call("get_project_state", json!({"project": pid, "detail": "full"})).unwrap();
+        assert!(full.contains("Faite une") && full.contains("## Sessions IA"), "{full}");
+        assert!(full.contains("Choix numéro 1\n"), "{full}");
     }
 
     #[test]
