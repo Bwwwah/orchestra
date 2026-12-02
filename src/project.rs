@@ -433,6 +433,28 @@ pub struct Project {
     /// that a module of a newer version, in a shared project, is kept rather than refused.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub module_choices: std::collections::BTreeMap<String, bool>,
+    /// The decisions noted on the project (architecture, convention, abandon), append-only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<Decision>,
+}
+
+/// A decision noted on a project: a short sentence and its reason, signed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Decision {
+    /// Unique id, so that the copies of a shared project can be merged.
+    pub id: String,
+    /// The decision, in Markdown.
+    #[serde(default)]
+    pub text: String,
+    /// The member's name.
+    #[serde(default)]
+    pub author: String,
+    /// The AI's name and model.
+    #[serde(default)]
+    pub ai: String,
+    /// When it was noted (ms).
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// A part of the project view that a project may do without.
@@ -2894,5 +2916,25 @@ mod tests {
                 .unwrap();
         assert!(ws.pages[0].project.is_none());
         assert!(ws.projects().is_empty());
+    }
+
+    /// A project saved before decisions existed still loads; decisions survive a round trip.
+    #[test]
+    fn decisions_default_to_empty_and_round_trip() {
+        let old: Project = serde_json::from_str(r#"{"folder":"~/x","summary":"s"}"#).unwrap();
+        assert!(old.decisions.is_empty());
+        let mut p = old;
+        p.decisions.push(Decision {
+            id: "d1".into(),
+            text: "Choix **A** : plus simple".into(),
+            author: "Marie".into(),
+            ai: "claude-code · opus".into(),
+            at: 42,
+        });
+        let json = serde_json::to_string(&p).unwrap();
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.decisions, p.decisions);
+        let empty = serde_json::to_string(&Project::default()).unwrap();
+        assert!(!empty.contains("decisions"));
     }
 }
