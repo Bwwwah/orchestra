@@ -2828,10 +2828,67 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
             if !cx.ai.filling(page_id) {
                 ui.label(RichText::new(crate::tr!("Pas encore écrit. Cliquez sur « Remplir avec l'IA » en haut, ou demandez à votre IA : « fais l'état des lieux de ce projet dans le tableau de bord ».", "Not written yet. Click « Fill in with the AI » at the top, or ask your AI: « write the current state of this project in the dashboard ».")).color(t.tertiary).italics());
             }
-            return;
+        } else {
+            summary_text(ui, page_id, pr, folded_h, cx.ai.filling(page_id), t);
         }
+        decisions_section(ui, page_id, &pr.decisions, t);
+    })
+}
+
+/// The decisions noted by the AIs (`add_decision`), under the state of play: a folded
+/// line « Décisions (n) » that unfolds to the list, newest first, read only.
+fn decisions_section(ui: &mut egui::Ui, page_id: &str, all: &[crate::project::Decision], t: &Tone) {
+    if all.is_empty() {
+        return;
+    }
+    card_rule(ui, t);
+    let key = ("decisions-open", page_id);
+    let open = flag(ui, key);
+    let label = format!(
+        "{} ({}) {}",
+        crate::tr!("Décisions", "Decisions"),
+        all.len(),
+        if open { "▴" } else { "▾" }
+    );
+    if link(ui, &label) {
+        toggle_flag(ui, key);
+    }
+    if !open {
+        return;
+    }
+    ui.add_space(4.0);
+    let mut sorted: Vec<&crate::project::Decision> = all.iter().collect();
+    sorted.sort_by(|a, b| b.at.cmp(&a.at));
+    let w = 760.0f32.min(ui.available_width());
+    for (i, d) in sorted.into_iter().enumerate() {
+        if i > 0 {
+            ui.add_space(8.0);
+        }
+        ui.scope(|ui| {
+            ui.set_max_width(w);
+            let meta = [crate::auto::local_day(d.at), d.author.clone(), d.ai.clone()]
+                .into_iter()
+                .filter(|x| !x.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            ui.label(RichText::new(meta).size(12.5).color(t.tertiary));
+            super::rich::markdown(ui, d.text.trim(), TEXT, t);
+        });
+    }
+}
+
+/// The state of play's text, folded to `folded_h` unless unfolded.
+fn summary_text(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    pr: &Project,
+    folded_h: f32,
+    filling: bool,
+    t: &Tone,
+) {
+    {
         // Above the text, so it shows while the card is folded.
-        if !cx.ai.filling(page_id)
+        if !filling
             && let Some(note) = pr.stale_summary_note()
         {
             ui.label(RichText::new(note).size(12.5).color(ORANGE));
@@ -2907,7 +2964,7 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
         {
             toggle_flag(ui, key);
         }
-    })
+    }
 }
 
 /// A drag (button `down`, begun at `origin`) in a folded text shown in `shown`, whose pointer
@@ -4073,6 +4130,35 @@ mod new_step_field_tests {
         h.state_mut().pr.add_step("Relire", "moi");
         h.run();
         h.get_by_label("Sans thème");
+    }
+
+    /// The decisions sit folded under the state of play, even when it is not written yet;
+    /// unfolded, they read newest first, with date, member and AI.
+    #[test]
+    fn the_decisions_unfold_under_the_state_of_play_newest_first() {
+        let mut h = harness(|ui, cx| {
+            summary_card(ui, cx, 120.0, 0.0);
+        });
+        assert!(h.query_by_label_contains("Décisions").is_none(), "no decision, no section");
+        let day = 86_400_000;
+        for (id, text, at) in [("a", "Garder SQLite", 10 * day), ("b", "Abandonner Electron", 20 * day)] {
+            h.state_mut().pr.decisions.push(crate::project::Decision {
+                id: id.into(),
+                text: text.into(),
+                author: "Damien".into(),
+                ai: "Claude Code · opus".into(),
+                at,
+            });
+        }
+        h.run();
+        assert!(h.query_by_label("Garder SQLite").is_none(), "folded at first");
+        h.get_by_label_contains("Décisions (2)").click();
+        h.run();
+        let old = h.get_by_label("Garder SQLite").rect();
+        let new = h.get_by_label("Abandonner Electron").rect();
+        assert!(new.top() < old.top(), "newest first: {new:?} {old:?}");
+        let meta = format!("{} · Damien · Claude Code · opus", crate::auto::local_day(20 * day));
+        h.get_by_label(&meta);
     }
 
     /// A step too long for its line: hovering shows all of it, a click unfolds it.
