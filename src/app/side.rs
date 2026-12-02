@@ -740,26 +740,6 @@ impl NotesApp {
             .find(|s| s.id == sel)
             .unwrap_or(&live[0])
             .clone();
-        egui::ComboBox::from_id_salt(("ai-session", pid))
-            .width(ui.available_width() - 8.0)
-            .selected_text(format!(
-                "{} · {}",
-                s.tool.label(),
-                crate::richtext::one_line(&s.display_title(), 40)
-            ))
-            .show_ui(ui, |ui| {
-                for o in live.iter().take(30) {
-                    let label = format!(
-                        "{} · {} · {}",
-                        o.tool.label(),
-                        crate::richtext::one_line(&o.display_title(), 40),
-                        relative_time(o.last_activity)
-                    );
-                    if ui.selectable_label(o.id == s.id, label).clicked() {
-                        self.ai_session = Some(o.id.clone());
-                    }
-                }
-            });
         ui.add_space(4.0);
         // The conversation, re-read only when the file grew.
         let len = std::fs::metadata(&s.path).map(|m| m.len()).unwrap_or(0);
