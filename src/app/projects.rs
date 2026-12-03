@@ -4603,6 +4603,20 @@ fn ai_steps(
                 .size(13.0)
                 .color(t.secondary),
             );
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(crate::tr!("Annuler", "Cancel"))
+                            .size(13.0)
+                            .color(t.tertiary),
+                    )
+                    .frame(false),
+                )
+                .clicked()
+            {
+                ai.cancel_task(page_id);
+                ui.ctx().request_repaint();
+            }
         });
         return;
     }
