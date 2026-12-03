@@ -2275,6 +2275,22 @@ fn block_font(kind: BlockKind) -> FontId {
     }
 }
 
+fn highlight_fill(color: HighlightColor, dark: bool) -> Color32 {
+    let rgb = match (color, dark) {
+        (HighlightColor::Yellow, false) => [255, 244, 179],
+        (HighlightColor::Green, false) => [217, 243, 220],
+        (HighlightColor::Blue, false) => [214, 235, 255],
+        (HighlightColor::Pink, false) => [255, 222, 230],
+        (HighlightColor::Purple, false) => [239, 224, 255],
+        (HighlightColor::Yellow, true) => [85, 75, 35],
+        (HighlightColor::Green, true) => [35, 75, 50],
+        (HighlightColor::Blue, true) => [35, 65, 90],
+        (HighlightColor::Pink, true) => [85, 45, 55],
+        (HighlightColor::Purple, true) => [65, 45, 85],
+    };
+    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+}
+
 /// Markdown typed at the start of a plain text block turns it into another kind.
 fn markdown_shortcut(text: &str) -> Option<(BlockKind, usize)> {
     let rules: [(&str, BlockKind); 13] = [
@@ -2546,6 +2562,37 @@ fn blocks_view(
                     comments_ui::start(ui.ctx(), &page_id, &b.id);
                     ui.close();
                 }
+                if !matches!(
+                    b.kind,
+                    BlockKind::Table
+                        | BlockKind::Database
+                        | BlockKind::Divider
+                        | BlockKind::PageLink
+                ) {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(crate::tr!("Surlignage", "Highlight"))
+                            .small()
+                            .color(t.secondary),
+                    );
+                    for color in HighlightColor::ALL {
+                        if ui
+                            .selectable_label(b.highlight == Some(color), color.label())
+                            .clicked()
+                        {
+                            b.highlight = Some(color);
+                            ui.close();
+                        }
+                    }
+                    if b.highlight.is_some()
+                        && ui
+                            .button(crate::tr!("Aucune couleur", "No color"))
+                            .clicked()
+                    {
+                        b.highlight = None;
+                        ui.close();
+                    }
+                }
                 if ui.button(crate::tr!("Dupliquer", "Duplicate")).clicked() {
                     let mut c = b.clone();
                     c.id = new_id();
@@ -2784,6 +2831,7 @@ fn blocks_view(
                 job.wrap.max_width = wrap;
                 ui.fonts_mut(|f| f.layout_job(job))
             };
+            let highlight_fill = b.highlight.map(|color| highlight_fill(color, dark));
             let mut te = egui::TextEdit::multiline(&mut b.text)
                 .id(edit_id)
                 .font(block_font(b.kind))
@@ -2793,6 +2841,9 @@ fn blocks_view(
                 .lock_focus(true)
                 .layouter(&mut layouter)
                 .frame(egui::Frame::NONE);
+            if let Some(fill) = highlight_fill {
+                te = te.frame(egui::Frame::NONE.fill(fill));
+            }
             if !is_code {
                 te = te.return_key(egui::KeyboardShortcut::new(
                     egui::Modifiers::SHIFT,
@@ -2803,11 +2854,13 @@ fn blocks_view(
                 te = te.hint_text(RichText::new(hint).color(t.tertiary));
             }
             // Callout and code: Notion's soft grey (dark #252525, light #F1F1EF; estimated).
-            let soft = if dark {
-                Color32::from_rgb(37, 37, 37)
-            } else {
-                Color32::from_rgb(241, 241, 239)
-            };
+            let soft = highlight_fill.unwrap_or_else(|| {
+                if dark {
+                    Color32::from_rgb(37, 37, 37)
+                } else {
+                    Color32::from_rgb(241, 241, 239)
+                }
+            });
             let query_bg = ui.painter().add(egui::Shape::Noop);
             let out = match b.kind {
                 BlockKind::Callout => {

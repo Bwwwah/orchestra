@@ -155,6 +155,36 @@ impl BlockKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HighlightColor {
+    Yellow,
+    Green,
+    Blue,
+    Pink,
+    Purple,
+}
+
+impl HighlightColor {
+    pub const ALL: [Self; 5] = [
+        Self::Yellow,
+        Self::Green,
+        Self::Blue,
+        Self::Pink,
+        Self::Purple,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Yellow => crate::tr!("Jaune", "Yellow"),
+            Self::Green => crate::tr!("Vert", "Green"),
+            Self::Blue => crate::tr!("Bleu", "Blue"),
+            Self::Pink => crate::tr!("Rose", "Pink"),
+            Self::Purple => crate::tr!("Violet", "Purple"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Block {
     pub id: String,
@@ -170,6 +200,9 @@ pub struct Block {
     /// Nesting level (Tab / Shift+Tab), drawn 26 px further right per level.
     #[serde(default)]
     pub indent: u8,
+    /// Optional background color for this line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<HighlightColor>,
     /// Editable cells for a classic page table.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table: Vec<Vec<String>>,
@@ -194,6 +227,7 @@ impl Block {
             checked: false,
             extra: String::new(),
             indent: 0,
+            highlight: None,
             table: Vec::new(),
             database: None,
             updated: now_ms(),
@@ -2739,6 +2773,21 @@ fn snippet(text: &str, q: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::original::*;
+
+    #[test]
+    fn block_highlights_survive_page_serialization_and_old_blocks_default_to_none() {
+        let old: super::Block = serde_json::from_str(r#"{"id":"old","kind":"paragraph"}"#).unwrap();
+        assert_eq!(old.highlight, None);
+
+        let mut page = super::Page::new("Notes", None);
+        page.blocks[0].highlight = Some(super::HighlightColor::Yellow);
+        let back: super::Page =
+            serde_json::from_str(&serde_json::to_string(&page).unwrap()).unwrap();
+        assert_eq!(
+            back.blocks[0].highlight,
+            Some(super::HighlightColor::Yellow)
+        );
+    }
 
     /// A Crafting App is off until switched on, once; switched off, it isn't saved at all.
     #[test]
