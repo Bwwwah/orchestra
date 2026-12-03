@@ -34,16 +34,14 @@ enum Action {
     Restore(String),
     DeleteForever(String),
     Duplicate(String),
-    OpenRow(String, String),
+    OpenRow {
+        page: String,
+        block: Option<String>,
+        row: String,
+    },
     InsertSubpage {
         page: String,
         at: usize,
-    },
-    /// "/kanban", "/base"…: a sub-page holding a database shown in `view`, linked at block `at`.
-    InsertDatabase {
-        page: String,
-        at: usize,
-        view: DbView,
     },
     Export(String),
     NewProject(projects::NewProject),
@@ -1012,11 +1010,18 @@ impl NotesApp {
                         ));
                     }
                 }
-                Action::OpenRow(db_page, row) => {
+                Action::OpenRow { page, block, row } => {
                     let found = self
                         .ws
-                        .page(&db_page)
-                        .and_then(|p| p.database.as_ref())
+                        .page(&page)
+                        .and_then(|p| match block.as_deref() {
+                            Some(id) => p
+                                .blocks
+                                .iter()
+                                .find(|b| b.id == id)
+                                .and_then(|b| b.database.as_ref()),
+                            None => p.database.as_ref(),
+                        })
                         .and_then(|db| {
                             db.rows
                                 .iter()
@@ -1031,11 +1036,18 @@ impl NotesApp {
                     let target = match existing {
                         Some(pid) => pid,
                         None => {
-                            let pid = self.ws.create_page(&title, Some(db_page.clone()));
+                            let pid = self.ws.create_page(&title, Some(page.clone()));
                             if let Some(r) = self
                                 .ws
-                                .page_mut(&db_page)
-                                .and_then(|p| p.database.as_mut())
+                                .page_mut(&page)
+                                .and_then(|p| match block.as_deref() {
+                                    Some(id) => p
+                                        .blocks
+                                        .iter_mut()
+                                        .find(|b| b.id == id)
+                                        .and_then(|b| b.database.as_mut()),
+                                    None => p.database.as_mut(),
+                                })
                                 .and_then(|d| d.rows.iter_mut().find(|r| r.id == row))
                             {
                                 r.page = Some(pid.clone());
@@ -1092,11 +1104,6 @@ impl NotesApp {
                     self.navigate(id.clone());
                     self.focus = Some((format!("title-{id}"), None));
                 }
-                Action::InsertDatabase { page, at, view } => {
-                    let id = insert_database(&mut self.ws, &page, at, view);
-                    self.expanded.insert(page);
-                    self.navigate(id);
-                }
             }
         }
     }
@@ -1133,6 +1140,13 @@ impl NotesApp {
             .pages
             .iter()
             .map(|p| (p.id.clone(), title_with_icon(p)))
+            .collect();
+        let trashed_pages: HashSet<String> = self
+            .ws
+            .pages
+            .iter()
+            .filter(|p| p.trashed)
+            .map(|p| p.id.clone())
             .collect();
         let move_choices: Vec<(String, String)> = {
             let banned: HashSet<String> = self
@@ -1447,7 +1461,7 @@ impl NotesApp {
                                     bottom: 0,
                                 })
                                 .show(ui, |ui| {
-                                    database_view(ui, &page_id, db, &mut self.new_col, actions)
+                                    database_view(ui, &page_id, None, db, &mut self.new_col, actions)
                                 });
                             ui.add_space(16.0);
                         }
@@ -1462,7 +1476,15 @@ impl NotesApp {
                                     ui.disable();
                                 }
                                 let _p = Section::start("texte de la page");
-                                blocks_view(ui, page, &titles, focus.as_ref(), actions)
+                                blocks_view(
+                                    ui,
+                                    page,
+                                    &titles,
+                                    &trashed_pages,
+                                    focus.as_ref(),
+                                    &mut self.new_col,
+                                    actions,
+                                )
                             })
                             .inner;
                         focus_used |= used;
@@ -2253,6 +2275,22 @@ fn block_font(kind: BlockKind) -> FontId {
     }
 }
 
+fn highlight_fill(color: HighlightColor, dark: bool) -> Color32 {
+    let rgb = match (color, dark) {
+        (HighlightColor::Yellow, false) => [255, 244, 179],
+        (HighlightColor::Green, false) => [217, 243, 220],
+        (HighlightColor::Blue, false) => [214, 235, 255],
+        (HighlightColor::Pink, false) => [255, 222, 230],
+        (HighlightColor::Purple, false) => [239, 224, 255],
+        (HighlightColor::Yellow, true) => [85, 75, 35],
+        (HighlightColor::Green, true) => [35, 75, 50],
+        (HighlightColor::Blue, true) => [35, 65, 90],
+        (HighlightColor::Pink, true) => [85, 45, 55],
+        (HighlightColor::Purple, true) => [65, 45, 85],
+    };
+    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+}
+
 /// Markdown typed at the start of a plain text block turns it into another kind.
 fn markdown_shortcut(text: &str) -> Option<(BlockKind, usize)> {
     let rules: [(&str, BlockKind); 13] = [
@@ -2407,7 +2445,9 @@ fn blocks_view(
     ui: &mut egui::Ui,
     page: &mut Page,
     titles: &HashMap<String, String>,
+    trashed_pages: &HashSet<String>,
     focus: Option<&(String, Option<usize>)>,
+    new_col: &mut (String, ColumnKind),
     actions: &mut Vec<Action>,
 ) -> (Option<(String, Option<usize>)>, bool) {
     let mut new_focus = None;
@@ -2456,6 +2496,9 @@ fn blocks_view(
         } else {
             0
         };
+        if b.kind == BlockKind::PageLink && trashed_pages.contains(&b.extra) {
+            continue;
+        }
         let edit_id = egui::Id::unique(("block", &b.id));
         let row_key = edit_id.with("row");
         let last_rect: Option<egui::Rect> = ui.data(|d| d.get_temp(row_key));
@@ -2519,6 +2562,37 @@ fn blocks_view(
                     comments_ui::start(ui.ctx(), &page_id, &b.id);
                     ui.close();
                 }
+                if !matches!(
+                    b.kind,
+                    BlockKind::Table
+                        | BlockKind::Database
+                        | BlockKind::Divider
+                        | BlockKind::PageLink
+                ) {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(crate::tr!("Surlignage", "Highlight"))
+                            .small()
+                            .color(t.secondary),
+                    );
+                    for color in HighlightColor::ALL {
+                        if ui
+                            .selectable_label(b.highlight == Some(color), color.label())
+                            .clicked()
+                        {
+                            b.highlight = Some(color);
+                            ui.close();
+                        }
+                    }
+                    if b.highlight.is_some()
+                        && ui
+                            .button(crate::tr!("Aucune couleur", "No color"))
+                            .clicked()
+                    {
+                        b.highlight = None;
+                        ui.close();
+                    }
+                }
                 if ui.button(crate::tr!("Dupliquer", "Duplicate")).clicked() {
                     let mut c = b.clone();
                     c.id = new_id();
@@ -2536,6 +2610,60 @@ fn blocks_view(
                     let (r, _) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::hover());
                     ui.painter()
                         .hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, t.border));
+                    return;
+                }
+                BlockKind::Table => {
+                    if b.table.is_empty() {
+                        b.table = vec![vec![String::new(); 2]; 2];
+                    }
+                    let columns = b.table.iter().map(Vec::len).max().unwrap_or(1).max(1);
+                    for row in &mut b.table {
+                        row.resize(columns, String::new());
+                    }
+                    egui::Frame::new()
+                        .stroke(egui::Stroke::new(1.0, t.border))
+                        .corner_radius(6.0)
+                        .inner_margin(6)
+                        .show(ui, |ui| {
+                            let cell_width =
+                                ((ui.available_width() - 12.0) / columns as f32).max(72.0);
+                            egui::Grid::new(("page-table", &b.id))
+                                .spacing([4.0, 4.0])
+                                .show(ui, |ui| {
+                                    for (row_index, row) in b.table.iter_mut().enumerate() {
+                                        for cell in row {
+                                            ui.add(
+                                                egui::TextEdit::singleline(cell)
+                                                    .font(if row_index == 0 {
+                                                        semibold(14.0)
+                                                    } else {
+                                                        FontId::proportional(14.0)
+                                                    })
+                                                    .desired_width(cell_width),
+                                            );
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                            ui.horizontal(|ui| {
+                                    if ui.small_button(crate::tr!("+ Ligne", "+ Row")).clicked() {
+                                    b.table.push(vec![String::new(); columns]);
+                                }
+                                if ui
+                                    .small_button(crate::tr!("+ Colonne", "+ Column"))
+                                    .clicked()
+                                {
+                                    for row in &mut b.table {
+                                        row.push(String::new());
+                                    }
+                                }
+                            });
+                        });
+                    return;
+                }
+                BlockKind::Database => {
+                    let db = b.database.get_or_insert_with(Database::new_default);
+                    database_view(ui, &page_id, Some(&b.id), db, new_col, actions);
                     return;
                 }
                 BlockKind::PageLink => {
@@ -2703,6 +2831,7 @@ fn blocks_view(
                 job.wrap.max_width = wrap;
                 ui.fonts_mut(|f| f.layout_job(job))
             };
+            let highlight_fill = b.highlight.map(|color| highlight_fill(color, dark));
             let mut te = egui::TextEdit::multiline(&mut b.text)
                 .id(edit_id)
                 .font(block_font(b.kind))
@@ -2712,6 +2841,9 @@ fn blocks_view(
                 .lock_focus(true)
                 .layouter(&mut layouter)
                 .frame(egui::Frame::NONE);
+            if let Some(fill) = highlight_fill {
+                te = te.frame(egui::Frame::NONE.fill(fill));
+            }
             if !is_code {
                 te = te.return_key(egui::KeyboardShortcut::new(
                     egui::Modifiers::SHIFT,
@@ -2722,11 +2854,13 @@ fn blocks_view(
                 te = te.hint_text(RichText::new(hint).color(t.tertiary));
             }
             // Callout and code: Notion's soft grey (dark #252525, light #F1F1EF; estimated).
-            let soft = if dark {
-                Color32::from_rgb(37, 37, 37)
-            } else {
-                Color32::from_rgb(241, 241, 239)
-            };
+            let soft = highlight_fill.unwrap_or_else(|| {
+                if dark {
+                    Color32::from_rgb(37, 37, 37)
+                } else {
+                    Color32::from_rgb(241, 241, 239)
+                }
+            });
             let query_bg = ui.painter().add(egui::Shape::Noop);
             let out = match b.kind {
                 BlockKind::Callout => {
@@ -3208,29 +3342,6 @@ fn block_selection(
     delete
 }
 
-/// Make a database sub-page of `page` shown in `view`, and link it at block `at`; returns its id.
-fn insert_database(ws: &mut Workspace, page: &str, at: usize, view: DbView) -> String {
-    let (title, icon) = match view {
-        DbView::Board => (crate::tr!("Kanban", "Kanban"), "📋"),
-        DbView::Table => (crate::tr!("Base de données", "Database"), "🗃️"),
-        DbView::List => (crate::tr!("Liste", "List"), "📝"),
-    };
-    let mut p = Page::new(title, Some(page.to_string()));
-    p.icon = icon.into();
-    p.blocks.clear();
-    let mut db = Database::new_default();
-    db.view = view;
-    p.database = Some(db);
-    let id = p.id.clone();
-    ws.pages.push(p);
-    if let Some(b) = ws.page_mut(page).and_then(|par| par.blocks.get_mut(at)) {
-        b.kind = BlockKind::PageLink;
-        b.text.clear();
-        b.extra = id.clone();
-    }
-    id
-}
-
 /// What the "/" menu does with the chosen entry.
 fn apply_item(
     b: &mut Block,
@@ -3245,12 +3356,10 @@ fn apply_item(
         slash::Item::Block(k) => apply_kind(b, k, i, page_id, actions, insert, new_focus),
         slash::Item::Database(view) => {
             b.text.clear();
-            b.kind = BlockKind::PageLink;
-            actions.push(Action::InsertDatabase {
-                page: page_id.to_string(),
-                at: i,
-                view,
-            });
+            b.kind = BlockKind::Database;
+            let mut db = Database::new_default();
+            db.view = view;
+            b.database = Some(db);
         }
         slash::Item::Today => {
             b.text = format!("{} ", ai_ui::today_label());
@@ -3271,6 +3380,12 @@ fn apply_kind(
     b.text.clear();
     b.kind = k;
     match k {
+        BlockKind::Table => {
+            b.table = vec![vec![String::new(); 2]; 2];
+        }
+        BlockKind::Database => {
+            b.database = Some(Database::new_default());
+        }
         BlockKind::PageLink => actions.push(Action::InsertSubpage {
             page: page_id.to_string(),
             at: i,
@@ -3325,7 +3440,13 @@ mod icons;
 use chrome::SIDEBAR_WIDTH;
 use database::database_view;
 
-fn board_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut Vec<Action>) {
+fn board_view(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    block_id: Option<&str>,
+    db: &mut Database,
+    actions: &mut Vec<Action>,
+) {
     let Some(group) = db
         .columns
         .iter()
@@ -3398,10 +3519,11 @@ fn board_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut
                                         ))
                                         .clicked()
                                     {
-                                        actions.push(Action::OpenRow(
-                                            page_id.to_string(),
-                                            rid.clone(),
-                                        ));
+                                        actions.push(Action::OpenRow {
+                                            page: page_id.to_string(),
+                                            block: block_id.map(str::to_string),
+                                            row: rid.clone(),
+                                        });
                                     }
                                 });
                             });
@@ -3436,7 +3558,13 @@ fn board_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut
     }
 }
 
-fn list_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut Vec<Action>) {
+fn list_view(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    block_id: Option<&str>,
+    db: &mut Database,
+    actions: &mut Vec<Action>,
+) {
     for r in db.visible_rows() {
         let row = &db.rows[r];
         let title = db.row_title(row);
@@ -3467,7 +3595,11 @@ fn list_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut 
                 .add(egui::Button::new(RichText::new(label).size(15.0)).frame(false))
                 .clicked()
             {
-                actions.push(Action::OpenRow(page_id.to_string(), row.id.clone()));
+                actions.push(Action::OpenRow {
+                    page: page_id.to_string(),
+                    block: block_id.map(str::to_string),
+                    row: row.id.clone(),
+                });
             }
             ui.label(RichText::new(rest.join("  ·  ")).weak());
         });
@@ -3862,13 +3994,54 @@ mod tests {
     }
 
     fn harness() -> Harness<'static, Page> {
+        let mut new_col = (String::new(), ColumnKind::Text);
         Harness::builder().with_size([900.0, 600.0]).build_ui_state(
-            |ui, page: &mut Page| {
+            move |ui, page: &mut Page| {
                 let mut actions = vec![];
-                blocks_view(ui, page, &HashMap::new(), None, &mut actions);
+                blocks_view(
+                    ui,
+                    page,
+                    &HashMap::new(),
+                    &HashSet::new(),
+                    None,
+                    &mut new_col,
+                    &mut actions,
+                );
             },
             page_abc(),
         )
+    }
+
+    #[test]
+    fn a_trashed_subpage_is_hidden_from_its_parent() {
+        let mut page = Page::new("Parent", None);
+        let mut link = Block::new(BlockKind::PageLink, "");
+        link.extra = "child".into();
+        let link_id = link.id.clone();
+        page.blocks.push(link);
+        let titles = HashMap::from([("child".into(), "Child".into())]);
+        let trashed_pages = HashSet::from(["child".to_string()]);
+        let mut new_col = (String::new(), ColumnKind::Text);
+        let h = Harness::builder().with_size([900.0, 600.0]).build_ui_state(
+            move |ui, page: &mut Page| {
+                let mut actions = vec![];
+                blocks_view(
+                    ui,
+                    page,
+                    &titles,
+                    &trashed_pages,
+                    None,
+                    &mut new_col,
+                    &mut actions,
+                );
+            },
+            page,
+        );
+
+        let row = h.ctx.data(|d| {
+            d.get_temp::<egui::Rect>(egui::Id::unique(("block", &link_id)).with("row"))
+        });
+        assert!(row.is_none());
     }
 
     fn row_rect(h: &Harness<Page>, block_id: &str) -> egui::Rect {
@@ -4047,6 +4220,26 @@ mod tests {
     }
 
     #[test]
+    fn slash_table_is_editable_and_grows_in_both_directions() {
+        use egui_kittest::kittest::Queryable;
+
+        assert!(
+            slash::matches("/table")
+                .iter()
+                .any(|(item, _)| *item == slash::Item::Block(BlockKind::Table))
+        );
+        let mut h = harness();
+        h.state_mut().blocks = vec![Block::new_table()];
+        h.run_steps(2);
+        h.get_by_label(crate::tr!("+ Ligne", "+ Row")).click();
+        h.run_steps(2);
+        assert_eq!(h.state().blocks[0].table.len(), 3);
+        h.get_by_label(crate::tr!("+ Colonne", "+ Column")).click();
+        h.run_steps(2);
+        assert!(h.state().blocks[0].table.iter().all(|row| row.len() == 3));
+    }
+
+    #[test]
     fn a_block_moves_with_its_nested_children() {
         let mut h = harness();
         {
@@ -4069,12 +4262,13 @@ mod tests {
     fn slash_menu_filters_in_notion_order() {
         use slash::Item;
         let all = slash::matches("/");
-        assert_eq!(all.len(), 17);
+        assert_eq!(all.len(), 18);
         assert_eq!(all[0].0, Item::Block(BlockKind::Paragraph));
-        assert_eq!(all[13].0, Item::Database(DbView::Table));
-        assert_eq!(all[14].0, Item::Database(DbView::Board));
-        assert_eq!(all[15].0, Item::Database(DbView::List));
-        assert_eq!(all[16].0, Item::Today);
+        assert_eq!(all[13].0, Item::Block(BlockKind::Table));
+        assert_eq!(all[14].0, Item::Database(DbView::Table));
+        assert_eq!(all[15].0, Item::Database(DbView::Board));
+        assert_eq!(all[16].0, Item::Database(DbView::List));
+        assert_eq!(all[17].0, Item::Today);
         let l: Vec<Item> = slash::matches("/liste").into_iter().map(|x| x.0).collect();
         let mut want = [
             BlockKind::Bullet,
@@ -4109,22 +4303,25 @@ mod tests {
     }
 
     #[test]
-    fn slash_database_makes_a_subpage_in_its_view() {
+    fn slash_database_is_embedded_in_its_block_in_the_selected_view() {
         for view in [DbView::Board, DbView::Table, DbView::List] {
-            let mut ws = Workspace::default();
-            let page = ws.create_page("Notes", None);
-            ws.page_mut(&page).unwrap().blocks = vec![Block::new(BlockKind::Paragraph, "/base")];
-            let id = insert_database(&mut ws, &page, 0, view);
-            let kb = ws.page(&id).unwrap();
-            assert_eq!(kb.parent.as_deref(), Some(page.as_str()));
-            let db = kb.database.as_ref().unwrap();
+            let mut block = Block::new(BlockKind::Paragraph, "/base");
+            let (mut actions, mut insert, mut focus) = (vec![], None, None);
+            apply_item(
+                &mut block,
+                slash::Item::Database(view),
+                0,
+                "page",
+                &mut actions,
+                &mut insert,
+                &mut focus,
+            );
+            assert_eq!(block.kind, BlockKind::Database);
+            let db = block.database.as_ref().unwrap();
             assert_eq!(db.view, view);
             assert!(db.columns.iter().any(|c| c.kind == ColumnKind::Select));
-            let link = &ws.page(&page).unwrap().blocks[0];
-            assert_eq!(
-                (link.kind, link.extra.as_str(), link.text.as_str()),
-                (BlockKind::PageLink, id.as_str(), "")
-            );
+            assert!(block.text.is_empty());
+            assert!(actions.is_empty() && insert.is_none() && focus.is_none());
         }
     }
 

@@ -71,6 +71,7 @@ fn flat_button(ui: &mut egui::Ui, text: impl Into<String>, t: &Tone) -> egui::Re
 pub(super) fn database_view(
     ui: &mut egui::Ui,
     page_id: &str,
+    block_id: Option<&str>,
     db: &mut Database,
     new_col: &mut (String, ColumnKind),
     actions: &mut Vec<Action>,
@@ -191,9 +192,9 @@ pub(super) fn database_view(
     );
     ui.add_space(12.0);
     match db.view {
-        DbView::Table => table_view(ui, page_id, db, actions),
-        DbView::Board => board_view(ui, page_id, db, actions),
-        DbView::List => list_view(ui, page_id, db, actions),
+        DbView::Table => table_view(ui, page_id, block_id, db, actions),
+        DbView::Board => board_view(ui, page_id, block_id, db, actions),
+        DbView::List => list_view(ui, page_id, block_id, db, actions),
     }
 }
 
@@ -265,7 +266,13 @@ fn cell_editor(ui: &mut egui::Ui, col: &Column, value: &mut String, width: f32) 
     }
 }
 
-fn table_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut Vec<Action>) {
+fn table_view(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    block_id: Option<&str>,
+    db: &mut Database,
+    actions: &mut Vec<Action>,
+) {
     let t = tone(ui.visuals().dark_mode);
     let mut remove_col: Option<usize> = None;
     let mut remove_row: Option<String> = None;
@@ -411,7 +418,11 @@ fn table_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut
                                 t.secondary,
                             );
                             if r.clicked() {
-                                actions.push(Action::OpenRow(page_id.to_string(), row_id.clone()));
+                                actions.push(Action::OpenRow {
+                                    page: page_id.to_string(),
+                                    block: block_id.map(str::to_string),
+                                    row: row_id.clone(),
+                                });
                             }
                         }
                     }
@@ -425,7 +436,11 @@ fn table_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut
                             .button(crate::tr!("Ouvrir comme page", "Open as page"))
                             .clicked()
                         {
-                            actions.push(Action::OpenRow(page_id.to_string(), row_id.clone()));
+                            actions.push(Action::OpenRow {
+                                page: page_id.to_string(),
+                                block: block_id.map(str::to_string),
+                                row: row_id.clone(),
+                            });
                             ui.close();
                         }
                         if ui

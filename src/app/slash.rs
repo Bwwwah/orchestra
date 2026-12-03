@@ -8,7 +8,7 @@ use super::icons::{self, Icon};
 use super::*;
 
 /// Block kinds in the order of the "Blocs de base" menu, with their icon and shortcut.
-pub const ORDER: [(BlockKind, &str); 13] = [
+pub const ORDER: [(BlockKind, &str); 14] = [
     (BlockKind::Paragraph, ""),
     (BlockKind::Heading1, "#"),
     (BlockKind::Heading2, "##"),
@@ -22,6 +22,7 @@ pub const ORDER: [(BlockKind, &str); 13] = [
     (BlockKind::Quote, "\""),
     (BlockKind::Divider, "---"),
     (BlockKind::Code, "```"),
+    (BlockKind::Table, ""),
 ];
 
 pub fn kind_icon(k: BlockKind) -> Icon {
@@ -37,16 +38,18 @@ pub fn kind_icon(k: BlockKind) -> Icon {
         BlockKind::Quote => Icon::Quote,
         BlockKind::Callout => Icon::Callout,
         BlockKind::Code => Icon::Code,
+        BlockKind::Table => Icon::Table,
+        BlockKind::Database => Icon::Database,
         BlockKind::Divider => Icon::Divider,
         BlockKind::PageLink => Icon::Page,
     }
 }
 
-/// One entry of the "/" menu: a kind of block, or a view that makes a page of its own.
+/// One entry of the "/" menu: a kind of block, or an embedded database view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Block(BlockKind),
-    /// A sub-page holding a database shown in this view (table, Kanban board, list).
+    /// An embedded database shown in this view (table, Kanban board, list).
     Database(DbView),
     /// Today's date written in the block ("Date ou rappel" / "@today" in Notion).
     Today,

@@ -643,8 +643,9 @@ mod tests {
             members: vec![],
             can_write,
         };
+        let mut new_col = (String::new(), crate::model::ColumnKind::Text);
         let mut h = Harness::builder().with_size([900.0, 600.0]).build_ui_state(
-            |ui, s: &mut S| {
+            move |ui, s: &mut S| {
                 if !s.draw {
                     return;
                 }
@@ -654,7 +655,15 @@ mod tests {
                         ui.set_width(500.0);
                         resolved_link(ui, &s.page, 44.0, &t);
                         let mut actions = vec![];
-                        blocks_view(ui, &mut s.page, &HashMap::new(), None, &mut actions);
+                        blocks_view(
+                            ui,
+                            &mut s.page,
+                            &HashMap::new(),
+                            &HashSet::new(),
+                            None,
+                            &mut new_col,
+                            &mut actions,
+                        );
                         let column = ui.max_rect().x_range();
                         show(ui, &mut s.page, &s.who, column, s.margin, &t);
                     });

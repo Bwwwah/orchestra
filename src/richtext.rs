@@ -431,48 +431,6 @@ pub fn parse(md: &str) -> Vec<RBlock> {
     out
 }
 
-/// A table as aligned plain text (for places that can only hold text, like a code block).
-pub fn table_as_text(rows: &[Vec<String>]) -> String {
-    let w = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let widths: Vec<usize> = (0..w)
-        .map(|c| {
-            rows.iter()
-                .map(|r| r.get(c).map(|x| x.chars().count()).unwrap_or(0))
-                .max()
-                .unwrap_or(0)
-                .min(40)
-        })
-        .collect();
-    let mut out = String::new();
-    for (k, r) in rows.iter().enumerate() {
-        let line: Vec<String> = (0..w)
-            .map(|c| {
-                let v = r
-                    .get(c)
-                    .cloned()
-                    .unwrap_or_default()
-                    .replace("**", "")
-                    .replace('`', "");
-                let v: String = v.chars().take(40).collect();
-                format!("{v:<width$}", width = widths[c])
-            })
-            .collect();
-        out.push_str(line.join("  ").trim_end());
-        out.push('\n');
-        if k == 0 {
-            out.push_str(
-                &widths
-                    .iter()
-                    .map(|n| "─".repeat(*n))
-                    .collect::<Vec<_>>()
-                    .join("  "),
-            );
-            out.push('\n');
-        }
-    }
-    out.trim_end().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
