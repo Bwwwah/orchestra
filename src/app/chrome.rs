@@ -430,7 +430,11 @@ impl NotesApp {
         {
             self.view = View::Orchestra;
         }
-        let unread = self.ws.unread();
+        let unread = if self.inbox_badges_visible() {
+            self.ws.unread()
+        } else {
+            0
+        };
         let label = if unread > 0 {
             crate::trf!("Boîte de réception ({unread})", "Inbox ({unread})")
         } else {

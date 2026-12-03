@@ -140,6 +140,9 @@ impl AiJobs {
     pub fn tasking(&self, page_id: &str) -> bool {
         self.tasks.contains_key(page_id)
     }
+    pub fn cancel_task(&mut self, page_id: &str) {
+        self.tasks.remove(page_id);
+    }
     /// An AI is filling a page, proposing steps or answering a question.
     pub fn any(&self) -> bool {
         !self.fills.is_empty()
@@ -618,6 +621,19 @@ impl NotesApp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cancelling_task_proposals_discards_a_late_result() {
+        let mut jobs = super::AiJobs::default();
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        jobs.tasks.insert("project".into(), slot.clone());
+        assert!(jobs.tasking("project"));
+
+        jobs.cancel_task("project");
+        *slot.lock().unwrap() = Some(Ok(vec!["A task".into()]));
+        assert!(!jobs.tasking("project"));
+        assert!(!jobs.proposals.contains_key("project"));
+    }
+
     #[test]
     fn a_validated_plan_is_written_once_and_replaced_by_the_next() {
         let mut page = crate::store::page_from_markdown("# Projet\nIntro\n\n# Autre\nFin", "P");

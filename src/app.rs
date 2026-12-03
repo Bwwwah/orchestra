@@ -25,6 +25,12 @@ enum View {
     Inbox,
 }
 
+const INBOX_BADGE_DELAY: Duration = Duration::from_secs(3);
+
+fn inbox_badges_visible(view: View, elapsed: Duration) -> bool {
+    view != View::Inbox || elapsed < INBOX_BADGE_DELAY
+}
+
 enum Action {
     Open(String),
     NewPage(Option<String>),
@@ -97,6 +103,8 @@ pub struct NotesApp {
     history: crate::history::Pending,
     /// Inbox messages deleted here: a merge with the file on disk must not bring them back.
     inbox_removed: HashSet<String>,
+    /// When the person entered the inbox, so its unread badges can fade after a short while.
+    inbox_entered_at: Option<Instant>,
     last_poll: Instant,
     export_dir: String,
     import_path: String,
@@ -198,6 +206,13 @@ struct Tab {
 }
 
 impl NotesApp {
+    fn inbox_badges_visible(&self) -> bool {
+        let elapsed = self
+            .inbox_entered_at
+            .map_or(Duration::ZERO, |entered| entered.elapsed());
+        inbox_badges_visible(self.view, elapsed)
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<String>) -> Self {
         // The system's language first (for a brand-new workspace), then the chosen one.
         crate::i18n::set("auto");
@@ -255,6 +270,7 @@ impl NotesApp {
             known_mtime: None,
             history: Default::default(),
             inbox_removed: HashSet::new(),
+            inbox_entered_at: None,
             last_poll: Instant::now(),
             export_dir,
             import_path: String::new(),
@@ -1780,6 +1796,15 @@ impl eframe::App for NotesApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let _prof = Profile::frame(&ctx, _frame.info().cpu_usage);
+        if self.view == View::Inbox {
+            let entered = self.inbox_entered_at.get_or_insert_with(Instant::now);
+            let remaining = INBOX_BADGE_DELAY.saturating_sub(entered.elapsed());
+            if !remaining.is_zero() {
+                ctx.request_repaint_after(remaining);
+            }
+        } else {
+            self.inbox_entered_at = None;
+        }
         let pref = self.theme_preference();
         if self.applied_theme != Some(pref) {
             ctx.set_theme(pref);
@@ -3967,6 +3992,22 @@ impl Drop for Section {
 mod tests {
     use super::*;
     use egui_kittest::Harness;
+
+    #[test]
+    fn inbox_unread_badges_hide_after_three_seconds() {
+        assert!(inbox_badges_visible(
+            View::Inbox,
+            Duration::from_millis(2999)
+        ));
+        assert!(!inbox_badges_visible(
+            View::Inbox,
+            Duration::from_secs(3)
+        ));
+        assert!(inbox_badges_visible(
+            View::Home,
+            Duration::from_secs(10)
+        ));
+    }
 
     /// A background task that panics while holding its slot: the window still reads it.
     #[test]
