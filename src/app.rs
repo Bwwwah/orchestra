@@ -2556,6 +2556,55 @@ fn blocks_view(
                         .hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, t.border));
                     return;
                 }
+                BlockKind::Table => {
+                    if b.table.is_empty() {
+                        b.table = vec![vec![String::new(); 2]; 2];
+                    }
+                    let columns = b.table.iter().map(Vec::len).max().unwrap_or(1).max(1);
+                    for row in &mut b.table {
+                        row.resize(columns, String::new());
+                    }
+                    egui::Frame::new()
+                        .stroke(egui::Stroke::new(1.0, t.border))
+                        .corner_radius(6.0)
+                        .inner_margin(6)
+                        .show(ui, |ui| {
+                            let cell_width =
+                                ((ui.available_width() - 12.0) / columns as f32).max(72.0);
+                            egui::Grid::new(("page-table", &b.id))
+                                .spacing([4.0, 4.0])
+                                .show(ui, |ui| {
+                                    for (row_index, row) in b.table.iter_mut().enumerate() {
+                                        for cell in row {
+                                            ui.add(
+                                                egui::TextEdit::singleline(cell)
+                                                    .font(if row_index == 0 {
+                                                        semibold(14.0)
+                                                    } else {
+                                                        FontId::proportional(14.0)
+                                                    })
+                                                    .desired_width(cell_width),
+                                            );
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                            ui.horizontal(|ui| {
+                                    if ui.small_button(crate::tr!("+ Ligne", "+ Row")).clicked() {
+                                    b.table.push(vec![String::new(); columns]);
+                                }
+                                if ui
+                                    .small_button(crate::tr!("+ Colonne", "+ Column"))
+                                    .clicked()
+                                {
+                                    for row in &mut b.table {
+                                        row.push(String::new());
+                                    }
+                                }
+                            });
+                        });
+                    return;
+                }
                 BlockKind::PageLink => {
                     let label = titles.get(&b.extra).cloned().unwrap_or_else(|| {
                         crate::tr!("📄 Page supprimée", "📄 Deleted page").into()
@@ -3289,6 +3338,9 @@ fn apply_kind(
     b.text.clear();
     b.kind = k;
     match k {
+        BlockKind::Table => {
+            b.table = vec![vec![String::new(); 2]; 2];
+        }
         BlockKind::PageLink => actions.push(Action::InsertSubpage {
             page: page_id.to_string(),
             at: i,
@@ -4102,6 +4154,26 @@ mod tests {
     }
 
     #[test]
+    fn slash_table_is_editable_and_grows_in_both_directions() {
+        use egui_kittest::kittest::Queryable;
+
+        assert!(
+            slash::matches("/table")
+                .iter()
+                .any(|(item, _)| *item == slash::Item::Block(BlockKind::Table))
+        );
+        let mut h = harness();
+        h.state_mut().blocks = vec![Block::new_table()];
+        h.run_steps(2);
+        h.get_by_label(crate::tr!("+ Ligne", "+ Row")).click();
+        h.run_steps(2);
+        assert_eq!(h.state().blocks[0].table.len(), 3);
+        h.get_by_label(crate::tr!("+ Colonne", "+ Column")).click();
+        h.run_steps(2);
+        assert!(h.state().blocks[0].table.iter().all(|row| row.len() == 3));
+    }
+
+    #[test]
     fn a_block_moves_with_its_nested_children() {
         let mut h = harness();
         {
@@ -4124,12 +4196,13 @@ mod tests {
     fn slash_menu_filters_in_notion_order() {
         use slash::Item;
         let all = slash::matches("/");
-        assert_eq!(all.len(), 17);
+        assert_eq!(all.len(), 18);
         assert_eq!(all[0].0, Item::Block(BlockKind::Paragraph));
-        assert_eq!(all[13].0, Item::Database(DbView::Table));
-        assert_eq!(all[14].0, Item::Database(DbView::Board));
-        assert_eq!(all[15].0, Item::Database(DbView::List));
-        assert_eq!(all[16].0, Item::Today);
+        assert_eq!(all[13].0, Item::Block(BlockKind::Table));
+        assert_eq!(all[14].0, Item::Database(DbView::Table));
+        assert_eq!(all[15].0, Item::Database(DbView::Board));
+        assert_eq!(all[16].0, Item::Database(DbView::List));
+        assert_eq!(all[17].0, Item::Today);
         let l: Vec<Item> = slash::matches("/liste").into_iter().map(|x| x.0).collect();
         let mut want = [
             BlockKind::Bullet,

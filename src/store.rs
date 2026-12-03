@@ -404,6 +404,7 @@ fn blocks_with_links(
                 .join("\n"),
             BlockKind::Callout => format!("> 💡 {}", b.text),
             BlockKind::Code => format!("```\n{}\n```", b.text),
+            BlockKind::Table => table_to_markdown(&b.table),
             BlockKind::Divider => "---".to_string(),
             BlockKind::PageLink => match link_of(&b.extra) {
                 Some((title, href)) => format!("[{title}]({href})"),
@@ -679,11 +680,37 @@ fn project_export(pr: &crate::project::Project, out: &mut String) {
     out.push_str("## Notes\n\n");
 }
 
+fn table_to_markdown(rows: &[Vec<String>]) -> String {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if columns == 0 {
+        return String::new();
+    }
+    let row = |cells: &[String]| {
+        let mut line = String::from("|");
+        for i in 0..columns {
+            let cell = cells.get(i).map(String::as_str).unwrap_or("");
+            line.push_str(&format!(" {cell} |"));
+        }
+        line
+    };
+    let mut out = row(&rows[0]);
+    out.push('\n');
+    out.push('|');
+    for _ in 0..columns {
+        out.push_str(" --- |");
+    }
+    for cells in &rows[1..] {
+        out.push('\n');
+        out.push_str(&row(cells));
+    }
+    out
+}
+
 /// Turn Markdown text into a page (headings, lists, tasks, quotes, code, tables, dividers).
 /// Any AI's Markdown goes through `richtext` first, so odd habits (tables, nested lists,
 /// HTML tags, `+` bullets, `1)` numbering…) still give clean blocks.
 pub fn page_from_markdown(md: &str, fallback_title: &str) -> Page {
-    use crate::richtext::{RBlock, clean, parse, table_as_text};
+    use crate::richtext::{RBlock, clean, parse};
     let mut page = Page::new(fallback_title, None);
     page.blocks.clear();
     let mut title_taken = false;
@@ -711,7 +738,11 @@ pub fn page_from_markdown(md: &str, fallback_title: &str) -> Page {
             }
             RBlock::Quote(t) => Block::new(BlockKind::Quote, t),
             RBlock::Code(t) => Block::new(BlockKind::Code, t),
-            RBlock::Table(rows) => Block::new(BlockKind::Code, table_as_text(&rows)),
+            RBlock::Table(rows) => {
+                let mut block = Block::new_table();
+                block.table = rows;
+                block
+            }
             RBlock::Rule => Block::new(BlockKind::Divider, ""),
         };
         page.blocks.push(block);
@@ -980,8 +1011,27 @@ mod tests {
         ];
         reformat_page(&mut p);
         assert_eq!(p.blocks.len(), 2);
-        assert_eq!(p.blocks[0].kind, BlockKind::Code);
-        assert!(p.blocks[0].text.contains('A') && p.blocks[0].text.contains('2'));
+        assert_eq!(p.blocks[0].kind, BlockKind::Table);
+        assert_eq!(p.blocks[0].table, [["A", "B"], ["1", "2"]]);
         assert_eq!(p.deleted_blocks.len(), 4);
+    }
+
+    #[test]
+    fn classic_table_exports_as_markdown() {
+        let mut p = Page::new("x", None);
+        let mut table = Block::new_table();
+        table.table = vec![
+            vec!["Name".into(), "Status".into()],
+            vec!["Alpha".into(), "Done".into()],
+        ];
+        p.blocks = vec![table];
+        let markdown = blocks_to_markdown(&p.blocks, &|_| None);
+        assert_eq!(
+            markdown,
+            "| Name | Status |\n| --- | --- |\n| Alpha | Done |\n\n"
+        );
+        let parsed = page_from_markdown(&markdown, "x");
+        assert_eq!(parsed.blocks[0].kind, BlockKind::Table);
+        assert_eq!(parsed.blocks[0].table, p.blocks[0].table);
     }
 }

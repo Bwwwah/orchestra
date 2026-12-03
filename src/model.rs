@@ -76,12 +76,13 @@ pub enum BlockKind {
     Quote,
     Callout,
     Code,
+    Table,
     Divider,
     PageLink,
 }
 
 impl BlockKind {
-    pub const ALL: [BlockKind; 13] = [
+    pub const ALL: [BlockKind; 14] = [
         BlockKind::Paragraph,
         BlockKind::Heading1,
         BlockKind::Heading2,
@@ -93,6 +94,7 @@ impl BlockKind {
         BlockKind::Quote,
         BlockKind::Callout,
         BlockKind::Code,
+        BlockKind::Table,
         BlockKind::Divider,
         BlockKind::PageLink,
     ];
@@ -110,6 +112,7 @@ impl BlockKind {
             BlockKind::Quote => crate::tr!("Citation", "Quote"),
             BlockKind::Callout => crate::tr!("Encadré", "Callout"),
             BlockKind::Code => "Code",
+            BlockKind::Table => crate::tr!("Tableau", "Table"),
             BlockKind::Divider => crate::tr!("Séparateur", "Divider"),
             BlockKind::PageLink => "Page",
         }
@@ -129,6 +132,7 @@ impl BlockKind {
             BlockKind::Quote => &["citation", "quote"],
             BlockKind::Callout => &["encadre", "encadré", "callout"],
             BlockKind::Code => &["code"],
+            BlockKind::Table => &["tableau", "table", "grille", "grid"],
             BlockKind::Divider => &["separateur", "séparateur", "divider", "---"],
             BlockKind::PageLink => &["page", "souspage", "sous-page"],
         }
@@ -162,6 +166,9 @@ pub struct Block {
     /// Nesting level (Tab / Shift+Tab), drawn 26 px further right per level.
     #[serde(default)]
     pub indent: u8,
+    /// Editable cells for a classic page table.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub table: Vec<Vec<String>>,
     /// Last edit of this block, for merging edits block by block.
     #[serde(default)]
     pub updated: u64,
@@ -180,9 +187,16 @@ impl Block {
             checked: false,
             extra: String::new(),
             indent: 0,
+            table: Vec::new(),
             updated: now_ms(),
             crdt: None,
         }
+    }
+
+    pub fn new_table() -> Self {
+        let mut block = Self::new(BlockKind::Table, "");
+        block.table = vec![vec![String::new(); 2]; 2];
+        block
     }
 }
 

@@ -41,6 +41,7 @@ pub enum Icon {
     Quote,
     Callout,
     Code,
+    Table,
     Divider,
 }
 
@@ -452,6 +453,18 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 s,
             );
             p.line_segment([at(11.5, 5.0), at(8.5, 15.0)], s);
+        }
+        Icon::Table => {
+            p.rect_stroke(
+                Rect::from_min_max(at(3.5, 4.0), at(16.5, 16.0)),
+                1.5 * k,
+                s,
+                egui::StrokeKind::Middle,
+            );
+            p.line_segment([at(3.5, 8.0), at(16.5, 8.0)], s);
+            p.line_segment([at(3.5, 12.0), at(16.5, 12.0)], s);
+            p.line_segment([at(8.0, 4.0), at(8.0, 16.0)], s);
+            p.line_segment([at(12.0, 4.0), at(12.0, 16.0)], s);
         }
         Icon::Divider => {
             p.line_segment([at(3.5, 10.0), at(16.5, 10.0)], s);

@@ -8,7 +8,7 @@ use super::icons::{self, Icon};
 use super::*;
 
 /// Block kinds in the order of the "Blocs de base" menu, with their icon and shortcut.
-pub const ORDER: [(BlockKind, &str); 13] = [
+pub const ORDER: [(BlockKind, &str); 14] = [
     (BlockKind::Paragraph, ""),
     (BlockKind::Heading1, "#"),
     (BlockKind::Heading2, "##"),
@@ -22,6 +22,7 @@ pub const ORDER: [(BlockKind, &str); 13] = [
     (BlockKind::Quote, "\""),
     (BlockKind::Divider, "---"),
     (BlockKind::Code, "```"),
+    (BlockKind::Table, ""),
 ];
 
 pub fn kind_icon(k: BlockKind) -> Icon {
@@ -37,6 +38,7 @@ pub fn kind_icon(k: BlockKind) -> Icon {
         BlockKind::Quote => Icon::Quote,
         BlockKind::Callout => Icon::Callout,
         BlockKind::Code => Icon::Code,
+        BlockKind::Table => Icon::Table,
         BlockKind::Divider => Icon::Divider,
         BlockKind::PageLink => Icon::Page,
     }
