@@ -654,7 +654,14 @@ mod tests {
                         ui.set_width(500.0);
                         resolved_link(ui, &s.page, 44.0, &t);
                         let mut actions = vec![];
-                        blocks_view(ui, &mut s.page, &HashMap::new(), None, &mut actions);
+                        blocks_view(
+                            ui,
+                            &mut s.page,
+                            &HashMap::new(),
+                            &HashSet::new(),
+                            None,
+                            &mut actions,
+                        );
                         let column = ui.max_rect().x_range();
                         show(ui, &mut s.page, &s.who, column, s.margin, &t);
                     });

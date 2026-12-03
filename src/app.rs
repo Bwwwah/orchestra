@@ -1134,6 +1134,13 @@ impl NotesApp {
             .iter()
             .map(|p| (p.id.clone(), title_with_icon(p)))
             .collect();
+        let trashed_pages: HashSet<String> = self
+            .ws
+            .pages
+            .iter()
+            .filter(|p| p.trashed)
+            .map(|p| p.id.clone())
+            .collect();
         let move_choices: Vec<(String, String)> = {
             let banned: HashSet<String> = self
                 .ws
@@ -1462,7 +1469,14 @@ impl NotesApp {
                                     ui.disable();
                                 }
                                 let _p = Section::start("texte de la page");
-                                blocks_view(ui, page, &titles, focus.as_ref(), actions)
+                                blocks_view(
+                                    ui,
+                                    page,
+                                    &titles,
+                                    &trashed_pages,
+                                    focus.as_ref(),
+                                    actions,
+                                )
                             })
                             .inner;
                         focus_used |= used;
@@ -2407,6 +2421,7 @@ fn blocks_view(
     ui: &mut egui::Ui,
     page: &mut Page,
     titles: &HashMap<String, String>,
+    trashed_pages: &HashSet<String>,
     focus: Option<&(String, Option<usize>)>,
     actions: &mut Vec<Action>,
 ) -> (Option<(String, Option<usize>)>, bool) {
@@ -2456,6 +2471,9 @@ fn blocks_view(
         } else {
             0
         };
+        if b.kind == BlockKind::PageLink && trashed_pages.contains(&b.extra) {
+            continue;
+        }
         let edit_id = egui::Id::unique(("block", &b.id));
         let row_key = edit_id.with("row");
         let last_rect: Option<egui::Rect> = ui.data(|d| d.get_temp(row_key));
@@ -3865,10 +3883,47 @@ mod tests {
         Harness::builder().with_size([900.0, 600.0]).build_ui_state(
             |ui, page: &mut Page| {
                 let mut actions = vec![];
-                blocks_view(ui, page, &HashMap::new(), None, &mut actions);
+                blocks_view(
+                    ui,
+                    page,
+                    &HashMap::new(),
+                    &HashSet::new(),
+                    None,
+                    &mut actions,
+                );
             },
             page_abc(),
         )
+    }
+
+    #[test]
+    fn a_trashed_subpage_is_hidden_from_its_parent() {
+        let mut page = Page::new("Parent", None);
+        let mut link = Block::new(BlockKind::PageLink, "");
+        link.extra = "child".into();
+        let link_id = link.id.clone();
+        page.blocks.push(link);
+        let titles = HashMap::from([("child".into(), "Child".into())]);
+        let trashed_pages = HashSet::from(["child".to_string()]);
+        let h = Harness::builder().with_size([900.0, 600.0]).build_ui_state(
+            move |ui, page: &mut Page| {
+                let mut actions = vec![];
+                blocks_view(
+                    ui,
+                    page,
+                    &titles,
+                    &trashed_pages,
+                    None,
+                    &mut actions,
+                );
+            },
+            page,
+        );
+
+        let row = h.ctx.data(|d| {
+            d.get_temp::<egui::Rect>(egui::Id::unique(("block", &link_id)).with("row"))
+        });
+        assert!(row.is_none());
     }
 
     fn row_rect(h: &Harness<Page>, block_id: &str) -> egui::Rect {
