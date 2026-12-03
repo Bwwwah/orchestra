@@ -170,8 +170,10 @@ impl NotesApp {
                 let (now, offset) = (crate::model::now_ms(), auto::local_offset_ms());
                 let mut group = "";
                 let mut first_card = true;
+                let show_unread_badges = self.inbox_badges_visible();
                 for i in shown {
                     let m = &self.ws.inbox[i];
+                    let unread_badge = !m.read && show_unread_badges;
                     // A heading per day, newest first.
                     let g = day_group(m.at, now, offset);
                     if g != group {
@@ -197,7 +199,7 @@ impl NotesApp {
                     let run = run_of_message(m, &self.ws.runs, |id| self.orch.runs.iter().any(|l| l.id == id) || self.orch.to_main.iter().any(|x| x == id));
                     let bg = super::projects::hover_begin(ui);
                     let card = egui::Frame::new()
-                        .fill(if m.read { Color32::TRANSPARENT } else { t.card })
+                        .fill(if unread_badge { t.card } else { Color32::TRANSPARENT })
                         // A question still waiting for its answer stands out.
                         .stroke(egui::Stroke::new(1.0, if to_answer { accent.gamma_multiply(0.55) } else { t.border }))
                         .corner_radius(10.0)
@@ -233,14 +235,14 @@ impl NotesApp {
                                         }
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             ui.label(RichText::new(super::chrome::relative_time(m.at)).size(12.0).color(t.tertiary));
-                                            if !m.read {
+                                            if unread_badge {
                                                 let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                                                 ui.painter().circle_filled(dot.center(), 3.5, super::projects::BLUE);
                                             }
                                         });
                                     });
                                     ui.add_space(3.0);
-                                    ui.add(egui::Label::new(RichText::new(&m.title).font(if m.read { FontId::proportional(14.5) } else { semibold(14.5) }).color(t.text)).wrap());
+                                    ui.add(egui::Label::new(RichText::new(&m.title).font(if unread_badge { semibold(14.5) } else { FontId::proportional(14.5) }).color(t.text)).wrap());
                                     let (question_text, _) = split_analysis(&m.text);
                                     let body = plain_text(question_text);
                                     if !body.is_empty() {
@@ -320,7 +322,7 @@ impl NotesApp {
                     ui.painter().rect_filled(
                         egui::Rect::from_min_max(rect.left_top() + egui::vec2(0.0, 8.0), egui::pos2(rect.left() + 3.0, rect.bottom() - 8.0)),
                         2.0,
-                        accent.gamma_multiply(if m.read { 0.45 } else { 1.0 }),
+                        accent.gamma_multiply(if unread_badge { 1.0 } else { 0.45 }),
                     );
                     super::projects::hover_end(ui, bg, rect.shrink2(egui::vec2(6.0, 2.0)), egui::Id::unique(("inbox-h", &m.id)), &t);
                     ui.add_space(8.0);
