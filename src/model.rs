@@ -77,12 +77,13 @@ pub enum BlockKind {
     Callout,
     Code,
     Table,
+    Database,
     Divider,
     PageLink,
 }
 
 impl BlockKind {
-    pub const ALL: [BlockKind; 14] = [
+    pub const ALL: [BlockKind; 15] = [
         BlockKind::Paragraph,
         BlockKind::Heading1,
         BlockKind::Heading2,
@@ -95,6 +96,7 @@ impl BlockKind {
         BlockKind::Callout,
         BlockKind::Code,
         BlockKind::Table,
+        BlockKind::Database,
         BlockKind::Divider,
         BlockKind::PageLink,
     ];
@@ -113,6 +115,7 @@ impl BlockKind {
             BlockKind::Callout => crate::tr!("Encadré", "Callout"),
             BlockKind::Code => "Code",
             BlockKind::Table => crate::tr!("Tableau", "Table"),
+            BlockKind::Database => crate::tr!("Base de données", "Database"),
             BlockKind::Divider => crate::tr!("Séparateur", "Divider"),
             BlockKind::PageLink => "Page",
         }
@@ -133,6 +136,7 @@ impl BlockKind {
             BlockKind::Callout => &["encadre", "encadré", "callout"],
             BlockKind::Code => &["code"],
             BlockKind::Table => &["tableau", "table", "grille", "grid"],
+            BlockKind::Database => &["base", "database", "bdd"],
             BlockKind::Divider => &["separateur", "séparateur", "divider", "---"],
             BlockKind::PageLink => &["page", "souspage", "sous-page"],
         }
@@ -169,6 +173,9 @@ pub struct Block {
     /// Editable cells for a classic page table.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table: Vec<Vec<String>>,
+    /// An embedded database shown at this block's position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<Database>,
     /// Last edit of this block, for merging edits block by block.
     #[serde(default)]
     pub updated: u64,
@@ -188,6 +195,7 @@ impl Block {
             extra: String::new(),
             indent: 0,
             table: Vec::new(),
+            database: None,
             updated: now_ms(),
             crdt: None,
         }

@@ -34,16 +34,14 @@ enum Action {
     Restore(String),
     DeleteForever(String),
     Duplicate(String),
-    OpenRow(String, String),
+    OpenRow {
+        page: String,
+        block: Option<String>,
+        row: String,
+    },
     InsertSubpage {
         page: String,
         at: usize,
-    },
-    /// "/kanban", "/base"…: a sub-page holding a database shown in `view`, linked at block `at`.
-    InsertDatabase {
-        page: String,
-        at: usize,
-        view: DbView,
     },
     Export(String),
     NewProject(projects::NewProject),
@@ -1012,11 +1010,18 @@ impl NotesApp {
                         ));
                     }
                 }
-                Action::OpenRow(db_page, row) => {
+                Action::OpenRow { page, block, row } => {
                     let found = self
                         .ws
-                        .page(&db_page)
-                        .and_then(|p| p.database.as_ref())
+                        .page(&page)
+                        .and_then(|p| match block.as_deref() {
+                            Some(id) => p
+                                .blocks
+                                .iter()
+                                .find(|b| b.id == id)
+                                .and_then(|b| b.database.as_ref()),
+                            None => p.database.as_ref(),
+                        })
                         .and_then(|db| {
                             db.rows
                                 .iter()
@@ -1031,11 +1036,18 @@ impl NotesApp {
                     let target = match existing {
                         Some(pid) => pid,
                         None => {
-                            let pid = self.ws.create_page(&title, Some(db_page.clone()));
+                            let pid = self.ws.create_page(&title, Some(page.clone()));
                             if let Some(r) = self
                                 .ws
-                                .page_mut(&db_page)
-                                .and_then(|p| p.database.as_mut())
+                                .page_mut(&page)
+                                .and_then(|p| match block.as_deref() {
+                                    Some(id) => p
+                                        .blocks
+                                        .iter_mut()
+                                        .find(|b| b.id == id)
+                                        .and_then(|b| b.database.as_mut()),
+                                    None => p.database.as_mut(),
+                                })
                                 .and_then(|d| d.rows.iter_mut().find(|r| r.id == row))
                             {
                                 r.page = Some(pid.clone());
@@ -1091,11 +1103,6 @@ impl NotesApp {
                     self.expanded.insert(page);
                     self.navigate(id.clone());
                     self.focus = Some((format!("title-{id}"), None));
-                }
-                Action::InsertDatabase { page, at, view } => {
-                    let id = insert_database(&mut self.ws, &page, at, view);
-                    self.expanded.insert(page);
-                    self.navigate(id);
                 }
             }
         }
@@ -1454,7 +1461,7 @@ impl NotesApp {
                                     bottom: 0,
                                 })
                                 .show(ui, |ui| {
-                                    database_view(ui, &page_id, db, &mut self.new_col, actions)
+                                    database_view(ui, &page_id, None, db, &mut self.new_col, actions)
                                 });
                             ui.add_space(16.0);
                         }
@@ -1475,6 +1482,7 @@ impl NotesApp {
                                     &titles,
                                     &trashed_pages,
                                     focus.as_ref(),
+                                    &mut self.new_col,
                                     actions,
                                 )
                             })
@@ -2423,6 +2431,7 @@ fn blocks_view(
     titles: &HashMap<String, String>,
     trashed_pages: &HashSet<String>,
     focus: Option<&(String, Option<usize>)>,
+    new_col: &mut (String, ColumnKind),
     actions: &mut Vec<Action>,
 ) -> (Option<(String, Option<usize>)>, bool) {
     let mut new_focus = None;
@@ -2603,6 +2612,11 @@ fn blocks_view(
                                 }
                             });
                         });
+                    return;
+                }
+                BlockKind::Database => {
+                    let db = b.database.get_or_insert_with(Database::new_default);
+                    database_view(ui, &page_id, Some(&b.id), db, new_col, actions);
                     return;
                 }
                 BlockKind::PageLink => {
@@ -3275,29 +3289,6 @@ fn block_selection(
     delete
 }
 
-/// Make a database sub-page of `page` shown in `view`, and link it at block `at`; returns its id.
-fn insert_database(ws: &mut Workspace, page: &str, at: usize, view: DbView) -> String {
-    let (title, icon) = match view {
-        DbView::Board => (crate::tr!("Kanban", "Kanban"), "📋"),
-        DbView::Table => (crate::tr!("Base de données", "Database"), "🗃️"),
-        DbView::List => (crate::tr!("Liste", "List"), "📝"),
-    };
-    let mut p = Page::new(title, Some(page.to_string()));
-    p.icon = icon.into();
-    p.blocks.clear();
-    let mut db = Database::new_default();
-    db.view = view;
-    p.database = Some(db);
-    let id = p.id.clone();
-    ws.pages.push(p);
-    if let Some(b) = ws.page_mut(page).and_then(|par| par.blocks.get_mut(at)) {
-        b.kind = BlockKind::PageLink;
-        b.text.clear();
-        b.extra = id.clone();
-    }
-    id
-}
-
 /// What the "/" menu does with the chosen entry.
 fn apply_item(
     b: &mut Block,
@@ -3312,12 +3303,10 @@ fn apply_item(
         slash::Item::Block(k) => apply_kind(b, k, i, page_id, actions, insert, new_focus),
         slash::Item::Database(view) => {
             b.text.clear();
-            b.kind = BlockKind::PageLink;
-            actions.push(Action::InsertDatabase {
-                page: page_id.to_string(),
-                at: i,
-                view,
-            });
+            b.kind = BlockKind::Database;
+            let mut db = Database::new_default();
+            db.view = view;
+            b.database = Some(db);
         }
         slash::Item::Today => {
             b.text = format!("{} ", ai_ui::today_label());
@@ -3340,6 +3329,9 @@ fn apply_kind(
     match k {
         BlockKind::Table => {
             b.table = vec![vec![String::new(); 2]; 2];
+        }
+        BlockKind::Database => {
+            b.database = Some(Database::new_default());
         }
         BlockKind::PageLink => actions.push(Action::InsertSubpage {
             page: page_id.to_string(),
@@ -3395,7 +3387,13 @@ mod icons;
 use chrome::SIDEBAR_WIDTH;
 use database::database_view;
 
-fn board_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut Vec<Action>) {
+fn board_view(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    block_id: Option<&str>,
+    db: &mut Database,
+    actions: &mut Vec<Action>,
+) {
     let Some(group) = db
         .columns
         .iter()
@@ -3468,10 +3466,11 @@ fn board_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut
                                         ))
                                         .clicked()
                                     {
-                                        actions.push(Action::OpenRow(
-                                            page_id.to_string(),
-                                            rid.clone(),
-                                        ));
+                                        actions.push(Action::OpenRow {
+                                            page: page_id.to_string(),
+                                            block: block_id.map(str::to_string),
+                                            row: rid.clone(),
+                                        });
                                     }
                                 });
                             });
@@ -3506,7 +3505,13 @@ fn board_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut
     }
 }
 
-fn list_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut Vec<Action>) {
+fn list_view(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    block_id: Option<&str>,
+    db: &mut Database,
+    actions: &mut Vec<Action>,
+) {
     for r in db.visible_rows() {
         let row = &db.rows[r];
         let title = db.row_title(row);
@@ -3537,7 +3542,11 @@ fn list_view(ui: &mut egui::Ui, page_id: &str, db: &mut Database, actions: &mut 
                 .add(egui::Button::new(RichText::new(label).size(15.0)).frame(false))
                 .clicked()
             {
-                actions.push(Action::OpenRow(page_id.to_string(), row.id.clone()));
+                actions.push(Action::OpenRow {
+                    page: page_id.to_string(),
+                    block: block_id.map(str::to_string),
+                    row: row.id.clone(),
+                });
             }
             ui.label(RichText::new(rest.join("  ·  ")).weak());
         });
@@ -3932,8 +3941,9 @@ mod tests {
     }
 
     fn harness() -> Harness<'static, Page> {
+        let mut new_col = (String::new(), ColumnKind::Text);
         Harness::builder().with_size([900.0, 600.0]).build_ui_state(
-            |ui, page: &mut Page| {
+            move |ui, page: &mut Page| {
                 let mut actions = vec![];
                 blocks_view(
                     ui,
@@ -3941,6 +3951,7 @@ mod tests {
                     &HashMap::new(),
                     &HashSet::new(),
                     None,
+                    &mut new_col,
                     &mut actions,
                 );
             },
@@ -3957,6 +3968,7 @@ mod tests {
         page.blocks.push(link);
         let titles = HashMap::from([("child".into(), "Child".into())]);
         let trashed_pages = HashSet::from(["child".to_string()]);
+        let mut new_col = (String::new(), ColumnKind::Text);
         let h = Harness::builder().with_size([900.0, 600.0]).build_ui_state(
             move |ui, page: &mut Page| {
                 let mut actions = vec![];
@@ -3966,6 +3978,7 @@ mod tests {
                     &titles,
                     &trashed_pages,
                     None,
+                    &mut new_col,
                     &mut actions,
                 );
             },
@@ -4237,22 +4250,25 @@ mod tests {
     }
 
     #[test]
-    fn slash_database_makes_a_subpage_in_its_view() {
+    fn slash_database_is_embedded_in_its_block_in_the_selected_view() {
         for view in [DbView::Board, DbView::Table, DbView::List] {
-            let mut ws = Workspace::default();
-            let page = ws.create_page("Notes", None);
-            ws.page_mut(&page).unwrap().blocks = vec![Block::new(BlockKind::Paragraph, "/base")];
-            let id = insert_database(&mut ws, &page, 0, view);
-            let kb = ws.page(&id).unwrap();
-            assert_eq!(kb.parent.as_deref(), Some(page.as_str()));
-            let db = kb.database.as_ref().unwrap();
+            let mut block = Block::new(BlockKind::Paragraph, "/base");
+            let (mut actions, mut insert, mut focus) = (vec![], None, None);
+            apply_item(
+                &mut block,
+                slash::Item::Database(view),
+                0,
+                "page",
+                &mut actions,
+                &mut insert,
+                &mut focus,
+            );
+            assert_eq!(block.kind, BlockKind::Database);
+            let db = block.database.as_ref().unwrap();
             assert_eq!(db.view, view);
             assert!(db.columns.iter().any(|c| c.kind == ColumnKind::Select));
-            let link = &ws.page(&page).unwrap().blocks[0];
-            assert_eq!(
-                (link.kind, link.extra.as_str(), link.text.as_str()),
-                (BlockKind::PageLink, id.as_str(), "")
-            );
+            assert!(block.text.is_empty());
+            assert!(actions.is_empty() && insert.is_none() && focus.is_none());
         }
     }
 

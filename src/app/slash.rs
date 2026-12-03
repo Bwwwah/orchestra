@@ -39,16 +39,17 @@ pub fn kind_icon(k: BlockKind) -> Icon {
         BlockKind::Callout => Icon::Callout,
         BlockKind::Code => Icon::Code,
         BlockKind::Table => Icon::Table,
+        BlockKind::Database => Icon::Database,
         BlockKind::Divider => Icon::Divider,
         BlockKind::PageLink => Icon::Page,
     }
 }
 
-/// One entry of the "/" menu: a kind of block, or a view that makes a page of its own.
+/// One entry of the "/" menu: a kind of block, or an embedded database view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Block(BlockKind),
-    /// A sub-page holding a database shown in this view (table, Kanban board, list).
+    /// An embedded database shown in this view (table, Kanban board, list).
     Database(DbView),
     /// Today's date written in the block ("Date ou rappel" / "@today" in Notion).
     Today,

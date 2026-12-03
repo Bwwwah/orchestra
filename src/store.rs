@@ -352,9 +352,16 @@ pub fn page_to_markdown(ws: &Workspace, page: &Page) -> String {
         format!("{} ", page.icon)
     };
     out.push_str(&format!("# {}{}\n\n", icon, page.display_title()));
-    out.push_str(&blocks_to_markdown(&page.blocks, &|id| {
-        ws.page(id).map(|p| p.display_title())
-    }));
+    let title_of = |id: &str| {
+        let target = ws.page(id)?;
+        let title = target.display_title();
+        Some((title.clone(), format!("{}.md", safe_name(&title))))
+    };
+    out.push_str(&blocks_with_links(
+        &page.blocks,
+        &title_of,
+        false,
+    ));
     if let Some(db) = &page.database {
         database_to_markdown(db, &db.visible_rows(), &mut out);
     }
@@ -364,17 +371,22 @@ pub fn page_to_markdown(ws: &Workspace, page: &Page) -> String {
 /// Blocks as Markdown, a blank line after each (`title_of`: a linked page's title, None
 /// when it is gone). The whole page's export, and the blocks selected with the mouse.
 pub fn blocks_to_markdown(blocks: &[Block], title_of: &dyn Fn(&str) -> Option<String>) -> String {
-    blocks_with_links(blocks, &|id| {
-        let t = title_of(id)?;
-        let href = format!("{}.md", safe_name(&t));
-        Some((t, href))
-    })
+    blocks_with_links(
+        blocks,
+        &|id| {
+            let t = title_of(id)?;
+            let href = format!("{}.md", safe_name(&t));
+            Some((t, href))
+        },
+        false,
+    )
 }
 
 /// `blocks_to_markdown`, where `link_of` gives a linked page's title and address.
 fn blocks_with_links(
     blocks: &[Block],
     link_of: &dyn Fn(&str) -> Option<(String, String)>,
+    include_hidden_database_rows: bool,
 ) -> String {
     let mut out = String::new();
     let mut number = 0;
@@ -405,6 +417,7 @@ fn blocks_with_links(
             BlockKind::Callout => format!("> 💡 {}", b.text),
             BlockKind::Code => format!("```\n{}\n```", b.text),
             BlockKind::Table => table_to_markdown(&b.table),
+            BlockKind::Database => String::new(),
             BlockKind::Divider => "---".to_string(),
             BlockKind::PageLink => match link_of(&b.extra) {
                 Some((title, href)) => format!("[{title}]({href})"),
@@ -419,6 +432,14 @@ fn blocks_with_links(
             .join("\n");
         out.push_str(&line);
         out.push_str("\n\n");
+        if let Some(db) = &b.database {
+            let mut rows = db.visible_rows();
+            if include_hidden_database_rows {
+                let shown: HashSet<usize> = rows.iter().copied().collect();
+                rows.extend((0..db.rows.len()).filter(|i| !shown.contains(i)));
+            }
+            database_to_markdown(db, &rows, &mut out);
+        }
     }
     out
 }
@@ -638,10 +659,14 @@ fn exported_markdown(page: &Page, path: &[String], paths: &[(&Page, Vec<String>)
     if let Some(pr) = &page.project {
         project_export(pr, &mut out);
     }
-    out.push_str(&blocks_with_links(&page.blocks, &|id| {
-        let (target, to) = paths.iter().find(|(p, _)| p.id == id)?;
-        Some((target.display_title(), relative_link(path, to)))
-    }));
+    out.push_str(&blocks_with_links(
+        &page.blocks,
+        &|id| {
+            let (target, to) = paths.iter().find(|(p, _)| p.id == id)?;
+            Some((target.display_title(), relative_link(path, to)))
+        },
+        true,
+    ));
     if let Some(db) = &page.database {
         // The view's order first, then what its filter hides.
         let mut rows = db.visible_rows();
@@ -1033,5 +1058,43 @@ mod tests {
         let parsed = page_from_markdown(&markdown, "x");
         assert_eq!(parsed.blocks[0].kind, BlockKind::Table);
         assert_eq!(parsed.blocks[0].table, p.blocks[0].table);
+    }
+
+    #[test]
+    fn embedded_database_exports_between_its_neighboring_blocks() {
+        let mut before = Block::new(BlockKind::Paragraph, "Before");
+        before.id = "before".into();
+        let mut embedded = Block::new(BlockKind::Database, "");
+        embedded.id = "database".into();
+        let mut db = crate::model::Database::new_default();
+        let header = format!(
+            "| {} |",
+            db.columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" | ")
+        );
+        let title = db.columns[0].id.clone();
+        db.rows[0].cells.insert(title, "Inline item".into());
+        embedded.database = Some(db);
+        let after = Block::new(BlockKind::Paragraph, "After");
+
+        let blocks = vec![before, embedded.clone(), after];
+        let markdown = blocks_to_markdown(&blocks, &|_| None);
+        let before_at = markdown.find("Before").unwrap();
+        let table_at = markdown.find(&header).unwrap();
+        let row_at = markdown.find("| Inline item |").unwrap();
+        let after_at = markdown.find("After").unwrap();
+        assert!(before_at < table_at && table_at < row_at && row_at < after_at);
+
+        let stored = serde_json::to_string(&embedded).unwrap();
+        let restored: Block = serde_json::from_str(&stored).unwrap();
+        assert_eq!(
+            restored.database.as_ref().unwrap().row_title(
+                &restored.database.as_ref().unwrap().rows[0]
+            ),
+            "Inline item"
+        );
     }
 }
