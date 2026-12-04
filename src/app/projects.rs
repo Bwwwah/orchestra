@@ -4591,8 +4591,9 @@ mod new_step_field_tests {
             project_panel(ui, cx);
         });
         h.state_mut().pr.folder = dir.to_string_lossy().into_owned();
-        // The branch is read in the background.
-        for _ in 0..200 {
+        // The branch is read in the background (a dozen git commands and `gh`: slow on
+        // Windows runners, hence up to 30 s).
+        for _ in 0..1500 {
             h.run();
             if h.query_by_label("tronc").is_some() {
                 break;

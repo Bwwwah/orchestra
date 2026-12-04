@@ -1763,9 +1763,9 @@ mod is_repo_tests {
     use super::*;
 
     /// Whether a folder is a Git repository is read in the background: unknown at first,
-    /// then known.
+    /// then known (a dozen git commands and `gh`: slow on Windows runners, hence up to 30 s).
     fn known(v: &mut Versions, folder: &str, ctx: &egui::Context) -> bool {
-        for _ in 0..200 {
+        for _ in 0..1200 {
             if let Some(r) = v.is_repo(folder, ctx) {
                 return r;
             }
