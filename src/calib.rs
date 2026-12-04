@@ -290,6 +290,109 @@ pub fn record(log: &mut Vec<StepResult>, new: Vec<StepResult>) {
     }
 }
 
+/// How one AI with one model did on the steps of one difficulty, over the sessions recorded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rate {
+    pub agent: Agent,
+    /// Empty: the AI's own default model.
+    pub model: String,
+    pub tier: Tier,
+    /// The steps that came to an end, done or blocked: what the success rate is computed from.
+    pub tried: u32,
+    /// Among them, the steps done that the review didn't find blocking.
+    pub succeeded: u32,
+    /// The steps cut off by the end of their session, left out of the rate: the person
+    /// stopping it or a spent subscription says nothing of what the AI can do.
+    pub interrupted: u32,
+    /// The steps whose checks ran, and those whose first checks passed.
+    pub checked: u32,
+    pub passed_first: u32,
+    /// The reprises after failed checks, over all its steps.
+    pub retries: u32,
+    /// The steps another AI reviewed, and those it found blocking.
+    pub reviewed: u32,
+    pub rejected: u32,
+    /// When the latest of its results was recorded (ms since 1970).
+    pub last: u64,
+}
+
+impl Rate {
+    fn new(agent: Agent, model: &str, tier: Tier) -> Self {
+        Rate {
+            agent,
+            model: model.to_string(),
+            tier,
+            tried: 0,
+            succeeded: 0,
+            interrupted: 0,
+            checked: 0,
+            passed_first: 0,
+            retries: 0,
+            reviewed: 0,
+            rejected: 0,
+            last: 0,
+        }
+    }
+
+    /// Its share of steps done and kept (0 to 1). None: no step came to an end yet.
+    #[allow(dead_code)] // read by the calibration table and the maestro's choice, to come
+    pub fn success(&self) -> Option<f32> {
+        (self.tried > 0).then(|| self.succeeded as f32 / self.tried as f32)
+    }
+
+    /// Its share of steps whose first checks passed (0 to 1). None: no check ran.
+    #[allow(dead_code)] // read by the calibration table and the maestro's choice, to come
+    pub fn first_try(&self) -> Option<f32> {
+        (self.checked > 0).then(|| self.passed_first as f32 / self.checked as f32)
+    }
+
+    fn add(&mut self, r: &StepResult) {
+        match r.outcome {
+            Outcome::Interrupted => self.interrupted += 1,
+            Outcome::Blocked => self.tried += 1,
+            Outcome::Done => {
+                self.tried += 1;
+                if r.review != Some(Verdict::Blocking) {
+                    self.succeeded += 1;
+                }
+            }
+        }
+        if let Some(first) = r.tests_first {
+            self.checked += 1;
+            self.passed_first += first as u32;
+        }
+        self.retries += r.retries;
+        if let Some(v) = r.review {
+            self.reviewed += 1;
+            self.rejected += (v == Verdict::Blocking) as u32;
+        }
+        self.last = self.last.max(r.at);
+    }
+}
+
+/// The success rates per AI, model and difficulty, from the steps of the real sessions in
+/// `log`: in the order of `Agent::ALL`, then by model, then from light to high.
+#[allow(dead_code)] // read by the calibration table and the maestro's choice, to come
+pub fn rates(log: &[StepResult]) -> Vec<Rate> {
+    let mut out: Vec<Rate> = vec![];
+    for r in log {
+        let i = match out
+            .iter()
+            .position(|x| x.agent == r.agent && x.model == r.model && x.tier == r.tier)
+        {
+            Some(i) => i,
+            None => {
+                out.push(Rate::new(r.agent, &r.model, r.tier));
+                out.len() - 1
+            }
+        };
+        out[i].add(r);
+    }
+    let rank = |a: Agent| Agent::ALL.iter().position(|x| *x == a);
+    out.sort_by(|a, b| (rank(a.agent), &a.model, a.tier).cmp(&(rank(b.agent), &b.model, b.tier)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,5 +701,76 @@ mod tests {
         assert!(json.contains("\"ms\":90000") && json.contains("\"pct\":3.5"));
         assert!(!json.contains("cost_micro"));
         assert_eq!(serde_json::from_str::<StepResult>(&json).unwrap(), *r);
+    }
+
+    #[test]
+    fn success_rates_are_counted_per_ai_model_and_difficulty() {
+        let r = |agent, model: &str, tier, outcome, at| StepResult {
+            agent,
+            model: model.into(),
+            tier,
+            outcome,
+            at,
+            ..result("s", "a")
+        };
+        let sonnet = "claude-sonnet-5-5";
+        let log = vec![
+            // Claude Code, Sonnet, intermediate: 2 done (one rejected by the review), 1 blocked,
+            // 1 interrupted.
+            StepResult {
+                tests_first: Some(true),
+                review: Some(Verdict::Remarks),
+                ..r(Agent::ClaudeCode, sonnet, Tier::Mid, Outcome::Done, 10)
+            },
+            StepResult {
+                tests_first: Some(false),
+                retries: 2,
+                review: Some(Verdict::Blocking),
+                ..r(Agent::ClaudeCode, sonnet, Tier::Mid, Outcome::Done, 30)
+            },
+            r(Agent::ClaudeCode, sonnet, Tier::Mid, Outcome::Blocked, 20),
+            r(
+                Agent::ClaudeCode,
+                sonnet,
+                Tier::Mid,
+                Outcome::Interrupted,
+                40,
+            ),
+            // The same AI and model on a hard step, and on its default model.
+            r(Agent::ClaudeCode, sonnet, Tier::High, Outcome::Done, 5),
+            r(Agent::ClaudeCode, "", Tier::Mid, Outcome::Done, 6),
+            // Codex: only an interrupted step, so no rate yet.
+            r(Agent::Codex, "", Tier::Light, Outcome::Interrupted, 7),
+        ];
+        let got = rates(&log);
+        let keys: Vec<(Agent, &str, Tier)> = got
+            .iter()
+            .map(|x| (x.agent, x.model.as_str(), x.tier))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (Agent::ClaudeCode, "", Tier::Mid),
+                (Agent::ClaudeCode, sonnet, Tier::Mid),
+                (Agent::ClaudeCode, sonnet, Tier::High),
+                (Agent::Codex, "", Tier::Light),
+            ]
+        );
+        let mid = &got[1];
+        assert_eq!(
+            (mid.tried, mid.succeeded, mid.interrupted),
+            (3, 1, 1),
+            "{mid:?}"
+        );
+        assert_eq!(mid.success(), Some(1.0 / 3.0));
+        assert_eq!((mid.checked, mid.passed_first, mid.retries), (2, 1, 2));
+        assert_eq!(mid.first_try(), Some(0.5));
+        assert_eq!((mid.reviewed, mid.rejected), (2, 1));
+        assert_eq!(mid.last, 40);
+        assert_eq!(got[2].success(), Some(1.0));
+        assert_eq!(got[2].first_try(), None);
+        assert_eq!((got[3].tried, got[3].interrupted), (0, 1));
+        assert_eq!(got[3].success(), None);
+        assert!(rates(&[]).is_empty());
     }
 }
