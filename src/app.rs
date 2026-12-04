@@ -1226,13 +1226,15 @@ impl NotesApp {
             vec![]
         };
         // Its latest reports and its team discussion, for its Activity block.
-        let (reports, chat) = if project_page {
+        // And its « Leçons » page, for its Lessons block.
+        let (reports, chat, lessons) = if project_page {
             let mut chat: Vec<crate::model::ChatMsg> =
                 self.ws.chat.values().filter(|m| m.project == cur).cloned().collect();
             chat.sort_by_key(|m| m.at);
-            (self.ws.project_reports(&cur, 4), chat)
+            let lessons = (self.ws.lessons_page(&cur), self.ws.lessons(&cur));
+            (self.ws.project_reports(&cur, 4), chat, lessons)
         } else {
-            (None, vec![])
+            (None, vec![], (None, vec![]))
         };
         let mut answered: Option<(String, String)> = None;
         let who = self.comment_author(ui.ctx(), &cur);
@@ -1466,6 +1468,7 @@ impl NotesApp {
                                 in_page,
                                 reports: reports.clone(),
                                 chat: chat.clone(),
+                                lessons: lessons.clone(),
                             }
                         });
                         if let Some(cx) = cx.as_mut() {

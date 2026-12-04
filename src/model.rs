@@ -102,14 +102,24 @@ pub enum LiveKind {
     /// releases…). Not in `SEEDED`: it is only put on the page when the folder is a Git
     /// repository (`Page::seed_versions_block`).
     Versions,
+    /// Known vulnerabilities of the project's dependencies (the « Veille CVE » card).
+    /// Optional, like the two below: never put on the page by Orchestra, only by the person.
+    Watch,
+    /// An AI's short outside opinion on the project (the « Regard extérieur » card).
+    Review,
+    /// What the project's « Leçons » page says (`Workspace::lessons`).
+    Lessons,
 }
 
 impl LiveKind {
-    pub const ALL: [LiveKind; 4] = [
+    pub const ALL: [LiveKind; 7] = [
         LiveKind::Summary,
         LiveKind::Steps,
         LiveKind::Activity,
         LiveKind::Versions,
+        LiveKind::Watch,
+        LiveKind::Review,
+        LiveKind::Lessons,
     ];
 
     /// Those Orchestra puts on a project page by itself (`Page::seed_live_blocks`), in the
@@ -123,6 +133,9 @@ impl LiveKind {
             LiveKind::Steps => "steps",
             LiveKind::Activity => "activity",
             LiveKind::Versions => "versions",
+            LiveKind::Watch => "watch",
+            LiveKind::Review => "review",
+            LiveKind::Lessons => "lessons",
         }
     }
 
@@ -137,6 +150,9 @@ impl LiveKind {
             LiveKind::Steps => crate::tr!("Étapes", "Steps"),
             LiveKind::Activity => crate::tr!("Activité", "Activity"),
             LiveKind::Versions => crate::tr!("Versions", "Versions"),
+            LiveKind::Watch => crate::tr!("Veille CVE", "CVE watch"),
+            LiveKind::Review => crate::tr!("Regard extérieur", "Outside view"),
+            LiveKind::Lessons => crate::tr!("Leçons", "Lessons"),
         }
     }
 }

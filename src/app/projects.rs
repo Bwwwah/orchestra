@@ -1288,6 +1288,9 @@ pub(super) struct Cx<'a> {
     pub reports: Option<(String, Vec<(String, String, String)>)>,
     /// The team's discussion on the project, oldest first, for the Activity block.
     pub chat: Vec<crate::model::ChatMsg>,
+    /// The project's « Leçons » page (None: not made yet) and what it says, one text per
+    /// block (`Workspace::lessons`), for the Lessons block.
+    pub lessons: (Option<String>, Vec<String>),
 }
 
 /// An autonomous session that is over, as a task's history lists it.
@@ -1821,9 +1824,15 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     if cx.in_page.contains(&crate::model::LiveKind::Steps) {
         tabs.retain(|t| *t != ProjectTab::Steps);
     }
-    // Nor the versions shown in a live block of the page.
-    if cx.in_page.contains(&crate::model::LiveKind::Versions) {
-        tabs.retain(|t| *t != ProjectTab::Versions);
+    // Nor the versions, the CVE watch or the outside view shown in a live block of the page.
+    for (kind, tab) in [
+        (crate::model::LiveKind::Versions, ProjectTab::Versions),
+        (crate::model::LiveKind::Watch, ProjectTab::Watch),
+        (crate::model::LiveKind::Review, ProjectTab::Review),
+    ] {
+        if cx.in_page.contains(&kind) {
+            tabs.retain(|t| *t != tab);
+        }
     }
     // The overview's cards all in live blocks of the page: no overview tab. Its place (the
     // tab open by default) then means none open: nothing is drawn under the tabs, and a
@@ -1924,6 +1933,21 @@ pub(super) fn live_card(ui: &mut egui::Ui, cx: &mut Cx, kind: crate::model::Live
         LiveKind::Activity => CardKind::Activity,
         // The same card as in the Versions tab, with all its Git actions.
         LiveKind::Versions => CardKind::Versions,
+        LiveKind::Watch => CardKind::Watch,
+        LiveKind::Review => {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                review_card(ui, cx);
+            });
+            return true;
+        }
+        LiveKind::Lessons => {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                lessons_card(ui, cx);
+            });
+            return true;
+        }
     };
     ui.vertical(|ui| {
         // As in a column of cards (`columns`).
@@ -1939,6 +1963,60 @@ pub(super) fn live_card(ui: &mut egui::Ui, cx: &mut Cx, kind: crate::model::Live
 fn overview_in_page(in_page: &[crate::model::LiveKind]) -> bool {
     use crate::model::LiveKind;
     in_page.contains(&LiveKind::Summary) && in_page.contains(&LiveKind::Activity)
+}
+
+/// The lessons a Lessons block shows, at most: the latest (the page adds them at its end).
+const LESSONS_SHOWN: usize = 8;
+
+/// The Lessons live block: what the project's « Leçons » page says (the lessons sessions
+/// left, what the person wrote there), the latest ones, and a link to the page.
+fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
+    let t = cx.t;
+    let (page, lessons) = cx.lessons.clone();
+    let n = lessons.len();
+    card(ui, t, 0.0, |ui| {
+        card_title(
+            ui,
+            crate::tr!("LEÇONS", "LESSONS"),
+            &if n > 0 { n.to_string() } else { String::new() },
+            t,
+        );
+        if n == 0 {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(crate::tr!(
+                        "Pas encore de leçon : chaque session autonome en laisse quelques-unes à la fin, pour les suivantes.",
+                        "No lesson yet: each autonomous session leaves a few when it ends, for the next ones."
+                    ))
+                    .color(t.tertiary)
+                    .italics(),
+                )
+                .wrap(),
+            );
+        }
+        for lesson in lessons.iter().skip(n.saturating_sub(LESSONS_SHOWN)) {
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new("•").size(TEXT).color(t.tertiary));
+                ui.add(egui::Label::new(RichText::new(lesson).size(TEXT).color(t.text)).wrap());
+            });
+            ui.add_space(2.0);
+        }
+        if let Some(page) = page {
+            ui.add_space(4.0);
+            let label = if n > LESSONS_SHOWN {
+                crate::trf!(
+                    "Toutes les leçons ({})",
+                    "All the lessons ({})",
+                    n
+                )
+            } else {
+                crate::tr!("Ouvrir la page Leçons", "Open the Lessons page").to_string()
+            };
+            if link(ui, &label) {
+                cx.actions.push(Action::Open(page));
+            }
+        }
+    })
 }
 
 /// The Activity live block: what happens on the project, in one card. The AIs' questions
@@ -4029,6 +4107,77 @@ mod new_step_field_tests {
         assert!(!LiveKind::SEEDED.contains(&LiveKind::Versions));
     }
 
+    /// The CVE watch and the outside view in live blocks: each draws its card, and its tab
+    /// goes while it is in the page. Both are optional: Orchestra never puts them there.
+    #[test]
+    fn the_watch_and_review_blocks_replace_their_tabs() {
+        use crate::model::LiveKind;
+        let mut h = harness(|ui, cx| {
+            cx.pr.code = Some(true);
+            cx.in_page = vec![LiveKind::Watch, LiveKind::Review];
+            project_panel(ui, cx);
+            assert!(live_card(ui, cx, LiveKind::Watch));
+            assert!(live_card(ui, cx, LiveKind::Review));
+        });
+        h.run_steps(5);
+        assert!(h.query_by_label("Veille CVE").is_none());
+        assert!(h.query_by_label("Regard extérieur").is_none());
+        h.get_by_label("Pages");
+        h.get_by_label("VEILLE · CVE");
+        h.get_by_label("REGARD EXTÉRIEUR");
+        let mut h = harness(|ui, cx| {
+            cx.pr.code = Some(true);
+            project_panel(ui, cx);
+        });
+        h.run_steps(5);
+        h.get_by_label("Veille CVE");
+        h.get_by_label("Regard extérieur");
+        for (name, kind) in [
+            ("watch", LiveKind::Watch),
+            ("review", LiveKind::Review),
+            ("lessons", LiveKind::Lessons),
+        ] {
+            assert_eq!(LiveKind::from_name(name), Some(kind));
+            assert!(!LiveKind::SEEDED.contains(&kind));
+        }
+    }
+
+    /// The Lessons block lists the latest lessons of the « Leçons » page and opens it; without
+    /// any, it says where they come from.
+    #[test]
+    fn the_lessons_block_shows_the_latest_lessons_and_opens_their_page() {
+        use crate::model::LiveKind;
+        let draw = |ui: &mut egui::Ui, cx: &mut Cx| {
+            assert!(live_card(ui, cx, LiveKind::Lessons));
+        };
+        let mut h = harness(draw);
+        h.run_steps(5);
+        h.get_by_label("LEÇONS");
+        h.get_by_label_contains("Pas encore de leçon");
+        assert!(h.query_by_label("Ouvrir la page Leçons").is_none());
+        let mut h = harness(draw);
+        h.state_mut().lessons = (
+            Some("lp".into()),
+            vec!["Formater les seuls fichiers touchés.".into()],
+        );
+        h.run_steps(5);
+        h.get_by_label("Formater les seuls fichiers touchés.");
+        h.get_by_label("Ouvrir la page Leçons").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::Open(id) if id == "lp")));
+        // Many: the latest only, and a link to them all.
+        let mut h = harness(draw);
+        h.state_mut().lessons = (
+            Some("lp".into()),
+            (1..=10).map(|i| format!("Leçon {i}")).collect(),
+        );
+        h.run_steps(5);
+        assert!(h.query_by_label("Leçon 2").is_none());
+        h.get_by_label("Leçon 3");
+        h.get_by_label("Leçon 10");
+        h.get_by_label("Toutes les leçons (10)");
+    }
+
     /// The decisions sit folded under the state of play, even when it is not written yet;
     /// unfolded, they read newest first, with date, member and AI.
     #[test]
@@ -4550,6 +4699,7 @@ mod new_step_field_tests {
         answered: Option<(String, String)>,
         reports: Option<(String, Vec<(String, String, String)>)>,
         chat: Vec<crate::model::ChatMsg>,
+        lessons: (Option<String>, Vec<String>),
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
     }
@@ -4593,6 +4743,7 @@ mod new_step_field_tests {
                     in_page: vec![],
                     reports: s.reports.clone(),
                     chat: s.chat.clone(),
+                    lessons: s.lessons.clone(),
                 };
                 draw(ui, &mut cx);
             },
