@@ -664,6 +664,7 @@ mod tests {
                             &mut new_col,
                             &mut actions,
                             None,
+                            &[],
                         );
                         let column = ui.max_rect().x_range();
                         show(ui, &mut s.page, &s.who, column, s.margin, &t);

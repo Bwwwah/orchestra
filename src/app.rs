@@ -1543,6 +1543,12 @@ impl NotesApp {
                                     ui.disable();
                                 }
                                 let _p = Section::start("texte de la page");
+                                // A project page's "/" menu offers its live blocks.
+                                let live_menu: &[LiveKind] = if cx.is_some() && !locked {
+                                    &LiveKind::ALL
+                                } else {
+                                    &[]
+                                };
                                 // The live blocks show the project's cards.
                                 let mut draw_live = |ui: &mut egui::Ui, kind: LiveKind| match cx.as_mut() {
                                     Some(cx) if !locked => projects::live_card(ui, cx, kind),
@@ -1557,6 +1563,7 @@ impl NotesApp {
                                     &mut self.new_col,
                                     actions,
                                     Some(&mut draw_live),
+                                    live_menu,
                                 )
                             })
                             .inner;
@@ -2532,6 +2539,7 @@ type LiveDraw<'a> = &'a mut dyn FnMut(&mut egui::Ui, LiveKind) -> bool;
 
 /// Draw the blocks of a page. Returns a block to focus next frame and whether the asked focus was used.
 /// `live` draws the live blocks' content; without it, they show their name only.
+/// `live_menu`: the live blocks the "/" menu may add (a project page's, empty elsewhere).
 #[allow(clippy::too_many_arguments)]
 fn blocks_view(
     ui: &mut egui::Ui,
@@ -2542,10 +2550,12 @@ fn blocks_view(
     new_col: &mut (String, ColumnKind),
     actions: &mut Vec<Action>,
     mut live: Option<LiveDraw>,
+    live_menu: &[LiveKind],
 ) -> (Option<(String, Option<usize>)>, bool) {
     // Each kind of live block is drawn once per page: a second one would draw the same
     // card twice (the same widgets, the same ids).
     let mut live_drawn: Vec<LiveKind> = vec![];
+    let live_menu = slash::live_offer(page, live_menu);
     let mut new_focus = None;
     let mut focus_used = false;
     let mut remove: Option<usize> = None;
@@ -2912,7 +2922,7 @@ fn blocks_view(
                 && !b.text.contains('\n')
                 && dismissed.as_deref() != Some(b.text.as_str());
             if slash_active {
-                let n = slash::matches(&b.text).len().max(1);
+                let n = slash::matches_with(&b.text, &live_menu).len().max(1);
                 let last_q: Option<String> = ui.data(|d| d.get_temp(slash_key.with("q")));
                 let mut sel: usize = if last_q.as_deref() == Some(b.text.as_str()) {
                     ui.data(|d| d.get_temp(slash_key).unwrap_or(0))
@@ -3097,7 +3107,7 @@ fn blocks_view(
                 });
                 let _ = esc;
                 let picks = if slash_open {
-                    slash::matches(&b.text)
+                    slash::matches_with(&b.text, &live_menu)
                 } else {
                     vec![]
                 };
@@ -3193,6 +3203,7 @@ fn blocks_view(
                 edit_id.with("slash-popup"),
                 slash_anchor,
                 &b.text,
+                &live_menu,
                 slash_sel,
                 slash_scroll,
             ) {
@@ -3485,6 +3496,19 @@ fn apply_item(
         slash::Item::Today => {
             b.text = format!("{} ", ai_ui::today_label());
             *new_focus = Some((b.id.clone(), Some(b.text.chars().count())));
+        }
+        slash::Item::Live(k) => {
+            // The line becomes the live block; writing goes on in a new line under it, as
+            // its content isn't text.
+            let live = Block::new_live(k);
+            b.text.clear();
+            b.kind = live.kind;
+            b.extra = live.extra;
+            b.table.clear();
+            b.database = None;
+            let nb = Block::new(BlockKind::Paragraph, "");
+            *new_focus = Some((nb.id.clone(), Some(0)));
+            *insert = Some((i + 1, nb));
         }
     }
 }
@@ -4180,6 +4204,7 @@ mod tests {
                     &mut new_col,
                     &mut actions,
                     None,
+                    &[],
                 );
             },
             page_abc(),
@@ -4208,6 +4233,7 @@ mod tests {
                     &mut new_col,
                     &mut actions,
                     None,
+                    &[],
                 );
             },
             page,
@@ -4475,6 +4501,68 @@ mod tests {
         for q in ["/date", "/aujourd", "/today"] {
             assert!(slash::matches(q).iter().any(|x| x.0 == Item::Today), "{q}");
         }
+    }
+
+    #[test]
+    fn slash_offers_a_project_pages_live_blocks_not_on_it_yet() {
+        use slash::Item;
+        // Elsewhere than on a project page: none.
+        assert!(slash::matches("/vivant").is_empty());
+        let all = slash::matches_with("/", &LiveKind::ALL);
+        assert_eq!(all.len(), 18 + LiveKind::ALL.len());
+        assert_eq!(all[18].0, Item::Live(LiveKind::Summary));
+        assert!(all[18..].iter().all(|x| x.1 == "vivant" || x.1 == "live"));
+        let live: Vec<Item> = slash::matches_with("/vivant", &LiveKind::ALL)
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        assert_eq!(live, LiveKind::ALL.map(Item::Live));
+        for (q, k) in [
+            ("/étapes", LiveKind::Steps),
+            ("/etapes", LiveKind::Steps),
+            ("/git", LiveKind::Versions),
+            ("/cve", LiveKind::Watch),
+            ("/regard", LiveKind::Review),
+            ("/lecons", LiveKind::Lessons),
+            ("/état", LiveKind::Summary),
+            ("/activ", LiveKind::Activity),
+        ] {
+            let got = slash::matches_with(q, &LiveKind::ALL);
+            assert!(got.iter().any(|x| x.0 == Item::Live(k)), "{q}");
+        }
+        // Typing an ordinary block's name finds the same entries as before.
+        assert_eq!(
+            slash::matches_with("/liste", &LiveKind::ALL),
+            slash::matches("/liste")
+        );
+        // Those already on the page aren't offered again.
+        let mut page = Page::new("Projet", None);
+        page.blocks.push(Block::new_live(LiveKind::Steps));
+        page.blocks.push(Block::new_live(LiveKind::Lessons));
+        let offer = slash::live_offer(&page, &LiveKind::ALL);
+        assert!(!offer.contains(&LiveKind::Steps) && !offer.contains(&LiveKind::Lessons));
+        assert_eq!(offer.len(), LiveKind::ALL.len() - 2);
+        assert!(slash::live_offer(&page, &[]).is_empty());
+    }
+
+    #[test]
+    fn slash_live_block_turns_the_line_into_it_and_writing_goes_on_below() {
+        let mut block = Block::new(BlockKind::Paragraph, "/veille");
+        let (mut actions, mut insert, mut focus) = (vec![], None, None);
+        apply_item(
+            &mut block,
+            slash::Item::Live(LiveKind::Watch),
+            3,
+            "page",
+            &mut actions,
+            &mut insert,
+            &mut focus,
+        );
+        assert_eq!(block.live(), Some(LiveKind::Watch));
+        assert!(block.text.is_empty() && actions.is_empty());
+        let (at, nb) = insert.expect("a line under it");
+        assert_eq!((at, nb.kind), (4, BlockKind::Paragraph));
+        assert_eq!(focus, Some((nb.id.clone(), Some(0))));
     }
 
     #[test]
