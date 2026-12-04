@@ -1821,6 +1821,10 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     if cx.in_page.contains(&crate::model::LiveKind::Steps) {
         tabs.retain(|t| *t != ProjectTab::Steps);
     }
+    // Nor the versions shown in a live block of the page.
+    if cx.in_page.contains(&crate::model::LiveKind::Versions) {
+        tabs.retain(|t| *t != ProjectTab::Versions);
+    }
     // The overview's cards all in live blocks of the page: no overview tab. Its place (the
     // tab open by default) then means none open: nothing is drawn under the tabs, and a
     // click on the open one closes it.
@@ -1918,6 +1922,8 @@ pub(super) fn live_card(ui: &mut egui::Ui, cx: &mut Cx, kind: crate::model::Live
         LiveKind::Summary => CardKind::Summary(380.0),
         LiveKind::Steps => CardKind::Steps,
         LiveKind::Activity => CardKind::Activity,
+        // The same card as in the Versions tab, with all its Git actions.
+        LiveKind::Versions => CardKind::Versions,
     };
     ui.vertical(|ui| {
         // As in a column of cards (`columns`).
@@ -3995,6 +4001,32 @@ mod new_step_field_tests {
         h.get_by_label("Vue d'ensemble");
         h.get_by_label("ÉTAT DES LIEUX");
         assert!(h.query_by_label("SESSIONS IA").is_none());
+    }
+
+    /// The Versions block draws the Versions card; the Versions tab goes while it is in the
+    /// page, and comes back without it.
+    #[test]
+    fn the_versions_block_replaces_the_versions_tab() {
+        use crate::model::LiveKind;
+        let mut h = harness(|ui, cx| {
+            cx.pr.code = Some(true);
+            cx.in_page = vec![LiveKind::Versions];
+            project_panel(ui, cx);
+            assert!(live_card(ui, cx, LiveKind::Versions));
+        });
+        h.run_steps(5);
+        assert!(h.query_by_label("Versions").is_none());
+        h.get_by_label("Veille CVE");
+        h.get_by_label("VERSIONS");
+        h.get_by_label("Indiquez le dossier du projet pour suivre ses versions.");
+        let mut h = harness(|ui, cx| {
+            cx.pr.code = Some(true);
+            project_panel(ui, cx);
+        });
+        h.run_steps(5);
+        h.get_by_label("Versions");
+        assert_eq!(LiveKind::from_name("versions"), Some(LiveKind::Versions));
+        assert!(!LiveKind::SEEDED.contains(&LiveKind::Versions));
     }
 
     /// The decisions sit folded under the state of play, even when it is not written yet;

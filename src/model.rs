@@ -98,10 +98,18 @@ pub enum LiveKind {
     /// What happens on the project: the AIs' questions, their sessions and reports, and the
     /// team's discussion.
     Activity,
+    /// The project's Git versions, with all their actions (commit, push, branches,
+    /// releases…). Not seeded: it only makes sense when the folder is a Git repository.
+    Versions,
 }
 
 impl LiveKind {
-    pub const ALL: [LiveKind; 3] = [LiveKind::Summary, LiveKind::Steps, LiveKind::Activity];
+    pub const ALL: [LiveKind; 4] = [
+        LiveKind::Summary,
+        LiveKind::Steps,
+        LiveKind::Activity,
+        LiveKind::Versions,
+    ];
 
     /// Those Orchestra puts on a project page by itself (`Page::seed_live_blocks`), in the
     /// order they come at the top of its text.
@@ -113,6 +121,7 @@ impl LiveKind {
             LiveKind::Summary => "summary",
             LiveKind::Steps => "steps",
             LiveKind::Activity => "activity",
+            LiveKind::Versions => "versions",
         }
     }
 
@@ -126,6 +135,7 @@ impl LiveKind {
             LiveKind::Summary => crate::tr!("État des lieux", "Current state"),
             LiveKind::Steps => crate::tr!("Étapes", "Steps"),
             LiveKind::Activity => crate::tr!("Activité", "Activity"),
+            LiveKind::Versions => crate::tr!("Versions", "Versions"),
         }
     }
 }
