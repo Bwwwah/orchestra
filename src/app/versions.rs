@@ -607,54 +607,7 @@ pub(super) fn versions_card(
             ui.horizontal(|ui| {
                 row_label(ui, crate::tr!("Branche", "Branch"), t);
                 let btn = ui.add_enabled_ui(idle, |ui| branch_pill(ui, &s.branch, t)).inner;
-                let changes = !s.changes.is_empty();
-                egui::Popup::menu(&btn).show(|ui| {
-                    ui.set_min_width(240.0);
-                    ui.label(small(crate::tr!("Travailler sur", "Work on"), t.tertiary));
-                    let mut pick: Option<(String, bool)> = None;
-                    for b in &s.branches {
-                        let cur = *b == s.branch;
-                        let label = if cur { format!("✔ {b}") } else { format!("    {b}") };
-                        if ui.add_enabled(!cur && idle, egui::Button::new(RichText::new(label).size(13.0)).frame_when_inactive(false)).clicked() {
-                            pick = Some((b.clone(), false));
-                            ui.close();
-                        }
-                    }
-                    if !s.remote_branches.is_empty() {
-                        ui.separator();
-                        ui.label(small(crate::tr!("Sur GitHub seulement", "Only on GitHub"), t.tertiary));
-                        for b in &s.remote_branches {
-                            if ui.add_enabled(idle, egui::Button::new(RichText::new(format!("    {b}")).size(13.0)).frame_when_inactive(false)).on_hover_text(crate::tr!("La récupère et la suit", "Fetches and follows it")).clicked() {
-                                pick = Some((b.clone(), false));
-                                ui.close();
-                            }
-                        }
-                    }
-                    ui.separator();
-                    let key = egui::Id::unique(("new-branch", page_id));
-                    let mut name: String = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
-                    ui.horizontal(|ui| {
-                        let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(crate::tr!("nouvelle-branche", "new-branch")).desired_width(150.0).font(FontId::monospace(12.5)));
-                        let ok = crate::git::valid_branch(name.trim()) && !s.branches.iter().any(|b| b == name.trim());
-                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        if (ui.add_enabled(ok && idle, egui::Button::new(RichText::new(crate::tr!("Créer", "Create")).size(13.0))).clicked() || (enter && ok)) && idle {
-                            pick = Some((name.trim().to_string(), true));
-                            ui.close();
-                        }
-                    });
-                    ui.ctx().data_mut(|d| d.insert_temp(key, if pick.is_some() { String::new() } else { name }));
-                    if changes {
-                        ui.add_space(2.0);
-                        ui.label(small(crate::tr!("Vos modifications non enregistrées vous suivent (git refuse s'il ne peut pas).", "Your unsaved changes come along (git refuses if it can't)."), t.tertiary));
-                    }
-                    if let Some((b, create)) = pick {
-                        let root = s.root.clone();
-                        v.start(page_id, folder, crate::tr!("Changement de branche", "Switching branch"), &ctx, move || match crate::git::switch(&root, &b, create) {
-                            Ok(m) => Outcome::Done(m),
-                            Err(e) => Outcome::Failed(e),
-                        });
-                    }
-                });
+                branch_menu(&btn, v, page_id, folder, &s, idle, t);
                 // TEST: start the project as it is on this branch, in the built-in terminal.
                 let cmd = test_command(std::path::Path::new(&s.root));
                 let r = ui.add_enabled(
@@ -1527,6 +1480,91 @@ fn run_pills(ui: &mut egui::Ui, runs: &[crate::git::Run], t: &Tone) {
     });
 }
 
+/// The folder's branch as a pill (`branch_pill`) that opens the menu to work on another
+/// one (`branch_menu`), for the head of a project's page. Nothing while the repository
+/// isn't read yet, or when the folder isn't one.
+pub(super) fn branch_switch(
+    ui: &mut egui::Ui,
+    v: &mut Versions,
+    page_id: &str,
+    folder: &str,
+    t: &Tone,
+) -> Option<egui::Response> {
+    let folder = folder.trim();
+    if folder.is_empty() {
+        return None;
+    }
+    let s = v.state(folder, ui.ctx())?.ok()?;
+    let idle = v.jobs.get(page_id).is_none() && !v.stale(folder);
+    let btn = ui
+        .add_enabled_ui(idle, |ui| branch_pill(ui, &s.branch, t))
+        .inner;
+    branch_menu(&btn, v, page_id, folder, &s, idle, t);
+    Some(btn)
+}
+
+/// Under the branch pill `btn`: the branches to work on (here, then only on GitHub) and a
+/// new one to start; the switch runs in the background.
+fn branch_menu(
+    btn: &egui::Response,
+    v: &mut Versions,
+    page_id: &str,
+    folder: &str,
+    s: &GitState,
+    idle: bool,
+    t: &Tone,
+) {
+    let ctx = btn.ctx.clone();
+    let changes = !s.changes.is_empty();
+    egui::Popup::menu(btn).show(|ui| {
+        ui.set_min_width(240.0);
+        ui.label(small(crate::tr!("Travailler sur", "Work on"), t.tertiary));
+        let mut pick: Option<(String, bool)> = None;
+        for b in &s.branches {
+            let cur = *b == s.branch;
+            let label = if cur { format!("✔ {b}") } else { format!("    {b}") };
+            if ui.add_enabled(!cur && idle, egui::Button::new(RichText::new(label).size(13.0)).frame_when_inactive(false)).clicked() {
+                pick = Some((b.clone(), false));
+                ui.close();
+            }
+        }
+        if !s.remote_branches.is_empty() {
+            ui.separator();
+            ui.label(small(crate::tr!("Sur GitHub seulement", "Only on GitHub"), t.tertiary));
+            for b in &s.remote_branches {
+                if ui.add_enabled(idle, egui::Button::new(RichText::new(format!("    {b}")).size(13.0)).frame_when_inactive(false)).on_hover_text(crate::tr!("La récupère et la suit", "Fetches and follows it")).clicked() {
+                    pick = Some((b.clone(), false));
+                    ui.close();
+                }
+            }
+        }
+        ui.separator();
+        let key = egui::Id::unique(("new-branch", page_id));
+        let mut name: String = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(crate::tr!("nouvelle-branche", "new-branch")).desired_width(150.0).font(FontId::monospace(12.5)));
+            let ok = crate::git::valid_branch(name.trim()) && !s.branches.iter().any(|b| b == name.trim());
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if (ui.add_enabled(ok && idle, egui::Button::new(RichText::new(crate::tr!("Créer", "Create")).size(13.0))).clicked() || (enter && ok)) && idle {
+                pick = Some((name.trim().to_string(), true));
+                ui.close();
+            }
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(key, if pick.is_some() { String::new() } else { name }));
+        if changes {
+            ui.add_space(2.0);
+            ui.label(small(crate::tr!("Vos modifications non enregistrées vous suivent (git refuse s'il ne peut pas).", "Your unsaved changes come along (git refuses if it can't)."), t.tertiary));
+        }
+        if let Some((b, create)) = pick {
+            let root = s.root.clone();
+            v.start(page_id, folder, crate::tr!("Changement de branche", "Switching branch"), &ctx, move || match crate::git::switch(&root, &b, create) {
+                Ok(m) => Outcome::Done(m),
+                Err(e) => Outcome::Failed(e),
+            });
+        }
+    });
+}
+
 /// "main ▾" as a soft pill that brightens under the pointer.
 fn branch_pill(ui: &mut egui::Ui, name: &str, t: &Tone) -> egui::Response {
     let font = FontId::monospace(12.5);
@@ -1564,6 +1602,11 @@ fn branch_pill(ui: &mut egui::Ui, name: &str, t: &Tone) -> egui::Response {
         FontId::proportional(11.0),
         t.tertiary,
     );
+    // For a screen reader and the tests: a painted button says nothing by itself.
+    let label = name.to_string();
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), label.clone())
+    });
     resp.on_hover_text(crate::tr!("Changer de branche", "Switch branch"))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }

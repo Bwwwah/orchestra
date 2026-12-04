@@ -577,7 +577,7 @@ impl NotesApp {
 // ---------------------------------------------------------------- project page panel
 //
 // Layout, top to bottom, each part in its own card with air around it:
-//   header   status · progress bar · activity · tokens · "IA au travail"; folder in small
+//   head     status · the folder's Git branch · « … » (the project's actions, where it stands)
 //   summary  the state of play, folded to a few lines with a fade and "Afficher tout"
 //   steps    open steps one line each (click to unfold), done steps folded away
 //   sessions one compact line each, details and resume buttons on unfold
@@ -1589,233 +1589,20 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ui.ctx()
             .data_mut(|d| d.insert_temp(appear_key(), (cx.page_id.to_string(), now_t)));
     }
-    let (cx_launch, cx_launch_all, cx_follow, cx_settings);
-    let mut add_step_asked = false;
-    {
-        let (page_id, t, live) = (cx.page_id, cx.t, cx.live);
-        let peers = cx.peers.clone();
-        let filling = cx.ai.filling(page_id);
-        let prefer = live.first().map(|s| s.tool);
-        let (cx_running, cx_can_launch) = (cx.running, cx.can_launch);
-        let me = cx.team.me.clone();
-        let pr = &mut *cx.pr;
-        // ---- Header: status, progress, activity, tokens; folder below, small.
-        let (done, total) = pr.progress();
-        let (last, _, tokens) = activity(pr, 0, live);
-        // Line 1: where the project stands on the left; on the right its main action,
-        // « Lancer une IA » (or where to follow the one at work), then « Remplir avec l'IA ».
-        let mut launch = false;
-        let mut launch_all = false;
-        let mut follow = false;
-        let mut settings = false;
-        // Why « Lancer une IA » is greyed out: also said under it, not only on hover.
-        let mut blocked = None;
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if cx_running {
-                    if super::style::secondary(ui, crate::tr!("IA au travail · Suivre", "AI at work · Follow"))
-                        .on_hover_text(crate::tr!("Voir la session dans Orchestration", "See the session in Orchestration"))
-                        .clicked()
-                    {
-                        follow = true;
-                    }
-                } else if !pr.read_only && pr.has_module(Module::Autonomous) {
-                    let folder_ok = !pr.folder.trim().is_empty();
-                    blocked = launch_block(cx_can_launch, folder_ok, pr);
-                    let r = ui
-                        .add_enabled_ui(blocked.is_none(), |ui| super::style::primary(ui, crate::tr!("▶  Lancer une IA", "▶  Start an AI")))
-                        .inner;
-                    let why = blocked.map_or("", LaunchBlock::why);
-                    let r = r.on_disabled_hover_text(why).on_hover_text(crate::tr!(
-                        "Une IA avance seule sur ses tâches et les tâches libres, dans une copie à part du dossier, avec les réglages de lancement de ce projet (« Réglages… »). Une tâche confiée à une autre IA attend la session de celle-ci.",
-                        "An AI works alone on its own tasks and the free ones, in a separate copy of the folder, with this project's launch settings (« Settings… »). A task entrusted to another AI waits for that AI's session."
-                    ));
-                    // Steps entrusted to other AIs than the one starting wait for their own
-                    // session: say so before starting, instead of letting it look like the
-                    // whole project is launched.
-                    let split = launch_split(pr, &me);
-                    match split {
-                        Some(split) => {
-                            egui::Popup::menu(&r).show(|ui| {
-                                ui.set_max_width(320.0);
-                                match launch_split_ui(ui, &split, t) {
-                                    Some(true) => launch_all = true,
-                                    Some(false) => launch = true,
-                                    None => {}
-                                }
-                            });
-                        }
-                        None if r.clicked() => launch = true,
-                        None => {}
-                    }
-                    let rs = super::style::secondary(ui, crate::tr!("Réglages…", "Settings…"))
-                        .on_hover_text(crate::tr!("L'IA, le modèle, le plafond, une consigne, le mode sans fin : gardés pour les prochaines sessions de ce projet.", "The AI, the model, the ceiling, a mission, endless mode: kept for this project's next sessions."));
-                    super::tutorial::mark(ui, "project:actions", r.rect.union(rs.rect));
-                    if rs.clicked() {
-                        settings = true;
-                    }
-                }
-                    // Fill (again) the cards with the AI: after a warning, since it replaces them.
-                    if filling {
-                        ui.add(egui::Spinner::new().size(12.0));
-                        ui.label(RichText::new(crate::tr!("L'IA remplit le projet… (1 à 3 min)", "The AI is filling in the project… (1 to 3 min)")).size(12.5).color(BLUE));
-                    } else if !pr.read_only {
-                        let folder = pr.folder.trim().to_string();
-                        let ok = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();
-                        let r = ui.add_enabled_ui(ok, |ui| super::style::secondary(ui, crate::tr!("Remplir avec l'IA", "Fill in with the AI"))).inner;
-                        let r = r.on_disabled_hover_text(crate::tr!("Indiquez d'abord le dossier du projet", "Set the project's folder first"));
-                        egui::Popup::menu(&r).show(|ui| {
-                            ui.set_max_width(300.0);
-                            ui.label(RichText::new(crate::tr!("Tout faire remplir par l'IA ?", "Have the AI fill everything in?")).font(semibold(14.0)).color(t.text));
-                            ui.add_space(2.0);
-                            let has = !pr.summary.trim().is_empty() || pr.review.is_some();
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(if has {
-                                        crate::tr!("L'état des lieux, le statut et le regard extérieur actuels seront remplacés. Les tâches ne sont pas touchées.", "The current state, status and outside view will be replaced. The tasks aren't touched.")
-                                    } else {
-                                        crate::tr!("L'IA lit le projet sans rien modifier et écrit l'état des lieux, le statut et un regard extérieur. Les tâches ne sont pas touchées.", "The AI reads the project without changing anything and writes the current state, the status and an outside view. The tasks aren't touched.")
-                                    })
-                                    .size(12.5)
-                                    .color(if has { ORANGE } else { t.secondary }),
-                                )
-                                .wrap(),
-                            );
-                            // A model chosen in the settings: say who gets the project's summary.
-                            if let Some(service) = cx.ai.fill_via {
-                                ui.add_space(2.0);
-                                ui.add(egui::Label::new(RichText::new(crate::trf!("Par {} : son serveur reçoit un résumé du dossier (Paramètres › IA).", "By {}: its server gets a summary of the folder (Settings › AI).", service)).size(12.5).color(t.secondary)).wrap());
-                            }
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                if ui.button(if has { crate::tr!("Remplacer", "Replace") } else { crate::tr!("Remplir", "Fill in") }).clicked() {
-                                    super::ai_fill::request(ui.ctx(), super::ai_fill::AiReq::Fill { page_id: page_id.to_string(), folder: folder.clone(), prefer });
-                                    ui.close();
-                                }
-                                if ui.button(crate::tr!("Annuler", "Cancel")).clicked() {
-                                    ui.close();
-                                }
-                            });
-                        });
-                    }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.add_enabled_ui(!pr.read_only, |ui| {
-                        egui::ComboBox::from_id_salt(("project-status", page_id))
-                            .selected_text(RichText::new(pr.status.label()).color(status_color(pr.status, t)))
-                            .width(100.0)
-                            .show_ui(ui, |ui| {
-                                for st in ProjectStatus::ALL {
-                                    ui.selectable_value(&mut pr.status, st, st.label());
-                                }
-                            });
-                    });
-                    let (bar, _) = ui.allocate_exact_size(egui::vec2(120.0, 6.0), egui::Sense::hover());
-                    ui.painter().rect_filled(bar, 3.0, t.fill);
-                    let frac = smooth(ui, ("progress", page_id), if total > 0 { done as f32 / total as f32 } else { 0.0 });
-                    if frac > 0.001 {
-                        ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * frac, 6.0)), 3.0, GREEN);
-                    }
-                    ui.label(RichText::new(crate::trf!("{done}/{total} tâches", "{done}/{total} tasks")).color(t.secondary));
-                    ui.label(RichText::new(format!("· {}", relative_time(last))).color(t.tertiary));
-                    if tokens > 0 && pr.has_module(Module::Budget) {
-                        ui.label(RichText::new(crate::trf!("· {} tokens", "· {} tokens", human_tokens(tokens))).color(t.tertiary))
-                            .on_hover_text(crate::tr!("Total des sessions Claude Code / Codex de ce projet (hors lectures de cache)", "Total of this project's Claude Code / Codex sessions (cache reads excluded)"));
-                    }
-                    if live.iter().any(|s| s.is_live(now())) {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
-                        pulse_dot(ui, r.center(), GREEN);
-                        ui.label(RichText::new(crate::tr!("IA au travail", "AI at work")).color(GREEN));
-                    }
-                    // The team, live: who is in the project, and whose AI is working.
-                    if !peers.is_empty() {
-                        ui.label(RichText::new("·").color(t.tertiary));
-                        let names: Vec<String> = peers.iter().map(|(n, _)| n.clone()).collect();
-                        super::live_ui::faces(ui, &names, t.card);
-                        let working: Vec<&str> = peers.iter().filter(|(_, ai)| *ai).map(|(n, _)| n.as_str()).collect();
-                        let text = if working.is_empty() { crate::trf!("{} ici", "{} here", names.join(", ")) } else { crate::trf!("IA au travail chez {}", "AI at work at {}", working.join(", ")) };
-                        ui.label(RichText::new(text).size(12.5).color(if working.is_empty() { t.secondary } else { GREEN }));
-                    }
-                });
-            });
-        });
-        if let Some(why) = blocked {
-            add_step_asked = launch_block_line(ui, why, t);
-        }
-        let editing_folder =
-            !pr.read_only && (flag(ui, ("edit-folder", page_id)) || pr.folder.trim().is_empty());
-        // Line 2: the folder. Code, Lecture seule and Privé are in the page's « … » menu
-        // (`project_menu`).
-        // The code review's button stays at the end of this line.
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if offers_code_review(pr) {
-                    let existing: Vec<String> = pr.steps.iter().map(|s| s.title.clone()).collect();
-                    code_review_button(ui, t, &pr.folder, (&mut *cx.ai, page_id, &existing));
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if editing_folder {
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut pr.folder)
-                                .hint_text(crate::tr!(
-                                    "Dossier du projet, ex. ~/Code/mon-projet",
-                                    "Project folder, e.g. ~/Code/my-project"
-                                ))
-                                .font(FontId::monospace(12.5))
-                                .desired_width(f32::INFINITY),
-                        );
-                        if r.lost_focus()
-                            && !pr.folder.trim().is_empty()
-                            && flag(ui, ("edit-folder", page_id))
-                        {
-                            toggle_flag(ui, ("edit-folder", page_id));
-                        }
-                    } else {
-                        // The folder's name only (the full path shows under the pointer).
-                        let r = ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("📁 {}", short_folder(&pr.folder)))
-                                    .size(12.5)
-                                    .color(t.tertiary),
-                            )
-                            .sense(egui::Sense::click())
-                            .truncate(),
-                        );
-                        let tip = if pr.read_only {
-                            crate::tr!("Lecture seule", "Read-only")
-                        } else {
-                            crate::tr!(
-                                "Cliquer pour modifier le dossier",
-                                "Click to change the folder"
-                            )
-                        };
-                        if r.on_hover_text(format!("{}\n{tip}", tilde(&pr.folder)))
-                            .clicked()
-                            && !pr.read_only
-                        {
-                            toggle_flag(ui, ("edit-folder", page_id));
-                        }
-                    }
-                });
-            });
-        });
-        ui.add_space(12.0);
-        cx_launch = launch;
-        cx_launch_all = launch_all;
-        cx_follow = follow;
-        cx_settings = settings;
-    }
-    if cx_launch {
+    // ---- Head: the status, the folder's branch and the « … » menu of the project's actions.
+    let asks = project_head(ui, cx);
+    ui.add_space(12.0);
+    let add_step_asked = asks.add_step;
+    if asks.launch {
         cx.actions.push(Action::LaunchAuto(cx.page_id.to_string()));
     }
-    if cx_launch_all {
+    if asks.launch_all {
         cx.actions.push(Action::LaunchAll(cx.page_id.to_string()));
     }
-    if cx_follow {
+    if asks.follow {
         cx.actions.push(Action::ShowOrchestra);
     }
-    if cx_settings {
+    if asks.settings {
         cx.actions
             .push(Action::LaunchSettings(cx.page_id.to_string()));
     }
@@ -1932,6 +1719,260 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         }
     }
     cx.msg.take()
+}
+
+/// What the head of a project's page asks for, done once it no longer holds the project.
+#[derive(Default)]
+struct HeadAsks {
+    launch: bool,
+    launch_all: bool,
+    follow: bool,
+    settings: bool,
+    add_step: bool,
+}
+
+/// The head of a project's page, under its title: the status, the folder's Git branch
+/// (click to work on another one) and the « … » menu of the project's actions (`head_menu`).
+/// The folder's field shows under it while there is none, or while it is being changed.
+fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
+    let mut asks = HeadAsks::default();
+    let (page_id, t) = (cx.page_id, cx.t);
+    let filling = cx.ai.filling(page_id);
+    let more = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let pr = &mut *cx.pr;
+            ui.add_enabled_ui(!pr.read_only, |ui| {
+                let r = egui::ComboBox::from_id_salt(("project-status", page_id))
+                    .selected_text(RichText::new(pr.status.label()).color(status_color(pr.status, t)))
+                    .width(100.0)
+                    .show_ui(ui, |ui| {
+                        for st in ProjectStatus::ALL {
+                            ui.selectable_value(&mut pr.status, st, st.label());
+                        }
+                    });
+                // For a screen reader: the box shows its value, not what it is.
+                let enabled = ui.is_enabled();
+                r.response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, enabled, crate::tr!("Statut", "Status"))
+                });
+            });
+            if pr.has_module(Module::Git) {
+                let folder = pr.folder.clone();
+                super::versions::branch_switch(ui, cx.vers, page_id, &folder, t);
+            }
+            // Asked from the menu, and long: said here while it runs.
+            if filling {
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.label(RichText::new(crate::tr!("L'IA remplit le projet… (1 à 3 min)", "The AI is filling in the project… (1 to 3 min)")).size(12.5).color(BLUE));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let name = crate::tr!("Actions du projet", "Project actions");
+                let more = icons::button(ui, icons::Icon::More, 28.0, t.text, t.hover, name);
+                more.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
+                super::tutorial::mark(ui, "project:actions", more.rect);
+                more
+            })
+            .inner
+        })
+        .inner;
+    let mut review = false;
+    egui::Popup::menu(&more).show(|ui| {
+        ui.set_min_width(260.0);
+        ui.set_max_width(320.0);
+        head_menu(ui, cx, filling, &mut asks, &mut review);
+    });
+    if offers_code_review(cx.pr) {
+        let existing: Vec<String> = cx.pr.steps.iter().map(|s| s.title.clone()).collect();
+        let folder = cx.pr.folder.clone();
+        code_review_popup(&more, review, t, &folder, (&mut *cx.ai, page_id, &existing));
+    }
+    // The folder: set here when there is none yet, else changed from the menu.
+    let pr = &mut *cx.pr;
+    let editing = flag(ui, ("edit-folder", page_id));
+    if !pr.read_only && (editing || pr.folder.trim().is_empty()) {
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut pr.folder)
+                .hint_text(crate::tr!(
+                    "Dossier du projet, ex. ~/Code/mon-projet",
+                    "Project folder, e.g. ~/Code/my-project"
+                ))
+                .font(FontId::monospace(12.5))
+                .desired_width(f32::INFINITY),
+        );
+        if r.lost_focus() && !pr.folder.trim().is_empty() && editing {
+            toggle_flag(ui, ("edit-folder", page_id));
+        }
+    }
+    asks
+}
+
+/// The « … » menu of a project's head: start an AI (or follow the one at work) and its
+/// settings, fill the project in with the AI, the code review, the folder; then where the
+/// project stands, in small.
+fn head_menu(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    filling: bool,
+    asks: &mut HeadAsks,
+    review: &mut bool,
+) {
+    let (page_id, t, live) = (cx.page_id, cx.t, cx.live);
+    let prefer = live.first().map(|s| s.tool);
+    let me = cx.team.me.clone();
+    let pr = &mut *cx.pr;
+    let folder = pr.folder.trim().to_string();
+    let mut any = false;
+    if cx.running {
+        any = true;
+        if ui
+            .button(crate::tr!("IA au travail · Suivre", "AI at work · Follow"))
+            .on_hover_text(crate::tr!("Voir la session dans Orchestration", "See the session in Orchestration"))
+            .clicked()
+        {
+            asks.follow = true;
+            ui.close();
+        }
+    } else if !pr.read_only && pr.has_module(Module::Autonomous) {
+        any = true;
+        let blocked = launch_block(cx.can_launch, !folder.is_empty(), pr);
+        let label = crate::tr!("▶  Lancer une IA", "▶  Start an AI");
+        let tip = crate::tr!(
+            "Une IA avance seule sur ses tâches et les tâches libres, dans une copie à part du dossier, avec les réglages de lancement de ce projet. Une tâche confiée à une autre IA attend la session de celle-ci.",
+            "An AI works alone on its own tasks and the free ones, in a separate copy of the folder, with this project's launch settings. A task entrusted to another AI waits for that AI's session."
+        );
+        // Steps entrusted to other AIs than the one starting wait for their own session:
+        // say so before starting, instead of letting it look like the whole project is
+        // launched.
+        match (blocked, launch_split(pr, &me)) {
+            (None, Some(split)) => {
+                ui.menu_button(label, |ui| {
+                    ui.set_max_width(320.0);
+                    match launch_split_ui(ui, &split, t) {
+                        Some(true) => asks.launch_all = true,
+                        Some(false) => asks.launch = true,
+                        None => {}
+                    }
+                })
+                .response
+                .on_hover_text(tip);
+            }
+            _ => {
+                let r = ui
+                    .add_enabled(blocked.is_none(), egui::Button::new(label))
+                    .on_disabled_hover_text(blocked.map_or("", LaunchBlock::why))
+                    .on_hover_text(tip);
+                if r.clicked() {
+                    asks.launch = true;
+                    ui.close();
+                }
+            }
+        }
+        // Why it is greyed out: said in the menu, not only on hover.
+        if let Some(why) = blocked
+            && launch_block_line(ui, why, t)
+        {
+            asks.add_step = true;
+            ui.close();
+        }
+        if ui
+            .button(crate::tr!("Réglages de lancement…", "Launch settings…"))
+            .on_hover_text(crate::tr!("L'IA, le modèle, le plafond, une consigne, le mode sans fin : gardés pour les prochaines sessions de ce projet.", "The AI, the model, the ceiling, a mission, endless mode: kept for this project's next sessions."))
+            .clicked()
+        {
+            asks.settings = true;
+            ui.close();
+        }
+    }
+    if !pr.read_only {
+        if any {
+            ui.separator();
+        }
+        any = true;
+        // Fill (again) the cards with the AI: after a warning, since it replaces them.
+        let ok = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();
+        let fill = crate::tr!("Remplir avec l'IA", "Fill in with the AI");
+        if filling || !ok {
+            ui.add_enabled(false, egui::Button::new(fill)).on_disabled_hover_text(if filling {
+                crate::tr!("L'IA remplit déjà le projet", "The AI is already filling in the project")
+            } else {
+                crate::tr!("Indiquez d'abord le dossier du projet", "Set the project's folder first")
+            });
+        } else {
+            ui.menu_button(fill, |ui| {
+                ui.set_max_width(300.0);
+                ui.label(RichText::new(crate::tr!("Tout faire remplir par l'IA ?", "Have the AI fill everything in?")).font(semibold(14.0)).color(t.text));
+                ui.add_space(2.0);
+                let has = !pr.summary.trim().is_empty() || pr.review.is_some();
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(if has {
+                            crate::tr!("L'état des lieux, le statut et le regard extérieur actuels seront remplacés. Les tâches ne sont pas touchées.", "The current state, status and outside view will be replaced. The tasks aren't touched.")
+                        } else {
+                            crate::tr!("L'IA lit le projet sans rien modifier et écrit l'état des lieux, le statut et un regard extérieur. Les tâches ne sont pas touchées.", "The AI reads the project without changing anything and writes the current state, the status and an outside view. The tasks aren't touched.")
+                        })
+                        .size(12.5)
+                        .color(if has { ORANGE } else { t.secondary }),
+                    )
+                    .wrap(),
+                );
+                // A model chosen in the settings: say who gets the project's summary.
+                if let Some(service) = cx.ai.fill_via {
+                    ui.add_space(2.0);
+                    ui.add(egui::Label::new(RichText::new(crate::trf!("Par {} : son serveur reçoit un résumé du dossier (Paramètres › IA).", "By {}: its server gets a summary of the folder (Settings › AI).", service)).size(12.5).color(t.secondary)).wrap());
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button(if has { crate::tr!("Remplacer", "Replace") } else { crate::tr!("Remplir", "Fill in") }).clicked() {
+                        super::ai_fill::request(ui.ctx(), super::ai_fill::AiReq::Fill { page_id: page_id.to_string(), folder: folder.clone(), prefer });
+                        ui.close();
+                    }
+                    if ui.button(crate::tr!("Annuler", "Cancel")).clicked() {
+                        ui.close();
+                    }
+                });
+            });
+        }
+        if offers_code_review(pr) && ui.button(crate::tr!("Relecture du code…", "Code review…")).clicked() {
+            *review = true;
+            ui.close();
+        }
+        // The folder's name only (the full path shows under the pointer).
+        let name = if folder.is_empty() {
+            crate::tr!("Pas de dossier", "No folder").to_string()
+        } else {
+            short_folder(&folder)
+        };
+        if ui
+            .button(crate::trf!("Dossier : {name}…", "Folder: {name}…"))
+            .on_hover_text(format!("{}\n{}", tilde(&folder), crate::tr!("Cliquer pour modifier le dossier", "Click to change the folder")))
+            .clicked()
+        {
+            if !flag(ui, ("edit-folder", page_id)) {
+                toggle_flag(ui, ("edit-folder", page_id));
+            }
+            ui.close();
+        }
+    } else if !folder.is_empty() {
+        any = true;
+        ui.label(RichText::new(format!("📁 {}", tilde(&folder))).size(12.5).color(t.tertiary));
+    }
+    // Where the project stands, in small: its steps, its last activity, its tokens.
+    if any {
+        ui.separator();
+    }
+    let (done, total) = pr.progress();
+    let (last, _, tokens) = activity(pr, 0, live);
+    let mut stands = crate::trf!("{done}/{total} tâches · {}", "{done}/{total} tasks · {}", relative_time(last));
+    if tokens > 0 && pr.has_module(Module::Budget) {
+        stands.push_str(&crate::trf!(" · {} tokens", " · {} tokens", human_tokens(tokens)));
+    }
+    ui.label(RichText::new(stands).size(12.0).color(t.tertiary));
+    // The team, live: whose AI is working (who is here shows at the top of the page).
+    let working: Vec<&str> = cx.peers.iter().filter(|(_, ai)| *ai).map(|(n, _)| n.as_str()).collect();
+    if !working.is_empty() {
+        ui.label(RichText::new(crate::trf!("IA au travail chez {}", "AI at work at {}", working.join(", "))).size(12.0).color(GREEN));
+    }
 }
 
 /// The content of a live block of the project's page: the card it stands for. Returns
@@ -2162,17 +2203,21 @@ fn offers_code_review(pr: &Project) -> bool {
     !pr.read_only && pr.has_module(Module::Git) && crate::verify::detected_tests(&pr.folder)
 }
 
-/// « Relecture du code »: says what the review is and what the code measures, without AI.
-/// Nothing is started from it yet.
-fn code_review_button(
-    ui: &mut egui::Ui,
+/// « Relecture du code », under `anchor` (the head's « … » button), opened with `open`:
+/// says what the review is and what the code measures, without AI.
+fn code_review_popup(
+    anchor: &egui::Response,
+    open: bool,
     t: &Tone,
     folder: &str,
     steps: (&mut super::ai_fill::AiJobs, &str, &[String]),
 ) {
-    let r = super::style::secondary(ui, crate::tr!("Relecture du code", "Code review"));
     // A click inside, such as on the scroll bar, must not close it.
-    let popup = egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let popup = egui::Popup::from_response(anchor)
+        .id(anchor.id.with("code-review"))
+        .kind(egui::PopupKind::Menu)
+        .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     popup.show(|ui| {
         ui.set_width(380.0);
         ui.label(
@@ -2921,11 +2966,11 @@ fn step_launch_block(
     }
 }
 
-/// The reason under the greyed button, on its side of the page; when a step is what is
+/// The reason under the greyed button, in the head's « … » menu; when a step is what is
 /// missing, with the way to add one. True when that is asked.
 fn launch_block_line(ui: &mut egui::Ui, block: LaunchBlock, t: &Tone) -> bool {
     let mut add = false;
-    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.add(egui::Label::new(RichText::new(block.why()).size(12.5).color(t.secondary)).wrap());
         if matches!(block, LaunchBlock::NoStep | LaunchBlock::AllDone) {
             add = link(ui, crate::tr!("+ Ajouter une tâche", "+ Add a task"));
@@ -3310,7 +3355,7 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
         }
         if pr.summary.trim().is_empty() {
             if !cx.ai.filling(page_id) {
-                ui.label(RichText::new(crate::tr!("Pas encore écrit. Cliquez sur « Remplir avec l'IA » en haut, ou demandez à votre IA : « fais l'état des lieux de ce projet dans le tableau de bord ».", "Not written yet. Click « Fill in with the AI » at the top, or ask your AI: « write the current state of this project in the dashboard ».")).color(t.tertiary).italics());
+                ui.label(RichText::new(crate::tr!("Pas encore écrit. Choisissez « Remplir avec l'IA » dans le menu « … » en haut, ou demandez à votre IA : « fais l'état des lieux de ce projet dans le tableau de bord ».", "Not written yet. Pick « Fill in with the AI » in the « … » menu at the top, or ask your AI: « write the current state of this project in the dashboard ».")).color(t.tertiary).italics());
             }
         } else {
             summary_text(ui, page_id, pr, folded_h, cx.ai.filling(page_id), t);
@@ -4185,6 +4230,60 @@ mod new_step_field_tests {
         h.get_by_label("+ Nouvelle page").click();
         h.run_steps(2);
         assert!(h.state().actions.iter().any(|a| matches!(a, Action::NewPage(Some(id)) if id == "p1")));
+    }
+
+    /// The head of a project's page holds its status, its folder's Git branch (a click opens
+    /// the branches to work on) and a « … » menu with the project's actions and where it
+    /// stands; none of these show on the page itself.
+    #[test]
+    fn the_head_holds_the_status_the_branch_and_a_menu() {
+        let dir = std::env::temp_dir().join(format!("orch-head-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-b", "tronc"]);
+        git(&["commit", "--allow-empty", "-m", "x"]);
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            cx.pr.code = Some(true);
+            project_panel(ui, cx);
+        });
+        h.state_mut().pr.folder = dir.to_string_lossy().into_owned();
+        // The branch is read in the background.
+        for _ in 0..200 {
+            h.run();
+            if h.query_by_label("tronc").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        h.get_by_label("tronc");
+        h.get_by_label("Statut");
+        for gone in ["▶  Lancer une IA", "Remplir avec l'IA", "Réglages de lancement…"] {
+            assert!(h.query_by_label(gone).is_none(), "{gone}");
+        }
+        assert!(h.query_by_label_contains("tâches ·").is_none());
+        // (Its menu of branches marks the current one with « ✔ », a glyph the test fonts lack.)
+        h.get_by_label("Actions du projet").click();
+        h.run_steps(2);
+        h.get_by_label("▶  Lancer une IA");
+        h.get_by_label("Remplir avec l'IA");
+        h.get_by_label_contains("0/0 tâches ·");
+        let name = super::short_folder(&dir.to_string_lossy());
+        h.get_by_label(&format!("Dossier : {name}…"));
+        h.get_by_label("Réglages de lancement…").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::LaunchSettings(id) if id == "p1")));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The Lessons block lists the latest lessons of the « Leçons » page and opens it; without

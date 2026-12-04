@@ -93,8 +93,8 @@ pub(super) fn tour_stops() -> Vec<Stop> {
             place: Place::Project,
             title: crate::tr!("Lancer une IA", "Start an AI"),
             text: crate::tr!(
-                "Une IA avance seule sur les étapes ouvertes, dans une copie à part du dossier. « Réglages… » : l'IA (ou ✨ Automatique), le modèle, le plafond, une consigne.",
-                "An AI works alone on the open steps, in a separate copy of the folder. « Settings… »: the AI (or ✨ Automatic), the model, the ceiling, a mission."
+                "Dans le menu « … » du projet : une IA avance seule sur les étapes ouvertes, dans une copie à part du dossier. « Réglages de lancement… » : l'IA (ou ✨ Automatique), le modèle, le plafond, une consigne.",
+                "In the project's « … » menu: an AI works alone on the open steps, in a separate copy of the folder. « Launch settings… »: the AI (or ✨ Automatic), the model, the ceiling, a mission."
             ),
         },
         Stop {
