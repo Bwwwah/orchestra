@@ -80,6 +80,41 @@ pub enum BlockKind {
     Database,
     Divider,
     PageLink,
+    /// A live block: its content comes from Orchestra (the project's steps, its versions…),
+    /// drawn afresh each time, never from the block's text. `extra` holds its `LiveKind`'s
+    /// name. Not in `ALL`: it is not a text kind a line can be turned into.
+    Live,
+}
+
+/// What a live block (`BlockKind::Live`) shows. Stored by name in the block's `extra`, so
+/// a page written by a newer Orchestra keeps a block it doesn't know yet (`Block::live`
+/// gives None) instead of losing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveKind {
+    /// The project's steps.
+    Steps,
+}
+
+impl LiveKind {
+    pub const ALL: [LiveKind; 1] = [LiveKind::Steps];
+
+    /// The name stored in the block.
+    pub fn name(self) -> &'static str {
+        match self {
+            LiveKind::Steps => "steps",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<LiveKind> {
+        let s = s.trim();
+        LiveKind::ALL.into_iter().find(|k| k.name() == s)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LiveKind::Steps => crate::tr!("Étapes", "Steps"),
+        }
+    }
 }
 
 impl BlockKind {
@@ -118,6 +153,7 @@ impl BlockKind {
             BlockKind::Database => crate::tr!("Base de données", "Database"),
             BlockKind::Divider => crate::tr!("Séparateur", "Divider"),
             BlockKind::PageLink => "Page",
+            BlockKind::Live => crate::tr!("Bloc vivant", "Live block"),
         }
     }
 
@@ -139,6 +175,7 @@ impl BlockKind {
             BlockKind::Database => &["base", "database", "bdd"],
             BlockKind::Divider => &["separateur", "séparateur", "divider", "---"],
             BlockKind::PageLink => &["page", "souspage", "sous-page"],
+            BlockKind::Live => &[],
         }
     }
 
@@ -239,6 +276,22 @@ impl Block {
         let mut block = Self::new(BlockKind::Table, "");
         block.table = vec![vec![String::new(); 2]; 2];
         block
+    }
+
+    /// A live block showing `kind`.
+    #[allow(dead_code)] // Placed by the live blocks to come (project steps first).
+    pub fn new_live(kind: LiveKind) -> Self {
+        let mut block = Self::new(BlockKind::Live, "");
+        block.extra = kind.name().to_string();
+        block
+    }
+
+    /// What this live block shows: None for any other block, or a live block of a kind
+    /// this version of Orchestra doesn't know.
+    pub fn live(&self) -> Option<LiveKind> {
+        (self.kind == BlockKind::Live)
+            .then(|| LiveKind::from_name(&self.extra))
+            .flatten()
     }
 }
 

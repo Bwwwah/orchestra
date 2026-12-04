@@ -42,6 +42,7 @@ pub fn kind_icon(k: BlockKind) -> Icon {
         BlockKind::Database => Icon::Database,
         BlockKind::Divider => Icon::Divider,
         BlockKind::PageLink => Icon::Page,
+        BlockKind::Live => Icon::Sparkle,
     }
 }
 

@@ -2568,21 +2568,24 @@ fn blocks_view(
             }
             egui::Popup::menu(&handle).show(|ui| {
                 ui.set_min_width(200.0);
-                ui.label(
-                    RichText::new(crate::tr!("Transformer en", "Turn into"))
-                        .small()
-                        .color(t.secondary),
-                );
-                for k in BlockKind::ALL {
-                    if k == BlockKind::PageLink {
-                        continue;
+                // A live block's content is Orchestra's: it doesn't turn into a text line.
+                if b.kind != BlockKind::Live {
+                    ui.label(
+                        RichText::new(crate::tr!("Transformer en", "Turn into"))
+                            .small()
+                            .color(t.secondary),
+                    );
+                    for k in BlockKind::ALL {
+                        if k == BlockKind::PageLink {
+                            continue;
+                        }
+                        if ui.selectable_label(b.kind == k, k.label()).clicked() {
+                            b.kind = k;
+                            ui.close();
+                        }
                     }
-                    if ui.selectable_label(b.kind == k, k.label()).clicked() {
-                        b.kind = k;
-                        ui.close();
-                    }
+                    ui.separator();
                 }
-                ui.separator();
                 if ui.button(crate::tr!("Commenter", "Comment")).clicked() {
                     comments_ui::start(ui.ctx(), &page_id, &b.id);
                     ui.close();
@@ -2593,6 +2596,7 @@ fn blocks_view(
                         | BlockKind::Database
                         | BlockKind::Divider
                         | BlockKind::PageLink
+                        | BlockKind::Live
                 ) {
                     ui.separator();
                     ui.label(
@@ -2707,6 +2711,10 @@ fn blocks_view(
                     if resp.clicked() && !b.extra.is_empty() {
                         actions.push(Action::Open(b.extra.clone()));
                     }
+                    return;
+                }
+                BlockKind::Live => {
+                    live_block(ui, b, &t);
                     return;
                 }
                 BlockKind::Todo => todo_box(ui, &mut b.checked, &t),
@@ -3422,6 +3430,31 @@ fn apply_kind(
         }
         _ => {}
     }
+}
+
+/// A live block (`BlockKind::Live`): a frame with its name, its content coming from Orchestra
+/// rather than from the page's text.
+fn live_block(ui: &mut egui::Ui, b: &Block, t: &Tone) {
+    let title = match b.live() {
+        Some(k) => k.label().to_string(),
+        None => crate::tr!(
+            "Bloc vivant d'une version plus récente d'Orchestra",
+            "Live block from a newer version of Orchestra"
+        )
+        .to_string(),
+    };
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, t.border))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                icons::paint(ui.painter(), r, icons::Icon::Sparkle, t.secondary);
+                ui.label(RichText::new(title).font(semibold(14.0)).color(t.text));
+            });
+        });
 }
 
 pub(crate) use crate::LockOrRecover;

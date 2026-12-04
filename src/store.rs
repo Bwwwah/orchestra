@@ -423,6 +423,7 @@ fn blocks_with_links(
                 Some((title, href)) => format!("[{title}]({href})"),
                 None => crate::tr!("Page supprimée", "Deleted page").to_string(),
             },
+            BlockKind::Live => live_label(b),
         };
         let pad = "  ".repeat(b.indent as usize);
         let line = line
@@ -705,6 +706,15 @@ fn project_export(pr: &crate::project::Project, out: &mut String) {
     out.push_str("## Notes\n\n");
 }
 
+/// A live block in Markdown: its name in italics, its content being Orchestra's and not the
+/// page's.
+fn live_label(b: &Block) -> String {
+    match b.live() {
+        Some(k) => format!("_{} : {}_", crate::tr!("Bloc vivant", "Live block"), k.label()),
+        None => format!("_{}_", crate::tr!("Bloc vivant", "Live block")),
+    }
+}
+
 fn table_to_markdown(rows: &[Vec<String>]) -> String {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     if columns == 0 {
@@ -784,7 +794,7 @@ fn indented(mut b: Block, indent: u8) -> Block {
 }
 
 /// Turn raw Markdown left in a page's blocks (tables written line by line, `**` headings,
-/// pasted lists…) back into proper blocks. Sub-page links are kept as they are.
+/// pasted lists…) back into proper blocks. Sub-page links and live blocks are kept as they are.
 /// Returns how many blocks the page has afterwards.
 pub fn reformat_page(page: &mut Page) -> usize {
     let t = crate::model::now_ms();
@@ -826,7 +836,7 @@ pub fn reformat_page(page: &mut Page) -> usize {
         );
     };
     for b in old.iter().cloned() {
-        if b.kind == BlockKind::PageLink {
+        if matches!(b.kind, BlockKind::PageLink | BlockKind::Live) {
             flush(&mut run, &mut out);
             out.push(b);
         } else {
@@ -1039,6 +1049,46 @@ mod tests {
         assert_eq!(p.blocks[0].kind, BlockKind::Table);
         assert_eq!(p.blocks[0].table, [["A", "B"], ["1", "2"]]);
         assert_eq!(p.deleted_blocks.len(), 4);
+    }
+
+    #[test]
+    fn live_block_keeps_its_kind_through_saving() {
+        use crate::model::LiveKind;
+        let b = Block::new_live(LiveKind::Steps);
+        let json = serde_json::to_string(&b).unwrap();
+        assert!(json.contains("\"kind\":\"live\""));
+        let back: Block = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.kind, BlockKind::Live);
+        assert_eq!(back.live(), Some(LiveKind::Steps));
+        // A kind from a newer Orchestra: kept by name, shown as unknown.
+        let newer = json.replace("\"steps\"", "\"later\"");
+        let back: Block = serde_json::from_str(&newer).unwrap();
+        assert_eq!(back.live(), None);
+        assert_eq!(back.extra, "later");
+        assert!(serde_json::to_string(&back).unwrap().contains("\"later\""));
+        // Only a live block has a live kind.
+        let mut text = Block::new(BlockKind::Paragraph, "");
+        text.extra = "steps".into();
+        assert_eq!(text.live(), None);
+    }
+
+    #[test]
+    fn live_block_exports_its_name_and_survives_reformat() {
+        use crate::model::LiveKind;
+        let live = Block::new_live(LiveKind::Steps);
+        let md = blocks_to_markdown(std::slice::from_ref(&live), &|_| None);
+        assert!(md.contains(LiveKind::Steps.label()), "{md}");
+        let mut p = Page::new("x", None);
+        p.blocks = vec![
+            Block::new(BlockKind::Paragraph, "- un"),
+            live.clone(),
+            Block::new(BlockKind::Paragraph, "- deux"),
+        ];
+        reformat_page(&mut p);
+        assert_eq!(p.blocks.len(), 3);
+        assert_eq!(p.blocks[1].id, live.id);
+        assert_eq!(p.blocks[1].live(), Some(LiveKind::Steps));
+        assert!(!p.deleted_blocks.contains_key(&live.id));
     }
 
     #[test]
