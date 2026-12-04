@@ -71,6 +71,9 @@ enum Action {
     PageVersions(String),
     /// « Gérer les membres… » on a team project's page: the space's administration window.
     ManageMembers,
+    /// « Ouvrir la discussion » in a project's Activity block: the side panel, on the team's
+    /// discussion.
+    OpenDiscussion,
 }
 
 pub struct NotesApp {
@@ -1083,6 +1086,10 @@ impl NotesApp {
                     self.admin_open = true;
                     self.send_admin(crate::team::AdminOp::List);
                 }
+                Action::OpenDiscussion => {
+                    self.side_open = true;
+                    self.side_tab = 0;
+                }
                 Action::LocalCopy(id) => {
                     if let Some(n) = self.ws.local_copy(&id) {
                         self.info(crate::tr!("Copie locale créée : elle reste privée et ne suit plus le projet partagé.", "Local copy created: it stays private and no longer follows the shared project."));
@@ -1217,6 +1224,15 @@ impl NotesApp {
                 .collect()
         } else {
             vec![]
+        };
+        // Its latest reports and its team discussion, for its Activity block.
+        let (reports, chat) = if project_page {
+            let mut chat: Vec<crate::model::ChatMsg> =
+                self.ws.chat.values().filter(|m| m.project == cur).cloned().collect();
+            chat.sort_by_key(|m| m.at);
+            (self.ws.project_reports(&cur, 4), chat)
+        } else {
+            (None, vec![])
         };
         let mut answered: Option<(String, String)> = None;
         let who = self.comment_author(ui.ctx(), &cur);
@@ -1438,6 +1454,8 @@ impl NotesApp {
                                 questions: &questions,
                                 answered: &mut answered,
                                 in_page,
+                                reports: reports.clone(),
+                                chat: chat.clone(),
                             }
                         });
                         if let Some(cx) = cx.as_mut() {

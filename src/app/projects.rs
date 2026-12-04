@@ -620,6 +620,27 @@ pub(super) fn card(
     r.response.rect.height() - extra.max(0.0)
 }
 
+/// A card (`card`), or with `bare` its content alone, as a section of a larger card (the
+/// Activity block's): returns its natural height either way.
+fn card_or_bare(
+    ui: &mut egui::Ui,
+    t: &Tone,
+    extra: f32,
+    bare: bool,
+    add: impl FnOnce(&mut egui::Ui),
+) -> f32 {
+    if !bare {
+        return card(ui, t, extra, add);
+    }
+    ui.vertical(|ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    })
+    .response
+    .rect
+    .height()
+}
+
 /// A row's background that fades in under the pointer: call `hover_begin` before drawing
 /// the row, `hover_end` with its rect after.
 pub(super) fn hover_begin(ui: &egui::Ui) -> egui::layers::ShapeIdx {
@@ -1262,6 +1283,11 @@ pub(super) struct Cx<'a> {
     /// The cards the page shows in its live blocks (`live_card`): not drawn in the tabs
     /// above then (no « Tâches » tab for the steps, no state of play in the overview).
     pub in_page: Vec<crate::model::LiveKind>,
+    /// The project's folder in "Rapports des IA" and its latest reports (page id, title,
+    /// day), newest first, for the Activity block (`Workspace::project_reports`).
+    pub reports: Option<(String, Vec<(String, String, String)>)>,
+    /// The team's discussion on the project, oldest first, for the Activity block.
+    pub chat: Vec<crate::model::ChatMsg>,
 }
 
 /// An autonomous session that is over, as a task's history lists it.
@@ -1367,6 +1393,9 @@ enum CardKind {
     /// Starting a session (once the project has a folder), apart from the sessions' list.
     NewSession,
     Sessions,
+    /// The AIs' questions, starting a session, the sessions, the reports and the team's
+    /// discussion, in one card (the Activity live block).
+    Activity,
     Pages,
     Versions,
     /// Known vulnerabilities of the dependencies (code projects).
@@ -1381,7 +1410,11 @@ fn draw(ui: &mut egui::Ui, cx: &mut Cx, k: CardKind, extra: f32) -> f32 {
     let order = match k {
         CardKind::Summary(_) => 0.0,
         CardKind::Steps | CardKind::Questions => 1.0,
-        CardKind::NewSession | CardKind::Sessions | CardKind::Pages | CardKind::Members => 2.0,
+        CardKind::NewSession
+        | CardKind::Sessions
+        | CardKind::Activity
+        | CardKind::Pages
+        | CardKind::Members => 2.0,
         CardKind::Versions | CardKind::Watch => 3.0,
     };
     let t0: f64 = ui
@@ -1430,10 +1463,11 @@ fn draw_card(ui: &mut egui::Ui, cx: &mut Cx, k: CardKind, extra: f32) -> f32 {
     match k {
         CardKind::Summary(h) => summary_card(ui, cx, h, extra),
         CardKind::Steps => steps_card(ui, cx, extra),
-        CardKind::NewSession => new_session_card(ui, cx, extra),
-        CardKind::Sessions => sessions_card(ui, cx, extra),
+        CardKind::NewSession => new_session_card(ui, cx, extra, false),
+        CardKind::Sessions => sessions_card(ui, cx, extra, false),
+        CardKind::Activity => activity_card(ui, cx, extra),
         CardKind::Pages => pages_card(ui, cx, extra),
-        CardKind::Questions => questions_card(ui, cx, extra),
+        CardKind::Questions => questions_card(ui, cx, extra, false),
         CardKind::Members => {
             let (h, manage) =
                 super::members_ui::members_card(ui, &cx.pr.members, &cx.team, cx.t, extra);
@@ -1465,6 +1499,7 @@ fn card_key(page_id: &str, k: CardKind) -> egui::Id {
         CardKind::Steps => "steps",
         CardKind::NewSession => "new-session",
         CardKind::Sessions => "sessions",
+        CardKind::Activity => "activity",
         CardKind::Pages => "pages",
         CardKind::Versions => "versions",
         CardKind::Watch => "watch",
@@ -1481,6 +1516,7 @@ fn card_key_name(k: CardKind) -> &'static str {
         CardKind::Steps => "card:steps",
         CardKind::NewSession => "card:new-session",
         CardKind::Sessions => "card:sessions",
+        CardKind::Activity => "card:activity",
         CardKind::Pages => "card:pages",
         CardKind::Versions => "card:versions",
         CardKind::Watch => "card:watch",
@@ -1785,6 +1821,13 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     if cx.in_page.contains(&crate::model::LiveKind::Steps) {
         tabs.retain(|t| *t != ProjectTab::Steps);
     }
+    // The overview's cards all in live blocks of the page: no overview tab. Its place (the
+    // tab open by default) then means none open: nothing is drawn under the tabs, and a
+    // click on the open one closes it.
+    let no_overview = overview_in_page(&cx.in_page);
+    if no_overview {
+        tabs.retain(|t| *t != ProjectTab::Overview);
+    }
     let tab_key = egui::Id::unique(("project-tab", cx.page_id));
     let mut tab: ProjectTab = ui.ctx().data(|d| d.get_temp(tab_key)).unwrap_or_default();
     // A tour pointing at a card shows its tab.
@@ -1804,7 +1847,11 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     }
     let tabs_top = ui.cursor().min;
     if let Some(t2) = tab_bar(ui, &tabs, tab, cx.t) {
-        tab = t2;
+        tab = if no_overview && t2 == tab {
+            ProjectTab::Overview
+        } else {
+            t2
+        };
     }
     super::tutorial::mark(
         ui,
@@ -1818,25 +1865,29 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     ui.add_space(14.0);
     let gap = 16.0;
     use CardKind::*;
+    // The cards shown in live blocks of the page aren't drawn here too.
+    let activity_in_page = cx.in_page.contains(&crate::model::LiveKind::Activity);
     match tab {
+        ProjectTab::Overview if no_overview => {}
         ProjectTab::Overview => {
             // The AIs' questions, when there are some, come first: they wait for the person.
-            if !cx.questions.is_empty() {
+            if !cx.questions.is_empty() && !activity_in_page {
                 columns(ui, cx, &[vec![Questions]], gap);
                 ui.add_space(gap);
             }
-            // The state of play shown in a live block of the page isn't drawn here too.
             if !cx.in_page.contains(&crate::model::LiveKind::Summary) {
                 columns(ui, cx, &[vec![Summary(380.0)]], gap);
                 ui.add_space(gap);
             }
             // The activity: starting a session, and those that ran here.
-            let mut act = vec![];
-            if !cx.pr.folder.trim().is_empty() && cx.pr.has_module(Module::Terminal) {
-                act.push(NewSession);
+            if !activity_in_page {
+                let mut act = vec![];
+                if !cx.pr.folder.trim().is_empty() && cx.pr.has_module(Module::Terminal) {
+                    act.push(NewSession);
+                }
+                act.push(Sessions);
+                columns(ui, cx, &[act], gap);
             }
-            act.push(Sessions);
-            columns(ui, cx, &[act], gap);
         }
         ProjectTab::Steps => {
             columns(ui, cx, &[vec![Steps]], gap);
@@ -1866,6 +1917,7 @@ pub(super) fn live_card(ui: &mut egui::Ui, cx: &mut Cx, kind: crate::model::Live
         // Folded to the same height as in the overview.
         LiveKind::Summary => CardKind::Summary(380.0),
         LiveKind::Steps => CardKind::Steps,
+        LiveKind::Activity => CardKind::Activity,
     };
     ui.vertical(|ui| {
         // As in a column of cards (`columns`).
@@ -1874,6 +1926,136 @@ pub(super) fn live_card(ui: &mut egui::Ui, cx: &mut Cx, kind: crate::model::Live
         draw(ui, cx, card, 0.0);
     });
     true
+}
+
+/// Whether the cards of the overview tab are all in live blocks of the page (the state of
+/// play and the activity): the tab has nothing left to show then.
+fn overview_in_page(in_page: &[crate::model::LiveKind]) -> bool {
+    use crate::model::LiveKind;
+    in_page.contains(&LiveKind::Summary) && in_page.contains(&LiveKind::Activity)
+}
+
+/// The Activity live block: what happens on the project, in one card. The AIs' questions
+/// first when some wait, then starting a session, the sessions, the latest reports and the
+/// team's discussion.
+fn activity_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
+    let t = cx.t;
+    card(ui, t, extra, |ui| {
+        if !cx.questions.is_empty() {
+            questions_card(ui, cx, 0.0, true);
+            card_rule(ui, t);
+            ui.add_space(4.0);
+        }
+        if !cx.pr.folder.trim().is_empty() && cx.pr.has_module(Module::Terminal) {
+            new_session_card(ui, cx, 0.0, true);
+            card_rule(ui, t);
+            ui.add_space(4.0);
+        }
+        // The tour presents the sessions here when they are in this block.
+        let top = ui.cursor().min;
+        sessions_card(ui, cx, 0.0, true);
+        let w = ui.available_width();
+        super::tutorial::mark(
+            ui,
+            "card:sessions",
+            egui::Rect::from_min_max(top, egui::pos2(top.x + w, ui.cursor().min.y)),
+        );
+        card_rule(ui, t);
+        ui.add_space(4.0);
+        reports_section(ui, cx);
+        card_rule(ui, t);
+        ui.add_space(4.0);
+        discussion_section(ui, cx);
+    })
+}
+
+/// The project's latest reports (« Rapports des IA › <project> »), each opening its page.
+fn reports_section(ui: &mut egui::Ui, cx: &mut Cx) {
+    let t = cx.t;
+    let (shelf, reports) = match &cx.reports {
+        Some((shelf, r)) => (Some(shelf.clone()), r.clone()),
+        None => (None, vec![]),
+    };
+    card_title(ui, crate::tr!("RAPPORTS", "REPORTS"), "", t);
+    if reports.is_empty() {
+        ui.label(
+            RichText::new(crate::tr!(
+                "Pas encore de rapport : chaque session autonome en écrit un à la fin.",
+                "No report yet: each autonomous session writes one when it ends."
+            ))
+            .color(t.tertiary)
+            .italics(),
+        );
+    }
+    for (id, title, day) in &reports {
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 90.0).max(80.0);
+            let r = ui
+                .scope(|ui| {
+                    ui.set_max_width(w);
+                    ui.add(
+                        egui::Label::new(RichText::new(title).size(TEXT).color(t.text))
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                })
+                .inner
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if r.clicked() {
+                cx.actions.push(Action::Open(id.clone()));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(day).size(12.0).color(t.tertiary));
+            });
+        });
+        ui.add_space(2.0);
+    }
+    if let Some(shelf) = shelf
+        && !reports.is_empty()
+    {
+        ui.add_space(4.0);
+        if link(ui, crate::tr!("Tous les rapports", "All the reports")) {
+            cx.actions.push(Action::Open(shelf));
+        }
+    }
+}
+
+/// The team's latest messages on the project, and a link to the side panel to write.
+fn discussion_section(ui: &mut egui::Ui, cx: &mut Cx) {
+    let t = cx.t;
+    let n = cx.chat.len();
+    card_title(
+        ui,
+        crate::tr!("DISCUSSION", "DISCUSSION"),
+        &if n > 0 { n.to_string() } else { String::new() },
+        t,
+    );
+    if n == 0 {
+        ui.label(
+            RichText::new(crate::tr!("Pas encore de message.", "No message yet."))
+                .color(t.tertiary)
+                .italics(),
+        );
+    }
+    for m in cx.chat.iter().skip(n.saturating_sub(3)) {
+        let name = m.author_name(&cx.pr.members);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(name).font(semibold(13.0)).color(t.text));
+            ui.label(RichText::new(relative_time(m.at)).size(11.5).color(t.tertiary));
+        });
+        let first = m.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+        ui.add(egui::Label::new(RichText::new(first).size(13.5).color(t.secondary)).truncate());
+        ui.add_space(4.0);
+    }
+    ui.add_space(2.0);
+    let label = if n == 0 {
+        crate::tr!("Écrire à l'équipe", "Write to the team")
+    } else {
+        crate::tr!("Ouvrir la discussion", "Open the discussion")
+    };
+    if link(ui, label) {
+        cx.actions.push(Action::OpenDiscussion);
+    }
 }
 
 /// Whether the project's page has « Relecture du code »: the Git module is on and the
@@ -2984,11 +3166,12 @@ fn tab_bar(
 
 /// The questions the AIs asked about this project (ask_human) and the person's answers:
 /// those waiting first, answerable right here, as on the Orchestration page.
-fn questions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
+/// `bare`: without its card, as a section of the Activity block.
+fn questions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 {
     let t = cx.t;
     let msgs: Vec<&crate::model::InboxMsg> = cx.questions.iter().collect();
     let mut sent = None;
-    let h = card(ui, t, extra, |ui| {
+    let h = card_or_bare(ui, t, extra, bare, |ui| {
         card_title(
             ui,
             crate::tr!("QUESTIONS DES IA", "THE AIS' QUESTIONS"),
@@ -3765,6 +3948,55 @@ mod new_step_field_tests {
         h.get_by_label("Vue d'ensemble");
     }
 
+    /// The Activity block holds the sessions, the reports and the discussion; with the
+    /// state of play also in the page, the overview tab goes, and its cards aren't drawn twice.
+    #[test]
+    fn the_activity_block_gathers_sessions_reports_and_discussion() {
+        use crate::model::LiveKind;
+        let mut h = harness(|ui, cx| {
+            cx.in_page = vec![LiveKind::Summary, LiveKind::Activity];
+            project_panel(ui, cx);
+            assert!(live_card(ui, cx, LiveKind::Activity));
+        });
+        let s = h.state_mut();
+        s.reports = Some((
+            "shelf".into(),
+            vec![("r1".into(), "Projet · 14:05".into(), "2026-12-03".into())],
+        ));
+        s.chat = vec![crate::model::ChatMsg {
+            id: "m1".into(),
+            project: "p1".into(),
+            author: "Alice".into(),
+            author_id: String::new(),
+            text: "On livre vendredi ?\nDétails plus bas.".into(),
+            at: crate::model::now_ms(),
+        }];
+        h.run_steps(5);
+        assert_eq!(h.query_all_by_label("SESSIONS IA").count(), 1);
+        h.get_by_label("RAPPORTS");
+        h.get_by_label("DISCUSSION");
+        h.get_by_label("On livre vendredi ?");
+        assert!(h.query_by_label("Vue d'ensemble").is_none());
+        // (run_steps: the panel's header has a list without a name for the check of `run`.)
+        h.get_by_label("Projet · 14:05").click();
+        h.run_steps(2);
+        h.get_by_label_contains("Ouvrir la discussion").click();
+        h.run_steps(2);
+        let acts = &h.state().actions;
+        assert!(acts.iter().any(|a| matches!(a, Action::Open(id) if id == "r1")));
+        assert!(acts.iter().any(|a| matches!(a, Action::OpenDiscussion)));
+        // The activity alone in the page: the overview stays, for the state of play, but
+        // without the sessions.
+        let mut h = harness(|ui, cx| {
+            cx.in_page = vec![LiveKind::Activity];
+            project_panel(ui, cx);
+        });
+        h.run_steps(5);
+        h.get_by_label("Vue d'ensemble");
+        h.get_by_label("ÉTAT DES LIEUX");
+        assert!(h.query_by_label("SESSIONS IA").is_none());
+    }
+
     /// The decisions sit folded under the state of play, even when it is not written yet;
     /// unfolded, they read newest first, with date, member and AI.
     #[test]
@@ -4284,6 +4516,8 @@ mod new_step_field_tests {
         sessions: Vec<StepSession>,
         runs: Vec<StepRun>,
         answered: Option<(String, String)>,
+        reports: Option<(String, Vec<(String, String, String)>)>,
+        chat: Vec<crate::model::ChatMsg>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
     }
@@ -4325,6 +4559,8 @@ mod new_step_field_tests {
                     answered: &mut s.answered,
                     team: Default::default(),
                     in_page: vec![],
+                    reports: s.reports.clone(),
+                    chat: s.chat.clone(),
                 };
                 draw(ui, &mut cx);
             },
@@ -4824,9 +5060,10 @@ fn ai_steps(
 /// Start a new AI session in the project's folder, in the built-in terminal: its AI and
 /// model, then « Ouvrir ». A card of its own, apart from the sessions' list (`sessions_card`);
 /// shown only once the project has a folder.
-fn new_session_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
+/// `bare`: without its card, as a section of the Activity block.
+fn new_session_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 {
     let (page_id, pr, t) = (cx.page_id, &*cx.pr, cx.t);
-    card(ui, t, extra, |ui| {
+    card_or_bare(ui, t, extra, bare, |ui| {
         card_title(ui, crate::tr!("NOUVELLE SESSION", "NEW SESSION"), "", t);
         {
             ui.horizontal_wrapped(|ui| {
@@ -4995,13 +5232,14 @@ fn other_session_row(ui: &mut egui::Ui, s: &crate::project::SessionRef, t: &Tone
     ui.add_space(4.0);
 }
 
-fn sessions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
+/// `bare`: without its card, as a section of the Activity block.
+fn sessions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 {
     let (page_id, pr, t, live) = (cx.page_id, &*cx.pr, cx.t, cx.live);
     let modules = pr.modules();
     // ---- Sessions: live ones read from disk, plus those an AI linked itself.
     let mut msg = None;
     let mut clear = false;
-    let h = card(ui, t, extra, |ui| {
+    let h = card_or_bare(ui, t, extra, bare, |ui| {
         let others: Vec<&crate::project::SessionRef> = pr
             .sessions
             .iter()

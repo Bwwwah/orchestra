@@ -1079,14 +1079,16 @@ mod tests {
         let id = ws.create_project("P", "");
         let p = ws.page_mut(&id).unwrap();
         assert!(p.seed_live_blocks());
-        // The state of play, then the steps, at the top of the text.
+        // The state of play, then the steps, then the activity, at the top of the text.
         assert_eq!(p.blocks[0].live(), Some(LiveKind::Summary));
         assert_eq!(p.blocks[0].id, p.live_block_id(LiveKind::Summary));
         assert_eq!(p.blocks[1].live(), Some(LiveKind::Steps));
         assert_eq!(p.blocks[1].id, format!("steps-{id}"));
+        assert_eq!(p.blocks[2].live(), Some(LiveKind::Activity));
+        assert_eq!(p.blocks[2].id, format!("activity-{id}"));
         // Already there: not added again.
         assert!(!p.seed_live_blocks());
-        assert_eq!(p.blocks.len(), 3);
+        assert_eq!(p.blocks.len(), 4);
         // Deleted by the person: not put back.
         let b = p.blocks.remove(1);
         p.deleted_blocks.insert(b.id, 1);
@@ -1110,11 +1112,40 @@ mod tests {
         let mut steps = Block::new_live(LiveKind::Steps);
         steps.id = p.live_block_id(LiveKind::Steps);
         p.blocks.push(steps);
-        // The steps under the text: the state of play goes at the top, the steps stay.
+        // The steps under the text: the state of play goes at the top, the steps stay, and
+        // the activity comes right under them.
         assert!(p.seed_live_blocks());
         assert_eq!(p.blocks[0].live(), Some(LiveKind::Summary));
-        assert_eq!(p.blocks.last().unwrap().live(), Some(LiveKind::Steps));
-        assert_eq!(p.blocks.iter().filter(|b| b.kind == BlockKind::Live).count(), 2);
+        let n = p.blocks.len();
+        assert_eq!(p.blocks[n - 2].live(), Some(LiveKind::Steps));
+        assert_eq!(p.blocks[n - 1].live(), Some(LiveKind::Activity));
+        assert_eq!(p.blocks.iter().filter(|b| b.kind == BlockKind::Live).count(), 3);
+    }
+
+    /// A project's reports are read from its folder of "Rapports des IA", newest day first,
+    /// without creating anything when there are none.
+    #[test]
+    fn a_project_reads_its_latest_reports() {
+        let mut ws = Workspace::default();
+        let id = ws.create_project("Site", "");
+        assert!(ws.project_reports(&id, 4).is_none());
+        let pages = ws.pages.len();
+        assert!(ws.project_reports(&id, 4).is_none());
+        assert_eq!(ws.pages.len(), pages);
+        let old = ws.report_day(Some(&id), "2026-12-01");
+        ws.create_page("Site · 09:00", Some(old));
+        let new = ws.report_day(Some(&id), "2026-12-03");
+        ws.create_page("Site · 14:05", Some(new));
+        // Another project's reports stay out.
+        let other = ws.create_project("Autre", "");
+        let elsewhere = ws.report_day(Some(&other), "2026-12-04");
+        ws.create_page("Autre · 10:00", Some(elsewhere));
+        let (shelf, reports) = ws.project_reports(&id, 4).unwrap();
+        assert_eq!(shelf, ws.report_shelf(Some(&id)));
+        let titles: Vec<(&str, &str)> =
+            reports.iter().map(|(_, t, d)| (t.as_str(), d.as_str())).collect();
+        assert_eq!(titles, [("Site · 14:05", "2026-12-03"), ("Site · 09:00", "2026-12-01")]);
+        assert_eq!(ws.project_reports(&id, 1).unwrap().1.len(), 1);
     }
 
     #[test]

@@ -95,20 +95,24 @@ pub enum LiveKind {
     Summary,
     /// The project's steps.
     Steps,
+    /// What happens on the project: the AIs' questions, their sessions and reports, and the
+    /// team's discussion.
+    Activity,
 }
 
 impl LiveKind {
-    pub const ALL: [LiveKind; 2] = [LiveKind::Summary, LiveKind::Steps];
+    pub const ALL: [LiveKind; 3] = [LiveKind::Summary, LiveKind::Steps, LiveKind::Activity];
 
     /// Those Orchestra puts on a project page by itself (`Page::seed_live_blocks`), in the
     /// order they come at the top of its text.
-    pub const SEEDED: [LiveKind; 2] = [LiveKind::Summary, LiveKind::Steps];
+    pub const SEEDED: [LiveKind; 3] = [LiveKind::Summary, LiveKind::Steps, LiveKind::Activity];
 
     /// The name stored in the block.
     pub fn name(self) -> &'static str {
         match self {
             LiveKind::Summary => "summary",
             LiveKind::Steps => "steps",
+            LiveKind::Activity => "activity",
         }
     }
 
@@ -121,6 +125,7 @@ impl LiveKind {
         match self {
             LiveKind::Summary => crate::tr!("État des lieux", "Current state"),
             LiveKind::Steps => crate::tr!("Étapes", "Steps"),
+            LiveKind::Activity => crate::tr!("Activité", "Activity"),
         }
     }
 }
@@ -2497,6 +2502,45 @@ Cmd/Ctrl+P or K to search all pages.").into();
             }
             None => self.child_titled(&root, daily_shelf_title(), "🗓"),
         }
+    }
+
+    /// The folder of "Rapports des IA" holding the reports of `project`, and its latest
+    /// `n` reports, newest first: (page id, title, day). None when it has none yet. Reads
+    /// only: unlike `report_shelf`, nothing is created.
+    pub fn project_reports(
+        &self,
+        project: &str,
+        n: usize,
+    ) -> Option<(String, Vec<(String, String, String)>)> {
+        let root = self.settings.orch.reports_page.as_str();
+        if root.is_empty() || self.page(root).is_none_or(|p| p.trashed) {
+            return None;
+        }
+        let title = self.page(project)?.display_title();
+        let shelf = self
+            .children(Some(root))
+            .into_iter()
+            .find(|p| p.title == title && !is_report_day(&p.title))?
+            .id
+            .clone();
+        let mut days: Vec<&Page> = self
+            .children(Some(&shelf))
+            .into_iter()
+            .filter(|p| is_report_day(&p.title))
+            .collect();
+        days.sort_by(|a, b| b.title.cmp(&a.title));
+        let mut out = vec![];
+        for day in days {
+            let mut reports = self.children(Some(&day.id));
+            reports.sort_by(|a, b| b.created.cmp(&a.created));
+            for r in reports {
+                if out.len() == n {
+                    break;
+                }
+                out.push((r.id.clone(), r.display_title(), day.title.clone()));
+            }
+        }
+        Some((shelf, out))
     }
 
     /// The page of `day` in the folder of `project` (None: the daily summaries), created
