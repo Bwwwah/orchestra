@@ -532,6 +532,26 @@ impl Database {
     }
 }
 
+/// The blocks of a page, leaving out the ones this version can't read (a kind of block
+/// added by a newer or another version, for instance) rather than failing the whole page,
+/// which would make the whole workspace unreadable and open an empty one instead.
+fn lenient_blocks<'de, D>(de: D) -> Result<Vec<Block>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Vec::<serde_json::Value>::deserialize(de)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| match Block::deserialize(&v) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                eprintln!("orchestra: block left out, unreadable by this version ({e}): {v}");
+                None
+            }
+        })
+        .collect())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Page {
     pub id: String,
@@ -540,7 +560,7 @@ pub struct Page {
     pub icon: String,
     #[serde(default)]
     pub parent: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_blocks")]
     pub blocks: Vec<Block>,
     #[serde(default)]
     pub database: Option<Database>,
@@ -2054,6 +2074,29 @@ impl Page {
         );
         self.touch();
         Some(id)
+    }
+}
+
+#[cfg(test)]
+mod lenient_block_tests {
+    use super::{BlockKind, Workspace};
+
+    /// A block of a kind this version doesn't know (written by another version) is left
+    /// out: the rest of the page and of the workspace still opens.
+    #[test]
+    fn an_unknown_kind_of_block_leaves_the_workspace_readable() {
+        let json = r#"{"pages": [{"id": "p1", "title": "Projet", "created": 1, "updated": 1,
+            "blocks": [
+                {"id": "a", "kind": "paragraph", "text": "gardé"},
+                {"id": "b", "kind": "bloc_d_une_version_future", "extra": "x"},
+                {"id": "c", "kind": "todo", "text": "gardé aussi", "checked": true}
+            ]}]}"#;
+        let ws: Workspace = serde_json::from_str(json).unwrap();
+        let blocks = &ws.pages[0].blocks;
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].text, "gardé");
+        assert_eq!(blocks[1].kind, BlockKind::Todo);
+        assert!(blocks[1].checked);
     }
 }
 
