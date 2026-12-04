@@ -1398,6 +1398,16 @@ impl NotesApp {
                         // cards stay in their tabs.
                         if !locked {
                             page.seed_live_blocks();
+                            // And its versions, when its folder is a Git repository (read
+                            // in the background, with the Versions card's own reading).
+                            if page.wants_versions_block()
+                                && let Some(pr) = page.project.as_ref()
+                            {
+                                let folder = pr.folder.trim().to_string();
+                                if self.versions.is_repo(&folder, ui.ctx()) == Some(true) {
+                                    page.seed_versions_block();
+                                }
+                            }
                         }
                         let in_page: Vec<LiveKind> = if locked {
                             vec![]

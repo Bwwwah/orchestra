@@ -99,7 +99,8 @@ pub enum LiveKind {
     /// team's discussion.
     Activity,
     /// The project's Git versions, with all their actions (commit, push, branches,
-    /// releases…). Not seeded: it only makes sense when the folder is a Git repository.
+    /// releases…). Not in `SEEDED`: it is only put on the page when the folder is a Git
+    /// repository (`Page::seed_versions_block`).
     Versions,
 }
 
@@ -1795,6 +1796,36 @@ impl Page {
             added = true;
         }
         added
+    }
+
+    /// Whether the project's versions block may be put on the page: a project page without
+    /// one, from which the person didn't delete it. Whether its folder is a Git repository
+    /// is asked by the caller, only then (`seed_versions_block`).
+    pub fn wants_versions_block(&self) -> bool {
+        self.project.is_some()
+            && !self.has_live(LiveKind::Versions)
+            && !self
+                .deleted_blocks
+                .contains_key(&self.live_block_id(LiveKind::Versions))
+    }
+
+    /// Put the live block of the project's versions on the page, when its folder is a Git
+    /// repository (the caller knows): right under the blocks put there by themselves
+    /// (`seed_live_blocks`), or at the top of the text when there are none. Returns whether
+    /// it was added.
+    pub fn seed_versions_block(&mut self) -> bool {
+        if !self.wants_versions_block() {
+            return false;
+        }
+        let at = self
+            .blocks
+            .iter()
+            .rposition(|b| b.live().is_some_and(|k| LiveKind::SEEDED.contains(&k)))
+            .map_or(0, |i| i + 1);
+        let mut b = Block::new_live(LiveKind::Versions);
+        b.id = self.live_block_id(LiveKind::Versions);
+        self.blocks.insert(at, b);
+        true
     }
 
     /// The comment threads of the page, oldest first, without what was deleted. Those of a

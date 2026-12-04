@@ -1122,6 +1122,40 @@ mod tests {
         assert_eq!(p.blocks.iter().filter(|b| b.kind == BlockKind::Live).count(), 3);
     }
 
+    /// The versions block goes right under the blocks put there by themselves, once, and is
+    /// not put back once the person deleted it.
+    #[test]
+    fn the_versions_block_comes_under_the_seeded_ones() {
+        use crate::model::LiveKind;
+        let mut ws = Workspace::default();
+        let id = ws.create_project("P", "");
+        let p = ws.page_mut(&id).unwrap();
+        // No other live block: at the top of the text.
+        assert!(p.wants_versions_block());
+        assert!(p.seed_versions_block());
+        assert_eq!(p.blocks[0].live(), Some(LiveKind::Versions));
+        assert_eq!(p.blocks[0].id, format!("versions-{id}"));
+        assert!(!p.wants_versions_block());
+        assert!(!p.seed_versions_block());
+        // Deleted, then the others seeded: they go above, it doesn't come back.
+        let b = p.blocks.remove(0);
+        p.deleted_blocks.insert(b.id, 1);
+        assert!(p.seed_live_blocks());
+        assert!(!p.seed_versions_block());
+        assert!(!p.has_live(LiveKind::Versions));
+        // On a fresh project page: under the state of play, the steps and the activity.
+        let id2 = ws.create_project("Q", "");
+        let q = ws.page_mut(&id2).unwrap();
+        q.seed_live_blocks();
+        assert!(q.seed_versions_block());
+        assert_eq!(q.blocks[3].live(), Some(LiveKind::Versions));
+        assert_eq!(q.blocks.iter().filter(|b| b.kind == BlockKind::Live).count(), 4);
+        // Not on a page that isn't a project.
+        let mut page = Page::new("x", None);
+        assert!(!page.wants_versions_block());
+        assert!(!page.seed_versions_block());
+    }
+
     /// A project's reports are read from its folder of "Rapports des IA", newest day first,
     /// without creating anything when there are none.
     #[test]

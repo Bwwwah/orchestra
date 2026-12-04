@@ -145,6 +145,15 @@ impl Versions {
         }
     }
 
+    /// Whether `folder` is in a Git repository, as last read (read again every 15 s, in the
+    /// background): None until known.
+    pub(super) fn is_repo(&mut self, folder: &str, ctx: &egui::Context) -> Option<bool> {
+        if folder.trim().is_empty() {
+            return Some(false);
+        }
+        self.state(folder, ctx).map(|r| r.is_ok())
+    }
+
     /// Read the repository again now; until then the card waits (buttons greyed).
     fn refresh(&mut self, folder: &str) {
         if let Some(e) = self.repos.get_mut(folder) {
@@ -1703,5 +1712,37 @@ mod test_command_tests {
         w("Cargo.toml", "[package]\nname = \"x\"\n");
         assert_eq!(test_command(&dir).as_deref(), Some("cargo run"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod is_repo_tests {
+    use super::*;
+
+    /// Whether a folder is a Git repository is read in the background: unknown at first,
+    /// then known.
+    fn known(v: &mut Versions, folder: &str, ctx: &egui::Context) -> bool {
+        for _ in 0..200 {
+            if let Some(r) = v.is_repo(folder, ctx) {
+                return r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("never read");
+    }
+
+    #[test]
+    fn a_folder_is_known_to_be_a_repository_or_not() {
+        let ctx = egui::Context::default();
+        let mut v = Versions::default();
+        // This crate's own folder is in a repository.
+        assert!(known(&mut v, env!("CARGO_MANIFEST_DIR"), &ctx));
+        // An empty folder outside of it isn't.
+        let dir = std::env::temp_dir().join(format!("orch-no-repo-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!known(&mut v, dir.to_str().unwrap(), &ctx));
+        let _ = std::fs::remove_dir_all(&dir);
+        // No folder: no repository, without asking.
+        assert_eq!(v.is_repo("  ", &ctx), Some(false));
     }
 }
