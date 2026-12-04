@@ -13,6 +13,7 @@ mod assignments;
 mod audit;
 mod auto;
 mod awake;
+mod calib;
 mod cargo_share;
 mod catalog;
 mod claude_account;

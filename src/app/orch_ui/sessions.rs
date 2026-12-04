@@ -1548,6 +1548,21 @@ impl NotesApp {
         let r = &mut self.orch.runs[i];
         // Checks still running stop with the session.
         end_check(&mut self.ws, r, None);
+        // The steps it held « doing » as it ends, before they are blocked or released: the
+        // ones it was working on (calibration).
+        let holder = holder_of(r.agent, &crate::store::computer_id());
+        let attempted: Vec<String> = self
+            .ws
+            .page(&r.project)
+            .and_then(|p| p.project.as_ref())
+            .map(|pr| {
+                pr.steps
+                    .iter()
+                    .filter(|s| held_by_session(pr, &s.id, &holder))
+                    .map(|s| s.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         // A step whose check failed and was never repaired goes back to « to do », saying why.
         if let Some(page) = self.ws.page_mut(&r.project)
             && let Some(pr) = page.project.as_mut()
@@ -1612,10 +1627,45 @@ impl NotesApp {
         let asked = crate::model::question_pending(&self.ws.inbox, &project, r.started_wall);
         // A session on one step: the step follows how it ended, before the report lists
         // what was finished.
+        let mut own_issue = None;
         if let Some(rec) = self.ws.runs.iter().find(|x| x.id == id).cloned()
             && let Some(issue) = step_issue(&why, resume_at > 0, asked)
         {
             self.end_run_step(&rec, &issue);
+            if !rec.step.is_empty() {
+                own_issue = Some((rec.step.clone(), issue));
+            }
+        }
+        // What became of each step it worked on, with its AI, model and difficulty.
+        if let Some(rec) = self.ws.runs.iter().find(|x| x.id == id)
+            && let Some(pr) = self.ws.page(&project).and_then(|p| p.project.as_ref())
+        {
+            let outcomes = crate::calib::session_outcomes(
+                &pr.steps,
+                &before,
+                &attempted,
+                own_issue.as_ref().map(|(s, i)| (s.as_str(), i)),
+                resume_at > 0,
+            );
+            let at = crate::model::wall_ms();
+            let results: Vec<crate::calib::StepResult> = outcomes
+                .into_iter()
+                .filter_map(|(step, outcome)| {
+                    let s = pr.steps.iter().find(|s| s.id == step)?;
+                    Some(crate::calib::StepResult {
+                        at,
+                        run: rec.id.clone(),
+                        project: project.clone(),
+                        step,
+                        title: s.title.clone(),
+                        agent: self.orch.runs[i].agent,
+                        model: rec.model.clone(),
+                        tier: crate::calib::step_tier(s),
+                        outcome,
+                    })
+                })
+                .collect();
+            crate::calib::record(&mut self.ws.step_results, results);
         }
         let newly: Vec<String> = self
             .ws

@@ -246,6 +246,11 @@ pub struct Step {
     /// in every time zone.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub due: String,
+    /// How hard the step looked to the maestro that planned it (None: not planned by it;
+    /// `calib::step_tier` then estimates it from its words). Shared: it is about the step,
+    /// not about this computer's AIs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<crate::catalog::Tier>,
 }
 
 /// How urgent a step is.
@@ -892,6 +897,7 @@ impl Project {
                     s.branch = received_branch(&ts.branch);
                     s.priority = ts.priority;
                     s.due = if is_day(&ts.due) { ts.due.clone() } else { String::new() };
+                    s.tier = ts.tier;
                     changed = true;
                 }
                 Some(_) => {}
@@ -981,6 +987,7 @@ impl Project {
             branch: String::new(),
             priority: StepPriority::Normal,
             due: String::new(),
+            tier: None,
         };
         let id = s.id.clone();
         self.steps.push(s);

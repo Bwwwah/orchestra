@@ -38,7 +38,10 @@ pub struct ModelInfo {
 }
 
 /// What a model can be trusted with, from the cheapest to the most capable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Tier {
     /// Short, well-framed work: commit messages, versions, splitting a text into tasks.
     Light,

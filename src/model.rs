@@ -968,6 +968,10 @@ pub struct Workspace {
     /// Autonomous work sessions (see auto.rs), finished or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<RunRecord>,
+    /// What became of each step the autonomous sessions worked on, with the AI, the model and
+    /// the difficulty (calib.rs). This computer's only, like `runs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_results: Vec<crate::calib::StepResult>,
     /// A team space (team.rs): every page is shared with its members, not only shared
     /// projects. Set when such a space is opened, never written.
     #[serde(skip)]

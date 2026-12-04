@@ -2321,6 +2321,7 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
                 if let Some(step) = cx.pr.steps.iter_mut().find(|x| x.id == id) {
                     step.agent = s.agent;
                     step.model = s.model.clone();
+                    step.tier = Some(s.tier);
                 }
             }
         }
@@ -4790,6 +4791,9 @@ mod new_step_field_tests {
                 ("Export : ajouter le CSV", None, "")
             ]
         );
+        // Each step keeps how hard the maestro judged it, for the calibration.
+        let tiers: Vec<Option<Tier>> = s.pr.steps.iter().map(|x| x.tier).collect();
+        assert_eq!(tiers, [Some(Tier::Mid), Some(Tier::Light)]);
         // Started as the maestro's: merging into main, pushing and publishing stay the person's.
         assert_eq!(
             s.actions
