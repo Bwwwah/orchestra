@@ -89,7 +89,7 @@ pub enum BlockKind {
 /// What a live block (`BlockKind::Live`) shows. Stored by name in the block's `extra`, so
 /// a page written by a newer Orchestra keeps a block it doesn't know yet (`Block::live`
 /// gives None) instead of losing it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LiveKind {
     /// The project's steps.
     Steps,
@@ -279,7 +279,6 @@ impl Block {
     }
 
     /// A live block showing `kind`.
-    #[allow(dead_code)] // Placed by the live blocks to come (project steps first).
     pub fn new_live(kind: LiveKind) -> Self {
         let mut block = Self::new(BlockKind::Live, "");
         block.extra = kind.name().to_string();
@@ -1733,6 +1732,34 @@ pub struct CommentThread<'a> {
 }
 
 impl Page {
+    /// The id of the Steps live block Orchestra puts on a project page by itself: the same
+    /// on every computer, so two copies that both put it there end up with one block, and
+    /// its deletion (`deleted_blocks`) is known everywhere.
+    pub fn steps_block_id(&self) -> String {
+        format!("steps-{}", self.id)
+    }
+
+    /// Whether the page holds a live block showing `kind`.
+    pub fn has_live(&self, kind: LiveKind) -> bool {
+        self.blocks.iter().any(|b| b.live() == Some(kind))
+    }
+
+    /// A project page shows its steps in a live block, at the top of its text: put it there
+    /// when the page has none, unless the person deleted it. Returns whether it was added.
+    pub fn seed_steps_block(&mut self) -> bool {
+        let id = self.steps_block_id();
+        if self.project.is_none()
+            || self.has_live(LiveKind::Steps)
+            || self.deleted_blocks.contains_key(&id)
+        {
+            return false;
+        }
+        let mut b = Block::new_live(LiveKind::Steps);
+        b.id = id;
+        self.blocks.insert(0, b);
+        true
+    }
+
     /// The comment threads of the page, oldest first, without what was deleted. Those of a
     /// block that is gone are there too (`first.block` names no block of the page).
     pub fn threads(&self) -> Vec<CommentThread<'_>> {

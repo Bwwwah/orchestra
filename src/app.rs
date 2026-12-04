@@ -1376,7 +1376,66 @@ impl NotesApp {
                         ui.add_space(head.below_title);
                         let page_id = page.id.clone();
                         let page_title = page.display_title();
-                        if let Some(pr) = page.project.as_mut() {
+                        // A project page shows its steps in a live block of its text, put
+                        // there by itself (`Page::seed_steps_block`). A page in « Lecture
+                        // seule » can't be changed nor clicked in: its steps stay in their tab.
+                        if !locked {
+                            page.seed_steps_block();
+                        }
+                        let steps_in_page = !locked && page.has_live(LiveKind::Steps);
+                        // The project is taken out of the page while the page is drawn: its
+                        // cards, above the text and in its live blocks, change it while the
+                        // text is edited. Put back once the text is drawn.
+                        let mut project = page.project.take();
+                        let mut cards_actions: Vec<Action> = vec![];
+                        let mut cx = project.as_mut().map(|pr| {
+                            let live = self
+                                .agents
+                                .by_project
+                                .get(&page_id)
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            let reviewing = self.reviews.contains_key(&page_id);
+                            let running = self.orch.runs.iter().any(|r| r.project == page_id);
+                            let can_launch = self.ais.plugged().contains(&crate::setup::Ai::ClaudeCode);
+                            let peers = peers.clone();
+                            let launchers = self.ais.launchers();
+                            let team = if pr.members.is_empty() {
+                                Default::default()
+                            } else {
+                                let connected = self
+                                    .live
+                                    .as_ref()
+                                    .is_some_and(|l| l.status().connected);
+                                members_ui::team_cx(ui.ctx(), connected)
+                            };
+                            projects::Cx {
+                                team,
+                                page_id: &page_id,
+                                pr,
+                                new_step: &mut self.new_step,
+                                t: &t,
+                                live,
+                                pages: &tree,
+                                actions: &mut cards_actions,
+                                msg: None,
+                                reviewing,
+                                running,
+                                step_sessions,
+                                step_runs,
+                                can_launch,
+                                peers,
+                                vers: &mut self.versions,
+                                small_tasks,
+                                launchers,
+                                title: page_title.clone(),
+                                ai: &mut self.ai,
+                                questions: &questions,
+                                answered: &mut answered,
+                                steps_in_page,
+                            }
+                        });
+                        if let Some(cx) = cx.as_mut() {
                             egui::Frame::new()
                                 .inner_margin(egui::Margin {
                                     left: gutter as i8,
@@ -1385,52 +1444,8 @@ impl NotesApp {
                                     bottom: 0,
                                 })
                                 .show(ui, |ui| {
-                                    let live = self
-                                        .agents
-                                        .by_project
-                                        .get(&page_id)
-                                        .map(Vec::as_slice)
-                                        .unwrap_or(&[]);
-                                    let reviewing = self.reviews.contains_key(&page_id);
-                                    let running = self.orch.runs.iter().any(|r| r.project == page_id);
-                                    let can_launch = self.ais.plugged().contains(&crate::setup::Ai::ClaudeCode);
-                                    let peers = peers.clone();
-                                    let launchers = self.ais.launchers();
-                                    let team = if pr.members.is_empty() {
-                                        Default::default()
-                                    } else {
-                                        let connected = self
-                                            .live
-                                            .as_ref()
-                                            .is_some_and(|l| l.status().connected);
-                                        members_ui::team_cx(ui.ctx(), connected)
-                                    };
-                                    let mut cx = projects::Cx {
-                                        team,
-                                        page_id: &page_id,
-                                        pr,
-                                        new_step: &mut self.new_step,
-                                        t: &t,
-                                        live,
-                                        pages: &tree,
-                                        actions,
-                                        msg: None,
-                                        reviewing,
-                                        running,
-                                        step_sessions,
-                                        step_runs,
-                                        can_launch,
-                                        peers,
-                                        vers: &mut self.versions,
-                                        small_tasks,
-                                        launchers,
-                                        title: page_title.clone(),
-                                        ai: &mut self.ai,
-                                        questions: &questions,
-                                        answered: &mut answered,
-                                    };
                                     let _p = Section::start("panneau projet");
-                                    if let Some(m) = projects::project_panel(ui, &mut cx) {
+                                    if let Some(m) = projects::project_panel(ui, cx) {
                                         self.said.push(m);
                                     }
                                 });
@@ -1492,6 +1507,11 @@ impl NotesApp {
                                     ui.disable();
                                 }
                                 let _p = Section::start("texte de la page");
+                                // The live blocks show the project's cards.
+                                let mut draw_live = |ui: &mut egui::Ui, kind: LiveKind| match cx.as_mut() {
+                                    Some(cx) if !locked => projects::live_card(ui, cx, kind),
+                                    _ => false,
+                                };
                                 blocks_view(
                                     ui,
                                     page,
@@ -1500,9 +1520,14 @@ impl NotesApp {
                                     focus.as_ref(),
                                     &mut self.new_col,
                                     actions,
+                                    Some(&mut draw_live),
                                 )
                             })
                             .inner;
+                        if let Some(cx) = cx {
+                            actions.append(cx.actions);
+                        }
+                        page.project = project;
                         focus_used |= used;
                         if nf.is_some() {
                             new_focus = nf;
@@ -2465,7 +2490,13 @@ fn todo_box(ui: &mut egui::Ui, checked: &mut bool, t: &Tone) {
     }
 }
 
+/// What draws the content of a page's live blocks (a project page's cards): returns false
+/// for a kind it doesn't draw.
+type LiveDraw<'a> = &'a mut dyn FnMut(&mut egui::Ui, LiveKind) -> bool;
+
 /// Draw the blocks of a page. Returns a block to focus next frame and whether the asked focus was used.
+/// `live` draws the live blocks' content; without it, they show their name only.
+#[allow(clippy::too_many_arguments)]
 fn blocks_view(
     ui: &mut egui::Ui,
     page: &mut Page,
@@ -2474,7 +2505,11 @@ fn blocks_view(
     focus: Option<&(String, Option<usize>)>,
     new_col: &mut (String, ColumnKind),
     actions: &mut Vec<Action>,
+    mut live: Option<LiveDraw>,
 ) -> (Option<(String, Option<usize>)>, bool) {
+    // Each kind of live block is drawn once per page: a second one would draw the same
+    // card twice (the same widgets, the same ids).
+    let mut live_drawn: Vec<LiveKind> = vec![];
     let mut new_focus = None;
     let mut focus_used = false;
     let mut remove: Option<usize> = None;
@@ -2622,7 +2657,10 @@ fn blocks_view(
                         ui.close();
                     }
                 }
-                if ui.button(crate::tr!("Dupliquer", "Duplicate")).clicked() {
+                // A live block shows Orchestra's content: a copy would show it twice.
+                if b.kind != BlockKind::Live
+                    && ui.button(crate::tr!("Dupliquer", "Duplicate")).clicked()
+                {
                     let mut c = b.clone();
                     c.id = new_id();
                     insert = Some((i + 1, c));
@@ -2714,7 +2752,21 @@ fn blocks_view(
                     return;
                 }
                 BlockKind::Live => {
-                    live_block(ui, b, &t);
+                    let note = match b.live() {
+                        Some(k) if live_drawn.contains(&k) => Some(crate::tr!(
+                            "Déjà affiché plus haut dans la page.",
+                            "Already shown higher up the page."
+                        )),
+                        Some(k) => {
+                            live_drawn.push(k);
+                            if live.as_mut().is_some_and(|draw| draw(ui, k)) {
+                                return;
+                            }
+                            None
+                        }
+                        None => None,
+                    };
+                    live_block(ui, b, note, &t);
                     return;
                 }
                 BlockKind::Todo => todo_box(ui, &mut b.checked, &t),
@@ -3432,9 +3484,17 @@ fn apply_kind(
     }
 }
 
-/// A live block (`BlockKind::Live`): a frame with its name, its content coming from Orchestra
-/// rather than from the page's text.
-fn live_block(ui: &mut egui::Ui, b: &Block, t: &Tone) {
+/// A live block (`BlockKind::Live`) whose content isn't drawn here: a frame with its name,
+/// and `note` under it when there is one.
+fn live_block(ui: &mut egui::Ui, b: &Block, note: Option<&str>, t: &Tone) {
+    let note = note.or_else(|| {
+        b.live().map(|_| {
+            crate::tr!(
+                "Son contenu s'affiche dans la page d'un projet, ou dans son onglet quand la page est en lecture seule.",
+                "Its content shows on a project's page, or in its tab when the page is read-only."
+            )
+        })
+    });
     let title = match b.live() {
         Some(k) => k.label().to_string(),
         None => crate::tr!(
@@ -3454,6 +3514,9 @@ fn live_block(ui: &mut egui::Ui, b: &Block, t: &Tone) {
                 icons::paint(ui.painter(), r, icons::Icon::Sparkle, t.secondary);
                 ui.label(RichText::new(title).font(semibold(14.0)).color(t.text));
             });
+            if let Some(note) = note {
+                ui.add(egui::Label::new(RichText::new(note).size(12.5).color(t.secondary)).wrap());
+            }
         });
 }
 
@@ -4080,6 +4143,7 @@ mod tests {
                     None,
                     &mut new_col,
                     &mut actions,
+                    None,
                 );
             },
             page_abc(),
@@ -4107,6 +4171,7 @@ mod tests {
                     None,
                     &mut new_col,
                     &mut actions,
+                    None,
                 );
             },
             page,

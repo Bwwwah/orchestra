@@ -1073,6 +1073,29 @@ mod tests {
     }
 
     #[test]
+    fn a_project_page_gets_its_steps_block_once() {
+        use crate::model::LiveKind;
+        let mut ws = Workspace::default();
+        let id = ws.create_project("P", "");
+        let p = ws.page_mut(&id).unwrap();
+        assert!(p.seed_steps_block());
+        assert_eq!(p.blocks[0].live(), Some(LiveKind::Steps));
+        assert_eq!(p.blocks[0].id, p.steps_block_id());
+        // Already there: not added again.
+        assert!(!p.seed_steps_block());
+        assert_eq!(p.blocks.len(), 2);
+        // Deleted by the person: not put back.
+        let b = p.blocks.remove(0);
+        p.deleted_blocks.insert(b.id, 1);
+        assert!(!p.seed_steps_block());
+        assert!(!p.has_live(LiveKind::Steps));
+        // Not on a page that isn't a project.
+        let mut page = Page::new("x", None);
+        assert!(!page.seed_steps_block());
+        assert!(page.blocks.iter().all(|b| b.kind != BlockKind::Live));
+    }
+
+    #[test]
     fn live_block_exports_its_name_and_survives_reformat() {
         use crate::model::LiveKind;
         let live = Block::new_live(LiveKind::Steps);
