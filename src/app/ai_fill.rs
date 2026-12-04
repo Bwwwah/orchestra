@@ -33,6 +33,15 @@ pub enum AiReq {
         text: Option<String>,
         images: Vec<String>,
     },
+    /// The maestro's plan: the steps toward the project's goal, each with its AI, model and
+    /// estimated cost (`crate::maestro`), shown in the Objectif block.
+    Plan {
+        page_id: String,
+        folder: String,
+        goal: String,
+        existing: Vec<String>,
+        prefer: Option<Tool>,
+    },
     /// A quick question about the project, answered in its box.
     Question {
         page_id: String,
@@ -77,6 +86,8 @@ pub fn request(ctx: &egui::Context, r: AiReq) {
 type FillSlot = Slot<Result<(Fill, String), String>>;
 /// A quick question: the answer, the AI that gave it and its conversation, once done.
 type AnswerSlot = Slot<Result<crate::sync::QuestionReply, String>>;
+/// A plan of the maestro, its AI, model and cost given to each step, once done.
+type PlanSlot = Slot<Result<Vec<crate::maestro::PlanStep>, String>>;
 
 #[derive(Default)]
 pub struct AiJobs {
@@ -86,6 +97,11 @@ pub struct AiJobs {
     tasks: HashMap<String, Slot<Result<Vec<String>, String>>>,
     /// Proposed steps per project, each ticked or not.
     pub proposals: HashMap<String, Vec<(String, bool)>>,
+    /// Plans being made by the maestro, per project: the steps and their difficulty, and the
+    /// AIs plugged in when asked with their models (the person's first), to choose from.
+    plannings: HashMap<String, PlanSlot>,
+    /// The maestro's last plan per project, shown in the Objectif block until dismissed.
+    pub plans: HashMap<String, Vec<crate::maestro::PlanStep>>,
     /// Quick questions being answered, per project (with the question).
     questions: HashMap<String, (String, AnswerSlot)>,
     /// The last answer per project, shown in the question box until closed.
@@ -143,11 +159,20 @@ impl AiJobs {
     pub fn cancel_task(&mut self, page_id: &str) {
         self.tasks.remove(page_id);
     }
+    /// The maestro is making a plan for this project.
+    pub fn planning(&self, page_id: &str) -> bool {
+        self.plannings.contains_key(page_id)
+    }
+    /// Stop waiting for the plan: a late answer is dropped.
+    pub fn cancel_plan(&mut self, page_id: &str) {
+        self.plannings.remove(page_id);
+    }
     /// An AI is filling a page, proposing steps or answering a question.
     pub fn any(&self) -> bool {
         !self.fills.is_empty()
             || !self.pending.is_empty()
             || !self.tasks.is_empty()
+            || !self.plannings.is_empty()
             || !self.questions.is_empty()
     }
 }
@@ -355,6 +380,41 @@ impl NotesApp {
                         }
                     });
                     self.ai.tasks.insert(page_id, slot);
+                }
+                AiReq::Plan {
+                    page_id,
+                    folder,
+                    goal,
+                    existing,
+                    prefer,
+                } => {
+                    if self.ai.plannings.contains_key(&page_id) || goal.trim().is_empty() {
+                        continue;
+                    }
+                    let choice = self.ws.settings.text_model.clone();
+                    // Planning is the same work as proposing steps: the same AI does it.
+                    let (prefer, use_model) = self.ws.settings.task_route(AiTask::Steps, prefer);
+                    let known = self.known_of(&page_id);
+                    let agents = self.plan_agents(&page_id);
+                    let slot = spawn(ctx, move || {
+                        let model = if use_model { OpenAi::chosen(&choice) } else { None };
+                        let steps = crate::sync::ask_plan(
+                            &folder,
+                            &goal,
+                            &existing,
+                            prefer,
+                            model.as_ref(),
+                            &known,
+                        )?;
+                        // Read here: the model lists come from files of each AI.
+                        let lists: Vec<_> = agents
+                            .into_iter()
+                            .map(|a| (a, crate::catalog::available(a)))
+                            .collect();
+                        Ok(crate::maestro::assign(steps, &lists))
+                    });
+                    self.ai.plans.remove(&page_id);
+                    self.ai.plannings.insert(page_id, slot);
                 }
                 AiReq::Question {
                     page_id,
@@ -570,7 +630,35 @@ impl NotesApp {
                 )),
             }
         }
+        // Finished plans.
+        let done: Vec<String> = self
+            .ai
+            .plannings
+            .iter()
+            .filter(|(_, s)| s.lock_or_recover().is_some())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for id in done {
+            let res = self
+                .ai
+                .plannings
+                .remove(&id)
+                .unwrap()
+                .lock_or_recover()
+                .take()
+                .unwrap();
+            match res {
+                Ok(plan) => {
+                    self.ai.plans.insert(id, plan);
+                }
+                Err(e) => self.fail(crate::trf!(
+                    "Pas de plan proposé : {e}",
+                    "No plan proposed: {e}"
+                )),
+            }
+        }
         if !self.ai.fills.is_empty()
+            || !self.ai.plannings.is_empty()
             || !self.ai.tasks.is_empty()
             || !self.ai.pending.is_empty()
             || !self.ai.questions.is_empty()
@@ -608,6 +696,29 @@ impl NotesApp {
             crate::sync::ask_fill(&f, code, prefer, model.as_ref(), &known)
         });
         self.ai.fills.insert(page_id, slot);
+    }
+
+    /// The AIs a plan's steps may go to: those plugged in here that can work alone and that
+    /// the space allows, the project's own AI (« Réglages de lancement ») first.
+    fn plan_agents(&self, page_id: &str) -> Vec<crate::auto::Agent> {
+        use crate::auto::Agent;
+        let plugged = self.ais.plugged();
+        let space = crate::space::current();
+        let mut agents: Vec<Agent> = Agent::ALL
+            .into_iter()
+            .filter(|a| plugged.contains(&a.ai()) && a.ready() && space.may_run(a.ai().key()))
+            .collect();
+        let own = self
+            .ws
+            .page(page_id)
+            .and_then(|p| p.project.as_ref())
+            .and_then(|pr| pr.launch.as_ref())
+            .and_then(|l| l.agent);
+        if let Some(i) = own.and_then(|a| agents.iter().position(|x| *x == a)) {
+            let a = agents.remove(i);
+            agents.insert(0, a);
+        }
+        agents
     }
 
     /// The code / non-code kind the person forced on this project, if any.

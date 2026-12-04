@@ -30,6 +30,7 @@ mod history;
 mod identity;
 mod invite;
 mod live;
+mod maestro;
 mod mcp;
 mod measure;
 mod mentions;

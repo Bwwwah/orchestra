@@ -2068,7 +2068,223 @@ fn goal_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
                 .desired_width(f32::INFINITY)
                 .font(FontId::proportional(TEXT)),
         );
+        if !cx.tabs {
+            ui.add_space(8.0);
+            goal_plan(ui, cx);
+        }
     })
+}
+
+/// The difficulty of a plan's step, in a word.
+fn tier_word(tier: crate::catalog::Tier) -> &'static str {
+    use crate::catalog::Tier;
+    match tier {
+        Tier::Light => crate::tr!("léger", "light"),
+        Tier::Mid => crate::tr!("intermédiaire", "intermediate"),
+        Tier::High => crate::tr!("haut de gamme", "high-end"),
+    }
+}
+
+/// Who would do a plan's step and for how much, in one line: « Claude Code · Sonnet 5.5 ·
+/// intermédiaire · ≈ $1,20 ».
+pub(super) fn plan_step_line(s: &crate::maestro::PlanStep) -> String {
+    let mut parts: Vec<String> = vec![];
+    match s.agent {
+        Some(a) => parts.push(a.label().to_string()),
+        None => parts.push(crate::tr!("aucune IA disponible ici", "no AI available here").into()),
+    }
+    if s.agent.is_some() {
+        parts.push(if s.model_label.is_empty() {
+            crate::tr!("son modèle par défaut", "its default model").to_string()
+        } else {
+            s.model_label.clone()
+        });
+    }
+    parts.push(tier_word(s.tier).to_string());
+    if s.cost > 0 {
+        parts.push(format!("≈ {}", crate::pricing::dollars(s.cost)));
+    }
+    parts.join(" · ")
+}
+
+/// Under the goal: ask the maestro for a plan, and the plan once made, each step with its AI,
+/// model and estimated cost. Its steps join the project only on the person's click.
+fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
+    let (page_id, t) = (cx.page_id, cx.t);
+    let folder = cx.pr.folder.trim().to_string();
+    let folder_ok = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();
+    let prefer = cx.live.first().map(|s| s.tool);
+    let existing: Vec<String> = cx
+        .pr
+        .steps
+        .iter()
+        .filter(|s| s.status != StepStatus::Done)
+        .map(|s| s.title.clone())
+        .collect();
+    let ask = |ui: &egui::Ui, goal: &str| {
+        super::ai_fill::request(
+            ui.ctx(),
+            super::ai_fill::AiReq::Plan {
+                page_id: page_id.to_string(),
+                folder: folder.clone(),
+                goal: goal.to_string(),
+                existing: existing.clone(),
+                prefer,
+            },
+        )
+    };
+    if cx.ai.planning(page_id) {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(12.0));
+            ui.label(
+                RichText::new(crate::tr!(
+                    "Le maestro prépare un plan…",
+                    "The maestro is preparing a plan…"
+                ))
+                .size(13.0)
+                .color(t.secondary),
+            );
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(crate::tr!("Annuler", "Cancel"))
+                            .size(13.0)
+                            .color(t.tertiary),
+                    )
+                    .frame(false),
+                )
+                .clicked()
+            {
+                cx.ai.cancel_plan(page_id);
+                ui.ctx().request_repaint();
+            }
+        });
+        return;
+    }
+    if let Some(plan) = cx.ai.plans.get(page_id) {
+        let (mut add, mut again, mut drop) = (false, false, false);
+        egui::Frame::new()
+            .fill(BLUE.gamma_multiply(0.05))
+            .stroke(egui::Stroke::new(1.0, BLUE.gamma_multiply(0.25)))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(crate::tr!(
+                        "Plan proposé par le maestro",
+                        "Plan proposed by the maestro"
+                    ))
+                    .size(12.5)
+                    .color(BLUE),
+                );
+                ui.add_space(4.0);
+                for (i, s) in plan.iter().enumerate() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}. {}", i + 1, s.title))
+                                .size(13.5)
+                                .color(t.text),
+                        )
+                        .wrap(),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(plan_step_line(s)).size(12.0).color(t.tertiary),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                }
+                let (sum, unknown) = crate::maestro::total(plan);
+                let total = match (sum, unknown) {
+                    (0, _) => crate::tr!("Coût estimé : inconnu", "Estimated cost: unknown").to_string(),
+                    (s, false) => crate::trf!("Coût estimé : ≈ {}", "Estimated cost: ≈ {}", crate::pricing::dollars(s)),
+                    (s, true) => crate::trf!(
+                        "Coût estimé : ≈ {} sans les étapes au modèle par défaut",
+                        "Estimated cost: ≈ {} without the steps on a default model",
+                        crate::pricing::dollars(s)
+                    ),
+                };
+                ui.label(RichText::new(total).size(12.5).color(t.secondary)).on_hover_text(
+                    crate::tr!(
+                        "Au prix des API, pour une session typique de cette difficulté : un ordre de grandeur pour comparer, pas une facture. Avec un abonnement, cela se décompte de ses limites.",
+                        "At API prices, for a typical session of that difficulty: a rough figure to compare, not a bill. With a subscription, it counts against its limits."
+                    ),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    add = ui
+                        .button(
+                            RichText::new(crate::trf!(
+                                "Ajouter aux étapes ({})",
+                                "Add to the steps ({})",
+                                plan.len()
+                            ))
+                            .size(13.0),
+                        )
+                        .on_hover_text(crate::tr!(
+                            "Chaque étape garde l'IA et le modèle proposés ; rien ne démarre.",
+                            "Each step keeps the AI and model proposed; nothing starts."
+                        ))
+                        .clicked();
+                    again = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(crate::tr!("Reproposer", "Propose again"))
+                                    .size(13.0)
+                                    .color(t.secondary),
+                            )
+                            .frame(false),
+                        )
+                        .clicked();
+                    drop = ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(crate::tr!("Ignorer", "Dismiss"))
+                                    .size(13.0)
+                                    .color(t.tertiary),
+                            )
+                            .frame(false),
+                        )
+                        .clicked();
+                });
+            });
+        if add {
+            for s in plan {
+                let id = cx.pr.add_step(&s.title, crate::project::SOURCE_ACCEPTED);
+                if let Some(step) = cx.pr.steps.iter_mut().find(|x| x.id == id) {
+                    step.agent = s.agent;
+                    step.model = s.model.clone();
+                }
+            }
+        }
+        if add || drop {
+            cx.ai.plans.remove(page_id);
+        }
+        if again && folder_ok {
+            ask(ui, &cx.pr.goal);
+        }
+        return;
+    }
+    let ready = folder_ok && !cx.pr.goal.trim().is_empty();
+    let r = ui
+        .add_enabled_ui(ready, |ui| {
+            action_link(ui, crate::tr!("Proposer un plan", "Propose a plan"))
+        })
+        .inner
+        .on_hover_text(crate::tr!(
+            "Le maestro lit le projet sans rien modifier et découpe l'objectif en étapes, chacune avec l'IA, le modèle et le coût estimé ; vous choisissez ensuite.",
+            "The maestro reads the project without changing anything and splits the goal into steps, each with its AI, model and estimated cost; you choose next."
+        ))
+        .on_disabled_hover_text(if folder_ok {
+            crate::tr!("Écrivez d'abord l'objectif", "Write the goal first")
+        } else {
+            crate::tr!("Indiquez d'abord le dossier du projet", "Set the project's folder first")
+        });
+    if r.clicked() && ready {
+        ask(ui, &cx.pr.goal);
+    }
 }
 
 /// The lessons a Lessons block shows, at most: the latest (the page adds them at its end).
@@ -4390,6 +4606,60 @@ mod new_step_field_tests {
         // What is already written shows in the field, and the typing goes on after it.
         type_text(&mut h, " simple");
         assert_eq!(h.state().pr.goal, "Une appli de dépenses simple");
+    }
+
+    /// The maestro's plan shows under the goal, each step with its AI, model, difficulty and
+    /// cost, and the total; « Ajouter aux étapes » puts them in the project, in order, with
+    /// their AI and model, and the plan goes.
+    #[test]
+    fn the_maestro_plan_lists_each_step_with_its_ai_model_and_cost() {
+        use crate::catalog::Tier;
+        use crate::maestro::PlanStep;
+        use crate::model::LiveKind;
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            assert!(live_card(ui, cx, LiveKind::Goal));
+        });
+        // Without a goal (nor a folder), the plan can't be asked for yet.
+        h.run_steps(3);
+        h.get_by_label("Proposer un plan");
+        let step = |title: &str, tier, model: &str, cost| PlanStep {
+            title: title.into(),
+            tier,
+            agent: Some(crate::auto::Agent::ClaudeCode),
+            model: model.into(),
+            model_label: model.into(),
+            cost,
+        };
+        h.state_mut().ai.plans.insert(
+            "p1".into(),
+            vec![
+                step("Données : créer le modèle", Tier::Mid, "claude-sonnet-5-5", 1_200_000),
+                step("Export : ajouter le CSV", Tier::Light, "claude-haiku-5-5", 300_000),
+            ],
+        );
+        h.run_steps(3);
+        h.get_by_label("1. Données : créer le modèle");
+        h.get_by_label("Claude Code · claude-sonnet-5-5 · intermédiaire · ≈ $1,20");
+        h.get_by_label("Claude Code · claude-haiku-5-5 · léger · ≈ $0,30");
+        h.get_by_label("Coût estimé : ≈ $1,50");
+        h.get_by_label("Ajouter aux étapes (2)").click();
+        h.run_steps(3);
+        let pr = &h.state().pr;
+        let added: Vec<(&str, &str)> = pr
+            .steps
+            .iter()
+            .map(|s| (s.title.as_str(), s.model.as_str()))
+            .collect();
+        assert_eq!(
+            added,
+            [
+                ("Données : créer le modèle", "claude-sonnet-5-5"),
+                ("Export : ajouter le CSV", "claude-haiku-5-5")
+            ]
+        );
+        assert!(pr.steps.iter().all(|s| s.agent == Some(crate::auto::Agent::ClaudeCode)));
+        assert!(!h.state().ai.plans.contains_key("p1"));
     }
 
     /// The decisions sit folded under the state of play, even when it is not written yet;

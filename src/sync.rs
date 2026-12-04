@@ -974,6 +974,45 @@ pub fn ask_tasks(
     Ok(tasks)
 }
 
+/// The maestro's plan for a project: the steps that lead to the person's `goal`, in order,
+/// each with how hard it looks (`maestro::parse_plan`). Read-only, like `ask_tasks`.
+pub fn ask_plan(
+    folder: &str,
+    goal: &str,
+    existing: &[String],
+    prefer: Option<Tool>,
+    model: Option<&openai::OpenAi>,
+    known: &str,
+) -> Result<Vec<(String, crate::catalog::Tier)>, String> {
+    let have = if existing.is_empty() {
+        crate::tr!("(aucune)", "(none)").to_string()
+    } else {
+        existing
+            .iter()
+            .map(|e| format!("- {e}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (answer, _) = ask_about(
+        folder,
+        crate::maestro::plan_prompt(folder, goal.trim(), &have),
+        "Read,Glob,Grep,Bash(git log:*),Bash(git status:*),Bash(ls:*)",
+        40,
+        prefer,
+        model,
+        known,
+    )?;
+    let plan = crate::maestro::parse_plan(&answer);
+    if plan.is_empty() {
+        return Err(crate::tr!(
+            "l'IA n'a proposé aucune étape au format « Thème : action | difficulté »",
+            "the AI proposed no step written « Theme: action | difficulty »"
+        )
+        .into());
+    }
+    Ok(plan)
+}
+
 /// How much thinking a question needs, to spend no more of the subscription than it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
