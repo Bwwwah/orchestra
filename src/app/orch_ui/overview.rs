@@ -1,6 +1,6 @@
-//! The Orchestration page, overview of the sessions: usage of the subscriptions, the running
-//! and suspended sessions; the launch of a session from a project, and the AI settings shown
-//! in Settings › AI.
+//! The Orchestration page, only what is running right now: the running and suspended
+//! sessions; the launch of a session from a project, and the AI settings shown in
+//! Settings › AI.
 
 use super::*;
 
@@ -139,18 +139,13 @@ impl NotesApp {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.label(RichText::new(crate::tr!("Orchestration", "Orchestration")).font(bold(super::style::TITLE)).color(t.text));
-                ui.label(RichText::new(crate::tr!("Des IA qui avancent seules sur vos projets, dans une copie à part.", "AIs moving your projects forward on their own, in a separate copy.")).color(t.secondary));
+                ui.label(RichText::new(crate::tr!("Ce qui tourne en ce moment : les IA au travail sur vos projets, chacune dans une copie à part.", "What is running right now: the AIs at work on your projects, each in a separate copy.")).color(t.secondary));
                 ui.add_space(14.0);
-                // The summary first: AIs at work and today's work, at a glance.
-                let top = ui.cursor().min;
-                self.stats_row(ui, &t);
-                mark_from(ui, "orch:stats", top);
-                ui.add_space(14.0);
+                // Only what is running: the sessions at work or suspended, and what keeps them
+                // from working. Questions, copies to deal with and reports are in the inbox;
+                // settings and limits in Settings › AI.
                 self.screen_card(ui, &t);
                 self.measure_card(ui, &t);
-                // Then what is happening: sessions at work or suspended, questions waiting,
-                // work left to deal with. Sessions start from a project or one of its steps,
-                // and their settings live in Settings › AI.
                 let top = ui.cursor().min;
                 self.running_card(ui, &t, actions);
                 if !self.orch.runs.is_empty() {
@@ -162,64 +157,54 @@ impl NotesApp {
                     ui.add_space(14.0);
                 }
                 if self.orch.runs.is_empty() && !suspended {
-                    self.quiet_card(ui, &t, actions);
+                    self.quiet_card(ui, &t);
                     ui.add_space(14.0);
                 }
                 mark_from(ui, "orch:running", top);
-                // The AIs' questions: those waiting (a paused session goes on once answered),
-                // then the answers of the last days.
-                if self.questions_card(ui, &t) {
-                    ui.add_space(14.0);
-                }
-                // Work left in copies whose end message was deleted: nowhere else to deal with it.
-                if self.orphans_card(ui, &t, actions) {
-                    ui.add_space(14.0);
-                }
-                // Too many days of reports: said here, where they are made.
-                let old = self.ws.old_report_days().len();
-                if old > 0 {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("📒").size(13.0));
-                        ui.label(
-                            RichText::new(crate::trf!(
-                                "{old} jour(s) de rapports au-delà des {} plus récents : la page « Rapports des IA » devient longue.",
-                                "{old} day(s) of reports beyond the {} most recent: the « AI reports » page is getting long.",
-                                crate::model::REPORT_DAYS_KEPT
-                            ))
-                            .size(12.5)
-                            .color(t.secondary),
-                        );
-                        if super::projects::action_link(ui, crate::tr!("Condenser en une synthèse", "Condense into a summary"))
-                            .on_hover_text(crate::tr!(
-                                "Les jours les plus anciens deviennent une seule page « Synthèse des anciens rapports » (titres et étapes terminées) ; les pages de ces jours vont à la corbeille, d'où elles peuvent revenir.",
-                                "The oldest days become one « Summary of older reports » page (titles and finished steps); those days' pages go to the trash, where they can be brought back from."
-                            ))
-                            .clicked()
-                            && let Some((page, n)) = self.ws.condense_old_reports()
-                        {
-                            self.dirty_since.get_or_insert_with(Instant::now);
-                            self.ack(crate::trf!("{n} jour(s) de rapports condensés en une synthèse.", "{n} day(s) of reports condensed into a summary."));
-                            actions.push(Action::Open(page));
-                        }
-                        if super::projects::action_link(ui, crate::tr!("Voir les rapports", "See the reports")).clicked() {
-                            actions.push(Action::Open(self.ws.settings.orch.reports_page.clone()));
-                        }
-                    });
-                    ui.add_space(14.0);
-                }
-                if !self.ws.settings.orch.reserve_asked {
-                    self.reserve_card(ui, &t);
-                    ui.add_space(14.0);
-                }
                 ui.add_space(40.0);
             });
         });
     }
 
-    /// With no session running or suspended: said so, with where one starts from, and the
-    /// way to the projects that have open steps (the latest active first).
-    pub(super) fn quiet_card(&mut self, ui: &mut egui::Ui, t: &Tone, actions: &mut Vec<Action>) {
-        let ready = projects_with_open_steps(&self.ws);
+    /// Too many days of reports: said in the inbox, where the reports arrive, with the way to
+    /// condense them.
+    pub(super) fn old_reports_notice(&mut self, ui: &mut egui::Ui, t: &Tone, actions: &mut Vec<Action>) -> bool {
+        let old = self.ws.old_report_days().len();
+        if old == 0 {
+            return false;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("📒").size(13.0));
+            ui.label(
+                RichText::new(crate::trf!(
+                    "{old} jour(s) de rapports au-delà des {} plus récents : la page « Rapports des IA » devient longue.",
+                    "{old} day(s) of reports beyond the {} most recent: the « AI reports » page is getting long.",
+                    crate::model::REPORT_DAYS_KEPT
+                ))
+                .size(12.5)
+                .color(t.secondary),
+            );
+            if super::projects::action_link(ui, crate::tr!("Condenser en une synthèse", "Condense into a summary"))
+                .on_hover_text(crate::tr!(
+                    "Les jours les plus anciens deviennent une seule page « Synthèse des anciens rapports » (titres et étapes terminées) ; les pages de ces jours vont à la corbeille, d'où elles peuvent revenir.",
+                    "The oldest days become one « Summary of older reports » page (titles and finished steps); those days' pages go to the trash, where they can be brought back from."
+                ))
+                .clicked()
+                && let Some((page, n)) = self.ws.condense_old_reports()
+            {
+                self.dirty_since.get_or_insert_with(Instant::now);
+                self.ack(crate::trf!("{n} jour(s) de rapports condensés en une synthèse.", "{n} day(s) of reports condensed into a summary."));
+                actions.push(Action::Open(page));
+            }
+            if super::projects::action_link(ui, crate::tr!("Voir les rapports", "See the reports")).clicked() {
+                actions.push(Action::Open(self.ws.settings.orch.reports_page.clone()));
+            }
+        });
+        true
+    }
+
+    /// With no session running or suspended: said so, with where one starts from.
+    pub(super) fn quiet_card(&mut self, ui: &mut egui::Ui, t: &Tone) {
         super::projects::card(ui, t, 0.0, |ui| {
             ui.label(
                 RichText::new(crate::tr!("Aucune session en cours", "No session running"))
@@ -237,34 +222,20 @@ impl NotesApp {
                 )
                 .wrap(),
             );
-            if ready.is_empty() {
-                return;
-            }
-            ui.add_space(6.0);
-            for (id, title, open) in ready.iter().take(QUIET_PROJECTS) {
-                ui.horizontal_wrapped(|ui| {
-                    let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.5, project_color(title));
-                    if super::projects::action_link(ui, title).clicked() {
-                        actions.push(Action::Open(id.clone()));
-                    }
-                    let s = crate::i18n::plural(*open);
-                    ui.label(
-                        RichText::new(crate::trf!("{open} étape{s} ouverte{s}", "{open} open step{s}"))
-                            .size(12.0)
-                            .color(t.tertiary),
-                    );
-                });
-            }
         });
     }
 
     /// The settings common to every autonomous session, in Settings › AI.
     pub(in crate::app) fn session_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &super::settings::Look) {
         use super::settings::{row, section, switch};
+        section(ui, crate::tr!("Sessions autonomes", "Autonomous sessions"), t, l);
+        // The reserve of the week, asked once, with the other limits.
+        if !self.ws.settings.orch.reserve_asked {
+            self.reserve_card(ui, t);
+            ui.add_space(8.0);
+        }
         let before = self.ws.settings.orch.clone();
         let o = &mut self.ws.settings.orch;
-        section(ui, crate::tr!("Sessions autonomes", "Autonomous sessions"), t, l);
         row(
             ui,
             crate::tr!("Limite par défaut", "Default limit"),
@@ -371,8 +342,8 @@ impl NotesApp {
         }
     }
 
-    /// The question asked once, on the Orchestration page: how much of the week to keep for
-    /// the person. Its answer is the common reserve; each AI may then differ, in its settings.
+    /// The question asked once, in Settings › AI: how much of the week to keep for the
+    /// person. Its answer is the common reserve; each AI may then differ, under its name.
     pub(super) fn reserve_card(&mut self, ui: &mut egui::Ui, t: &Tone) {
         let before = self.ws.settings.orch.clone();
         let o = &mut self.ws.settings.orch;
@@ -387,8 +358,8 @@ impl NotesApp {
             );
             ui.label(
                 RichText::new(crate::tr!(
-                    "Les IA s'arrêtent avant d'entamer cette réserve de la semaine, et reprennent quand elle repart à zéro. Réglable ensuite pour chaque IA, dans Paramètres › IA.",
-                    "The AIs stop before touching this reserve of the week, and start again once it resets. Then adjustable for each AI, in Settings › AI."
+                    "Les IA s'arrêtent avant d'entamer cette réserve de la semaine, et reprennent quand elle repart à zéro. Réglable ensuite pour chaque IA, sous son nom plus haut.",
+                    "The AIs stop before touching this reserve of the week, and start again once it resets. Then adjustable for each AI, under its name above."
                 ))
                 .size(12.5)
                 .color(t.secondary),
@@ -450,146 +421,6 @@ impl NotesApp {
         }
         if self.ws.settings.orch != before {
             self.dirty_since.get_or_insert_with(Instant::now);
-        }
-    }
-
-    /// Two tiles at the top of the page: the AIs at work, today's work.
-    pub(super) fn stats_row(&mut self, ui: &mut egui::Ui, t: &Tone) {
-        let running = self.orch.runs.len();
-        let ready = self
-            .ws
-            .projects()
-            .iter()
-            .filter(|p| {
-                p.project
-                    .as_ref()
-                    .is_some_and(|x| !x.folder.trim().is_empty())
-            })
-            .count();
-        let today = auto::local_day(crate::model::now_ms());
-        let todays: Vec<&crate::model::RunRecord> = self
-            .ws
-            .runs
-            .iter()
-            .filter(|r| !r.outcome.is_empty() && auto::local_day(r.started) == today)
-            .collect();
-        let steps: usize = todays.iter().map(|r| r.steps_done.len()).sum();
-        let hour = self.ws.settings.orch.report_hour;
-        let w = ui.available_width();
-        let gap = 14.0;
-        // Each AI's windows are in its settings: here, what is common to all of them.
-        let cols = if w >= 520.0 { 2 } else { 1 };
-        let tw = if cols == 2 { (w - gap) / 2.0 } else { w };
-        let h = if cols == 2 { 112.0 } else { 92.0 };
-        let draw = |ui: &mut egui::Ui, i: usize| {
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(tw, h), egui::Sense::hover());
-            let a = ui
-                .ctx()
-                .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.18);
-            let accent = [super::projects::GREEN, super::projects::BLUE][i];
-            let p = ui.painter();
-            p.add(egui::epaint::RectShape::new(
-                rect,
-                14.0,
-                t.card,
-                egui::Stroke::new(1.0, t.border.lerp_to_gamma(accent, 0.35 * a)),
-                egui::StrokeKind::Inside,
-            ));
-            // A soft wash of the accent in the corner.
-            p.with_clip_rect(rect.shrink(1.0)).circle_filled(
-                rect.right_top() + egui::vec2(-10.0, 10.0),
-                52.0 + 6.0 * a,
-                accent.gamma_multiply(0.07),
-            );
-            let x = rect.left() + 18.0;
-            let label = [
-                crate::tr!("IA AU TRAVAIL", "AIS AT WORK"),
-                crate::tr!("AUJOURD'HUI", "TODAY"),
-            ][i];
-            p.text(
-                egui::pos2(x, rect.top() + 16.0),
-                egui::Align2::LEFT_TOP,
-                label,
-                semibold(11.5),
-                t.tertiary,
-            );
-            let (big, sub): (String, String) = match i {
-                0 => {
-                    let s = crate::i18n::plural(ready);
-                    (
-                        running.to_string(),
-                        if running == 0 {
-                            crate::trf!(
-                                "{ready} projet{s} prêt{s} à lancer",
-                                "{ready} project{s} ready to start"
-                            )
-                        } else {
-                            crate::trf!(
-                                "sur {ready} projet{s} prêt{s}",
-                                "of {ready} project{s} ready"
-                            )
-                        },
-                    )
-                }
-                _ => (
-                    todays.len().to_string(),
-                    if todays.is_empty() {
-                        crate::trf!(
-                            "session terminée · bilan à {hour} h",
-                            "finished session · summary at {hour} h"
-                        )
-                    } else {
-                        let (s, e) = (
-                            crate::i18n::plural(todays.len()),
-                            crate::i18n::plural(steps),
-                        );
-                        crate::trf!(
-                            "session{s} · {steps} étape{e} faite{e}",
-                            "session{s} · {steps} step{e} done"
-                        )
-                    },
-                ),
-            };
-            p.text(
-                egui::pos2(x, rect.top() + 36.0),
-                egui::Align2::LEFT_TOP,
-                &big,
-                bold(30.0),
-                t.text,
-            );
-            let mut job = egui::text::LayoutJob::single_section(
-                sub,
-                egui::TextFormat::simple(FontId::proportional(12.5), t.secondary),
-            );
-            job.wrap = egui::text::TextWrapping::truncate_at_width(
-                tw - 36.0,
-            );
-            let g = ui.fonts_mut(|f| f.layout_job(job));
-            ui.painter()
-                .galley(egui::pos2(x, rect.bottom() - 28.0), g, t.secondary);
-            match i {
-                0 if running > 0 => {
-                    super::projects::pulse_dot(
-                        ui,
-                        egui::pos2(rect.right() - 30.0, rect.top() + 24.0),
-                        super::projects::GREEN,
-                    );
-                }
-                _ => {}
-            }
-        };
-        if cols == 2 {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for i in 0..2 {
-                    draw(ui, i);
-                }
-            });
-        } else {
-            for i in 0..2 {
-                draw(ui, i);
-                ui.add_space(8.0);
-            }
         }
     }
 
@@ -1919,27 +1750,6 @@ pub(super) fn end_conditions(ui: &mut egui::Ui, c: &mut crate::model::EndConditi
             "With no condition, the session runs until its ceiling, the global limit or the week's reserve (or two turns in a row with nothing to do)."
         ));
     }
-}
-
-/// Projects listed by the Orchestration page when nothing runs.
-pub(super) const QUIET_PROJECTS: usize = 5;
-
-/// The projects a session could work on: a folder and steps not done. Each with its id,
-/// title and number of open steps, the latest active first.
-pub(super) fn projects_with_open_steps(ws: &crate::model::Workspace) -> Vec<(String, String, usize)> {
-    ws.launch_projects()
-        .iter()
-        .filter_map(|p| {
-            let x = p.project.as_ref()?;
-            let open = x
-                .steps
-                .iter()
-                .filter(|s| s.status != crate::project::StepStatus::Done)
-                .count();
-            (open > 0 && !x.folder.trim().is_empty())
-                .then(|| (p.id.clone(), p.display_title(), open))
-        })
-        .collect()
 }
 
 /// Width of the window's name (« 5 h », « Semaine ») before an AI's bars.

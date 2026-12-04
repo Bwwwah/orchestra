@@ -11,50 +11,7 @@ impl NotesApp {
         }
     }
 
-    /// The AIs' questions are answered in the inbox (and on each project's page): here, one
-    /// line saying how many wait, and the way there. False when none waits.
-    pub(super) fn questions_card(&mut self, ui: &mut egui::Ui, t: &Tone) -> bool {
-        let waiting = self
-            .ws
-            .inbox
-            .iter()
-            .filter(|m| m.waits_for_person())
-            .count();
-        if waiting == 0 {
-            return false;
-        }
-        let mut go = false;
-        super::projects::card(ui, t, 0.0, |ui| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
-                ui.painter().circle_filled(r.center(), 4.0, super::style::ORANGE);
-                ui.label(
-                    RichText::new(if waiting > 1 {
-                        crate::trf!("{waiting} questions des IA attendent votre réponse", "{waiting} AI questions waiting for your answer")
-                    } else {
-                        crate::tr!("Une question d'une IA attend votre réponse", "An AI question is waiting for your answer").to_string()
-                    })
-                    .font(semibold(super::style::BODY))
-                    .color(t.text),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if super::style::secondary(ui, crate::tr!("Répondre", "Answer"))
-                        .on_hover_text(crate::tr!("Dans la boîte de réception ; une session en pause reprend une fois répondu.", "In the inbox; a paused session goes on once answered."))
-                        .clicked()
-                    {
-                        go = true;
-                    }
-                });
-            });
-        });
-        if go {
-            self.view = View::Inbox;
-        }
-        true
-    }
-
-    /// The person answers question `i` of the inbox (from the inbox, the Orchestration
-    /// page or the project's page): kept with the question, read by the AI at the
+    /// The person answers question `i` of the inbox (from the inbox or the project's page): kept with the question, read by the AI at the
     /// project's next state of play.
     pub(super) fn save_answer(&mut self, i: usize, text: String) {
         let Some(m) = self.ws.inbox.get_mut(i) else {
@@ -125,6 +82,14 @@ impl NotesApp {
                 });
                 ui.label(RichText::new(crate::tr!("Questions des IA, mentions, tâches assignées, fins de session, rapports et messages de l'application.", "AI questions, mentions, assigned tasks, session ends, reports and the app's messages.")).color(t.secondary));
                 ui.add_space(14.0);
+                // Work left in copies whose end message was deleted: nowhere else to deal with it.
+                if self.orphans_card(ui, &t, actions) {
+                    ui.add_space(14.0);
+                }
+                // Too many days of reports: said here, where they arrive.
+                if self.old_reports_notice(ui, &t, actions) {
+                    ui.add_space(14.0);
+                }
                 // Filters: everything, the questions still waiting for an answer, the unread.
                 let filter_id = inbox_filter_id();
                 let mut filter = ui.data(|d| d.get_temp::<u8>(filter_id)).unwrap_or(0);

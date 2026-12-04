@@ -544,28 +544,6 @@ fn cards_keep_one_width_once_a_session_runs() {
     assert!(uneven.is_empty(), "{}", uneven.join(" ; "));
 }
 
-/// With nothing running, the page leads to the projects a session could work on: those
-/// with a folder and a step not done.
-#[test]
-fn the_quiet_page_lists_projects_with_open_steps() {
-    let mut ws = crate::model::Workspace::default();
-    let ready = ws.create_project("Prêt", "~/Code/pret");
-    let finished = ws.create_project("Fini", "~/Code/fini");
-    let homeless = ws.create_project("Sans dossier", "");
-    let mut done = String::new();
-    for id in [&ready, &finished, &homeless] {
-        let pr = ws.page_mut(id).and_then(|p| p.project.as_mut()).unwrap();
-        pr.add_step("Relire", "moi");
-        if *id == finished {
-            done = pr.steps[0].id.clone();
-            pr.set_step_status(&done, crate::project::StepStatus::Done);
-        }
-    }
-    assert!(!done.is_empty());
-    let list = super::projects_with_open_steps(&ws);
-    assert_eq!(list, [(ready, "Prêt".to_string(), 1)]);
-}
-
 /// « Auto » picked: the warning about what the AI may do beyond its copy shows, and the
 /// mode stays prudent until the person confirms. Nothing shows before the pick.
 #[test]

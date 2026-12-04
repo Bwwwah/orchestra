@@ -1563,7 +1563,7 @@ pub struct OrchSettings {
     /// No session starts or goes on once the week's use reaches this. Shown as the reserve
     /// to keep (100 − this): see `reserve`.
     pub week_limit: f32,
-    /// The person chose the reserve (until then, the Orchestration page asks for it).
+    /// The person chose the reserve (until then, Settings › AI asks for it).
     pub reserve_asked: bool,
     /// Default share one project may use.
     pub default_limit: f32,

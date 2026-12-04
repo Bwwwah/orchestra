@@ -4275,7 +4275,7 @@ pub fn session_report(
         s.push_str(summary.trim());
         s.push('\n');
     }
-    s.push_str(crate::tr!("\n## Et maintenant\n\nSur la page Orchestration : **Fusionner** pour intégrer ce travail dans votre branche, ou **Abandonner** pour le jeter.\n", "\n## What now\n\nOn the Orchestration page: **Merge** to bring this work into your branch, or **Discard** to throw it away.\n"));
+    s.push_str(crate::tr!("\n## Et maintenant\n\nDans la boîte de réception, sur le message de fin de session : **Fusionner** pour intégrer ce travail dans votre branche, ou **Abandonner** pour le jeter.\n", "\n## What now\n\nIn the inbox, on the session's end message: **Merge** to bring this work into your branch, or **Discard** to throw it away.\n"));
     s
 }
 
