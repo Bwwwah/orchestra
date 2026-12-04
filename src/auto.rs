@@ -2803,9 +2803,30 @@ pub struct Reader {
     /// tool calls of Claude Code, Codex and Mistral Vibe's older sessions; Vibe 3's public
     /// state and Antigravity don't give theirs.
     pub risks: crate::risk::Log,
+    /// The models that answered, as the session files name them, each with how much it
+    /// wrote (output tokens, plus one per answer): Claude Code's answers, Codex's turns,
+    /// Copilot's calls. Over the whole session.
+    served: std::collections::HashMap<String, u64>,
 }
 
 impl Reader {
+    /// The model that did most of the session's work (`calib::StepResult::served`): a
+    /// smaller one may answer a side task. Empty: the files named none.
+    pub fn served(&self) -> String {
+        self.served
+            .iter()
+            .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+            .map(|(m, _)| m.clone())
+            .unwrap_or_default()
+    }
+
+    fn note_served(&mut self, model: &str, output: u64) {
+        let model = model.trim();
+        if !model.is_empty() && model != "<synthetic>" {
+            *self.served.entry(model.to_string()).or_default() += output + 1;
+        }
+    }
+
     /// The session goes on in a new conversation of the agent (short sessions: one per step
     /// done): its file is a new one, to be found again; the tokens already used still count.
     pub fn new_conversation(&mut self) {
@@ -2974,6 +2995,7 @@ impl Reader {
                     if !id.is_empty() && self.seen.insert(id) {
                         let u = &m["usage"];
                         let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                        self.note_served(m["model"].as_str().unwrap_or(""), n("output_tokens"));
                         self.cost_micro += crate::pricing::cost_micro(
                             m["model"].as_str().unwrap_or(""),
                             crate::pricing::Counts {
@@ -3097,6 +3119,7 @@ impl Reader {
                 if !id.is_empty() && self.seen.insert(id) {
                     let u = &d["usage"];
                     let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                    self.note_served(u["model"].as_str().unwrap_or(""), n("outputTokens"));
                     self.tokens +=
                         n("inputTokens").saturating_sub(n("cacheReadTokens")) + n("outputTokens");
                     self.cost_micro += crate::pricing::cost_micro(
@@ -3137,6 +3160,10 @@ impl Reader {
                 }
                 _ => {}
             }
+        }
+        if v["type"] == "turn_context" {
+            // Each turn names its model; its tokens aren't told apart by model.
+            self.note_served(p["model"].as_str().unwrap_or(""), 0);
         }
         match (v["type"].as_str(), p["type"].as_str()) {
             (Some("event_msg"), Some("token_count")) => {
@@ -4702,14 +4729,17 @@ mod tests {
         r.poll(Agent::Codex, &cwd, since);
         assert_eq!(r.path.as_deref(), Some(ours.as_path()));
         assert!(!r.turn_over);
+        assert_eq!(r.served(), "");
         let mut f = std::fs::OpenOptions::new().append(true).open(&ours).unwrap();
         std::io::Write::write_all(&mut f, concat!(
+            "{\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/x\",\"model\":\"gpt-5-codex\"}}\n",
             "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":100,\"cached_input_tokens\":60,\"output_tokens\":7}}}}\n",
             "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"last_agent_message\":\"fait [[FINI]]\"}}\n",
         ).as_bytes()).unwrap();
         r.poll(Agent::Codex, &cwd, since);
         assert!(r.turn_over);
         assert_eq!(r.tokens, 47);
+        assert_eq!(r.served(), "gpt-5-codex");
         assert_eq!(signal(&r.last_text), Signal::Done);
 
         // Vibe: chat messages, totals in the metadata.
@@ -5981,6 +6011,7 @@ mod tests {
         r.poll(Agent::Copilot, &cwd, since);
         assert_eq!(r.path.as_deref(), Some(sess.join("events.jsonl").as_path()));
         assert_eq!(r.tokens, 420);
+        assert_eq!(r.served(), "m");
         assert_eq!(signal(&r.last_text), Signal::Done);
         assert_eq!(r.risks.actions.len(), 1);
         assert!(r.risks.actions[0].failed);
@@ -6636,15 +6667,17 @@ mod tests {
         let f = sd.join("s.jsonl");
         std::fs::write(&f, concat!(
             "{\"type\":\"user\",\"message\":{\"content\":\"go\"}}\n",
-            "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5},\"content\":[]}}\n",
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"model\":\"claude-sonnet-5-5\",\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5},\"content\":[]}}\n",
             "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\"}]}}\n",
-            "{\"type\":\"assistant\",\"message\":{\"id\":\"m2\",\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2},\"content\":[{\"type\":\"text\",\"text\":\"ok [[FINI]]\"}]}}\n"
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"m2\",\"model\":\"claude-haiku-5-5\",\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2},\"content\":[{\"type\":\"text\",\"text\":\"ok [[FINI]]\"}]}}\n"
         ))
         .unwrap();
         let mut r = Reader::default();
         r.poll(Agent::ClaudeCode, &cwd, since);
         assert!(r.turn_over);
         assert_eq!(r.tokens, 20);
+        // The model that wrote most, not a smaller one called on a side task.
+        assert_eq!(r.served(), "claude-sonnet-5-5");
         assert_eq!(signal(&r.last_text), Signal::Done);
 
         // After `/clear`: neither Orchestra's own `claude -p` beside it, nor a conversation

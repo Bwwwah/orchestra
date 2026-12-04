@@ -44,6 +44,12 @@ pub struct StepResult {
     /// The model it ran with (`--model`); empty: the AI's own default.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// The model that actually answered, as the AI's session file names it
+    /// (`claude-sonnet-5-5`…): its version, which an alias (`sonnet`) or the default model
+    /// follows from one release to the next. Empty: unknown (an AI whose files don't say it,
+    /// or a result recorded before it was kept).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub served: String,
     /// How hard the step looked before the work (`step_tier`).
     pub tier: Tier,
     pub outcome: Outcome,
@@ -266,11 +272,15 @@ pub fn session_outcomes(
 
 /// Add `new` to `log`: a result of the same session and step replaces the earlier one (a
 /// session started again), keeping how its first checks went and adding up the reprises,
-/// time, tokens, window share and cost of both; only the `KEPT` latest stay.
+/// time, tokens, window share and cost of both (and the model that answered, when only the
+/// first knew it); only the `KEPT` latest stay.
 pub fn record(log: &mut Vec<StepResult>, new: Vec<StepResult>) {
     for mut r in new {
         if let Some(old) = log.iter().position(|x| x.run == r.run && x.step == r.step) {
             let old = log.remove(old);
+            if r.served.is_empty() {
+                r.served = old.served;
+            }
             r.tests_first = old.tests_first.or(r.tests_first);
             r.retries += old.retries;
             r.review = r.review.or(old.review);
@@ -290,6 +300,11 @@ pub fn record(log: &mut Vec<StepResult>, new: Vec<StepResult>) {
     }
 }
 
+/// How much a result counts in the rates for each version of its model released since:
+/// half, then a quarter… A new version may do better or worse; what the old one did still
+/// says something, but less than what the new one does.
+pub const OLDER_VERSION_WEIGHT: f32 = 0.5;
+
 /// How one AI with one model did on the steps of one difficulty, over the sessions recorded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rate {
@@ -297,6 +312,11 @@ pub struct Rate {
     /// Empty: the AI's own default model.
     pub model: String,
     pub tier: Tier,
+    /// The latest version that answered under this name (`StepResult::served`); empty:
+    /// unknown.
+    pub version: String,
+    /// The results of earlier versions, counted less (`OLDER_VERSION_WEIGHT`).
+    pub older: u32,
     /// The steps that came to an end, done or blocked: what the success rate is computed from.
     pub tried: u32,
     /// Among them, the steps done that the review didn't find blocking.
@@ -314,14 +334,20 @@ pub struct Rate {
     pub rejected: u32,
     /// When the latest of its results was recorded (ms since 1970).
     pub last: u64,
+    /// `tried`, `succeeded`, `checked` and `passed_first` with each result weighed by how
+    /// recent its version is: what `success` and `first_try` are computed from.
+    weighed: [f32; 4],
 }
 
 impl Rate {
-    fn new(agent: Agent, model: &str, tier: Tier) -> Self {
+    fn new(agent: Agent, model: &str, tier: Tier, version: &str) -> Self {
         Rate {
             agent,
             model: model.to_string(),
             tier,
+            version: version.to_string(),
+            older: 0,
+            weighed: [0.0; 4],
             tried: 0,
             succeeded: 0,
             interrupted: 0,
@@ -334,32 +360,47 @@ impl Rate {
         }
     }
 
-    /// Its share of steps done and kept (0 to 1). None: no step came to an end yet.
+    /// Its share of steps done and kept (0 to 1), the results of earlier versions of the
+    /// model counting less. None: no step came to an end yet.
     #[allow(dead_code)] // read by the calibration table and the maestro's choice, to come
     pub fn success(&self) -> Option<f32> {
-        (self.tried > 0).then(|| self.succeeded as f32 / self.tried as f32)
+        (self.tried > 0).then(|| self.weighed[1] / self.weighed[0])
     }
 
-    /// Its share of steps whose first checks passed (0 to 1). None: no check ran.
+    /// Its share of steps whose first checks passed (0 to 1), weighed the same way. None:
+    /// no check ran.
     #[allow(dead_code)] // read by the calibration table and the maestro's choice, to come
     pub fn first_try(&self) -> Option<f32> {
-        (self.checked > 0).then(|| self.passed_first as f32 / self.checked as f32)
+        (self.checked > 0).then(|| self.weighed[3] / self.weighed[2])
     }
 
-    fn add(&mut self, r: &StepResult) {
+    /// Count `r`, weighing `w` in the rates.
+    fn add(&mut self, r: &StepResult, w: f32) {
+        if w < 1.0 {
+            self.older += 1;
+        }
         match r.outcome {
             Outcome::Interrupted => self.interrupted += 1,
-            Outcome::Blocked => self.tried += 1,
+            Outcome::Blocked => {
+                self.tried += 1;
+                self.weighed[0] += w;
+            }
             Outcome::Done => {
                 self.tried += 1;
+                self.weighed[0] += w;
                 if r.review != Some(Verdict::Blocking) {
                     self.succeeded += 1;
+                    self.weighed[1] += w;
                 }
             }
         }
         if let Some(first) = r.tests_first {
             self.checked += 1;
             self.passed_first += first as u32;
+            self.weighed[2] += w;
+            if first {
+                self.weighed[3] += w;
+            }
         }
         self.retries += r.retries;
         if let Some(v) = r.review {
@@ -370,23 +411,76 @@ impl Rate {
     }
 }
 
+/// The versions that answered for `agent` under `model` in `log` (`StepResult::served`),
+/// oldest first, each with when it was first recorded.
+fn versions<'a>(log: &'a [StepResult], agent: Agent, model: &str) -> Vec<(&'a str, u64)> {
+    let mut out: Vec<(&str, u64)> = vec![];
+    for r in log
+        .iter()
+        .filter(|r| r.agent == agent && r.model == model && !r.served.is_empty())
+    {
+        match out.iter_mut().find(|(v, _)| *v == r.served) {
+            Some(e) => e.1 = e.1.min(r.at),
+            None => out.push((&r.served, r.at)),
+        }
+    }
+    out.sort_by_key(|&(_, at)| at);
+    out
+}
+
+/// How much `r` counts in the rates, given the `versions` of its model: fully for the latest,
+/// `OLDER_VERSION_WEIGHT` less for each version that came after its own. A result whose
+/// version is unknown is taken for the version that was current when it was recorded (the
+/// first one known, when it came before them all).
+fn weight(r: &StepResult, versions: &[(&str, u64)]) -> f32 {
+    let Some(last) = versions.len().checked_sub(1) else {
+        return 1.0;
+    };
+    let own = if r.served.is_empty() {
+        versions
+            .iter()
+            .rposition(|&(_, at)| at <= r.at)
+            .unwrap_or(0)
+    } else {
+        versions
+            .iter()
+            .position(|&(v, _)| v == r.served)
+            .unwrap_or(last)
+    };
+    OLDER_VERSION_WEIGHT.powi((last - own) as i32)
+}
+
 /// The success rates per AI, model and difficulty, from the steps of the real sessions in
-/// `log`: in the order of `Agent::ALL`, then by model, then from light to high.
+/// `log`, the results of a model's earlier versions counting less (`weight`): in the order of
+/// `Agent::ALL`, then by model, then from light to high.
 #[allow(dead_code)] // read by the calibration table and the maestro's choice, to come
 pub fn rates(log: &[StepResult]) -> Vec<Rate> {
+    let mut known: Vec<(Agent, &str, Vec<(&str, u64)>)> = vec![];
     let mut out: Vec<Rate> = vec![];
     for r in log {
+        let v = match known
+            .iter()
+            .position(|(a, m, _)| *a == r.agent && *m == r.model)
+        {
+            Some(v) => v,
+            None => {
+                known.push((r.agent, &r.model, versions(log, r.agent, &r.model)));
+                known.len() - 1
+            }
+        };
+        let versions = &known[v].2;
         let i = match out
             .iter()
             .position(|x| x.agent == r.agent && x.model == r.model && x.tier == r.tier)
         {
             Some(i) => i,
             None => {
-                out.push(Rate::new(r.agent, &r.model, r.tier));
+                let latest = versions.last().map_or("", |&(v, _)| v);
+                out.push(Rate::new(r.agent, &r.model, r.tier, latest));
                 out.len() - 1
             }
         };
-        out[i].add(r);
+        out[i].add(r, weight(r, versions));
     }
     let rank = |a: Agent| Agent::ALL.iter().position(|x| *x == a);
     out.sort_by(|a, b| (rank(a.agent), &a.model, a.tier).cmp(&(rank(b.agent), &b.model, b.tier)));
@@ -487,6 +581,7 @@ mod tests {
             title: "T : t".into(),
             agent: Agent::ClaudeCode,
             model: "claude-sonnet-5-5".into(),
+            served: String::new(),
             tier: Tier::Mid,
             outcome,
             tests_first: None,
@@ -556,6 +651,7 @@ mod tests {
             title: "T : t".into(),
             agent: Agent::ClaudeCode,
             model: String::new(),
+            served: String::new(),
             tier: Tier::Mid,
             outcome: Outcome::Done,
             tests_first: None,
@@ -772,5 +868,77 @@ mod tests {
         assert_eq!((got[3].tried, got[3].interrupted), (0, 1));
         assert_eq!(got[3].success(), None);
         assert!(rates(&[]).is_empty());
+    }
+
+    #[test]
+    fn results_of_an_earlier_version_of_the_model_count_less() {
+        let r = |served: &str, outcome, tests_first, at| StepResult {
+            model: "sonnet".into(),
+            served: served.into(),
+            outcome,
+            tests_first: Some(tests_first),
+            at,
+            ..result("s", "a")
+        };
+        let (v1, v2, v3) = (
+            "claude-sonnet-5-0",
+            "claude-sonnet-5-2",
+            "claude-sonnet-5-5",
+        );
+        let log = vec![
+            // Recorded before versions were kept: taken for the first one known.
+            r("", Outcome::Done, true, 1),
+            r(v1, Outcome::Done, true, 2),
+            // Two versions back: a quarter each.
+            r(v1, Outcome::Done, true, 3),
+            // One version back: a half.
+            r(v2, Outcome::Blocked, false, 4),
+            // Unknown, but recorded once v2 was out.
+            r("", Outcome::Blocked, false, 5),
+            // The latest version: full weight.
+            r(v3, Outcome::Done, true, 6),
+            r(v3, Outcome::Blocked, false, 7),
+            // An interruption counts nowhere in the rate.
+            r(v3, Outcome::Interrupted, true, 8),
+        ];
+        let got = rates(&log);
+        assert_eq!(got.len(), 1);
+        let x = &got[0];
+        assert_eq!(x.version, v3);
+        assert_eq!(x.older, 5);
+        assert_eq!((x.tried, x.succeeded, x.interrupted), (7, 4, 1));
+        // Done: 3 × ¼ + 1 = 1.75, out of 3 × ¼ + 2 × ½ + 2 = 3.75.
+        assert_eq!(x.success(), Some(1.75 / 3.75));
+        // First checks passed: 3 × ¼ + 1 + 1, out of 3 × ¼ + 2 × ½ + 3.
+        assert_eq!(x.first_try(), Some(2.75 / 4.75));
+        // Without any known version, every result counts fully, as before.
+        let plain: Vec<StepResult> = log
+            .iter()
+            .map(|x| StepResult {
+                served: String::new(),
+                ..x.clone()
+            })
+            .collect();
+        let got = rates(&plain);
+        assert_eq!((got[0].version.as_str(), got[0].older), ("", 0));
+        assert_eq!(got[0].success(), Some(4.0 / 7.0));
+        // Another model name has versions of its own.
+        let mut mixed = log.clone();
+        mixed.push(StepResult {
+            model: "opus".into(),
+            ..r("claude-opus-5-5", Outcome::Done, true, 9)
+        });
+        let got = rates(&mixed);
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].model.as_str(), got[0].older), ("opus", 0));
+        assert_eq!(got[1].success(), Some(1.75 / 3.75));
+        // The model that answered is kept when the session starts again without knowing it.
+        let mut kept = vec![];
+        record(&mut kept, vec![r(v3, Outcome::Interrupted, true, 1)]);
+        record(&mut kept, vec![r("", Outcome::Done, true, 2)]);
+        assert_eq!(kept[0].served, v3);
+        let json = serde_json::to_string(&kept[0]).unwrap();
+        assert!(json.contains("\"served\":\"claude-sonnet-5-5\""));
+        assert_eq!(serde_json::from_str::<StepResult>(&json).unwrap(), kept[0]);
     }
 }

@@ -1666,6 +1666,7 @@ impl NotesApp {
             let at = crate::model::wall_ms();
             let live = &self.orch.runs[i];
             let checks = &live.check_log;
+            let served = live.reader.served();
             let results: Vec<crate::calib::StepResult> = outcomes
                 .into_iter()
                 .filter_map(|(step, outcome)| {
@@ -1688,6 +1689,7 @@ impl NotesApp {
                         title: s.title.clone(),
                         agent: self.orch.runs[i].agent,
                         model: rec.model.clone(),
+                        served: served.clone(),
                         tier: crate::calib::step_tier(s),
                         outcome,
                     })
