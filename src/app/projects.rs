@@ -2107,6 +2107,28 @@ pub(super) fn plan_step_line(s: &crate::maestro::PlanStep) -> String {
     parts.join(" · ")
 }
 
+/// Why the maestro's plan can't be started from its box with « Valider et lancer » (its
+/// steps can still be added); None: it can.
+fn plan_start_block(cx: &Cx, folder_ok: bool) -> Option<&'static str> {
+    if cx.pr.read_only || !cx.pr.has_module(Module::Autonomous) {
+        Some(crate::tr!(
+            "Les sessions autonomes sont désactivées pour ce projet : ajoutez les étapes, puis lancez-les vous-même.",
+            "Autonomous sessions are off for this project: add the steps, then start them yourself."
+        ))
+    } else if cx.running {
+        Some(crate::tr!(
+            "Une IA travaille déjà sur ce projet : ajoutez les étapes, elle prendra les siennes et les étapes libres.",
+            "An AI is already at work on this project: add the steps, it will take its own and the free ones."
+        ))
+    } else if !cx.can_launch {
+        Some(LaunchBlock::NoAi.why())
+    } else if !folder_ok {
+        Some(LaunchBlock::NoFolder.why())
+    } else {
+        None
+    }
+}
+
 /// Under the goal: ask the maestro for a plan, and the plan once made, each step with its AI,
 /// model and estimated cost. Its steps join the project only on the person's click.
 fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
@@ -2162,7 +2184,10 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
         return;
     }
     if let Some(plan) = cx.ai.plans.get(page_id) {
-        let (mut add, mut again, mut drop) = (false, false, false);
+        let (mut add, mut go, mut again, mut drop) = (false, false, false, false);
+        // What keeps « Valider et lancer » from starting the sessions; the steps can still
+        // be added without starting anything.
+        let start_block = plan_start_block(cx, folder_ok);
         egui::Frame::new()
             .fill(BLUE.gamma_multiply(0.05))
             .stroke(egui::Stroke::new(1.0, BLUE.gamma_multiply(0.25)))
@@ -2213,14 +2238,33 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
                     ),
                 );
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if start_block.is_none() {
+                        go = super::style::primary(
+                            ui,
+                            crate::tr!("Valider et lancer", "Approve and start"),
+                        )
+                        .on_hover_text(crate::tr!(
+                            "Ajoute ces étapes, chacune avec l'IA et le modèle proposés, et lance tout de suite une session par IA, chacune dans sa copie du dossier : vous n'avez rien d'autre à valider.",
+                            "Adds these steps, each with the AI and model proposed, and starts one session per AI right away, each in its own copy of the folder: nothing else to approve."
+                        ))
+                        .clicked();
+                    }
                     add = ui
                         .button(
-                            RichText::new(crate::trf!(
-                                "Ajouter aux étapes ({})",
-                                "Add to the steps ({})",
-                                plan.len()
-                            ))
+                            RichText::new(if start_block.is_none() {
+                                crate::trf!(
+                                    "Ajouter sans lancer ({})",
+                                    "Add without starting ({})",
+                                    plan.len()
+                                )
+                            } else {
+                                crate::trf!(
+                                    "Ajouter aux étapes ({})",
+                                    "Add to the steps ({})",
+                                    plan.len()
+                                )
+                            })
                             .size(13.0),
                         )
                         .on_hover_text(crate::tr!(
@@ -2249,7 +2293,16 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
                         )
                         .clicked();
                 });
+                if let Some(why) = start_block {
+                    ui.add(
+                        egui::Label::new(RichText::new(why).size(12.0).color(t.tertiary)).wrap(),
+                    );
+                }
             });
+        if go {
+            add = true;
+            cx.actions.push(Action::LaunchAll(page_id.to_string()));
+        }
         if add {
             for s in plan {
                 let id = cx.pr.add_step(&s.title, crate::project::SOURCE_ACCEPTED);
@@ -2274,8 +2327,8 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
         })
         .inner
         .on_hover_text(crate::tr!(
-            "Le maestro lit le projet sans rien modifier et découpe l'objectif en étapes, chacune avec l'IA, le modèle et le coût estimé ; vous choisissez ensuite.",
-            "The maestro reads the project without changing anything and splits the goal into steps, each with its AI, model and estimated cost; you choose next."
+            "Le maestro lit le projet sans rien modifier et découpe l'objectif en étapes, chacune avec l'IA, le modèle et le coût estimé ; un clic sur « Valider et lancer » les met au travail.",
+            "The maestro reads the project without changing anything and splits the goal into steps, each with its AI, model and estimated cost; one click on « Approve and start » sets them to work."
         ))
         .on_disabled_hover_text(if folder_ok {
             crate::tr!("Écrivez d'abord l'objectif", "Write the goal first")
@@ -4660,6 +4713,115 @@ mod new_step_field_tests {
         );
         assert!(pr.steps.iter().all(|s| s.agent == Some(crate::auto::Agent::ClaudeCode)));
         assert!(!h.state().ai.plans.contains_key("p1"));
+    }
+
+    /// One click on « Valider et lancer » puts the plan's steps in the project, each with its
+    /// AI and model, and starts the sessions (one per AI); while an AI is already at work,
+    /// the plan can only be added, and says why.
+    #[test]
+    fn the_maestro_plan_starts_after_one_approval() {
+        use crate::catalog::Tier;
+        use crate::maestro::PlanStep;
+        use crate::model::LiveKind;
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            assert!(live_card(ui, cx, LiveKind::Goal));
+        });
+        let plan = vec![
+            PlanStep {
+                title: "Données : créer le modèle".into(),
+                tier: Tier::Mid,
+                agent: Some(crate::auto::Agent::ClaudeCode),
+                model: "claude-sonnet-5-5".into(),
+                model_label: "Sonnet 5.5".into(),
+                cost: 1_200_000,
+            },
+            PlanStep {
+                title: "Export : ajouter le CSV".into(),
+                tier: Tier::Light,
+                agent: None,
+                model: String::new(),
+                model_label: String::new(),
+                cost: 0,
+            },
+        ];
+        {
+            let s = h.state_mut();
+            s.pr.folder = env!("CARGO_MANIFEST_DIR").into();
+            s.pr.code = Some(true);
+            s.pr.goal = "Une appli de dépenses simple".into();
+            s.ai.plans.insert("p1".into(), plan);
+        }
+        h.run_steps(3);
+        h.get_by_label("Ajouter sans lancer (2)");
+        h.get_by_label("Valider et lancer").click();
+        h.run_steps(3);
+        let s = h.state();
+        let added: Vec<(&str, Option<crate::auto::Agent>, &str)> = s
+            .pr
+            .steps
+            .iter()
+            .map(|x| (x.title.as_str(), x.agent, x.model.as_str()))
+            .collect();
+        assert_eq!(
+            added,
+            [
+                (
+                    "Données : créer le modèle",
+                    Some(crate::auto::Agent::ClaudeCode),
+                    "claude-sonnet-5-5"
+                ),
+                ("Export : ajouter le CSV", None, "")
+            ]
+        );
+        assert_eq!(
+            s.actions
+                .iter()
+                .filter(|a| matches!(a, Action::LaunchAll(id) if id == "p1"))
+                .count(),
+            1
+        );
+        assert!(!s.ai.plans.contains_key("p1"));
+    }
+
+    /// While an AI already works on the project, the plan isn't started from its box: its
+    /// steps are only added, and the box says why.
+    #[test]
+    fn the_maestro_plan_is_only_added_while_an_ai_is_at_work() {
+        use crate::catalog::Tier;
+        use crate::maestro::PlanStep;
+        use crate::model::LiveKind;
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            cx.running = true;
+            assert!(live_card(ui, cx, LiveKind::Goal));
+        });
+        {
+            let s = h.state_mut();
+            s.pr.folder = env!("CARGO_MANIFEST_DIR").into();
+            s.pr.code = Some(true);
+            s.pr.goal = "Une appli de dépenses simple".into();
+            s.ai.plans.insert(
+                "p1".into(),
+                vec![PlanStep {
+                    title: "Export : ajouter le CSV".into(),
+                    tier: Tier::Light,
+                    agent: None,
+                    model: String::new(),
+                    model_label: String::new(),
+                    cost: 0,
+                }],
+            );
+        }
+        h.run_steps(3);
+        assert!(h.query_by_label("Valider et lancer").is_none());
+        h.get_by_label(
+            "Une IA travaille déjà sur ce projet : ajoutez les étapes, elle prendra les siennes et les étapes libres.",
+        );
+        h.get_by_label("Ajouter aux étapes (1)").click();
+        h.run_steps(3);
+        assert_eq!(h.state().pr.steps.len(), 1);
+        assert!(h.state().actions.iter().all(|a| !matches!(a, Action::LaunchAll(_))));
     }
 
     /// The decisions sit folded under the state of play, even when it is not written yet;
