@@ -582,6 +582,7 @@ impl NotesApp {
             check: None,
             checked: vec![],
             failures: HashMap::new(),
+            check_log: Default::default(),
             redo: None,
             switch_model: None,
         });
@@ -1648,11 +1649,16 @@ impl NotesApp {
                 resume_at > 0,
             );
             let at = crate::model::wall_ms();
+            let checks = &self.orch.runs[i].check_log;
             let results: Vec<crate::calib::StepResult> = outcomes
                 .into_iter()
                 .filter_map(|(step, outcome)| {
                     let s = pr.steps.iter().find(|s| s.id == step)?;
+                    let (tests_first, retries) = checks.of(&step);
                     Some(crate::calib::StepResult {
+                        tests_first,
+                        retries,
+                        review: None,
                         at,
                         run: rec.id.clone(),
                         project: project.clone(),
@@ -1892,6 +1898,8 @@ impl NotesApp {
         let mut held = vec![];
         // The merges that failed for another reason (a conflict, a review…), told the same way.
         let mut failed = vec![];
+        // The reviewers' verdicts, for the calibration: (run id, verdict, by the author).
+        let mut reviews = vec![];
         self.orch.copy_jobs.retain(|j| match j.done.try_recv() {
             Ok(res) => {
                 if let Some(o) = j.tests.lock().ok().and_then(|mut g| g.take()) {
@@ -1902,6 +1910,7 @@ impl NotesApp {
                 }
                 if let Some(rv) = j.review.lock().ok().and_then(|mut g| g.take()) {
                     sections.push((j.id.clone(), crate::review::report_section(&rv)));
+                    reviews.push((j.id.clone(), rv.verdict, rv.own_work));
                 }
                 finished.push((
                     j.id.clone(),
@@ -1934,6 +1943,11 @@ impl NotesApp {
                 &why,
                 report,
             );
+        }
+        for (id, verdict, own_work) in reviews {
+            if crate::calib::note_review(&mut self.ws.step_results, &id, verdict, own_work) {
+                self.dirty_since.get_or_insert_with(Instant::now);
+            }
         }
         // The tests run before a merge and the reviewer's opinion.
         for (id, section) in sections {
@@ -2583,6 +2597,10 @@ fn end_check(
     outcome: Option<crate::verify::Outcome>,
 ) -> Option<CheckEnd> {
     let check = r.check.take()?;
+    if let Some(o) = &outcome {
+        r.check_log
+            .note(check.steps.iter().map(|(id, _)| id.as_str()), o);
+    }
     let (mut kept, mut tries) = (vec![], 0);
     if let Some(page) = ws.page_mut(&r.project)
         && let Some(pr) = page.project.as_mut()

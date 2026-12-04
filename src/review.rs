@@ -11,8 +11,9 @@ const TOOLS: &str = "Read,Glob,Grep,Bash(git log:*),Bash(git show:*),Bash(git di
 
 const MAX_TURNS: u32 = 30;
 
-/// The reviewer's verdict.
-#[derive(Debug, PartialEq, Eq, Clone)]
+/// The reviewer's verdict (also kept with the calibration's results, calib.rs).
+#[derive(Debug, PartialEq, Eq, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Verdict {
     /// Nothing to object to.
     Approved,

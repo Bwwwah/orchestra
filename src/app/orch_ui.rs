@@ -166,6 +166,8 @@ pub struct LiveRun {
     checked: Vec<String>,
     /// The steps whose last check failed, by id: how many times, and the command.
     failures: HashMap<String, (u32, String)>,
+    /// Every check of the session by step, never cleared: for the calibration.
+    check_log: crate::calib::CheckLog,
     /// The commit of the last checks that passed (the session's start before any): what
     /// changed since tells which tests the next ones run.
     verified_at: String,
