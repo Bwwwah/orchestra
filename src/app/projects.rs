@@ -1259,8 +1259,9 @@ pub(super) struct Cx<'a> {
     pub answered: &'a mut Option<(String, String)>,
     /// The team space of a project with members (`Project::members`), for their card.
     pub team: super::members_ui::TeamCx,
-    /// The page shows the steps in a live block (`live_card`): no « Tâches » tab then.
-    pub steps_in_page: bool,
+    /// The cards the page shows in its live blocks (`live_card`): not drawn in the tabs
+    /// above then (no « Tâches » tab for the steps, no state of play in the overview).
+    pub in_page: Vec<crate::model::LiveKind>,
 }
 
 /// An autonomous session that is over, as a task's history lists it.
@@ -1781,7 +1782,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     // one comes for; versions, the watch, the pages and the outside view are a click away.
     let mut tabs = project_tabs(!cx.pr.members.is_empty(), &cx.pr.modules());
     // The steps shown in a live block of the page have no tab of their own.
-    if cx.steps_in_page {
+    if cx.in_page.contains(&crate::model::LiveKind::Steps) {
         tabs.retain(|t| *t != ProjectTab::Steps);
     }
     let tab_key = egui::Id::unique(("project-tab", cx.page_id));
@@ -1824,8 +1825,11 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
                 columns(ui, cx, &[vec![Questions]], gap);
                 ui.add_space(gap);
             }
-            columns(ui, cx, &[vec![Summary(380.0)]], gap);
-            ui.add_space(gap);
+            // The state of play shown in a live block of the page isn't drawn here too.
+            if !cx.in_page.contains(&crate::model::LiveKind::Summary) {
+                columns(ui, cx, &[vec![Summary(380.0)]], gap);
+                ui.add_space(gap);
+            }
             // The activity: starting a session, and those that ran here.
             let mut act = vec![];
             if !cx.pr.folder.trim().is_empty() && cx.pr.has_module(Module::Terminal) {
@@ -1858,16 +1862,17 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
 /// false for a kind that has no card here (the block then shows its name only).
 pub(super) fn live_card(ui: &mut egui::Ui, cx: &mut Cx, kind: crate::model::LiveKind) -> bool {
     use crate::model::LiveKind;
-    match kind {
-        LiveKind::Steps => {
-            ui.vertical(|ui| {
-                // As in a column of cards (`columns`).
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
-                ui.set_width(ui.available_width());
-                draw(ui, cx, CardKind::Steps, 0.0);
-            });
-        }
-    }
+    let card = match kind {
+        // Folded to the same height as in the overview.
+        LiveKind::Summary => CardKind::Summary(380.0),
+        LiveKind::Steps => CardKind::Steps,
+    };
+    ui.vertical(|ui| {
+        // As in a column of cards (`columns`).
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+        ui.set_width(ui.available_width());
+        draw(ui, cx, card, 0.0);
+    });
     true
 }
 
@@ -3727,7 +3732,7 @@ mod new_step_field_tests {
         h.get_by_label("Tâches");
         assert!(h.query_by_label("TÂCHES").is_none());
         let mut h = harness(|ui, cx| {
-            cx.steps_in_page = true;
+            cx.in_page = vec![crate::model::LiveKind::Steps];
             project_panel(ui, cx);
             assert!(live_card(ui, cx, crate::model::LiveKind::Steps));
         });
@@ -3736,6 +3741,28 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Tâches").is_none());
         h.get_by_label("TÂCHES");
         h.get_by_label("Relire");
+    }
+
+    /// The state of play shown in a live block of the page: drawn there, with its text, and
+    /// no longer in the overview above (drawn once).
+    #[test]
+    fn the_state_of_play_in_a_live_block_leaves_the_overview() {
+        let mut h = harness(|ui, cx| {
+            project_panel(ui, cx);
+        });
+        h.run_steps(5);
+        h.get_by_label("ÉTAT DES LIEUX");
+        let mut h = harness(|ui, cx| {
+            cx.in_page = vec![crate::model::LiveKind::Summary];
+            project_panel(ui, cx);
+            assert!(live_card(ui, cx, crate::model::LiveKind::Summary));
+        });
+        h.state_mut().pr.summary = "Tout avance.".into();
+        h.run_steps(5);
+        assert_eq!(h.query_all_by_label("ÉTAT DES LIEUX").count(), 1);
+        h.get_by_label_contains("Tout avance.");
+        // The overview tab is still there, for the sessions.
+        h.get_by_label("Vue d'ensemble");
     }
 
     /// The decisions sit folded under the state of play, even when it is not written yet;
@@ -4297,7 +4324,7 @@ mod new_step_field_tests {
                     questions: &[],
                     answered: &mut s.answered,
                     team: Default::default(),
-                    steps_in_page: false,
+                    in_page: vec![],
                 };
                 draw(ui, &mut cx);
             },

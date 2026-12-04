@@ -91,16 +91,23 @@ pub enum BlockKind {
 /// gives None) instead of losing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LiveKind {
+    /// The project's state of play, with its decisions.
+    Summary,
     /// The project's steps.
     Steps,
 }
 
 impl LiveKind {
-    pub const ALL: [LiveKind; 1] = [LiveKind::Steps];
+    pub const ALL: [LiveKind; 2] = [LiveKind::Summary, LiveKind::Steps];
+
+    /// Those Orchestra puts on a project page by itself (`Page::seed_live_blocks`), in the
+    /// order they come at the top of its text.
+    pub const SEEDED: [LiveKind; 2] = [LiveKind::Summary, LiveKind::Steps];
 
     /// The name stored in the block.
     pub fn name(self) -> &'static str {
         match self {
+            LiveKind::Summary => "summary",
             LiveKind::Steps => "steps",
         }
     }
@@ -112,6 +119,7 @@ impl LiveKind {
 
     pub fn label(self) -> &'static str {
         match self {
+            LiveKind::Summary => crate::tr!("État des lieux", "Current state"),
             LiveKind::Steps => crate::tr!("Étapes", "Steps"),
         }
     }
@@ -1732,11 +1740,12 @@ pub struct CommentThread<'a> {
 }
 
 impl Page {
-    /// The id of the Steps live block Orchestra puts on a project page by itself: the same
-    /// on every computer, so two copies that both put it there end up with one block, and
-    /// its deletion (`deleted_blocks`) is known everywhere.
-    pub fn steps_block_id(&self) -> String {
-        format!("steps-{}", self.id)
+    /// The id of the live block showing `kind` that Orchestra puts on a project page by
+    /// itself (`steps-<page>`, `summary-<page>`): the same on every computer, so two copies
+    /// that both put it there end up with one block, and its deletion (`deleted_blocks`) is
+    /// known everywhere.
+    pub fn live_block_id(&self, kind: LiveKind) -> String {
+        format!("{}-{}", kind.name(), self.id)
     }
 
     /// Whether the page holds a live block showing `kind`.
@@ -1744,20 +1753,33 @@ impl Page {
         self.blocks.iter().any(|b| b.live() == Some(kind))
     }
 
-    /// A project page shows its steps in a live block, at the top of its text: put it there
-    /// when the page has none, unless the person deleted it. Returns whether it was added.
-    pub fn seed_steps_block(&mut self) -> bool {
-        let id = self.steps_block_id();
-        if self.project.is_none()
-            || self.has_live(LiveKind::Steps)
-            || self.deleted_blocks.contains_key(&id)
-        {
+    /// A project page shows its state of play and its steps in live blocks, at the top of
+    /// its text (`LiveKind::SEEDED`, in that order): put each there when the page has none,
+    /// unless the person deleted it. One that comes after another already there goes right
+    /// under it. Returns whether one was added.
+    pub fn seed_live_blocks(&mut self) -> bool {
+        if self.project.is_none() {
             return false;
         }
-        let mut b = Block::new_live(LiveKind::Steps);
-        b.id = id;
-        self.blocks.insert(0, b);
-        true
+        let mut added = false;
+        // Where the next one goes: under the last seeded one met so far.
+        let mut at = 0;
+        for kind in LiveKind::SEEDED {
+            if let Some(i) = self.blocks.iter().position(|b| b.live() == Some(kind)) {
+                at = at.max(i + 1);
+                continue;
+            }
+            let id = self.live_block_id(kind);
+            if self.deleted_blocks.contains_key(&id) {
+                continue;
+            }
+            let mut b = Block::new_live(kind);
+            b.id = id;
+            self.blocks.insert(at, b);
+            at += 1;
+            added = true;
+        }
+        added
     }
 
     /// The comment threads of the page, oldest first, without what was deleted. Those of a

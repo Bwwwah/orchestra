@@ -1073,26 +1073,48 @@ mod tests {
     }
 
     #[test]
-    fn a_project_page_gets_its_steps_block_once() {
+    fn a_project_page_gets_its_live_blocks_once() {
         use crate::model::LiveKind;
         let mut ws = Workspace::default();
         let id = ws.create_project("P", "");
         let p = ws.page_mut(&id).unwrap();
-        assert!(p.seed_steps_block());
-        assert_eq!(p.blocks[0].live(), Some(LiveKind::Steps));
-        assert_eq!(p.blocks[0].id, p.steps_block_id());
+        assert!(p.seed_live_blocks());
+        // The state of play, then the steps, at the top of the text.
+        assert_eq!(p.blocks[0].live(), Some(LiveKind::Summary));
+        assert_eq!(p.blocks[0].id, p.live_block_id(LiveKind::Summary));
+        assert_eq!(p.blocks[1].live(), Some(LiveKind::Steps));
+        assert_eq!(p.blocks[1].id, format!("steps-{id}"));
         // Already there: not added again.
-        assert!(!p.seed_steps_block());
-        assert_eq!(p.blocks.len(), 2);
+        assert!(!p.seed_live_blocks());
+        assert_eq!(p.blocks.len(), 3);
         // Deleted by the person: not put back.
-        let b = p.blocks.remove(0);
+        let b = p.blocks.remove(1);
         p.deleted_blocks.insert(b.id, 1);
-        assert!(!p.seed_steps_block());
+        assert!(!p.seed_live_blocks());
         assert!(!p.has_live(LiveKind::Steps));
+        assert!(p.has_live(LiveKind::Summary));
         // Not on a page that isn't a project.
         let mut page = Page::new("x", None);
-        assert!(!page.seed_steps_block());
+        assert!(!page.seed_live_blocks());
         assert!(page.blocks.iter().all(|b| b.kind != BlockKind::Live));
+    }
+
+    /// A page that already shows its steps (put there before the state of play was a live
+    /// block) gets the state of play above them, and a block moved by the person stays put.
+    #[test]
+    fn the_state_of_play_comes_above_the_steps_already_there() {
+        use crate::model::LiveKind;
+        let mut ws = Workspace::default();
+        let id = ws.create_project("P", "");
+        let p = ws.page_mut(&id).unwrap();
+        let mut steps = Block::new_live(LiveKind::Steps);
+        steps.id = p.live_block_id(LiveKind::Steps);
+        p.blocks.push(steps);
+        // The steps under the text: the state of play goes at the top, the steps stay.
+        assert!(p.seed_live_blocks());
+        assert_eq!(p.blocks[0].live(), Some(LiveKind::Summary));
+        assert_eq!(p.blocks.last().unwrap().live(), Some(LiveKind::Steps));
+        assert_eq!(p.blocks.iter().filter(|b| b.kind == BlockKind::Live).count(), 2);
     }
 
     #[test]

@@ -1376,13 +1376,18 @@ impl NotesApp {
                         ui.add_space(head.below_title);
                         let page_id = page.id.clone();
                         let page_title = page.display_title();
-                        // A project page shows its steps in a live block of its text, put
-                        // there by itself (`Page::seed_steps_block`). A page in « Lecture
-                        // seule » can't be changed nor clicked in: its steps stay in their tab.
+                        // A project page shows its state of play and its steps in live
+                        // blocks of its text, put there by itself (`Page::seed_live_blocks`).
+                        // A page in « Lecture seule » can't be changed nor clicked in: its
+                        // cards stay in their tabs.
                         if !locked {
-                            page.seed_steps_block();
+                            page.seed_live_blocks();
                         }
-                        let steps_in_page = !locked && page.has_live(LiveKind::Steps);
+                        let in_page: Vec<LiveKind> = if locked {
+                            vec![]
+                        } else {
+                            LiveKind::ALL.into_iter().filter(|k| page.has_live(*k)).collect()
+                        };
                         // The project is taken out of the page while the page is drawn: its
                         // cards, above the text and in its live blocks, change it while the
                         // text is edited. Put back once the text is drawn.
@@ -1432,7 +1437,7 @@ impl NotesApp {
                                 ai: &mut self.ai,
                                 questions: &questions,
                                 answered: &mut answered,
-                                steps_in_page,
+                                in_page,
                             }
                         });
                         if let Some(cx) = cx.as_mut() {
