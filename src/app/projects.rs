@@ -2005,6 +2005,13 @@ pub(super) fn live_card(ui: &mut egui::Ui, cx: &mut Cx, kind: crate::model::Live
             });
             return true;
         }
+        LiveKind::Goal => {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                goal_card(ui, cx);
+            });
+            return true;
+        }
     };
     ui.vertical(|ui| {
         // As in a column of cards (`columns`).
@@ -2020,6 +2027,48 @@ pub(super) fn live_card(ui: &mut egui::Ui, cx: &mut Cx, kind: crate::model::Live
 fn overview_in_page(in_page: &[crate::model::LiveKind]) -> bool {
     use crate::model::LiveKind;
     in_page.contains(&LiveKind::Summary) && in_page.contains(&LiveKind::Activity)
+}
+
+/// The longest goal the Objectif block keeps (characters): a few paragraphs.
+pub(super) const GOAL_MAX: usize = 4000;
+
+/// The id of the Objectif block's text field on a project page.
+fn goal_edit_id(page_id: &str) -> egui::Id {
+    egui::Id::unique(("goal-edit", page_id))
+}
+
+/// The Objectif live block: what the person wants to obtain, written in their words, right
+/// in the block (`Project::goal`). The AIs read it with the project's state.
+fn goal_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
+    let t = cx.t;
+    let id = goal_edit_id(cx.page_id);
+    card(ui, t, 0.0, |ui| {
+        card_title(ui, crate::tr!("OBJECTIF", "GOAL"), "", t);
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Ce que vous voulez obtenir, avec vos mots : les IA partent de là.",
+                    "What you want to obtain, in your own words: the AIs start from there."
+                ))
+                .size(12.0)
+                .color(t.tertiary),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
+        ui.add(
+            egui::TextEdit::multiline(&mut cx.pr.goal)
+                .id(id)
+                .char_limit(GOAL_MAX)
+                .hint_text(crate::tr!(
+                    "Par exemple : « Une appli de suivi de mes dépenses, simple sur téléphone, avec un export pour mon comptable. »",
+                    "For example: « An app to track my spending, simple on a phone, with an export for my accountant. »"
+                ))
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .font(FontId::proportional(TEXT)),
+        );
+    })
 }
 
 /// The lessons a Lessons block shows, at most: the latest (the page adds them at its end).
@@ -4322,6 +4371,25 @@ mod new_step_field_tests {
         h.get_by_label("Leçon 3");
         h.get_by_label("Leçon 10");
         h.get_by_label("Toutes les leçons (10)");
+    }
+
+    /// The Objectif block is a field where the person writes what they want: what is typed
+    /// lands in the project's goal, which the AIs read with its state.
+    #[test]
+    fn the_goal_block_keeps_what_the_person_writes_in_the_project() {
+        use crate::model::LiveKind;
+        let mut h = harness(|ui, cx| {
+            assert!(live_card(ui, cx, LiveKind::Goal));
+        });
+        h.run_steps(5);
+        h.get_by_label("OBJECTIF");
+        h.ctx.memory_mut(|m| m.request_focus(goal_edit_id("p1")));
+        h.run();
+        type_text(&mut h, "Une appli de dépenses");
+        assert_eq!(h.state().pr.goal, "Une appli de dépenses");
+        // What is already written shows in the field, and the typing goes on after it.
+        type_text(&mut h, " simple");
+        assert_eq!(h.state().pr.goal, "Une appli de dépenses simple");
     }
 
     /// The decisions sit folded under the state of play, even when it is not written yet;

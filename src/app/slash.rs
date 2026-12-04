@@ -102,6 +102,14 @@ impl Item {
                 "@today",
             ],
             Item::Live(k) => match k {
+                LiveKind::Goal => &[
+                    "vivant",
+                    "live",
+                    "objectif",
+                    "but",
+                    "goal",
+                    "maestro",
+                ],
                 LiveKind::Summary => &["vivant", "live", "etat", "état", "lieux", "summary"],
                 LiveKind::Steps => &["vivant", "live", "etapes", "étapes", "steps"],
                 LiveKind::Activity => &[

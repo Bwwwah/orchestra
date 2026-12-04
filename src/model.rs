@@ -91,6 +91,10 @@ pub enum BlockKind {
 /// gives None) instead of losing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LiveKind {
+    /// What the person wants to obtain (`Project::goal`), written by them in the block: where
+    /// the maestro starts from. Optional, like Watch: never put on the page by Orchestra
+    /// itself, but every project template starts with it.
+    Goal,
     /// The project's state of play, with its decisions.
     Summary,
     /// The project's steps.
@@ -117,7 +121,8 @@ pub enum LiveKind {
 }
 
 impl LiveKind {
-    pub const ALL: [LiveKind; 9] = [
+    pub const ALL: [LiveKind; 10] = [
+        LiveKind::Goal,
         LiveKind::Summary,
         LiveKind::Steps,
         LiveKind::Activity,
@@ -136,6 +141,7 @@ impl LiveKind {
     /// The name stored in the block.
     pub fn name(self) -> &'static str {
         match self {
+            LiveKind::Goal => "goal",
             LiveKind::Summary => "summary",
             LiveKind::Steps => "steps",
             LiveKind::Activity => "activity",
@@ -155,6 +161,7 @@ impl LiveKind {
 
     pub fn label(self) -> &'static str {
         match self {
+            LiveKind::Goal => crate::tr!("Objectif", "Goal"),
             LiveKind::Summary => crate::tr!("État des lieux", "Current state"),
             LiveKind::Steps => crate::tr!("Étapes", "Steps"),
             LiveKind::Activity => crate::tr!("Activité", "Activity"),

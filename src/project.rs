@@ -481,6 +481,10 @@ pub struct Project {
     pub folder: String,
     #[serde(default)]
     pub status: ProjectStatus,
+    /// What the person wants to obtain, in their words (the Objectif live block): where the
+    /// maestro starts from. Shared like the state of play: from the copy edited last.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub goal: String,
     /// State of play, written by an AI (Markdown).
     #[serde(default)]
     pub summary: String,
@@ -2079,6 +2083,15 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
             n.title
         ));
     }
+    // What the person wants, as they wrote it, when they did.
+    if !pr.goal.trim().is_empty() {
+        out.push_str(crate::tr!(
+            "\n## Objectif\n\n_écrit par la personne_\n\n",
+            "\n## Goal\n\n_written by the person_\n\n"
+        ));
+        out.push_str(pr.goal.trim());
+        out.push('\n');
+    }
     out.push_str(crate::tr!(
         "\n## État des lieux\n\n",
         "\n## Current state\n\n"
@@ -2842,6 +2855,25 @@ mod tests {
             "no folder, nothing forced: no kind"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The person's goal is read by the AIs above the state of play, only once written, and
+    /// an older project file without one still reads.
+    #[test]
+    fn the_goal_comes_before_the_state_of_play_once_written() {
+        let mut page = Page::new("Dépenses", None);
+        page.project = Some(Project::new(""));
+        let md = project_to_markdown(&page);
+        assert!(!md.contains("## Objectif") && !md.contains("## Goal"));
+        assert!(!serde_json::to_string(page.project.as_ref().unwrap()).unwrap().contains("goal"));
+        page.project.as_mut().unwrap().goal = "Suivre mes dépenses sur téléphone.\n".into();
+        let md = project_to_markdown(&page);
+        let goal = md.find("## Objectif").or(md.find("## Goal")).expect("goal section");
+        let state = md.find("## État des lieux").or(md.find("## Current state")).unwrap();
+        assert!(goal < state);
+        assert!(md[goal..state].contains("Suivre mes dépenses sur téléphone."));
+        let back: Project = serde_json::from_str("{\"folder\":\"\"}").unwrap();
+        assert!(back.goal.is_empty());
     }
 
     /// What a code project has without a choice: every module but Craft.

@@ -147,15 +147,16 @@ impl Template {
     }
 
     /// The live blocks the project page starts with, in order, above an empty line of text.
-    /// Always `LiveKind::SEEDED` first, as Orchestra would put them back otherwise. Versions
-    /// and Members are not listed: they come by themselves when the folder is a Git
-    /// repository, and when the project has members.
+    /// Always the Objectif block first, where the person says what they want, then
+    /// `LiveKind::SEEDED`, as Orchestra would put them back otherwise. Versions and Members
+    /// are not listed: they come by themselves when the folder is a Git repository, and when
+    /// the project has members.
     pub fn live_blocks(self) -> &'static [LiveKind] {
         use LiveKind::*;
         match self {
-            Template::Code => &[Summary, Steps, Activity, Watch, Lessons],
-            Template::Student | Template::Event => &[Summary, Steps, Activity, Pages],
-            Template::Team => &[Summary, Steps, Activity, Pages, Lessons],
+            Template::Code => &[Goal, Summary, Steps, Activity, Watch, Lessons],
+            Template::Student | Template::Event => &[Goal, Summary, Steps, Activity, Pages],
+            Template::Team => &[Goal, Summary, Steps, Activity, Pages, Lessons],
         }
     }
 
@@ -410,7 +411,8 @@ mod tests {
         let mut ws = Workspace::default();
         for template in Template::ALL {
             let kinds = template.live_blocks();
-            assert_eq!(kinds[..LiveKind::SEEDED.len()], LiveKind::SEEDED, "{template:?}");
+            assert_eq!(kinds[0], LiveKind::Goal, "{template:?}");
+            assert_eq!(kinds[1..=LiveKind::SEEDED.len()], LiveKind::SEEDED, "{template:?}");
             assert!(!kinds.contains(&LiveKind::Versions) && !kinds.contains(&LiveKind::Members));
             let id = ws.create_project_from(template, "P", "");
             let page = ws.page_mut(&id).unwrap();

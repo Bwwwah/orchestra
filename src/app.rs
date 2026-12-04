@@ -4513,7 +4513,7 @@ mod tests {
         assert!(slash::matches("/vivant").is_empty());
         let all = slash::matches_with("/", &LiveKind::ALL);
         assert_eq!(all.len(), 18 + LiveKind::ALL.len());
-        assert_eq!(all[18].0, Item::Live(LiveKind::Summary));
+        assert_eq!(all[18].0, Item::Live(LiveKind::Goal));
         assert!(all[18..].iter().all(|x| x.1 == "vivant" || x.1 == "live"));
         let live: Vec<Item> = slash::matches_with("/vivant", &LiveKind::ALL)
             .into_iter()
@@ -4529,6 +4529,8 @@ mod tests {
             ("/lecons", LiveKind::Lessons),
             ("/état", LiveKind::Summary),
             ("/activ", LiveKind::Activity),
+            ("/objectif", LiveKind::Goal),
+            ("/goal", LiveKind::Goal),
         ] {
             let got = slash::matches_with(q, &LiveKind::ALL);
             assert!(got.iter().any(|x| x.0 == Item::Live(k)), "{q}");
