@@ -2,7 +2,9 @@
 //! A template is only applied at creation: nothing remembers it afterwards, and everything
 //! it sets can be changed like on any project.
 
-use crate::model::{Column, ColumnKind, Database, DbView, Page, Workspace, new_id};
+use crate::model::{
+    Block, BlockKind, Column, ColumnKind, Database, DbView, LiveKind, Page, Workspace, new_id,
+};
 use crate::project::Module;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +143,19 @@ impl Template {
             Template::Student | Template::Team | Template::Event => {
                 &[Module::Autonomous, Module::Budget]
             }
+        }
+    }
+
+    /// The live blocks the project page starts with, in order, above an empty line of text.
+    /// Always `LiveKind::SEEDED` first, as Orchestra would put them back otherwise. Versions
+    /// and Members are not listed: they come by themselves when the folder is a Git
+    /// repository, and when the project has members.
+    pub fn live_blocks(self) -> &'static [LiveKind] {
+        use LiveKind::*;
+        match self {
+            Template::Code => &[Summary, Steps, Activity, Watch, Lessons],
+            Template::Student | Template::Event => &[Summary, Steps, Activity, Pages],
+            Template::Team => &[Summary, Steps, Activity, Pages, Lessons],
         }
     }
 
@@ -293,11 +308,24 @@ impl StarterPage {
 
 impl Workspace {
     /// `create_project`, then what `template` sets: the icon, the kind of project, the
-    /// modules turned off and the starter pages.
+    /// modules turned off, the live blocks of the project page and the starter pages.
     pub fn create_project_from(&mut self, template: Template, title: &str, folder: &str) -> String {
         let id = self.create_project(title, folder);
         if let Some(p) = self.page_mut(&id) {
             p.icon = template.icon().into();
+            // With the fixed ids of the blocks Orchestra puts there by itself, so that it
+            // doesn't add them a second time on another computer.
+            let mut blocks: Vec<Block> = template
+                .live_blocks()
+                .iter()
+                .map(|kind| {
+                    let mut b = Block::new_live(*kind);
+                    b.id = p.live_block_id(*kind);
+                    b
+                })
+                .collect();
+            blocks.push(Block::new(BlockKind::Paragraph, ""));
+            p.blocks = blocks;
             if let Some(x) = p.project.as_mut() {
                 x.code = Some(template.is_code());
                 for module in template.modules_off() {
@@ -371,8 +399,35 @@ mod tests {
             }
             // The project's own text gets no link to them.
             let home = ws.page(&id).unwrap();
-            assert!(home.blocks.iter().all(|b| b.extra.is_empty()));
+            assert!(home.blocks.iter().all(|b| b.kind != BlockKind::PageLink));
         }
+    }
+
+    /// The project page starts with the template's live blocks, in order, with the ids of
+    /// those Orchestra puts there by itself, and a line to write under them.
+    #[test]
+    fn each_template_starts_its_page_with_its_live_blocks() {
+        let mut ws = Workspace::default();
+        for template in Template::ALL {
+            let kinds = template.live_blocks();
+            assert_eq!(kinds[..LiveKind::SEEDED.len()], LiveKind::SEEDED, "{template:?}");
+            assert!(!kinds.contains(&LiveKind::Versions) && !kinds.contains(&LiveKind::Members));
+            let id = ws.create_project_from(template, "P", "");
+            let page = ws.page_mut(&id).unwrap();
+            let live: Vec<LiveKind> = page.blocks.iter().filter_map(|b| b.live()).collect();
+            assert_eq!(live, kinds, "{template:?}");
+            for (b, kind) in page.blocks.iter().zip(kinds) {
+                assert_eq!(b.id, page.live_block_id(*kind));
+            }
+            let last = page.blocks.last().unwrap();
+            assert!(last.kind == BlockKind::Paragraph && last.text.is_empty());
+            // Orchestra has nothing to add to them.
+            assert!(!page.seed_live_blocks());
+            assert!(!page.seed_members_block());
+        }
+        // Without a template, the page is left to Orchestra's own blocks.
+        let bare = ws.create_project("P", "");
+        assert!(ws.page(&bare).unwrap().blocks.iter().all(|b| b.live().is_none()));
     }
 
     /// `fix_icons` replaces some icons each time the workspace is read: a template must not

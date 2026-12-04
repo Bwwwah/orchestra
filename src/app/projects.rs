@@ -262,10 +262,12 @@ fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, t: &Tone) {
         Some(template) => {
             let pages: Vec<&str> = template.pages().iter().map(|p| p.title).collect();
             let pages = pages.join(", ");
+            let blocks: Vec<&str> = template.live_blocks().iter().map(|k| k.label()).collect();
+            let blocks = blocks.join(", ");
             let description = template.description();
             crate::trf!(
-                "{description} Pages : {pages}.",
-                "{description} Pages: {pages}."
+                "{description} Blocs : {blocks}. Pages : {pages}.",
+                "{description} Blocks: {blocks}. Pages: {pages}."
             )
         }
         None => crate::tr!(
@@ -4737,6 +4739,8 @@ mod new_step_field_tests {
             assert_eq!(h.state().template, Some(template));
             // What the choice gives is said under it.
             h.get_by_label_contains(template.description());
+            let last = template.live_blocks().last().unwrap().label();
+            h.get_by_label_contains(&format!("{last}. Pages"));
         }
         let mut ws = Workspace::default();
         let event = h.state().create_in(&mut ws);
