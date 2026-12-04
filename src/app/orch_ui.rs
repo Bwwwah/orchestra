@@ -110,6 +110,8 @@ pub struct LiveRun {
     worktree: String,
     /// The project's repository (the copy's origin), for its trust in Claude Code.
     root: String,
+    /// Started from the maestro's plan: its copy isn't sent to GitHub (`RunRecord::person_ships`).
+    person_ships: bool,
     pub limit: f32,
     /// Where it stops, in absolute % of the 5-hour window (37 % used at its start and a
     /// budget of 13 %: 50 %); None until the window's figure is known (see `ceiling_from`).

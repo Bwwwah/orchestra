@@ -58,6 +58,9 @@ enum Action {
     /// « Lancer les sessions » in the plan of « Lancer une IA »: the project's session and one
     /// for each other AI open steps are entrusted to.
     LaunchAll(String),
+    /// « Valider et lancer » on the maestro's plan: as `LaunchAll`, but merging into main,
+    /// sending to GitHub and publishing a version stay the person's (`RunRecord::person_ships`).
+    LaunchPlan(String),
     /// « Lancer » on a step entrusted to an AI, or « Lancer avec mon IA » on one of the
     /// person's (project id, step id): a session on it alone.
     LaunchStep(String, String),
@@ -1077,7 +1080,10 @@ impl NotesApp {
                     self.navigate(target);
                     self.view = View::Page;
                 }
-                Action::LaunchAuto(_) | Action::LaunchAll(_) | Action::LaunchStep(..) => {}
+                Action::LaunchAuto(_)
+                | Action::LaunchAll(_)
+                | Action::LaunchPlan(_)
+                | Action::LaunchStep(..) => {}
                 Action::ShowOrchestra => self.view = View::Orchestra,
                 Action::WatchRun(run) => self.watch_run(run),
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
@@ -2063,20 +2069,22 @@ impl eframe::App for NotesApp {
         self.lan_tick();
         let had_actions = !actions.is_empty();
         // Starting a session needs the context (its terminal, its repaints): done here.
-        // (project, step, all): `all` for « Lancer les sessions », one per AI.
-        let launches: Vec<(String, Option<String>, bool)> = actions
+        // (project, step, all): `all` for « Lancer les sessions », one per AI, saying whether
+        // the maestro's plan started them (the person ships their work).
+        let launches: Vec<(String, Option<String>, Option<bool>)> = actions
             .iter()
             .filter_map(|a| match a {
-                Action::LaunchAuto(id) => Some((id.clone(), None, false)),
-                Action::LaunchAll(id) => Some((id.clone(), None, true)),
-                Action::LaunchStep(id, step) => Some((id.clone(), Some(step.clone()), false)),
+                Action::LaunchAuto(id) => Some((id.clone(), None, None)),
+                Action::LaunchAll(id) => Some((id.clone(), None, Some(false))),
+                Action::LaunchPlan(id) => Some((id.clone(), None, Some(true))),
+                Action::LaunchStep(id, step) => Some((id.clone(), Some(step.clone()), None)),
                 _ => None,
             })
             .collect();
         self.apply(actions);
         for (id, step, all) in launches {
-            if all {
-                for n in self.launch_all_from_project(&ctx, &id) {
+            if let Some(person_ships) = all {
+                for n in self.launch_all_from_project(&ctx, &id, person_ships) {
                     self.notice(n);
                 }
             } else if let Some(n) = self.launch_from_project(&ctx, &id, step.as_deref()) {

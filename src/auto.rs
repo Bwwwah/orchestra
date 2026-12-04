@@ -2081,17 +2081,44 @@ pub fn park(r: &crate::model::RunRecord) -> Result<String, String> {
             ],
         )?;
     }
-    if let Err(e) = push_copy(&r.worktree) {
+    // Started from the maestro's plan: sending to GitHub is the person's.
+    if !r.person_ships
+        && let Err(e) = push_copy(&r.worktree)
+    {
         eprintln!("orchestra: push of {} failed: {e}", r.worktree);
     }
     let rd = PathBuf::from(&r.root);
     drop_copy(&rd, &r.worktree, false)?;
     let _ = git(&rd, &["worktree", "prune"]);
+    if r.person_ships {
+        return Ok(crate::trf!(
+            "Travail gardé sur la branche « {} », sans envoi sur GitHub : {}",
+            "Work kept on the branch « {} », not sent to GitHub: {}",
+            r.branch,
+            ships_left()
+        ));
+    }
     Ok(crate::trf!(
         "Travail gardé sur la branche « {} ».",
         "Work kept on the branch « {} ».",
         r.branch
     ))
+}
+
+/// What a session started from the maestro's plan leaves to the person (carte Versions).
+pub fn ships_left() -> &'static str {
+    crate::tr!(
+        "la fusion sur main, l'envoi sur GitHub et la publication d'une version vous reviennent (carte Versions).",
+        "merging into main, sending to GitHub and publishing a version are yours (Versions card)."
+    )
+}
+
+/// The rule given to a session started from the maestro's plan: those three are the person's.
+pub fn ships_rule() -> String {
+    crate::trf!(
+        "\nRéservé à la personne : la fusion sur main, l'envoi sur GitHub (git push, demande de fusion) et la publication d'une version (étiquette, release). Ne les fais pas, ne les demande pas avec ask_human et n'en fais pas des étapes : ton travail reste sur la branche {DEV}, la personne s'en chargera.\n",
+        "\nLeft to the person: merging into main, sending to GitHub (git push, pull request) and publishing a version (tag, release). Don't do them, don't ask for them with ask_human and don't make steps of them: your work stays on the branch {DEV}, the person will see to it.\n"
+    )
 }
 
 /// The same, with the copies kept in `copies` (the tests' own folder). `from`: the branch
@@ -6076,6 +6103,60 @@ mod tests {
         let branches = git(&repo, &["branch"]).unwrap();
         assert_eq!(branches.lines().count(), 2, "{branches}");
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// A session started from the maestro's plan keeps its work on dev without sending it to
+    /// GitHub: that is the person's. Any other session on dev sends it as before.
+    #[test]
+    fn a_maestro_session_leaves_the_push_to_the_person() {
+        let base =
+            std::env::temp_dir().join(format!("orch-auto-{}", uuid::Uuid::new_v4().simple()));
+        let (repo, copies) = (base.join("repo"), base.join("worktrees"));
+        let remote = base.join("origin.git");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&remote).unwrap();
+        let ok = |d: &Path, a: &[&str]| git(d, a).is_ok();
+        if !ok(&repo, &["init", "-b", "main"]) || !ok(&remote, &["init", "--bare"]) {
+            return;
+        }
+        let _ = git(&repo, &["config", "user.email", "t@t"]);
+        let _ = git(&repo, &["config", "user.name", "T"]);
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
+        assert!(ok(&repo, &["remote", "add", "origin", &remote.display().to_string()]));
+        let folder = repo.display().to_string();
+        let on_remote = || ok(&remote, &["rev-parse", "--verify", "--quiet", "refs/heads/dev"]);
+        let session = |person_ships: bool| {
+            let c = dev_copy_in(&copies, &folder, "Essai").unwrap();
+            let name = format!("{}.txt", uuid::Uuid::new_v4().simple());
+            std::fs::write(PathBuf::from(&c.worktree).join(name), "x").unwrap();
+            let rec = crate::model::RunRecord {
+                title: "Essai".into(),
+                root: c.root.clone(),
+                worktree: c.worktree.clone(),
+                branch: c.branch.clone(),
+                person_ships,
+                ..Default::default()
+            };
+            park(&rec).unwrap()
+        };
+        let said = session(true);
+        assert!(said.contains("sans envoi sur GitHub"), "{said}");
+        assert!(said.contains("fusion sur main"), "{said}");
+        assert!(!on_remote(), "the maestro's session sent nothing");
+        // Its work is on dev all the same.
+        assert!(ok(&repo, &["rev-parse", "--verify", "--quiet", "refs/heads/dev"]));
+        assert_eq!(session(false), "Travail gardé sur la branche « dev ».");
+        assert!(on_remote(), "an ordinary session still sends dev");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_maestro_rule_leaves_merge_push_and_release_to_the_person() {
+        let rule = ships_rule();
+        for w in ["fusion sur main", "git push", "publication d'une version", "branche dev"] {
+            assert!(rule.contains(w), "{w}: {rule}");
+        }
     }
 
     #[test]

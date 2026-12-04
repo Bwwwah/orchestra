@@ -126,7 +126,7 @@ impl NotesApp {
         let five = self.agent_figures(d.agent).five;
         let ceiling = ceiling_choice(ceiling_kept, five, o.default_limit, o.five_limit(d.agent));
         let mission = super::watch::fix_mission(&req.findings);
-        let n = match self.launch_run(ctx, &req.project, &mission, ceiling, true, None, d.agent, true, "", None) {
+        let n = match self.launch_run(ctx, &req.project, &mission, ceiling, true, None, d.agent, true, "", None, false) {
             Ok(()) => super::notices::Notice::Info(crate::tr!(
                 "Session de correction lancée sur une branche fix : fusionnez-la une fois vérifiée.",
                 "Fix session started on a fix branch: merge it once checked."
@@ -143,7 +143,9 @@ impl NotesApp {
     /// a branch of its own named `orchestra/auto-fix-…`, never on `dev`. `model`: the model
     /// the AI works with (empty: its own default). `step`: the only step the session is
     /// sent on (`auto::step_mission`; `mission` then only completes it); it is « doing »,
-    /// reserved for the session, once that has started.
+    /// reserved for the session, once that has started. `person_ships`: started from the
+    /// maestro's plan, merging into main, sending to GitHub and publishing are the person's
+    /// (`RunRecord::person_ships`): the copy is on `dev`, never merged into main nor pushed.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn launch_run(
         &mut self,
@@ -157,6 +159,7 @@ impl NotesApp {
         fix: bool,
         model: &str,
         step: Option<&str>,
+        person_ships: bool,
     ) -> Result<(), String> {
         let page = self
             .ws
@@ -397,7 +400,7 @@ impl NotesApp {
         } else if !into.is_empty() {
             auto::make_copy_from(&folder, &title, &into)?
         } else {
-            auto::make_copy(&folder, &title, !on_main(pr), code)?
+            auto::make_copy(&folder, &title, person_ships || !on_main(pr), code)?
         };
         // A project without code makes no commit (the switch isn't shown for it), and without
         // git (worked on in its own folder) there is none to make.
@@ -493,6 +496,11 @@ impl NotesApp {
             .as_ref()
             .map(|c| auto::endless_rule(project, !c.when_done))
             .unwrap_or_default()
+            + &(if person_ships && !copy.branch.is_empty() {
+                auto::ships_rule()
+            } else {
+                String::new()
+            })
             // Last: nothing of Orchestra's follows what a page says.
             + &auto::objectives_note(
                 &self.ws.objectives(project),
@@ -519,6 +527,7 @@ impl NotesApp {
             difficulty: format!("{} · {}", difficulty.tier.label(), difficulty.reason),
             model_reason,
             mode: agent.effective_mode(pr.session_mode()),
+            person_ships,
             ..Default::default()
         };
         // A new session replaces any planned restart of this project.
@@ -546,6 +555,7 @@ impl NotesApp {
             base: copy.base,
             root: copy.root,
             worktree: copy.worktree,
+            person_ships,
             limit,
             ceiling: Some(ceiling),
             pct: 0.0,
@@ -696,7 +706,7 @@ impl NotesApp {
         {
             let o = &self.ws.settings.orch;
             let l = ceiling_choice(None, self.orch.five, o.default_limit, o.five_limit(Agent::ClaudeCode));
-            if let Err(e) = self.launch_run(ctx, &pid, "", l, true, None, Agent::ClaudeCode, false, "", None) {
+            if let Err(e) = self.launch_run(ctx, &pid, "", l, true, None, Agent::ClaudeCode, false, "", None, false) {
                 eprintln!("auto-run : {e}");
             }
         }
@@ -969,7 +979,9 @@ impl NotesApp {
                         {
                             r.week_turn = r.week_turn.max(b - a);
                         }
-                        auto::push_copy_later(r.worktree.clone());
+                        if !r.person_ships {
+                            auto::push_copy_later(r.worktree.clone());
+                        }
                         let mut sig = auto::signal(&r.reader.last_text);
                         r.last_line = crate::richtext::one_line(
                             &auto::strip_markers(&r.reader.last_text),
@@ -1267,7 +1279,7 @@ impl NotesApp {
                 ceiling_choice(None, five, share, o.five_limit(agent))
             };
             let step = Some(rec.step.as_str()).filter(|s| !s.is_empty());
-            match self.launch_run(ctx, &rec.project, &rec.mission, ceiling, rec.commits_allowed, rec.endless.clone(), agent, rec.branch.contains("/auto-fix-"), &rec.model, step) {
+            match self.launch_run(ctx, &rec.project, &rec.mission, ceiling, rec.commits_allowed, rec.endless.clone(), agent, rec.branch.contains("/auto-fix-"), &rec.model, step, rec.person_ships) {
                 Ok(()) => self.ws.notify(
                     "info",
                     &rec.project,
@@ -1637,7 +1649,10 @@ impl NotesApp {
         }
         let rec = rec.clone();
         let (commits, dirty) = auto::work_done(&rec, &base);
-        auto::push_copy_later(rec.worktree.clone());
+        // Started from the maestro's plan: sending to GitHub is the person's.
+        if !rec.person_ships {
+            auto::push_copy_later(rec.worktree.clone());
+        }
         let mut md = auto::session_report(&rec, &commits, dirty, summary);
         if let Some(dir) = crate::previews::dir(&rec.id) {
             md.push_str(&crate::previews::report_note(&crate::previews::list(&dir)));
@@ -1664,7 +1679,7 @@ impl NotesApp {
         // What the next sessions should know goes to the project's « Leçons » page.
         self.ws
             .keep_lessons(&rec.project, &auto::lessons_of(summary));
-        let (end_title, text) = end_message(&SessionEnd {
+        let (end_title, mut text) = end_message(&SessionEnd {
             project: &rec.title,
             why: &why,
             steps: rec.steps_done.len(),
@@ -1674,12 +1689,18 @@ impl NotesApp {
             resume_in: (resume_at > 0)
                 .then(|| crate::usage::left_text(resume_at.saturating_sub(now))),
         });
-        // Commits on main allowed for this project: merge once Claude Code has closed.
-        let to_main = self
-            .ws
-            .page(&project)
-            .and_then(|p| p.project.as_ref())
-            .is_some_and(on_main);
+        if let Some(left) = ships_note(&rec, commits.len() + dirty) {
+            text.push(' ');
+            text.push_str(&left);
+        }
+        // Commits on main allowed for this project: merge once Claude Code has closed. Never
+        // for a session started from the maestro's plan, whose merge is the person's.
+        let to_main = !rec.person_ships
+            && self
+                .ws
+                .page(&project)
+                .and_then(|p| p.project.as_ref())
+                .is_some_and(on_main);
         // On the shared dev branch: the work stays there and the copy goes, so dev can be
         // opened from the Versions card (unless the session starts again by itself).
         let on_dev = rec.branch == auto::DEV && resume_at == 0;
@@ -2570,6 +2591,20 @@ pub(super) fn cancel_resumes(
         }
     }
     left
+}
+
+/// Said at the end of a session started from the maestro's plan that left work (`work`:
+/// commits and unsaved files) in its copy: what is now the person's. None otherwise (another
+/// session, nothing done, or no git, where there is nothing to merge nor send).
+pub(super) fn ships_note(rec: &crate::model::RunRecord, work: usize) -> Option<String> {
+    (rec.person_ships && work > 0 && !auto::in_place(rec)).then(|| {
+        crate::trf!(
+            "Son travail est sur la branche « {} » : {}",
+            "Its work is on the branch « {} »: {}",
+            rec.branch,
+            auto::ships_left()
+        )
+    })
 }
 
 /// The AI of a recorded session, named by its label.

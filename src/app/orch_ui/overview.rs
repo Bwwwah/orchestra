@@ -1115,22 +1115,28 @@ impl NotesApp {
         step: Option<&str>,
         confirmed: bool,
     ) -> Option<super::notices::Notice> {
-        self.start_on_project(ctx, id, step, confirmed, None)
+        self.start_on_project(ctx, id, step, confirmed, None, false)
     }
 
     /// « Lancer les sessions » in the plan of « Lancer une IA »: the project's session as
     /// `launch_from_project` starts it, then one session for each other AI that open steps
     /// are entrusted to, in parallel (each does its own steps only). What each start said,
     /// in order; the others aren't started when the first one isn't (an error, or a yes to
-    /// give first for an endless session on main).
+    /// give first for an endless session on main). `person_ships`: started from the maestro's
+    /// plan, merging into main, sending to GitHub and publishing are left to the person
+    /// (`RunRecord::person_ships`).
     pub(in crate::app) fn launch_all_from_project(
         &mut self,
         ctx: &egui::Context,
         id: &str,
+        person_ships: bool,
     ) -> Vec<super::notices::Notice> {
         let ours = |runs: &[super::LiveRun]| runs.iter().filter(|r| r.project == id).count();
         let before = ours(&self.orch.runs);
-        let mut said: Vec<_> = self.start_from_project(ctx, id, None, false).into_iter().collect();
+        let mut said: Vec<_> = self
+            .start_on_project(ctx, id, None, false, None, person_ships)
+            .into_iter()
+            .collect();
         if ours(&self.orch.runs) == before {
             return said;
         }
@@ -1146,13 +1152,14 @@ impl NotesApp {
             .filter(|a| !self.orch.runs.iter().any(|r| r.project == id && r.agent == *a))
             .collect();
         for a in others {
-            said.extend(self.start_on_project(ctx, id, None, false, Some(a)));
+            said.extend(self.start_on_project(ctx, id, None, false, Some(a), person_ships));
         }
         said
     }
 
     /// `start_from_project`; `only`: the AI to start, for its own steps of the project (and
     /// the free ones), next to the sessions already running on it; never endless.
+    /// `person_ships`: see `launch_all_from_project`.
     fn start_on_project(
         &mut self,
         ctx: &egui::Context,
@@ -1160,6 +1167,7 @@ impl NotesApp {
         step: Option<&str>,
         confirmed: bool,
         only: Option<Agent>,
+        person_ships: bool,
     ) -> Option<super::notices::Notice> {
         if step.is_none() && only.is_none() && self.orch.runs.iter().any(|r| r.project == id) {
             self.view = View::Orchestra;
@@ -1184,7 +1192,8 @@ impl NotesApp {
         }
         let dc = self.ws.settings.orch.allow_commits;
         let pr = self.ws.page(id).and_then(|p| p.project.as_ref())?;
-        let main = on_main(pr);
+        // Started from the maestro's plan: nothing merges into main, so no warning about it.
+        let main = on_main(pr) && !person_ships;
         let d = self
             .orch
             .drafts
@@ -1229,7 +1238,7 @@ impl NotesApp {
         let ceiling = ceiling_choice(want, five, self.ws.settings.orch.default_limit, global);
         let endless = if d.endless { Some(d.end.clone()) } else { None };
         Some(
-            match self.launch_run(ctx, id, &d.mission, ceiling, d.commits, endless, d.agent, false, "", step) {
+            match self.launch_run(ctx, id, &d.mission, ceiling, d.commits, endless, d.agent, false, "", step, person_ships) {
                 Ok(()) => super::notices::Notice::Ack(match &why {
                     Some(w) => crate::trf!(
                         "Session autonome lancée sur {title} · IA choisie : {w}.",

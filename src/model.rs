@@ -1149,6 +1149,11 @@ pub struct RunRecord {
     /// prudent.
     #[serde(default, skip_serializing_if = "crate::project::SessionMode::is_careful")]
     pub mode: crate::project::SessionMode,
+    /// Started from the maestro's plan (« Valider et lancer »): merging into main, sending to
+    /// GitHub and publishing a version are left to the person. The work stays on the shared
+    /// dev branch, which Orchestra neither merges into main nor pushes (`auto::ships_rule`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_ships: bool,
 }
 
 /// A model an AI found unavailable, and the one it ran in its place.

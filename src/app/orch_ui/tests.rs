@@ -1427,6 +1427,32 @@ fn a_step_session_says_what_becomes_of_its_step() {
     assert_eq!(step_issue(&limit, false, false), Some(StepIssue::Interrupted));
 }
 
+/// The end of a session started from the maestro's plan says what is now the person's, only
+/// when it left work in a copy.
+#[test]
+fn a_maestro_session_ends_saying_what_is_left_to_the_person() {
+    use super::ships_note;
+    let rec = crate::model::RunRecord {
+        branch: "dev".into(),
+        person_ships: true,
+        ..Default::default()
+    };
+    let note = ships_note(&rec, 2).unwrap();
+    assert!(note.starts_with("Son travail est sur la branche « dev »"), "{note}");
+    assert!(note.contains("la fusion sur main, l'envoi sur GitHub et la publication d'une version"));
+    assert_eq!(ships_note(&rec, 0), None, "nothing done");
+    let ordinary = crate::model::RunRecord {
+        person_ships: false,
+        ..rec.clone()
+    };
+    assert_eq!(ships_note(&ordinary, 2), None);
+    let no_git = crate::model::RunRecord {
+        branch: String::new(),
+        ..rec
+    };
+    assert_eq!(ships_note(&no_git, 2), None);
+}
+
 #[test]
 fn a_silent_ai_is_said_with_its_last_output() {
     use super::silent_note;

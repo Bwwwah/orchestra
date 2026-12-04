@@ -2237,6 +2237,18 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
                         "At API prices, for a typical session of that difficulty: a rough figure to compare, not a bill. With a subscription, it counts against its limits."
                     ),
                 );
+                // The maestro's sessions stop short of them (`RunRecord::person_ships`).
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::tr!(
+                            "Ensuite, à vous : la fusion sur main, l'envoi sur GitHub et la publication d'une version.",
+                            "Then, yours: merging into main, sending to GitHub and publishing a version."
+                        ))
+                        .size(12.0)
+                        .color(t.tertiary),
+                    )
+                    .wrap(),
+                );
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     if start_block.is_none() {
@@ -2245,8 +2257,8 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
                             crate::tr!("Valider et lancer", "Approve and start"),
                         )
                         .on_hover_text(crate::tr!(
-                            "Ajoute ces étapes, chacune avec l'IA et le modèle proposés, et lance tout de suite une session par IA, chacune dans sa copie du dossier : vous n'avez rien d'autre à valider.",
-                            "Adds these steps, each with the AI and model proposed, and starts one session per AI right away, each in its own copy of the folder: nothing else to approve."
+                            "Ajoute ces étapes, chacune avec l'IA et le modèle proposés, et lance tout de suite une session par IA, chacune dans sa copie du dossier : vous n'avez rien d'autre à valider. Le travail reste sur la branche dev : la fusion sur main, l'envoi sur GitHub et la publication d'une version restent à vous.",
+                            "Adds these steps, each with the AI and model proposed, and starts one session per AI right away, each in its own copy of the folder: nothing else to approve. The work stays on the dev branch: merging into main, sending to GitHub and publishing a version stay yours."
                         ))
                         .clicked();
                     }
@@ -2301,7 +2313,7 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
             });
         if go {
             add = true;
-            cx.actions.push(Action::LaunchAll(page_id.to_string()));
+            cx.actions.push(Action::LaunchPlan(page_id.to_string()));
         }
         if add {
             for s in plan {
@@ -4754,6 +4766,10 @@ mod new_step_field_tests {
         }
         h.run_steps(3);
         h.get_by_label("Ajouter sans lancer (2)");
+        // What the sessions leave to the person is said before the click.
+        h.get_by_label(
+            "Ensuite, à vous : la fusion sur main, l'envoi sur GitHub et la publication d'une version.",
+        );
         h.get_by_label("Valider et lancer").click();
         h.run_steps(3);
         let s = h.state();
@@ -4774,13 +4790,15 @@ mod new_step_field_tests {
                 ("Export : ajouter le CSV", None, "")
             ]
         );
+        // Started as the maestro's: merging into main, pushing and publishing stay the person's.
         assert_eq!(
             s.actions
                 .iter()
-                .filter(|a| matches!(a, Action::LaunchAll(id) if id == "p1"))
+                .filter(|a| matches!(a, Action::LaunchPlan(id) if id == "p1"))
                 .count(),
             1
         );
+        assert!(s.actions.iter().all(|a| !matches!(a, Action::LaunchAll(_))));
         assert!(!s.ai.plans.contains_key("p1"));
     }
 
@@ -4821,7 +4839,12 @@ mod new_step_field_tests {
         h.get_by_label("Ajouter aux étapes (1)").click();
         h.run_steps(3);
         assert_eq!(h.state().pr.steps.len(), 1);
-        assert!(h.state().actions.iter().all(|a| !matches!(a, Action::LaunchAll(_))));
+        assert!(
+            h.state()
+                .actions
+                .iter()
+                .all(|a| !matches!(a, Action::LaunchAll(_) | Action::LaunchPlan(_)))
+        );
     }
 
     /// The decisions sit folded under the state of play, even when it is not written yet;
