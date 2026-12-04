@@ -535,6 +535,13 @@ impl NotesApp {
         self.ws.runs.push(rec);
         self.ws.settings.screen_granted_version = granted_version;
         self.dirty_since.get_or_insert_with(Instant::now);
+        let use_log = crate::calib::UseLog::new(
+            steps_at_start
+                .iter()
+                .filter(|(_, done)| *done)
+                .map(|(id, _)| id.clone())
+                .collect(),
+        );
         self.orch.runs.push(LiveRun {
             id,
             project: project.to_string(),
@@ -583,6 +590,8 @@ impl NotesApp {
             checked: vec![],
             failures: HashMap::new(),
             check_log: Default::default(),
+            use_log,
+            paused_ms: 0,
             redo: None,
             switch_model: None,
         });
@@ -1006,6 +1015,8 @@ impl NotesApp {
                             sig = Signal::Continue;
                         }
                         r.steps_at_turn = steps_now.iter().map(|s| s.id.clone()).collect();
+                        // What this turn used goes to the steps it worked on (calibration).
+                        r.note_use(&steps_now);
                         // A step finished during this turn: the next starts a new conversation.
                         let done_now = steps_since(&r.steps_at_start, &steps_now).done.len() as u32;
                         let step_finished = done_now > r.steps_done;
@@ -1564,6 +1575,10 @@ impl NotesApp {
                     .collect()
             })
             .unwrap_or_default();
+        // The last reading of what it used, while its steps are still held.
+        if let Some(pr) = self.ws.page(&r.project).and_then(|p| p.project.as_ref()) {
+            r.note_use(&pr.steps);
+        }
         // A step whose check failed and was never repaired goes back to « to do », saying why.
         if let Some(page) = self.ws.page_mut(&r.project)
             && let Some(pr) = page.project.as_mut()
@@ -1649,16 +1664,23 @@ impl NotesApp {
                 resume_at > 0,
             );
             let at = crate::model::wall_ms();
-            let checks = &self.orch.runs[i].check_log;
+            let live = &self.orch.runs[i];
+            let checks = &live.check_log;
             let results: Vec<crate::calib::StepResult> = outcomes
                 .into_iter()
                 .filter_map(|(step, outcome)| {
                     let s = pr.steps.iter().find(|s| s.id == step)?;
                     let (tests_first, retries) = checks.of(&step);
+                    let used = live.use_log.of(&step);
                     Some(crate::calib::StepResult {
                         tests_first,
                         retries,
                         review: None,
+                        ms: used.ms,
+                        tokens: used.tokens,
+                        // Its window was never read (an API key, an AI Orchestra can't measure).
+                        pct: live.measured.then_some(used.pct),
+                        cost_micro: used.cost_micro,
                         at,
                         run: rec.id.clone(),
                         project: project.clone(),
@@ -2159,6 +2181,40 @@ impl LiveRun {
     }
 
     /// Put the session on hold until the person answers.
+    /// What the session has used so far: time at work (pauses waiting for the person left
+    /// out), tokens, share of the 5-hour window, dollars.
+    fn spent(&self) -> crate::calib::Spent {
+        let now = crate::model::wall_ms();
+        let pausing = if self.waiting.is_some() {
+            now.saturating_sub(self.paused_wall)
+        } else {
+            0
+        };
+        crate::calib::Spent {
+            ms: now
+                .saturating_sub(self.started_wall)
+                .saturating_sub(self.paused_ms + pausing),
+            tokens: self.reader.tokens,
+            pct: self.pct,
+            cost_micro: self.reader.cost_micro,
+        }
+    }
+
+    /// A reading of what the session used, for its steps' share (`calib::UseLog`).
+    fn note_use(&mut self, steps: &[crate::project::Step]) {
+        let holder = holder_of(self.agent, &crate::store::computer_id());
+        let (mut held, mut done) = (vec![], vec![]);
+        for s in steps {
+            if s.status == crate::project::StepStatus::Done {
+                done.push(s.id.clone());
+            } else if s.status == crate::project::StepStatus::Doing && s.held_by == holder {
+                held.push(s.id.clone());
+            }
+        }
+        let now = self.spent();
+        self.use_log.note(now, &held, &done);
+    }
+
     pub(super) fn pause(&mut self, why: Wait) {
         self.waiting = Some(why);
         self.paused_wall = crate::model::wall_ms();
@@ -2192,6 +2248,7 @@ impl LiveRun {
         let Some(why) = self.waiting.take() else {
             return;
         };
+        self.paused_ms += crate::model::wall_ms().saturating_sub(self.paused_wall);
         let now = Instant::now();
         let still = auto::read_screen(&self.term.text());
         match why {

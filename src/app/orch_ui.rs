@@ -168,6 +168,10 @@ pub struct LiveRun {
     failures: HashMap<String, (u32, String)>,
     /// Every check of the session by step, never cleared: for the calibration.
     check_log: crate::calib::CheckLog,
+    /// What each step took of the session's time, tokens and window: for the calibration.
+    use_log: crate::calib::UseLog,
+    /// The time spent in pauses that are over, waiting for the person (ms).
+    paused_ms: u64,
     /// The commit of the last checks that passed (the session's start before any): what
     /// changed since tells which tests the next ones run.
     verified_at: String,

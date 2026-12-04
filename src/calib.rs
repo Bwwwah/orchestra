@@ -1,6 +1,7 @@
 //! Calibration: what became of each step an AI worked on in an autonomous session, with the
 //! AI, the model and how hard the step looked beforehand, whether its first tests passed, how
-//! many times it was given back after failed ones, and the review of the session. Kept on this computer only
+//! many times it was given back after failed ones, the review of the session, and the time,
+//! tokens, subscription share and dollars it took. Kept on this computer only
 //! (`Workspace::step_results`), like the sessions: the AIs and models plugged in differ per
 //! computer. These records are what the success rates per AI, model and difficulty are
 //! computed from.
@@ -58,10 +59,117 @@ pub struct StepResult {
     /// review (no merge into main yet, no reviewer, or only the author could review it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Verdict>,
+    /// The session's time spent on the step (ms), pauses waiting for the person left out.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub ms: u64,
+    /// The tokens the AI used on it.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub tokens: u64,
+    /// What it took of the subscription's 5-hour window, in percentage points. None: the
+    /// session was never measured (an AI whose use Orchestra can't read, or run on an API key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pct: Option<f32>,
+    /// What it cost in micro-dollars, for an AI run with an API key.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cost_micro: u64,
 }
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+/// What a session had used at one moment, counted from its start.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spent {
+    /// Time at work (ms), pauses waiting for the person left out.
+    pub ms: u64,
+    pub tokens: u64,
+    /// Its share of the 5-hour window (percentage points).
+    pub pct: f32,
+    pub cost_micro: u64,
+}
+
+impl Spent {
+    fn since(self, before: Spent) -> Spent {
+        Spent {
+            ms: self.ms.saturating_sub(before.ms),
+            tokens: self.tokens.saturating_sub(before.tokens),
+            pct: (self.pct - before.pct).max(0.0),
+            cost_micro: self.cost_micro.saturating_sub(before.cost_micro),
+        }
+    }
+
+    fn add(&mut self, o: Spent) {
+        self.ms += o.ms;
+        self.tokens += o.tokens;
+        self.pct += o.pct;
+        self.cost_micro += o.cost_micro;
+    }
+
+    /// One `n`th of it.
+    fn share(self, n: usize) -> Spent {
+        let n = n.max(1) as u64;
+        Spent {
+            ms: self.ms / n,
+            tokens: self.tokens / n,
+            pct: self.pct / n as f32,
+            cost_micro: self.cost_micro / n,
+        }
+    }
+}
+
+/// What each step took of its session, read at each turn's end: what was used since the last
+/// reading goes to the steps worked on in between, shared evenly (the rule is one step per
+/// turn). A turn on no step (the closing summary) goes to none.
+#[derive(Clone, Debug, Default)]
+pub struct UseLog {
+    last: Spent,
+    /// The steps done at the last reading.
+    done: Vec<String>,
+    per_step: HashMap<String, Spent>,
+}
+
+impl UseLog {
+    /// A session starts, with these steps already done.
+    pub fn new(done: Vec<String>) -> Self {
+        UseLog {
+            done,
+            ..Default::default()
+        }
+    }
+
+    /// The session's totals are now `now`; `held`, the steps it holds « doing »; `done`, the
+    /// project's steps done. The steps worked on since the last reading: those held, and
+    /// those done since.
+    pub fn note(&mut self, now: Spent, held: &[String], done: &[String]) {
+        let mut steps: Vec<&String> = held.iter().collect();
+        for id in done {
+            if !self.done.contains(id) && !steps.contains(&id) {
+                steps.push(id);
+            }
+        }
+        let part = now.since(self.last).share(steps.len());
+        for id in steps {
+            self.per_step.entry(id.clone()).or_default().add(part);
+        }
+        self.last = now;
+        self.done = done.to_vec();
+    }
+
+    /// What step `id` took. Its share of the window follows its share of the session's
+    /// tokens when they are known: the window's readings come late, and would otherwise
+    /// count part of a step to the next.
+    pub fn of(&self, id: &str) -> Spent {
+        let mut s = self.per_step.get(id).copied().unwrap_or_default();
+        if self.last.tokens > 0 && self.last.pct > 0.0 {
+            s.pct = self.last.pct * s.tokens as f32 / self.last.tokens as f32;
+        }
+        s
+    }
 }
 
 /// How the checks Orchestra ran after each step went during one session, by step id: whether
@@ -157,8 +265,8 @@ pub fn session_outcomes(
 }
 
 /// Add `new` to `log`: a result of the same session and step replaces the earlier one (a
-/// session started again), keeping how its first checks went and adding up the reprises of
-/// both; only the `KEPT` latest stay.
+/// session started again), keeping how its first checks went and adding up the reprises,
+/// time, tokens, window share and cost of both; only the `KEPT` latest stay.
 pub fn record(log: &mut Vec<StepResult>, new: Vec<StepResult>) {
     for mut r in new {
         if let Some(old) = log.iter().position(|x| x.run == r.run && x.step == r.step) {
@@ -166,6 +274,13 @@ pub fn record(log: &mut Vec<StepResult>, new: Vec<StepResult>) {
             r.tests_first = old.tests_first.or(r.tests_first);
             r.retries += old.retries;
             r.review = r.review.or(old.review);
+            r.ms += old.ms;
+            r.tokens += old.tokens;
+            r.pct = match (old.pct, r.pct) {
+                (Some(a), Some(b)) => Some(a + b),
+                (a, b) => a.or(b),
+            };
+            r.cost_micro += old.cost_micro;
         }
         log.push(r);
     }
@@ -274,6 +389,10 @@ mod tests {
             tests_first: None,
             retries: 0,
             review: None,
+            ms: 0,
+            tokens: 0,
+            pct: None,
+            cost_micro: 0,
         };
         let mut log = vec![];
         record(&mut log, vec![r("s1", "a", Outcome::Interrupted)]);
@@ -339,6 +458,10 @@ mod tests {
             tests_first: None,
             retries: 0,
             review: None,
+            ms: 0,
+            tokens: 0,
+            pct: None,
+            cost_micro: 0,
         }
     }
 
@@ -384,5 +507,96 @@ mod tests {
             !old.contains("tests_first") && !old.contains("retries") && !old.contains("review")
         );
         assert_eq!(serde_json::from_str::<StepResult>(&old).unwrap(), log[2]);
+    }
+
+    fn spent(ms: u64, tokens: u64, pct: f32, cost_micro: u64) -> Spent {
+        Spent {
+            ms,
+            tokens,
+            pct,
+            cost_micro,
+        }
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn each_turn_s_use_goes_to_the_steps_worked_on_during_it() {
+        // « old » was done before the session.
+        let mut u = UseLog::new(ids(&["old"]));
+        // Turn 1: a is done.
+        u.note(spent(60_000, 1000, 0.0, 100), &[], &ids(&["old", "a"]));
+        // Turn 2: b and c held together.
+        u.note(
+            spent(100_000, 3000, 0.0, 300),
+            &ids(&["b", "c"]),
+            &ids(&["old", "a"]),
+        );
+        // Turn 3: b done during it, c still held: they share it too.
+        u.note(
+            spent(130_000, 4000, 0.0, 400),
+            &ids(&["c"]),
+            &ids(&["old", "a", "b"]),
+        );
+        // Turn 4: c alone.
+        u.note(
+            spent(140_000, 4400, 0.0, 440),
+            &ids(&["c"]),
+            &ids(&["old", "a", "b"]),
+        );
+        // The summary: on no step.
+        u.note(
+            spent(150_000, 5000, 0.0, 500),
+            &[],
+            &ids(&["old", "a", "b"]),
+        );
+        assert_eq!(u.of("a"), spent(60_000, 1000, 0.0, 100));
+        assert_eq!(u.of("b"), spent(35_000, 1500, 0.0, 150));
+        assert_eq!(u.of("c"), spent(45_000, 1900, 0.0, 190));
+        assert_eq!(u.of("old"), Spent::default());
+        assert_eq!(u.of("never"), Spent::default());
+    }
+
+    #[test]
+    fn the_window_share_follows_the_tokens() {
+        let mut u = UseLog::new(vec![]);
+        // The window's reading came late: none of a's share was known at its end.
+        u.note(spent(10_000, 1000, 0.0, 0), &[], &ids(&["a"]));
+        u.note(spent(20_000, 4000, 8.0, 0), &[], &ids(&["a", "b"]));
+        assert_eq!(u.of("a").pct, 2.0);
+        assert_eq!(u.of("b").pct, 6.0);
+        // No token known: the readings' own rise.
+        let mut u = UseLog::new(vec![]);
+        u.note(spent(10_000, 0, 3.0, 0), &[], &ids(&["a"]));
+        assert_eq!(u.of("a").pct, 3.0);
+    }
+
+    #[test]
+    fn a_session_started_again_adds_up_its_use() {
+        let mut log = vec![];
+        let first = StepResult {
+            outcome: Outcome::Interrupted,
+            ms: 60_000,
+            tokens: 1000,
+            pct: Some(2.0),
+            cost_micro: 0,
+            ..result("s1", "a")
+        };
+        record(&mut log, vec![first]);
+        let again = StepResult {
+            ms: 30_000,
+            tokens: 500,
+            pct: Some(1.5),
+            ..result("s1", "a")
+        };
+        record(&mut log, vec![again]);
+        let r = &log[0];
+        assert_eq!((r.ms, r.tokens, r.pct), (90_000, 1500, Some(3.5)));
+        let json = serde_json::to_string(r).unwrap();
+        assert!(json.contains("\"ms\":90000") && json.contains("\"pct\":3.5"));
+        assert!(!json.contains("cost_micro"));
+        assert_eq!(serde_json::from_str::<StepResult>(&json).unwrap(), *r);
     }
 }
