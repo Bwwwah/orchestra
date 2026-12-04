@@ -413,6 +413,16 @@ impl NotesApp {
                 "orchestra" => app.view = View::Orchestra,
                 "inbox" => app.view = View::Inbox,
                 "side" => app.side_open = true,
+                // The launch settings of the page open, else of the first project.
+                "launch" => {
+                    app.launch_settings = app
+                        .current
+                        .clone()
+                        .filter(|c| app.ws.page(c).is_some_and(|p| p.project.is_some()))
+                        .or_else(|| {
+                            app.ws.pages.iter().find(|p| p.project.is_some()).map(|p| p.id.clone())
+                        });
+                }
                 "fill" | "tasks" => {
                     if let Some(c) = app.current.clone() {
                         let folder = app

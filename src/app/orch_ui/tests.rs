@@ -37,6 +37,42 @@ fn an_ais_own_limits_can_be_dropped_for_the_common_ones() {
 
 /// A project's launch settings start from the choices kept in the project, else from the
 /// settings; and what it keeps back is what it started from.
+/// A project never set is « Automatique » in its launch settings; any choice of its own makes
+/// it custom, said in a few words; « Revenir en automatique » undoes them all, the ceiling kept
+/// in the project included.
+#[test]
+fn launch_settings_are_automatic_until_the_person_changes_them() {
+    use super::{Agent, Draft, custom_summary, is_automatic, reset_to_automatic};
+    let d = Draft::new(None, true);
+    assert!(is_automatic(&d, true, true, false));
+    assert!(custom_summary(&d, true, true, false).is_empty());
+    // « sur main » and commits only count for a code project.
+    assert!(!is_automatic(&d, true, true, true));
+    assert!(is_automatic(&d, true, false, true));
+    assert!(!is_automatic(&d, false, true, false));
+    assert!(is_automatic(&d, false, false, false));
+    let mut d = Draft::new(None, true);
+    d.auto = false;
+    d.agent = Agent::Codex;
+    d.saving = crate::model::Saving::Quality;
+    d.mode = crate::project::SessionMode::Auto;
+    d.ceiling = Some(60.0);
+    d.endless = true;
+    d.mission = "Corrige les tests".into();
+    assert!(!is_automatic(&d, true, true, true));
+    assert_eq!(
+        custom_summary(&d, true, true, true),
+        ["IA : Codex", "qualité", "mode libre", "arrêt à 60 %", "sans fin", "consigne", "sur main"]
+    );
+    let mut main = true;
+    reset_to_automatic(&mut d, true, Some(&mut main));
+    assert!(!main);
+    assert!(is_automatic(&d, true, true, main));
+    // Touched, so the 60 % kept in the project goes too.
+    assert!(d.touched);
+    assert!(d.prefs().auto_agent);
+}
+
 #[test]
 fn a_draft_starts_from_the_kept_choices() {
     use super::{Draft, default_prefs};

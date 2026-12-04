@@ -1345,72 +1345,125 @@ impl NotesApp {
                     .color(t.secondary),
                 );
                 ui.add_space(4.0);
+                // « Automatique » first; every choice behind « Avancé », open from the start
+                // only when the project's settings aren't Orchestra's own.
+                let main_now = to_main.get(&id).copied().unwrap_or(false);
+                let automatic = is_automatic(d, dc, code, main_now);
+                let open_id = advanced_id(&id);
+                let mut open = ui.data_mut(|s| *s.get_temp_mut_or_insert_with(open_id, || !automatic));
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    launch_options(ui, &id, d, busy, &connected, &mut to_main, &lk, &t);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if automatic {
+                        ui.label(
+                            RichText::new(crate::tr!("✨ Automatique", "✨ Automatic"))
+                                .font(semibold(13.5))
+                                .color(t.text),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(crate::tr!("Réglages personnalisés", "Custom settings"))
+                                .font(semibold(13.5))
+                                .color(t.text),
+                        );
+                        if ui
+                            .add_enabled(!busy, egui::Link::new(crate::tr!("Revenir en automatique", "Back to automatic")))
+                            .clicked()
+                        {
+                            reset_to_automatic(d, dc, to_main.get_mut(&id));
+                            ui.data_mut(|s| s.remove::<bool>(auto_warn_id(&id)));
+                        }
+                    }
                 });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    mode_pick(ui, &id, d, busy, &t);
-                });
-                auto_warning(ui, &id, d, &craft_open);
-                // The ceiling, on the subscription of the AI chosen.
-                let five = figs.get(&d.agent).and_then(|f| f.five);
-                let global = limits.five_limit(d.agent);
-                let running_at = running_ceiling_of(&ceilings_run, d.agent);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(crate::tr!("Arrêt à", "Stops at")).size(12.5).color(t.secondary));
-                    let floor = ceiling_floor(five, global);
-                    let mut shown = ceiling_choice(draft_ceiling(d, running_at), five, default_share, global);
-                    let dv = ui.add_enabled(
-                        !busy,
-                        egui::DragValue::new(&mut shown)
-                            .range(floor..=global.max(floor))
-                            .speed(0.5)
-                            .suffix(" %"),
+                let line = if automatic {
+                    automatic_explained(default_share)
+                } else {
+                    let s = custom_summary(d, dc, code, main_now).join(" · ");
+                    let mut c = s.chars();
+                    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+                };
+                ui.add(egui::Label::new(RichText::new(line).size(12.5).color(t.secondary)).wrap());
+                let arrow = if open { "▾" } else { "▸" };
+                if ui
+                    .add(egui::Link::new(
+                        RichText::new(crate::trf!("Avancé {arrow}", "Advanced {arrow}")).size(12.5),
+                    ))
+                    .on_hover_text(crate::tr!(
+                        "L'IA, le modèle, l'économie, le mode, le plafond, la consigne et le mode sans fin de ce projet.",
+                        "This project's AI, model, economy, mode, ceiling, mission and endless mode."
+                    ))
+                    .clicked()
+                {
+                    open = !open;
+                    ui.data_mut(|s| s.insert_temp(open_id, open));
+                }
+                if open {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        launch_options(ui, &id, d, busy, &connected, &mut to_main, &lk, &t);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        mode_pick(ui, &id, d, busy, &t);
+                    });
+                    auto_warning(ui, &id, d, &craft_open);
+                    // The ceiling, on the subscription of the AI chosen.
+                    let five = figs.get(&d.agent).and_then(|f| f.five);
+                    let global = limits.five_limit(d.agent);
+                    let running_at = running_ceiling_of(&ceilings_run, d.agent);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(crate::tr!("Arrêt à", "Stops at")).size(12.5).color(t.secondary));
+                        let floor = ceiling_floor(five, global);
+                        let mut shown = ceiling_choice(draft_ceiling(d, running_at), five, default_share, global);
+                        let dv = ui.add_enabled(
+                            !busy,
+                            egui::DragValue::new(&mut shown)
+                                .range(floor..=global.max(floor))
+                                .speed(0.5)
+                                .suffix(" %"),
+                        );
+                        if dv.changed() {
+                            d.ceiling = Some(shown);
+                            d.touched = true;
+                        }
+                        // The ceiling chosen stays as it is: it is only shown raised above the
+                        // window's figure (and again at the start).
+                        let mut now = five
+                            .map(|f| crate::trf!("La fenêtre est à {f:.0} % : ", "The window is at {f:.0} %: "))
+                            .unwrap_or_default();
+                        if !busy {
+                            now = parallel_note(running_at, shown, d.touched) + &now;
+                        }
+                        dv.on_hover_text(crate::trf!(
+                            "Plafond de la prochaine session de ce projet, en % de la fenêtre de 5 h de l'abonnement, votre propre usage compris : elle s'arrête quand la fenêtre l'atteint (ex. 37 % utilisés et un plafond de 50 % : elle peut en prendre 13). {now}de {floor:.0} à {global:.0} % (la limite globale). Le plafond choisi est gardé pour les prochaines sessions de ce projet, même après un redémarrage.",
+                            "Ceiling of this project's next session, in % of the subscription's 5-hour window, your own use included: it stops when the window reaches it (e.g. 37 % used and a ceiling of 50 %: it may take 13). {now}from {floor:.0} to {global:.0} % (the global limit). The ceiling chosen is kept for this project's next sessions, even after a restart."
+                        ));
+                        ui.label(
+                            RichText::new(crate::tr!("de la fenêtre de 5 h de l'abonnement", "of the subscription's 5-hour window"))
+                                .size(12.5)
+                                .color(t.tertiary),
+                        );
+                    });
+                    ui.label(RichText::new(crate::tr!("Consigne (facultatif)", "Mission (optional)")).size(12.5).color(t.secondary));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut d.mission)
+                            .hint_text(default_mission())
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            .font(FontId::proportional(13.0)),
                     );
-                    if dv.changed() {
-                        d.ceiling = Some(shown);
-                        d.touched = true;
-                    }
-                    // The ceiling chosen stays as it is: it is only shown raised above the
-                    // window's figure (and again at the start).
-                    let mut now = five
-                        .map(|f| crate::trf!("La fenêtre est à {f:.0} % : ", "The window is at {f:.0} %: "))
-                        .unwrap_or_default();
-                    if !busy {
-                        now = parallel_note(running_at, shown, d.touched) + &now;
-                    }
-                    dv.on_hover_text(crate::trf!(
-                        "Plafond de la prochaine session de ce projet, en % de la fenêtre de 5 h de l'abonnement, votre propre usage compris : elle s'arrête quand la fenêtre l'atteint (ex. 37 % utilisés et un plafond de 50 % : elle peut en prendre 13). {now}de {floor:.0} à {global:.0} % (la limite globale). Le plafond choisi est gardé pour les prochaines sessions de ce projet, même après un redémarrage.",
-                        "Ceiling of this project's next session, in % of the subscription's 5-hour window, your own use included: it stops when the window reaches it (e.g. 37 % used and a ceiling of 50 %: it may take 13). {now}from {floor:.0} to {global:.0} % (the global limit). The ceiling chosen is kept for this project's next sessions, even after a restart."
-                    ));
-                    ui.label(
-                        RichText::new(crate::tr!("de la fenêtre de 5 h de l'abonnement", "of the subscription's 5-hour window"))
-                            .size(12.5)
-                            .color(t.tertiary),
-                    );
-                });
-                ui.label(RichText::new(crate::tr!("Consigne (facultatif)", "Mission (optional)")).size(12.5).color(t.secondary));
-                ui.add(
-                    egui::TextEdit::multiline(&mut d.mission)
-                        .hint_text(default_mission())
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .font(FontId::proportional(13.0)),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    super::settings::switch(ui, &mut d.endless, &lk).on_hover_text(crate::tr!(
-                        "Quand les étapes sont finies, l'IA trouve elle-même les suivantes et continue, jusqu'aux conditions choisies, son plafond, la limite globale ou la réserve de la semaine.",
-                        "When the steps run out, the AI finds the next ones itself and goes on, until the conditions chosen, its ceiling, the global limit or the week's reserve."
-                    ));
-                    ui.label(RichText::new(crate::tr!("sans fin", "endless")).size(12.5).color(if d.endless { t.text } else { t.tertiary }));
-                    if d.endless {
-                        ui.label(RichText::new(crate::tr!("· s'arrête dès que l'une est atteinte :", "· stops as soon as one is reached:")).size(12.0).color(t.tertiary));
-                        end_conditions(ui, &mut d.end, &t);
-                    }
-                });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        super::settings::switch(ui, &mut d.endless, &lk).on_hover_text(crate::tr!(
+                            "Quand les étapes sont finies, l'IA trouve elle-même les suivantes et continue, jusqu'aux conditions choisies, son plafond, la limite globale ou la réserve de la semaine.",
+                            "When the steps run out, the AI finds the next ones itself and goes on, until the conditions chosen, its ceiling, the global limit or the week's reserve."
+                        ));
+                        ui.label(RichText::new(crate::tr!("sans fin", "endless")).size(12.5).color(if d.endless { t.text } else { t.tertiary }));
+                        if d.endless {
+                            ui.label(RichText::new(crate::tr!("· s'arrête dès que l'une est atteinte :", "· stops as soon as one is reached:")).size(12.0).color(t.tertiary));
+                            end_conditions(ui, &mut d.end, &t);
+                        }
+                    });
+                }
                 if endless_on_main(d.endless, to_main.get(&id).copied().unwrap_or(false)) {
                     ui.add(
                         egui::Label::new(
@@ -1474,7 +1527,11 @@ impl NotesApp {
             self.launch_settings = None;
             self.orch.confirm_main = None;
             // Closed without a yes: « Auto » stays off, and its warning goes.
-            ctx.data_mut(|s| s.remove::<bool>(auto_warn_id(&id)));
+            ctx.data_mut(|s| {
+                s.remove::<bool>(auto_warn_id(&id));
+                // Reopened, « Avancé » follows the settings again.
+                s.remove::<bool>(advanced_id(&id));
+            });
         }
         if start && let Some(n) = self.start_from_project(ctx, &id, None, true) {
             self.notice(n);
@@ -1532,6 +1589,85 @@ pub(super) fn parallel_note(running: Option<f32>, chosen: f32, touched: bool) ->
             "This one will stop at {chosen:.0} %, the one already running keeps its ceiling ({r:.0} %). "
         )
     }
+}
+
+/// A project's launch settings are Orchestra's own (« Automatique »): the AI and its model
+/// picked at each start, balanced economy, careful mode, no endless mode, the default ceiling,
+/// no mission, and for a code project (`code`) the settings' commits (`default_commits`)
+/// without « sur main » (`to_main`).
+pub(super) fn is_automatic(d: &Draft, default_commits: bool, code: bool, to_main: bool) -> bool {
+    d.auto
+        && d.model.is_empty()
+        && d.saving == crate::model::Saving::default()
+        && d.mode == crate::project::SessionMode::Careful
+        && !d.endless
+        && d.ceiling.is_none()
+        && d.mission.trim().is_empty()
+        && (!code || (d.commits == default_commits && !to_main))
+}
+
+/// Back to « Automatique » (see `is_automatic`). The ceiling counts as touched, so the one
+/// kept in the project is cleared too.
+pub(super) fn reset_to_automatic(d: &mut Draft, default_commits: bool, to_main: Option<&mut bool>) {
+    d.auto = true;
+    d.model.clear();
+    d.saving = crate::model::Saving::default();
+    d.mode = crate::project::SessionMode::Careful;
+    d.endless = false;
+    d.ceiling = None;
+    d.touched = true;
+    d.mission.clear();
+    d.commits = default_commits;
+    if let Some(m) = to_main {
+        *m = false;
+    }
+}
+
+/// What a project's launch settings change from « Automatique », in a few words each, for the
+/// line shown while « Avancé » is closed. Same arguments as `is_automatic`.
+pub(super) fn custom_summary(d: &Draft, default_commits: bool, code: bool, to_main: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if !d.auto {
+        out.push(crate::trf!("IA : {}", "AI: {}", d.agent.label()));
+    }
+    if !d.model.is_empty() {
+        out.push(crate::trf!("modèle {}", "model {}", d.model));
+    }
+    if d.saving != crate::model::Saving::default() {
+        out.push(d.saving.label().to_lowercase());
+    }
+    if d.mode != crate::project::SessionMode::Careful {
+        out.push(crate::tr!("mode libre", "free mode").into());
+    }
+    if let Some(c) = d.ceiling {
+        out.push(crate::trf!("arrêt à {c:.0} %", "stops at {c:.0} %"));
+    }
+    if d.endless {
+        out.push(crate::tr!("sans fin", "endless").into());
+    }
+    if !d.mission.trim().is_empty() {
+        out.push(crate::tr!("consigne", "mission").into());
+    }
+    if code && d.commits != default_commits {
+        out.push(if d.commits {
+            crate::tr!("commits", "commits").into()
+        } else {
+            crate::tr!("sans commit", "no commit").into()
+        });
+    }
+    if code && to_main {
+        out.push(crate::tr!("sur main", "on main").into());
+    }
+    out
+}
+
+/// What « Automatique » does, said once at the top of the launch settings. `share`: the
+/// settings' default share of the 5-hour window a session may take.
+pub(super) fn automatic_explained(share: f32) -> String {
+    crate::trf!(
+        "À chaque lancement, Orchestra choisit l'IA et le modèle les moins chers capables de chaque étape, parmi celles qui ont de la marge sous leurs limites. L'IA ne lance que les commandes autorisées, et chaque session prend au plus {share:.0} points de la fenêtre de 5 h de son abonnement.",
+        "At each start, Orchestra picks the cheapest AI and model able to do each step, among those with room under their limits. The AI only runs the allowed commands, and each session takes at most {share:.0} points of its subscription's 5-hour window."
+    )
 }
 
 /// An endless session whose work goes into main by itself: hours of unreviewed commits
@@ -2195,6 +2331,11 @@ pub(super) fn mode_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool, 
 /// Where `mode_pick` notes that « Auto » was picked and waits for the person's yes.
 pub(super) fn auto_warn_id(id: &str) -> egui::Id {
     egui::Id::unique(("auto-mode-warning", id))
+}
+
+/// Whether « Avancé » is open in a project's launch settings (until the window closes).
+pub(super) fn advanced_id(id: &str) -> egui::Id {
+    egui::Id::unique(("launch-advanced", id))
 }
 
 /// What turning « Auto » on lets the AI do beyond its copy, shown before it is turned on.
