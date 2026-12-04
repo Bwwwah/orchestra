@@ -1410,6 +1410,8 @@ impl NotesApp {
                                     page.seed_versions_block();
                                 }
                             }
+                            // And its members, in a team space.
+                            page.seed_members_block();
                         }
                         let in_page: Vec<LiveKind> = if locked {
                             vec![]
@@ -1466,6 +1468,7 @@ impl NotesApp {
                                 questions: &questions,
                                 answered: &mut answered,
                                 in_page,
+                                tabs: locked,
                                 reports: reports.clone(),
                                 chat: chat.clone(),
                                 lessons: lessons.clone(),

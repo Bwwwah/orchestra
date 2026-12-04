@@ -1283,6 +1283,10 @@ pub(super) struct Cx<'a> {
     /// The cards the page shows in its live blocks (`live_card`): not drawn in the tabs
     /// above then (no « Tâches » tab for the steps, no state of play in the overview).
     pub in_page: Vec<crate::model::LiveKind>,
+    /// The cards are shown in tabs under the header: only on a page in « Lecture seule »,
+    /// whose text (and so its live blocks) can't be clicked in. Elsewhere every card is a
+    /// live block of the page, and there are no tabs.
+    pub tabs: bool,
     /// The project's folder in "Rapports des IA" and its latest reports (page id, title,
     /// day), newest first, for the Activity block (`Workspace::project_reports`).
     pub reports: Option<(String, Vec<(String, String, String)>)>,
@@ -1817,7 +1821,15 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     }
     quick_question(ui, cx);
     ui.add_space(14.0);
-    // The rest in tabs: the overview (where it stands, what is left, the sessions) is what
+    // Every card is a live block of the page's text (put there by itself or with « / »):
+    // no tabs. « Ajouter une tâche » opens the new step's field of the Steps block.
+    if !cx.tabs {
+        if add_step_asked {
+            open_new_step(ui.ctx(), cx.page_id);
+        }
+        return cx.msg.take();
+    }
+    // On a page in « Lecture seule », the rest in tabs: the overview (where it stands, what is left, the sessions) is what
     // one comes for; versions, the watch, the pages and the outside view are a click away.
     let mut tabs = project_tabs(!cx.pr.members.is_empty(), &cx.pr.modules());
     // The steps shown in a live block of the page have no tab of their own.
@@ -1934,6 +1946,8 @@ pub(super) fn live_card(ui: &mut egui::Ui, cx: &mut Cx, kind: crate::model::Live
         // The same card as in the Versions tab, with all its Git actions.
         LiveKind::Versions => CardKind::Versions,
         LiveKind::Watch => CardKind::Watch,
+        LiveKind::Pages => CardKind::Pages,
+        LiveKind::Members => CardKind::Members,
         LiveKind::Review => {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
@@ -4142,6 +4156,37 @@ mod new_step_field_tests {
         }
     }
 
+    /// A project page that isn't in « Lecture seule » has no tabs: every card is a live block
+    /// of its text, the pages' and the members' too.
+    #[test]
+    fn an_editable_project_page_has_no_tabs() {
+        use crate::model::LiveKind;
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            cx.pr.code = Some(true);
+            cx.pr.summary = "Tout avance.".into();
+            project_panel(ui, cx);
+        });
+        h.run_steps(5);
+        for tab in ["Vue d'ensemble", "Tâches", "Versions", "Veille CVE", "Pages", "Regard extérieur"] {
+            assert!(h.query_by_label(tab).is_none(), "{tab}");
+        }
+        // Nor any card under the header: they are the page's live blocks.
+        assert!(h.query_by_label_contains("Tout avance.").is_none());
+        // The pages and the members, the last two tabs' cards, are live blocks too.
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            assert!(live_card(ui, cx, LiveKind::Pages));
+            assert!(live_card(ui, cx, LiveKind::Members));
+        });
+        h.run_steps(5);
+        h.get_by_label("PAGES");
+        h.get_by_label("MEMBRES");
+        h.get_by_label("+ Nouvelle page").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::NewPage(Some(id)) if id == "p1")));
+    }
+
     /// The Lessons block lists the latest lessons of the « Leçons » page and opens it; without
     /// any, it says where they come from.
     #[test]
@@ -4741,6 +4786,9 @@ mod new_step_field_tests {
                     answered: &mut s.answered,
                     team: Default::default(),
                     in_page: vec![],
+                    // The tabs, as on a page in « Lecture seule »: most tests below look
+                    // for a card in its tab.
+                    tabs: true,
                     reports: s.reports.clone(),
                     chat: s.chat.clone(),
                     lessons: s.lessons.clone(),

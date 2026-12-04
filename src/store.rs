@@ -1156,6 +1156,45 @@ mod tests {
         assert!(!page.seed_versions_block());
     }
 
+    /// The members block is put on a project page by itself only when the project has
+    /// members: under the seeded blocks and the versions', once, and not put back once the
+    /// person deleted it.
+    #[test]
+    fn the_members_block_comes_with_the_team() {
+        use crate::model::LiveKind;
+        let mut ws = Workspace::default();
+        let id = ws.create_project("P", "");
+        let p = ws.page_mut(&id).unwrap();
+        p.seed_live_blocks();
+        p.seed_versions_block();
+        // No members: no block.
+        assert!(!p.seed_members_block());
+        assert!(!p.has_live(LiveKind::Members));
+        p.project.as_mut().unwrap().members.push(crate::project::ProjectMember {
+            id: "k1".into(),
+            name: "Alice".into(),
+            role: Default::default(),
+            ai: String::new(),
+        });
+        // The page's text after the seeded blocks: the members' block goes above it.
+        p.blocks.push(Block::new(BlockKind::Paragraph, "Notes"));
+        assert!(p.seed_members_block());
+        assert_eq!(p.blocks[4].live(), Some(LiveKind::Members));
+        assert_eq!(p.blocks[4].id, format!("members-{id}"));
+        assert!(p.blocks[5..].iter().all(|b| b.live().is_none()));
+        assert_eq!(p.blocks.last().unwrap().text, "Notes");
+        assert!(!p.seed_members_block());
+        // Deleted: not put back.
+        let b = p.blocks.remove(4);
+        p.deleted_blocks.insert(b.id, 1);
+        assert!(!p.seed_members_block());
+        assert!(!p.has_live(LiveKind::Members));
+        assert_eq!(LiveKind::from_name("members"), Some(LiveKind::Members));
+        assert_eq!(LiveKind::from_name("pages"), Some(LiveKind::Pages));
+        assert!(!LiveKind::SEEDED.contains(&LiveKind::Members));
+        assert!(!LiveKind::SEEDED.contains(&LiveKind::Pages));
+    }
+
     /// A project's reports are read from its folder of "Rapports des IA", newest day first,
     /// without creating anything when there are none.
     #[test]

@@ -109,10 +109,15 @@ pub enum LiveKind {
     Review,
     /// What the project's « Leçons » page says (`Workspace::lessons`).
     Lessons,
+    /// The project's pages (the « Pages » card). Optional, like the three above.
+    Pages,
+    /// The project's members (the « Membres » card). Put on the page by itself only when
+    /// the project has members (`Page::seed_members_block`).
+    Members,
 }
 
 impl LiveKind {
-    pub const ALL: [LiveKind; 7] = [
+    pub const ALL: [LiveKind; 9] = [
         LiveKind::Summary,
         LiveKind::Steps,
         LiveKind::Activity,
@@ -120,6 +125,8 @@ impl LiveKind {
         LiveKind::Watch,
         LiveKind::Review,
         LiveKind::Lessons,
+        LiveKind::Pages,
+        LiveKind::Members,
     ];
 
     /// Those Orchestra puts on a project page by itself (`Page::seed_live_blocks`), in the
@@ -136,6 +143,8 @@ impl LiveKind {
             LiveKind::Watch => "watch",
             LiveKind::Review => "review",
             LiveKind::Lessons => "lessons",
+            LiveKind::Pages => "pages",
+            LiveKind::Members => "members",
         }
     }
 
@@ -153,6 +162,8 @@ impl LiveKind {
             LiveKind::Watch => crate::tr!("Veille CVE", "CVE watch"),
             LiveKind::Review => crate::tr!("Regard extérieur", "Outside view"),
             LiveKind::Lessons => crate::tr!("Leçons", "Lessons"),
+            LiveKind::Pages => crate::tr!("Pages", "Pages"),
+            LiveKind::Members => crate::tr!("Membres", "Members"),
         }
     }
 }
@@ -1818,11 +1829,15 @@ impl Page {
     /// one, from which the person didn't delete it. Whether its folder is a Git repository
     /// is asked by the caller, only then (`seed_versions_block`).
     pub fn wants_versions_block(&self) -> bool {
+        self.wants_live_block(LiveKind::Versions)
+    }
+
+    /// Whether the live block `kind` may be put on the project page by itself: none there
+    /// yet, and the person didn't delete it.
+    fn wants_live_block(&self, kind: LiveKind) -> bool {
         self.project.is_some()
-            && !self.has_live(LiveKind::Versions)
-            && !self
-                .deleted_blocks
-                .contains_key(&self.live_block_id(LiveKind::Versions))
+            && !self.has_live(kind)
+            && !self.deleted_blocks.contains_key(&self.live_block_id(kind))
     }
 
     /// Put the live block of the project's versions on the page, when its folder is a Git
@@ -1830,16 +1845,35 @@ impl Page {
     /// (`seed_live_blocks`), or at the top of the text when there are none. Returns whether
     /// it was added.
     pub fn seed_versions_block(&mut self) -> bool {
-        if !self.wants_versions_block() {
+        self.seed_under_seeded(LiveKind::Versions, &[])
+    }
+
+    /// Put the live block of the project's members on the page, when the project has some:
+    /// under the blocks put there by themselves and the versions'. Returns whether it was
+    /// added.
+    pub fn seed_members_block(&mut self) -> bool {
+        if !self.project.as_ref().is_some_and(|p| !p.members.is_empty()) {
+            return false;
+        }
+        self.seed_under_seeded(LiveKind::Members, &[LiveKind::Versions])
+    }
+
+    /// Put the live block `kind` (with its fixed id) right under the last of the blocks put
+    /// there by themselves (`LiveKind::SEEDED`, and `also`), or at the top of the text.
+    fn seed_under_seeded(&mut self, kind: LiveKind, also: &[LiveKind]) -> bool {
+        if !self.wants_live_block(kind) {
             return false;
         }
         let at = self
             .blocks
             .iter()
-            .rposition(|b| b.live().is_some_and(|k| LiveKind::SEEDED.contains(&k)))
+            .rposition(|b| {
+                b.live()
+                    .is_some_and(|k| LiveKind::SEEDED.contains(&k) || also.contains(&k))
+            })
             .map_or(0, |i| i + 1);
-        let mut b = Block::new_live(LiveKind::Versions);
-        b.id = self.live_block_id(LiveKind::Versions);
+        let mut b = Block::new_live(kind);
+        b.id = self.live_block_id(kind);
         self.blocks.insert(at, b);
         true
     }

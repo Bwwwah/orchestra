@@ -133,6 +133,16 @@ impl Item {
                     "avis",
                 ],
                 LiveKind::Lessons => &["vivant", "live", "lecons", "leçons", "lessons"],
+                LiveKind::Pages => &["vivant", "live", "pages", "sous-pages", "documents"],
+                LiveKind::Members => &[
+                    "vivant",
+                    "live",
+                    "membres",
+                    "members",
+                    "equipe",
+                    "équipe",
+                    "team",
+                ],
             },
         }
     }
