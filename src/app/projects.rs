@@ -3941,6 +3941,27 @@ fn summary_text(
         }
         let key = ("summary-open", page_id);
         let open = flag(ui, key);
+        // Written with the sections Fait / En cours / Bloquants: three lines and « Voir
+        // plus », the whole text once unfolded.
+        if let Some(d) = crate::project::summary_digest(&pr.summary) {
+            let label = if open {
+                ui.scope(|ui| {
+                    ui.set_max_width(760.0f32.min(ui.available_width()));
+                    super::rich::markdown(ui, &pr.summary, TEXT, t);
+                });
+                Some(crate::tr!("Réduire ▴", "Show less ▴"))
+            } else {
+                let cut = summary_digest_lines(ui, &d, t);
+                (d.more || cut).then_some(crate::tr!("Voir plus ▾", "See more ▾"))
+            };
+            if let Some(label) = label {
+                ui.add_space(2.0);
+                if link(ui, label) {
+                    toggle_flag(ui, key);
+                }
+            }
+            return;
+        }
         // Drawn in a clipped child, not a scroll area: the mouse wheel keeps scrolling
         // the page, wherever the pointer is.
         let w = ui.available_width();
@@ -4010,6 +4031,59 @@ fn summary_text(
             toggle_flag(ui, key);
         }
     }
+}
+
+/// The folded state of play: one line each for done, in progress and blocking — the
+/// section's first item cut to the line, and « +n » for the items that follow. True when
+/// an item was cut.
+fn summary_digest_lines(ui: &mut egui::Ui, d: &crate::project::SummaryDigest, t: &Tone) -> bool {
+    let names = [
+        crate::tr!("Fait", "Done"),
+        crate::tr!("En cours", "In progress"),
+        crate::tr!("Bloquant", "Blocking"),
+    ];
+    let w = 760.0f32.min(ui.available_width());
+    let col = 84.0;
+    let mut cut = false;
+    for (name, line) in names.into_iter().zip(&d.lines) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let r = ui.label(RichText::new(name).size(13.0).color(t.secondary));
+            ui.add_space((col - r.rect.width()).max(8.0));
+            let Some((first, n)) = line else {
+                ui.label(RichText::new("—").size(TEXT).color(t.tertiary));
+                return;
+            };
+            let count = (*n > 0).then(|| format!("  +{n}"));
+            let count_w = count.as_ref().map_or(0.0, |c| {
+                ui.painter()
+                    .layout_no_wrap(c.clone(), FontId::proportional(12.5), t.tertiary)
+                    .size()
+                    .x
+            });
+            let mut job = egui::text::LayoutJob::single_section(
+                first.clone(),
+                egui::TextFormat::simple(FontId::proportional(TEXT), t.text),
+            );
+            job.wrap = egui::text::TextWrapping {
+                max_width: (w - col - count_w - 4.0).max(40.0),
+                max_rows: 1,
+                break_anywhere: false,
+                overflow_character: Some('…'),
+            };
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            let elided = g.elided;
+            cut |= elided;
+            let resp = ui.label(g);
+            if elided {
+                resp.on_hover_text(first.as_str());
+            }
+            if let Some(c) = count {
+                ui.label(RichText::new(c).size(12.5).color(t.tertiary));
+            }
+        });
+    }
+    cut
 }
 
 /// A drag (button `down`, begun at `origin`) in a folded text shown in `shown`, whose pointer
@@ -5087,6 +5161,43 @@ mod new_step_field_tests {
         assert!(new.top() < old.top(), "newest first: {new:?} {old:?}");
         let meta = format!("{} · Damien · Claude Code · opus", crate::auto::local_day(20 * day));
         h.get_by_label(&meta);
+    }
+
+    /// A state of play written in sections reads in three lines, the rest behind « Voir
+    /// plus »; unfolded, the whole text, and « Réduire » folds it back.
+    #[test]
+    fn the_state_of_play_reads_in_three_lines_then_see_more() {
+        let mut h = harness(|ui, cx| {
+            summary_card(ui, cx, 120.0, 0.0);
+        });
+        h.state_mut().pr.summary = crate::project::summary_from_parts(
+            &["Modèle prêt".into(), "Tests écrits".into()],
+            &["Calibrage".into()],
+            &[],
+            "",
+        );
+        h.run();
+        h.get_by_label("Fait");
+        h.get_by_label("Modèle prêt");
+        h.get_by_label_contains("+1");
+        h.get_by_label("Calibrage");
+        h.get_by_label("Bloquant");
+        assert!(
+            h.query_by_label("Tests écrits").is_none(),
+            "folded: first item only"
+        );
+        h.get_by_label_contains("Voir plus").click();
+        h.run();
+        h.get_by_label("Tests écrits");
+        h.get_by_label_contains("Réduire").click();
+        h.run();
+        assert!(h.query_by_label("Tests écrits").is_none());
+        // Everything in the three lines: no « Voir plus ».
+        h.state_mut().pr.summary =
+            "### Fait\n- A\n\n### En cours\n- B\n\n### Bloquants\n- Aucun.".into();
+        h.run();
+        h.get_by_label("Aucun.");
+        assert!(h.query_by_label_contains("Voir plus").is_none());
     }
 
     /// A task too long for its line: hovering shows all of it, a click opens its details,

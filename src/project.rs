@@ -112,6 +112,69 @@ pub fn summary_from_parts(
     out.trim().to_string()
 }
 
+/// The state of play folded to three lines: for "Fait", "En cours" and "Bloquants", the
+/// first item of the section (plain text) and how many items follow it.
+#[derive(Debug, Default, PartialEq)]
+pub struct SummaryDigest {
+    pub lines: [Option<(String, usize)>; 3],
+    /// Some text the three lines don't show: other items, notes, other sections.
+    pub more: bool,
+}
+
+/// The three-line digest of a state of play written with the sections of
+/// `summary_from_parts` (French or English titles). None when the text has none of them:
+/// it is then shown as it was written.
+pub fn summary_digest(md: &str) -> Option<SummaryDigest> {
+    fn section(title: &str) -> Option<usize> {
+        let t = title.trim().trim_end_matches(':').trim().to_lowercase();
+        match t.as_str() {
+            "fait" | "done" => Some(0),
+            "en cours" | "in progress" => Some(1),
+            "bloquants" | "bloquant" | "blocages" | "blockers" | "blocker" => Some(2),
+            _ => None,
+        }
+    }
+    let mut items: [Vec<String>; 3] = Default::default();
+    let mut found = false;
+    let mut more = false;
+    let mut cur: Option<usize> = None;
+    for line in md.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if l.starts_with('#') {
+            cur = section(l.trim_start_matches('#'));
+            found |= cur.is_some();
+            more |= cur.is_none();
+            continue;
+        }
+        let item = ["- ", "* ", "+ "].iter().find_map(|p| l.strip_prefix(p));
+        match (cur, item) {
+            (Some(k), Some(it)) => {
+                let it = crate::richtext::one_line(it, usize::MAX);
+                if !it.is_empty() {
+                    items[k].push(it);
+                }
+            }
+            _ => more = true,
+        }
+    }
+    if !found {
+        return None;
+    }
+    let mut d = SummaryDigest {
+        lines: Default::default(),
+        more,
+    };
+    for (k, list) in items.into_iter().enumerate() {
+        d.more |= list.len() > 1;
+        let n = list.len().saturating_sub(1);
+        d.lines[k] = list.into_iter().next().map(|first| (first, n));
+    }
+    Some(d)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectStatus {
@@ -3216,6 +3279,38 @@ mod tests {
     fn structured_summary() {
         let s = summary_from_parts(&["- [x] **Modèle**".into()], &[], &["Accès API".into()], "");
         assert_eq!(s, "### Fait\n- **Modèle**\n\n### Bloquants\n- Accès API");
+    }
+
+    /// The folded state of play: the first item of each section, plain, and how many
+    /// follow; « more » as soon as some text isn't in the three lines.
+    #[test]
+    fn the_state_of_play_folds_to_three_lines() {
+        let s = summary_from_parts(
+            &["**Modèle** prêt".into(), "Tests".into(), "Docs".into()],
+            &["Calibrage".into()],
+            &[],
+            "",
+        );
+        let d = summary_digest(&s).unwrap();
+        assert_eq!(d.lines[0], Some(("Modèle prêt".into(), 2)));
+        assert_eq!(d.lines[1], Some(("Calibrage".into(), 0)));
+        assert_eq!(d.lines[2], None);
+        assert!(d.more);
+        // One item each, nothing else: the three lines say it all.
+        let d = summary_digest("### Done\n- A\n\n### In progress\n- B\n\n### Blockers\n- None.")
+            .unwrap();
+        assert_eq!(d.lines[2], Some(("None.".into(), 0)));
+        assert!(!d.more);
+        // Notes after the lists, or another section, are behind « see more ».
+        assert!(summary_digest("### Fait\n- A\n\nUne note.").unwrap().more);
+        assert!(
+            summary_digest("### Fait\n- A\n\n### Leçons\n- B")
+                .unwrap()
+                .more
+        );
+        // Free text without the sections: no digest, shown as written.
+        assert!(summary_digest("Tout avance.\n- point").is_none());
+        assert!(summary_digest("").is_none());
     }
 
     #[test]
