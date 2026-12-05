@@ -65,7 +65,11 @@ pub struct StepResult {
     pub retries: u32,
     /// What another AI said of the session's work before merging it into main. None: no
     /// review (no merge into main yet, no reviewer, or only the author could review it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub review: Option<Verdict>,
     /// The session's time spent on the step (ms), pauses waiting for the person left out.
     #[serde(default, skip_serializing_if = "is_zero_u64")]

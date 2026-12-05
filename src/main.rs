@@ -30,6 +30,7 @@ mod git;
 mod history;
 mod identity;
 mod invite;
+mod lenient;
 mod live;
 mod maestro;
 mod mcp;
