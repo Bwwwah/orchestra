@@ -230,27 +230,57 @@ pub fn load_path(path: &Path) -> Workspace {
     load_from(path)
 }
 
+/// The workspace in file `path`: `Ok(None)` when there is no file yet (a first launch),
+/// `Err(cause)` when one is there but can't be read (no access, not text, not a workspace).
+fn read_workspace(path: &Path) -> Result<Option<Workspace>, String> {
+    match fs::read_to_string(path) {
+        Ok(s) => serde_json::from_str::<Workspace>(&s)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Why the workspace file at `path` can't be read; None when it reads, or when there is
+/// none yet. Nothing is written.
+pub fn unreadable(path: &Path) -> Option<String> {
+    read_workspace(path).err()
+}
+
+/// At the window's launch: the first workspace file the app is about to read (« Mon
+/// espace », whose settings follow the person everywhere, then the space shown last time)
+/// that is there but can't be read, with the cause. The window then refuses to start
+/// rather than open an empty space that would later be saved over the person's pages.
+pub fn launch_problem() -> Option<(PathBuf, String)> {
+    let active = crate::space::load().active;
+    let mut paths = vec![workspace_path_in(crate::space::LOCAL)];
+    if active != crate::space::LOCAL {
+        paths.push(workspace_path_in(&active));
+    }
+    paths
+        .into_iter()
+        .find_map(|p| unreadable(&p).map(|cause| (p, cause)))
+}
+
 fn load_from(path: &Path) -> Workspace {
-    let path = path.to_path_buf();
-    match fs::read_to_string(&path) {
-        Ok(s) => match serde_json::from_str::<Workspace>(&s) {
-            Ok(mut ws) => {
-                fix_icons(&mut ws);
-                live_code_in(&mut ws);
-                ws
-            }
-            Err(e) => {
-                // Keep the unreadable file aside rather than overwrite it.
-                let bak = path.with_extension(format!("json.illisible-{}", crate::model::now_ms()));
-                let _ = fs::copy(&path, &bak);
-                eprintln!(
-                    "orchestra: workspace file unreadable ({e}); a copy was kept at {}",
-                    bak.display()
-                );
-                Workspace::starter()
-            }
-        },
-        Err(_) => Workspace::starter(),
+    match read_workspace(path) {
+        Ok(Some(mut ws)) => {
+            fix_icons(&mut ws);
+            live_code_in(&mut ws);
+            ws
+        }
+        Ok(None) => Workspace::starter(),
+        Err(e) => {
+            // Keep the unreadable file aside rather than overwrite it.
+            let bak = path.with_extension(format!("json.illisible-{}", crate::model::now_ms()));
+            let _ = fs::copy(path, &bak);
+            eprintln!(
+                "orchestra: workspace file unreadable ({e}); a copy was kept at {}",
+                bak.display()
+            );
+            Workspace::starter()
+        }
     }
 }
 
@@ -866,6 +896,26 @@ mod tests {
             "orchestra-export-{}",
             uuid::Uuid::new_v4().simple()
         ))
+    }
+
+    /// A missing file is a first launch; one that isn't a workspace, or isn't text, is
+    /// unreadable with its cause, and asking leaves it as it was, with no copy beside it.
+    #[test]
+    fn an_unreadable_workspace_file_gives_its_cause_and_stays_untouched() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        assert_eq!(unreadable(&path), None);
+        fs::write(&path, serde_json::to_string(&Workspace::default()).unwrap()).unwrap();
+        assert_eq!(unreadable(&path), None);
+        fs::write(&path, "{\"pages\": [").unwrap();
+        let cause = unreadable(&path).expect("unreadable");
+        assert!(cause.contains("line 1"), "{cause}");
+        fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(unreadable(&path).is_some());
+        assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, 0x00]);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

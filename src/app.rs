@@ -3638,6 +3638,7 @@ mod spaces_ui;
 mod style;
 mod term_ui;
 mod tutorial;
+pub mod unreadable;
 mod update_ui;
 mod versions;
 mod watch;
