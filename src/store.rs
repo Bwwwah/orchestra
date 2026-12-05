@@ -287,12 +287,23 @@ fn load_from(path: &Path) -> Workspace {
     }
 }
 
-/// A copy of the unreadable file at `path`, kept beside it as `<name>.illisible-<ms>`.
-/// One copy per content: when an earlier copy already holds the same bytes, that copy
-/// is given back and nothing is written, so reading the same broken file again and
-/// again (each launch, each poll) doesn't pile up identical copies.
+/// The folder that holds the copies of an unreadable workspace file: `recuperation/`
+/// beside the file, in the same data folder.
+const RECOVERY_DIR: &str = "recuperation";
+
+/// A copy of the unreadable file at `path`, kept as `recuperation/<name>.illisible-<ms>`
+/// in the file's folder. One copy per content: when an earlier copy already holds the
+/// same bytes, that copy is given back and nothing is written, so reading the same broken
+/// file again and again (each launch, each poll) doesn't pile up identical copies.
 fn keep_aside(path: &Path) -> PathBuf {
-    let new = path.with_extension(format!("json.illisible-{}", crate::model::now_ms()));
+    let name = path.file_name().map_or_else(
+        || "workspace.json".into(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let dir = path.with_file_name(RECOVERY_DIR);
+    let _ = fs::create_dir_all(&dir);
+    tidy_old_copies(path, &dir);
+    let new = dir.join(format!("{name}.illisible-{}", crate::model::now_ms()));
     let Ok(bytes) = fs::read(path) else {
         // Not even readable as bytes: try the copy anyway, as before.
         let _ = fs::copy(path, &new);
@@ -308,9 +319,30 @@ fn keep_aside(path: &Path) -> PathBuf {
     new
 }
 
-/// The copies set aside from the unreadable file at `path` (`<name>.illisible-…`).
+/// Moves the copies an earlier version kept right beside the file at `path` into the
+/// recovery folder `dir`, keeping their names; one whose name is already taken there
+/// stays where it is.
+fn tidy_old_copies(path: &Path, dir: &Path) {
+    let Some(parent) = path.parent() else { return };
+    for old in copies_in(parent, path) {
+        if let Some(name) = old.file_name() {
+            let to = dir.join(name);
+            if fs::symlink_metadata(&to).is_err() {
+                let _ = fs::rename(&old, &to);
+            }
+        }
+    }
+}
+
+/// The copies set aside from the unreadable file at `path`, in its recovery folder
+/// (`recuperation/<name>.illisible-…`).
 fn aside_copies(path: &Path) -> Vec<PathBuf> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+    copies_in(&path.with_file_name(RECOVERY_DIR), path)
+}
+
+/// The copies of the file at `path` (`<name>.illisible-…`) found in folder `dir`, sorted.
+fn copies_in(dir: &Path, path: &Path) -> Vec<PathBuf> {
+    let Some(name) = path.file_name() else {
         return Vec::new();
     };
     let prefix = format!("{}.illisible-", name.to_string_lossy());
@@ -1039,8 +1071,32 @@ mod tests {
         fs::write(&path, "{\"pages\": [").unwrap();
         assert_eq!(keep_aside(&path), first);
         assert_eq!(copies().len(), 2);
-        // The file itself, and nothing else, beside the copies.
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        // The copies are in recuperation/, and only the file and that folder are beside.
+        assert!(
+            first.starts_with(dir.join("recuperation")),
+            "{}",
+            first.display()
+        );
+        assert_eq!(fs::read_dir(dir.join("recuperation")).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The copies an earlier version kept right beside the file move into recuperation/
+    /// at the next unreadable read, with their names, and still count as copies there.
+    #[test]
+    fn older_copies_beside_the_file_move_into_recuperation() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        let old = dir.join("workspace.json.illisible-1000");
+        fs::write(&old, "{\"pages\": [").unwrap();
+        fs::write(&path, "{\"pages\": [").unwrap();
+        let kept = keep_aside(&path);
+        assert_eq!(kept, dir.join("recuperation/workspace.json.illisible-1000"));
+        assert!(!old.exists());
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "{\"pages\": [");
+        assert_eq!(aside_copies(&path), vec![kept]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
