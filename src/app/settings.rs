@@ -2338,7 +2338,13 @@ impl NotesApp {
                 .and_then(|s| s.iter().find(|x| x.ai == ai).cloned());
             let state = match &st {
                 None => crate::tr!("vérification…", "checking…").to_string(),
-                Some(x) if x.plugged => crate::tr!("branchée", "plugged in").to_string(),
+                Some(x) if x.plugged => match &x.elsewhere {
+                    Some(c) => crate::trf!(
+                        "branchée sur un autre programme Orchestra que cette app ({c})",
+                        "plugged into another Orchestra program than this app ({c})"
+                    ),
+                    None => crate::tr!("branchée", "plugged in").to_string(),
+                },
                 Some(x) if x.installed => {
                     crate::tr!("installée, pas branchée", "installed, not plugged in").to_string()
                 }
@@ -2374,6 +2380,16 @@ impl NotesApp {
                 let Some(x) = st else { return };
                 if x.installed {
                     if x.plugged {
+                        if x.elsewhere.is_some()
+                            && button(ui, crate::tr!("Rebrancher ici", "Plug in here"), t, l)
+                                .on_hover_text(crate::tr!(
+                                    "Fait lancer à cette IA le serveur MCP de cette app",
+                                    "Makes this AI start this app's MCP server"
+                                ))
+                                .clicked()
+                        {
+                            toggle = Some((ai, true));
+                        }
                         if button(ui, crate::tr!("Débrancher", "Unplug"), t, l)
                             .on_hover_text(crate::tr!(
                                 "Retire seulement l'entrée « orchestra » de sa configuration",

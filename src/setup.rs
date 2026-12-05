@@ -104,7 +104,15 @@ pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
         }
     };
     if let Some(out) = &existing {
-        if out.contains(&exe_s) {
+        // Its settings file tells the program exactly; the CLI's output only holds it
+        // somewhere (`/x/orchestra` is in `/x/orchestra-test`).
+        let ai = match agent.tool {
+            Tool::ClaudeCode => Ai::ClaudeCode,
+            _ => Ai::Codex,
+        };
+        let here =
+            registered_command(ai).map_or_else(|| out.contains(&exe_s), |c| same_program(&c, exe));
+        if here {
             return Outcome::AlreadyThere;
         }
         let rm: Vec<&str> = match agent.tool {
@@ -1031,6 +1039,9 @@ pub struct AiState {
     pub installed: bool,
     /// Knows the dashboard's MCP server.
     pub plugged: bool,
+    /// Plugged, but its entry starts another Orchestra program than this app (an older
+    /// copy, a test build): that program, as written in its settings.
+    pub elsewhere: Option<String>,
     /// How to install it here, when it isn't (None: installed, or nothing to offer).
     pub install: Option<Install>,
     /// The account Claude Code is signed in with. None for the other AIs, and when Claude
@@ -1176,9 +1187,58 @@ fn plugged(ai: Ai, path: &str) -> bool {
     ai.json_file().is_some_and(|f| json_has(&f))
 }
 
+/// The program Orchestra's entry starts, in the text of `ai`'s settings file (`~/.claude.json`
+/// for Claude Code, `config.toml` for Codex and Mistral Vibe, the JSON file of the others).
+/// None when there is no such entry, or no program in it.
+fn entry_command(ai: Ai, text: &str) -> Option<String> {
+    let present = match ai {
+        Ai::ClaudeCode => claude_present(text),
+        Ai::Codex => codex_present(text),
+        Ai::Vibe => vibe_present(text),
+        _ => {
+            let v: Value = serde_json::from_str(text).ok()?;
+            let c = v["mcpServers"][NAME]["command"].as_str()?;
+            return (!c.is_empty()).then(|| c.to_string());
+        }
+    };
+    present
+        .into_iter()
+        .find(|(n, c)| n == NAME && !c.is_empty())
+        .map(|(_, c)| c)
+}
+
+/// The program Orchestra's entry starts in `ai`'s settings, read from its file (no CLI is
+/// started). None when it can't be read there.
+pub fn registered_command(ai: Ai) -> Option<String> {
+    let file = match ai {
+        Ai::ClaudeCode => crate::usage::claude_json(),
+        Ai::Codex => codex_config(),
+        _ => ai.toml_file().or_else(|| ai.json_file())?,
+    };
+    entry_command(ai, &std::fs::read_to_string(file).ok()?)
+}
+
+/// Whether `command`, the program an AI's entry starts, is this very program `exe`: the same
+/// path, or two paths to the same file (a link, `..`).
+pub fn same_program(command: &str, exe: &Path) -> bool {
+    let c = Path::new(command);
+    c == exe
+        || matches!(
+            (c.canonicalize(), exe.canonicalize()),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// For a plugged AI: the program its entry starts when it isn't `exe` (None: it is, or it
+/// can't be told).
+fn plugged_elsewhere(ai: Ai, exe: &Path) -> Option<String> {
+    registered_command(ai).filter(|c| !same_program(c, exe))
+}
+
 /// The state of every known AI (runs the CLIs: call it off the UI thread).
 pub fn states() -> Vec<AiState> {
     let path = shell_path();
+    let exe = std::env::current_exe().unwrap_or_default();
     Ai::ALL
         .into_iter()
         .map(|ai| {
@@ -1188,10 +1248,16 @@ pub fn states() -> Vec<AiState> {
             } else {
                 install_plan(ai, |c| crate::sync::which(c, &path).is_some())
             };
+            let plugged = installed && plugged(ai, &path);
             AiState {
                 ai,
                 installed,
-                plugged: installed && plugged(ai, &path),
+                plugged,
+                elsewhere: if plugged {
+                    plugged_elsewhere(ai, &exe)
+                } else {
+                    None
+                },
                 install,
                 account: if installed {
                     account(ai, &path)
@@ -1427,6 +1493,25 @@ pub fn summary(r: &Report) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(". ") + ".")
 }
 
+/// The warning for the AIs whose entry starts another Orchestra program than this app
+/// (`AiState::elsewhere`): their changes would come from another version. None: there are none.
+pub fn elsewhere_summary(states: &[AiState]) -> Option<String> {
+    let lines: Vec<String> = states
+        .iter()
+        .filter_map(|s| {
+            let c = s.elsewhere.as_ref()?;
+            Some(crate::trf!("{} : {c}", "{}: {c}", s.ai.label()))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        crate::trf!(
+            "Ces IA lancent le serveur MCP d'un autre programme Orchestra que cette app :\n{}\nRebranchez-les dans Paramètres › IA pour qu'elles utilisent cette version.",
+            "These AIs start the MCP server of another Orchestra program than this app:\n{}\nPlug them in again in Settings › AI so they use this version.",
+            lines.join("\n")
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -1519,6 +1604,7 @@ mod tests {
             ai,
             installed: true,
             plugged: true,
+            elsewhere: None,
             install: None,
             account,
         };
@@ -1896,5 +1982,77 @@ mod tests {
         ])
         .unwrap();
         assert!(s.contains("Codex") && s.contains("Gemini CLI (x)"));
+    }
+
+    /// The program of Orchestra's entry is read in each AI's own settings format, and only
+    /// under Orchestra's name.
+    #[test]
+    fn the_registered_program_is_read_in_each_settings_format() {
+        let claude = r#"{"mcpServers":{"wordcraft":{"command":"/w"},"orchestra":{"type":"stdio","command":"/A/orchestra","args":["mcp"]}}}"#;
+        assert_eq!(
+            entry_command(Ai::ClaudeCode, claude),
+            Some("/A/orchestra".into())
+        );
+        let codex = "model = \"x\"\n\n[mcp_servers.orchestra]\ncommand = \"/B/orchestra\"\nargs = [\"mcp\"]\n\n[mcp_servers.orchestra.env]\nK = \"v\"\n";
+        assert_eq!(entry_command(Ai::Codex, codex), Some("/B/orchestra".into()));
+        let vibe = toml_entry(Path::new("/C d/orchestra"));
+        assert_eq!(entry_command(Ai::Vibe, &vibe), Some("/C d/orchestra".into()));
+        let copilot = copilot_entry("/D/orchestra", &["mcp".to_string()]);
+        let json = json!({ "mcpServers": { NAME: copilot } }).to_string();
+        assert_eq!(entry_command(Ai::Copilot, &json), Some("/D/orchestra".into()));
+        assert_eq!(entry_command(Ai::Cursor, &json), Some("/D/orchestra".into()));
+        // No entry of ours, an empty program, or a file that doesn't parse: nothing to tell.
+        assert_eq!(entry_command(Ai::ClaudeCode, r#"{"mcpServers":{"other":{"command":"/x"}}}"#), None);
+        assert_eq!(entry_command(Ai::Codex, "[mcp_servers.orchestra]\nargs = []\n"), None);
+        assert_eq!(entry_command(Ai::Cursor, "{ not json"), None);
+        assert_eq!(entry_command(Ai::Cursor, r#"{"mcpServers":{"orchestra":{"command":""}}}"#), None);
+    }
+
+    /// The same program by its path or through a link; another one even when its path holds
+    /// this one's (`orchestra` in `orchestra-test`).
+    #[test]
+    fn the_same_program_is_told_through_links_not_by_a_shared_prefix() {
+        let dir =
+            std::env::temp_dir().join(format!("orch-program-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("orchestra");
+        std::fs::write(&exe, "x").unwrap();
+        let other = dir.join("orchestra-test");
+        std::fs::write(&other, "y").unwrap();
+        assert!(same_program(&exe.display().to_string(), &exe));
+        assert!(!same_program(&other.display().to_string(), &exe));
+        let via = dir.join("sub").join("..").join("orchestra");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        assert!(same_program(&via.display().to_string(), &exe));
+        #[cfg(unix)]
+        {
+            let link = dir.join("lien");
+            std::os::unix::fs::symlink(&exe, &link).unwrap();
+            assert!(same_program(&link.display().to_string(), &exe));
+        }
+        // A program gone (an old copy deleted) is another one.
+        assert!(!same_program(&dir.join("gone").display().to_string(), &exe));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only the AIs whose entry starts another program are told, each with that program.
+    #[test]
+    fn the_warning_lists_the_ais_plugged_elsewhere() {
+        let st = |ai, elsewhere: Option<&str>| AiState {
+            ai,
+            installed: true,
+            plugged: true,
+            elsewhere: elsewhere.map(String::from),
+            install: None,
+            account: None,
+        };
+        assert_eq!(elsewhere_summary(&[st(Ai::ClaudeCode, None)]), None);
+        let s = elsewhere_summary(&[
+            st(Ai::ClaudeCode, None),
+            st(Ai::Codex, Some("/old/orchestra")),
+        ])
+        .unwrap();
+        assert!(s.contains("/old/orchestra") && s.contains("Codex"));
+        assert!(!s.contains("Claude Code"));
     }
 }

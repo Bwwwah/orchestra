@@ -161,7 +161,7 @@ mod launcher_tests {
 
     #[test]
     fn only_the_installed_ais_that_open_in_a_terminal_are_offered() {
-        let st = |ai, installed, plugged| AiState { ai, installed, plugged, install: None, account: None };
+        let st = |ai, installed, plugged| AiState { ai, installed, plugged, elsewhere: None, install: None, account: None };
         let states = [
             st(Ai::Vibe, true, false),
             st(Ai::Antigravity, false, false),

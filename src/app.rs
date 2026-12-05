@@ -166,6 +166,9 @@ pub struct NotesApp {
     /// What the start-up MCP setup did (filled by a background thread).
     mcp_report: std::sync::Arc<std::sync::Mutex<Option<crate::setup::Report>>>,
     mcp_report_shown: bool,
+    /// Whether the AIs' first check at start was looked at for entries starting another
+    /// Orchestra program than this app (`setup::elsewhere_summary`).
+    program_checked: bool,
     /// The danger zone's action waiting for its confirmation (Settings › General).
     danger_armed: Option<String>,
     /// The name typed to confirm the armed action, for those that ask for it.
@@ -323,6 +326,7 @@ impl NotesApp {
             saved_copies: None,
             uninstall_report: Default::default(),
             mcp_report_shown: false,
+            program_checked: false,
             ais: Default::default(),
             orch: Default::default(),
             upd: Default::default(),
@@ -1983,6 +1987,18 @@ impl eframe::App for NotesApp {
                     Some(m) if failed => self.fail(m),
                     Some(m) => self.info(m),
                     None => {}
+                }
+            }
+        }
+        // Once, after the first check (which follows the start-up plugging, if any): the AIs
+        // whose entry still starts another Orchestra program would read and write the pages
+        // with another version.
+        if !self.program_checked {
+            let states = self.ais.states.lock_or_recover().clone();
+            if let Some(s) = states {
+                self.program_checked = true;
+                if let Some(m) = crate::setup::elsewhere_summary(&s) {
+                    self.fail(m);
                 }
             }
         }
