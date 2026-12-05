@@ -241,7 +241,7 @@ pub(super) fn watch_card(
         .map(|(_, r)| summary(r))
         .unwrap_or_default();
     super::projects::card(ui, t, extra, |ui| {
-        super::projects::card_title(ui, crate::tr!("VEILLE · CVE", "WATCH · CVE"), &head, t);
+        super::projects::card_title(ui, crate::tr!("Veille · CVE", "Watch · CVE"), &head, t);
         if ecos.is_empty() {
             ui.label(
                 RichText::new(crate::tr!(

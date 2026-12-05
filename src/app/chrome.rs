@@ -124,13 +124,12 @@ pub fn side_item(
     resp
 }
 
-/// Small section title in spaced capitals ("PAGES PRIVÉES"…), followed by a hairline.
+/// Small section title in sentence case ("Projets partagés"…), followed by a hairline.
 pub fn section_header(ui: &mut egui::Ui, label: &str, t: &Tone) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::hover());
-    let mut format = egui::TextFormat::simple(semibold(10.5), t.tertiary);
-    format.extra_letter_spacing = 0.8;
-    let job = egui::text::LayoutJob::single_section(label.to_uppercase(), format);
+    let format = egui::TextFormat::simple(semibold(12.0), t.tertiary);
+    let job = egui::text::LayoutJob::single_section(label.to_string(), format);
     let g = ui.fonts_mut(|f| f.layout_job(job));
     let y = rect.center().y + 2.0;
     let end = rect.left() + 8.0 + g.size().x;
@@ -1558,7 +1557,7 @@ impl NotesApp {
                     ui.add_space(28.0);
                     let n_done = done.iter().filter(|d| **d).count();
                     super::projects::card(ui, &t, 0.0, |ui| {
-                    super::projects::card_title(ui, crate::tr!("POUR COMMENCER", "TO GET GOING"), &format!("{n_done} / 4"), &t);
+                    super::projects::card_title(ui, crate::tr!("Pour commencer", "To get going"), &format!("{n_done} / 4"), &t);
                     home_bar(ui, "home-start-bar", n_done as f32 / 4.0, super::projects::GREEN, &t);
                     ui.add_space(12.0);
                     let steps = [
@@ -1579,7 +1578,7 @@ impl NotesApp {
                     ui.add_space(20.0);
                     let extra = if projects.len() > HOME_PROJECTS { crate::trf!("{} au total", "{} in all", projects.len()) } else { String::new() };
                     super::projects::card(ui, &t, 0.0, |ui| {
-                        super::projects::card_title(ui, crate::tr!("PROJETS", "PROJECTS"), &extra, &t);
+                        super::projects::card_title(ui, crate::tr!("Projets", "Projects"), &extra, &t);
                         for (i, p) in projects.iter().take(HOME_PROJECTS).enumerate() {
                             if home_project(ui, i, p, &t).clicked() {
                                 actions.push(Action::Open(p.id.clone()));
@@ -1595,7 +1594,7 @@ impl NotesApp {
                 }
                 if !pages.is_empty() {
                     ui.add_space(30.0);
-                    super::projects::card_title(ui, crate::tr!("PAGES RÉCENTES", "RECENT PAGES"), "", &t);
+                    super::projects::card_title(ui, crate::tr!("Pages récentes", "Recent pages"), "", &t);
                     ui.add_space(4.0);
                     // As many tiles per row as fit, stretched to fill the column evenly.
                     let gap = 14.0;

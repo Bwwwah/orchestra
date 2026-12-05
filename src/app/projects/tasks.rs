@@ -271,7 +271,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     let h = card(ui, t, extra, |ui| {
         card_title(
             ui,
-            crate::tr!("TÂCHES", "TASKS"),
+            crate::tr!("Tâches", "Tasks"),
             &format!("{done} / {total}"),
             t,
         );

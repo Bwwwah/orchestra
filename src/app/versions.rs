@@ -1,4 +1,4 @@
-//! "VERSIONS" card of a project: where its git repository stands, and three buttons,
+//! "Versions" card of a project: where its git repository stands, and three buttons,
 //! Enregistrer, Envoyer, Publier une version. Everything runs in the background with the
 //! person's own git and gh; nothing leaves without a click.
 
@@ -405,10 +405,10 @@ fn small(text: impl Into<String>, color: Color32) -> RichText {
     RichText::new(text).size(12.5).color(color)
 }
 
-/// A sub-heading inside the card ("DERNIERS COMMITS"): small caps, like the card titles.
+/// A sub-heading inside the card ("Derniers commits"): sentence case, like the card titles.
 fn sub_heading(ui: &mut egui::Ui, text: &str, t: &Tone) {
     ui.label(
-        RichText::new(text.to_uppercase())
+        RichText::new(text)
             .font(semibold(11.0))
             .color(t.tertiary),
     );
@@ -451,7 +451,7 @@ pub(super) fn versions_card(
         _ => String::new(),
     };
     super::projects::card(ui, t, extra, |ui| {
-        super::projects::card_title(ui, "VERSIONS", &head, t);
+        super::projects::card_title(ui, "Versions", &head, t);
         let s = match st {
             _ if folder.is_empty() => {
                 ui.label(small(
@@ -1070,7 +1070,7 @@ fn branches_part(
     let head = format!(
         "{} {}  {}",
         if open { "▾" } else { "▸" },
-        crate::tr!("BRANCHES", "BRANCHES"),
+        crate::tr!("Branches", "Branches"),
         count
     );
     let r = ui

@@ -2140,7 +2140,7 @@ fn goal_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
     let t = cx.t;
     let id = goal_edit_id(cx.page_id);
     card(ui, t, 0.0, |ui| {
-        card_title(ui, crate::tr!("OBJECTIF", "GOAL"), "", t);
+        card_title(ui, crate::tr!("Objectif", "Goal"), "", t);
         ui.add(
             egui::Label::new(
                 RichText::new(crate::tr!(
@@ -2465,7 +2465,7 @@ fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
     card(ui, t, 0.0, |ui| {
         card_title(
             ui,
-            crate::tr!("LEÇONS", "LESSONS"),
+            crate::tr!("Leçons", "Lessons"),
             &if n > 0 { n.to_string() } else { String::new() },
             t,
         );
@@ -2548,7 +2548,7 @@ fn reports_section(ui: &mut egui::Ui, cx: &mut Cx) {
         Some((shelf, r)) => (Some(shelf.clone()), r.clone()),
         None => (None, vec![]),
     };
-    card_title(ui, crate::tr!("RAPPORTS", "REPORTS"), "", t);
+    card_title(ui, crate::tr!("Rapports", "Reports"), "", t);
     if reports.is_empty() {
         ui.label(
             RichText::new(crate::tr!(
@@ -2598,7 +2598,7 @@ fn discussion_section(ui: &mut egui::Ui, cx: &mut Cx) {
     let n = cx.chat.len();
     card_title(
         ui,
-        crate::tr!("DISCUSSION", "DISCUSSION"),
+        crate::tr!("Discussion", "Discussion"),
         &if n > 0 { n.to_string() } else { String::new() },
         t,
     );
@@ -3750,7 +3750,7 @@ fn questions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32
     let h = card_or_bare(ui, t, extra, bare, |ui| {
         card_title(
             ui,
-            crate::tr!("QUESTIONS DES IA", "THE AIS' QUESTIONS"),
+            crate::tr!("Questions des IA", "The AIs' questions"),
             &super::orch_ui::questions_count(&msgs),
             t,
         );
@@ -3771,7 +3771,7 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
         } else {
             format!("{} · {}", pr.summary_by, relative_time(pr.summary_updated))
         };
-        card_title(ui, crate::tr!("ÉTAT DES LIEUX", "CURRENT STATE"), &by, t);
+        card_title(ui, crate::tr!("État des lieux", "Current state"), &by, t);
         if cx.ai.filling(page_id) {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(12.0));
@@ -4483,13 +4483,14 @@ mod new_step_field_tests {
     /// above has no « Tâches » tab any more (the steps are drawn once).
     #[test]
     fn steps_in_a_live_block_have_no_tab() {
+        use egui::accesskit::Role;
         let mut h = harness(|ui, cx| {
             project_panel(ui, cx);
         });
         // The cards come in and settle: a few frames rather than `run`.
         h.run_steps(5);
-        h.get_by_label("Tâches");
-        assert!(h.query_by_label("TÂCHES").is_none());
+        h.get_by_role_and_label(Role::Tab, "Tâches");
+        assert!(h.query_by_role_and_label(Role::Label, "Tâches").is_none());
         let mut h = harness(|ui, cx| {
             cx.in_page = vec![crate::model::LiveKind::Steps];
             project_panel(ui, cx);
@@ -4497,8 +4498,8 @@ mod new_step_field_tests {
         });
         h.state_mut().pr.add_step("Relire", "moi");
         h.run_steps(5);
-        assert!(h.query_by_label("Tâches").is_none());
-        h.get_by_label("TÂCHES");
+        assert!(h.query_by_role_and_label(Role::Tab, "Tâches").is_none());
+        h.get_by_role_and_label(Role::Label, "Tâches");
         h.get_by_label("Relire");
     }
 
@@ -4510,7 +4511,7 @@ mod new_step_field_tests {
             project_panel(ui, cx);
         });
         h.run_steps(5);
-        h.get_by_label("ÉTAT DES LIEUX");
+        h.get_by_label("État des lieux");
         let mut h = harness(|ui, cx| {
             cx.in_page = vec![crate::model::LiveKind::Summary];
             project_panel(ui, cx);
@@ -4518,7 +4519,7 @@ mod new_step_field_tests {
         });
         h.state_mut().pr.summary = "Tout avance.".into();
         h.run_steps(5);
-        assert_eq!(h.query_all_by_label("ÉTAT DES LIEUX").count(), 1);
+        assert_eq!(h.query_all_by_label("État des lieux").count(), 1);
         h.get_by_label_contains("Tout avance.");
         // The overview tab is still there, for the sessions.
         h.get_by_label("Vue d'ensemble");
@@ -4548,9 +4549,9 @@ mod new_step_field_tests {
             at: crate::model::now_ms(),
         }];
         h.run_steps(5);
-        assert_eq!(h.query_all_by_label("SESSIONS IA").count(), 1);
-        h.get_by_label("RAPPORTS");
-        h.get_by_label("DISCUSSION");
+        assert_eq!(h.query_all_by_label("Sessions IA").count(), 1);
+        h.get_by_label("Rapports");
+        h.get_by_label("Discussion");
         h.get_by_label("On livre vendredi ?");
         assert!(h.query_by_label("Vue d'ensemble").is_none());
         // (run_steps: the panel's header has a list without a name for the check of `run`.)
@@ -4569,8 +4570,8 @@ mod new_step_field_tests {
         });
         h.run_steps(5);
         h.get_by_label("Vue d'ensemble");
-        h.get_by_label("ÉTAT DES LIEUX");
-        assert!(h.query_by_label("SESSIONS IA").is_none());
+        h.get_by_label("État des lieux");
+        assert!(h.query_by_label("Sessions IA").is_none());
     }
 
     /// The Versions block draws the Versions card; the Versions tab goes while it is in the
@@ -4578,6 +4579,7 @@ mod new_step_field_tests {
     #[test]
     fn the_versions_block_replaces_the_versions_tab() {
         use crate::model::LiveKind;
+        use egui::accesskit::Role;
         let mut h = harness(|ui, cx| {
             cx.pr.code = Some(true);
             cx.in_page = vec![LiveKind::Versions];
@@ -4585,16 +4587,16 @@ mod new_step_field_tests {
             assert!(live_card(ui, cx, LiveKind::Versions));
         });
         h.run_steps(5);
-        assert!(h.query_by_label("Versions").is_none());
-        h.get_by_label("Veille CVE");
-        h.get_by_label("VERSIONS");
+        assert!(h.query_by_role_and_label(Role::Tab, "Versions").is_none());
+        h.get_by_role_and_label(Role::Tab, "Veille CVE");
+        h.get_by_role_and_label(Role::Label, "Versions");
         h.get_by_label("Indiquez le dossier du projet pour suivre ses versions.");
         let mut h = harness(|ui, cx| {
             cx.pr.code = Some(true);
             project_panel(ui, cx);
         });
         h.run_steps(5);
-        h.get_by_label("Versions");
+        h.get_by_role_and_label(Role::Tab, "Versions");
         assert_eq!(LiveKind::from_name("versions"), Some(LiveKind::Versions));
         assert!(!LiveKind::SEEDED.contains(&LiveKind::Versions));
     }
@@ -4604,6 +4606,7 @@ mod new_step_field_tests {
     #[test]
     fn the_watch_and_review_blocks_replace_their_tabs() {
         use crate::model::LiveKind;
+        use egui::accesskit::Role;
         let mut h = harness(|ui, cx| {
             cx.pr.code = Some(true);
             cx.in_page = vec![LiveKind::Watch, LiveKind::Review];
@@ -4612,18 +4615,18 @@ mod new_step_field_tests {
             assert!(live_card(ui, cx, LiveKind::Review));
         });
         h.run_steps(5);
-        assert!(h.query_by_label("Veille CVE").is_none());
-        assert!(h.query_by_label("Regard extérieur").is_none());
-        h.get_by_label("Pages");
-        h.get_by_label("VEILLE · CVE");
-        h.get_by_label("REGARD EXTÉRIEUR");
+        assert!(h.query_by_role_and_label(Role::Tab, "Veille CVE").is_none());
+        assert!(h.query_by_role_and_label(Role::Tab, "Regard extérieur").is_none());
+        h.get_by_role_and_label(Role::Tab, "Pages");
+        h.get_by_role_and_label(Role::Label, "Veille · CVE");
+        h.get_by_role_and_label(Role::Label, "Regard extérieur");
         let mut h = harness(|ui, cx| {
             cx.pr.code = Some(true);
             project_panel(ui, cx);
         });
         h.run_steps(5);
-        h.get_by_label("Veille CVE");
-        h.get_by_label("Regard extérieur");
+        h.get_by_role_and_label(Role::Tab, "Veille CVE");
+        h.get_by_role_and_label(Role::Tab, "Regard extérieur");
         for (name, kind) in [
             ("watch", LiveKind::Watch),
             ("review", LiveKind::Review),
@@ -4647,7 +4650,7 @@ mod new_step_field_tests {
         });
         h.run_steps(5);
         for tab in ["Vue d'ensemble", "Tâches", "Versions", "Veille CVE", "Pages", "Regard extérieur"] {
-            assert!(h.query_by_label(tab).is_none(), "{tab}");
+            assert!(h.query_by_role_and_label(egui::accesskit::Role::Tab, tab).is_none(), "{tab}");
         }
         // Nor any card under the header: they are the page's live blocks.
         assert!(h.query_by_label_contains("Tout avance.").is_none());
@@ -4658,8 +4661,8 @@ mod new_step_field_tests {
             assert!(live_card(ui, cx, LiveKind::Members));
         });
         h.run_steps(5);
-        h.get_by_label("PAGES");
-        h.get_by_label("MEMBRES");
+        h.get_by_label("Pages");
+        h.get_by_label("Membres");
         h.get_by_label("+ Nouvelle page").click();
         h.run_steps(2);
         assert!(h.state().actions.iter().any(|a| matches!(a, Action::NewPage(Some(id)) if id == "p1")));
@@ -4730,7 +4733,7 @@ mod new_step_field_tests {
         };
         let mut h = harness(draw);
         h.run_steps(5);
-        h.get_by_label("LEÇONS");
+        h.get_by_label("Leçons");
         h.get_by_label_contains("Pas encore de leçon");
         assert!(h.query_by_label("Ouvrir la page Leçons").is_none());
         let mut h = harness(draw);
@@ -4765,7 +4768,7 @@ mod new_step_field_tests {
             assert!(live_card(ui, cx, LiveKind::Goal));
         });
         h.run_steps(5);
-        h.get_by_label("OBJECTIF");
+        h.get_by_label("Objectif");
         h.ctx.memory_mut(|m| m.request_focus(goal_edit_id("p1")));
         h.run();
         type_text(&mut h, "Une appli de dépenses");
@@ -6030,7 +6033,7 @@ fn ai_steps(
 fn new_session_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 {
     let (page_id, pr, t) = (cx.page_id, &*cx.pr, cx.t);
     card_or_bare(ui, t, extra, bare, |ui| {
-        card_title(ui, crate::tr!("NOUVELLE SESSION", "NEW SESSION"), "", t);
+        card_title(ui, crate::tr!("Nouvelle session", "New session"), "", t);
         {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -6214,7 +6217,7 @@ fn sessions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 
         let n = live.len() + others.len();
         card_title(
             ui,
-            crate::tr!("SESSIONS IA", "AI SESSIONS"),
+            crate::tr!("Sessions IA", "AI sessions"),
             &if n > 0 { n.to_string() } else { String::new() },
             t,
         );
@@ -6687,7 +6690,7 @@ fn pages_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     card(ui, t, extra, |ui| {
         card_title(
             ui,
-            "PAGES",
+            "Pages",
             &if pages.is_empty() {
                 String::new()
             } else {
@@ -6839,7 +6842,7 @@ pub(super) fn folder_view(
         };
         card_title(
             ui,
-            crate::tr!("CONTENU", "CONTENTS"),
+            crate::tr!("Contenu", "Contents"),
             &crate::trf!(
                 "{files} fichier{s}",
                 "{files} file{s}",
@@ -7388,7 +7391,7 @@ fn review_card(ui: &mut egui::Ui, cx: &mut Cx) {
             .as_ref()
             .map(|r| format!("{} · {}", r.by, relative_time(r.at)))
             .unwrap_or_default();
-        card_title(ui, crate::tr!("REGARD EXTÉRIEUR", "OUTSIDE VIEW"), &by, t);
+        card_title(ui, crate::tr!("Regard extérieur", "Outside view"), &by, t);
         let ask = |ui: &mut egui::Ui, label: &str| {
             let folder = pr.folder.trim().to_string();
             let ok = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();

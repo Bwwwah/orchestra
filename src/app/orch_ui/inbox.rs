@@ -146,7 +146,7 @@ impl NotesApp {
                             ui.add_space(10.0);
                         }
                         group = g;
-                        ui.label(RichText::new(g.to_uppercase()).font(semibold(11.5)).color(t.tertiary));
+                        ui.label(RichText::new(g).font(semibold(11.5)).color(t.tertiary));
                         ui.add_space(6.0);
                     }
                     let to_answer = m.waits_for_person();
@@ -370,7 +370,7 @@ impl NotesApp {
         super::projects::card(ui, t, 0.0, |ui| {
             super::projects::card_title(
                 ui,
-                crate::tr!("COPIES À TRAITER", "COPIES TO DEAL WITH"),
+                crate::tr!("Copies à traiter", "Copies to deal with"),
                 &list.len().to_string(),
                 t,
             );
@@ -1048,7 +1048,7 @@ pub(super) fn answer_box(
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(crate::tr!("VOTRE RÉPONSE", "YOUR ANSWER"))
+                                RichText::new(crate::tr!("Votre réponse", "Your answer"))
                                     .font(semibold(11.0))
                                     .color(accent),
                             );
