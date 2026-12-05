@@ -13,6 +13,8 @@ pub struct TermRequest {
     pub cmd: Option<String>,
     /// Typed into the program once it has started.
     pub input: Option<String>,
+    /// Environment variables handed to the program (a test version's `ORCHESTRA_DIR`).
+    pub env: Vec<(String, String)>,
 }
 
 fn request_key() -> egui::Id {
@@ -30,17 +32,40 @@ pub fn request_with_input(
     cmd: Option<String>,
     input: Option<String>,
 ) {
-    ctx.data_mut(|d| {
-        d.insert_temp(
-            request_key(),
-            TermRequest {
-                title: title.into(),
-                cwd: cwd.into(),
-                cmd,
-                input,
-            },
-        )
-    });
+    send(
+        ctx,
+        TermRequest {
+            title: title.into(),
+            cwd: cwd.into(),
+            cmd,
+            input,
+            env: Vec::new(),
+        },
+    );
+}
+
+/// `request` with environment variables for the program.
+pub fn request_with_env(
+    ctx: &egui::Context,
+    title: &str,
+    cwd: &str,
+    cmd: Option<String>,
+    env: Vec<(String, String)>,
+) {
+    send(
+        ctx,
+        TermRequest {
+            title: title.into(),
+            cwd: cwd.into(),
+            cmd,
+            input: None,
+            env,
+        },
+    );
+}
+
+fn send(ctx: &egui::Context, r: TermRequest) {
+    ctx.data_mut(|d| d.insert_temp(request_key(), r));
 }
 
 const FONT: f32 = 13.0;
@@ -103,7 +128,8 @@ impl NotesApp {
             }
             _ => r.cmd.clone(),
         };
-        let envs = space_ai.map(|r| r.env).unwrap_or_default();
+        let mut envs = space_ai.map(|r| r.env).unwrap_or_default();
+        envs.extend(r.env.iter().cloned());
         let c2 = ctx.clone();
         match Term::spawn_env(&r.title, &r.cwd, cmd.as_deref(), &envs, move || {
             c2.request_repaint()

@@ -6,6 +6,8 @@
 //! computer. These records are what the success rates per AI, model and difficulty are
 //! computed from.
 
+pub mod exercises;
+
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -63,7 +65,11 @@ pub struct StepResult {
     pub retries: u32,
     /// What another AI said of the session's work before merging it into main. None: no
     /// review (no merge into main yet, no reviewer, or only the author could review it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub review: Option<Verdict>,
     /// The session's time spent on the step (ms), pauses waiting for the person left out.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
@@ -453,7 +459,6 @@ fn weight(r: &StepResult, versions: &[(&str, u64)]) -> f32 {
 /// The success rates per AI, model and difficulty, from the steps of the real sessions in
 /// `log`, the results of a model's earlier versions counting less (`weight`): in the order of
 /// `Agent::ALL`, then by model, then from light to high.
-#[allow(dead_code)] // read by the calibration table and the maestro's choice, to come
 pub fn rates(log: &[StepResult]) -> Vec<Rate> {
     let mut known: Vec<(Agent, &str, Vec<(&str, u64)>)> = vec![];
     let mut out: Vec<Rate> = vec![];
@@ -487,10 +492,589 @@ pub fn rates(log: &[StepResult]) -> Vec<Rate> {
     out
 }
 
+/// What is known of how one AI with one model does work of one difficulty: the exercises of
+/// its latest calibration and the steps of the real sessions, together (`Track::record`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Record {
+    /// Exercises of that difficulty in its latest calibration (current set), and those passed.
+    pub exercises: u32,
+    pub passed: u32,
+    /// Steps of that difficulty in the real sessions that came to an end, and those that
+    /// succeeded (`Rate::tried`, `Rate::succeeded`).
+    pub steps: u32,
+    pub succeeded: u32,
+    /// The same, each step weighed by how recent its model's version is: (tried, succeeded).
+    weighed: (f32, f32),
+}
+
+impl Record {
+    /// How many results it rests on.
+    pub fn seen(&self) -> u32 {
+        self.exercises + self.steps
+    }
+
+    /// Its share of exercises passed and steps succeeded together (0 to 1), the steps of
+    /// earlier versions counting less. None: nothing measured.
+    pub fn success(&self) -> Option<f32> {
+        let total = self.exercises as f32 + self.weighed.0;
+        (total > 0.0).then(|| (self.passed as f32 + self.weighed.1) / total)
+    }
+}
+
+/// The measures the maestro chooses from: the latest calibration of each AI and model, and
+/// the success rates of the real sessions.
+#[derive(Clone, Debug, Default)]
+pub struct Track {
+    /// The exercises of each AI and model's latest calibration, current set only.
+    exercises: Vec<Measure>,
+    rates: Vec<Rate>,
+}
+
+impl Track {
+    pub fn new(calibration: &[Measure], results: &[StepResult]) -> Self {
+        let mut latest: Vec<(Agent, &str, &str)> = vec![];
+        for m in calibration.iter().rev() {
+            if !latest.iter().any(|(a, model, _)| *a == m.agent && *model == m.model) {
+                latest.push((m.agent, &m.model, &m.run));
+            }
+        }
+        let exercises = calibration
+            .iter()
+            .filter(|m| {
+                m.version == exercises::VERSION
+                    // Cut off by the person or a spent subscription: says nothing.
+                    && (m.passed || m.outcome != Outcome::Interrupted)
+                    && latest
+                        .iter()
+                        .any(|(a, model, run)| *a == m.agent && *model == m.model && *run == m.run)
+            })
+            .cloned()
+            .collect();
+        Track {
+            exercises,
+            rates: rates(results),
+        }
+    }
+
+    /// What is known of `agent` with `model` (empty: its default) on work of `tier`.
+    pub fn record(&self, agent: Agent, model: &str, tier: Tier) -> Record {
+        let mut r = Record::default();
+        for m in self
+            .exercises
+            .iter()
+            .filter(|m| m.agent == agent && m.model == model && m.tier == tier)
+        {
+            r.exercises += 1;
+            r.passed += m.passed as u32;
+        }
+        if let Some(rate) = self
+            .rates
+            .iter()
+            .find(|x| x.agent == agent && x.model == model && x.tier == tier)
+        {
+            r.steps = rate.tried;
+            r.succeeded = rate.succeeded;
+            r.weighed = (rate.weighed[0], rate.weighed[1]);
+        }
+        r
+    }
+}
+
+/// One AI with one model to give the exercises to (« Calibrer mes IA »).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub agent: Agent,
+    /// Empty: the AI's own default model (an AI with no list of models here).
+    pub model: String,
+    /// The model's name as shown (`ModelInfo::label`).
+    pub label: String,
+}
+
+impl Target {
+    /// « Claude Code · Claude Sonnet ».
+    pub fn name(&self) -> String {
+        let model = if self.label.is_empty() {
+            crate::tr!("modèle par défaut", "default model").to_string()
+        } else {
+            self.label.clone()
+        };
+        format!("{} · {model}", self.agent.label())
+    }
+}
+
+/// What to calibrate: each of `agents` (those that can work alone and are plugged in) with
+/// each of its `models` that the account's plan includes; an AI with none listed, with its
+/// own default model.
+pub fn targets(
+    agents: &[Agent],
+    models: impl Fn(Agent) -> Vec<crate::catalog::ModelInfo>,
+) -> Vec<Target> {
+    let mut out = vec![];
+    for &agent in agents {
+        let listed: Vec<Target> = models(agent)
+            .into_iter()
+            .filter(|m| !m.needs_higher_plan)
+            .map(|m| Target {
+                agent,
+                model: m.id,
+                label: m.label,
+            })
+            .collect();
+        if listed.is_empty() {
+            out.push(Target {
+                agent,
+                model: String::new(),
+                label: String::new(),
+            });
+        } else {
+            out.extend(listed);
+        }
+    }
+    out
+}
+
+/// Where the calibration repositories go: in Orchestra's data folder, away from the projects.
+pub fn root() -> std::path::PathBuf {
+    crate::store::data_dir().join("calibration")
+}
+
+/// The project of folder `folder` is one of the calibration's.
+pub fn is_calibration(folder: &str) -> bool {
+    let folder = folder.trim();
+    !folder.is_empty() && std::path::Path::new(folder).starts_with(root())
+}
+
+/// A folder name made of `text`: letters, digits and dashes.
+pub fn slug(text: &str) -> String {
+    let s: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let s = s
+        .split('-')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if s.is_empty() { "default".into() } else { s }
+}
+
+/// One calibration exercise done by one AI with one model: what Orchestra's own tests said
+/// of it, and what it took (`Workspace::calibration`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Measure {
+    /// When it was checked (ms since 1970).
+    pub at: u64,
+    /// The session (`RunRecord::id`).
+    pub run: String,
+    pub agent: Agent,
+    /// Empty: the AI's own default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// The model that actually answered (`StepResult::served`); empty: unknown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub served: String,
+    /// The exercise (`exercises::Exercise::id`) and the version of the set.
+    pub exercise: String,
+    pub version: u32,
+    pub tier: Tier,
+    /// How its step ended for the session: done, blocked or interrupted.
+    pub outcome: Outcome,
+    /// Orchestra's copy of its tests passed on what the AI left.
+    pub passed: bool,
+    /// They didn't end in time (`exercises::LIMIT`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cost_micro: u64,
+}
+
+/// What calibrating one AI and model would take, before it starts (`estimate`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Estimate {
+    /// At API prices, in micro-dollars. 0: unknown (an AI's default model, never measured).
+    pub cost_micro: u64,
+    /// Its share of the subscription's 5-hour window, in percentage points, as an earlier
+    /// calibration measured it. None: never measured.
+    pub pct: Option<f32>,
+    /// How many exercises' figures come from an earlier calibration of this AI and model; the
+    /// others are those of a typical session of their difficulty (`maestro::typical`).
+    pub measured: usize,
+}
+
+/// What giving all the exercises to `target` would take: for each exercise, what it took
+/// this AI and model the last time it did it (same version of the set), else a typical
+/// session of its difficulty at the model's API price. The window share, only measured: the
+/// average of the exercises measured, for all of them.
+pub fn estimate(target: &Target, log: &[Measure]) -> Estimate {
+    let mut out = Estimate::default();
+    let mut pcts = vec![];
+    let mut unknown = false;
+    for ex in &exercises::EXERCISES {
+        let last = log.iter().rev().find(|m| {
+            m.agent == target.agent
+                && m.model == target.model
+                && m.exercise == ex.id
+                && m.version == exercises::VERSION
+        });
+        if let Some(p) = last.and_then(|m| m.pct) {
+            pcts.push(p);
+        }
+        match last.filter(|m| m.cost_micro > 0) {
+            Some(m) => {
+                out.cost_micro += m.cost_micro;
+                out.measured += 1;
+            }
+            // The default model's price isn't known here.
+            None if target.model.is_empty() => unknown = true,
+            None => {
+                out.cost_micro +=
+                    crate::pricing::cost_micro(&target.model, crate::maestro::typical(ex.tier))
+            }
+        }
+    }
+    if unknown {
+        out.cost_micro = 0;
+    }
+    if !pcts.is_empty() {
+        let mean = pcts.iter().sum::<f32>() / pcts.len() as f32;
+        out.pct = Some(mean * exercises::EXERCISES.len() as f32);
+    }
+    out
+}
+
+/// Add `new` to `log`, keeping only the `KEPT` latest.
+pub fn keep(log: &mut Vec<Measure>, new: Vec<Measure>) {
+    log.extend(new);
+    if log.len() > KEPT {
+        let extra = log.len() - KEPT;
+        log.drain(..extra);
+    }
+}
+
+/// What the latest calibration of one AI and model gave: a row of the table in Settings › AI
+/// (`table`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub agent: Agent,
+    /// Empty: the AI's own default model.
+    pub model: String,
+    /// The model that answered (`Measure::served`), when one of its exercises knew it.
+    pub served: String,
+    /// When its latest exercise was checked (ms since 1970).
+    pub at: u64,
+    /// The exercises checked, and those whose tests passed.
+    pub done: usize,
+    pub passed: usize,
+    /// What they took together: time at work (ms), tokens, micro-dollars (with an API key).
+    pub ms: u64,
+    pub tokens: u64,
+    pub cost_micro: u64,
+    /// Their share of the 5-hour window (percentage points), None when it was never measured.
+    pub pct: Option<f32>,
+}
+
+impl Row {
+    /// Its share of exercises passed (0 to 1).
+    pub fn success(&self) -> f32 {
+        if self.done == 0 {
+            0.0
+        } else {
+            self.passed as f32 / self.done as f32
+        }
+    }
+
+    /// The time at work per exercise (ms); 0: not measured.
+    pub fn mean_ms(&self) -> u64 {
+        self.ms / self.done.max(1) as u64
+    }
+}
+
+/// One row per AI and model calibrated, from the measures of its latest calibration (the
+/// session of its latest measure): in the order of `Agent::ALL`, then by model.
+pub fn table(log: &[Measure]) -> Vec<Row> {
+    let mut latest: Vec<(Agent, &str, &str)> = vec![];
+    for m in log.iter().rev() {
+        if !latest
+            .iter()
+            .any(|(a, model, _)| *a == m.agent && *model == m.model)
+        {
+            latest.push((m.agent, &m.model, &m.run));
+        }
+    }
+    let mut out: Vec<Row> = latest
+        .into_iter()
+        .map(|(agent, model, run)| {
+            let mut row = Row {
+                agent,
+                model: model.to_string(),
+                served: String::new(),
+                at: 0,
+                done: 0,
+                passed: 0,
+                ms: 0,
+                tokens: 0,
+                cost_micro: 0,
+                pct: None,
+            };
+            for m in log
+                .iter()
+                .filter(|m| m.run == run && m.agent == agent && m.model == model)
+            {
+                if !m.served.is_empty() {
+                    row.served = m.served.clone();
+                }
+                row.at = row.at.max(m.at);
+                row.done += 1;
+                row.passed += m.passed as usize;
+                row.ms += m.ms;
+                row.tokens += m.tokens;
+                row.cost_micro += m.cost_micro;
+                if let Some(p) = m.pct {
+                    row.pct = Some(row.pct.unwrap_or(0.0) + p);
+                }
+            }
+            row
+        })
+        .collect();
+    let rank = |a: Agent| Agent::ALL.iter().position(|x| *x == a);
+    out.sort_by(|a, b| (rank(a.agent), &a.model).cmp(&(rank(b.agent), &b.model)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::project::Project;
+
+    #[test]
+    fn the_table_sums_up_the_latest_calibration_of_each_ai_and_model() {
+        let m = |run: &str, agent, model: &str, at, passed, ms, cost, pct| Measure {
+            at,
+            run: run.into(),
+            agent,
+            model: String::from(model),
+            served: String::new(),
+            exercise: "1-word-count".into(),
+            version: exercises::VERSION,
+            tier: Tier::Light,
+            outcome: Outcome::Done,
+            passed,
+            late: false,
+            ms,
+            tokens: 100,
+            pct,
+            cost_micro: cost,
+        };
+        let log = vec![
+            // An earlier calibration of Claude Code with Sonnet: left out.
+            m("old", Agent::ClaudeCode, "sonnet", 1, false, 9, 9, None),
+            m("c", Agent::Codex, "", 5, true, 60_000, 0, Some(2.0)),
+            m("c", Agent::Codex, "", 6, false, 120_000, 0, Some(1.5)),
+            Measure {
+                served: "claude-sonnet-5-5".into(),
+                ..m(
+                    "new",
+                    Agent::ClaudeCode,
+                    "sonnet",
+                    8,
+                    true,
+                    30_000,
+                    200_000,
+                    None,
+                )
+            },
+            m(
+                "new",
+                Agent::ClaudeCode,
+                "sonnet",
+                7,
+                true,
+                90_000,
+                100_000,
+                None,
+            ),
+        ];
+        let got = table(&log);
+        let keys: Vec<(Agent, &str)> = got.iter().map(|r| (r.agent, r.model.as_str())).collect();
+        assert_eq!(keys, [(Agent::ClaudeCode, "sonnet"), (Agent::Codex, "")]);
+        let sonnet = &got[0];
+        assert_eq!((sonnet.done, sonnet.passed, sonnet.at), (2, 2, 8));
+        assert_eq!(
+            (sonnet.ms, sonnet.tokens, sonnet.cost_micro),
+            (120_000, 200, 300_000)
+        );
+        assert_eq!(
+            (sonnet.pct, sonnet.served.as_str()),
+            (None, "claude-sonnet-5-5")
+        );
+        assert_eq!((sonnet.success(), sonnet.mean_ms()), (1.0, 60_000));
+        let codex = &got[1];
+        assert_eq!((codex.done, codex.passed, codex.at), (2, 1, 6));
+        assert_eq!((codex.cost_micro, codex.pct), (0, Some(3.5)));
+        assert_eq!((codex.success(), codex.mean_ms()), (0.5, 90_000));
+        assert!(table(&[]).is_empty());
+    }
+
+    #[test]
+    fn every_ai_is_calibrated_with_each_model_its_plan_includes() {
+        let model = |id: &str, higher: bool| crate::catalog::ModelInfo {
+            id: id.into(),
+            label: id.to_uppercase(),
+            needs_higher_plan: higher,
+            tier: Tier::Mid,
+            cost_cents: 0,
+        };
+        let got = targets(
+            &[Agent::ClaudeCode, Agent::Vibe, Agent::Codex],
+            |a| match a {
+                Agent::ClaudeCode => vec![model("opus", false), model("sonnet", false)],
+                Agent::Codex => vec![model("gpt-5", true)],
+                _ => vec![],
+            },
+        );
+        let keys: Vec<(Agent, &str)> = got.iter().map(|t| (t.agent, t.model.as_str())).collect();
+        assert_eq!(
+            keys,
+            [
+                (Agent::ClaudeCode, "opus"),
+                (Agent::ClaudeCode, "sonnet"),
+                (Agent::Vibe, ""),
+                (Agent::Codex, ""),
+            ]
+        );
+        assert_eq!(
+            got[1].name(),
+            format!("{} · SONNET", Agent::ClaudeCode.label())
+        );
+        assert!(got[2].name().starts_with(Agent::Vibe.label()));
+        assert!(targets(&[], |_| vec![]).is_empty());
+    }
+
+    #[test]
+    fn calibration_folders_are_told_apart() {
+        let dir = root().join("x").join("claude-code-sonnet");
+        assert!(is_calibration(&dir.display().to_string()));
+        assert!(!is_calibration(""));
+        assert!(!is_calibration("/Users/moi/Code/projet"));
+        assert_eq!(
+            slug("Claude Code · gpt-5.2 Codex"),
+            "claude-code-gpt-5-2-codex"
+        );
+        assert_eq!(slug(""), "default");
+    }
+
+    #[test]
+    fn measures_read_back_and_are_capped() {
+        let m = |i: usize| Measure {
+            at: i as u64,
+            run: "s".into(),
+            agent: Agent::Codex,
+            model: String::new(),
+            served: String::new(),
+            exercise: "1-word-count".into(),
+            version: exercises::VERSION,
+            tier: Tier::Light,
+            outcome: Outcome::Done,
+            passed: true,
+            late: false,
+            ms: 0,
+            tokens: 0,
+            pct: None,
+            cost_micro: 0,
+        };
+        let json = serde_json::to_string(&m(1)).unwrap();
+        assert!(!json.contains("late") && !json.contains("model"));
+        assert_eq!(serde_json::from_str::<Measure>(&json).unwrap(), m(1));
+        let mut log = vec![];
+        keep(&mut log, (0..KEPT + 3).map(m).collect());
+        assert_eq!(log.len(), KEPT);
+        assert_eq!(log[0].at, 3);
+    }
+
+    #[test]
+    fn the_cost_before_calibrating_uses_the_last_measures_else_typical_sessions() {
+        let sonnet = Target {
+            agent: Agent::ClaudeCode,
+            model: "claude-sonnet-5-5".into(),
+            label: "Sonnet".into(),
+        };
+        let typical: u64 = exercises::EXERCISES
+            .iter()
+            .map(|ex| crate::pricing::cost_micro(&sonnet.model, crate::maestro::typical(ex.tier)))
+            .sum();
+        // Never calibrated: typical sessions at the model's price, no window share.
+        let e = estimate(&sonnet, &[]);
+        assert_eq!(
+            e,
+            Estimate {
+                cost_micro: typical,
+                pct: None,
+                measured: 0
+            }
+        );
+        // Measured once for two exercises: their figures replace the typical ones.
+        let measure = |ex: &exercises::Exercise, version: u32, cost: u64, pct: f32| Measure {
+            at: 1,
+            run: "r".into(),
+            agent: Agent::ClaudeCode,
+            model: sonnet.model.clone(),
+            served: String::new(),
+            exercise: ex.id.into(),
+            version,
+            tier: ex.tier,
+            outcome: Outcome::Done,
+            passed: true,
+            late: false,
+            ms: 0,
+            tokens: 0,
+            pct: Some(pct),
+            cost_micro: cost,
+        };
+        let [a, b, ..] = &exercises::EXERCISES;
+        let typical_of = |ex: &exercises::Exercise| {
+            crate::pricing::cost_micro(&sonnet.model, crate::maestro::typical(ex.tier))
+        };
+        let log = vec![
+            measure(a, exercises::VERSION, 900_000, 9.0),
+            measure(a, exercises::VERSION, 100_000, 1.0),
+            measure(b, exercises::VERSION, 300_000, 3.0),
+            // Another version of the set of exercises doesn't count.
+            measure(b, exercises::VERSION + 1, 5, 50.0),
+        ];
+        let e = estimate(&sonnet, &log);
+        assert_eq!(e.measured, 2);
+        assert_eq!(
+            e.cost_micro,
+            typical - typical_of(a) - typical_of(b) + 400_000
+        );
+        // The latest of each: (1 + 3) / 2, for six exercises.
+        assert_eq!(e.pct, Some(12.0));
+        // Another model's measures don't count.
+        let opus = Target {
+            model: "claude-opus-5-5".into(),
+            ..sonnet.clone()
+        };
+        assert_eq!(estimate(&opus, &log).measured, 0);
+        // The default model, never measured: its price is unknown.
+        let default = Target {
+            model: String::new(),
+            label: String::new(),
+            ..sonnet
+        };
+        assert_eq!(estimate(&default, &[]).cost_micro, 0);
+    }
 
     fn snapshot(p: &Project) -> Vec<(String, bool)> {
         p.steps

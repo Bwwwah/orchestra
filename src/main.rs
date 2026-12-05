@@ -30,6 +30,7 @@ mod git;
 mod history;
 mod identity;
 mod invite;
+mod lenient;
 mod live;
 mod maestro;
 mod mcp;
@@ -60,6 +61,7 @@ mod sync;
 mod team;
 mod templates;
 mod terminal;
+mod test_copy;
 mod triage;
 mod update;
 mod usage;
@@ -556,9 +558,21 @@ fn run_window(open: Option<String>) -> i32 {
     use model::original::*;
     // Before anything is read: the data folder chosen in the settings takes effect now.
     data_folder::apply_at_launch();
+    if let Some((path, cause)) = store::launch_problem() {
+        eprintln!(
+            "orchestra: {} can't be read ({cause}); the window doesn't open",
+            path.display()
+        );
+        return run_unreadable(path, cause);
+    }
+    // Hidden in the window, the title still names it in the Dock's and Window menu's lists.
+    let title = match test_copy::current() {
+        Some(_) => tr!("Orchestra — version de test", "Orchestra — test version"),
+        None => "Orchestra",
+    };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Orchestra")
+            .with_title(title)
             .with_icon(std::sync::Arc::new(app_icon()))
             .with_inner_size(window_size())
             .with_min_inner_size([MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT])
@@ -580,6 +594,26 @@ fn run_window(open: Option<String>) -> i32 {
             1
         }
     }
+}
+
+/// A workspace file is there but can't be read: a small window says which and why, in place
+/// of the app (see app/unreadable.rs). Ends with code 1 once closed.
+fn run_unreadable(path: std::path::PathBuf, cause: String) -> i32 {
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("Orchestra")
+            .with_icon(std::sync::Arc::new(app_icon()))
+            .with_inner_size([620.0, 400.0]),
+        ..Default::default()
+    };
+    if let Err(e) = eframe::run_native(
+        "Orchestra",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::unreadable::Unreadable::new(cc, path, cause)))),
+    ) {
+        eprintln!("orchestra: impossible d'ouvrir la fenêtre : {e}");
+    }
+    1
 }
 
 #[cfg(test)]

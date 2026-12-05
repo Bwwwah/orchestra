@@ -124,13 +124,12 @@ pub fn side_item(
     resp
 }
 
-/// Small section title in spaced capitals ("PAGES PRIVÉES"…), followed by a hairline.
+/// Small section title in sentence case ("Projets partagés"…), followed by a hairline.
 pub fn section_header(ui: &mut egui::Ui, label: &str, t: &Tone) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::hover());
-    let mut format = egui::TextFormat::simple(semibold(10.5), t.tertiary);
-    format.extra_letter_spacing = 0.8;
-    let job = egui::text::LayoutJob::single_section(label.to_uppercase(), format);
+    let format = egui::TextFormat::simple(semibold(12.0), t.tertiary);
+    let job = egui::text::LayoutJob::single_section(label.to_string(), format);
     let g = ui.fonts_mut(|f| f.layout_job(job));
     let y = rect.center().y + 2.0;
     let end = rect.left() + 8.0 + g.size().x;
@@ -184,6 +183,66 @@ pub fn window_drag_area(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id) {
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
     }
+}
+
+/// Height of the strip a test version shows above its tabs.
+pub const TEST_BANNER_HEIGHT: f32 = 30.0;
+
+/// A test version started by « ▶ TEST » (`test_copy::current`): an orange strip above the
+/// tabs, always there, says the window works on a copy and which branch it runs. Its empty
+/// parts move the window like the tab strip. `lights`: room for the window buttons, when the
+/// sidebar is hidden and the strip is the window's first row.
+pub fn test_banner(ui: &mut egui::Ui, m: &crate::test_copy::Marker, lights: bool) {
+    let t = tone(ui.visuals().dark_mode);
+    let orange = super::style::ORANGE;
+    let full = ui.max_rect();
+    ui.painter()
+        .rect_filled(full, 0.0, orange.gamma_multiply(0.16));
+    ui.painter().hline(
+        full.x_range(),
+        full.bottom() - 0.5,
+        egui::Stroke::new(1.0, orange.gamma_multiply(0.6)),
+    );
+    window_drag_area(ui, full, egui::Id::unique("test-banner-drag"));
+    let folder = crate::store::data_dir();
+    let mut tip = crate::trf!(
+        "Cette fenêtre est une version de test lancée par « ▶ TEST ». Elle travaille sur une copie de « Mon espace », refaite à chaque lancement dans {} : ce que vous y faites ne touche pas vos vraies pages et disparaît au prochain test. Aucune IA n'y est branchée.",
+        "This window is a test version started by « ▶ TEST ». It works on a copy of « Mon espace », made afresh at each launch in {}: what you do here doesn't touch your real pages and is gone at the next test. No AI is plugged into it.",
+        folder.display()
+    );
+    if !m.source.is_empty() {
+        tip.push_str(&crate::trf!(
+            "\n\nVos vraies données : {}",
+            "\n\nYour real data: {}",
+            m.source
+        ));
+    }
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add_space(if lights { lights_room(ui.ctx()) } else { 12.0 });
+        let mut title = crate::tr!("Version de test", "Test version").to_string();
+        if !m.branch.is_empty() {
+            title.push_str(&crate::trf!(" · branche {}", " · branch {}", m.branch));
+        }
+        ui.add(
+            egui::Label::new(RichText::new(title).font(semibold(12.5)).color(orange))
+                .sense(egui::Sense::hover()),
+        )
+        .on_hover_text(&tip);
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Copie de « Mon espace » : vos vraies pages ne changent pas",
+                    "Copy of « Mon espace »: your real pages don't change"
+                ))
+                .size(12.5)
+                .color(t.secondary),
+            )
+            .truncate()
+            .sense(egui::Sense::hover()),
+        )
+        .on_hover_text(&tip);
+    });
 }
 
 /// The name of a view that isn't a page, for the open tab's title.
@@ -707,6 +766,7 @@ impl NotesApp {
                 self.view = View::Trash;
             }
             self.usage_widget(ui, &t);
+            self.newer_data_card(ui, &t);
             self.update_card(ui, &t);
         });
         let h = bottom.response.rect.height();
@@ -1497,7 +1557,7 @@ impl NotesApp {
                     ui.add_space(28.0);
                     let n_done = done.iter().filter(|d| **d).count();
                     super::projects::card(ui, &t, 0.0, |ui| {
-                    super::projects::card_title(ui, crate::tr!("POUR COMMENCER", "TO GET GOING"), &format!("{n_done} / 4"), &t);
+                    super::projects::card_title(ui, crate::tr!("Pour commencer", "To get going"), &format!("{n_done} / 4"), &t);
                     home_bar(ui, "home-start-bar", n_done as f32 / 4.0, super::projects::GREEN, &t);
                     ui.add_space(12.0);
                     let steps = [
@@ -1518,7 +1578,7 @@ impl NotesApp {
                     ui.add_space(20.0);
                     let extra = if projects.len() > HOME_PROJECTS { crate::trf!("{} au total", "{} in all", projects.len()) } else { String::new() };
                     super::projects::card(ui, &t, 0.0, |ui| {
-                        super::projects::card_title(ui, crate::tr!("PROJETS", "PROJECTS"), &extra, &t);
+                        super::projects::card_title(ui, crate::tr!("Projets", "Projects"), &extra, &t);
                         for (i, p) in projects.iter().take(HOME_PROJECTS).enumerate() {
                             if home_project(ui, i, p, &t).clicked() {
                                 actions.push(Action::Open(p.id.clone()));
@@ -1534,7 +1594,7 @@ impl NotesApp {
                 }
                 if !pages.is_empty() {
                     ui.add_space(30.0);
-                    super::projects::card_title(ui, crate::tr!("PAGES RÉCENTES", "RECENT PAGES"), "", &t);
+                    super::projects::card_title(ui, crate::tr!("Pages récentes", "Recent pages"), "", &t);
                     ui.add_space(4.0);
                     // As many tiles per row as fit, stretched to fill the column evenly.
                     let gap = 14.0;

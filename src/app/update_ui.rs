@@ -7,6 +7,26 @@ use std::sync::{Arc, Mutex};
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
 
+/// What the window says when the workspace file was written by a newer Orchestra.
+pub(super) fn newer_data_message() -> String {
+    crate::tr!(
+        "Données écrites par une version plus récente d'Orchestra : mettez Orchestra à jour pour ne rien perdre de ce qu'elle a ajouté.",
+        "Data written by a newer version of Orchestra: update Orchestra so nothing it added is lost."
+    )
+    .to_string()
+}
+
+/// The details, on hover: which file, and the two format numbers.
+fn newer_data_detail(read: u32, path: &std::path::Path) -> String {
+    crate::trf!(
+        "{} est au format de données {read}, cette version ({}) lit jusqu'au format {}.",
+        "{} is in data format {read}, this version ({}) reads up to format {}.",
+        path.display(),
+        update::VERSION,
+        crate::model::DATA_FORMAT
+    )
+}
+
 #[derive(Default)]
 pub struct Upd {
     check: Slot<Result<Release, String>>,
@@ -125,6 +145,85 @@ impl NotesApp {
             self.save_now();
             update::restart(&p);
             std::process::exit(0);
+        }
+    }
+
+    /// Sidebar, while the workspace file comes from a newer Orchestra (`newer_format`): a
+    /// card that says so and asks to update, with a check for the new version.
+    pub(super) fn newer_data_card(&mut self, ui: &mut egui::Ui, t: &Tone) {
+        if !self.ws.newer_format() {
+            return;
+        }
+        ui.add_space(6.0);
+        let orange = super::style::ORANGE;
+        let ctx = ui.ctx().clone();
+        let mut check = false;
+        egui::Frame::new()
+            .fill(orange.gamma_multiply(0.12))
+            .stroke(egui::Stroke::new(1.0, orange.gamma_multiply(0.5)))
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                // The sidebar's bottom is laid out bottom-up, its height not known ahead:
+                // the lines are added last first, so the card reads title, message, action.
+                // The update card offers to install it once the check found it.
+                if self.upd.available.is_none() {
+                    if self.upd.checking {
+                        ui.add(egui::Spinner::new().size(12.0));
+                    } else if update::target().is_none() {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(crate::tr!(
+                                    "Lancée depuis le code : git pull puis cargo build.",
+                                    "Running from source: git pull then cargo build."
+                                ))
+                                .size(12.0)
+                                .color(t.tertiary),
+                            )
+                            .wrap(),
+                        );
+                    } else if super::projects::action_link(
+                        ui,
+                        crate::tr!("Chercher la mise à jour", "Look for the update"),
+                    )
+                    .clicked()
+                    {
+                        check = true;
+                    }
+                    ui.add_space(4.0);
+                }
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(newer_data_message())
+                            .size(12.0)
+                            .color(t.secondary),
+                    )
+                    .wrap(),
+                );
+                ui.label(
+                    RichText::new(crate::tr!(
+                        "Données d'une version plus récente",
+                        "Data from a newer version"
+                    ))
+                    .font(semibold(13.0))
+                    .color(t.text),
+                )
+                .on_hover_text(newer_data_detail(
+                    self.ws.data_format,
+                    &store::workspace_path(),
+                ));
+            });
+        if check {
+            self.check_updates(&ctx);
+        }
+    }
+
+    /// Once, when the workspace read is found to come from a newer Orchestra: a red popup
+    /// (nothing written, the inbox untouched; the sidebar card stays).
+    pub(super) fn warn_newer_data(&mut self) {
+        if self.ws.newer_format() {
+            self.push_toast(newer_data_message(), true);
         }
     }
 
@@ -381,5 +480,29 @@ impl NotesApp {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{DATA_FORMAT, Workspace};
+
+    /// Only a file in a format newer than this version's asks to update: an older file
+    /// (0, before the number was written) or one of this version's doesn't.
+    #[test]
+    fn only_a_newer_data_format_asks_to_update() {
+        let read = |n: u32| -> Workspace {
+            serde_json::from_str(&format!("{{\"data_format\": {n}}}")).unwrap()
+        };
+        assert!(!read(0).newer_format());
+        assert!(!read(DATA_FORMAT).newer_format());
+        assert!(read(DATA_FORMAT + 1).newer_format());
+        assert!(!Workspace::default().newer_format());
+        let detail = newer_data_detail(DATA_FORMAT + 1, std::path::Path::new("/d/workspace.json"));
+        assert!(detail.contains("/d/workspace.json"), "{detail}");
+        assert!(detail.contains(&(DATA_FORMAT + 1).to_string()), "{detail}");
+        assert!(detail.contains(update::VERSION), "{detail}");
+        assert!(!newer_data_message().is_empty());
     }
 }

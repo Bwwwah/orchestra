@@ -163,6 +163,11 @@ fn handle(msg: &Value) -> Option<Value> {
                 }
             }
         }
+        "resources/list" | "resources/read"
+            if let Some(why) = unreadable_refusal(&store::load()) =>
+        {
+            Err((-32001, why))
+        }
         "resources/list" => {
             let ws = store::load();
             let list: Vec<Value> = ws
@@ -538,10 +543,25 @@ fn md_blocks(md: &str) -> Vec<Block> {
     p.blocks
 }
 
+/// The refusal to work on `ws` when the workspace file couldn't be read (`ws` is then a
+/// stand-in, the welcome pages): no tool runs on it, neither a write (nothing of what it
+/// would do beside the file either) nor a read (those pages aren't the person's).
+fn unreadable_refusal(ws: &Workspace) -> Option<String> {
+    store::stand_in_problem(ws).map(|why| {
+        crate::trf!(
+            "Orchestra refuse : {why}. Rien n'a été lu ni écrit ; ouvrez Orchestra pour voir la cause.",
+            "Orchestra refuses: {why}. Nothing was read or written; open Orchestra to see the cause."
+        )
+    })
+}
+
 fn call_tool(name: &str, args: &Value) -> Result<String, ToolError> {
     // From the read to the write: another server's call waits instead of being overwritten.
     let _lock = store::lock_workspace();
     let mut ws = store::load();
+    if let Some(why) = unreadable_refusal(&ws) {
+        return Err(ToolError::Failed(why));
+    }
     // The pages as they were, to keep a version of those the AI writes (history.rs).
     let before = (!reads_only(name)).then(|| ws.pages.clone());
     let done = run_tool(name, args, &mut ws);
@@ -1550,6 +1570,31 @@ mod tests {
         // A call to a tool takes it too, and gives it back.
         call("list_pages", json!({})).unwrap();
         assert!(other().try_lock().is_ok());
+    }
+
+    /// A workspace file that is there but can't be read: no tool works on the welcome pages
+    /// read in its place, the file is left as it was, and it works again once readable.
+    #[test]
+    fn nothing_is_read_or_written_while_the_workspace_file_is_unreadable() {
+        let _g = fresh_workspace();
+        let path = store::workspace_path();
+        std::fs::write(&path, "{ pas du json").unwrap();
+        for (tool, args) in [
+            ("create_page", json!({"title": "Écrite quand même"})),
+            ("create_project", json!({"title": "Projet"})),
+            ("list_pages", json!({})),
+        ] {
+            let err = call(tool, args).expect_err(tool);
+            assert!(err.contains("Orchestra"), "{tool}: {err}");
+            assert!(err.contains(&path.display().to_string()), "{tool}: {err}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ pas du json");
+        let read = handle(&json!({"jsonrpc":"2.0","id":1,"method":"resources/list"})).unwrap();
+        assert_eq!(read["error"]["code"], -32001, "{read}");
+
+        store::save(&Workspace::default()).unwrap();
+        call("create_page", json!({"title": "Écrite"})).unwrap();
+        assert!(call("list_pages", json!({})).unwrap().contains("Écrite"));
     }
 
     fn call(name: &str, args: Value) -> Result<String, String> {

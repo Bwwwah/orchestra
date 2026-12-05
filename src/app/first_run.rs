@@ -547,6 +547,7 @@ mod tests {
             ai: Ai::ClaudeCode,
             installed,
             plugged: false,
+            elsewhere: None,
             install,
             account,
         };

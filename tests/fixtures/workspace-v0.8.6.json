@@ -1,0 +1,731 @@
+{
+  "pages": [
+    {
+      "id": "start-bienvenue",
+      "title": "Bienvenue dans Orchestra !",
+      "icon": "👋",
+      "parent": null,
+      "blocks": [
+        {
+          "id": "start-b0",
+          "kind": "callout",
+          "text": "Orchestra réunit vos **projets**, les **IA** qui travaillent dessus (Claude Code, Codex, Gemini CLI…) et vos **notes**. Tout reste sur votre ordinateur : pas de compte, pas de serveur.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984032
+        },
+        {
+          "id": "start-b1",
+          "kind": "heading2",
+          "text": "Comment ça marche",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984033
+        },
+        {
+          "id": "start-b2",
+          "kind": "numbered",
+          "text": "**Branchez une IA** : Réglages › IA (MCP). Orchestra s'ajoute de lui-même (par MCP) aux IA installées ; elles peuvent alors lire et écrire ici.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984034
+        },
+        {
+          "id": "start-b3",
+          "kind": "numbered",
+          "text": "**Créez un projet** : Projets › Nouveau projet, avec son dossier. L'IA remplit l'état des lieux et propose des étapes.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984035
+        },
+        {
+          "id": "start-b4",
+          "kind": "numbered",
+          "text": "**Écrivez vos étapes** dans le cadre « Étapes » du projet : une étape par ligne, ce que vous voulez voir fait.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984036
+        },
+        {
+          "id": "start-b5",
+          "kind": "numbered",
+          "text": "**Lancez une IA en autonomie** : Orchestration. Elle prend les étapes une à une, dans une copie à part du dossier, sans dépasser le budget fixé.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984037
+        },
+        {
+          "id": "start-b6",
+          "kind": "numbered",
+          "text": "**Répondez à ses questions** : Boîte de réception. Votre réponse lui parvient à l'étape suivante.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984038
+        },
+        {
+          "id": "start-b7",
+          "kind": "numbered",
+          "text": "**Gardez son travail** : à la fin de la session, Fusionner ramène la copie dans votre projet, Abandonner la jette.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984039
+        },
+        {
+          "id": "start-b8",
+          "kind": "heading2",
+          "text": "Dans la barre de gauche 👈",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984040
+        },
+        {
+          "id": "start-b9",
+          "kind": "bullet",
+          "text": "**Accueil** : ce qui demande votre attention et les pages récentes.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984041
+        },
+        {
+          "id": "start-b10",
+          "kind": "bullet",
+          "text": "**Projets** : chaque projet, son état des lieux, ses étapes, ses sessions IA et ses versions (git).",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984042
+        },
+        {
+          "id": "start-b11",
+          "kind": "bullet",
+          "text": "**Orchestration** : lancer, suivre et arrêter les IA autonomes, et régler leurs limites.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984043
+        },
+        {
+          "id": "start-b12",
+          "kind": "bullet",
+          "text": "**Boîte de réception** : questions des IA, fins de session, rapports et messages de l'app.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984044
+        },
+        {
+          "id": "start-b13",
+          "kind": "bullet",
+          "text": "**Projets** puis **Pages** : vos projets (un point vert quand une IA y travaille, orange quand elle attend votre réponse), puis vos notes, comme celle-ci ; elles ne quittent jamais votre ordinateur.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984045
+        },
+        {
+          "id": "start-b14",
+          "kind": "heading2",
+          "text": "Écrire dans une page",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984046
+        },
+        {
+          "id": "start-b15",
+          "kind": "todo",
+          "text": "Cliquez n'importe où et **tapez** `/` pour choisir un bloc : titres, tableaux, cases à cocher…",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984047
+        },
+        {
+          "id": "start-b16",
+          "kind": "todo",
+          "text": "Tapez `/page` pour créer une **sous-page** et y ranger ce que vous voulez",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984048
+        },
+        {
+          "id": "start-b17",
+          "kind": "toggle",
+          "text": "Raccourcis utiles (cliquez sur le triangle)",
+          "checked": false,
+          "extra": "Entrée crée un bloc, Maj+Entrée va à la ligne, Tab décale un bloc vers la droite.\nGlissez la poignée ⋯ à gauche d'un bloc pour le déplacer.\nCmd/Ctrl+P ou K pour chercher dans toutes les pages.",
+          "indent": 0,
+          "updated": 1796500984049
+        },
+        {
+          "id": "start-b18",
+          "kind": "heading2",
+          "text": "Travailler à plusieurs",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984050
+        },
+        {
+          "id": "start-b19",
+          "kind": "paragraph",
+          "text": "Un projet partagé part chez votre équipe avec ses pages et sa discussion ; le reste reste privé. Le bouton « Inviter », en haut d'une page du projet, donne le lien à envoyer.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984051
+        },
+        {
+          "id": "start-b20",
+          "kind": "divider",
+          "text": "",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984052
+        },
+        {
+          "id": "start-b21",
+          "kind": "page_link",
+          "text": "",
+          "checked": false,
+          "extra": "start-notes",
+          "indent": 0,
+          "updated": 1796500984057
+        }
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1,
+      "updated": 1
+    },
+    {
+      "id": "start-taches",
+      "title": "Tâches",
+      "icon": "✅",
+      "parent": null,
+      "blocks": [],
+      "database": {
+        "columns": [
+          {
+            "id": "start-col0",
+            "name": "Nom",
+            "kind": "text",
+            "options": []
+          },
+          {
+            "id": "start-col1",
+            "name": "Statut",
+            "kind": "select",
+            "options": [
+              "À faire",
+              "En cours",
+              "Terminé"
+            ]
+          },
+          {
+            "id": "start-col2",
+            "name": "Date",
+            "kind": "date",
+            "options": []
+          }
+        ],
+        "rows": [
+          {
+            "id": "start-row0",
+            "cells": {
+              "start-col0": "Première ligne",
+              "start-col1": "À faire"
+            },
+            "page": null
+          }
+        ],
+        "view": "table",
+        "sort": null,
+        "filter": ""
+      },
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1,
+      "updated": 1
+    },
+    {
+      "id": "start-notes",
+      "title": "Notes",
+      "icon": "📄",
+      "parent": "start-bienvenue",
+      "blocks": [
+        {
+          "id": "88a1c648befa",
+          "kind": "paragraph",
+          "text": "",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984056
+        }
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1,
+      "updated": 1
+    },
+    {
+      "id": "e2c6612da49e",
+      "title": "Projet exemple",
+      "icon": "🚀",
+      "parent": null,
+      "blocks": [
+        {
+          "id": "81483b4653ba",
+          "kind": "paragraph",
+          "text": "",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984061
+        }
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1796500984058,
+      "updated": 1796500984126,
+      "project": {
+        "folder": "/Users/exemple/Code/projet-exemple",
+        "status": "paused",
+        "summary": "### Fait\n- Le dépôt est créé\n\n### En cours\n- Le schéma de la base\n\n### Bloquants\n- Accès au serveur de test",
+        "summary_updated": 1796500984068,
+        "summary_by": "claude-code",
+        "steps": [
+          {
+            "id": "e533165fcf3a",
+            "title": "Base : créer le schéma",
+            "status": "done",
+            "source": "claude-code",
+            "created": 1796500984062,
+            "updated": 1796500984073
+          },
+          {
+            "id": "bbe999ec8c83",
+            "title": "Interface : afficher la liste",
+            "status": "doing",
+            "source": "claude-code",
+            "created": 1796500984064,
+            "updated": 1796500984083,
+            "held_by": "a4bd8cbf8283",
+            "held_at": 1796500984080,
+            "description": "Liste triée par date.",
+            "priority": "high",
+            "due": "2026-12-31"
+          },
+          {
+            "id": "6e0a7605d1f6",
+            "title": "Tests : couvrir l'import",
+            "status": "todo",
+            "source": "claude-code",
+            "created": 1796500984066,
+            "updated": 1796500984066
+          },
+          {
+            "id": "209dedcddd4c",
+            "title": "Docs : écrire le guide",
+            "status": "todo",
+            "source": "codex",
+            "created": 1796500984069,
+            "updated": 1796500984087,
+            "priority": "low"
+          }
+        ],
+        "sessions": [
+          {
+            "tool": "claude-code",
+            "id": "0f1e2d3c-sess",
+            "title": "Première session",
+            "location": "/Users/exemple/Code/projet-exemple",
+            "started": 1796500984101,
+            "last_activity": 1796500984101
+          }
+        ],
+        "last_activity": 1796500984118,
+        "read_only": false,
+        "shared": false,
+        "commit_to_main": false,
+        "decisions": [
+          {
+            "id": "6b159d2fff48",
+            "text": "SQLite plutôt qu'un serveur : rien à installer.",
+            "author": "exemple",
+            "ai": "claude-code",
+            "at": 1796500984094
+          }
+        ]
+      }
+    },
+    {
+      "id": "d518efc78004",
+      "title": "Notes de réunion",
+      "icon": "📝",
+      "parent": "e2c6612da49e",
+      "blocks": [
+        {
+          "id": "63f2862833e9",
+          "kind": "heading1",
+          "text": "Titre",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984129
+        },
+        {
+          "id": "adc808011e8a",
+          "kind": "heading1",
+          "text": "Sous-titre",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984130
+        },
+        {
+          "id": "e7969f68d207",
+          "kind": "paragraph",
+          "text": "Un paragraphe avec **gras**, *italique* et `code`.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984131
+        },
+        {
+          "id": "264898111d5a",
+          "kind": "bullet",
+          "text": "puce",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984132
+        },
+        {
+          "id": "b8bba53db906",
+          "kind": "bullet",
+          "text": "autre puce",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984133
+        },
+        {
+          "id": "bf47f76256d4",
+          "kind": "numbered",
+          "text": "premier",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984134
+        },
+        {
+          "id": "3aafc1bef96c",
+          "kind": "numbered",
+          "text": "second",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984135
+        },
+        {
+          "id": "856f9e7ec083",
+          "kind": "todo",
+          "text": "à faire",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984136
+        },
+        {
+          "id": "9418af8e535f",
+          "kind": "todo",
+          "text": "fait",
+          "checked": true,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984137
+        },
+        {
+          "id": "560dee4081f9",
+          "kind": "quote",
+          "text": "une citation",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984138
+        },
+        {
+          "id": "28af908d09ad",
+          "kind": "code",
+          "text": "fn main() {}",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984139
+        },
+        {
+          "id": "eb728034b8f3",
+          "kind": "divider",
+          "text": "",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984140
+        },
+        {
+          "id": "11736cad43b6",
+          "kind": "paragraph",
+          "text": "Fin.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984141
+        }
+      ],
+      "database": null,
+      "favorite": true,
+      "trashed": false,
+      "full_width": false,
+      "created": 1796500984124,
+      "updated": 1796500984142,
+      "comments": {
+        "com1": {
+          "id": "com1",
+          "block": "63f2862833e9",
+          "author": "Camille",
+          "author_id": "m1",
+          "text": "À revoir",
+          "at": 1764000000000,
+          "updated": 1764000000000
+        }
+      }
+    },
+    {
+      "id": "004e7eb8ac88",
+      "title": "Lectures",
+      "icon": "",
+      "parent": null,
+      "blocks": [],
+      "database": {
+        "columns": [
+          {
+            "id": "5bdba85ef82b",
+            "name": "Titre",
+            "kind": "text",
+            "options": []
+          },
+          {
+            "id": "b2e11c71817a",
+            "name": "Pages",
+            "kind": "number",
+            "options": []
+          },
+          {
+            "id": "935aa9f53208",
+            "name": "État",
+            "kind": "select",
+            "options": [
+              "À lire",
+              "Lu"
+            ]
+          },
+          {
+            "id": "2e72eed6b2eb",
+            "name": "Prêté",
+            "kind": "checkbox",
+            "options": []
+          },
+          {
+            "id": "30932aefc471",
+            "name": "Rendu le",
+            "kind": "date",
+            "options": []
+          }
+        ],
+        "rows": [
+          {
+            "id": "0551ad8e5a7a",
+            "cells": {
+              "2e72eed6b2eb": "true",
+              "30932aefc471": "2026-11-02",
+              "5bdba85ef82b": "Un livre",
+              "935aa9f53208": "Lu",
+              "b2e11c71817a": "320"
+            },
+            "page": null
+          },
+          {
+            "id": "94e075471e4b",
+            "cells": {
+              "5bdba85ef82b": "Un autre",
+              "935aa9f53208": "À lire"
+            },
+            "page": null
+          }
+        ],
+        "view": "table",
+        "sort": null,
+        "filter": ""
+      },
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1796500984143,
+      "updated": 1796500984167
+    },
+    {
+      "id": "b8269526c483",
+      "title": "Brouillon jeté",
+      "icon": "",
+      "parent": null,
+      "blocks": [
+        {
+          "id": "42fe00eff6a9",
+          "kind": "paragraph",
+          "text": "rien",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1796500984182
+        }
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": true,
+      "full_width": false,
+      "created": 1796500984178,
+      "updated": 1796500984190
+    }
+  ],
+  "deleted": {},
+  "settings": {
+    "dark": true,
+    "screen_granted_version": "",
+    "collab": {
+      "connector": "none",
+      "author": "",
+      "live_host": false,
+      "live_address": "",
+      "live_port": 0,
+      "live_remote": false,
+      "live_remote_address": "",
+      "live_on": false,
+      "server_on": false,
+      "server_port": 0,
+      "server_space": ""
+    },
+    "workspace_name": "Mon espace",
+    "open_tabs": [
+      "e2c6612da49e",
+      "d518efc78004"
+    ],
+    "active_tab": 1,
+    "zoom": 1.1,
+    "sidebar_hidden": false,
+    "theme": "",
+    "hide_connect_card": false,
+    "tutorial_seen": false,
+    "sidebar_width": 0.0,
+    "start_fresh": false,
+    "no_auto_mcp": false,
+    "ai_off": [
+      "vibe"
+    ],
+    "orch": {
+      "global_limit": 60.0,
+      "week_limit": 95.0,
+      "reserve_asked": false,
+      "default_limit": 20.0,
+      "allow_commits": false,
+      "report_hour": 19,
+      "max_turns": 50,
+      "extra_tools": "",
+      "last_daily": "",
+      "reports_page": "",
+      "auto_resume": true,
+      "pause_for_answer": false,
+      "budget_usd": 5.0
+    },
+    "no_update_check": false,
+    "language": "fr"
+  },
+  "order_version": 0,
+  "inbox": [
+    {
+      "id": "3d802a7d38f9",
+      "at": 1796500984110,
+      "kind": "question",
+      "project": "e2c6612da49e",
+      "title": "Question sur Projet exemple",
+      "text": "Faut-il garder l'export CSV ?",
+      "read": false
+    }
+  ],
+  "runs": [
+    {
+      "id": "run1",
+      "project": "e2c6612da49e",
+      "title": "Projet exemple",
+      "tool": "claude-code",
+      "root": "/Users/exemple/Code/projet-exemple",
+      "worktree": "",
+      "branch": "orchestra/auto-1",
+      "into": "main",
+      "started": 1764000000000,
+      "ended": 1764000600000,
+      "outcome": "fini",
+      "turns": 3,
+      "pct": 12.5,
+      "tokens": 45000,
+      "steps_done": [
+        "Base : créer le schéma"
+      ],
+      "commits_allowed": false,
+      "closed": "",
+      "limit": 0.0,
+      "model": "sonnet",
+      "difficulty": "mid"
+    }
+  ],
+  "step_results": [
+    {
+      "at": 1764000600000,
+      "run": "run1",
+      "project": "e2c6612da49e",
+      "step": "s1",
+      "title": "Base : créer le schéma",
+      "agent": "claude_code",
+      "model": "sonnet",
+      "served": "claude-sonnet-5-5",
+      "tier": "mid",
+      "outcome": "done",
+      "tests_first": true,
+      "retries": 1,
+      "review": "remarks",
+      "ms": 600000,
+      "tokens": 45000,
+      "pct": 12.5
+    }
+  ]
+}

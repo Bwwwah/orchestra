@@ -112,6 +112,69 @@ pub fn summary_from_parts(
     out.trim().to_string()
 }
 
+/// The state of play folded to three lines: for "Fait", "En cours" and "Bloquants", the
+/// first item of the section (plain text) and how many items follow it.
+#[derive(Debug, Default, PartialEq)]
+pub struct SummaryDigest {
+    pub lines: [Option<(String, usize)>; 3],
+    /// Some text the three lines don't show: other items, notes, other sections.
+    pub more: bool,
+}
+
+/// The three-line digest of a state of play written with the sections of
+/// `summary_from_parts` (French or English titles). None when the text has none of them:
+/// it is then shown as it was written.
+pub fn summary_digest(md: &str) -> Option<SummaryDigest> {
+    fn section(title: &str) -> Option<usize> {
+        let t = title.trim().trim_end_matches(':').trim().to_lowercase();
+        match t.as_str() {
+            "fait" | "done" => Some(0),
+            "en cours" | "in progress" => Some(1),
+            "bloquants" | "bloquant" | "blocages" | "blockers" | "blocker" => Some(2),
+            _ => None,
+        }
+    }
+    let mut items: [Vec<String>; 3] = Default::default();
+    let mut found = false;
+    let mut more = false;
+    let mut cur: Option<usize> = None;
+    for line in md.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if l.starts_with('#') {
+            cur = section(l.trim_start_matches('#'));
+            found |= cur.is_some();
+            more |= cur.is_none();
+            continue;
+        }
+        let item = ["- ", "* ", "+ "].iter().find_map(|p| l.strip_prefix(p));
+        match (cur, item) {
+            (Some(k), Some(it)) => {
+                let it = crate::richtext::one_line(it, usize::MAX);
+                if !it.is_empty() {
+                    items[k].push(it);
+                }
+            }
+            _ => more = true,
+        }
+    }
+    if !found {
+        return None;
+    }
+    let mut d = SummaryDigest {
+        lines: Default::default(),
+        more,
+    };
+    for (k, list) in items.into_iter().enumerate() {
+        d.more |= list.len() > 1;
+        let n = list.len().saturating_sub(1);
+        d.lines[k] = list.into_iter().next().map(|first| (first, n));
+    }
+    Some(d)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectStatus {
@@ -189,7 +252,8 @@ impl StepStatus {
 pub struct Step {
     pub id: String,
     pub title: String,
-    #[serde(default)]
+    /// A status this version doesn't know (added by a newer one) reads as « à faire ».
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub status: StepStatus,
     #[serde(default)]
     pub source: String,
@@ -216,7 +280,12 @@ pub struct Step {
     pub model: String,
     /// The AI the person assigned to this step (None: the project's, `LaunchPrefs::agent`).
     /// Decided on this computer only, like the model: the AIs plugged in differ per computer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// An AI this version doesn't know reads as none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub agent: Option<crate::auto::Agent>,
     /// The person responsible for the step (`ProjectMember::id`; empty: nobody). Unlike the
     /// AI and the model, it is the team's: shared with the other copies. It may name someone
@@ -240,7 +309,11 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub branch: String,
     /// How urgent the step is (normal unless the person says otherwise). Shared.
-    #[serde(default, skip_serializing_if = "StepPriority::is_normal")]
+    #[serde(
+        default,
+        skip_serializing_if = "StepPriority::is_normal",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub priority: StepPriority,
     /// The day the step is due, « YYYY-MM-DD » (empty: no date). Shared: a day, the same
     /// in every time zone.
@@ -249,7 +322,11 @@ pub struct Step {
     /// How hard the step looked to the maestro that planned it (None: not planned by it;
     /// `calib::step_tier` then estimates it from its words). Shared: it is about the step,
     /// not about this computer's AIs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub tier: Option<crate::catalog::Tier>,
 }
 
@@ -484,7 +561,7 @@ pub struct Project {
     /// below it belong to the project.
     #[serde(default)]
     pub folder: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub status: ProjectStatus,
     /// What the person wants to obtain, in their words (the Objectif live block): where the
     /// maestro starts from. Shared like the state of play: from the copy edited last.
@@ -502,13 +579,13 @@ pub struct Project {
     /// with `Workspace::lessons_page`, which checks it is still there); empty: none yet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lessons_page: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub steps: Vec<Step>,
     /// Steps deleted, and when: a shared project's copies agree on them (a step deleted on
     /// one computer doesn't come back from another).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub deleted_steps: std::collections::BTreeMap<String, u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub sessions: Vec<SessionRef>,
     /// "Effacer l'historique": sessions whose last activity is before this are no longer
     /// shown with the project (their files are left alone; a resumed one comes back).
@@ -539,10 +616,18 @@ pub struct Project {
     pub session_ceiling: Option<f32>,
     /// The other launch choices of the Orchestration page (commits, endless and its end
     /// conditions), kept the same way (None: the defaults).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub launch: Option<LaunchPrefs>,
     /// "Regard extérieur": a short outside view asked to an AI (Markdown), by whom, when.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub review: Option<Review>,
     /// Code project or not, forced by the person (None: detected from the folder, see
     /// `shows_git_card`).
@@ -561,7 +646,11 @@ pub struct Project {
     pub example: bool,
     /// The members of the team space the project is in (`Workspace::attach_members`); empty
     /// elsewhere. Given by the space's server to each computer, never taken from a page.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
     pub members: Vec<ProjectMember>,
     /// The modules turned on or off for this project, by `Module::key`; one without a choice
     /// follows its default (read and written with `has_module` and `set_module`). By name, so
@@ -569,7 +658,11 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub module_choices: std::collections::BTreeMap<String, bool>,
     /// The decisions noted on the project (architecture, convention, abandon), append-only.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
     pub decisions: Vec<Decision>,
 }
 
@@ -686,7 +779,7 @@ pub struct ProjectMember {
     /// An AI: `space::AI_MEMBER_PREFIX` and its name.
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub role: crate::team::Role,
     /// An AI: the agent it runs (`Ai::key`). Empty for a person.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -700,17 +793,25 @@ pub struct LaunchPrefs {
     pub commits: bool,
     #[serde(default)]
     pub endless: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub end: crate::model::EndConditions,
     /// The AI the sessions are started with (None: Claude Code).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub agent: Option<crate::auto::Agent>,
     /// The model the person imposed for this project's sessions (empty: Orchestra chooses
     /// the cheapest able to do the step). A step's own model wins over it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     /// The economy slider (Économe / Équilibré / Qualité); Balanced isn't written.
-    #[serde(default, skip_serializing_if = "is_balanced")]
+    #[serde(
+        default,
+        skip_serializing_if = "is_balanced",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub saving: crate::model::Saving,
     /// « IA : Automatique »: at each start Orchestra picks the AI (and its model) among those
     /// with room under their limits, the cheapest able to do the step; `agent` is then only
@@ -719,7 +820,11 @@ pub struct LaunchPrefs {
     pub auto_agent: bool,
     /// How freely the autonomous sessions may act: prudent (the default, never written) or
     /// auto. Like the rest of the launch choices, this computer's own: never shared.
-    #[serde(default, skip_serializing_if = "SessionMode::is_careful")]
+    #[serde(
+        default,
+        skip_serializing_if = "SessionMode::is_careful",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub mode: SessionMode,
 }
 
@@ -3174,6 +3279,38 @@ mod tests {
     fn structured_summary() {
         let s = summary_from_parts(&["- [x] **Modèle**".into()], &[], &["Accès API".into()], "");
         assert_eq!(s, "### Fait\n- **Modèle**\n\n### Bloquants\n- Accès API");
+    }
+
+    /// The folded state of play: the first item of each section, plain, and how many
+    /// follow; « more » as soon as some text isn't in the three lines.
+    #[test]
+    fn the_state_of_play_folds_to_three_lines() {
+        let s = summary_from_parts(
+            &["**Modèle** prêt".into(), "Tests".into(), "Docs".into()],
+            &["Calibrage".into()],
+            &[],
+            "",
+        );
+        let d = summary_digest(&s).unwrap();
+        assert_eq!(d.lines[0], Some(("Modèle prêt".into(), 2)));
+        assert_eq!(d.lines[1], Some(("Calibrage".into(), 0)));
+        assert_eq!(d.lines[2], None);
+        assert!(d.more);
+        // One item each, nothing else: the three lines say it all.
+        let d = summary_digest("### Done\n- A\n\n### In progress\n- B\n\n### Blockers\n- None.")
+            .unwrap();
+        assert_eq!(d.lines[2], Some(("None.".into(), 0)));
+        assert!(!d.more);
+        // Notes after the lists, or another section, are behind « see more ».
+        assert!(summary_digest("### Fait\n- A\n\nUne note.").unwrap().more);
+        assert!(
+            summary_digest("### Fait\n- A\n\n### Leçons\n- B")
+                .unwrap()
+                .more
+        );
+        // Free text without the sections: no digest, shown as written.
+        assert!(summary_digest("Tout avance.\n- point").is_none());
+        assert!(summary_digest("").is_none());
     }
 
     #[test]

@@ -295,8 +295,12 @@ pub struct Block {
     /// Nesting level (Tab / Shift+Tab), drawn 26 px further right per level.
     #[serde(default)]
     pub indent: u8,
-    /// Optional background color for this line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional background color for this line (a color this version doesn't know: none).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub highlight: Option<HighlightColor>,
     /// Editable cells for a classic page table.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -352,9 +356,11 @@ impl Block {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ColumnKind {
+    /// Also what a kind of column this version doesn't know reads as: its cells stay text.
+    #[default]
     Text,
     Number,
     Select,
@@ -385,6 +391,7 @@ impl ColumnKind {
 pub struct Column {
     pub id: String,
     pub name: String,
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub kind: ColumnKind,
     #[serde(default)]
     pub options: Vec<String>,
@@ -412,11 +419,13 @@ pub enum DbView {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Database {
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub columns: Vec<Column>,
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub rows: Vec<Row>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub view: DbView,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub sort: Option<(String, bool)>,
     #[serde(default)]
     pub filter: String,
@@ -532,26 +541,6 @@ impl Database {
     }
 }
 
-/// The blocks of a page, leaving out the ones this version can't read (a kind of block
-/// added by a newer or another version, for instance) rather than failing the whole page,
-/// which would make the whole workspace unreadable and open an empty one instead.
-fn lenient_blocks<'de, D>(de: D) -> Result<Vec<Block>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw = Vec::<serde_json::Value>::deserialize(de)?;
-    Ok(raw
-        .into_iter()
-        .filter_map(|v| match Block::deserialize(&v) {
-            Ok(b) => Some(b),
-            Err(e) => {
-                eprintln!("orchestra: block left out, unreadable by this version ({e}): {v}");
-                None
-            }
-        })
-        .collect())
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Page {
     pub id: String,
@@ -560,7 +549,9 @@ pub struct Page {
     pub icon: String,
     #[serde(default)]
     pub parent: Option<String>,
-    #[serde(default, deserialize_with = "lenient_blocks")]
+    /// A block this version can't read (a kind of block added by a newer or another version,
+    /// for instance) is left out rather than failing the whole page (`lenient`).
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub blocks: Vec<Block>,
     #[serde(default)]
     pub database: Option<Database>,
@@ -581,13 +572,26 @@ pub struct Page {
     pub order_crdt: Option<String>,
     /// The comment threads of the page's blocks (see `Comment`): comment id -> comment,
     /// deleted ones included so a merge doesn't bring them back.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::lenient::map"
+    )]
     pub comments: BTreeMap<String, Comment>,
-    /// Set when this page is an AI project (see `Project`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Set when this page is an AI project (see `Project`). Unreadable by this version: the
+    /// page still opens, as a plain page.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub project: Option<Project>,
     /// Set when this page mirrors a file of a project (README, docs…), see docs.rs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub source: Option<crate::docs::PageSource>,
 }
 
@@ -718,7 +722,11 @@ pub struct Settings {
     #[serde(default)]
     pub start_fresh: bool,
     /// Terminals open in the dock, reopened at start (agents resume their conversation).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
     pub open_terms: Vec<SavedTerm>,
     /// Don't plug the AIs found on this machine into the MCP server at start.
     #[serde(default)]
@@ -968,36 +976,85 @@ pub mod original {
     }
 }
 
+/// The version of the data format: bumped when a change to `Workspace` (or to what it holds)
+/// would be misread by an older Orchestra.
+pub const DATA_FORMAT: u32 = 1;
+
+/// Always writes the current `DATA_FORMAT`, whatever was read: whoever writes the file
+/// writes it in this version's format.
+fn write_data_format<S: serde::Serializer>(_: &u32, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_u32(DATA_FORMAT)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Workspace {
-    #[serde(default)]
+    /// The data format the file was written in (`DATA_FORMAT` of the Orchestra that wrote
+    /// it); 0 for a file from before it was recorded, or a workspace not read from a file.
+    /// Written as the current `DATA_FORMAT`.
+    #[serde(default, serialize_with = "write_data_format")]
+    pub data_format: u32,
+    /// A page this version can't read is left out (`lenient`), the others still open.
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub pages: Vec<Page>,
     /// Pages deleted for good: id -> time, so a sync doesn't bring them back.
     #[serde(default)]
     pub deleted: BTreeMap<String, u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub settings: Settings,
     #[serde(default)]
     pub order_version: u32,
     /// Team discussion of the shared projects: message id -> message (merged by union).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::lenient::map"
+    )]
     pub chat: BTreeMap<String, ChatMsg>,
     /// Inbox: questions from the AIs, end of their work sessions, reports, mentions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
     pub inbox: Vec<InboxMsg>,
     /// Autonomous work sessions (see auto.rs), finished or not.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
     pub runs: Vec<RunRecord>,
     /// What became of each step the autonomous sessions worked on, with the AI, the model and
-    /// the difficulty (calib.rs). This computer's only, like `runs`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// the difficulty (calib.rs). This computer's only, like `runs`. A result of an AI this
+    /// version doesn't know is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
     pub step_results: Vec<crate::calib::StepResult>,
+    /// The calibration exercises done by each AI and model (« Calibrer mes IA », calib.rs),
+    /// checked by Orchestra's own tests. This computer's only, like `runs`.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub calibration: Vec<crate::calib::Measure>,
     /// A team space (team.rs): every page is shared with its members, not only shared
     /// projects. Set when such a space is opened, never written.
     #[serde(skip)]
     pub whole_shared: bool,
+    /// A starter put in place of a workspace file that is there but couldn't be read
+    /// (store.rs): it must never be saved over that file. Never written.
+    #[serde(skip)]
+    pub stand_in: bool,
     /// A team space: its members, as its server last gave them (kept to be known offline).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
     pub space_members: Vec<crate::project::ProjectMember>,
     /// A team space: the number of the last change of its server received here (team.rs).
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -1150,7 +1207,11 @@ pub struct RunRecord {
     pub resume_at: u64,
     /// Endless mode: the session doesn't stop at the turn limit nor when the steps run out,
     /// only on one of these conditions (and always on the budgets and quotas).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub endless: Option<EndConditions>,
     /// The model the AI works with (`--model`); empty: its own default. Kept to start the
     /// session again with the same one.
@@ -1171,7 +1232,11 @@ pub struct RunRecord {
     /// The permission mode the AI actually started with: « auto » only for Claude Code in a
     /// project in auto mode (the other AIs keep their prudent command). Older records read
     /// prudent.
-    #[serde(default, skip_serializing_if = "crate::project::SessionMode::is_careful")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::project::SessionMode::is_careful",
+        deserialize_with = "crate::lenient::or_default"
+    )]
     pub mode: crate::project::SessionMode,
     /// Started from the maestro's plan (« Valider et lancer »): merging into main, sending to
     /// GitHub and publishing a version are left to the person. The work stays on the shared
@@ -1473,6 +1538,12 @@ pub fn same_open_question<'a>(
 const QUESTIONS_SHOWN: usize = 15;
 
 impl Workspace {
+    /// The file was written by a newer Orchestra, whose data format this one doesn't know:
+    /// what it added may be misread or left out here.
+    pub fn newer_format(&self) -> bool {
+        self.data_format > DATA_FORMAT
+    }
+
     pub fn unread(&self) -> usize {
         self.inbox.iter().filter(|m| !m.read).count()
     }
@@ -2097,6 +2168,66 @@ mod lenient_block_tests {
         assert_eq!(blocks[0].text, "gardé");
         assert_eq!(blocks[1].kind, BlockKind::Todo);
         assert!(blocks[1].checked);
+    }
+
+    /// A workspace.json written by a newer version, with fields and values this one doesn't
+    /// know (a step status, an AI, a kind of column, a color…), still opens: an unknown field
+    /// is ignored, an unknown value takes its default and an unreadable item is left out.
+    #[test]
+    fn unknown_fields_and_values_leave_the_workspace_readable() {
+        use super::{ColumnKind, DbView};
+        use crate::project::{ProjectStatus, SessionMode, StepPriority, StepStatus};
+        let json = r#"{"data_format": 9, "champ_futur": {"a": 1},
+            "settings": {"dark": true, "réglage_futur": 3},
+            "pages": [
+              {"id": "p1", "title": "Projet", "created": 1, "updated": 1, "attribut_futur": true,
+               "blocks": [{"id": "a", "kind": "paragraph", "text": "gardé", "highlight": "orange"}],
+               "project": {"folder": "/tmp/x", "status": "archived", "goal": "but",
+                 "steps": [
+                   {"id": "s1", "title": "une", "status": "blocked", "agent": "gemini_cli",
+                    "priority": "urgent", "tier": "extreme"},
+                   {"id": "s2", "title": "deux", "status": "done", "agent": "codex"},
+                   {"title": "sans id"}
+                 ],
+                 "launch": {"commits": true, "agent": "gemini_cli", "saving": "ultra",
+                            "mode": "yolo"},
+                 "members": [{"id": "m", "name": "Ana", "role": "owner_futur"}]}},
+              {"id": "p2", "title": "Base", "created": 1, "updated": 1,
+               "database": {"columns": [{"id": "c1", "name": "Note", "kind": "rating"},
+                                        {"id": "c2", "name": "Nom", "kind": "text"}],
+                            "rows": [{"id": "r1", "cells": {"c1": "4"}}],
+                            "view": "gallery"}},
+              {"title": "page sans id ni date"}
+            ],
+            "step_results": [{"at": 1, "run": "r", "project": "p1", "step": "s1", "title": "t",
+                              "agent": "gemini_cli", "tier": "light", "outcome": "done"}],
+            "inbox": [{"id": "i1", "at": 1, "kind": "question", "title": "Q", "nouveau": 1}, 3]
+        }"#;
+        let ws: Workspace = serde_json::from_str(json).unwrap();
+        assert!(ws.settings.dark);
+        assert_eq!(ws.pages.len(), 2);
+        assert_eq!(ws.pages[0].blocks[0].text, "gardé");
+        assert_eq!(ws.pages[0].blocks[0].highlight, None);
+        let p = ws.pages[0].project.as_ref().unwrap();
+        assert_eq!((p.folder.as_str(), p.goal.as_str()), ("/tmp/x", "but"));
+        assert_eq!(p.status, ProjectStatus::Idea);
+        assert_eq!(p.steps.len(), 2);
+        let s = &p.steps[0];
+        assert_eq!(s.status, StepStatus::Todo);
+        assert_eq!((s.agent, s.priority, s.tier), (None, StepPriority::Normal, None));
+        assert_eq!(p.steps[1].status, StepStatus::Done);
+        assert_eq!(p.steps[1].agent, Some(crate::auto::Agent::Codex));
+        let launch = p.launch.as_ref().unwrap();
+        assert!(launch.commits);
+        assert_eq!((launch.agent, launch.mode), (None, SessionMode::Careful));
+        assert_eq!(launch.saving, super::Saving::Balanced);
+        assert_eq!(p.members.len(), 1);
+        let db = ws.pages[1].database.as_ref().unwrap();
+        assert_eq!(db.columns[0].kind, ColumnKind::Text);
+        assert_eq!(db.rows[0].cells["c1"], "4");
+        assert_eq!(db.view, DbView::Table);
+        assert!(ws.step_results.is_empty());
+        assert_eq!(ws.inbox.len(), 1);
     }
 }
 

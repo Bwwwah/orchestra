@@ -166,10 +166,16 @@ pub struct NotesApp {
     /// What the start-up MCP setup did (filled by a background thread).
     mcp_report: std::sync::Arc<std::sync::Mutex<Option<crate::setup::Report>>>,
     mcp_report_shown: bool,
+    /// Whether the AIs' first check at start was looked at for entries starting another
+    /// Orchestra program than this app (`setup::elsewhere_summary`).
+    program_checked: bool,
     /// The danger zone's action waiting for its confirmation (Settings › General).
     danger_armed: Option<String>,
     /// The name typed to confirm the armed action, for those that ask for it.
     danger_typed: String,
+    /// The copies of the workspace file offered by « Restaurer… » (Settings › General),
+    /// read when the list opens; None while it is closed.
+    saved_copies: Option<Vec<store::SavedCopy>>,
     /// What « Avant de désinstaller » did (filled by a background thread).
     uninstall_report: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
     ais: ai_ui::Ais,
@@ -317,8 +323,10 @@ impl NotesApp {
             mcp_report: Default::default(),
             danger_armed: None,
             danger_typed: String::new(),
+            saved_copies: None,
             uninstall_report: Default::default(),
             mcp_report_shown: false,
+            program_checked: false,
             ais: Default::default(),
             orch: Default::default(),
             upd: Default::default(),
@@ -344,6 +352,7 @@ impl NotesApp {
         if app.ws.sort_reports_by_project() > 0 {
             app.dirty_since = Some(Instant::now());
         }
+        app.warn_newer_data();
         if let Some(e) = crate::data_folder::launch_failure() {
             app.fail(crate::trf!(
                 "Le dossier des données n'a pas changé : {e}",
@@ -408,6 +417,11 @@ impl NotesApp {
                 "settings" => app.settings_tab = Some(SettingsTab::Preferences),
                 "sidebar-settings" => app.settings_tab = Some(SettingsTab::Sidebar),
                 "ai" => app.settings_tab = Some(SettingsTab::Ai),
+                // The confirmation of « Calibrer mes IA », with its estimated cost.
+                "calibrate" => {
+                    app.settings_tab = Some(SettingsTab::Ai);
+                    app.demo_calibration();
+                }
                 "collab" => app.settings_tab = Some(SettingsTab::Collab),
                 "projects" => app.view = View::Projects,
                 "orchestra" => app.view = View::Orchestra,
@@ -632,9 +646,16 @@ impl NotesApp {
         // Written meanwhile by someone else (an AI through MCP, during autonomous work):
         // merge it in first rather than overwrite it.
         let disk_m = store::modified(&store::workspace_path());
-        if disk_m.is_some() && disk_m != self.known_mtime {
-            let disk = store::load();
+        let disk = (disk_m.is_some() && disk_m != self.known_mtime).then(store::load);
+        // Unreadable (a copy was kept aside): the welcome pages put in its place aren't the
+        // person's and aren't merged; the pages open here replace the file.
+        if let Some(disk) = disk.filter(|d| !d.stand_in) {
             crate::collab::merge(&mut self.ws, &disk);
+            // Written meanwhile by a newer Orchestra: say so, and keep saying it.
+            if disk.newer_format() && !self.ws.newer_format() {
+                self.ws.data_format = disk.data_format;
+                self.warn_newer_data();
+            }
             for m in &disk.inbox {
                 match self.ws.inbox.iter_mut().find(|x| x.id == m.id) {
                     // An AI received the answer (written on disk by the MCP server).
@@ -666,8 +687,24 @@ impl NotesApp {
         self.last_poll = Instant::now();
         let m = store::modified(&store::workspace_path());
         if m.is_some() && m != self.known_mtime {
-            self.ws = store::load();
+            let disk = store::load();
             self.known_mtime = m;
+            // Unreadable since (a copy was kept aside): the pages open here stay, rather than
+            // welcome pages in their place, and the next save writes them back.
+            if disk.stand_in {
+                self.fail(crate::trf!(
+                    "{} n'a pas pu être relu : une copie a été mise de côté, les pages affichées restent",
+                    "{} couldn't be read again: a copy was kept aside, the pages shown stay",
+                    store::workspace_path().display()
+                ));
+                return;
+            }
+            // Newly written by a newer Orchestra: said once; the sidebar card stays.
+            let newer = disk.newer_format() && !self.ws.newer_format();
+            self.ws = disk;
+            if newer {
+                self.warn_newer_data();
+            }
             self.take_snapshot();
             if let Some(c) = &self.current
                 && self.ws.page(c).is_none()
@@ -1262,18 +1299,10 @@ impl NotesApp {
             .id_salt(("page", &cur))
             .show(ui, |ui| {
                 let avail = ui.available_width();
-                // Notion's page column: 708 px of text (900 px page minus 96 px padding on each side),
-                // plus the 44 px block gutter on the left. Full width keeps 96 px padding.
+                // One centred column of `PAGE_COLUMN` px, project pages included, plus the
+                // 44 px block gutter on the left. Full width keeps 96 px padding.
                 let gutter = BLOCK_GUTTER;
-                let width = if full {
-                    (avail - 2.0 * 96.0 + gutter).max(240.0)
-                } else if project_page {
-                    (1500.0 + gutter)
-                        .min(avail - 2.0 * 56.0 + gutter)
-                        .max(240.0)
-                } else {
-                    (708.0 + gutter).min(avail - 20.0).max(240.0)
-                };
+                let width = page_column_width(avail, full, gutter);
                 let margin = ((avail - width - gutter) / 2.0).max(10.0);
                 // A page with comments leaves them room on the right when it can.
                 let commented = self
@@ -1953,6 +1982,18 @@ impl eframe::App for NotesApp {
                 }
             }
         }
+        // Once, after the first check (which follows the start-up plugging, if any): the AIs
+        // whose entry still starts another Orchestra program would read and write the pages
+        // with another version.
+        if !self.program_checked {
+            let states = self.ais.states.lock_or_recover().clone();
+            if let Some(s) = states {
+                self.program_checked = true;
+                if let Some(m) = crate::setup::elsewhere_summary(&s) {
+                    self.fail(m);
+                }
+            }
+        }
         self.shortcuts(&ctx, &mut actions);
         let unplugged = self.uninstall_report.lock_or_recover().take();
         if let Some(lines) = unplugged {
@@ -2011,6 +2052,14 @@ impl eframe::App for NotesApp {
             {
                 self.ws.settings.sidebar_width = now;
             }
+        }
+        // A test version says so above everything on the page's side.
+        if let Some(m) = crate::test_copy::current() {
+            let lights = self.ws.settings.sidebar_hidden;
+            egui::Panel::top("test-copy")
+                .exact_size(chrome::TEST_BANNER_HEIGHT)
+                .frame(egui::Frame::new().fill(page_fill))
+                .show(ui, |ui| chrome::test_banner(ui, &m, lights));
         }
         // Tab strip over the page only.
         egui::Panel::top("tabs")
@@ -2240,6 +2289,20 @@ pub const SEMIBOLD: &str = "semibold";
 
 /// Width of the "+" and drag handle left of each block (22 + 2 + 18 + 2).
 pub const BLOCK_GUTTER: f32 = 44.0;
+
+/// Width of a page's content column, right of the block gutter: every page, a project's
+/// too, reads as one centred column of about 760 px.
+pub const PAGE_COLUMN: f32 = 760.0;
+
+/// The page's column, gutter included, in `avail` px: `PAGE_COLUMN` at most, a little
+/// margin kept on a narrow window; a full-width page keeps 96 px on each side.
+fn page_column_width(avail: f32, full: bool, gutter: f32) -> f32 {
+    if full {
+        (avail - 2.0 * 96.0 + gutter).max(240.0)
+    } else {
+        (PAGE_COLUMN + gutter).min(avail - 20.0).max(240.0)
+    }
+}
 
 /// Font family name of the bold (700) weight, used for page titles.
 pub const BOLD: &str = "bold";
@@ -3633,6 +3696,7 @@ mod spaces_ui;
 mod style;
 mod term_ui;
 mod tutorial;
+pub mod unreadable;
 mod update_ui;
 mod versions;
 mod watch;
@@ -4169,6 +4233,19 @@ impl Drop for Section {
 mod tests {
     use super::*;
     use egui_kittest::Harness;
+
+    #[test]
+    fn page_column_stays_about_760_px_wide() {
+        let g = BLOCK_GUTTER;
+        // A wide window: the column stops at 760 px of content, project pages included.
+        assert_eq!(page_column_width(2400.0, false, g), PAGE_COLUMN + g);
+        assert_eq!(page_column_width(900.0, false, g), PAGE_COLUMN + g);
+        // A narrow window: the column shrinks, keeping a little margin.
+        assert_eq!(page_column_width(600.0, false, g), 580.0);
+        assert_eq!(page_column_width(100.0, false, g), 240.0);
+        // Full width keeps 96 px on each side.
+        assert_eq!(page_column_width(2400.0, true, g), 2400.0 - 192.0 + g);
+    }
 
     #[test]
     fn inbox_unread_badges_hide_after_three_seconds() {

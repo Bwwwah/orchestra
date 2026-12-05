@@ -3,7 +3,7 @@
 //! (under its row when the window is narrow); several ticked at once change together.
 
 use super::*;
-use crate::app::style::{PURPLE, RED};
+use crate::app::style::RED;
 use crate::project::{Step, StepPriority};
 use std::collections::BTreeSet;
 
@@ -269,14 +269,24 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     let (start, width) = (ui.cursor().min, ui.available_width());
     let mut changes: Vec<Change> = vec![];
     let h = card(ui, t, extra, |ui| {
-        card_title(
-            ui,
-            crate::tr!("TÂCHES", "TASKS"),
-            &format!("{done} / {total}"),
-            t,
-        );
-        toolbar(ui, page_id, &mut v, pr, &me, t);
-        ui.add_space(6.0);
+        // The title, and on its right the count and the one « Filtrer » button.
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(crate::tr!("Tâches", "Tasks"))
+                    .font(semibold(crate::app::style::SMALL))
+                    .color(t.secondary),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{done} / {total}"))
+                        .size(crate::app::style::SMALL)
+                        .color(t.tertiary),
+                );
+                ui.add_space(4.0);
+                toolbar(ui, page_id, &mut v, pr, &me, t);
+            });
+        });
+        ui.add_space(8.0);
         if !ro {
             add_row(ui, page_id, pr, new_step, t);
             ai_steps(ui, page_id, pr, ai, prefer, t);
@@ -386,70 +396,165 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     h
 }
 
-/// The filters, each with how many tasks it holds, and the search field.
-fn toolbar(ui: &mut egui::Ui, page_id: &str, v: &mut View, pr: &Project, me: &str, t: &Tone) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let team = pr.members.iter().any(|m| m.ai.is_empty());
-        for f in [
-            Filter::Open,
-            Filter::Doing,
-            Filter::Blocked,
-            Filter::Mine,
-            Filter::Done,
-            Filter::All,
-        ] {
-            // « À moi » only in a team; « Bloquées » only when some are.
-            let n = pr.steps.iter().filter(|s| f.keeps(s, me)).count();
-            if (f == Filter::Mine && (!team || me.is_empty())) || (f == Filter::Blocked && n == 0) {
-                continue;
-            }
-            if filter_chip(ui, f.label(), n, v.filter == f, t).clicked() {
-                v.filter = f;
-            }
-        }
-        ui.add_space(6.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut v.query)
-                .id(search_id(page_id))
-                .hint_text(crate::tr!("Rechercher", "Search"))
-                .desired_width(160.0)
-                .font(FontId::proportional(13.0)),
-        );
-        if !v.query.is_empty() && quiet_link(ui, crate::tr!("Effacer", "Clear"), t).clicked() {
-            v.query.clear();
-        }
-    });
+/// What the « Filtrer » button says beside its name: nothing for the default view (open
+/// tasks, no search), else the filter chosen and the words searched.
+fn filter_summary(filter: Filter, query: &str) -> String {
+    let mut parts = vec![];
+    if filter != Filter::default() {
+        parts.push(filter.label().to_string());
+    }
+    let q = query.trim();
+    if !q.is_empty() {
+        parts.push(format!("« {q} »"));
+    }
+    parts.join(" · ")
 }
 
-/// One filter: its name and its count, filled when chosen.
-fn filter_chip(ui: &mut egui::Ui, label: &str, n: usize, on: bool, t: &Tone) -> egui::Response {
-    let text = format!("{label} {n}");
-    let color = if on { BLUE } else { t.secondary };
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.clone(), FontId::proportional(12.5), color);
-    let (rect, resp) =
-        ui.allocate_exact_size(g.size() + egui::vec2(16.0, 8.0), egui::Sense::click());
-    let fill = if on {
-        BLUE.gamma_multiply(0.16)
-    } else if resp.hovered() {
-        t.hover
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, 7.0, fill);
-    if !on {
-        ui.painter().rect_stroke(
-            rect,
-            7.0,
-            egui::Stroke::new(1.0, t.border),
-            egui::StrokeKind::Inside,
+/// The one « Filtrer » button, laid out right to left in the title's row: a click opens
+/// the search field and the filters, each with how many tasks it holds. Away from the
+/// default view, the button names what is shown and « Effacer » sits beside it.
+fn toolbar(ui: &mut egui::Ui, page_id: &str, v: &mut View, pr: &Project, me: &str, t: &Tone) {
+    let summary = filter_summary(v.filter, &v.query);
+    let btn = filter_button(ui, &summary, t);
+    if !summary.is_empty() && quiet_link(ui, crate::tr!("Effacer", "Clear"), t).clicked() {
+        v.filter = Filter::default();
+        v.query.clear();
+    }
+    let team = pr.members.iter().any(|m| m.ai.is_empty());
+    let filters: Vec<(Filter, usize)> = [
+        Filter::Open,
+        Filter::Doing,
+        Filter::Blocked,
+        Filter::Mine,
+        Filter::Done,
+        Filter::All,
+    ]
+    .into_iter()
+    .map(|f| (f, pr.steps.iter().filter(|s| f.keeps(s, me)).count()))
+    // « À moi » only in a team; « Bloquées » only when some are.
+    .filter(|&(f, n)| {
+        !((f == Filter::Mine && (!team || me.is_empty())) || (f == Filter::Blocked && n == 0))
+    })
+    .collect();
+    // A click in the field must not close it: only a click outside, Escape or a filter.
+    egui::Popup::menu(&btn)
+        .id(btn.id.with("filters"))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            const W: f32 = 210.0;
+            ui.set_width(W);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut v.query)
+                    .id(search_id(page_id))
+                    .hint_text(crate::tr!("Rechercher", "Search"))
+                    .desired_width(W)
+                    .margin(egui::vec2(6.0, 4.0))
+                    .vertical_align(egui::Align::Center)
+                    .font(FontId::proportional(13.0)),
+            );
+            // Opened to type: the field takes the keys at once; Enter shows the list.
+            if btn.clicked() {
+                edit.request_focus();
+            }
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                ui.close();
+            }
+            ui.add_space(4.0);
+            for (f, n) in filters {
+                if filter_row(ui, f.label(), n, v.filter == f, W, t).clicked() {
+                    v.filter = f;
+                    ui.close();
+                }
+            }
+        });
+}
+
+/// « Filtrer »: a funnel and the word in grey, like the status pill, with a background
+/// under the pointer; away from the default view, followed by `summary` in the text's
+/// colour on a light background.
+fn filter_button(ui: &mut egui::Ui, summary: &str, t: &Tone) -> egui::Response {
+    let name = crate::tr!("Filtrer", "Filter");
+    let font = FontId::proportional(12.5);
+    let g = ui.painter().layout_no_wrap(name.to_string(), font.clone(), t.secondary);
+    let s = (!summary.is_empty())
+        .then(|| ui.painter().layout_no_wrap(format!("· {summary}"), font, t.text));
+    let icon = 12.0;
+    let text_w = g.size().x + s.as_ref().map_or(0.0, |s| s.size().x + 4.0);
+    let size = egui::vec2(icon + text_w + 22.0, g.size().y.max(15.0) + 8.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let a = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.15);
+    let p = ui.painter();
+    if s.is_some() {
+        p.rect_filled(rect, 7.0, t.hover.gamma_multiply(0.6 + 0.4 * a));
+    } else if a > 0.0 {
+        p.rect_filled(rect, 7.0, t.hover.gamma_multiply(a));
+    }
+    // The funnel: three lines, shorter downwards.
+    let x = rect.left() + 8.0 + icon / 2.0;
+    let y = rect.center().y;
+    let stroke = egui::Stroke::new(1.4, t.secondary);
+    for (dy, half) in [(-3.5, 5.5), (0.0, 3.5), (3.5, 1.5)] {
+        p.line_segment(
+            [egui::pos2(x - half, y + dy), egui::pos2(x + half, y + dy)],
+            stroke,
         );
     }
-    ui.painter()
-        .galley(rect.min + egui::vec2(8.0, 4.0), g, color);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &text));
+    let mut tx = rect.left() + 12.0 + icon;
+    let gw = g.size().x;
+    p.galley(egui::pos2(tx, y - g.size().y / 2.0), g, t.secondary);
+    if let Some(s) = s {
+        tx += gw + 4.0;
+        p.galley(egui::pos2(tx, y - s.size().y / 2.0), s, t.text);
+    }
+    let enabled = ui.is_enabled();
+    let value = summary.to_string();
+    resp.widget_info(|| {
+        let mut w = egui::WidgetInfo::labeled(egui::Role::Button, enabled, name);
+        if !value.is_empty() {
+            w.current_text_value = Some(value.clone());
+        }
+        w
+    });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(crate::tr!(
+            "Chercher et filtrer les tâches",
+            "Search and filter the tasks"
+        ))
+}
+
+/// One filter in the menu: a check for the one chosen, its name and, on the right, how
+/// many tasks it holds.
+fn filter_row(ui: &mut egui::Ui, label: &str, n: usize, on: bool, w: f32, t: &Tone) -> egui::Response {
+    let font = FontId::proportional(13.0);
+    let color = if on { t.text } else { t.secondary };
+    let g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), color);
+    let c = ui.painter().layout_no_wrap(n.to_string(), font, t.tertiary);
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(w, g.size().y + 8.0), egui::Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 5.0, t.hover);
+    }
+    let y = rect.center().y;
+    if on {
+        p.text(
+            egui::pos2(rect.left() + 10.0, y),
+            egui::Align2::CENTER_CENTER,
+            "✓",
+            FontId::proportional(12.0),
+            t.text,
+        );
+    }
+    p.galley(egui::pos2(rect.left() + 22.0, y - g.size().y / 2.0), g, color);
+    p.galley(
+        egui::pos2(rect.right() - 8.0 - c.size().x, y - c.size().y / 2.0),
+        c,
+        t.tertiary,
+    );
+    let text = format!("{label} {n}");
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, on, &text));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -613,10 +718,14 @@ fn task_list(
             let held = dragging
                 .as_ref()
                 .is_some_and(|(whole, k)| *whole && *k == group.key());
+            let hot = ui.rect_contains_pointer(egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(ui.available_width(), 20.0),
+            ));
             let heading = ui.horizontal(|ui| {
                 if !ro {
                     let movable = movable_view && !group.open.is_empty() && open_groups > 1;
-                    let h = drag_handle(ui, 18.0, movable, held, t);
+                    let h = drag_handle(ui, 18.0, movable && (hot || held), held, t);
                     if movable {
                         if h.drag_started() {
                             dragging = Some((true, group.key()));
@@ -651,6 +760,11 @@ fn task_list(
             .as_ref()
             .is_some_and(|(whole, id)| !*whole && *id == s.id);
         let bg = hover_begin(ui);
+        // The pointer over this row: its handle shows only then (or while it is dragged).
+        let hot = ui.rect_contains_pointer(egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), 22.0),
+        ));
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if !ro {
@@ -678,7 +792,7 @@ fn task_list(
                     }
                 }
                 let movable = movable_view && s.status != StepStatus::Done && group.open.len() > 1;
-                let h = drag_handle(ui, 20.0, movable, held, t);
+                let h = drag_handle(ui, 20.0, movable && (hot || held), held, t);
                 if movable {
                     if h.drag_started() {
                         dragging = Some((false, s.id.clone()));
@@ -702,7 +816,7 @@ fn task_list(
             }
             // The tags and the button, measured first so the title takes what is left.
             let launch = c.launch(s);
-            let tags_w = row_tags_width(ui, s, pr, c);
+            let tags_w = row_tags_width(ui, s, c);
             let launch_w = match launch {
                 Some(true) => MY_STEP_LAUNCH_W,
                 Some(false) => STEP_LAUNCH_W,
@@ -838,107 +952,172 @@ fn task_list(
     });
 }
 
-/// The tags at the end of a task's row, in the order they are drawn from the right:
-/// blocked, AI, branch, due day, priority, then the person responsible.
-fn row_tags(ui: &mut egui::Ui, s: &Step, pr: &Project, c: &Ctx) {
+/// What can end a task's row, in the order drawn from the right.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RowTag {
+    /// The person responsible: their avatar.
+    Face,
+    /// The AI it is entrusted to: a dot of its colour and its name.
+    Ai(crate::auto::Agent),
+    /// The last session sent on it stopped blocked.
+    Blocked,
+    /// Its due day; `true` once it is past.
+    Due(bool),
+    /// High (`true`) or low priority.
+    Priority(bool),
+    /// The branch it is done on.
+    Branch,
+}
+
+/// The tags of task `s`'s row, from the right: the person responsible's avatar, the AI's
+/// pill, then (in quiet grey text) blocked, due day, priority and branch.
+fn row_tag_list(s: &Step, c: &Ctx) -> Vec<RowTag> {
     let open = s.status != StepStatus::Done;
-    // The last session sent on it stopped blocked: why, on hover.
-    if open && !s.blocked.is_empty() {
-        chip(
-            ui,
-            crate::tr!("Bloquée", "Blocked"),
-            ORANGE,
-            egui::Sense::hover(),
-        )
-        .on_hover_text(&s.blocked);
+    let mut tags = vec![];
+    if !s.assignee.is_empty() {
+        tags.push(RowTag::Face);
     }
     // Someone else's task: its AI is their choice, nothing of ours shows on it.
     if let Some(ag) = s.agent.filter(|_| open && !s.ai_reserved_from(c.me)) {
-        let (r, g, b) = ag.ai().accent();
-        chip(
-            ui,
-            ag.short_name(),
-            Color32::from_rgb(r, g, b),
-            egui::Sense::hover(),
-        )
-        .on_hover_text(crate::trf!("Confiée à {}", "Entrusted to {}", ag.label()));
+        tags.push(RowTag::Ai(ag));
     }
-    if !s.branch.is_empty() {
-        chip(
-            ui,
-            &format!("⎇ {}", short_branch(&s.branch)),
-            PURPLE,
-            egui::Sense::hover(),
-        )
-        .on_hover_text(crate::trf!(
-            "Faite sur la branche « {} » : lancée seule, fusionnée dans cette branche",
-            "Done on the branch « {} »: started alone, merged into that branch",
-            s.branch
-        ));
+    if open && !s.blocked.is_empty() {
+        tags.push(RowTag::Blocked);
     }
     if open && !s.due.is_empty() {
         let late = s.due.as_str() < crate::auto::local_day(crate::model::now_ms()).as_str();
-        let color = if late { RED } else { c.t.secondary };
-        chip(ui, &day_short(&s.due), color, egui::Sense::hover()).on_hover_text(if late {
-            crate::trf!("En retard : prévue pour le {}", "Late: due {}", s.due)
-        } else {
-            crate::trf!("Prévue pour le {}", "Due {}", s.due)
-        });
+        tags.push(RowTag::Due(late));
     }
     if open && s.priority != StepPriority::Normal {
-        let color = if s.priority == StepPriority::High {
-            RED
-        } else {
-            c.t.tertiary
-        };
-        let label = if s.priority == StepPriority::High {
-            "↑"
-        } else {
-            "↓"
-        };
-        chip(ui, label, color, egui::Sense::hover()).on_hover_text(crate::trf!(
-            "Priorité {}",
-            "Priority {}",
-            s.priority.label().to_lowercase()
-        ));
+        tags.push(RowTag::Priority(s.priority == StepPriority::High));
     }
-    if !s.assignee.is_empty() {
-        assignee_face(ui, &pr.members, &s.assignee, c.me, c.t);
+    if !s.branch.is_empty() {
+        tags.push(RowTag::Branch);
+    }
+    tags
+}
+
+/// The text of a tag (none for the avatar).
+fn row_tag_text(tag: RowTag, s: &Step) -> String {
+    match tag {
+        RowTag::Face => String::new(),
+        RowTag::Ai(ag) => ag.short_name().to_string(),
+        RowTag::Blocked => crate::tr!("Bloquée", "Blocked").to_string(),
+        RowTag::Due(_) => day_short(&s.due),
+        RowTag::Priority(high) => if high { "↑" } else { "↓" }.to_string(),
+        RowTag::Branch => format!("⎇ {}", short_branch(&s.branch)),
     }
 }
 
+/// Room around a tag's text: the avatar's whole width, the AI pill's dot and padding, the
+/// plain text's padding.
+fn row_tag_pad(tag: RowTag) -> f32 {
+    match tag {
+        RowTag::Face => 18.0,
+        RowTag::Ai(_) => 20.0,
+        _ => 8.0,
+    }
+}
+
+/// The tags at the end of a task's row (`row_tag_list`), in a right-to-left layout.
+fn row_tags(ui: &mut egui::Ui, s: &Step, pr: &Project, c: &Ctx) {
+    let t = c.t;
+    for tag in row_tag_list(s, c) {
+        let text = row_tag_text(tag, s);
+        match tag {
+            RowTag::Face => assignee_face(ui, &pr.members, &s.assignee, c.me, t),
+            RowTag::Ai(ag) => {
+                let (r, g, b) = ag.ai().accent();
+                let said = crate::trf!("Confiée à {}", "Entrusted to {}", ag.label());
+                ai_pill(ui, &text, Color32::from_rgb(r, g, b), &said, t);
+            }
+            // Why, on hover.
+            RowTag::Blocked => {
+                quiet_tag(ui, &text, ORANGE, t).on_hover_text(&s.blocked);
+            }
+            RowTag::Due(late) => {
+                let color = if late { RED } else { t.tertiary };
+                quiet_tag(ui, &text, color, t).on_hover_text(if late {
+                    crate::trf!("En retard : prévue pour le {}", "Late: due {}", s.due)
+                } else {
+                    crate::trf!("Prévue pour le {}", "Due {}", s.due)
+                });
+            }
+            RowTag::Priority(high) => {
+                let color = if high { RED } else { t.tertiary };
+                quiet_tag(ui, &text, color, t).on_hover_text(crate::trf!(
+                    "Priorité {}",
+                    "Priority {}",
+                    s.priority.label().to_lowercase()
+                ));
+            }
+            RowTag::Branch => {
+                quiet_tag(ui, &text, t.tertiary, t).on_hover_text(crate::trf!(
+                    "Faite sur la branche « {} » : lancée seule, fusionnée dans cette branche",
+                    "Done on the branch « {} »: started alone, merged into that branch",
+                    s.branch
+                ));
+            }
+        }
+    }
+}
+
+/// A tag of a task's row as plain small text in `color`, a light background on hover.
+fn quiet_tag(ui: &mut egui::Ui, text: &str, color: Color32, t: &Tone) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(12.0), color);
+    let (rect, resp) =
+        ui.allocate_exact_size(g.size() + egui::vec2(8.0, 6.0), egui::Sense::hover());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, t.hover);
+    }
+    ui.painter()
+        .galley(rect.min + egui::vec2(4.0, 3.0), g, color);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    resp
+}
+
+/// The AI a task is entrusted to: a dot of its colour and its short name in grey, as the
+/// project's status pill; `said` (« Confiée à … ») on hover and for screen readers.
+fn ai_pill(ui: &mut egui::Ui, name: &str, accent: Color32, said: &str, t: &Tone) {
+    let g = ui
+        .painter()
+        .layout_no_wrap(name.to_string(), FontId::proportional(12.0), t.secondary);
+    let (rect, resp) =
+        ui.allocate_exact_size(g.size() + egui::vec2(20.0, 6.0), egui::Sense::hover());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 6.0, t.hover);
+    }
+    p.circle_filled(egui::pos2(rect.left() + 8.0, rect.center().y), 3.5, accent);
+    p.galley(
+        egui::pos2(rect.left() + 15.0, rect.center().y - g.size().y / 2.0),
+        g,
+        t.secondary,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, said));
+    resp.on_hover_text(said);
+}
+
 /// The room `row_tags` takes, measured the same way, so the title stops before them.
-fn row_tags_width(ui: &egui::Ui, s: &Step, pr: &Project, c: &Ctx) -> f32 {
-    let open = s.status != StepStatus::Done;
-    let w = |text: &str| {
-        ui.painter()
-            .layout_no_wrap(text.to_string(), FontId::proportional(12.0), Color32::WHITE)
-            .size()
-            .x
-            + 14.0
-            + 4.0
-    };
-    let mut total = 0.0;
-    if open && !s.blocked.is_empty() {
-        total += w(crate::tr!("Bloquée", "Blocked"));
-    }
-    if let Some(ag) = s.agent.filter(|_| open && !s.ai_reserved_from(c.me)) {
-        total += w(ag.short_name());
-    }
-    if !s.branch.is_empty() {
-        total += w(&format!("⎇ {}", short_branch(&s.branch)));
-    }
-    if open && !s.due.is_empty() {
-        total += w(&day_short(&s.due));
-    }
-    if open && s.priority != StepPriority::Normal {
-        total += w("↑");
-    }
-    if !s.assignee.is_empty() {
-        total += 22.0;
-    }
-    let _ = pr;
-    total
+fn row_tags_width(ui: &egui::Ui, s: &Step, c: &Ctx) -> f32 {
+    row_tag_list(s, c)
+        .into_iter()
+        .map(|tag| {
+            let text = row_tag_text(tag, s);
+            let w = if text.is_empty() {
+                0.0
+            } else {
+                ui.painter()
+                    .layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE)
+                    .size()
+                    .x
+            };
+            // The tags' spacing in the row, 4 points.
+            w + row_tag_pad(tag) + 4.0
+        })
+        .sum()
 }
 
 /// A branch's name cut to fit a tag: « feature/une-très-longue… ».

@@ -209,6 +209,7 @@ fn keep_personal(settings: &crate::model::Settings) -> std::io::Result<()> {
     let _lock = lock_workspace_in(crate::space::LOCAL);
     let path = workspace_path_in(crate::space::LOCAL);
     let mut local = load_from(&path);
+    refuse_stand_in(&local, &path)?;
     personal.open_tabs = std::mem::take(&mut local.settings.open_tabs);
     personal.active_tab = local.settings.active_tab;
     local.settings = personal;
@@ -230,28 +231,418 @@ pub fn load_path(path: &Path) -> Workspace {
     load_from(path)
 }
 
-fn load_from(path: &Path) -> Workspace {
-    let path = path.to_path_buf();
-    match fs::read_to_string(&path) {
-        Ok(s) => match serde_json::from_str::<Workspace>(&s) {
-            Ok(mut ws) => {
-                fix_icons(&mut ws);
-                live_code_in(&mut ws);
-                ws
-            }
-            Err(e) => {
-                // Keep the unreadable file aside rather than overwrite it.
-                let bak = path.with_extension(format!("json.illisible-{}", crate::model::now_ms()));
-                let _ = fs::copy(&path, &bak);
-                eprintln!(
-                    "orchestra: workspace file unreadable ({e}); a copy was kept at {}",
-                    bak.display()
-                );
-                Workspace::starter()
-            }
-        },
-        Err(_) => Workspace::starter(),
+/// The workspace in file `path`: `Ok(None)` when there is no file yet (a first launch),
+/// `Err(cause)` when one is there but can't be read (no access, not text, not a workspace).
+fn read_workspace(path: &Path) -> Result<Option<Workspace>, String> {
+    match fs::read_to_string(path) {
+        Ok(s) => serde_json::from_str::<Workspace>(&s)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
+}
+
+/// Why the workspace file at `path` can't be read; None when it reads, or when there is
+/// none yet. Nothing is written.
+pub fn unreadable(path: &Path) -> Option<String> {
+    read_workspace(path).err()
+}
+
+/// At the window's launch: the first workspace file the app is about to read (« Mon
+/// espace », whose settings follow the person everywhere, then the space shown last time)
+/// that is there but can't be read, with the cause. The window then refuses to start
+/// rather than open an empty space that would later be saved over the person's pages.
+pub fn launch_problem() -> Option<(PathBuf, String)> {
+    let active = crate::space::load().active;
+    let mut paths = vec![workspace_path_in(crate::space::LOCAL)];
+    if active != crate::space::LOCAL {
+        paths.push(workspace_path_in(&active));
+    }
+    paths
+        .into_iter()
+        .find_map(|p| unreadable(&p).map(|cause| (p, cause)))
+}
+
+fn load_from(path: &Path) -> Workspace {
+    match read_workspace(path) {
+        Ok(Some(mut ws)) => {
+            prune_copies(path, crate::model::now_ms());
+            daily_backup(path, crate::model::now_ms());
+            fix_icons(&mut ws);
+            live_code_in(&mut ws);
+            ws
+        }
+        Ok(None) => Workspace::starter(),
+        Err(e) => {
+            // Keep the unreadable file aside rather than overwrite it.
+            let bak = keep_aside(path);
+            eprintln!(
+                "orchestra: workspace file unreadable ({e}); a copy was kept at {}",
+                bak.display()
+            );
+            Workspace {
+                stand_in: true,
+                ..Workspace::starter()
+            }
+        }
+    }
+}
+
+/// The folder that holds the copies of an unreadable workspace file: `recuperation/`
+/// beside the file, in the same data folder.
+const RECOVERY_DIR: &str = "recuperation";
+
+/// A copy of the unreadable file at `path`, kept as `recuperation/<name>.illisible-<ms>`
+/// in the file's folder. One copy per content: when an earlier copy already holds the
+/// same bytes, that copy is given back and nothing is written, so reading the same broken
+/// file again and again (each launch, each poll) doesn't pile up identical copies.
+fn keep_aside(path: &Path) -> PathBuf {
+    let name = path.file_name().map_or_else(
+        || "workspace.json".into(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let dir = path.with_file_name(RECOVERY_DIR);
+    let _ = fs::create_dir_all(&dir);
+    tidy_old_copies(path, &dir);
+    // Before looking for a copy of the same content, so that one pruned here is written
+    // again, fresh, rather than given back gone.
+    let now = crate::model::now_ms();
+    prune_copies(path, now);
+    let new = dir.join(format!("{name}.illisible-{now}"));
+    let Ok(bytes) = fs::read(path) else {
+        // Not even readable as bytes: try the copy anyway, as before.
+        let _ = fs::copy(path, &new);
+        return new;
+    };
+    if let Some(same) = aside_copies(path).into_iter().find(|p| {
+        fs::metadata(p).is_ok_and(|m| m.len() == bytes.len() as u64)
+            && fs::read(p).is_ok_and(|b| b == bytes)
+    }) {
+        return same;
+    }
+    let _ = fs::copy(path, &new);
+    new
+}
+
+/// Moves the copies an earlier version kept right beside the file at `path` into the
+/// recovery folder `dir`, keeping their names; one whose name is already taken there
+/// stays where it is.
+fn tidy_old_copies(path: &Path, dir: &Path) {
+    let Some(parent) = path.parent() else { return };
+    for old in copies_in(parent, path) {
+        if let Some(name) = old.file_name() {
+            let to = dir.join(name);
+            if fs::symlink_metadata(&to).is_err() {
+                let _ = fs::rename(&old, &to);
+            }
+        }
+    }
+}
+
+/// How long a copy of an unreadable workspace file is kept: 30 days.
+const KEEP_COPIES_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// The mark of a copy set aside because the file couldn't be read (`<name>.illisible-<ms>`).
+const UNREADABLE: &str = ".illisible-";
+
+/// The mark of the copy of the file kept just before a restoration replaced it
+/// (`<name>.avant-restauration-<ms>`, in the recovery folder too).
+const BEFORE_RESTORE: &str = ".avant-restauration-";
+
+/// Deletes the copies of the file at `path` (in its recovery folder, or still beside it)
+/// set aside more than 30 days before `now`, by the time in their name. The most recent
+/// copy always stays, however old; a copy whose name gives no time is left alone. Run at
+/// each read of the file, readable or not, so the copies go without anyone asking. The
+/// copies kept before a restoration go the same way, the most recent of them staying too.
+fn prune_copies(path: &Path, now: u64) {
+    for mark in [UNREADABLE, BEFORE_RESTORE] {
+        let beside = path
+            .parent()
+            .map(|p| marked_copies_in(p, path, mark))
+            .unwrap_or_default();
+        let mut copies: Vec<(u64, PathBuf)> =
+            marked_copies_in(&path.with_file_name(RECOVERY_DIR), path, mark)
+                .into_iter()
+                .chain(beside)
+                .filter_map(|p| Some((marked_time(&p, mark)?, p)))
+                .collect();
+        copies.sort();
+        copies.pop();
+        for (time, p) in copies {
+            if now.saturating_sub(time) > KEEP_COPIES_MS
+                && fs::symlink_metadata(&p).is_ok_and(|m| m.is_file())
+            {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+/// The time in ms in the name of the copy at `p` (`<name><mark><ms>`).
+fn marked_time(p: &Path, mark: &str) -> Option<u64> {
+    p.file_name()?.to_str()?.rsplit_once(mark)?.1.parse().ok()
+}
+
+/// The copies set aside from the unreadable file at `path`, in its recovery folder
+/// (`recuperation/<name>.illisible-…`).
+fn aside_copies(path: &Path) -> Vec<PathBuf> {
+    copies_in(&path.with_file_name(RECOVERY_DIR), path)
+}
+
+/// The copies of the file at `path` (`<name>.illisible-…`) found in folder `dir`, sorted.
+fn copies_in(dir: &Path, path: &Path) -> Vec<PathBuf> {
+    marked_copies_in(dir, path, UNREADABLE)
+}
+
+/// The copies of the file at `path` named `<name><mark>…` found in folder `dir`, sorted.
+fn marked_copies_in(dir: &Path, path: &Path, mark: &str) -> Vec<PathBuf> {
+    let Some(name) = path.file_name() else {
+        return Vec::new();
+    };
+    let prefix = format!("{}{mark}", name.to_string_lossy());
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect();
+    found.sort();
+    found
+}
+
+/// The folder that holds the daily backups of a workspace file: `backups/` beside it, in
+/// the same data folder (so each space keeps its own).
+const BACKUP_DIR: &str = "backups";
+
+/// Daily backups kept: the seven most recent days.
+const KEEP_BACKUPS: usize = 7;
+
+/// The day of the backup at `p` (`<stem>-YYYY-MM-DD.<ext>`), when it is one of the file
+/// at `path`.
+fn backup_day(p: &Path, path: &Path) -> Option<String> {
+    let name = p.file_name()?.to_str()?;
+    let stem = path.file_stem()?.to_str()?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let day = name.strip_prefix(stem)?.strip_prefix('-')?;
+    let day = if ext.is_empty() {
+        day
+    } else {
+        day.strip_suffix(ext)?.strip_suffix('.')?
+    };
+    let b = day.as_bytes();
+    let shaped = b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        });
+    shaped.then(|| day.to_string())
+}
+
+/// Where the backup of day `day` of the file at `path` goes.
+fn backup_path(path: &Path, day: &str) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map_or_else(|| "workspace".into(), |s| s.to_string_lossy().into_owned());
+    let name = match path.extension() {
+        Some(ext) => format!("{stem}-{day}.{}", ext.to_string_lossy()),
+        None => format!("{stem}-{day}"),
+    };
+    path.with_file_name(BACKUP_DIR).join(name)
+}
+
+/// The daily backups of the file at `path`, oldest first, with their day.
+pub fn backups(path: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(path.with_file_name(BACKUP_DIR)) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter_map(|p| Some((backup_day(&p, path)?, p)))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Keeps one copy a day of the workspace file at `path`, as it is on disk, in `backups/`
+/// beside it (`workspace-YYYY-MM-DD.json`, by the local day of `now`), and only the seven
+/// most recent days. Run at each read of a readable file and before each save: the first
+/// of the day copies the file as the day before left it. A file that is missing or can't
+/// be read is never copied, and a day already backed up isn't written again. A failure is
+/// only told: it must never stop the read or the save it goes with.
+fn daily_backup(path: &Path, now: u64) {
+    let day = crate::auto::local_day(now);
+    let to = backup_path(path, &day);
+    if fs::symlink_metadata(&to).is_ok() {
+        return;
+    }
+    let Ok(bytes) = fs::read(path) else { return };
+    if serde_json::from_slice::<Workspace>(&bytes).is_err() {
+        return;
+    }
+    let written = (|| {
+        let mut b = fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            b.mode(0o700);
+        }
+        b.create(path.with_file_name(BACKUP_DIR))?;
+        write_atomic(&to, &bytes)
+    })();
+    if let Err(e) = written {
+        eprintln!("orchestra: no daily backup at {} ({e})", to.display());
+        return;
+    }
+    let all = backups(path);
+    for (_, old) in all.iter().take(all.len().saturating_sub(KEEP_BACKUPS)) {
+        if fs::symlink_metadata(old).is_ok_and(|m| m.is_file()) {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
+/// What a saved copy of a workspace file is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavedKind {
+    /// A daily backup (`backups/`), with its day.
+    Daily(String),
+    /// A copy set aside because the file couldn't be read, with its time in ms.
+    Unreadable(u64),
+    /// The file as it was just before a restoration replaced it, with its time in ms.
+    BeforeRestore(u64),
+}
+
+/// A copy of a workspace file that can be put back in its place.
+#[derive(Clone, Debug)]
+pub struct SavedCopy {
+    pub path: PathBuf,
+    pub kind: SavedKind,
+    /// When it was written, in ms: the time in its name; for a backup, the file's time when
+    /// it falls on the day of its name, otherwise the start of that day.
+    pub at: u64,
+    /// Its pages outside the trash when it reads as a workspace, or why it doesn't.
+    pub pages: Result<usize, String>,
+}
+
+/// Every copy of the workspace file at `path` that can be restored, newest first: its
+/// daily backups, the copies set aside when it couldn't be read and those kept before a
+/// restoration. Each one is read, to tell its pages or why it can't be restored.
+pub fn saved_copies(path: &Path) -> Vec<SavedCopy> {
+    let modified_ms = |p: &Path| {
+        modified(p)
+            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64)
+    };
+    let rec = path.with_file_name(RECOVERY_DIR);
+    let mut found: Vec<(PathBuf, SavedKind, u64)> = backups(path)
+        .into_iter()
+        .map(|(day, p)| {
+            // The day of its name decides; the file's time only places it within that day
+            // (a backup copied by hand has the time of the copy).
+            let file = modified_ms(&p);
+            let at = if crate::auto::local_day(file) == day {
+                file
+            } else {
+                crate::auto::day_index(&day).map_or(0, |d| {
+                    (d * 86_400_000 - crate::auto::local_offset_ms()).max(0) as u64
+                })
+            };
+            (p, SavedKind::Daily(day), at)
+        })
+        .collect();
+    for (mark, kind) in [
+        (UNREADABLE, SavedKind::Unreadable as fn(u64) -> SavedKind),
+        (BEFORE_RESTORE, SavedKind::BeforeRestore),
+    ] {
+        for p in marked_copies_in(&rec, path, mark) {
+            if let Some(at) = marked_time(&p, mark) {
+                found.push((p, kind(at), at));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.0.cmp(&a.0)));
+    found
+        .into_iter()
+        .map(|(path, kind, at)| {
+            let pages = match read_workspace(&path) {
+                Ok(Some(ws)) => Ok(ws.pages.iter().filter(|p| !p.trashed).count()),
+                Ok(None) => Err(crate::tr!("introuvable", "not found").to_string()),
+                Err(e) => Err(e),
+            };
+            SavedCopy {
+                path,
+                kind,
+                at,
+                pages,
+            }
+        })
+        .collect()
+}
+
+/// Puts the copy at `from` in place of the workspace file at `path`. The file as it is
+/// goes first to `recuperation/<name>.avant-restauration-<ms>`, so that the restoration
+/// can itself be undone from the same list; that copy is given back (None when there was
+/// no file). A copy that doesn't read as a workspace is refused, and nothing is touched.
+/// The caller holds the workspace's lock.
+pub fn restore(path: &Path, from: &Path) -> std::io::Result<Option<PathBuf>> {
+    let bytes = fs::read(from)?;
+    serde_json::from_slice::<Workspace>(&bytes).map_err(|e| {
+        std::io::Error::other(crate::trf!(
+            "{} n'est pas un espace lisible ({e})",
+            "{} isn't a readable workspace ({e})",
+            from.display()
+        ))
+    })?;
+    let kept = match fs::read(path) {
+        Ok(current) => {
+            let name = path.file_name().map_or_else(
+                || "workspace.json".into(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let dir = path.with_file_name(RECOVERY_DIR);
+            fs::create_dir_all(&dir)?;
+            let to = dir.join(format!("{name}{BEFORE_RESTORE}{}", crate::model::now_ms()));
+            write_atomic(&to, &current)?;
+            Some(to)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    write_atomic(path, &bytes)?;
+    Ok(kept)
+}
+
+/// The refusal to save a stand-in (a starter read in place of an unreadable file) over
+/// the file at `path`, while that file is still there.
+fn refuse_stand_in(ws: &Workspace, path: &Path) -> std::io::Result<()> {
+    if ws.stand_in && fs::symlink_metadata(path).is_ok() {
+        return Err(std::io::Error::other(crate::trf!(
+            "{} n'a pas pu être lu : il n'est pas remplacé par un espace vide",
+            "{} couldn't be read: it isn't replaced by an empty space",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Why `ws`, read by `load`, isn't the person's workspace (the file of the space in use is
+/// there but couldn't be read: `ws` is a stand-in); None when it is. For a caller that
+/// must refuse to work on it at all, before `save` would refuse to write it.
+pub fn stand_in_problem(ws: &Workspace) -> Option<String> {
+    refuse_stand_in(ws, &workspace_path())
+        .err()
+        .map(|e| e.to_string())
 }
 
 /// Icons from older versions that the fonts can't draw (they showed as a box of bars).
@@ -282,6 +673,8 @@ fn live_code_in(ws: &mut Workspace) {
 }
 
 pub fn save(ws: &Workspace) -> std::io::Result<()> {
+    // A stand-in holds none of the person's pages: written, it would erase them for good.
+    refuse_stand_in(ws, &workspace_path())?;
     // The access code goes to the Keychain, never to the file. An empty one (a workspace
     // read without it) leaves the kept code alone; a failure doesn't stop the pages' save.
     let code = ws.settings.collab.live_code.trim();
@@ -294,6 +687,7 @@ pub fn save(ws: &Workspace) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    daily_backup(&path, crate::model::now_ms());
     write_atomic(
         &path,
         serde_json::to_string_pretty(ws)
@@ -866,6 +1260,498 @@ mod tests {
             "orchestra-export-{}",
             uuid::Uuid::new_v4().simple()
         ))
+    }
+
+    /// A missing file is a first launch; one that isn't a workspace, or isn't text, is
+    /// unreadable with its cause, and asking leaves it as it was, with no copy beside it.
+    #[test]
+    fn an_unreadable_workspace_file_gives_its_cause_and_stays_untouched() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        assert_eq!(unreadable(&path), None);
+        fs::write(&path, serde_json::to_string(&Workspace::default()).unwrap()).unwrap();
+        assert_eq!(unreadable(&path), None);
+        fs::write(&path, "{\"pages\": [").unwrap();
+        let cause = unreadable(&path).expect("unreadable");
+        assert!(cause.contains("line 1"), "{cause}");
+        fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(unreadable(&path).is_some());
+        assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, 0x00]);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The starter read in place of an unreadable file is never saved over it: refused
+    /// while the file is there, the file left as it was; allowed once it is gone. A starter
+    /// of a first launch (no file) is saved as usual.
+    #[test]
+    fn a_stand_in_is_never_saved_over_the_unreadable_file() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        let first = load_from(&path);
+        assert!(!first.stand_in);
+        assert!(refuse_stand_in(&first, &path).is_ok());
+        fs::write(&path, "{\"pages\": [").unwrap();
+        let ws = load_from(&path);
+        assert!(ws.stand_in);
+        assert!(
+            !ws.pages.is_empty(),
+            "the welcome pages are there to be shown"
+        );
+        let err = refuse_stand_in(&ws, &path).expect_err("refused");
+        assert!(err.to_string().contains("workspace.json"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"pages\": [");
+        // Never written, so never read back as one.
+        let text = serde_json::to_string(&ws).unwrap();
+        assert!(!serde_json::from_str::<Workspace>(&text).unwrap().stand_in);
+        fs::remove_file(&path).unwrap();
+        assert!(refuse_stand_in(&ws, &path).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Reading the same unreadable file again keeps one copy of it, not one per read; a
+    /// different content gets a copy of its own, and a copy already there for an earlier
+    /// content is still found when that content comes back.
+    #[test]
+    fn an_unreadable_file_is_set_aside_once_per_content() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        let copies = || {
+            let mut v: Vec<Vec<u8>> = aside_copies(&path)
+                .iter()
+                .map(|p| fs::read(p).unwrap())
+                .collect();
+            v.sort();
+            v
+        };
+        fs::write(&path, "{\"pages\": [").unwrap();
+        let first = keep_aside(&path);
+        for _ in 0..3 {
+            assert!(load_from(&path).stand_in);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(keep_aside(&path), first);
+        assert_eq!(copies(), vec![b"{\"pages\": [".to_vec()]);
+        // Same length, other bytes: a copy of its own.
+        fs::write(&path, "{\"pages\": {").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let second = keep_aside(&path);
+        assert_ne!(second, first);
+        assert!(load_from(&path).stand_in);
+        assert_eq!(copies().len(), 2);
+        // The first content back: its copy is found again.
+        fs::write(&path, "{\"pages\": [").unwrap();
+        assert_eq!(keep_aside(&path), first);
+        assert_eq!(copies().len(), 2);
+        // The copies are in recuperation/, and only the file and that folder are beside.
+        assert!(
+            first.starts_with(dir.join("recuperation")),
+            "{}",
+            first.display()
+        );
+        assert_eq!(fs::read_dir(dir.join("recuperation")).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The copies an earlier version kept right beside the file move into recuperation/
+    /// at the next unreadable read, with their names, and still count as copies there.
+    #[test]
+    fn older_copies_beside_the_file_move_into_recuperation() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        let old = dir.join("workspace.json.illisible-1000");
+        fs::write(&old, "{\"pages\": [").unwrap();
+        fs::write(&path, "{\"pages\": [").unwrap();
+        let kept = keep_aside(&path);
+        assert_eq!(kept, dir.join("recuperation/workspace.json.illisible-1000"));
+        assert!(!old.exists());
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "{\"pages\": [");
+        assert_eq!(aside_copies(&path), vec![kept]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Copies older than 30 days go, in recuperation/ or still beside the file, except the
+    /// most recent, which stays however old; a recent copy, a name without a time and
+    /// another file's copy stay. Reading a readable file prunes too.
+    #[test]
+    fn copies_older_than_thirty_days_go_but_the_latest_stays() {
+        let dir = export_dir();
+        let rec = dir.join("recuperation");
+        fs::create_dir_all(&rec).unwrap();
+        let path = dir.join("workspace.json");
+        let day = 24 * 60 * 60 * 1000;
+        let now = 100 * day;
+        let copy = |ms: u64| rec.join(format!("workspace.json.illisible-{ms}"));
+        let old_beside = dir.join(format!("workspace.json.illisible-{}", 10 * day));
+        let other = rec.join(format!("autre.json.illisible-{}", 10 * day));
+        let untimed = rec.join("workspace.json.illisible-sans-date");
+        for p in [
+            copy(20 * day),
+            copy(now - 31 * day),
+            copy(now - 29 * day),
+            old_beside.clone(),
+            other.clone(),
+            untimed.clone(),
+        ] {
+            fs::write(&p, "{").unwrap();
+        }
+        prune_copies(&path, now);
+        assert!(!copy(20 * day).exists());
+        assert!(!copy(now - 31 * day).exists());
+        assert!(!old_beside.exists());
+        assert!(copy(now - 29 * day).exists());
+        assert!(other.exists() && untimed.exists());
+        // All too old: the latest still stays.
+        prune_copies(&path, now + 365 * day);
+        assert!(copy(now - 29 * day).exists());
+        // A second, newer copy: the older one goes at the next read of a readable file.
+        fs::write(copy(now - 25 * day), "{").unwrap();
+        write_atomic(&path, b"{\"pages\": []}").unwrap();
+        assert!(!load_from(&path).stand_in);
+        assert!(!copy(now - 29 * day).exists());
+        assert!(copy(now - 25 * day).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One backup a day, in backups/, of the file as it was at the day's first read or
+    /// save; never of a missing or unreadable file, never twice the same day, and only the
+    /// seven most recent days stay, other files of the folder left alone.
+    #[test]
+    fn a_daily_backup_keeps_the_last_seven_days() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        let backup_dir = dir.join("backups");
+        let now: u64 = 1_800_000_000_000;
+        let today = crate::auto::local_day(now);
+        daily_backup(&path, now);
+        assert!(!backup_dir.exists(), "no file, no backup");
+        fs::write(&path, "{\"pages\": [").unwrap();
+        daily_backup(&path, now);
+        assert!(!backup_dir.exists(), "an unreadable file isn't backed up");
+        fs::write(&path, "{\"pages\": []}").unwrap();
+        daily_backup(&path, now);
+        let first = backup_dir.join(format!("workspace-{today}.json"));
+        assert_eq!(fs::read_to_string(&first).unwrap(), "{\"pages\": []}");
+        assert_eq!(backups(&path), vec![(today.clone(), first.clone())]);
+        // The same day again: the morning's copy stays as it was.
+        fs::write(&path, "{\"pages\": [], \"x\": 1}").unwrap();
+        daily_backup(&path, now + 60_000);
+        assert_eq!(fs::read_to_string(&first).unwrap(), "{\"pages\": []}");
+        // Eight older days and files that aren't backups: the next day keeps seven days.
+        for d in 1..=8 {
+            fs::write(
+                backup_dir.join(format!("workspace-2026-11-0{d}.json")),
+                "{}",
+            )
+            .unwrap();
+        }
+        let others = [
+            backup_dir.join("workspace-sans-date.json"),
+            backup_dir.join("autre-2026-11-01.json"),
+            backup_dir.join("notes.txt"),
+        ];
+        for p in &others {
+            fs::write(p, "x").unwrap();
+        }
+        let tomorrow = now + 24 * 60 * 60 * 1000;
+        daily_backup(&path, tomorrow);
+        let days: Vec<String> = backups(&path).into_iter().map(|(d, _)| d).collect();
+        let next = crate::auto::local_day(tomorrow);
+        assert_eq!(
+            days,
+            [
+                "2026-11-04",
+                "2026-11-05",
+                "2026-11-06",
+                "2026-11-07",
+                "2026-11-08",
+                today.as_str(),
+                next.as_str()
+            ]
+        );
+        assert!(others.iter().all(|p| p.exists()));
+        assert_eq!(
+            fs::read_to_string(backup_dir.join(format!("workspace-{next}.json"))).unwrap(),
+            "{\"pages\": [], \"x\": 1}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&first).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        // Reading a readable file backs it up too.
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        write_atomic(&path, b"{\"pages\": []}").unwrap();
+        assert!(!load_from(&path).stand_in);
+        assert_eq!(backups(&path).len(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The copies offered for a restoration are the daily backups and the copies in
+    /// recuperation/, newest first, each with its pages or why it can't be read. Restoring
+    /// keeps the file as it was first, as a copy offered in turn; an unreadable copy is
+    /// refused and touches nothing.
+    #[test]
+    fn a_saved_copy_is_restored_after_keeping_the_file_aside() {
+        let dir = export_dir();
+        let rec = dir.join("recuperation");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&rec).unwrap();
+        fs::create_dir_all(&backup_dir).unwrap();
+        let path = dir.join("workspace.json");
+        let with_pages = |titles: &[&str]| {
+            let mut ws = Workspace::default();
+            for t in titles {
+                ws.pages.push(Page::new(*t, None));
+            }
+            serde_json::to_string(&ws).unwrap()
+        };
+        let now = crate::model::now_ms();
+        let (today, older) = (
+            with_pages(&["Aujourd'hui"]),
+            with_pages(&["Hier", "Avant-hier"]),
+        );
+        fs::write(&path, &today).unwrap();
+        let daily = backup_dir.join("workspace-2026-11-30.json");
+        fs::write(&daily, &older).unwrap();
+        let broken = rec.join(format!("workspace.json.illisible-{}", now + 1000));
+        fs::write(&broken, "{\"pages\": [").unwrap();
+        // Unrelated files of the folders aren't offered.
+        fs::write(rec.join("autre.json.illisible-5"), "{}").unwrap();
+        fs::write(backup_dir.join("notes.txt"), "x").unwrap();
+
+        let copies = saved_copies(&path);
+        assert_eq!(copies.len(), 2, "{copies:?}");
+        assert_eq!(copies[0].kind, SavedKind::Unreadable(now + 1000));
+        assert!(copies[0].pages.is_err());
+        assert_eq!(copies[1].kind, SavedKind::Daily("2026-11-30".into()));
+        assert_eq!(copies[1].pages, Ok(2));
+        // Written today, it still counts as the day of its name.
+        assert!(copies[1].at < now - 24 * 60 * 60 * 1000, "{}", copies[1].at);
+        assert_eq!(crate::auto::local_day(copies[1].at), "2026-11-30");
+
+        // An unreadable copy: refused, the file as it was, nothing kept aside.
+        assert!(restore(&path, &broken).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), today);
+        assert_eq!(saved_copies(&path).len(), 2);
+
+        // The backup: in place of the file, which is kept and offered in turn.
+        let kept = restore(&path, &daily).unwrap().expect("the file was there");
+        assert_eq!(fs::read_to_string(&path).unwrap(), older);
+        assert_eq!(fs::read_to_string(&kept).unwrap(), today);
+        assert!(kept.starts_with(&rec), "{}", kept.display());
+        assert!(daily.exists(), "the backup stays");
+        let copies = saved_copies(&path);
+        let before = copies
+            .iter()
+            .find(|c| matches!(c.kind, SavedKind::BeforeRestore(_)))
+            .expect("offered");
+        assert_eq!(before.path, kept);
+        assert_eq!(before.pages, Ok(1));
+        // Undone from the same list.
+        restore(&path, &kept).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), today);
+
+        // No file yet: nothing to keep.
+        let dir2 = export_dir();
+        fs::create_dir_all(&dir2).unwrap();
+        let path2 = dir2.join("workspace.json");
+        assert_eq!(restore(&path2, &daily).unwrap(), None);
+        assert_eq!(fs::read_to_string(&path2).unwrap(), older);
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&dir2).unwrap();
+    }
+
+    /// The copies kept before a restoration are pruned after 30 days like the unreadable
+    /// ones, the most recent of each kind staying.
+    #[test]
+    fn copies_kept_before_a_restoration_are_pruned_too() {
+        let dir = export_dir();
+        let rec = dir.join("recuperation");
+        fs::create_dir_all(&rec).unwrap();
+        let path = dir.join("workspace.json");
+        let day = 24 * 60 * 60 * 1000;
+        let now = 100 * day;
+        let before = |ms: u64| rec.join(format!("workspace.json.avant-restauration-{ms}"));
+        let unreadable = rec.join(format!("workspace.json.illisible-{}", 10 * day));
+        for p in [before(10 * day), before(20 * day), unreadable.clone()] {
+            fs::write(&p, "{").unwrap();
+        }
+        prune_copies(&path, now);
+        assert!(!before(10 * day).exists());
+        assert!(before(20 * day).exists(), "the latest of its kind stays");
+        assert!(unreadable.exists(), "the latest of its kind stays");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file written records the current data format, whatever the workspace was read
+    /// with; reading keeps the file's own number (0 for a file from before it existed).
+    #[test]
+    fn the_workspace_file_records_its_data_format() {
+        use crate::model::DATA_FORMAT;
+        let old: Workspace = serde_json::from_str("{\"pages\": []}").unwrap();
+        assert_eq!(old.data_format, 0);
+        let text = serde_json::to_string_pretty(&old).unwrap();
+        assert!(
+            text.contains(&format!("\"data_format\": {DATA_FORMAT}")),
+            "{text}"
+        );
+        let back: Workspace = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.data_format, DATA_FORMAT);
+        let newer: Workspace =
+            serde_json::from_str(&format!("{{\"data_format\": {}}}", DATA_FORMAT + 1)).unwrap();
+        assert_eq!(newer.data_format, DATA_FORMAT + 1);
+        // Through `load_from`, as the app and the MCP server read it.
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        write_atomic(&path, text.as_bytes()).unwrap();
+        assert_eq!(load_from(&path).data_format, DATA_FORMAT);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Where `old` holds a value that `new` lost or changed, with its place in the file. A
+    /// field absent from `new` counts as kept when `old` had it empty (null, false, 0, "",
+    /// [], {}): this version leaves it out when it writes, and reads it back the same.
+    fn lost(old: &serde_json::Value, new: &serde_json::Value, at: &str, out: &mut Vec<String>) {
+        use serde_json::Value;
+        let empty = |v: &Value| match v {
+            Value::Null => true,
+            Value::Bool(b) => !b,
+            Value::Number(n) => n.as_f64() == Some(0.0),
+            Value::String(s) => s.is_empty(),
+            Value::Array(a) => a.is_empty(),
+            Value::Object(o) => o.is_empty(),
+        };
+        match (old, new) {
+            (Value::Object(o), Value::Object(n)) => {
+                for (k, v) in o {
+                    match n.get(k) {
+                        Some(w) => lost(v, w, &format!("{at}.{k}"), out),
+                        None if empty(v) => {}
+                        None => out.push(format!("{at}.{k} : {v} a disparu")),
+                    }
+                }
+            }
+            (Value::Array(o), Value::Array(n)) if o.len() == n.len() => {
+                for (i, (v, w)) in o.iter().zip(n).enumerate() {
+                    lost(v, w, &format!("{at}[{i}]"), out);
+                }
+            }
+            (Value::Number(o), Value::Number(n)) if o.as_f64() == n.as_f64() => {}
+            _ if old == new => {}
+            _ => out.push(format!("{at} : {old} est devenu {new}")),
+        }
+    }
+
+    /// The workspace files written by published versions (`tests/fixtures/workspace-v*.json`,
+    /// each made by that version's own code, see the README beside them) read with this one,
+    /// and nothing they hold is lost: every value is still there, unchanged, in what this
+    /// version writes back. A page, a block or a step this version couldn't read would
+    /// otherwise vanish without a word (`lenient`) at the next save.
+    #[test]
+    fn a_workspace_written_by_a_published_version_reads_whole() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut files: Vec<PathBuf> = fs::read_dir(&fixtures)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("workspace-v") && n.ends_with(".json"))
+            })
+            .collect();
+        files.sort();
+        assert!(
+            files.iter().any(|p| p.ends_with("workspace-v0.8.6.json")),
+            "{files:?}"
+        );
+        for file in &files {
+            let text = fs::read_to_string(file).unwrap();
+            // Through `load_from`, as the app and the MCP server read it.
+            let dir = export_dir();
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("workspace.json");
+            write_atomic(&path, text.as_bytes()).unwrap();
+            assert_eq!(unreadable(&path), None, "{}", file.display());
+            let ws = load_from(&path);
+            assert!(!ws.stand_in, "{}", file.display());
+            let old: serde_json::Value = serde_json::from_str(&text).unwrap();
+            // As text, like `save` writes it (a `to_value` would widen an f32 such as 1.1).
+            let new: serde_json::Value =
+                serde_json::from_str(&serde_json::to_string_pretty(&ws).unwrap()).unwrap();
+            let mut gone = vec![];
+            lost(&old, &new, "", &mut gone);
+            assert!(gone.is_empty(), "{} : {gone:#?}", file.display());
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// The file of v0.8.6 as this version sees it: what the window and the AIs rely on.
+    #[test]
+    fn the_v0_8_6_workspace_keeps_its_projects_pages_and_history() {
+        use crate::project::{ProjectStatus, StepStatus};
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace-v0.8.6.json");
+        fs::copy(&fixture, &path).unwrap();
+        let ws = load_from(&path);
+        assert_eq!(ws.data_format, 0, "written before the format was recorded");
+        assert_eq!(ws.pages.len(), 7);
+
+        let pr = ws.page("e2c6612da49e").unwrap().project.as_ref().unwrap();
+        assert_eq!(pr.status, ProjectStatus::Paused);
+        assert_eq!(pr.folder, "/Users/exemple/Code/projet-exemple");
+        let status: Vec<_> = pr.steps.iter().map(|s| s.status).collect();
+        assert_eq!(
+            status,
+            [
+                StepStatus::Done,
+                StepStatus::Doing,
+                StepStatus::Todo,
+                StepStatus::Todo
+            ]
+        );
+        assert_eq!(pr.steps[1].due, "2026-12-31");
+        assert_eq!(pr.steps[1].description, "Liste triée par date.");
+        assert_eq!(pr.decisions.len(), 1);
+        assert_eq!(pr.sessions.len(), 1);
+        assert!(pr.summary.contains("Accès au serveur de test"));
+
+        let notes = ws.page("d518efc78004").unwrap();
+        assert_eq!(notes.parent.as_deref(), Some("e2c6612da49e"));
+        assert!(notes.favorite);
+        assert_eq!(notes.blocks.len(), 13);
+        assert_eq!(notes.comments.len(), 1);
+        let db = ws.page("004e7eb8ac88").unwrap().database.as_ref().unwrap();
+        assert_eq!(db.columns.len(), 5);
+        assert_eq!(db.rows.len(), 2);
+        assert!(ws.page("b8269526c483").unwrap().trashed);
+
+        assert!(ws.settings.dark);
+        assert_eq!(ws.settings.language, "fr");
+        assert_eq!(ws.settings.ai_off, ["vibe"]);
+        assert_eq!(ws.settings.active_tab, 1);
+        assert_eq!(ws.inbox.len(), 1);
+        assert_eq!(ws.inbox[0].kind, "question");
+        assert_eq!(ws.runs.len(), 1);
+        assert_eq!(ws.step_results.len(), 1);
+        assert_eq!(ws.step_results[0].served, "claude-sonnet-5-5");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

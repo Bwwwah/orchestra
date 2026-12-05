@@ -161,7 +161,7 @@ mod launcher_tests {
 
     #[test]
     fn only_the_installed_ais_that_open_in_a_terminal_are_offered() {
-        let st = |ai, installed, plugged| AiState { ai, installed, plugged, install: None, account: None };
+        let st = |ai, installed, plugged| AiState { ai, installed, plugged, elsewhere: None, install: None, account: None };
         let states = [
             st(Ai::Vibe, true, false),
             st(Ai::Antigravity, false, false),
@@ -1097,7 +1097,7 @@ pub(super) fn today_label() -> String {
     date_label((crate::model::now_ms() as i64 + local_offset_ms()).div_euclid(86_400_000))
 }
 
-fn date_label(days: i64) -> String {
+pub(in crate::app) fn date_label(days: i64) -> String {
     let (y, m, d) = civil(days);
     let i = (m as usize).clamp(1, 12) - 1;
     const FR: [&str; 12] = [

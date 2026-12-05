@@ -80,7 +80,7 @@ pub(super) fn members_card(
     let h = card(ui, t, extra, |ui| {
         card_title(
             ui,
-            crate::tr!("MEMBRES", "MEMBERS"),
+            crate::tr!("Membres", "Members"),
             &members.len().to_string(),
             t,
         );

@@ -4066,6 +4066,23 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// Days since 1970-01-01 of a "2026-11-18" date, as `local_day` writes it.
+pub fn day_index(day: &str) -> Option<i64> {
+    let mut parts = day.splitn(3, '-');
+    let y = parts.next()?.parse().ok()?;
+    let m = parts
+        .next()?
+        .parse()
+        .ok()
+        .filter(|m| (1..=12).contains(m))?;
+    let d = parts
+        .next()?
+        .parse()
+        .ok()
+        .filter(|d| (1..=31).contains(d))?;
+    Some(days_from_civil(y, m, d))
+}
+
 // ------------------------------------------------------------------ dates and reports
 
 /// The local time zone's offset (`date +%z`, read once).

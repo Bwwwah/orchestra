@@ -722,6 +722,7 @@ impl NotesApp {
         }
         self.cve_watch_tick(ctx);
         self.cve_fix_tick(ctx);
+        self.calib_tick(ctx);
         let now = Instant::now();
         let limits = self.ws.settings.orch.clone();
         let pause = self.ws.settings.orch.pause_for_answer;
@@ -1652,7 +1653,9 @@ impl NotesApp {
                 own_issue = Some((rec.step.clone(), issue));
             }
         }
-        // What became of each step it worked on, with its AI, model and difficulty.
+        // What became of each step it worked on, with its AI, model and difficulty. A session
+        // of « Calibrer mes IA » goes to its exercises' checks instead.
+        let mut calibrated = None;
         if let Some(rec) = self.ws.runs.iter().find(|x| x.id == id)
             && let Some(pr) = self.ws.page(&project).and_then(|p| p.project.as_ref())
         {
@@ -1695,7 +1698,21 @@ impl NotesApp {
                     })
                 })
                 .collect();
-            crate::calib::record(&mut self.ws.step_results, results);
+            if crate::calib::is_calibration(&pr.folder) {
+                let done: Vec<_> = results
+                    .into_iter()
+                    .filter_map(|r| {
+                        let s = pr.steps.iter().find(|s| s.id == r.step)?;
+                        Some((r, crate::calib::exercises::of_step(&s.description)?))
+                    })
+                    .collect();
+                calibrated = Some((rec.worktree.clone(), done));
+            } else {
+                crate::calib::record(&mut self.ws.step_results, results);
+            }
+        }
+        if let Some((worktree, done)) = calibrated {
+            self.calib_session_ended(&worktree, done);
         }
         let newly: Vec<String> = self
             .ws

@@ -510,7 +510,7 @@ impl NotesApp {
         // « Répondre à sa question »: to the inbox.
         let mut to_inbox = false;
         super::projects::card(ui, t, 0.0, |ui| {
-            super::projects::card_title(ui, crate::tr!("EN COURS", "RUNNING"), &n.to_string(), t);
+            super::projects::card_title(ui, crate::tr!("En cours", "Running"), &n.to_string(), t);
             if awake {
                 ui.label(RichText::new(crate::tr!(
                     "L'ordinateur reste éveillé (sur secteur, même capot rabattu). Fermer la fenêtre ne coupe pas les sessions.",
@@ -774,7 +774,7 @@ impl NotesApp {
         super::projects::card(ui, t, 0.0, |ui| {
             super::projects::card_title(
                 ui,
-                crate::tr!("SUSPENDUES", "SUSPENDED"),
+                crate::tr!("Suspendues", "Suspended"),
                 &list.len().to_string(),
                 t,
             );

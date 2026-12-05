@@ -161,6 +161,100 @@ fn status_color(s: ProjectStatus, t: &Tone) -> Color32 {
     }
 }
 
+/// The project's status as a discreet pill next to the branch's: a dot in the status's
+/// colour and its name in grey, with a background only under the pointer. Same height as
+/// the branch pill, so both sit on one line. A click opens `status_menu`.
+fn status_pill(ui: &mut egui::Ui, status: ProjectStatus, t: &Tone) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(status.label().to_string(), FontId::proportional(12.5), t.secondary);
+    let size = egui::vec2(g.size().x + 26.0, g.size().y.max(15.0) + 8.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let a = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.15);
+    let p = ui.painter();
+    if a > 0.0 {
+        p.rect_filled(rect, 7.0, t.hover.gamma_multiply(a));
+    }
+    p.circle_filled(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        3.5,
+        status_color(status, t),
+    );
+    p.galley(
+        egui::pos2(rect.left() + 18.0, rect.center().y - g.size().y / 2.0),
+        g,
+        t.secondary,
+    );
+    // For a screen reader and the tests: what it is, and its value.
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| {
+        let mut w = egui::WidgetInfo::labeled(
+            egui::accesskit::Role::ComboBox,
+            enabled,
+            crate::tr!("Statut", "Status"),
+        );
+        w.current_text_value = Some(status.label().to_string());
+        w
+    });
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(crate::tr!("Statut du projet", "Project status"))
+    } else {
+        resp
+    }
+}
+
+/// Under the status pill `btn`: the four statuses, each with its dot; the current one in
+/// the text's colour, the others in grey.
+fn status_menu(btn: &egui::Response, status: &mut ProjectStatus, t: &Tone) {
+    egui::Popup::menu(btn).show(|ui| {
+        // Rows of a fixed width: `available_width` would let the popup grow without end.
+        let font = FontId::proportional(13.0);
+        let w = ProjectStatus::ALL
+            .iter()
+            .map(|st| {
+                ui.painter()
+                    .layout_no_wrap(st.label().to_string(), font.clone(), t.text)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max)
+            .max(110.0)
+            + 32.0;
+        for st in ProjectStatus::ALL {
+            let cur = st == *status;
+            let color = if cur { t.text } else { t.secondary };
+            let g = ui.painter().layout_no_wrap(st.label().to_string(), font.clone(), color);
+            let (rect, r) =
+                ui.allocate_exact_size(egui::vec2(w, g.size().y + 8.0), egui::Sense::click());
+            let p = ui.painter();
+            if r.hovered() {
+                p.rect_filled(rect, 5.0, t.hover);
+            }
+            p.circle_filled(
+                egui::pos2(rect.left() + 10.0, rect.center().y),
+                3.5,
+                status_color(st, t),
+            );
+            p.galley(
+                egui::pos2(rect.left() + 20.0, rect.center().y - g.size().y / 2.0),
+                g,
+                color,
+            );
+            let label = st.label();
+            r.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, cur, label)
+            });
+            if r.clicked() {
+                *status = st;
+                ui.close();
+            }
+        }
+    });
+}
+
 fn step_color(s: StepStatus, t: &Tone) -> Color32 {
     match s {
         StepStatus::Todo => t.secondary,
@@ -578,13 +672,32 @@ impl NotesApp {
 
 // ---------------------------------------------------------------- project page panel
 //
-// Layout, top to bottom, each part in its own card with air around it:
+// Layout, top to bottom, each part a section without a frame, apart by space alone:
 //   head     status · the folder's Git branch · « … » (the project's actions, where it stands)
 //   summary  the state of play, folded to a few lines with a fade and "Afficher tout"
 //   steps    open steps one line each (click to unfold), done steps folded away
 //   sessions one compact line each, details and resume buttons on unfold
 
 const TEXT: f32 = 14.0;
+
+thread_local! {
+    /// Set while the project page draws its sections (`as_sections`): `card` then draws
+    /// them without a frame, apart from each other by space alone.
+    static SECTIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Draws `f` with every `card` in it as a bare section of the project page: no fill,
+/// border nor shadow. The cards of the other screens keep their frame.
+fn as_sections<R>(f: impl FnOnce() -> R) -> R {
+    let before = SECTIONS.with(|s| s.replace(true));
+    let r = f();
+    SECTIONS.with(|s| s.set(before));
+    r
+}
+
+/// The blank space above and under a section of the project page, which has no frame to
+/// part it from its neighbours (a live block of the page's text as in the panel).
+const SECTION_PAD: i8 = 12;
 
 /// A card; `extra` adds blank space at its bottom (to line it up with its neighbours).
 /// Returns its natural height, without that space.
@@ -594,6 +707,19 @@ pub(super) fn card(
     extra: f32,
     add: impl FnOnce(&mut egui::Ui),
 ) -> f32 {
+    if SECTIONS.with(|s| s.get()) {
+        // A section of the project page: its content alone, lined up with the page's text.
+        let r = egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(0, SECTION_PAD))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui);
+                if extra > 0.5 {
+                    ui.add_space(extra);
+                }
+            });
+        return r.response.rect.height() - extra.max(0.0);
+    }
     // The border lights up softly under the pointer (last frame's rect).
     let id = ui.next_auto_id().with("card-hover");
     let prev: Option<egui::Rect> = ui.ctx().data(|d| d.get_temp(id));
@@ -620,6 +746,70 @@ pub(super) fn card(
         });
     ui.ctx().data_mut(|d| d.insert_temp(id, r.response.rect));
     r.response.rect.height() - extra.max(0.0)
+}
+
+/// The rectangles a `card` paints, drawn as a project page's section or not.
+#[cfg(test)]
+fn card_rects(sections: bool) -> Vec<egui::epaint::RectShape> {
+    let t = super::tone(false);
+    let ctx = egui::Context::default();
+    // Two passes: a new area is hidden on its first.
+    let mut out = egui::FullOutput::default();
+    for _ in 0..2 {
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        });
+        egui::Area::new(egui::Id::unique("card-rects"))
+            .fixed_pos(egui::Pos2::ZERO)
+            .show(&ctx, |ui| {
+                ui.set_width(400.0);
+                let draw = |ui: &mut egui::Ui| {
+                    card(ui, &t, 0.0, |ui| {
+                        ui.label("Étapes");
+                    })
+                };
+                if sections {
+                    as_sections(|| draw(ui))
+                } else {
+                    draw(ui)
+                };
+            });
+        out = ctx.end_pass();
+        // No screen to send the textures to: drop them on purpose.
+        out.textures_delta.clear();
+    }
+    // A frame with a shadow paints both in one `Shape::Vec`.
+    fn rects(s: egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match s {
+            egui::Shape::Rect(r) => out.push(r),
+            egui::Shape::Vec(v) => v.into_iter().for_each(|s| rects(s, out)),
+            _ => {}
+        }
+    }
+    let mut found = vec![];
+    for c in out.shapes {
+        rects(c.shape, &mut found);
+    }
+    found
+}
+
+/// The project page's sections have no fill, border nor shadow; the cards of the other
+/// screens keep theirs, and the flag doesn't outlive the sections.
+#[test]
+fn the_project_page_sections_have_no_frame() {
+    let t = super::tone(false);
+    let framed = |rects: &[egui::epaint::RectShape]| {
+        rects
+            .iter()
+            .any(|r| r.fill == t.card || r.stroke.width > 0.0 || r.blur_width > 0.0)
+    };
+    assert!(!framed(&card_rects(true)));
+    assert!(framed(&card_rects(false)));
+    assert!(!SECTIONS.with(|s| s.get()));
 }
 
 /// A card (`card`), or with `bare` its content alone, as a section of a larger card (the
@@ -1442,7 +1632,7 @@ fn draw(ui: &mut egui::Ui, cx: &mut Cx, k: CardKind, extra: f32) -> f32 {
         if e < 1.0 {
             ui.add_space(10.0 * (1.0 - e));
         }
-        let h = draw_card(ui, cx, k, extra);
+        let h = as_sections(|| draw_card(ui, cx, k, extra));
         // Where the card is, for the tutorial to point at.
         let w = ui
             .min_rect()
@@ -1677,7 +1867,8 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     );
     ui.ctx().data_mut(|d| d.insert_temp(tab_key, tab));
     ui.add_space(14.0);
-    let gap = 16.0;
+    // Sections bring their own space above and under (`SECTION_PAD`).
+    let gap = 8.0;
     use CardKind::*;
     // The cards shown in live blocks of the page aren't drawn here too.
     let activity_in_page = cx.in_page.contains(&crate::model::LiveKind::Activity);
@@ -1715,7 +1906,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ProjectTab::Pages => {
             columns(ui, cx, &[vec![Pages]], gap);
         }
-        ProjectTab::Review => review_card(ui, cx),
+        ProjectTab::Review => as_sections(|| review_card(ui, cx)),
         ProjectTab::Members => {
             columns(ui, cx, &[vec![Members]], gap);
         }
@@ -1733,8 +1924,8 @@ struct HeadAsks {
     add_step: bool,
 }
 
-/// The head of a project's page, under its title: the status, the folder's Git branch
-/// (click to work on another one) and the « … » menu of the project's actions (`head_menu`).
+/// The head of a project's page, under its title: the folder's Git branch (click to work
+/// on another one), the status as a discreet pill beside it, and the « … » menu of the project's actions (`head_menu`).
 /// The folder's field shows under it while there is none, or while it is being changed.
 fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     let mut asks = HeadAsks::default();
@@ -1744,25 +1935,14 @@ fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let pr = &mut *cx.pr;
-            ui.add_enabled_ui(!pr.read_only, |ui| {
-                let r = egui::ComboBox::from_id_salt(("project-status", page_id))
-                    .selected_text(RichText::new(pr.status.label()).color(status_color(pr.status, t)))
-                    .width(100.0)
-                    .show_ui(ui, |ui| {
-                        for st in ProjectStatus::ALL {
-                            ui.selectable_value(&mut pr.status, st, st.label());
-                        }
-                    });
-                // For a screen reader: the box shows its value, not what it is.
-                let enabled = ui.is_enabled();
-                r.response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, enabled, crate::tr!("Statut", "Status"))
-                });
-            });
             if pr.has_module(Module::Git) {
                 let folder = pr.folder.clone();
                 super::versions::branch_switch(ui, cx.vers, page_id, &folder, t);
             }
+            let pill = ui
+                .add_enabled_ui(!pr.read_only, |ui| status_pill(ui, pr.status, t))
+                .inner;
+            status_menu(&pill, &mut pr.status, t);
             // Asked from the menu, and long: said here while it runs.
             if filling {
                 ui.add(egui::Spinner::new().size(12.0));
@@ -1994,21 +2174,21 @@ pub(super) fn live_card(ui: &mut egui::Ui, cx: &mut Cx, kind: crate::model::Live
         LiveKind::Review => {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                review_card(ui, cx);
+                as_sections(|| review_card(ui, cx));
             });
             return true;
         }
         LiveKind::Lessons => {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                lessons_card(ui, cx);
+                as_sections(|| lessons_card(ui, cx));
             });
             return true;
         }
         LiveKind::Goal => {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                goal_card(ui, cx);
+                as_sections(|| goal_card(ui, cx));
             });
             return true;
         }
@@ -2043,7 +2223,7 @@ fn goal_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
     let t = cx.t;
     let id = goal_edit_id(cx.page_id);
     card(ui, t, 0.0, |ui| {
-        card_title(ui, crate::tr!("OBJECTIF", "GOAL"), "", t);
+        card_title(ui, crate::tr!("Objectif", "Goal"), "", t);
         ui.add(
             egui::Label::new(
                 RichText::new(crate::tr!(
@@ -2213,12 +2393,15 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
                         )
                         .wrap(),
                     );
-                    ui.add(
+                    let line = ui.add(
                         egui::Label::new(
                             RichText::new(plan_step_line(s)).size(12.0).color(t.tertiary),
                         )
                         .wrap(),
                     );
+                    if !s.reason.is_empty() {
+                        line.on_hover_text(&s.reason);
+                    }
                     ui.add_space(4.0);
                 }
                 let (sum, unknown) = crate::maestro::total(plan);
@@ -2365,7 +2548,7 @@ fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
     card(ui, t, 0.0, |ui| {
         card_title(
             ui,
-            crate::tr!("LEÇONS", "LESSONS"),
+            crate::tr!("Leçons", "Lessons"),
             &if n > 0 { n.to_string() } else { String::new() },
             t,
         );
@@ -2448,7 +2631,7 @@ fn reports_section(ui: &mut egui::Ui, cx: &mut Cx) {
         Some((shelf, r)) => (Some(shelf.clone()), r.clone()),
         None => (None, vec![]),
     };
-    card_title(ui, crate::tr!("RAPPORTS", "REPORTS"), "", t);
+    card_title(ui, crate::tr!("Rapports", "Reports"), "", t);
     if reports.is_empty() {
         ui.label(
             RichText::new(crate::tr!(
@@ -2498,7 +2681,7 @@ fn discussion_section(ui: &mut egui::Ui, cx: &mut Cx) {
     let n = cx.chat.len();
     card_title(
         ui,
-        crate::tr!("DISCUSSION", "DISCUSSION"),
+        crate::tr!("Discussion", "Discussion"),
         &if n > 0 { n.to_string() } else { String::new() },
         t,
     );
@@ -3650,7 +3833,7 @@ fn questions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32
     let h = card_or_bare(ui, t, extra, bare, |ui| {
         card_title(
             ui,
-            crate::tr!("QUESTIONS DES IA", "THE AIS' QUESTIONS"),
+            crate::tr!("Questions des IA", "The AIs' questions"),
             &super::orch_ui::questions_count(&msgs),
             t,
         );
@@ -3671,7 +3854,7 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
         } else {
             format!("{} · {}", pr.summary_by, relative_time(pr.summary_updated))
         };
-        card_title(ui, crate::tr!("ÉTAT DES LIEUX", "CURRENT STATE"), &by, t);
+        card_title(ui, crate::tr!("État des lieux", "Current state"), &by, t);
         if cx.ai.filling(page_id) {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(12.0));
@@ -3758,6 +3941,27 @@ fn summary_text(
         }
         let key = ("summary-open", page_id);
         let open = flag(ui, key);
+        // Written with the sections Fait / En cours / Bloquants: three lines and « Voir
+        // plus », the whole text once unfolded.
+        if let Some(d) = crate::project::summary_digest(&pr.summary) {
+            let label = if open {
+                ui.scope(|ui| {
+                    ui.set_max_width(760.0f32.min(ui.available_width()));
+                    super::rich::markdown(ui, &pr.summary, TEXT, t);
+                });
+                Some(crate::tr!("Réduire ▴", "Show less ▴"))
+            } else {
+                let cut = summary_digest_lines(ui, &d, t);
+                (d.more || cut).then_some(crate::tr!("Voir plus ▾", "See more ▾"))
+            };
+            if let Some(label) = label {
+                ui.add_space(2.0);
+                if link(ui, label) {
+                    toggle_flag(ui, key);
+                }
+            }
+            return;
+        }
         // Drawn in a clipped child, not a scroll area: the mouse wheel keeps scrolling
         // the page, wherever the pointer is.
         let w = ui.available_width();
@@ -3827,6 +4031,59 @@ fn summary_text(
             toggle_flag(ui, key);
         }
     }
+}
+
+/// The folded state of play: one line each for done, in progress and blocking — the
+/// section's first item cut to the line, and « +n » for the items that follow. True when
+/// an item was cut.
+fn summary_digest_lines(ui: &mut egui::Ui, d: &crate::project::SummaryDigest, t: &Tone) -> bool {
+    let names = [
+        crate::tr!("Fait", "Done"),
+        crate::tr!("En cours", "In progress"),
+        crate::tr!("Bloquant", "Blocking"),
+    ];
+    let w = 760.0f32.min(ui.available_width());
+    let col = 84.0;
+    let mut cut = false;
+    for (name, line) in names.into_iter().zip(&d.lines) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let r = ui.label(RichText::new(name).size(13.0).color(t.secondary));
+            ui.add_space((col - r.rect.width()).max(8.0));
+            let Some((first, n)) = line else {
+                ui.label(RichText::new("—").size(TEXT).color(t.tertiary));
+                return;
+            };
+            let count = (*n > 0).then(|| format!("  +{n}"));
+            let count_w = count.as_ref().map_or(0.0, |c| {
+                ui.painter()
+                    .layout_no_wrap(c.clone(), FontId::proportional(12.5), t.tertiary)
+                    .size()
+                    .x
+            });
+            let mut job = egui::text::LayoutJob::single_section(
+                first.clone(),
+                egui::TextFormat::simple(FontId::proportional(TEXT), t.text),
+            );
+            job.wrap = egui::text::TextWrapping {
+                max_width: (w - col - count_w - 4.0).max(40.0),
+                max_rows: 1,
+                break_anywhere: false,
+                overflow_character: Some('…'),
+            };
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            let elided = g.elided;
+            cut |= elided;
+            let resp = ui.label(g);
+            if elided {
+                resp.on_hover_text(first.as_str());
+            }
+            if let Some(c) = count {
+                ui.label(RichText::new(c).size(12.5).color(t.tertiary));
+            }
+        });
+    }
+    cut
 }
 
 /// A drag (button `down`, begun at `origin`) in a folded text shown in `shown`, whose pointer
@@ -4383,13 +4640,14 @@ mod new_step_field_tests {
     /// above has no « Tâches » tab any more (the steps are drawn once).
     #[test]
     fn steps_in_a_live_block_have_no_tab() {
+        use egui::accesskit::Role;
         let mut h = harness(|ui, cx| {
             project_panel(ui, cx);
         });
         // The cards come in and settle: a few frames rather than `run`.
         h.run_steps(5);
-        h.get_by_label("Tâches");
-        assert!(h.query_by_label("TÂCHES").is_none());
+        h.get_by_role_and_label(Role::Tab, "Tâches");
+        assert!(h.query_by_role_and_label(Role::Label, "Tâches").is_none());
         let mut h = harness(|ui, cx| {
             cx.in_page = vec![crate::model::LiveKind::Steps];
             project_panel(ui, cx);
@@ -4397,8 +4655,8 @@ mod new_step_field_tests {
         });
         h.state_mut().pr.add_step("Relire", "moi");
         h.run_steps(5);
-        assert!(h.query_by_label("Tâches").is_none());
-        h.get_by_label("TÂCHES");
+        assert!(h.query_by_role_and_label(Role::Tab, "Tâches").is_none());
+        h.get_by_role_and_label(Role::Label, "Tâches");
         h.get_by_label("Relire");
     }
 
@@ -4410,7 +4668,7 @@ mod new_step_field_tests {
             project_panel(ui, cx);
         });
         h.run_steps(5);
-        h.get_by_label("ÉTAT DES LIEUX");
+        h.get_by_label("État des lieux");
         let mut h = harness(|ui, cx| {
             cx.in_page = vec![crate::model::LiveKind::Summary];
             project_panel(ui, cx);
@@ -4418,7 +4676,7 @@ mod new_step_field_tests {
         });
         h.state_mut().pr.summary = "Tout avance.".into();
         h.run_steps(5);
-        assert_eq!(h.query_all_by_label("ÉTAT DES LIEUX").count(), 1);
+        assert_eq!(h.query_all_by_label("État des lieux").count(), 1);
         h.get_by_label_contains("Tout avance.");
         // The overview tab is still there, for the sessions.
         h.get_by_label("Vue d'ensemble");
@@ -4448,9 +4706,9 @@ mod new_step_field_tests {
             at: crate::model::now_ms(),
         }];
         h.run_steps(5);
-        assert_eq!(h.query_all_by_label("SESSIONS IA").count(), 1);
-        h.get_by_label("RAPPORTS");
-        h.get_by_label("DISCUSSION");
+        assert_eq!(h.query_all_by_label("Sessions IA").count(), 1);
+        h.get_by_label("Rapports");
+        h.get_by_label("Discussion");
         h.get_by_label("On livre vendredi ?");
         assert!(h.query_by_label("Vue d'ensemble").is_none());
         // (run_steps: the panel's header has a list without a name for the check of `run`.)
@@ -4469,8 +4727,8 @@ mod new_step_field_tests {
         });
         h.run_steps(5);
         h.get_by_label("Vue d'ensemble");
-        h.get_by_label("ÉTAT DES LIEUX");
-        assert!(h.query_by_label("SESSIONS IA").is_none());
+        h.get_by_label("État des lieux");
+        assert!(h.query_by_label("Sessions IA").is_none());
     }
 
     /// The Versions block draws the Versions card; the Versions tab goes while it is in the
@@ -4478,6 +4736,7 @@ mod new_step_field_tests {
     #[test]
     fn the_versions_block_replaces_the_versions_tab() {
         use crate::model::LiveKind;
+        use egui::accesskit::Role;
         let mut h = harness(|ui, cx| {
             cx.pr.code = Some(true);
             cx.in_page = vec![LiveKind::Versions];
@@ -4485,16 +4744,16 @@ mod new_step_field_tests {
             assert!(live_card(ui, cx, LiveKind::Versions));
         });
         h.run_steps(5);
-        assert!(h.query_by_label("Versions").is_none());
-        h.get_by_label("Veille CVE");
-        h.get_by_label("VERSIONS");
+        assert!(h.query_by_role_and_label(Role::Tab, "Versions").is_none());
+        h.get_by_role_and_label(Role::Tab, "Veille CVE");
+        h.get_by_role_and_label(Role::Label, "Versions");
         h.get_by_label("Indiquez le dossier du projet pour suivre ses versions.");
         let mut h = harness(|ui, cx| {
             cx.pr.code = Some(true);
             project_panel(ui, cx);
         });
         h.run_steps(5);
-        h.get_by_label("Versions");
+        h.get_by_role_and_label(Role::Tab, "Versions");
         assert_eq!(LiveKind::from_name("versions"), Some(LiveKind::Versions));
         assert!(!LiveKind::SEEDED.contains(&LiveKind::Versions));
     }
@@ -4504,6 +4763,7 @@ mod new_step_field_tests {
     #[test]
     fn the_watch_and_review_blocks_replace_their_tabs() {
         use crate::model::LiveKind;
+        use egui::accesskit::Role;
         let mut h = harness(|ui, cx| {
             cx.pr.code = Some(true);
             cx.in_page = vec![LiveKind::Watch, LiveKind::Review];
@@ -4512,18 +4772,18 @@ mod new_step_field_tests {
             assert!(live_card(ui, cx, LiveKind::Review));
         });
         h.run_steps(5);
-        assert!(h.query_by_label("Veille CVE").is_none());
-        assert!(h.query_by_label("Regard extérieur").is_none());
-        h.get_by_label("Pages");
-        h.get_by_label("VEILLE · CVE");
-        h.get_by_label("REGARD EXTÉRIEUR");
+        assert!(h.query_by_role_and_label(Role::Tab, "Veille CVE").is_none());
+        assert!(h.query_by_role_and_label(Role::Tab, "Regard extérieur").is_none());
+        h.get_by_role_and_label(Role::Tab, "Pages");
+        h.get_by_role_and_label(Role::Label, "Veille · CVE");
+        h.get_by_role_and_label(Role::Label, "Regard extérieur");
         let mut h = harness(|ui, cx| {
             cx.pr.code = Some(true);
             project_panel(ui, cx);
         });
         h.run_steps(5);
-        h.get_by_label("Veille CVE");
-        h.get_by_label("Regard extérieur");
+        h.get_by_role_and_label(Role::Tab, "Veille CVE");
+        h.get_by_role_and_label(Role::Tab, "Regard extérieur");
         for (name, kind) in [
             ("watch", LiveKind::Watch),
             ("review", LiveKind::Review),
@@ -4547,7 +4807,7 @@ mod new_step_field_tests {
         });
         h.run_steps(5);
         for tab in ["Vue d'ensemble", "Tâches", "Versions", "Veille CVE", "Pages", "Regard extérieur"] {
-            assert!(h.query_by_label(tab).is_none(), "{tab}");
+            assert!(h.query_by_role_and_label(egui::accesskit::Role::Tab, tab).is_none(), "{tab}");
         }
         // Nor any card under the header: they are the page's live blocks.
         assert!(h.query_by_label_contains("Tout avance.").is_none());
@@ -4558,8 +4818,8 @@ mod new_step_field_tests {
             assert!(live_card(ui, cx, LiveKind::Members));
         });
         h.run_steps(5);
-        h.get_by_label("PAGES");
-        h.get_by_label("MEMBRES");
+        h.get_by_label("Pages");
+        h.get_by_label("Membres");
         h.get_by_label("+ Nouvelle page").click();
         h.run_steps(2);
         assert!(h.state().actions.iter().any(|a| matches!(a, Action::NewPage(Some(id)) if id == "p1")));
@@ -4601,7 +4861,25 @@ mod new_step_field_tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         h.get_by_label("tronc");
-        h.get_by_label("Statut");
+        // The status is a pill right of the branch's, on the same line; a click opens the
+        // statuses and picking one changes it.
+        let (branch, status) = (h.get_by_label("tronc").rect(), h.get_by_label("Statut").rect());
+        assert!(status.min.x > branch.max.x, "{branch:?} {status:?}");
+        assert!((status.center().y - branch.center().y).abs() < 1.0, "{branch:?} {status:?}");
+        assert!((status.height() - branch.height()).abs() < 1.0, "{branch:?} {status:?}");
+        h.get_by_label("Statut").click();
+        h.run_steps(2);
+        h.get_by_label("En pause").click();
+        h.run_steps(2);
+        assert_eq!(h.state().pr.status, ProjectStatus::Paused);
+        assert!(h.query_by_label("En cours").is_none(), "the menu closes");
+        // Its rows are as wide as the longest status, not as the window.
+        h.get_by_label("Statut").click();
+        h.run_steps(2);
+        let row = h.get_by_label("Terminé").rect();
+        assert!(row.width() < 200.0, "{row:?}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
         for gone in ["▶  Lancer une IA", "Remplir avec l'IA", "Réglages de lancement…"] {
             assert!(h.query_by_label(gone).is_none(), "{gone}");
         }
@@ -4630,7 +4908,7 @@ mod new_step_field_tests {
         };
         let mut h = harness(draw);
         h.run_steps(5);
-        h.get_by_label("LEÇONS");
+        h.get_by_label("Leçons");
         h.get_by_label_contains("Pas encore de leçon");
         assert!(h.query_by_label("Ouvrir la page Leçons").is_none());
         let mut h = harness(draw);
@@ -4665,7 +4943,7 @@ mod new_step_field_tests {
             assert!(live_card(ui, cx, LiveKind::Goal));
         });
         h.run_steps(5);
-        h.get_by_label("OBJECTIF");
+        h.get_by_label("Objectif");
         h.ctx.memory_mut(|m| m.request_focus(goal_edit_id("p1")));
         h.run();
         type_text(&mut h, "Une appli de dépenses");
@@ -4697,6 +4975,7 @@ mod new_step_field_tests {
             model: model.into(),
             model_label: model.into(),
             cost,
+            reason: String::new(),
         };
         h.state_mut().ai.plans.insert(
             "p1".into(),
@@ -4749,6 +5028,7 @@ mod new_step_field_tests {
                 model: "claude-sonnet-5-5".into(),
                 model_label: "Sonnet 5.5".into(),
                 cost: 1_200_000,
+                reason: String::new(),
             },
             PlanStep {
                 title: "Export : ajouter le CSV".into(),
@@ -4757,6 +5037,7 @@ mod new_step_field_tests {
                 model: String::new(),
                 model_label: String::new(),
                 cost: 0,
+                reason: String::new(),
             },
         ];
         {
@@ -4833,6 +5114,7 @@ mod new_step_field_tests {
                     model: String::new(),
                     model_label: String::new(),
                     cost: 0,
+                    reason: String::new(),
                 }],
             );
         }
@@ -4879,6 +5161,43 @@ mod new_step_field_tests {
         assert!(new.top() < old.top(), "newest first: {new:?} {old:?}");
         let meta = format!("{} · Damien · Claude Code · opus", crate::auto::local_day(20 * day));
         h.get_by_label(&meta);
+    }
+
+    /// A state of play written in sections reads in three lines, the rest behind « Voir
+    /// plus »; unfolded, the whole text, and « Réduire » folds it back.
+    #[test]
+    fn the_state_of_play_reads_in_three_lines_then_see_more() {
+        let mut h = harness(|ui, cx| {
+            summary_card(ui, cx, 120.0, 0.0);
+        });
+        h.state_mut().pr.summary = crate::project::summary_from_parts(
+            &["Modèle prêt".into(), "Tests écrits".into()],
+            &["Calibrage".into()],
+            &[],
+            "",
+        );
+        h.run();
+        h.get_by_label("Fait");
+        h.get_by_label("Modèle prêt");
+        h.get_by_label_contains("+1");
+        h.get_by_label("Calibrage");
+        h.get_by_label("Bloquant");
+        assert!(
+            h.query_by_label("Tests écrits").is_none(),
+            "folded: first item only"
+        );
+        h.get_by_label_contains("Voir plus").click();
+        h.run();
+        h.get_by_label("Tests écrits");
+        h.get_by_label_contains("Réduire").click();
+        h.run();
+        assert!(h.query_by_label("Tests écrits").is_none());
+        // Everything in the three lines: no « Voir plus ».
+        h.state_mut().pr.summary =
+            "### Fait\n- A\n\n### En cours\n- B\n\n### Bloquants\n- Aucun.".into();
+        h.run();
+        h.get_by_label("Aucun.");
+        assert!(h.query_by_label_contains("Voir plus").is_none());
     }
 
     /// A task too long for its line: hovering shows all of it, a click opens its details,
@@ -4967,21 +5286,39 @@ mod new_step_field_tests {
         // Open ones by default.
         h.get_by_label("Écrire");
         assert!(h.query_by_label("Publier").is_none());
+        // One « Filtrer » button: the filters are in its menu, not on the card.
+        assert!(h.query_by_label("Terminées 1").is_none());
+        assert!(h.query_by_label("Effacer").is_none());
+        h.get_by_label("Filtrer").click();
+        h.run();
         h.get_by_label("Terminées 1").click();
         h.run();
+        // Chosen, the menu closes and the button names the filter.
+        assert!(h.query_by_label("Toutes 3").is_none());
+        use egui_kittest::kittest::NodeT;
+        assert_eq!(
+            h.get_by_label("Filtrer").accesskit_node().value().as_deref(),
+            Some("Terminées")
+        );
         h.get_by_label("Publier");
         assert!(h.query_by_label("Écrire").is_none());
+        h.get_by_label("Filtrer").click();
+        h.run();
         h.get_by_label("Toutes 3").click();
         h.run();
-        // The search narrows it down.
-        h.ctx.memory_mut(|m| m.request_focus(tasks::search_id("p1")));
+        // The search, at the top of the same menu, takes the keys as it opens.
+        h.get_by_label("Filtrer").click();
         h.run();
+        assert!(h.ctx.memory(|m| m.has_focus(tasks::search_id("p1"))));
         type_text(&mut h, "test");
         h.run();
         assert!(h.query_by_label("Écrire").is_none());
         h.get_by_label("Tester");
+        // « Effacer » comes back to the open tasks, without search.
         h.get_by_label("Effacer").click();
         h.run();
+        assert!(h.get_by_label("Filtrer").accesskit_node().value().is_none());
+        assert!(h.query_by_label("Publier").is_none());
         // Two ticked: a high priority for both.
         let id = |h: &Harness<S>, s: &str| h.state().pr.steps.iter().position(|x| x.id == s).unwrap();
         let (ia, ib) = (id(&h, &a), id(&h, &b));
@@ -5119,6 +5456,32 @@ mod new_step_field_tests {
             .set_step_status(&id, crate::project::StepStatus::Done);
         h.run();
         assert!(h.query_by_label("Lancer").is_none(), "finished");
+    }
+
+    /// A task's row ends with its AI's pill, then the avatar of the person responsible at
+    /// the far right (before « Lancer »); its other tags are quiet text in between.
+    #[test]
+    fn a_task_row_ends_with_its_ai_then_its_person() {
+        let mut h = harness(|ui, cx| {
+            // The person's own task: its AI shows.
+            cx.team.me = "b".into();
+            steps_card(ui, cx, 0.0);
+        });
+        let pr = &mut h.state_mut().pr;
+        pr.folder = "/tmp/projet".into();
+        let id = pr.add_step("Relire", "moi");
+        pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
+        pr.steps[0].assignee = "b".into();
+        pr.steps[0].priority = crate::project::StepPriority::High;
+        h.run();
+        let ai = h.get_by_label("Confiée à Codex").rect();
+        let face = h.get_by_label_contains("Responsable :").rect();
+        let high = h.get_by_label("↑").rect();
+        let title = h.get_by_label("Relire").rect();
+        assert!(title.right() <= high.left(), "the title first");
+        assert!(high.right() <= ai.left(), "then the quiet tags");
+        assert!(ai.right() <= face.left(), "the avatar last");
+        assert!(face.right() <= h.get_by_label("Lancer avec mon IA").rect().left());
     }
 
     /// A step the person is responsible for offers « Lancer avec mon IA », with or without
@@ -5926,7 +6289,7 @@ fn ai_steps(
 fn new_session_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 {
     let (page_id, pr, t) = (cx.page_id, &*cx.pr, cx.t);
     card_or_bare(ui, t, extra, bare, |ui| {
-        card_title(ui, crate::tr!("NOUVELLE SESSION", "NEW SESSION"), "", t);
+        card_title(ui, crate::tr!("Nouvelle session", "New session"), "", t);
         {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -6110,7 +6473,7 @@ fn sessions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 
         let n = live.len() + others.len();
         card_title(
             ui,
-            crate::tr!("SESSIONS IA", "AI SESSIONS"),
+            crate::tr!("Sessions IA", "AI sessions"),
             &if n > 0 { n.to_string() } else { String::new() },
             t,
         );
@@ -6583,7 +6946,7 @@ fn pages_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     card(ui, t, extra, |ui| {
         card_title(
             ui,
-            "PAGES",
+            "Pages",
             &if pages.is_empty() {
                 String::new()
             } else {
@@ -6735,7 +7098,7 @@ pub(super) fn folder_view(
         };
         card_title(
             ui,
-            crate::tr!("CONTENU", "CONTENTS"),
+            crate::tr!("Contenu", "Contents"),
             &crate::trf!(
                 "{files} fichier{s}",
                 "{files} file{s}",
@@ -7284,7 +7647,7 @@ fn review_card(ui: &mut egui::Ui, cx: &mut Cx) {
             .as_ref()
             .map(|r| format!("{} · {}", r.by, relative_time(r.at)))
             .unwrap_or_default();
-        card_title(ui, crate::tr!("REGARD EXTÉRIEUR", "OUTSIDE VIEW"), &by, t);
+        card_title(ui, crate::tr!("Regard extérieur", "Outside view"), &by, t);
         let ask = |ui: &mut egui::Ui, label: &str| {
             let folder = pr.folder.trim().to_string();
             let ok = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();
