@@ -104,7 +104,8 @@ impl NotesApp {
         self.dirty_since.get_or_insert_with(Instant::now);
     }
 
-    fn push_toast(&mut self, text: String, error: bool) {
+    /// A popup only: nothing goes to the inbox, nothing is to save.
+    pub(super) fn push_toast(&mut self, text: String, error: bool) {
         if text.trim().is_empty() {
             return;
         }

@@ -344,6 +344,7 @@ impl NotesApp {
         if app.ws.sort_reports_by_project() > 0 {
             app.dirty_since = Some(Instant::now());
         }
+        app.warn_newer_data();
         if let Some(e) = crate::data_folder::launch_failure() {
             app.fail(crate::trf!(
                 "Le dossier des données n'a pas changé : {e}",
@@ -642,6 +643,11 @@ impl NotesApp {
         // person's and aren't merged; the pages open here replace the file.
         if let Some(disk) = disk.filter(|d| !d.stand_in) {
             crate::collab::merge(&mut self.ws, &disk);
+            // Written meanwhile by a newer Orchestra: say so, and keep saying it.
+            if disk.newer_format() && !self.ws.newer_format() {
+                self.ws.data_format = disk.data_format;
+                self.warn_newer_data();
+            }
             for m in &disk.inbox {
                 match self.ws.inbox.iter_mut().find(|x| x.id == m.id) {
                     // An AI received the answer (written on disk by the MCP server).
@@ -685,7 +691,12 @@ impl NotesApp {
                 ));
                 return;
             }
+            // Newly written by a newer Orchestra: said once; the sidebar card stays.
+            let newer = disk.newer_format() && !self.ws.newer_format();
             self.ws = disk;
+            if newer {
+                self.warn_newer_data();
+            }
             self.take_snapshot();
             if let Some(c) = &self.current
                 && self.ws.page(c).is_none()

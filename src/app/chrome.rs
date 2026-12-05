@@ -707,6 +707,7 @@ impl NotesApp {
                 self.view = View::Trash;
             }
             self.usage_widget(ui, &t);
+            self.newer_data_card(ui, &t);
             self.update_card(ui, &t);
         });
         let h = bottom.response.rect.height();

@@ -1496,6 +1496,12 @@ pub fn same_open_question<'a>(
 const QUESTIONS_SHOWN: usize = 15;
 
 impl Workspace {
+    /// The file was written by a newer Orchestra, whose data format this one doesn't know:
+    /// what it added may be misread or left out here.
+    pub fn newer_format(&self) -> bool {
+        self.data_format > DATA_FORMAT
+    }
+
     pub fn unread(&self) -> usize {
         self.inbox.iter().filter(|m| !m.read).count()
     }

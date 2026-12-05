@@ -447,6 +447,7 @@ impl NotesApp {
         ws.whole_shared = space::current().server().is_some();
         crate::collab::give_documents(&mut ws, None, true);
         self.ws = ws;
+        self.warn_newer_data();
         self.known_mtime = store::modified(&path);
         spaces.active = id.to_string();
         if let Err(e) = space::save(&spaces) {
