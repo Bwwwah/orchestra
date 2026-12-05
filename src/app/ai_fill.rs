@@ -396,6 +396,9 @@ impl NotesApp {
                     let (prefer, use_model) = self.ws.settings.task_route(AiTask::Steps, prefer);
                     let known = self.known_of(&page_id);
                     let agents = self.plan_agents(&page_id);
+                    // What the calibration and the real sessions measured, to choose from.
+                    let track =
+                        crate::calib::Track::new(&self.ws.calibration, &self.ws.step_results);
                     let slot = spawn(ctx, move || {
                         let model = if use_model { OpenAi::chosen(&choice) } else { None };
                         let steps = crate::sync::ask_plan(
@@ -411,7 +414,7 @@ impl NotesApp {
                             .into_iter()
                             .map(|a| (a, crate::catalog::available(a)))
                             .collect();
-                        Ok(crate::maestro::assign(steps, &lists))
+                        Ok(crate::maestro::assign(steps, &lists, &track))
                     });
                     self.ai.plans.remove(&page_id);
                     self.ai.plannings.insert(page_id, slot);

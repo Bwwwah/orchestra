@@ -455,7 +455,6 @@ fn weight(r: &StepResult, versions: &[(&str, u64)]) -> f32 {
 /// The success rates per AI, model and difficulty, from the steps of the real sessions in
 /// `log`, the results of a model's earlier versions counting less (`weight`): in the order of
 /// `Agent::ALL`, then by model, then from light to high.
-#[allow(dead_code)] // read by the calibration table and the maestro's choice, to come
 pub fn rates(log: &[StepResult]) -> Vec<Rate> {
     let mut known: Vec<(Agent, &str, Vec<(&str, u64)>)> = vec![];
     let mut out: Vec<Rate> = vec![];
@@ -487,6 +486,94 @@ pub fn rates(log: &[StepResult]) -> Vec<Rate> {
     let rank = |a: Agent| Agent::ALL.iter().position(|x| *x == a);
     out.sort_by(|a, b| (rank(a.agent), &a.model, a.tier).cmp(&(rank(b.agent), &b.model, b.tier)));
     out
+}
+
+/// What is known of how one AI with one model does work of one difficulty: the exercises of
+/// its latest calibration and the steps of the real sessions, together (`Track::record`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Record {
+    /// Exercises of that difficulty in its latest calibration (current set), and those passed.
+    pub exercises: u32,
+    pub passed: u32,
+    /// Steps of that difficulty in the real sessions that came to an end, and those that
+    /// succeeded (`Rate::tried`, `Rate::succeeded`).
+    pub steps: u32,
+    pub succeeded: u32,
+    /// The same, each step weighed by how recent its model's version is: (tried, succeeded).
+    weighed: (f32, f32),
+}
+
+impl Record {
+    /// How many results it rests on.
+    pub fn seen(&self) -> u32 {
+        self.exercises + self.steps
+    }
+
+    /// Its share of exercises passed and steps succeeded together (0 to 1), the steps of
+    /// earlier versions counting less. None: nothing measured.
+    pub fn success(&self) -> Option<f32> {
+        let total = self.exercises as f32 + self.weighed.0;
+        (total > 0.0).then(|| (self.passed as f32 + self.weighed.1) / total)
+    }
+}
+
+/// The measures the maestro chooses from: the latest calibration of each AI and model, and
+/// the success rates of the real sessions.
+#[derive(Clone, Debug, Default)]
+pub struct Track {
+    /// The exercises of each AI and model's latest calibration, current set only.
+    exercises: Vec<Measure>,
+    rates: Vec<Rate>,
+}
+
+impl Track {
+    pub fn new(calibration: &[Measure], results: &[StepResult]) -> Self {
+        let mut latest: Vec<(Agent, &str, &str)> = vec![];
+        for m in calibration.iter().rev() {
+            if !latest.iter().any(|(a, model, _)| *a == m.agent && *model == m.model) {
+                latest.push((m.agent, &m.model, &m.run));
+            }
+        }
+        let exercises = calibration
+            .iter()
+            .filter(|m| {
+                m.version == exercises::VERSION
+                    // Cut off by the person or a spent subscription: says nothing.
+                    && (m.passed || m.outcome != Outcome::Interrupted)
+                    && latest
+                        .iter()
+                        .any(|(a, model, run)| *a == m.agent && *model == m.model && *run == m.run)
+            })
+            .cloned()
+            .collect();
+        Track {
+            exercises,
+            rates: rates(results),
+        }
+    }
+
+    /// What is known of `agent` with `model` (empty: its default) on work of `tier`.
+    pub fn record(&self, agent: Agent, model: &str, tier: Tier) -> Record {
+        let mut r = Record::default();
+        for m in self
+            .exercises
+            .iter()
+            .filter(|m| m.agent == agent && m.model == model && m.tier == tier)
+        {
+            r.exercises += 1;
+            r.passed += m.passed as u32;
+        }
+        if let Some(rate) = self
+            .rates
+            .iter()
+            .find(|x| x.agent == agent && x.model == model && x.tier == tier)
+        {
+            r.steps = rate.tried;
+            r.succeeded = rate.succeeded;
+            r.weighed = (rate.weighed[0], rate.weighed[1]);
+        }
+        r
+    }
 }
 
 /// One AI with one model to give the exercises to (« Calibrer mes IA »).

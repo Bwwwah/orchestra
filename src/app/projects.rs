@@ -2213,12 +2213,15 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
                         )
                         .wrap(),
                     );
-                    ui.add(
+                    let line = ui.add(
                         egui::Label::new(
                             RichText::new(plan_step_line(s)).size(12.0).color(t.tertiary),
                         )
                         .wrap(),
                     );
+                    if !s.reason.is_empty() {
+                        line.on_hover_text(&s.reason);
+                    }
                     ui.add_space(4.0);
                 }
                 let (sum, unknown) = crate::maestro::total(plan);
@@ -4697,6 +4700,7 @@ mod new_step_field_tests {
             model: model.into(),
             model_label: model.into(),
             cost,
+            reason: String::new(),
         };
         h.state_mut().ai.plans.insert(
             "p1".into(),
@@ -4749,6 +4753,7 @@ mod new_step_field_tests {
                 model: "claude-sonnet-5-5".into(),
                 model_label: "Sonnet 5.5".into(),
                 cost: 1_200_000,
+                reason: String::new(),
             },
             PlanStep {
                 title: "Export : ajouter le CSV".into(),
@@ -4757,6 +4762,7 @@ mod new_step_field_tests {
                 model: String::new(),
                 model_label: String::new(),
                 cost: 0,
+                reason: String::new(),
             },
         ];
         {
@@ -4833,6 +4839,7 @@ mod new_step_field_tests {
                     model: String::new(),
                     model_label: String::new(),
                     cost: 0,
+                    reason: String::new(),
                 }],
             );
         }
