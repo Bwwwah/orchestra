@@ -137,13 +137,14 @@ impl NotesApp {
                     }
                 },
             );
-            for target in &targets {
-                ui.label(
-                    RichText::new(format!("• {}", target.name()))
-                        .size(12.5)
-                        .color(t.secondary),
-                );
+            let (lines, total) = estimate_lines(&targets, &self.ws.calibration);
+            for line in lines {
+                ui.label(RichText::new(line).size(12.5).color(t.secondary));
             }
+            ui.label(RichText::new(total).size(12.5).color(t.text)).on_hover_text(crate::tr!(
+                "Au prix des API : ce qu'a coûté la dernière calibration de chaque exercice, sinon une session typique de sa difficulté. Un ordre de grandeur, pas une facture. Avec un abonnement, cela se décompte de ses limites ; la part de la fenêtre de 5 h n'est donnée que si une calibration précédente l'a mesurée.",
+                "At API prices: what each exercise's last calibration cost, else a typical session of its difficulty. A rough figure, not a bill. With a subscription, it counts against its limits; the share of the 5-hour window is given only when an earlier calibration measured it."
+            ));
             match go {
                 Some(true) => {
                     self.orch.calib.confirm = None;
@@ -187,6 +188,21 @@ impl NotesApp {
         for line in calibration_lines(&self.ws.calibration) {
             ui.label(RichText::new(line).size(12.5).color(t.secondary));
         }
+    }
+
+    /// `ORCHESTRA_DEMO=calibrate`: the confirmation before calibrating, with made-up AIs and
+    /// models (none needs to be plugged in).
+    pub(in crate::app) fn demo_calibration(&mut self) {
+        let target = |agent: Agent, model: &str, label: &str| Target {
+            agent,
+            model: model.into(),
+            label: label.into(),
+        };
+        self.orch.calib.confirm = Some(vec![
+            target(Agent::ClaudeCode, "claude-sonnet-5-5", "Claude Sonnet"),
+            target(Agent::ClaudeCode, "claude-haiku-5-5", "Claude Haiku"),
+            target(Agent::Vibe, "", ""),
+        ]);
     }
 
     /// What « Calibrer mes IA » would calibrate, or why it can't.
@@ -484,6 +500,60 @@ fn check_all(
     Ok(out)
 }
 
+/// Before starting: one line per AI and model with what it would cost (« • Claude Code ·
+/// Claude Sonnet : ≈ $1,20 · ≈ 12 % de la fenêtre de 5 h »), and the total.
+fn estimate_lines(targets: &[Target], log: &[Measure]) -> (Vec<String>, String) {
+    let mut sum = 0;
+    let mut unknown = false;
+    let mut lines = vec![];
+    for target in targets {
+        let e = calib::estimate(target, log);
+        sum += e.cost_micro;
+        unknown |= e.cost_micro == 0;
+        let mut parts = vec![if e.cost_micro == 0 {
+            crate::tr!("coût inconnu", "cost unknown").to_string()
+        } else {
+            format!("≈ {}", crate::pricing::dollars(e.cost_micro))
+        }];
+        if let Some(p) = e.pct {
+            parts.push(crate::trf!(
+                "≈ {} % de la fenêtre de 5 h",
+                "≈ {}% of the 5-hour window",
+                p.round().max(1.0) as u32
+            ));
+        }
+        if e.measured > 0 {
+            parts.push(
+                crate::tr!(
+                    "d'après la dernière calibration",
+                    "from the last calibration"
+                )
+                .into(),
+            );
+        }
+        lines.push(crate::trf!(
+            "• {} : {}",
+            "• {}: {}",
+            target.name(),
+            parts.join(" · ")
+        ));
+    }
+    let total = match (sum, unknown) {
+        (0, _) => crate::tr!("Coût estimé : inconnu", "Estimated cost: unknown").to_string(),
+        (s, false) => crate::trf!(
+            "Coût estimé : ≈ {}",
+            "Estimated cost: ≈ {}",
+            crate::pricing::dollars(s)
+        ),
+        (s, true) => crate::trf!(
+            "Coût estimé : ≈ {} sans les modèles par défaut",
+            "Estimated cost: ≈ {} without the default models",
+            crate::pricing::dollars(s)
+        ),
+    };
+    (lines, total)
+}
+
 /// One line per AI and model of the latest calibration of each: « Claude Code · sonnet :
 /// 5 exercices réussis sur 6 ».
 fn calibration_lines(log: &[Measure]) -> Vec<String> {
@@ -562,5 +632,44 @@ mod tests {
             "{lines:?}"
         );
         assert!(calibration_lines(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_estimate_before_starting_has_a_line_per_ai_and_a_total() {
+        let sonnet = Target {
+            agent: Agent::ClaudeCode,
+            model: "claude-sonnet-5-5".into(),
+            label: "Sonnet".into(),
+        };
+        let (lines, total) = estimate_lines(std::slice::from_ref(&sonnet), &[]);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].contains("Sonnet") && lines[0].contains("≈ $"),
+            "{lines:?}"
+        );
+        assert!(
+            total.contains("≈ $") && !total.contains("défaut"),
+            "{total}"
+        );
+        // An AI's default model has no known price: the total says it leaves it out.
+        let default = Target {
+            agent: Agent::Codex,
+            model: String::new(),
+            label: String::new(),
+        };
+        let (lines, total) = estimate_lines(&[sonnet, default.clone()], &[]);
+        assert!(
+            lines[1].contains("inconnu") || lines[1].contains("unknown"),
+            "{lines:?}"
+        );
+        assert!(
+            total.contains("défaut") || total.contains("default"),
+            "{total}"
+        );
+        let (_, total) = estimate_lines(&[default], &[]);
+        assert!(
+            total.contains("inconnu") || total.contains("unknown"),
+            "{total}"
+        );
     }
 }

@@ -557,9 +557,19 @@ pub fn is_calibration(folder: &str) -> bool {
 pub fn slug(text: &str) -> String {
     let s: String = text
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect();
-    let s = s.split('-').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
+    let s = s
+        .split('-')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
     if s.is_empty() { "default".into() } else { s }
 }
 
@@ -599,6 +609,60 @@ pub struct Measure {
     pub cost_micro: u64,
 }
 
+/// What calibrating one AI and model would take, before it starts (`estimate`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Estimate {
+    /// At API prices, in micro-dollars. 0: unknown (an AI's default model, never measured).
+    pub cost_micro: u64,
+    /// Its share of the subscription's 5-hour window, in percentage points, as an earlier
+    /// calibration measured it. None: never measured.
+    pub pct: Option<f32>,
+    /// How many exercises' figures come from an earlier calibration of this AI and model; the
+    /// others are those of a typical session of their difficulty (`maestro::typical`).
+    pub measured: usize,
+}
+
+/// What giving all the exercises to `target` would take: for each exercise, what it took
+/// this AI and model the last time it did it (same version of the set), else a typical
+/// session of its difficulty at the model's API price. The window share, only measured: the
+/// average of the exercises measured, for all of them.
+pub fn estimate(target: &Target, log: &[Measure]) -> Estimate {
+    let mut out = Estimate::default();
+    let mut pcts = vec![];
+    let mut unknown = false;
+    for ex in &exercises::EXERCISES {
+        let last = log.iter().rev().find(|m| {
+            m.agent == target.agent
+                && m.model == target.model
+                && m.exercise == ex.id
+                && m.version == exercises::VERSION
+        });
+        if let Some(p) = last.and_then(|m| m.pct) {
+            pcts.push(p);
+        }
+        match last.filter(|m| m.cost_micro > 0) {
+            Some(m) => {
+                out.cost_micro += m.cost_micro;
+                out.measured += 1;
+            }
+            // The default model's price isn't known here.
+            None if target.model.is_empty() => unknown = true,
+            None => {
+                out.cost_micro +=
+                    crate::pricing::cost_micro(&target.model, crate::maestro::typical(ex.tier))
+            }
+        }
+    }
+    if unknown {
+        out.cost_micro = 0;
+    }
+    if !pcts.is_empty() {
+        let mean = pcts.iter().sum::<f32>() / pcts.len() as f32;
+        out.pct = Some(mean * exercises::EXERCISES.len() as f32);
+    }
+    out
+}
+
 /// Add `new` to `log`, keeping only the `KEPT` latest.
 pub fn keep(log: &mut Vec<Measure>, new: Vec<Measure>) {
     log.extend(new);
@@ -622,11 +686,14 @@ mod tests {
             tier: Tier::Mid,
             cost_cents: 0,
         };
-        let got = targets(&[Agent::ClaudeCode, Agent::Vibe, Agent::Codex], |a| match a {
-            Agent::ClaudeCode => vec![model("opus", false), model("sonnet", false)],
-            Agent::Codex => vec![model("gpt-5", true)],
-            _ => vec![],
-        });
+        let got = targets(
+            &[Agent::ClaudeCode, Agent::Vibe, Agent::Codex],
+            |a| match a {
+                Agent::ClaudeCode => vec![model("opus", false), model("sonnet", false)],
+                Agent::Codex => vec![model("gpt-5", true)],
+                _ => vec![],
+            },
+        );
         let keys: Vec<(Agent, &str)> = got.iter().map(|t| (t.agent, t.model.as_str())).collect();
         assert_eq!(
             keys,
@@ -637,7 +704,10 @@ mod tests {
                 (Agent::Codex, ""),
             ]
         );
-        assert_eq!(got[1].name(), format!("{} · SONNET", Agent::ClaudeCode.label()));
+        assert_eq!(
+            got[1].name(),
+            format!("{} · SONNET", Agent::ClaudeCode.label())
+        );
         assert!(got[2].name().starts_with(Agent::Vibe.label()));
         assert!(targets(&[], |_| vec![]).is_empty());
     }
@@ -648,7 +718,10 @@ mod tests {
         assert!(is_calibration(&dir.display().to_string()));
         assert!(!is_calibration(""));
         assert!(!is_calibration("/Users/moi/Code/projet"));
-        assert_eq!(slug("Claude Code · gpt-5.2 Codex"), "claude-code-gpt-5-2-codex");
+        assert_eq!(
+            slug("Claude Code · gpt-5.2 Codex"),
+            "claude-code-gpt-5-2-codex"
+        );
         assert_eq!(slug(""), "default");
     }
 
@@ -678,6 +751,79 @@ mod tests {
         keep(&mut log, (0..KEPT + 3).map(m).collect());
         assert_eq!(log.len(), KEPT);
         assert_eq!(log[0].at, 3);
+    }
+
+    #[test]
+    fn the_cost_before_calibrating_uses_the_last_measures_else_typical_sessions() {
+        let sonnet = Target {
+            agent: Agent::ClaudeCode,
+            model: "claude-sonnet-5-5".into(),
+            label: "Sonnet".into(),
+        };
+        let typical: u64 = exercises::EXERCISES
+            .iter()
+            .map(|ex| crate::pricing::cost_micro(&sonnet.model, crate::maestro::typical(ex.tier)))
+            .sum();
+        // Never calibrated: typical sessions at the model's price, no window share.
+        let e = estimate(&sonnet, &[]);
+        assert_eq!(
+            e,
+            Estimate {
+                cost_micro: typical,
+                pct: None,
+                measured: 0
+            }
+        );
+        // Measured once for two exercises: their figures replace the typical ones.
+        let measure = |ex: &exercises::Exercise, version: u32, cost: u64, pct: f32| Measure {
+            at: 1,
+            run: "r".into(),
+            agent: Agent::ClaudeCode,
+            model: sonnet.model.clone(),
+            served: String::new(),
+            exercise: ex.id.into(),
+            version,
+            tier: ex.tier,
+            outcome: Outcome::Done,
+            passed: true,
+            late: false,
+            ms: 0,
+            tokens: 0,
+            pct: Some(pct),
+            cost_micro: cost,
+        };
+        let [a, b, ..] = &exercises::EXERCISES;
+        let typical_of = |ex: &exercises::Exercise| {
+            crate::pricing::cost_micro(&sonnet.model, crate::maestro::typical(ex.tier))
+        };
+        let log = vec![
+            measure(a, exercises::VERSION, 900_000, 9.0),
+            measure(a, exercises::VERSION, 100_000, 1.0),
+            measure(b, exercises::VERSION, 300_000, 3.0),
+            // Another version of the set of exercises doesn't count.
+            measure(b, exercises::VERSION + 1, 5, 50.0),
+        ];
+        let e = estimate(&sonnet, &log);
+        assert_eq!(e.measured, 2);
+        assert_eq!(
+            e.cost_micro,
+            typical - typical_of(a) - typical_of(b) + 400_000
+        );
+        // The latest of each: (1 + 3) / 2, for six exercises.
+        assert_eq!(e.pct, Some(12.0));
+        // Another model's measures don't count.
+        let opus = Target {
+            model: "claude-opus-5-5".into(),
+            ..sonnet.clone()
+        };
+        assert_eq!(estimate(&opus, &log).measured, 0);
+        // The default model, never measured: its price is unknown.
+        let default = Target {
+            model: String::new(),
+            label: String::new(),
+            ..sonnet
+        };
+        assert_eq!(estimate(&default, &[]).cost_micro, 0);
     }
 
     fn snapshot(p: &Project) -> Vec<(String, bool)> {

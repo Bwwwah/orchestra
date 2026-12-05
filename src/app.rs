@@ -408,6 +408,11 @@ impl NotesApp {
                 "settings" => app.settings_tab = Some(SettingsTab::Preferences),
                 "sidebar-settings" => app.settings_tab = Some(SettingsTab::Sidebar),
                 "ai" => app.settings_tab = Some(SettingsTab::Ai),
+                // The confirmation of « Calibrer mes IA », with its estimated cost.
+                "calibrate" => {
+                    app.settings_tab = Some(SettingsTab::Ai);
+                    app.demo_calibration();
+                }
                 "collab" => app.settings_tab = Some(SettingsTab::Collab),
                 "projects" => app.view = View::Projects,
                 "orchestra" => app.view = View::Orchestra,
