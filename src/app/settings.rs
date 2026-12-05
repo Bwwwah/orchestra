@@ -502,6 +502,63 @@ fn unplug_consequences(replug_at_start: bool) -> [&'static str; 4] {
     ]
 }
 
+/// A saved copy of workspace.json as the restore list shows it: what it is and when, then
+/// its pages or why it can't be restored.
+fn saved_copy_label(c: &store::SavedCopy) -> (String, String) {
+    let local = c.at as i64 + crate::auto::local_offset_ms();
+    let date = super::ai_ui::date_label(local.div_euclid(86_400_000));
+    let minutes = local.rem_euclid(86_400_000) / 60_000;
+    let hm = format!("{:02}:{:02}", minutes / 60, minutes % 60);
+    let title = match &c.kind {
+        // The day of its name, whatever the file's time.
+        store::SavedKind::Daily(day) => {
+            let date =
+                crate::auto::day_index(day).map_or_else(|| day.clone(), super::ai_ui::date_label);
+            crate::trf!("Sauvegarde du {date}", "Backup of {date}")
+        }
+        store::SavedKind::Unreadable(_) => crate::trf!(
+            "Mise de côté le {date} à {hm}, quand le fichier était illisible",
+            "Kept aside on {date} at {hm}, when the file couldn't be read"
+        ),
+        store::SavedKind::BeforeRestore(_) => crate::trf!(
+            "État d'avant la restauration du {date} à {hm}",
+            "State before the restoration of {date} at {hm}"
+        ),
+    };
+    let desc = match &c.pages {
+        Ok(0) => crate::tr!("Aucune page", "No pages").to_string(),
+        Ok(1) => crate::tr!("1 page", "1 page").to_string(),
+        Ok(n) => crate::trf!("{n} pages", "{n} pages"),
+        Err(e) => crate::trf!(
+            "Illisible, elle ne peut pas être restaurée : {e}",
+            "Unreadable, it can't be restored: {e}"
+        ),
+    };
+    (title, desc)
+}
+
+/// What restoring a copy does, told before the confirming click. `local`: the space is
+/// « Mon espace », whose file holds the person's settings too.
+fn restore_consequences(local: bool) -> [&'static str; 2] {
+    [
+        if local {
+            crate::tr!(
+                "Les pages, les projets et les réglages redeviennent ceux de cette copie : ce qui a changé depuis disparaît de l'app.",
+                "The pages, projects and settings go back to this copy's: what changed since disappears from the app."
+            )
+        } else {
+            crate::tr!(
+                "Les pages et les projets de cet espace redeviennent ceux de cette copie : ce qui a changé depuis disparaît de l'app. Vos réglages restent.",
+                "This space's pages and projects go back to this copy's: what changed since disappears from the app. Your settings stay."
+            )
+        },
+        crate::tr!(
+            "L'état actuel est d'abord mis de côté dans le dossier recuperation. Il apparaît ensuite dans cette liste, pour revenir en arrière.",
+            "The current state is first kept aside in the recuperation folder. It then shows in this list, to go back."
+        ),
+    ]
+}
+
 fn cancel_button(ui: &mut egui::Ui, t: &Tone, l: &Look) -> bool {
     let cancel = crate::tr!("Annuler", "Cancel");
     let r = button(ui, cancel, t, l);
@@ -629,6 +686,7 @@ impl NotesApp {
         // Leaving the danger zone's page disarms what waited for a confirmation.
         if self.settings_tab != Some(SettingsTab::General) {
             self.danger_armed = None;
+            self.saved_copies = None;
         }
         let Some(tab) = self.settings_tab else { return };
         let dark = ctx.global_style().visuals.dark_mode;
@@ -1230,12 +1288,177 @@ impl NotesApp {
                 }
             },
         );
+        self.restore_rows(ui, t, l);
         self.data_folder_choice(ui, t, l);
         self.update_settings(ui, t, l);
         self.third_party(ui, t, l);
         danger_zone(ui, t, |ui| {
             self.delete_space_rows(ui, t, l);
             self.uninstall_row(ui, t, l);
+        });
+    }
+
+    /// « Sauvegardes »: puts a daily backup, or a copy set aside, in place of the space's
+    /// workspace.json once confirmed. The file as it was is kept aside first and shows in
+    /// the same list, so a restoration can be undone. Not in a team space, whose common
+    /// copy is the server's: a restored file would only be merged back into it.
+    fn restore_rows(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        let team = crate::space::current().server().is_some();
+        let open = self.saved_copies.is_some();
+        let desc = if team {
+            crate::tr!(
+                "Dans un espace d'équipe, le serveur garde la copie commune : la restauration n'est pas proposée ici.",
+                "In a team space, the server keeps the common copy: restoring isn't offered here."
+            )
+        } else {
+            crate::tr!(
+                "Une copie par jour des 7 derniers jours d'utilisation, et celles mises de côté quand workspace.json était illisible ou avant une restauration.",
+                "One copy a day for the last 7 days of use, and those kept aside when workspace.json couldn't be read or before a restoration."
+            )
+        };
+        row(ui, crate::tr!("Sauvegardes", "Backups"), desc, t, |ui| {
+            if team {
+                return;
+            }
+            let label = if open {
+                crate::tr!("Fermer", "Close")
+            } else {
+                crate::tr!("Restaurer…", "Restore…")
+            };
+            if button(ui, label, t, l).clicked() {
+                self.saved_copies = if open {
+                    None
+                } else {
+                    Some(store::saved_copies(&store::workspace_path()))
+                };
+            }
+        });
+        let Some(copies) = self.saved_copies.clone() else {
+            if self
+                .danger_armed
+                .as_deref()
+                .is_some_and(|k| k.starts_with("restore:"))
+            {
+                self.danger_armed = None;
+            }
+            return;
+        };
+        if copies.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(crate::tr!(
+                        "Aucune copie pour l'instant : une sauvegarde est faite chaque jour où Orchestra est utilisé.",
+                        "No copy yet: a backup is made each day Orchestra is used."
+                    ))
+                    .size(13.0)
+                    .color(t.secondary),
+                )
+                .wrap(),
+            );
+            return;
+        }
+        let local = store::space_id() == crate::space::LOCAL;
+        let mut chosen = None;
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: 16,
+                ..Default::default()
+            })
+            .show(ui, |ui| {
+                for c in &copies {
+                    let key = format!("restore:{}", c.path.display());
+                    let armed = self.danger_armed.as_deref() == Some(key.as_str());
+                    let (title, desc) = saved_copy_label(c);
+                    row(ui, &title, &desc, t, |ui| {
+                        if c.pages.is_ok()
+                            && !armed
+                            && button(ui, crate::tr!("Restaurer…", "Restore…"), t, l).clicked()
+                        {
+                            self.danger_armed = Some(key.clone());
+                        }
+                    });
+                    if !armed {
+                        continue;
+                    }
+                    for line in restore_consequences(local) {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("• {line}")).size(13.0).color(t.text),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(4.0);
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let confirm = crate::tr!(
+                            "Confirmer : restaurer cette copie",
+                            "Confirm: restore this copy"
+                        );
+                        if danger_button(ui, confirm, t).clicked() {
+                            chosen = Some(c.path.clone());
+                        }
+                        if cancel_button(ui, t, l) {
+                            self.danger_armed = None;
+                        }
+                    });
+                    ui.add_space(8.0);
+                }
+            });
+        if let Some(from) = chosen {
+            self.danger_armed = None;
+            self.restore_copy(&from);
+        }
+    }
+
+    /// Puts the copy at `from` in place of the space's workspace.json (see `restore_rows`),
+    /// then shows it. The changes not saved yet are saved first, so that the copy kept
+    /// aside holds them. Away from « Mon espace », the person's own settings stay.
+    fn restore_copy(&mut self, from: &std::path::Path) {
+        self.detect_changes();
+        self.history.flush(&crate::history::dir(), &self.ws);
+        if self.dirty_since.is_some() {
+            self.save_now();
+        }
+        let path = store::workspace_path();
+        let restored = {
+            let _lock = store::lock_workspace();
+            store::restore(&path, from)
+        };
+        let kept = match restored {
+            Ok(kept) => kept,
+            Err(e) => {
+                self.fail(crate::trf!(
+                    "Restauration impossible : {e}",
+                    "Couldn't restore: {e}"
+                ));
+                return;
+            }
+        };
+        let mut ws = store::load();
+        if store::space_id() != crate::space::LOCAL {
+            ws.settings = self.ws.settings.clone();
+        }
+        self.ws = ws;
+        self.known_mtime = store::modified(&path);
+        self.dirty_since = None;
+        self.take_snapshot();
+        if let Some(c) = &self.current
+            && self.ws.page(c).is_none()
+        {
+            self.current = None;
+        }
+        if self.ws.newer_format() {
+            self.warn_newer_data();
+        }
+        self.saved_copies = Some(store::saved_copies(&path));
+        self.ack(if kept.is_some() {
+            crate::tr!(
+                "Copie restaurée. L'état d'avant est en tête de la liste, pour revenir en arrière.",
+                "Copy restored. The state before is at the top of the list, to go back."
+            )
+        } else {
+            crate::tr!("Copie restaurée.", "Copy restored.")
         });
     }
 

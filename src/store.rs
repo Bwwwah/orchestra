@@ -343,39 +343,45 @@ fn tidy_old_copies(path: &Path, dir: &Path) {
 /// How long a copy of an unreadable workspace file is kept: 30 days.
 const KEEP_COPIES_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
+/// The mark of a copy set aside because the file couldn't be read (`<name>.illisible-<ms>`).
+const UNREADABLE: &str = ".illisible-";
+
+/// The mark of the copy of the file kept just before a restoration replaced it
+/// (`<name>.avant-restauration-<ms>`, in the recovery folder too).
+const BEFORE_RESTORE: &str = ".avant-restauration-";
+
 /// Deletes the copies of the file at `path` (in its recovery folder, or still beside it)
 /// set aside more than 30 days before `now`, by the time in their name. The most recent
 /// copy always stays, however old; a copy whose name gives no time is left alone. Run at
-/// each read of the file, readable or not, so the copies go without anyone asking.
+/// each read of the file, readable or not, so the copies go without anyone asking. The
+/// copies kept before a restoration go the same way, the most recent of them staying too.
 fn prune_copies(path: &Path, now: u64) {
-    let beside = path
-        .parent()
-        .map(|p| copies_in(p, path))
-        .unwrap_or_default();
-    let mut copies: Vec<(u64, PathBuf)> = aside_copies(path)
-        .into_iter()
-        .chain(beside)
-        .filter_map(|p| Some((copy_time(&p)?, p)))
-        .collect();
-    copies.sort();
-    copies.pop();
-    for (time, p) in copies {
-        if now.saturating_sub(time) > KEEP_COPIES_MS
-            && fs::symlink_metadata(&p).is_ok_and(|m| m.is_file())
-        {
-            let _ = fs::remove_file(&p);
+    for mark in [UNREADABLE, BEFORE_RESTORE] {
+        let beside = path
+            .parent()
+            .map(|p| marked_copies_in(p, path, mark))
+            .unwrap_or_default();
+        let mut copies: Vec<(u64, PathBuf)> =
+            marked_copies_in(&path.with_file_name(RECOVERY_DIR), path, mark)
+                .into_iter()
+                .chain(beside)
+                .filter_map(|p| Some((marked_time(&p, mark)?, p)))
+                .collect();
+        copies.sort();
+        copies.pop();
+        for (time, p) in copies {
+            if now.saturating_sub(time) > KEEP_COPIES_MS
+                && fs::symlink_metadata(&p).is_ok_and(|m| m.is_file())
+            {
+                let _ = fs::remove_file(&p);
+            }
         }
     }
 }
 
-/// When the copy at `p` was set aside, in ms, from its name (`<name>.illisible-<ms>`).
-fn copy_time(p: &Path) -> Option<u64> {
-    p.file_name()?
-        .to_str()?
-        .rsplit_once(".illisible-")?
-        .1
-        .parse()
-        .ok()
+/// The time in ms in the name of the copy at `p` (`<name><mark><ms>`).
+fn marked_time(p: &Path, mark: &str) -> Option<u64> {
+    p.file_name()?.to_str()?.rsplit_once(mark)?.1.parse().ok()
 }
 
 /// The copies set aside from the unreadable file at `path`, in its recovery folder
@@ -386,10 +392,15 @@ fn aside_copies(path: &Path) -> Vec<PathBuf> {
 
 /// The copies of the file at `path` (`<name>.illisible-…`) found in folder `dir`, sorted.
 fn copies_in(dir: &Path, path: &Path) -> Vec<PathBuf> {
+    marked_copies_in(dir, path, UNREADABLE)
+}
+
+/// The copies of the file at `path` named `<name><mark>…` found in folder `dir`, sorted.
+fn marked_copies_in(dir: &Path, path: &Path, mark: &str) -> Vec<PathBuf> {
     let Some(name) = path.file_name() else {
         return Vec::new();
     };
-    let prefix = format!("{}.illisible-", name.to_string_lossy());
+    let prefix = format!("{}{mark}", name.to_string_lossy());
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -496,6 +507,120 @@ fn daily_backup(path: &Path, now: u64) {
             let _ = fs::remove_file(old);
         }
     }
+}
+
+/// What a saved copy of a workspace file is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavedKind {
+    /// A daily backup (`backups/`), with its day.
+    Daily(String),
+    /// A copy set aside because the file couldn't be read, with its time in ms.
+    Unreadable(u64),
+    /// The file as it was just before a restoration replaced it, with its time in ms.
+    BeforeRestore(u64),
+}
+
+/// A copy of a workspace file that can be put back in its place.
+#[derive(Clone, Debug)]
+pub struct SavedCopy {
+    pub path: PathBuf,
+    pub kind: SavedKind,
+    /// When it was written, in ms: the time in its name; for a backup, the file's time when
+    /// it falls on the day of its name, otherwise the start of that day.
+    pub at: u64,
+    /// Its pages outside the trash when it reads as a workspace, or why it doesn't.
+    pub pages: Result<usize, String>,
+}
+
+/// Every copy of the workspace file at `path` that can be restored, newest first: its
+/// daily backups, the copies set aside when it couldn't be read and those kept before a
+/// restoration. Each one is read, to tell its pages or why it can't be restored.
+pub fn saved_copies(path: &Path) -> Vec<SavedCopy> {
+    let modified_ms = |p: &Path| {
+        modified(p)
+            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64)
+    };
+    let rec = path.with_file_name(RECOVERY_DIR);
+    let mut found: Vec<(PathBuf, SavedKind, u64)> = backups(path)
+        .into_iter()
+        .map(|(day, p)| {
+            // The day of its name decides; the file's time only places it within that day
+            // (a backup copied by hand has the time of the copy).
+            let file = modified_ms(&p);
+            let at = if crate::auto::local_day(file) == day {
+                file
+            } else {
+                crate::auto::day_index(&day).map_or(0, |d| {
+                    (d * 86_400_000 - crate::auto::local_offset_ms()).max(0) as u64
+                })
+            };
+            (p, SavedKind::Daily(day), at)
+        })
+        .collect();
+    for (mark, kind) in [
+        (UNREADABLE, SavedKind::Unreadable as fn(u64) -> SavedKind),
+        (BEFORE_RESTORE, SavedKind::BeforeRestore),
+    ] {
+        for p in marked_copies_in(&rec, path, mark) {
+            if let Some(at) = marked_time(&p, mark) {
+                found.push((p, kind(at), at));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.0.cmp(&a.0)));
+    found
+        .into_iter()
+        .map(|(path, kind, at)| {
+            let pages = match read_workspace(&path) {
+                Ok(Some(ws)) => Ok(ws.pages.iter().filter(|p| !p.trashed).count()),
+                Ok(None) => Err(crate::tr!("introuvable", "not found").to_string()),
+                Err(e) => Err(e),
+            };
+            SavedCopy {
+                path,
+                kind,
+                at,
+                pages,
+            }
+        })
+        .collect()
+}
+
+/// Puts the copy at `from` in place of the workspace file at `path`. The file as it is
+/// goes first to `recuperation/<name>.avant-restauration-<ms>`, so that the restoration
+/// can itself be undone from the same list; that copy is given back (None when there was
+/// no file). A copy that doesn't read as a workspace is refused, and nothing is touched.
+/// The caller holds the workspace's lock.
+pub fn restore(path: &Path, from: &Path) -> std::io::Result<Option<PathBuf>> {
+    let bytes = fs::read(from)?;
+    serde_json::from_slice::<Workspace>(&bytes).map_err(|e| {
+        std::io::Error::other(crate::trf!(
+            "{} n'est pas un espace lisible ({e})",
+            "{} isn't a readable workspace ({e})",
+            from.display()
+        ))
+    })?;
+    let kept = match fs::read(path) {
+        Ok(current) => {
+            let name = path.file_name().map_or_else(
+                || "workspace.json".into(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let dir = path.with_file_name(RECOVERY_DIR);
+            fs::create_dir_all(&dir)?;
+            let to = dir.join(format!("{name}{BEFORE_RESTORE}{}", crate::model::now_ms()));
+            write_atomic(&to, &current)?;
+            Some(to)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    write_atomic(path, &bytes)?;
+    Ok(kept)
 }
 
 /// The refusal to save a stand-in (a starter read in place of an unreadable file) over
@@ -1362,6 +1487,103 @@ mod tests {
         write_atomic(&path, b"{\"pages\": []}").unwrap();
         assert!(!load_from(&path).stand_in);
         assert_eq!(backups(&path).len(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The copies offered for a restoration are the daily backups and the copies in
+    /// recuperation/, newest first, each with its pages or why it can't be read. Restoring
+    /// keeps the file as it was first, as a copy offered in turn; an unreadable copy is
+    /// refused and touches nothing.
+    #[test]
+    fn a_saved_copy_is_restored_after_keeping_the_file_aside() {
+        let dir = export_dir();
+        let rec = dir.join("recuperation");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&rec).unwrap();
+        fs::create_dir_all(&backup_dir).unwrap();
+        let path = dir.join("workspace.json");
+        let with_pages = |titles: &[&str]| {
+            let mut ws = Workspace::default();
+            for t in titles {
+                ws.pages.push(Page::new(*t, None));
+            }
+            serde_json::to_string(&ws).unwrap()
+        };
+        let now = crate::model::now_ms();
+        let (today, older) = (
+            with_pages(&["Aujourd'hui"]),
+            with_pages(&["Hier", "Avant-hier"]),
+        );
+        fs::write(&path, &today).unwrap();
+        let daily = backup_dir.join("workspace-2026-11-30.json");
+        fs::write(&daily, &older).unwrap();
+        let broken = rec.join(format!("workspace.json.illisible-{}", now + 1000));
+        fs::write(&broken, "{\"pages\": [").unwrap();
+        // Unrelated files of the folders aren't offered.
+        fs::write(rec.join("autre.json.illisible-5"), "{}").unwrap();
+        fs::write(backup_dir.join("notes.txt"), "x").unwrap();
+
+        let copies = saved_copies(&path);
+        assert_eq!(copies.len(), 2, "{copies:?}");
+        assert_eq!(copies[0].kind, SavedKind::Unreadable(now + 1000));
+        assert!(copies[0].pages.is_err());
+        assert_eq!(copies[1].kind, SavedKind::Daily("2026-11-30".into()));
+        assert_eq!(copies[1].pages, Ok(2));
+        // Written today, it still counts as the day of its name.
+        assert!(copies[1].at < now - 24 * 60 * 60 * 1000, "{}", copies[1].at);
+        assert_eq!(crate::auto::local_day(copies[1].at), "2026-11-30");
+
+        // An unreadable copy: refused, the file as it was, nothing kept aside.
+        assert!(restore(&path, &broken).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), today);
+        assert_eq!(saved_copies(&path).len(), 2);
+
+        // The backup: in place of the file, which is kept and offered in turn.
+        let kept = restore(&path, &daily).unwrap().expect("the file was there");
+        assert_eq!(fs::read_to_string(&path).unwrap(), older);
+        assert_eq!(fs::read_to_string(&kept).unwrap(), today);
+        assert!(kept.starts_with(&rec), "{}", kept.display());
+        assert!(daily.exists(), "the backup stays");
+        let copies = saved_copies(&path);
+        let before = copies
+            .iter()
+            .find(|c| matches!(c.kind, SavedKind::BeforeRestore(_)))
+            .expect("offered");
+        assert_eq!(before.path, kept);
+        assert_eq!(before.pages, Ok(1));
+        // Undone from the same list.
+        restore(&path, &kept).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), today);
+
+        // No file yet: nothing to keep.
+        let dir2 = export_dir();
+        fs::create_dir_all(&dir2).unwrap();
+        let path2 = dir2.join("workspace.json");
+        assert_eq!(restore(&path2, &daily).unwrap(), None);
+        assert_eq!(fs::read_to_string(&path2).unwrap(), older);
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&dir2).unwrap();
+    }
+
+    /// The copies kept before a restoration are pruned after 30 days like the unreadable
+    /// ones, the most recent of each kind staying.
+    #[test]
+    fn copies_kept_before_a_restoration_are_pruned_too() {
+        let dir = export_dir();
+        let rec = dir.join("recuperation");
+        fs::create_dir_all(&rec).unwrap();
+        let path = dir.join("workspace.json");
+        let day = 24 * 60 * 60 * 1000;
+        let now = 100 * day;
+        let before = |ms: u64| rec.join(format!("workspace.json.avant-restauration-{ms}"));
+        let unreadable = rec.join(format!("workspace.json.illisible-{}", 10 * day));
+        for p in [before(10 * day), before(20 * day), unreadable.clone()] {
+            fs::write(&p, "{").unwrap();
+        }
+        prune_copies(&path, now);
+        assert!(!before(10 * day).exists());
+        assert!(before(20 * day).exists(), "the latest of its kind stays");
+        assert!(unreadable.exists(), "the latest of its kind stays");
         fs::remove_dir_all(&dir).unwrap();
     }
 

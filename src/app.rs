@@ -170,6 +170,9 @@ pub struct NotesApp {
     danger_armed: Option<String>,
     /// The name typed to confirm the armed action, for those that ask for it.
     danger_typed: String,
+    /// The copies of the workspace file offered by « Restaurer… » (Settings › General),
+    /// read when the list opens; None while it is closed.
+    saved_copies: Option<Vec<store::SavedCopy>>,
     /// What « Avant de désinstaller » did (filled by a background thread).
     uninstall_report: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
     ais: ai_ui::Ais,
@@ -317,6 +320,7 @@ impl NotesApp {
             mcp_report: Default::default(),
             danger_armed: None,
             danger_typed: String::new(),
+            saved_copies: None,
             uninstall_report: Default::default(),
             mcp_report_shown: false,
             ais: Default::default(),
