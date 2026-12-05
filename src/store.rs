@@ -267,6 +267,7 @@ pub fn launch_problem() -> Option<(PathBuf, String)> {
 fn load_from(path: &Path) -> Workspace {
     match read_workspace(path) {
         Ok(Some(mut ws)) => {
+            prune_copies(path, crate::model::now_ms());
             fix_icons(&mut ws);
             live_code_in(&mut ws);
             ws
@@ -303,7 +304,11 @@ fn keep_aside(path: &Path) -> PathBuf {
     let dir = path.with_file_name(RECOVERY_DIR);
     let _ = fs::create_dir_all(&dir);
     tidy_old_copies(path, &dir);
-    let new = dir.join(format!("{name}.illisible-{}", crate::model::now_ms()));
+    // Before looking for a copy of the same content, so that one pruned here is written
+    // again, fresh, rather than given back gone.
+    let now = crate::model::now_ms();
+    prune_copies(path, now);
+    let new = dir.join(format!("{name}.illisible-{now}"));
     let Ok(bytes) = fs::read(path) else {
         // Not even readable as bytes: try the copy anyway, as before.
         let _ = fs::copy(path, &new);
@@ -332,6 +337,44 @@ fn tidy_old_copies(path: &Path, dir: &Path) {
             }
         }
     }
+}
+
+/// How long a copy of an unreadable workspace file is kept: 30 days.
+const KEEP_COPIES_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Deletes the copies of the file at `path` (in its recovery folder, or still beside it)
+/// set aside more than 30 days before `now`, by the time in their name. The most recent
+/// copy always stays, however old; a copy whose name gives no time is left alone. Run at
+/// each read of the file, readable or not, so the copies go without anyone asking.
+fn prune_copies(path: &Path, now: u64) {
+    let beside = path
+        .parent()
+        .map(|p| copies_in(p, path))
+        .unwrap_or_default();
+    let mut copies: Vec<(u64, PathBuf)> = aside_copies(path)
+        .into_iter()
+        .chain(beside)
+        .filter_map(|p| Some((copy_time(&p)?, p)))
+        .collect();
+    copies.sort();
+    copies.pop();
+    for (time, p) in copies {
+        if now.saturating_sub(time) > KEEP_COPIES_MS
+            && fs::symlink_metadata(&p).is_ok_and(|m| m.is_file())
+        {
+            let _ = fs::remove_file(&p);
+        }
+    }
+}
+
+/// When the copy at `p` was set aside, in ms, from its name (`<name>.illisible-<ms>`).
+fn copy_time(p: &Path) -> Option<u64> {
+    p.file_name()?
+        .to_str()?
+        .rsplit_once(".illisible-")?
+        .1
+        .parse()
+        .ok()
 }
 
 /// The copies set aside from the unreadable file at `path`, in its recovery folder
@@ -1097,6 +1140,49 @@ mod tests {
         assert!(!old.exists());
         assert_eq!(fs::read_to_string(&kept).unwrap(), "{\"pages\": [");
         assert_eq!(aside_copies(&path), vec![kept]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Copies older than 30 days go, in recuperation/ or still beside the file, except the
+    /// most recent, which stays however old; a recent copy, a name without a time and
+    /// another file's copy stay. Reading a readable file prunes too.
+    #[test]
+    fn copies_older_than_thirty_days_go_but_the_latest_stays() {
+        let dir = export_dir();
+        let rec = dir.join("recuperation");
+        fs::create_dir_all(&rec).unwrap();
+        let path = dir.join("workspace.json");
+        let day = 24 * 60 * 60 * 1000;
+        let now = 100 * day;
+        let copy = |ms: u64| rec.join(format!("workspace.json.illisible-{ms}"));
+        let old_beside = dir.join(format!("workspace.json.illisible-{}", 10 * day));
+        let other = rec.join(format!("autre.json.illisible-{}", 10 * day));
+        let untimed = rec.join("workspace.json.illisible-sans-date");
+        for p in [
+            copy(20 * day),
+            copy(now - 31 * day),
+            copy(now - 29 * day),
+            old_beside.clone(),
+            other.clone(),
+            untimed.clone(),
+        ] {
+            fs::write(&p, "{").unwrap();
+        }
+        prune_copies(&path, now);
+        assert!(!copy(20 * day).exists());
+        assert!(!copy(now - 31 * day).exists());
+        assert!(!old_beside.exists());
+        assert!(copy(now - 29 * day).exists());
+        assert!(other.exists() && untimed.exists());
+        // All too old: the latest still stays.
+        prune_copies(&path, now + 365 * day);
+        assert!(copy(now - 29 * day).exists());
+        // A second, newer copy: the older one goes at the next read of a readable file.
+        fs::write(copy(now - 25 * day), "{").unwrap();
+        write_atomic(&path, b"{\"pages\": []}").unwrap();
+        assert!(!load_from(&path).stand_in);
+        assert!(!copy(now - 29 * day).exists());
+        assert!(copy(now - 25 * day).exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
