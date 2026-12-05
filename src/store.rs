@@ -1622,6 +1622,138 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Where `old` holds a value that `new` lost or changed, with its place in the file. A
+    /// field absent from `new` counts as kept when `old` had it empty (null, false, 0, "",
+    /// [], {}): this version leaves it out when it writes, and reads it back the same.
+    fn lost(old: &serde_json::Value, new: &serde_json::Value, at: &str, out: &mut Vec<String>) {
+        use serde_json::Value;
+        let empty = |v: &Value| match v {
+            Value::Null => true,
+            Value::Bool(b) => !b,
+            Value::Number(n) => n.as_f64() == Some(0.0),
+            Value::String(s) => s.is_empty(),
+            Value::Array(a) => a.is_empty(),
+            Value::Object(o) => o.is_empty(),
+        };
+        match (old, new) {
+            (Value::Object(o), Value::Object(n)) => {
+                for (k, v) in o {
+                    match n.get(k) {
+                        Some(w) => lost(v, w, &format!("{at}.{k}"), out),
+                        None if empty(v) => {}
+                        None => out.push(format!("{at}.{k} : {v} a disparu")),
+                    }
+                }
+            }
+            (Value::Array(o), Value::Array(n)) if o.len() == n.len() => {
+                for (i, (v, w)) in o.iter().zip(n).enumerate() {
+                    lost(v, w, &format!("{at}[{i}]"), out);
+                }
+            }
+            (Value::Number(o), Value::Number(n)) if o.as_f64() == n.as_f64() => {}
+            _ if old == new => {}
+            _ => out.push(format!("{at} : {old} est devenu {new}")),
+        }
+    }
+
+    /// The workspace files written by published versions (`tests/fixtures/workspace-v*.json`,
+    /// each made by that version's own code, see the README beside them) read with this one,
+    /// and nothing they hold is lost: every value is still there, unchanged, in what this
+    /// version writes back. A page, a block or a step this version couldn't read would
+    /// otherwise vanish without a word (`lenient`) at the next save.
+    #[test]
+    fn a_workspace_written_by_a_published_version_reads_whole() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut files: Vec<PathBuf> = fs::read_dir(&fixtures)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("workspace-v") && n.ends_with(".json"))
+            })
+            .collect();
+        files.sort();
+        assert!(
+            files.iter().any(|p| p.ends_with("workspace-v0.8.6.json")),
+            "{files:?}"
+        );
+        for file in &files {
+            let text = fs::read_to_string(file).unwrap();
+            // Through `load_from`, as the app and the MCP server read it.
+            let dir = export_dir();
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("workspace.json");
+            write_atomic(&path, text.as_bytes()).unwrap();
+            assert_eq!(unreadable(&path), None, "{}", file.display());
+            let ws = load_from(&path);
+            assert!(!ws.stand_in, "{}", file.display());
+            let old: serde_json::Value = serde_json::from_str(&text).unwrap();
+            // As text, like `save` writes it (a `to_value` would widen an f32 such as 1.1).
+            let new: serde_json::Value =
+                serde_json::from_str(&serde_json::to_string_pretty(&ws).unwrap()).unwrap();
+            let mut gone = vec![];
+            lost(&old, &new, "", &mut gone);
+            assert!(gone.is_empty(), "{} : {gone:#?}", file.display());
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// The file of v0.8.6 as this version sees it: what the window and the AIs rely on.
+    #[test]
+    fn the_v0_8_6_workspace_keeps_its_projects_pages_and_history() {
+        use crate::project::{ProjectStatus, StepStatus};
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace-v0.8.6.json");
+        fs::copy(&fixture, &path).unwrap();
+        let ws = load_from(&path);
+        assert_eq!(ws.data_format, 0, "written before the format was recorded");
+        assert_eq!(ws.pages.len(), 7);
+
+        let pr = ws.page("e2c6612da49e").unwrap().project.as_ref().unwrap();
+        assert_eq!(pr.status, ProjectStatus::Paused);
+        assert_eq!(pr.folder, "/Users/exemple/Code/projet-exemple");
+        let status: Vec<_> = pr.steps.iter().map(|s| s.status).collect();
+        assert_eq!(
+            status,
+            [
+                StepStatus::Done,
+                StepStatus::Doing,
+                StepStatus::Todo,
+                StepStatus::Todo
+            ]
+        );
+        assert_eq!(pr.steps[1].due, "2026-12-31");
+        assert_eq!(pr.steps[1].description, "Liste triée par date.");
+        assert_eq!(pr.decisions.len(), 1);
+        assert_eq!(pr.sessions.len(), 1);
+        assert!(pr.summary.contains("Accès au serveur de test"));
+
+        let notes = ws.page("d518efc78004").unwrap();
+        assert_eq!(notes.parent.as_deref(), Some("e2c6612da49e"));
+        assert!(notes.favorite);
+        assert_eq!(notes.blocks.len(), 13);
+        assert_eq!(notes.comments.len(), 1);
+        let db = ws.page("004e7eb8ac88").unwrap().database.as_ref().unwrap();
+        assert_eq!(db.columns.len(), 5);
+        assert_eq!(db.rows.len(), 2);
+        assert!(ws.page("b8269526c483").unwrap().trashed);
+
+        assert!(ws.settings.dark);
+        assert_eq!(ws.settings.language, "fr");
+        assert_eq!(ws.settings.ai_off, ["vibe"]);
+        assert_eq!(ws.settings.active_tab, 1);
+        assert_eq!(ws.inbox.len(), 1);
+        assert_eq!(ws.inbox[0].kind, "question");
+        assert_eq!(ws.runs.len(), 1);
+        assert_eq!(ws.step_results.len(), 1);
+        assert_eq!(ws.step_results[0].served, "claude-sonnet-5-5");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn export_keeps_every_page_under_its_parent_with_working_links() {
         let mut ws = Workspace::default();
