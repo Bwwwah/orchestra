@@ -1000,6 +1000,10 @@ pub struct Workspace {
     /// projects. Set when such a space is opened, never written.
     #[serde(skip)]
     pub whole_shared: bool,
+    /// A starter put in place of a workspace file that is there but couldn't be read
+    /// (store.rs): it must never be saved over that file. Never written.
+    #[serde(skip)]
+    pub stand_in: bool,
     /// A team space: its members, as its server last gave them (kept to be known offline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub space_members: Vec<crate::project::ProjectMember>,

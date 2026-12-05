@@ -637,8 +637,10 @@ impl NotesApp {
         // Written meanwhile by someone else (an AI through MCP, during autonomous work):
         // merge it in first rather than overwrite it.
         let disk_m = store::modified(&store::workspace_path());
-        if disk_m.is_some() && disk_m != self.known_mtime {
-            let disk = store::load();
+        let disk = (disk_m.is_some() && disk_m != self.known_mtime).then(store::load);
+        // Unreadable (a copy was kept aside): the welcome pages put in its place aren't the
+        // person's and aren't merged; the pages open here replace the file.
+        if let Some(disk) = disk.filter(|d| !d.stand_in) {
             crate::collab::merge(&mut self.ws, &disk);
             for m in &disk.inbox {
                 match self.ws.inbox.iter_mut().find(|x| x.id == m.id) {
@@ -671,8 +673,19 @@ impl NotesApp {
         self.last_poll = Instant::now();
         let m = store::modified(&store::workspace_path());
         if m.is_some() && m != self.known_mtime {
-            self.ws = store::load();
+            let disk = store::load();
             self.known_mtime = m;
+            // Unreadable since (a copy was kept aside): the pages open here stay, rather than
+            // welcome pages in their place, and the next save writes them back.
+            if disk.stand_in {
+                self.fail(crate::trf!(
+                    "{} n'a pas pu être relu : une copie a été mise de côté, les pages affichées restent",
+                    "{} couldn't be read again: a copy was kept aside, the pages shown stay",
+                    store::workspace_path().display()
+                ));
+                return;
+            }
+            self.ws = disk;
             self.take_snapshot();
             if let Some(c) = &self.current
                 && self.ws.page(c).is_none()

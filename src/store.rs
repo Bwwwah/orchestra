@@ -209,6 +209,7 @@ fn keep_personal(settings: &crate::model::Settings) -> std::io::Result<()> {
     let _lock = lock_workspace_in(crate::space::LOCAL);
     let path = workspace_path_in(crate::space::LOCAL);
     let mut local = load_from(&path);
+    refuse_stand_in(&local, &path)?;
     personal.open_tabs = std::mem::take(&mut local.settings.open_tabs);
     personal.active_tab = local.settings.active_tab;
     local.settings = personal;
@@ -279,9 +280,25 @@ fn load_from(path: &Path) -> Workspace {
                 "orchestra: workspace file unreadable ({e}); a copy was kept at {}",
                 bak.display()
             );
-            Workspace::starter()
+            Workspace {
+                stand_in: true,
+                ..Workspace::starter()
+            }
         }
     }
+}
+
+/// The refusal to save a stand-in (a starter read in place of an unreadable file) over
+/// the file at `path`, while that file is still there.
+fn refuse_stand_in(ws: &Workspace, path: &Path) -> std::io::Result<()> {
+    if ws.stand_in && fs::symlink_metadata(path).is_ok() {
+        return Err(std::io::Error::other(crate::trf!(
+            "{} n'a pas pu être lu : il n'est pas remplacé par un espace vide",
+            "{} couldn't be read: it isn't replaced by an empty space",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Icons from older versions that the fonts can't draw (they showed as a box of bars).
@@ -312,6 +329,8 @@ fn live_code_in(ws: &mut Workspace) {
 }
 
 pub fn save(ws: &Workspace) -> std::io::Result<()> {
+    // A stand-in holds none of the person's pages: written, it would erase them for good.
+    refuse_stand_in(ws, &workspace_path())?;
     // The access code goes to the Keychain, never to the file. An empty one (a workspace
     // read without it) leaves the kept code alone; a failure doesn't stop the pages' save.
     let code = ws.settings.collab.live_code.trim();
@@ -915,6 +934,35 @@ mod tests {
         assert!(unreadable(&path).is_some());
         assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, 0x00]);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The starter read in place of an unreadable file is never saved over it: refused
+    /// while the file is there, the file left as it was; allowed once it is gone. A starter
+    /// of a first launch (no file) is saved as usual.
+    #[test]
+    fn a_stand_in_is_never_saved_over_the_unreadable_file() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        let first = load_from(&path);
+        assert!(!first.stand_in);
+        assert!(refuse_stand_in(&first, &path).is_ok());
+        fs::write(&path, "{\"pages\": [").unwrap();
+        let ws = load_from(&path);
+        assert!(ws.stand_in);
+        assert!(
+            !ws.pages.is_empty(),
+            "the welcome pages are there to be shown"
+        );
+        let err = refuse_stand_in(&ws, &path).expect_err("refused");
+        assert!(err.to_string().contains("workspace.json"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"pages\": [");
+        // Never written, so never read back as one.
+        let text = serde_json::to_string(&ws).unwrap();
+        assert!(!serde_json::from_str::<Workspace>(&text).unwrap().stand_in);
+        fs::remove_file(&path).unwrap();
+        assert!(refuse_stand_in(&ws, &path).is_ok());
         fs::remove_dir_all(&dir).unwrap();
     }
 
