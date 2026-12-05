@@ -6,6 +6,8 @@
 //! computer. These records are what the success rates per AI, model and difficulty are
 //! computed from.
 
+pub mod exercises;
+
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
