@@ -1299,18 +1299,10 @@ impl NotesApp {
             .id_salt(("page", &cur))
             .show(ui, |ui| {
                 let avail = ui.available_width();
-                // Notion's page column: 708 px of text (900 px page minus 96 px padding on each side),
-                // plus the 44 px block gutter on the left. Full width keeps 96 px padding.
+                // One centred column of `PAGE_COLUMN` px, project pages included, plus the
+                // 44 px block gutter on the left. Full width keeps 96 px padding.
                 let gutter = BLOCK_GUTTER;
-                let width = if full {
-                    (avail - 2.0 * 96.0 + gutter).max(240.0)
-                } else if project_page {
-                    (1500.0 + gutter)
-                        .min(avail - 2.0 * 56.0 + gutter)
-                        .max(240.0)
-                } else {
-                    (708.0 + gutter).min(avail - 20.0).max(240.0)
-                };
+                let width = page_column_width(avail, full, gutter);
                 let margin = ((avail - width - gutter) / 2.0).max(10.0);
                 // A page with comments leaves them room on the right when it can.
                 let commented = self
@@ -2297,6 +2289,20 @@ pub const SEMIBOLD: &str = "semibold";
 
 /// Width of the "+" and drag handle left of each block (22 + 2 + 18 + 2).
 pub const BLOCK_GUTTER: f32 = 44.0;
+
+/// Width of a page's content column, right of the block gutter: every page, a project's
+/// too, reads as one centred column of about 760 px.
+pub const PAGE_COLUMN: f32 = 760.0;
+
+/// The page's column, gutter included, in `avail` px: `PAGE_COLUMN` at most, a little
+/// margin kept on a narrow window; a full-width page keeps 96 px on each side.
+fn page_column_width(avail: f32, full: bool, gutter: f32) -> f32 {
+    if full {
+        (avail - 2.0 * 96.0 + gutter).max(240.0)
+    } else {
+        (PAGE_COLUMN + gutter).min(avail - 20.0).max(240.0)
+    }
+}
 
 /// Font family name of the bold (700) weight, used for page titles.
 pub const BOLD: &str = "bold";
@@ -4227,6 +4233,19 @@ impl Drop for Section {
 mod tests {
     use super::*;
     use egui_kittest::Harness;
+
+    #[test]
+    fn page_column_stays_about_760_px_wide() {
+        let g = BLOCK_GUTTER;
+        // A wide window: the column stops at 760 px of content, project pages included.
+        assert_eq!(page_column_width(2400.0, false, g), PAGE_COLUMN + g);
+        assert_eq!(page_column_width(900.0, false, g), PAGE_COLUMN + g);
+        // A narrow window: the column shrinks, keeping a little margin.
+        assert_eq!(page_column_width(600.0, false, g), 580.0);
+        assert_eq!(page_column_width(100.0, false, g), 240.0);
+        // Full width keeps 96 px on each side.
+        assert_eq!(page_column_width(2400.0, true, g), 2400.0 - 192.0 + g);
+    }
 
     #[test]
     fn inbox_unread_badges_hide_after_three_seconds() {
