@@ -672,10 +672,169 @@ pub fn keep(log: &mut Vec<Measure>, new: Vec<Measure>) {
     }
 }
 
+/// What the latest calibration of one AI and model gave: a row of the table in Settings › AI
+/// (`table`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub agent: Agent,
+    /// Empty: the AI's own default model.
+    pub model: String,
+    /// The model that answered (`Measure::served`), when one of its exercises knew it.
+    pub served: String,
+    /// When its latest exercise was checked (ms since 1970).
+    pub at: u64,
+    /// The exercises checked, and those whose tests passed.
+    pub done: usize,
+    pub passed: usize,
+    /// What they took together: time at work (ms), tokens, micro-dollars (with an API key).
+    pub ms: u64,
+    pub tokens: u64,
+    pub cost_micro: u64,
+    /// Their share of the 5-hour window (percentage points), None when it was never measured.
+    pub pct: Option<f32>,
+}
+
+impl Row {
+    /// Its share of exercises passed (0 to 1).
+    pub fn success(&self) -> f32 {
+        if self.done == 0 {
+            0.0
+        } else {
+            self.passed as f32 / self.done as f32
+        }
+    }
+
+    /// The time at work per exercise (ms); 0: not measured.
+    pub fn mean_ms(&self) -> u64 {
+        self.ms / self.done.max(1) as u64
+    }
+}
+
+/// One row per AI and model calibrated, from the measures of its latest calibration (the
+/// session of its latest measure): in the order of `Agent::ALL`, then by model.
+pub fn table(log: &[Measure]) -> Vec<Row> {
+    let mut latest: Vec<(Agent, &str, &str)> = vec![];
+    for m in log.iter().rev() {
+        if !latest
+            .iter()
+            .any(|(a, model, _)| *a == m.agent && *model == m.model)
+        {
+            latest.push((m.agent, &m.model, &m.run));
+        }
+    }
+    let mut out: Vec<Row> = latest
+        .into_iter()
+        .map(|(agent, model, run)| {
+            let mut row = Row {
+                agent,
+                model: model.to_string(),
+                served: String::new(),
+                at: 0,
+                done: 0,
+                passed: 0,
+                ms: 0,
+                tokens: 0,
+                cost_micro: 0,
+                pct: None,
+            };
+            for m in log
+                .iter()
+                .filter(|m| m.run == run && m.agent == agent && m.model == model)
+            {
+                if !m.served.is_empty() {
+                    row.served = m.served.clone();
+                }
+                row.at = row.at.max(m.at);
+                row.done += 1;
+                row.passed += m.passed as usize;
+                row.ms += m.ms;
+                row.tokens += m.tokens;
+                row.cost_micro += m.cost_micro;
+                if let Some(p) = m.pct {
+                    row.pct = Some(row.pct.unwrap_or(0.0) + p);
+                }
+            }
+            row
+        })
+        .collect();
+    let rank = |a: Agent| Agent::ALL.iter().position(|x| *x == a);
+    out.sort_by(|a, b| (rank(a.agent), &a.model).cmp(&(rank(b.agent), &b.model)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::project::Project;
+
+    #[test]
+    fn the_table_sums_up_the_latest_calibration_of_each_ai_and_model() {
+        let m = |run: &str, agent, model: &str, at, passed, ms, cost, pct| Measure {
+            at,
+            run: run.into(),
+            agent,
+            model: String::from(model),
+            served: String::new(),
+            exercise: "1-word-count".into(),
+            version: exercises::VERSION,
+            tier: Tier::Light,
+            outcome: Outcome::Done,
+            passed,
+            late: false,
+            ms,
+            tokens: 100,
+            pct,
+            cost_micro: cost,
+        };
+        let log = vec![
+            // An earlier calibration of Claude Code with Sonnet: left out.
+            m("old", Agent::ClaudeCode, "sonnet", 1, false, 9, 9, None),
+            m("c", Agent::Codex, "", 5, true, 60_000, 0, Some(2.0)),
+            m("c", Agent::Codex, "", 6, false, 120_000, 0, Some(1.5)),
+            Measure {
+                served: "claude-sonnet-5-5".into(),
+                ..m(
+                    "new",
+                    Agent::ClaudeCode,
+                    "sonnet",
+                    8,
+                    true,
+                    30_000,
+                    200_000,
+                    None,
+                )
+            },
+            m(
+                "new",
+                Agent::ClaudeCode,
+                "sonnet",
+                7,
+                true,
+                90_000,
+                100_000,
+                None,
+            ),
+        ];
+        let got = table(&log);
+        let keys: Vec<(Agent, &str)> = got.iter().map(|r| (r.agent, r.model.as_str())).collect();
+        assert_eq!(keys, [(Agent::ClaudeCode, "sonnet"), (Agent::Codex, "")]);
+        let sonnet = &got[0];
+        assert_eq!((sonnet.done, sonnet.passed, sonnet.at), (2, 2, 8));
+        assert_eq!(
+            (sonnet.ms, sonnet.tokens, sonnet.cost_micro),
+            (120_000, 200, 300_000)
+        );
+        assert_eq!(
+            (sonnet.pct, sonnet.served.as_str()),
+            (None, "claude-sonnet-5-5")
+        );
+        assert_eq!((sonnet.success(), sonnet.mean_ms()), (1.0, 60_000));
+        let codex = &got[1];
+        assert_eq!((codex.done, codex.passed, codex.at), (2, 1, 6));
+        assert_eq!((codex.cost_micro, codex.pct), (0, Some(3.5)));
+        assert_eq!((codex.success(), codex.mean_ms()), (0.5, 90_000));
+        assert!(table(&[]).is_empty());
+    }
 
     #[test]
     fn every_ai_is_calibrated_with_each_model_its_plan_includes() {

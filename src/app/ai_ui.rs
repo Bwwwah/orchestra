@@ -1097,7 +1097,7 @@ pub(super) fn today_label() -> String {
     date_label((crate::model::now_ms() as i64 + local_offset_ms()).div_euclid(86_400_000))
 }
 
-fn date_label(days: i64) -> String {
+pub(in crate::app) fn date_label(days: i64) -> String {
     let (y, m, d) = civil(days);
     let i = (m as usize).clamp(1, 12) - 1;
     const FR: [&str; 12] = [

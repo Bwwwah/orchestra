@@ -185,9 +185,7 @@ impl NotesApp {
                 egui::Label::new(RichText::new(e).size(12.5).color(super::projects::ORANGE)).wrap(),
             );
         }
-        for line in calibration_lines(&self.ws.calibration) {
-            ui.label(RichText::new(line).size(12.5).color(t.secondary));
-        }
+        calibration_table(ui, &self.ws.calibration, t);
     }
 
     /// `ORCHESTRA_DEMO=calibrate`: the confirmation before calibrating, with made-up AIs and
@@ -554,38 +552,108 @@ fn estimate_lines(targets: &[Target], log: &[Measure]) -> (Vec<String>, String) 
     (lines, total)
 }
 
-/// One line per AI and model of the latest calibration of each: « Claude Code · sonnet :
-/// 5 exercices réussis sur 6 ».
-fn calibration_lines(log: &[Measure]) -> Vec<String> {
-    let mut latest: Vec<(Agent, &str, &str)> = vec![];
-    for m in log.iter().rev() {
-        if !latest
-            .iter()
-            .any(|(a, model, _)| *a == m.agent && *model == m.model)
-        {
-            latest.push((m.agent, &m.model, &m.run));
-        }
+/// The columns of the calibration table.
+fn table_header() -> [&'static str; 5] {
+    [
+        crate::tr!("IA · modèle", "AI · model"),
+        crate::tr!("Réussite", "Success"),
+        crate::tr!("Temps par exercice", "Time per exercise"),
+        crate::tr!("Coût", "Cost"),
+        crate::tr!("Mesuré le", "Measured on"),
+    ]
+}
+
+/// A row of the table as shown: « Claude Code · sonnet », « 5 / 6 (83 %) », « 2 min »,
+/// « $1.20 » (else the window share, else the tokens), « 5 décembre 2026 ».
+fn table_cells(r: &calib::Row) -> [String; 5] {
+    let model = if r.model.is_empty() {
+        crate::tr!("modèle par défaut", "default model")
+    } else {
+        &r.model
+    };
+    let pct = (r.success() * 100.0).round() as u32;
+    let success = crate::trf!("{} / {} ({pct} %)", "{} / {} ({pct}%)", r.passed, r.done);
+    let ms = r.mean_ms();
+    let time = match ms {
+        0 => "—".to_string(),
+        ..60_000 => format!("{} s", (ms / 1000).max(1)),
+        _ => crate::usage::left_text(ms),
+    };
+    let cost = if r.cost_micro > 0 {
+        crate::pricing::dollars(r.cost_micro)
+    } else if let Some(p) = r.pct {
+        crate::trf!(
+            "{} % de la fenêtre de 5 h",
+            "{}% of the 5-hour window",
+            p.round().max(1.0) as u32
+        )
+    } else if r.tokens > 0 {
+        format!("{} tokens", crate::sessions::human_tokens(r.tokens))
+    } else {
+        "—".to_string()
+    };
+    let day = (r.at as i64 + crate::auto::local_offset_ms()).div_euclid(86_400_000);
+    [
+        format!("{} · {model}", r.agent.label()),
+        success,
+        time,
+        cost,
+        crate::app::ai_ui::date_label(day),
+    ]
+}
+
+/// The latest calibration of each AI and model, side by side: how many exercises passed, how
+/// long each took, what they cost and when.
+fn calibration_table(ui: &mut egui::Ui, log: &[Measure], t: &Tone) {
+    let rows = calib::table(log);
+    if rows.is_empty() {
+        return;
     }
-    latest.reverse();
-    latest
-        .into_iter()
-        .map(|(agent, model, run)| {
-            let of_run: Vec<&Measure> = log.iter().filter(|m| m.run == run).collect();
-            let passed = of_run.iter().filter(|m| m.passed).count();
-            let model = if model.is_empty() {
-                crate::tr!("modèle par défaut", "default model")
-            } else {
-                model
-            };
-            crate::trf!(
-                "{0} · {model} : {passed} exercice{1} réussi{1} sur {2}",
-                "{0} · {model}: {passed} exercise{1} passed out of {2}",
-                agent.label(),
-                crate::i18n::plural(passed),
-                of_run.len()
-            )
-        })
-        .collect()
+    ui.add_space(12.0);
+    egui::Grid::new("calibration-table")
+        .striped(true)
+        .spacing([18.0, 6.0])
+        .show(ui, |ui| {
+            for h in table_header() {
+                ui.label(RichText::new(h).size(12.5).strong().color(t.secondary));
+            }
+            ui.end_row();
+            for r in &rows {
+                let cells = table_cells(r);
+                for (i, cell) in cells.into_iter().enumerate() {
+                    let resp = ui.label(RichText::new(cell).size(12.5).color(t.text));
+                    match i {
+                        0 if !r.served.is_empty() => {
+                            resp.on_hover_text(crate::trf!(
+                                "Modèle qui a répondu : {}",
+                                "Model that answered: {}",
+                                r.served
+                            ));
+                        }
+                        1 => {
+                            resp.on_hover_text(crate::tr!(
+                                "Exercices dont les tests d'Orchestra passent, sur ceux faits lors de la dernière calibration.",
+                                "Exercises whose Orchestra tests pass, out of those done in the last calibration."
+                            ));
+                        }
+                        2 => {
+                            resp.on_hover_text(crate::tr!(
+                                "Temps de travail moyen par exercice, sans les pauses d'attente.",
+                                "Average working time per exercise, without the pauses waiting."
+                            ));
+                        }
+                        3 => {
+                            resp.on_hover_text(crate::tr!(
+                                "Total de la calibration : en dollars avec une clé API, sinon la part de la fenêtre de 5 h de l'abonnement, sinon les tokens.",
+                                "Whole calibration: in dollars with an API key, else the share of the subscription's 5-hour window, else the tokens."
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                ui.end_row();
+            }
+        });
 }
 
 #[cfg(test)]
@@ -613,25 +681,45 @@ mod tests {
     }
 
     #[test]
-    fn each_ai_and_model_shows_its_latest_calibration() {
+    fn the_table_shows_success_speed_cost_and_date() {
         let log = vec![
             measure("a", Agent::ClaudeCode, "sonnet", false),
             measure("b", Agent::Codex, "", true),
-            measure("c", Agent::ClaudeCode, "sonnet", true),
-            measure("c", Agent::ClaudeCode, "sonnet", false),
+            Measure {
+                // 5 December 2025 at noon (UTC).
+                at: 1_764_936_000_000,
+                ms: 90_000,
+                cost_micro: 1_200_000,
+                ..measure("c", Agent::ClaudeCode, "sonnet", true)
+            },
+            Measure {
+                ms: 150_000,
+                ..measure("c", Agent::ClaudeCode, "sonnet", false)
+            },
         ];
-        let lines = calibration_lines(&log);
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].starts_with(Agent::Codex.label()), "{lines:?}");
-        assert!(
-            lines[0].contains("1 ") && lines[0].ends_with(" 1"),
-            "{lines:?}"
-        );
-        assert!(
-            lines[1].contains("sonnet") && lines[1].ends_with(" 2"),
-            "{lines:?}"
-        );
-        assert!(calibration_lines(&[]).is_empty());
+        let rows = calib::table(&log);
+        assert_eq!(rows.len(), 2);
+        let sonnet = table_cells(&rows[0]);
+        assert!(sonnet[0].starts_with(Agent::ClaudeCode.label()) && sonnet[0].ends_with("sonnet"));
+        assert!(sonnet[1].starts_with("1 / 2 (50"), "{sonnet:?}");
+        assert_eq!(sonnet[2], "2 min");
+        assert_eq!(sonnet[3], crate::pricing::dollars(1_200_000));
+        assert!(sonnet[4].contains("2025"), "{sonnet:?}");
+        // Nothing measured: dashes, and the default model said so.
+        let codex = table_cells(&rows[1]);
+        assert!(codex[0].contains("défaut") || codex[0].contains("default"));
+        assert!(codex[1].starts_with("1 / 1 (100"));
+        assert_eq!((codex[2].as_str(), codex[3].as_str()), ("—", "—"));
+        // A subscription: the window share; under a minute: seconds.
+        let sub = calib::Row {
+            pct: Some(7.6),
+            ms: 45_000,
+            ..rows[1].clone()
+        };
+        let cells = table_cells(&sub);
+        assert_eq!(cells[2], "45 s");
+        assert!(cells[3].starts_with("8"), "{cells:?}");
+        assert_eq!(table_header().len(), cells.len());
     }
 
     #[test]
