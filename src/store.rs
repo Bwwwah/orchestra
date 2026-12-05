@@ -274,8 +274,7 @@ fn load_from(path: &Path) -> Workspace {
         Ok(None) => Workspace::starter(),
         Err(e) => {
             // Keep the unreadable file aside rather than overwrite it.
-            let bak = path.with_extension(format!("json.illisible-{}", crate::model::now_ms()));
-            let _ = fs::copy(path, &bak);
+            let bak = keep_aside(path);
             eprintln!(
                 "orchestra: workspace file unreadable ({e}); a copy was kept at {}",
                 bak.display()
@@ -286,6 +285,45 @@ fn load_from(path: &Path) -> Workspace {
             }
         }
     }
+}
+
+/// A copy of the unreadable file at `path`, kept beside it as `<name>.illisible-<ms>`.
+/// One copy per content: when an earlier copy already holds the same bytes, that copy
+/// is given back and nothing is written, so reading the same broken file again and
+/// again (each launch, each poll) doesn't pile up identical copies.
+fn keep_aside(path: &Path) -> PathBuf {
+    let new = path.with_extension(format!("json.illisible-{}", crate::model::now_ms()));
+    let Ok(bytes) = fs::read(path) else {
+        // Not even readable as bytes: try the copy anyway, as before.
+        let _ = fs::copy(path, &new);
+        return new;
+    };
+    if let Some(same) = aside_copies(path).into_iter().find(|p| {
+        fs::metadata(p).is_ok_and(|m| m.len() == bytes.len() as u64)
+            && fs::read(p).is_ok_and(|b| b == bytes)
+    }) {
+        return same;
+    }
+    let _ = fs::copy(path, &new);
+    new
+}
+
+/// The copies set aside from the unreadable file at `path` (`<name>.illisible-…`).
+fn aside_copies(path: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}.illisible-", name.to_string_lossy());
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect();
+    found.sort();
+    found
 }
 
 /// The refusal to save a stand-in (a starter read in place of an unreadable file) over
@@ -963,6 +1001,46 @@ mod tests {
         assert!(!serde_json::from_str::<Workspace>(&text).unwrap().stand_in);
         fs::remove_file(&path).unwrap();
         assert!(refuse_stand_in(&ws, &path).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Reading the same unreadable file again keeps one copy of it, not one per read; a
+    /// different content gets a copy of its own, and a copy already there for an earlier
+    /// content is still found when that content comes back.
+    #[test]
+    fn an_unreadable_file_is_set_aside_once_per_content() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        let copies = || {
+            let mut v: Vec<Vec<u8>> = aside_copies(&path)
+                .iter()
+                .map(|p| fs::read(p).unwrap())
+                .collect();
+            v.sort();
+            v
+        };
+        fs::write(&path, "{\"pages\": [").unwrap();
+        let first = keep_aside(&path);
+        for _ in 0..3 {
+            assert!(load_from(&path).stand_in);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(keep_aside(&path), first);
+        assert_eq!(copies(), vec![b"{\"pages\": [".to_vec()]);
+        // Same length, other bytes: a copy of its own.
+        fs::write(&path, "{\"pages\": {").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let second = keep_aside(&path);
+        assert_ne!(second, first);
+        assert!(load_from(&path).stand_in);
+        assert_eq!(copies().len(), 2);
+        // The first content back: its copy is found again.
+        fs::write(&path, "{\"pages\": [").unwrap();
+        assert_eq!(keep_aside(&path), first);
+        assert_eq!(copies().len(), 2);
+        // The file itself, and nothing else, beside the copies.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
         fs::remove_dir_all(&dir).unwrap();
     }
 
