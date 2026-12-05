@@ -968,8 +968,23 @@ pub mod original {
     }
 }
 
+/// The version of the data format: bumped when a change to `Workspace` (or to what it holds)
+/// would be misread by an older Orchestra.
+pub const DATA_FORMAT: u32 = 1;
+
+/// Always writes the current `DATA_FORMAT`, whatever was read: whoever writes the file
+/// writes it in this version's format.
+fn write_data_format<S: serde::Serializer>(_: &u32, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_u32(DATA_FORMAT)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Workspace {
+    /// The data format the file was written in (`DATA_FORMAT` of the Orchestra that wrote
+    /// it); 0 for a file from before it was recorded, or a workspace not read from a file.
+    /// Written as the current `DATA_FORMAT`.
+    #[serde(default, serialize_with = "write_data_format")]
+    pub data_format: u32,
     #[serde(default)]
     pub pages: Vec<Page>,
     /// Pages deleted for good: id -> time, so a sync doesn't bring them back.

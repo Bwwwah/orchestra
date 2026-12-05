@@ -966,6 +966,32 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A file written records the current data format, whatever the workspace was read
+    /// with; reading keeps the file's own number (0 for a file from before it existed).
+    #[test]
+    fn the_workspace_file_records_its_data_format() {
+        use crate::model::DATA_FORMAT;
+        let old: Workspace = serde_json::from_str("{\"pages\": []}").unwrap();
+        assert_eq!(old.data_format, 0);
+        let text = serde_json::to_string_pretty(&old).unwrap();
+        assert!(
+            text.contains(&format!("\"data_format\": {DATA_FORMAT}")),
+            "{text}"
+        );
+        let back: Workspace = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.data_format, DATA_FORMAT);
+        let newer: Workspace =
+            serde_json::from_str(&format!("{{\"data_format\": {}}}", DATA_FORMAT + 1)).unwrap();
+        assert_eq!(newer.data_format, DATA_FORMAT + 1);
+        // Through `load_from`, as the app and the MCP server read it.
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        write_atomic(&path, text.as_bytes()).unwrap();
+        assert_eq!(load_from(&path).data_format, DATA_FORMAT);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn export_keeps_every_page_under_its_parent_with_working_links() {
         let mut ws = Workspace::default();
