@@ -3,7 +3,7 @@
 //! (under its row when the window is narrow); several ticked at once change together.
 
 use super::*;
-use crate::app::style::{PURPLE, RED};
+use crate::app::style::RED;
 use crate::project::{Step, StepPriority};
 use std::collections::BTreeSet;
 
@@ -613,10 +613,14 @@ fn task_list(
             let held = dragging
                 .as_ref()
                 .is_some_and(|(whole, k)| *whole && *k == group.key());
+            let hot = ui.rect_contains_pointer(egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(ui.available_width(), 20.0),
+            ));
             let heading = ui.horizontal(|ui| {
                 if !ro {
                     let movable = movable_view && !group.open.is_empty() && open_groups > 1;
-                    let h = drag_handle(ui, 18.0, movable, held, t);
+                    let h = drag_handle(ui, 18.0, movable && (hot || held), held, t);
                     if movable {
                         if h.drag_started() {
                             dragging = Some((true, group.key()));
@@ -651,6 +655,11 @@ fn task_list(
             .as_ref()
             .is_some_and(|(whole, id)| !*whole && *id == s.id);
         let bg = hover_begin(ui);
+        // The pointer over this row: its handle shows only then (or while it is dragged).
+        let hot = ui.rect_contains_pointer(egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), 22.0),
+        ));
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if !ro {
@@ -678,7 +687,7 @@ fn task_list(
                     }
                 }
                 let movable = movable_view && s.status != StepStatus::Done && group.open.len() > 1;
-                let h = drag_handle(ui, 20.0, movable, held, t);
+                let h = drag_handle(ui, 20.0, movable && (hot || held), held, t);
                 if movable {
                     if h.drag_started() {
                         dragging = Some((false, s.id.clone()));
@@ -702,7 +711,7 @@ fn task_list(
             }
             // The tags and the button, measured first so the title takes what is left.
             let launch = c.launch(s);
-            let tags_w = row_tags_width(ui, s, pr, c);
+            let tags_w = row_tags_width(ui, s, c);
             let launch_w = match launch {
                 Some(true) => MY_STEP_LAUNCH_W,
                 Some(false) => STEP_LAUNCH_W,
@@ -838,107 +847,172 @@ fn task_list(
     });
 }
 
-/// The tags at the end of a task's row, in the order they are drawn from the right:
-/// blocked, AI, branch, due day, priority, then the person responsible.
-fn row_tags(ui: &mut egui::Ui, s: &Step, pr: &Project, c: &Ctx) {
+/// What can end a task's row, in the order drawn from the right.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RowTag {
+    /// The person responsible: their avatar.
+    Face,
+    /// The AI it is entrusted to: a dot of its colour and its name.
+    Ai(crate::auto::Agent),
+    /// The last session sent on it stopped blocked.
+    Blocked,
+    /// Its due day; `true` once it is past.
+    Due(bool),
+    /// High (`true`) or low priority.
+    Priority(bool),
+    /// The branch it is done on.
+    Branch,
+}
+
+/// The tags of task `s`'s row, from the right: the person responsible's avatar, the AI's
+/// pill, then (in quiet grey text) blocked, due day, priority and branch.
+fn row_tag_list(s: &Step, c: &Ctx) -> Vec<RowTag> {
     let open = s.status != StepStatus::Done;
-    // The last session sent on it stopped blocked: why, on hover.
-    if open && !s.blocked.is_empty() {
-        chip(
-            ui,
-            crate::tr!("Bloquée", "Blocked"),
-            ORANGE,
-            egui::Sense::hover(),
-        )
-        .on_hover_text(&s.blocked);
+    let mut tags = vec![];
+    if !s.assignee.is_empty() {
+        tags.push(RowTag::Face);
     }
     // Someone else's task: its AI is their choice, nothing of ours shows on it.
     if let Some(ag) = s.agent.filter(|_| open && !s.ai_reserved_from(c.me)) {
-        let (r, g, b) = ag.ai().accent();
-        chip(
-            ui,
-            ag.short_name(),
-            Color32::from_rgb(r, g, b),
-            egui::Sense::hover(),
-        )
-        .on_hover_text(crate::trf!("Confiée à {}", "Entrusted to {}", ag.label()));
+        tags.push(RowTag::Ai(ag));
     }
-    if !s.branch.is_empty() {
-        chip(
-            ui,
-            &format!("⎇ {}", short_branch(&s.branch)),
-            PURPLE,
-            egui::Sense::hover(),
-        )
-        .on_hover_text(crate::trf!(
-            "Faite sur la branche « {} » : lancée seule, fusionnée dans cette branche",
-            "Done on the branch « {} »: started alone, merged into that branch",
-            s.branch
-        ));
+    if open && !s.blocked.is_empty() {
+        tags.push(RowTag::Blocked);
     }
     if open && !s.due.is_empty() {
         let late = s.due.as_str() < crate::auto::local_day(crate::model::now_ms()).as_str();
-        let color = if late { RED } else { c.t.secondary };
-        chip(ui, &day_short(&s.due), color, egui::Sense::hover()).on_hover_text(if late {
-            crate::trf!("En retard : prévue pour le {}", "Late: due {}", s.due)
-        } else {
-            crate::trf!("Prévue pour le {}", "Due {}", s.due)
-        });
+        tags.push(RowTag::Due(late));
     }
     if open && s.priority != StepPriority::Normal {
-        let color = if s.priority == StepPriority::High {
-            RED
-        } else {
-            c.t.tertiary
-        };
-        let label = if s.priority == StepPriority::High {
-            "↑"
-        } else {
-            "↓"
-        };
-        chip(ui, label, color, egui::Sense::hover()).on_hover_text(crate::trf!(
-            "Priorité {}",
-            "Priority {}",
-            s.priority.label().to_lowercase()
-        ));
+        tags.push(RowTag::Priority(s.priority == StepPriority::High));
     }
-    if !s.assignee.is_empty() {
-        assignee_face(ui, &pr.members, &s.assignee, c.me, c.t);
+    if !s.branch.is_empty() {
+        tags.push(RowTag::Branch);
+    }
+    tags
+}
+
+/// The text of a tag (none for the avatar).
+fn row_tag_text(tag: RowTag, s: &Step) -> String {
+    match tag {
+        RowTag::Face => String::new(),
+        RowTag::Ai(ag) => ag.short_name().to_string(),
+        RowTag::Blocked => crate::tr!("Bloquée", "Blocked").to_string(),
+        RowTag::Due(_) => day_short(&s.due),
+        RowTag::Priority(high) => if high { "↑" } else { "↓" }.to_string(),
+        RowTag::Branch => format!("⎇ {}", short_branch(&s.branch)),
     }
 }
 
+/// Room around a tag's text: the avatar's whole width, the AI pill's dot and padding, the
+/// plain text's padding.
+fn row_tag_pad(tag: RowTag) -> f32 {
+    match tag {
+        RowTag::Face => 18.0,
+        RowTag::Ai(_) => 20.0,
+        _ => 8.0,
+    }
+}
+
+/// The tags at the end of a task's row (`row_tag_list`), in a right-to-left layout.
+fn row_tags(ui: &mut egui::Ui, s: &Step, pr: &Project, c: &Ctx) {
+    let t = c.t;
+    for tag in row_tag_list(s, c) {
+        let text = row_tag_text(tag, s);
+        match tag {
+            RowTag::Face => assignee_face(ui, &pr.members, &s.assignee, c.me, t),
+            RowTag::Ai(ag) => {
+                let (r, g, b) = ag.ai().accent();
+                let said = crate::trf!("Confiée à {}", "Entrusted to {}", ag.label());
+                ai_pill(ui, &text, Color32::from_rgb(r, g, b), &said, t);
+            }
+            // Why, on hover.
+            RowTag::Blocked => {
+                quiet_tag(ui, &text, ORANGE, t).on_hover_text(&s.blocked);
+            }
+            RowTag::Due(late) => {
+                let color = if late { RED } else { t.tertiary };
+                quiet_tag(ui, &text, color, t).on_hover_text(if late {
+                    crate::trf!("En retard : prévue pour le {}", "Late: due {}", s.due)
+                } else {
+                    crate::trf!("Prévue pour le {}", "Due {}", s.due)
+                });
+            }
+            RowTag::Priority(high) => {
+                let color = if high { RED } else { t.tertiary };
+                quiet_tag(ui, &text, color, t).on_hover_text(crate::trf!(
+                    "Priorité {}",
+                    "Priority {}",
+                    s.priority.label().to_lowercase()
+                ));
+            }
+            RowTag::Branch => {
+                quiet_tag(ui, &text, t.tertiary, t).on_hover_text(crate::trf!(
+                    "Faite sur la branche « {} » : lancée seule, fusionnée dans cette branche",
+                    "Done on the branch « {} »: started alone, merged into that branch",
+                    s.branch
+                ));
+            }
+        }
+    }
+}
+
+/// A tag of a task's row as plain small text in `color`, a light background on hover.
+fn quiet_tag(ui: &mut egui::Ui, text: &str, color: Color32, t: &Tone) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::proportional(12.0), color);
+    let (rect, resp) =
+        ui.allocate_exact_size(g.size() + egui::vec2(8.0, 6.0), egui::Sense::hover());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, t.hover);
+    }
+    ui.painter()
+        .galley(rect.min + egui::vec2(4.0, 3.0), g, color);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    resp
+}
+
+/// The AI a task is entrusted to: a dot of its colour and its short name in grey, as the
+/// project's status pill; `said` (« Confiée à … ») on hover and for screen readers.
+fn ai_pill(ui: &mut egui::Ui, name: &str, accent: Color32, said: &str, t: &Tone) {
+    let g = ui
+        .painter()
+        .layout_no_wrap(name.to_string(), FontId::proportional(12.0), t.secondary);
+    let (rect, resp) =
+        ui.allocate_exact_size(g.size() + egui::vec2(20.0, 6.0), egui::Sense::hover());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 6.0, t.hover);
+    }
+    p.circle_filled(egui::pos2(rect.left() + 8.0, rect.center().y), 3.5, accent);
+    p.galley(
+        egui::pos2(rect.left() + 15.0, rect.center().y - g.size().y / 2.0),
+        g,
+        t.secondary,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, said));
+    resp.on_hover_text(said);
+}
+
 /// The room `row_tags` takes, measured the same way, so the title stops before them.
-fn row_tags_width(ui: &egui::Ui, s: &Step, pr: &Project, c: &Ctx) -> f32 {
-    let open = s.status != StepStatus::Done;
-    let w = |text: &str| {
-        ui.painter()
-            .layout_no_wrap(text.to_string(), FontId::proportional(12.0), Color32::WHITE)
-            .size()
-            .x
-            + 14.0
-            + 4.0
-    };
-    let mut total = 0.0;
-    if open && !s.blocked.is_empty() {
-        total += w(crate::tr!("Bloquée", "Blocked"));
-    }
-    if let Some(ag) = s.agent.filter(|_| open && !s.ai_reserved_from(c.me)) {
-        total += w(ag.short_name());
-    }
-    if !s.branch.is_empty() {
-        total += w(&format!("⎇ {}", short_branch(&s.branch)));
-    }
-    if open && !s.due.is_empty() {
-        total += w(&day_short(&s.due));
-    }
-    if open && s.priority != StepPriority::Normal {
-        total += w("↑");
-    }
-    if !s.assignee.is_empty() {
-        total += 22.0;
-    }
-    let _ = pr;
-    total
+fn row_tags_width(ui: &egui::Ui, s: &Step, c: &Ctx) -> f32 {
+    row_tag_list(s, c)
+        .into_iter()
+        .map(|tag| {
+            let text = row_tag_text(tag, s);
+            let w = if text.is_empty() {
+                0.0
+            } else {
+                ui.painter()
+                    .layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE)
+                    .size()
+                    .x
+            };
+            // The tags' spacing in the row, 4 points.
+            w + row_tag_pad(tag) + 4.0
+        })
+        .sum()
 }
 
 /// A branch's name cut to fit a tag: « feature/une-très-longue… ».

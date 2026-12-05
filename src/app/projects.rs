@@ -5440,6 +5440,32 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Lancer").is_none(), "finished");
     }
 
+    /// A task's row ends with its AI's pill, then the avatar of the person responsible at
+    /// the far right (before « Lancer »); its other tags are quiet text in between.
+    #[test]
+    fn a_task_row_ends_with_its_ai_then_its_person() {
+        let mut h = harness(|ui, cx| {
+            // The person's own task: its AI shows.
+            cx.team.me = "b".into();
+            steps_card(ui, cx, 0.0);
+        });
+        let pr = &mut h.state_mut().pr;
+        pr.folder = "/tmp/projet".into();
+        let id = pr.add_step("Relire", "moi");
+        pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
+        pr.steps[0].assignee = "b".into();
+        pr.steps[0].priority = crate::project::StepPriority::High;
+        h.run();
+        let ai = h.get_by_label("Confiée à Codex").rect();
+        let face = h.get_by_label_contains("Responsable :").rect();
+        let high = h.get_by_label("↑").rect();
+        let title = h.get_by_label("Relire").rect();
+        assert!(title.right() <= high.left(), "the title first");
+        assert!(high.right() <= ai.left(), "then the quiet tags");
+        assert!(ai.right() <= face.left(), "the avatar last");
+        assert!(face.right() <= h.get_by_label("Lancer avec mon IA").rect().left());
+    }
+
     /// A step the person is responsible for offers « Lancer avec mon IA », with or without
     /// an AI on it; someone else's doesn't, nor does any step while the person is unknown.
     #[test]
