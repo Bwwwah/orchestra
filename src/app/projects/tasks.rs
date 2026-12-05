@@ -269,14 +269,24 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     let (start, width) = (ui.cursor().min, ui.available_width());
     let mut changes: Vec<Change> = vec![];
     let h = card(ui, t, extra, |ui| {
-        card_title(
-            ui,
-            crate::tr!("Tâches", "Tasks"),
-            &format!("{done} / {total}"),
-            t,
-        );
-        toolbar(ui, page_id, &mut v, pr, &me, t);
-        ui.add_space(6.0);
+        // The title, and on its right the count and the one « Filtrer » button.
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(crate::tr!("Tâches", "Tasks"))
+                    .font(semibold(crate::app::style::SMALL))
+                    .color(t.secondary),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{done} / {total}"))
+                        .size(crate::app::style::SMALL)
+                        .color(t.tertiary),
+                );
+                ui.add_space(4.0);
+                toolbar(ui, page_id, &mut v, pr, &me, t);
+            });
+        });
+        ui.add_space(8.0);
         if !ro {
             add_row(ui, page_id, pr, new_step, t);
             ai_steps(ui, page_id, pr, ai, prefer, t);
@@ -386,70 +396,165 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     h
 }
 
-/// The filters, each with how many tasks it holds, and the search field.
-fn toolbar(ui: &mut egui::Ui, page_id: &str, v: &mut View, pr: &Project, me: &str, t: &Tone) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let team = pr.members.iter().any(|m| m.ai.is_empty());
-        for f in [
-            Filter::Open,
-            Filter::Doing,
-            Filter::Blocked,
-            Filter::Mine,
-            Filter::Done,
-            Filter::All,
-        ] {
-            // « À moi » only in a team; « Bloquées » only when some are.
-            let n = pr.steps.iter().filter(|s| f.keeps(s, me)).count();
-            if (f == Filter::Mine && (!team || me.is_empty())) || (f == Filter::Blocked && n == 0) {
-                continue;
-            }
-            if filter_chip(ui, f.label(), n, v.filter == f, t).clicked() {
-                v.filter = f;
-            }
-        }
-        ui.add_space(6.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut v.query)
-                .id(search_id(page_id))
-                .hint_text(crate::tr!("Rechercher", "Search"))
-                .desired_width(160.0)
-                .font(FontId::proportional(13.0)),
-        );
-        if !v.query.is_empty() && quiet_link(ui, crate::tr!("Effacer", "Clear"), t).clicked() {
-            v.query.clear();
-        }
-    });
+/// What the « Filtrer » button says beside its name: nothing for the default view (open
+/// tasks, no search), else the filter chosen and the words searched.
+fn filter_summary(filter: Filter, query: &str) -> String {
+    let mut parts = vec![];
+    if filter != Filter::default() {
+        parts.push(filter.label().to_string());
+    }
+    let q = query.trim();
+    if !q.is_empty() {
+        parts.push(format!("« {q} »"));
+    }
+    parts.join(" · ")
 }
 
-/// One filter: its name and its count, filled when chosen.
-fn filter_chip(ui: &mut egui::Ui, label: &str, n: usize, on: bool, t: &Tone) -> egui::Response {
-    let text = format!("{label} {n}");
-    let color = if on { BLUE } else { t.secondary };
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.clone(), FontId::proportional(12.5), color);
-    let (rect, resp) =
-        ui.allocate_exact_size(g.size() + egui::vec2(16.0, 8.0), egui::Sense::click());
-    let fill = if on {
-        BLUE.gamma_multiply(0.16)
-    } else if resp.hovered() {
-        t.hover
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, 7.0, fill);
-    if !on {
-        ui.painter().rect_stroke(
-            rect,
-            7.0,
-            egui::Stroke::new(1.0, t.border),
-            egui::StrokeKind::Inside,
+/// The one « Filtrer » button, laid out right to left in the title's row: a click opens
+/// the search field and the filters, each with how many tasks it holds. Away from the
+/// default view, the button names what is shown and « Effacer » sits beside it.
+fn toolbar(ui: &mut egui::Ui, page_id: &str, v: &mut View, pr: &Project, me: &str, t: &Tone) {
+    let summary = filter_summary(v.filter, &v.query);
+    let btn = filter_button(ui, &summary, t);
+    if !summary.is_empty() && quiet_link(ui, crate::tr!("Effacer", "Clear"), t).clicked() {
+        v.filter = Filter::default();
+        v.query.clear();
+    }
+    let team = pr.members.iter().any(|m| m.ai.is_empty());
+    let filters: Vec<(Filter, usize)> = [
+        Filter::Open,
+        Filter::Doing,
+        Filter::Blocked,
+        Filter::Mine,
+        Filter::Done,
+        Filter::All,
+    ]
+    .into_iter()
+    .map(|f| (f, pr.steps.iter().filter(|s| f.keeps(s, me)).count()))
+    // « À moi » only in a team; « Bloquées » only when some are.
+    .filter(|&(f, n)| {
+        !((f == Filter::Mine && (!team || me.is_empty())) || (f == Filter::Blocked && n == 0))
+    })
+    .collect();
+    // A click in the field must not close it: only a click outside, Escape or a filter.
+    egui::Popup::menu(&btn)
+        .id(btn.id.with("filters"))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            const W: f32 = 210.0;
+            ui.set_width(W);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut v.query)
+                    .id(search_id(page_id))
+                    .hint_text(crate::tr!("Rechercher", "Search"))
+                    .desired_width(W)
+                    .margin(egui::vec2(6.0, 4.0))
+                    .vertical_align(egui::Align::Center)
+                    .font(FontId::proportional(13.0)),
+            );
+            // Opened to type: the field takes the keys at once; Enter shows the list.
+            if btn.clicked() {
+                edit.request_focus();
+            }
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                ui.close();
+            }
+            ui.add_space(4.0);
+            for (f, n) in filters {
+                if filter_row(ui, f.label(), n, v.filter == f, W, t).clicked() {
+                    v.filter = f;
+                    ui.close();
+                }
+            }
+        });
+}
+
+/// « Filtrer »: a funnel and the word in grey, like the status pill, with a background
+/// under the pointer; away from the default view, followed by `summary` in the text's
+/// colour on a light background.
+fn filter_button(ui: &mut egui::Ui, summary: &str, t: &Tone) -> egui::Response {
+    let name = crate::tr!("Filtrer", "Filter");
+    let font = FontId::proportional(12.5);
+    let g = ui.painter().layout_no_wrap(name.to_string(), font.clone(), t.secondary);
+    let s = (!summary.is_empty())
+        .then(|| ui.painter().layout_no_wrap(format!("· {summary}"), font, t.text));
+    let icon = 12.0;
+    let text_w = g.size().x + s.as_ref().map_or(0.0, |s| s.size().x + 4.0);
+    let size = egui::vec2(icon + text_w + 22.0, g.size().y.max(15.0) + 8.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let a = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.15);
+    let p = ui.painter();
+    if s.is_some() {
+        p.rect_filled(rect, 7.0, t.hover.gamma_multiply(0.6 + 0.4 * a));
+    } else if a > 0.0 {
+        p.rect_filled(rect, 7.0, t.hover.gamma_multiply(a));
+    }
+    // The funnel: three lines, shorter downwards.
+    let x = rect.left() + 8.0 + icon / 2.0;
+    let y = rect.center().y;
+    let stroke = egui::Stroke::new(1.4, t.secondary);
+    for (dy, half) in [(-3.5, 5.5), (0.0, 3.5), (3.5, 1.5)] {
+        p.line_segment(
+            [egui::pos2(x - half, y + dy), egui::pos2(x + half, y + dy)],
+            stroke,
         );
     }
-    ui.painter()
-        .galley(rect.min + egui::vec2(8.0, 4.0), g, color);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &text));
+    let mut tx = rect.left() + 12.0 + icon;
+    let gw = g.size().x;
+    p.galley(egui::pos2(tx, y - g.size().y / 2.0), g, t.secondary);
+    if let Some(s) = s {
+        tx += gw + 4.0;
+        p.galley(egui::pos2(tx, y - s.size().y / 2.0), s, t.text);
+    }
+    let enabled = ui.is_enabled();
+    let value = summary.to_string();
+    resp.widget_info(|| {
+        let mut w = egui::WidgetInfo::labeled(egui::Role::Button, enabled, name);
+        if !value.is_empty() {
+            w.current_text_value = Some(value.clone());
+        }
+        w
+    });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(crate::tr!(
+            "Chercher et filtrer les tâches",
+            "Search and filter the tasks"
+        ))
+}
+
+/// One filter in the menu: a check for the one chosen, its name and, on the right, how
+/// many tasks it holds.
+fn filter_row(ui: &mut egui::Ui, label: &str, n: usize, on: bool, w: f32, t: &Tone) -> egui::Response {
+    let font = FontId::proportional(13.0);
+    let color = if on { t.text } else { t.secondary };
+    let g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), color);
+    let c = ui.painter().layout_no_wrap(n.to_string(), font, t.tertiary);
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(w, g.size().y + 8.0), egui::Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 5.0, t.hover);
+    }
+    let y = rect.center().y;
+    if on {
+        p.text(
+            egui::pos2(rect.left() + 10.0, y),
+            egui::Align2::CENTER_CENTER,
+            "✓",
+            FontId::proportional(12.0),
+            t.text,
+        );
+    }
+    p.galley(egui::pos2(rect.left() + 22.0, y - g.size().y / 2.0), g, color);
+    p.galley(
+        egui::pos2(rect.right() - 8.0 - c.size().x, y - c.size().y / 2.0),
+        c,
+        t.tertiary,
+    );
+    let text = format!("{label} {n}");
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, on, &text));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

@@ -5286,21 +5286,39 @@ mod new_step_field_tests {
         // Open ones by default.
         h.get_by_label("Écrire");
         assert!(h.query_by_label("Publier").is_none());
+        // One « Filtrer » button: the filters are in its menu, not on the card.
+        assert!(h.query_by_label("Terminées 1").is_none());
+        assert!(h.query_by_label("Effacer").is_none());
+        h.get_by_label("Filtrer").click();
+        h.run();
         h.get_by_label("Terminées 1").click();
         h.run();
+        // Chosen, the menu closes and the button names the filter.
+        assert!(h.query_by_label("Toutes 3").is_none());
+        use egui_kittest::kittest::NodeT;
+        assert_eq!(
+            h.get_by_label("Filtrer").accesskit_node().value().as_deref(),
+            Some("Terminées")
+        );
         h.get_by_label("Publier");
         assert!(h.query_by_label("Écrire").is_none());
+        h.get_by_label("Filtrer").click();
+        h.run();
         h.get_by_label("Toutes 3").click();
         h.run();
-        // The search narrows it down.
-        h.ctx.memory_mut(|m| m.request_focus(tasks::search_id("p1")));
+        // The search, at the top of the same menu, takes the keys as it opens.
+        h.get_by_label("Filtrer").click();
         h.run();
+        assert!(h.ctx.memory(|m| m.has_focus(tasks::search_id("p1"))));
         type_text(&mut h, "test");
         h.run();
         assert!(h.query_by_label("Écrire").is_none());
         h.get_by_label("Tester");
+        // « Effacer » comes back to the open tasks, without search.
         h.get_by_label("Effacer").click();
         h.run();
+        assert!(h.get_by_label("Filtrer").accesskit_node().value().is_none());
+        assert!(h.query_by_label("Publier").is_none());
         // Two ticked: a high priority for both.
         let id = |h: &Harness<S>, s: &str| h.state().pr.steps.iter().position(|x| x.id == s).unwrap();
         let (ia, ib) = (id(&h, &a), id(&h, &b));
