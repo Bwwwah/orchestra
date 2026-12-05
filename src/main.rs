@@ -565,9 +565,14 @@ fn run_window(open: Option<String>) -> i32 {
         );
         return run_unreadable(path, cause);
     }
+    // Hidden in the window, the title still names it in the Dock's and Window menu's lists.
+    let title = match test_copy::current() {
+        Some(_) => tr!("Orchestra — version de test", "Orchestra — test version"),
+        None => "Orchestra",
+    };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Orchestra")
+            .with_title(title)
             .with_icon(std::sync::Arc::new(app_icon()))
             .with_inner_size(window_size())
             .with_min_inner_size([MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT])

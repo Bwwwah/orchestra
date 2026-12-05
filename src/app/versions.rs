@@ -650,7 +650,7 @@ pub(super) fn versions_card(
                         super::term_ui::request(ui.ctx(), &title, &s.root, Some(c));
                     } else {
                         let data = crate::store::data_dir();
-                        match crate::test_copy::prepare(&data, &crate::test_copy::copy_dir_for(&data)) {
+                        match crate::test_copy::prepare(&data, &crate::test_copy::copy_dir_for(&data), &s.branch) {
                             Ok(dir) => super::term_ui::request_with_env(
                                 ui.ctx(),
                                 &title,

@@ -1,7 +1,7 @@
 //! The data a test version of Orchestra works on: the « ▶ TEST » button of the project card
 //! starts Orchestra's own code with `ORCHESTRA_DIR` pointing to a copy of « Mon espace »,
 //! made afresh at each launch, so the version being tried never reads or writes the real
-//! pages.
+//! pages. A marker left in the copy's folder makes that version say so in its window.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,35 @@ pub fn is_orchestra(root: &Path) -> bool {
     false
 }
 
+/// The file `prepare` leaves in the copy's folder: a version started on that folder shows
+/// in its window that it works on a copy (`current`).
+pub const MARKER: &str = "copie-de-test.json";
+
+/// What the marker says: the data folder copied and the branch being tried.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Marker {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub branch: String,
+}
+
+/// The marker of data folder `dir`, when it's a test copy made by `prepare`. A marker that
+/// can't be read still says it's a copy, with nothing more.
+pub fn marker_in(dir: &Path) -> Option<Marker> {
+    let bytes = fs::read(dir.join(MARKER)).ok()?;
+    Some(serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// Whether this Orchestra works on a test copy: the marker of its data folder, read once
+/// (a program keeps the same folder from start to end).
+pub fn current() -> Option<Marker> {
+    static CURRENT: std::sync::OnceLock<Option<Marker>> = std::sync::OnceLock::new();
+    CURRENT
+        .get_or_init(|| marker_in(&crate::store::data_dir()))
+        .clone()
+}
+
 /// Where the copy goes: next to the data folder, under its name followed by `-test`
 /// (`…/orchestra-test` for the usual one). A test version that starts another test thus
 /// gets `…/orchestra-test-test`, never its own folder.
@@ -48,7 +77,7 @@ pub fn copy_dir_for(data: &Path) -> PathBuf {
 /// rest of the file is kept as it is, fields the running version doesn't know included. A
 /// file that isn't JSON is copied unchanged (the test version handles it as it would), and
 /// with no file at all the test version starts as on a first launch.
-pub fn prepare(data: &Path, dest: &Path) -> Result<PathBuf, String> {
+pub fn prepare(data: &Path, dest: &Path, branch: &str) -> Result<PathBuf, String> {
     let src = data.join("workspace.json");
     if src == dest.join("workspace.json") {
         return Err(crate::tr!(
@@ -58,6 +87,13 @@ pub fn prepare(data: &Path, dest: &Path) -> Result<PathBuf, String> {
         .into());
     }
     create_private_dir(dest).map_err(|e| e.to_string())?;
+    // Written first: whatever follows, the version started on this folder knows it's a copy.
+    let marker = Marker {
+        source: data.to_string_lossy().into_owned(),
+        branch: branch.to_string(),
+    };
+    let text = serde_json::to_vec_pretty(&marker).map_err(|e| e.to_string())?;
+    crate::store::write_atomic(&dest.join(MARKER), &text).map_err(|e| e.to_string())?;
     let to = dest.join("workspace.json");
     let bytes = match fs::read(&src) {
         Ok(b) => b,
@@ -176,7 +212,7 @@ mod tests {
         let text = serde_json::to_string(&original).unwrap();
         fs::write(data.join("workspace.json"), &text).unwrap();
         let dest = copy_dir_for(&data);
-        assert_eq!(prepare(&data, &dest).unwrap(), dest);
+        assert_eq!(prepare(&data, &dest, "dev").unwrap(), dest);
         let copy: serde_json::Value =
             serde_json::from_slice(&fs::read(dest.join("workspace.json")).unwrap()).unwrap();
         assert_eq!(copy["pages"], original["pages"]);
@@ -210,23 +246,23 @@ mod tests {
         fs::create_dir_all(&data).unwrap();
         let dest = copy_dir_for(&data);
         fs::write(data.join("workspace.json"), r#"{"pages":[{"id":"a"}]}"#).unwrap();
-        prepare(&data, &dest).unwrap();
+        prepare(&data, &dest, "main").unwrap();
         // Changed in the test version, then the real data moves on.
         fs::write(dest.join("workspace.json"), r#"{"pages":[{"id":"test"}]}"#).unwrap();
         fs::write(data.join("workspace.json"), r#"{"pages":[{"id":"b"}]}"#).unwrap();
-        prepare(&data, &dest).unwrap();
+        prepare(&data, &dest, "main").unwrap();
         let copy: serde_json::Value =
             serde_json::from_slice(&fs::read(dest.join("workspace.json")).unwrap()).unwrap();
         assert_eq!(copy["pages"][0]["id"], "b");
         // An unreadable file is copied as it is; no file at all leaves no copy behind.
         fs::write(data.join("workspace.json"), "{ pas du json").unwrap();
-        prepare(&data, &dest).unwrap();
+        prepare(&data, &dest, "main").unwrap();
         assert_eq!(
             fs::read_to_string(dest.join("workspace.json")).unwrap(),
             "{ pas du json"
         );
         fs::remove_file(data.join("workspace.json")).unwrap();
-        prepare(&data, &dest).unwrap();
+        prepare(&data, &dest, "main").unwrap();
         assert!(!dest.join("workspace.json").exists());
         let _ = fs::remove_dir_all(&d);
     }
@@ -234,7 +270,34 @@ mod tests {
     #[test]
     fn the_data_folder_is_never_its_own_copy() {
         let d = temp();
-        assert!(prepare(&d, &d).is_err());
+        assert!(prepare(&d, &d, "main").is_err());
+        assert!(marker_in(&d).is_none());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_copy_says_it_is_one() {
+        let d = temp();
+        let data = d.join("orchestra");
+        fs::create_dir_all(&data).unwrap();
+        // The real data folder isn't a copy.
+        assert!(marker_in(&data).is_none());
+        let dest = copy_dir_for(&data);
+        prepare(&data, &dest, "orchestra/essai").unwrap();
+        assert_eq!(
+            marker_in(&dest),
+            Some(Marker {
+                source: data.to_string_lossy().into_owned(),
+                branch: "orchestra/essai".into(),
+            })
+        );
+        assert!(marker_in(&data).is_none());
+        // Even with nothing to copy, and with a marker it can't read.
+        fs::write(dest.join(MARKER), "abîmé").unwrap();
+        assert_eq!(marker_in(&dest), Some(Marker::default()));
+        prepare(&data, &dest, "main").unwrap();
+        assert!(!dest.join("workspace.json").exists());
+        assert_eq!(marker_in(&dest).unwrap().branch, "main");
         let _ = fs::remove_dir_all(&d);
     }
 }

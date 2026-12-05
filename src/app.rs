@@ -2061,6 +2061,14 @@ impl eframe::App for NotesApp {
                 self.ws.settings.sidebar_width = now;
             }
         }
+        // A test version says so above everything on the page's side.
+        if let Some(m) = crate::test_copy::current() {
+            let lights = self.ws.settings.sidebar_hidden;
+            egui::Panel::top("test-copy")
+                .exact_size(chrome::TEST_BANNER_HEIGHT)
+                .frame(egui::Frame::new().fill(page_fill))
+                .show(ui, |ui| chrome::test_banner(ui, &m, lights));
+        }
         // Tab strip over the page only.
         egui::Panel::top("tabs")
             .exact_size(original::TAB_BAR_HEIGHT)

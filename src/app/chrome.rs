@@ -186,6 +186,66 @@ pub fn window_drag_area(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id) {
     }
 }
 
+/// Height of the strip a test version shows above its tabs.
+pub const TEST_BANNER_HEIGHT: f32 = 30.0;
+
+/// A test version started by « ▶ TEST » (`test_copy::current`): an orange strip above the
+/// tabs, always there, says the window works on a copy and which branch it runs. Its empty
+/// parts move the window like the tab strip. `lights`: room for the window buttons, when the
+/// sidebar is hidden and the strip is the window's first row.
+pub fn test_banner(ui: &mut egui::Ui, m: &crate::test_copy::Marker, lights: bool) {
+    let t = tone(ui.visuals().dark_mode);
+    let orange = super::style::ORANGE;
+    let full = ui.max_rect();
+    ui.painter()
+        .rect_filled(full, 0.0, orange.gamma_multiply(0.16));
+    ui.painter().hline(
+        full.x_range(),
+        full.bottom() - 0.5,
+        egui::Stroke::new(1.0, orange.gamma_multiply(0.6)),
+    );
+    window_drag_area(ui, full, egui::Id::unique("test-banner-drag"));
+    let folder = crate::store::data_dir();
+    let mut tip = crate::trf!(
+        "Cette fenêtre est une version de test lancée par « ▶ TEST ». Elle travaille sur une copie de « Mon espace », refaite à chaque lancement dans {} : ce que vous y faites ne touche pas vos vraies pages et disparaît au prochain test. Aucune IA n'y est branchée.",
+        "This window is a test version started by « ▶ TEST ». It works on a copy of « Mon espace », made afresh at each launch in {}: what you do here doesn't touch your real pages and is gone at the next test. No AI is plugged into it.",
+        folder.display()
+    );
+    if !m.source.is_empty() {
+        tip.push_str(&crate::trf!(
+            "\n\nVos vraies données : {}",
+            "\n\nYour real data: {}",
+            m.source
+        ));
+    }
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add_space(if lights { lights_room(ui.ctx()) } else { 12.0 });
+        let mut title = crate::tr!("Version de test", "Test version").to_string();
+        if !m.branch.is_empty() {
+            title.push_str(&crate::trf!(" · branche {}", " · branch {}", m.branch));
+        }
+        ui.add(
+            egui::Label::new(RichText::new(title).font(semibold(12.5)).color(orange))
+                .sense(egui::Sense::hover()),
+        )
+        .on_hover_text(&tip);
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Copie de « Mon espace » : vos vraies pages ne changent pas",
+                    "Copy of « Mon espace »: your real pages don't change"
+                ))
+                .size(12.5)
+                .color(t.secondary),
+            )
+            .truncate()
+            .sense(egui::Sense::hover()),
+        )
+        .on_hover_text(&tip);
+    });
+}
+
 /// The name of a view that isn't a page, for the open tab's title.
 fn view_label(v: View) -> Option<&'static str> {
     match v {
