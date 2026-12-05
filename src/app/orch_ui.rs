@@ -14,6 +14,7 @@ use crate::terminal::Term;
 use std::collections::HashMap;
 use std::time::Duration;
 
+mod calibrate;
 mod inbox;
 mod overview;
 mod sessions;
@@ -353,6 +354,8 @@ pub struct Orch {
     screen: Option<(bool, Instant)>,
     /// The person put the permission card away for this launch.
     screen_dismissed: bool,
+    /// « Calibrer mes IA » (calibrate.rs).
+    calib: calibrate::Calibration,
 }
 
 impl Orch {

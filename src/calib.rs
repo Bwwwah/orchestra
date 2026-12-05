@@ -489,10 +489,196 @@ pub fn rates(log: &[StepResult]) -> Vec<Rate> {
     out
 }
 
+/// One AI with one model to give the exercises to (« Calibrer mes IA »).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub agent: Agent,
+    /// Empty: the AI's own default model (an AI with no list of models here).
+    pub model: String,
+    /// The model's name as shown (`ModelInfo::label`).
+    pub label: String,
+}
+
+impl Target {
+    /// « Claude Code · Claude Sonnet ».
+    pub fn name(&self) -> String {
+        let model = if self.label.is_empty() {
+            crate::tr!("modèle par défaut", "default model").to_string()
+        } else {
+            self.label.clone()
+        };
+        format!("{} · {model}", self.agent.label())
+    }
+}
+
+/// What to calibrate: each of `agents` (those that can work alone and are plugged in) with
+/// each of its `models` that the account's plan includes; an AI with none listed, with its
+/// own default model.
+pub fn targets(
+    agents: &[Agent],
+    models: impl Fn(Agent) -> Vec<crate::catalog::ModelInfo>,
+) -> Vec<Target> {
+    let mut out = vec![];
+    for &agent in agents {
+        let listed: Vec<Target> = models(agent)
+            .into_iter()
+            .filter(|m| !m.needs_higher_plan)
+            .map(|m| Target {
+                agent,
+                model: m.id,
+                label: m.label,
+            })
+            .collect();
+        if listed.is_empty() {
+            out.push(Target {
+                agent,
+                model: String::new(),
+                label: String::new(),
+            });
+        } else {
+            out.extend(listed);
+        }
+    }
+    out
+}
+
+/// Where the calibration repositories go: in Orchestra's data folder, away from the projects.
+pub fn root() -> std::path::PathBuf {
+    crate::store::data_dir().join("calibration")
+}
+
+/// The project of folder `folder` is one of the calibration's.
+pub fn is_calibration(folder: &str) -> bool {
+    let folder = folder.trim();
+    !folder.is_empty() && std::path::Path::new(folder).starts_with(root())
+}
+
+/// A folder name made of `text`: letters, digits and dashes.
+pub fn slug(text: &str) -> String {
+    let s: String = text
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let s = s.split('-').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
+    if s.is_empty() { "default".into() } else { s }
+}
+
+/// One calibration exercise done by one AI with one model: what Orchestra's own tests said
+/// of it, and what it took (`Workspace::calibration`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Measure {
+    /// When it was checked (ms since 1970).
+    pub at: u64,
+    /// The session (`RunRecord::id`).
+    pub run: String,
+    pub agent: Agent,
+    /// Empty: the AI's own default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    /// The model that actually answered (`StepResult::served`); empty: unknown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub served: String,
+    /// The exercise (`exercises::Exercise::id`) and the version of the set.
+    pub exercise: String,
+    pub version: u32,
+    pub tier: Tier,
+    /// How its step ended for the session: done, blocked or interrupted.
+    pub outcome: Outcome,
+    /// Orchestra's copy of its tests passed on what the AI left.
+    pub passed: bool,
+    /// They didn't end in time (`exercises::LIMIT`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cost_micro: u64,
+}
+
+/// Add `new` to `log`, keeping only the `KEPT` latest.
+pub fn keep(log: &mut Vec<Measure>, new: Vec<Measure>) {
+    log.extend(new);
+    if log.len() > KEPT {
+        let extra = log.len() - KEPT;
+        log.drain(..extra);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::project::Project;
+
+    #[test]
+    fn every_ai_is_calibrated_with_each_model_its_plan_includes() {
+        let model = |id: &str, higher: bool| crate::catalog::ModelInfo {
+            id: id.into(),
+            label: id.to_uppercase(),
+            needs_higher_plan: higher,
+            tier: Tier::Mid,
+            cost_cents: 0,
+        };
+        let got = targets(&[Agent::ClaudeCode, Agent::Vibe, Agent::Codex], |a| match a {
+            Agent::ClaudeCode => vec![model("opus", false), model("sonnet", false)],
+            Agent::Codex => vec![model("gpt-5", true)],
+            _ => vec![],
+        });
+        let keys: Vec<(Agent, &str)> = got.iter().map(|t| (t.agent, t.model.as_str())).collect();
+        assert_eq!(
+            keys,
+            [
+                (Agent::ClaudeCode, "opus"),
+                (Agent::ClaudeCode, "sonnet"),
+                (Agent::Vibe, ""),
+                (Agent::Codex, ""),
+            ]
+        );
+        assert_eq!(got[1].name(), format!("{} · SONNET", Agent::ClaudeCode.label()));
+        assert!(got[2].name().starts_with(Agent::Vibe.label()));
+        assert!(targets(&[], |_| vec![]).is_empty());
+    }
+
+    #[test]
+    fn calibration_folders_are_told_apart() {
+        let dir = root().join("x").join("claude-code-sonnet");
+        assert!(is_calibration(&dir.display().to_string()));
+        assert!(!is_calibration(""));
+        assert!(!is_calibration("/Users/moi/Code/projet"));
+        assert_eq!(slug("Claude Code · gpt-5.2 Codex"), "claude-code-gpt-5-2-codex");
+        assert_eq!(slug(""), "default");
+    }
+
+    #[test]
+    fn measures_read_back_and_are_capped() {
+        let m = |i: usize| Measure {
+            at: i as u64,
+            run: "s".into(),
+            agent: Agent::Codex,
+            model: String::new(),
+            served: String::new(),
+            exercise: "1-word-count".into(),
+            version: exercises::VERSION,
+            tier: Tier::Light,
+            outcome: Outcome::Done,
+            passed: true,
+            late: false,
+            ms: 0,
+            tokens: 0,
+            pct: None,
+            cost_micro: 0,
+        };
+        let json = serde_json::to_string(&m(1)).unwrap();
+        assert!(!json.contains("late") && !json.contains("model"));
+        assert_eq!(serde_json::from_str::<Measure>(&json).unwrap(), m(1));
+        let mut log = vec![];
+        keep(&mut log, (0..KEPT + 3).map(m).collect());
+        assert_eq!(log.len(), KEPT);
+        assert_eq!(log[0].at, 3);
+    }
 
     fn snapshot(p: &Project) -> Vec<(String, bool)> {
         p.steps

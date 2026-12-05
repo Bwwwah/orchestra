@@ -1,0 +1,566 @@
+//! « Calibrer mes IA » (Settings › AI): the calibration exercises (`calib::exercises`) given
+//! to every AI and model that can work alone here, each in an autonomous session of its own,
+//! then checked by Orchestra's own tests.
+//!
+//! Each AI and model gets a project of its own, under the « Calibration des IA » page: its
+//! folder is a repository of the exercises in Orchestra's data folder (`calib::root`), away
+//! from the person's projects, and each exercise is one of its steps, entrusted to that AI
+//! with that model. The sessions go through the usual engine (`launch_run`), so they are
+//! measured as any other (time, tokens, window, cost), one at a time per AI, the AIs side by
+//! side. When one ends, what its AI left is copied aside and every exercise it worked on is
+//! checked on its own thread; the results go to `Workspace::calibration`, not to the steps'
+//! results of the real projects.
+
+use super::*;
+use crate::calib::{self, Measure, Target, exercises};
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+/// A calibration under way, or about to be.
+#[derive(Default)]
+pub(in crate::app) struct Calibration {
+    /// Asked for: what would be calibrated, waiting for the person's confirmation.
+    confirm: Option<Vec<Target>>,
+    /// The sessions still to start: (project page, what it calibrates), each AI's in order.
+    queue: Vec<(String, Target)>,
+    /// The projects of the calibration under way.
+    pages: Vec<String>,
+    /// The checks of the sessions that ended, each on its own thread.
+    checks: Vec<Receiver<Result<Vec<Measure>, String>>>,
+    /// What went wrong, shown under the button until the next calibration.
+    errors: Vec<String>,
+}
+
+impl Calibration {
+    fn under_way(&self, runs: &[LiveRun]) -> bool {
+        !self.queue.is_empty()
+            || !self.checks.is_empty()
+            || runs.iter().any(|r| self.pages.contains(&r.project))
+    }
+}
+
+/// The title of the page grouping the calibration's projects.
+fn parent_title() -> &'static str {
+    crate::tr!("Calibration des IA", "AI calibration")
+}
+
+const ICON: &str = "🎯";
+
+impl NotesApp {
+    /// The AIs to calibrate: those that can work alone, are plugged in and that the space
+    /// allows.
+    fn calibration_agents(&self) -> Vec<Agent> {
+        let plugged = self.ais.plugged();
+        Agent::ALL
+            .into_iter()
+            .filter(|a| {
+                a.ready()
+                    && plugged.contains(&a.ai())
+                    && crate::space::refusal(a.ai().key(), a.label()).is_none()
+            })
+            .collect()
+    }
+
+    /// « Calibrer mes IA », in Settings › AI.
+    pub(in crate::app) fn calibration_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &Tone,
+        l: &super::settings::Look,
+    ) {
+        use super::settings::{button, row, section};
+        section(ui, crate::tr!("Calibration", "Calibration"), t, l);
+        let under_way = self.orch.calib.under_way(&self.orch.runs);
+        if under_way {
+            let total = self.orch.calib.pages.len();
+            let running = self
+                .orch
+                .runs
+                .iter()
+                .filter(|r| self.orch.calib.pages.contains(&r.project))
+                .count();
+            let ended = total - self.orch.calib.queue.len() - running;
+            let checking = !self.orch.calib.checks.is_empty();
+            let mut stop = false;
+            row(
+                ui,
+                crate::tr!("Calibration en cours", "Calibration under way"),
+                &crate::trf!(
+                    "{ended} session{} sur {total} terminée{}{}. Les sessions se suivent pour chaque IA ; Orchestra vérifie chaque exercice avec ses propres tests.",
+                    "{ended} session{} of {total} finished{}{}. Each AI's sessions follow one another; Orchestra checks every exercise with its own tests.",
+                    crate::i18n::plural(ended),
+                    crate::i18n::plural(ended),
+                    if checking {
+                        crate::tr!(", vérification des exercices…", ", checking the exercises…")
+                    } else {
+                        ""
+                    }
+                ),
+                t,
+                |ui| {
+                    if !self.orch.calib.queue.is_empty()
+                        && button(ui, crate::tr!("Ne pas lancer la suite", "Don't start the rest"), t, l)
+                            .on_hover_text(crate::tr!(
+                                "Les sessions en cours vont jusqu'au bout ; celles qui restent ne partent pas.",
+                                "The sessions running go to their end; those left don't start."
+                            ))
+                            .clicked()
+                    {
+                        stop = true;
+                    }
+                },
+            );
+            if stop {
+                self.orch.calib.queue.clear();
+            }
+        } else if let Some(targets) = self.orch.calib.confirm.clone() {
+            let mut go = None;
+            row(
+                ui,
+                &crate::trf!(
+                    "{} session{} de {} exercices",
+                    "{} session{} of {} exercises",
+                    targets.len(),
+                    crate::i18n::plural(targets.len()),
+                    exercises::EXERCISES.len()
+                ),
+                &crate::tr!(
+                    "Une session autonome par IA et par modèle, sur votre abonnement ou votre clé API, avec les limites habituelles. Les sessions d'une même IA se suivent.",
+                    "One autonomous session per AI and per model, on your subscription or API key, within the usual limits. One AI's sessions follow one another."
+                ),
+                t,
+                |ui| {
+                    if button(ui, crate::tr!("Annuler", "Cancel"), t, l).clicked() {
+                        go = Some(false);
+                    }
+                    if super::style::primary(ui, crate::tr!("Lancer", "Start")).clicked() {
+                        go = Some(true);
+                    }
+                },
+            );
+            for target in &targets {
+                ui.label(
+                    RichText::new(format!("• {}", target.name()))
+                        .size(12.5)
+                        .color(t.secondary),
+                );
+            }
+            match go {
+                Some(true) => {
+                    self.orch.calib.confirm = None;
+                    if let Err(e) = self.start_calibration(targets) {
+                        self.orch.calib.errors = vec![e];
+                    }
+                }
+                Some(false) => self.orch.calib.confirm = None,
+                None => {}
+            }
+        } else {
+            let mut ask = false;
+            row(
+                ui,
+                crate::tr!("Calibrer mes IA", "Calibrate my AIs"),
+                crate::tr!(
+                    "Donne six exercices de code, du plus simple au plus difficile, à chaque IA et chaque modèle disponibles, puis vérifie leur travail avec ses propres tests : de quoi savoir lesquels réussissent, et à quel coût.",
+                    "Gives six coding exercises, from the simplest to the hardest, to each AI and model available, then checks their work with its own tests: to know which ones succeed, and at what cost."
+                ),
+                t,
+                |ui| {
+                    ask = button(ui, crate::tr!("Calibrer mes IA", "Calibrate my AIs"), t, l)
+                        .clicked();
+                },
+            );
+            if ask {
+                match self.calibration_targets() {
+                    Ok(targets) => {
+                        self.orch.calib.errors.clear();
+                        self.orch.calib.confirm = Some(targets);
+                    }
+                    Err(e) => self.orch.calib.errors = vec![e],
+                }
+            }
+        }
+        for e in &self.orch.calib.errors {
+            ui.add(
+                egui::Label::new(RichText::new(e).size(12.5).color(super::projects::ORANGE)).wrap(),
+            );
+        }
+        for line in calibration_lines(&self.ws.calibration) {
+            ui.label(RichText::new(line).size(12.5).color(t.secondary));
+        }
+    }
+
+    /// What « Calibrer mes IA » would calibrate, or why it can't.
+    fn calibration_targets(&self) -> Result<Vec<Target>, String> {
+        // Every page of a team space is shared with its members: the calibration's projects
+        // would be too.
+        if self.ws.whole_shared {
+            return Err(crate::tr!(
+                "La calibration se fait dans votre espace personnel : ses projets seraient partagés avec l'équipe ici.",
+                "Calibration happens in your personal space: its projects would be shared with the team here."
+            )
+            .into());
+        }
+        if exercises::python().is_none() {
+            return Err(crate::tr!(
+                "Python 3 est nécessaire pour vérifier les exercices : installez-le (python.org), puis réessayez.",
+                "Python 3 is needed to check the exercises: install it (python.org), then try again."
+            )
+            .into());
+        }
+        let targets = calib::targets(&self.calibration_agents(), crate::catalog::available);
+        if targets.is_empty() {
+            return Err(crate::tr!(
+                "Aucune IA capable de travailler seule n'est branchée : branchez-en une plus haut.",
+                "No AI able to work alone is plugged in: plug one in above."
+            )
+            .into());
+        }
+        Ok(targets)
+    }
+
+    /// Write a repository of exercises and a project for each of `targets`, and queue their
+    /// sessions (`calib_tick` starts them). The projects of an earlier calibration not
+    /// running any more go to the trash.
+    fn start_calibration(&mut self, targets: Vec<Target>) -> Result<(), String> {
+        let running: Vec<String> = self.orch.runs.iter().map(|r| r.project.clone()).collect();
+        let old: Vec<String> = self
+            .ws
+            .pages
+            .iter()
+            .filter(|p| {
+                !p.trashed
+                    && !running.contains(&p.id)
+                    && p.project
+                        .as_ref()
+                        .is_some_and(|x| calib::is_calibration(&x.folder))
+            })
+            .map(|p| p.id.clone())
+            .collect();
+        for id in old {
+            self.ws.set_trashed(&id, true);
+        }
+        let parent = match self.ws.pages.iter().find(|p| {
+            !p.trashed && p.project.is_none() && p.icon == ICON && p.title == parent_title()
+        }) {
+            Some(p) => p.id.clone(),
+            None => {
+                let id = self.ws.create_page(parent_title(), None);
+                if let Some(p) = self.ws.page_mut(&id) {
+                    p.icon = ICON.into();
+                    p.blocks = vec![crate::model::Block::new(
+                        crate::model::BlockKind::Paragraph,
+                        crate::tr!(
+                            "Les projets de « Calibrer mes IA » (Paramètres › IA) : un par IA et par modèle, une étape par exercice. Leurs dossiers sont dans le dossier de données d'Orchestra.",
+                            "The projects of « Calibrate my AIs » (Settings › AI): one per AI and per model, one step per exercise. Their folders are in Orchestra's data folder."
+                        ),
+                    )];
+                }
+                id
+            }
+        };
+        let stamp = crate::model::now_ms().to_string();
+        let mut queue = vec![];
+        for target in targets {
+            let dir = calib::root().join(&stamp).join(calib::slug(&format!(
+                "{} {}",
+                target.agent.bin(),
+                target.model
+            )));
+            exercises::create(&dir)?;
+            let title = crate::trf!("Calibration · {}", "Calibration · {}", target.name());
+            let id = self.ws.create_project(&title, &dir.display().to_string());
+            if let Some(page) = self.ws.page_mut(&id) {
+                page.icon = ICON.into();
+                page.parent = Some(parent.clone());
+                if let Some(pr) = page.project.as_mut() {
+                    pr.code = Some(true);
+                    pr.commit_to_main = true;
+                    pr.launch = Some(crate::project::LaunchPrefs {
+                        agent: Some(target.agent),
+                        auto_agent: false,
+                        model: target.model.clone(),
+                        ..default_prefs(true)
+                    });
+                    for ex in &exercises::EXERCISES {
+                        let step = pr.add_step(&ex.step_title(), "Orchestra");
+                        if let Some(s) = pr.steps.iter_mut().find(|s| s.id == step) {
+                            s.description = ex.mission();
+                            s.tier = Some(ex.tier);
+                            s.agent = Some(target.agent);
+                            // Every step on the model calibrated, never another chosen for it.
+                            s.model = target.model.clone();
+                        }
+                    }
+                }
+            }
+            queue.push((id, target));
+        }
+        self.orch.calib.pages = queue.iter().map(|(id, _)| id.clone()).collect();
+        self.orch.calib.queue = queue;
+        self.orch.calib.errors.clear();
+        self.dirty_since.get_or_insert_with(Instant::now);
+        Ok(())
+    }
+
+    /// Once per frame: the results of the checks, and the next session of each AI once its
+    /// last one is over.
+    pub(super) fn calib_tick(&mut self, ctx: &egui::Context) {
+        let mut got = vec![];
+        self.orch.calib.checks.retain(|rx| match rx.try_recv() {
+            Ok(r) => {
+                got.push(r);
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => false,
+        });
+        for r in got {
+            match r {
+                Ok(measures) => {
+                    calib::keep(&mut self.ws.calibration, measures);
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                }
+                Err(e) => self.orch.calib.errors.push(e),
+            }
+        }
+        if self.orch.calib.queue.is_empty() {
+            if !self.orch.calib.pages.is_empty() && !self.orch.calib.under_way(&self.orch.runs) {
+                self.calibration_done();
+            }
+            return;
+        }
+        let mut busy: Vec<Agent> = self
+            .orch
+            .runs
+            .iter()
+            .filter(|r| self.orch.calib.pages.contains(&r.project))
+            .map(|r| r.agent)
+            .collect();
+        let mut i = 0;
+        while i < self.orch.calib.queue.len() {
+            let agent = self.orch.calib.queue[i].1.agent;
+            if busy.contains(&agent) {
+                i += 1;
+                continue;
+            }
+            let (page, target) = self.orch.calib.queue.remove(i);
+            let o = &self.ws.settings.orch;
+            let ceiling = ceiling_choice(
+                None,
+                self.agent_figures(agent).five,
+                o.default_limit,
+                o.five_limit(agent),
+            );
+            match self.launch_run(
+                ctx,
+                &page,
+                "",
+                ceiling,
+                true,
+                None,
+                agent,
+                false,
+                &target.model,
+                None,
+                false,
+            ) {
+                Ok(()) => busy.push(agent),
+                Err(e) => self
+                    .orch
+                    .calib
+                    .errors
+                    .push(format!("{} : {e}", target.name())),
+            }
+        }
+    }
+
+    /// The last check is in: said in the inbox.
+    fn calibration_done(&mut self) {
+        let pages = std::mem::take(&mut self.orch.calib.pages);
+        if pages.is_empty() {
+            return;
+        }
+        let projects: Vec<String> = pages
+            .iter()
+            .filter_map(|id| self.ws.page(id))
+            .filter_map(|p| p.project.as_ref().map(|x| x.folder.clone()))
+            .collect();
+        let runs: Vec<&str> = self
+            .ws
+            .runs
+            .iter()
+            .filter(|r| pages.contains(&r.project))
+            .map(|r| r.id.as_str())
+            .collect();
+        let mine: Vec<&Measure> = self
+            .ws
+            .calibration
+            .iter()
+            .filter(|m| runs.contains(&m.run.as_str()))
+            .collect();
+        // No exercise checked (no session could start): the reasons are under the button.
+        if mine.is_empty() {
+            return;
+        }
+        let passed = mine.iter().filter(|m| m.passed).count();
+        let text = crate::trf!(
+            "{passed} exercice{0} réussi{0} sur {1} faits, pour {2} IA et modèle{3}.",
+            "{passed} exercise{0} passed out of {1} done, for {2} AI and model{3}.",
+            crate::i18n::plural(passed),
+            mine.len(),
+            projects.len(),
+            crate::i18n::plural(projects.len())
+        );
+        self.ws.notify(
+            "info",
+            "",
+            crate::tr!("Calibration terminée", "Calibration finished"),
+            &text,
+            None,
+        );
+    }
+
+    /// A session of the calibration ended (`finish_run`): what its AI left in `worktree` is
+    /// copied aside, then each exercise it worked on (`done`, with how its step ended and
+    /// what it took) is checked on its own thread.
+    pub(super) fn calib_session_ended(
+        &mut self,
+        worktree: &str,
+        done: Vec<(crate::calib::StepResult, &'static exercises::Exercise)>,
+    ) {
+        let Some(run) = done.first().map(|(r, _)| r.run.clone()) else {
+            return;
+        };
+        let aside = calib::root().join("checked").join(&run);
+        if let Err(e) = exercises::copy_work(std::path::Path::new(worktree), &aside) {
+            self.orch.calib.errors.push(crate::trf!(
+                "Le travail de la session n'a pas pu être copié pour être vérifié : {e}",
+                "The session's work couldn't be copied to be checked: {e}"
+            ));
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(check_all(&aside, done));
+            let _ = std::fs::remove_dir_all(&aside);
+        });
+        self.orch.calib.checks.push(rx);
+    }
+}
+
+/// Check each exercise of `done` in `dir` with Orchestra's own tests.
+fn check_all(
+    dir: &std::path::Path,
+    done: Vec<(crate::calib::StepResult, &'static exercises::Exercise)>,
+) -> Result<Vec<Measure>, String> {
+    let python = exercises::python().ok_or_else(|| {
+        crate::tr!(
+            "Python 3 introuvable : les exercices n'ont pas pu être vérifiés.",
+            "Python 3 not found: the exercises couldn't be checked."
+        )
+        .to_string()
+    })?;
+    let mut out = vec![];
+    for (r, ex) in done {
+        let checked = exercises::check(dir, ex, &python)?;
+        out.push(Measure {
+            at: crate::model::wall_ms(),
+            run: r.run,
+            agent: r.agent,
+            model: r.model,
+            served: r.served,
+            exercise: ex.id.to_string(),
+            version: exercises::VERSION,
+            tier: ex.tier,
+            outcome: r.outcome,
+            passed: checked.passed,
+            late: checked.late,
+            ms: r.ms,
+            tokens: r.tokens,
+            pct: r.pct,
+            cost_micro: r.cost_micro,
+        });
+    }
+    Ok(out)
+}
+
+/// One line per AI and model of the latest calibration of each: « Claude Code · sonnet :
+/// 5 exercices réussis sur 6 ».
+fn calibration_lines(log: &[Measure]) -> Vec<String> {
+    let mut latest: Vec<(Agent, &str, &str)> = vec![];
+    for m in log.iter().rev() {
+        if !latest
+            .iter()
+            .any(|(a, model, _)| *a == m.agent && *model == m.model)
+        {
+            latest.push((m.agent, &m.model, &m.run));
+        }
+    }
+    latest.reverse();
+    latest
+        .into_iter()
+        .map(|(agent, model, run)| {
+            let of_run: Vec<&Measure> = log.iter().filter(|m| m.run == run).collect();
+            let passed = of_run.iter().filter(|m| m.passed).count();
+            let model = if model.is_empty() {
+                crate::tr!("modèle par défaut", "default model")
+            } else {
+                model
+            };
+            crate::trf!(
+                "{0} · {model} : {passed} exercice{1} réussi{1} sur {2}",
+                "{0} · {model}: {passed} exercise{1} passed out of {2}",
+                agent.label(),
+                crate::i18n::plural(passed),
+                of_run.len()
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn measure(run: &str, agent: Agent, model: &str, passed: bool) -> Measure {
+        Measure {
+            at: 1,
+            run: run.into(),
+            agent,
+            model: model.into(),
+            served: String::new(),
+            exercise: "1-word-count".into(),
+            version: exercises::VERSION,
+            tier: crate::catalog::Tier::Light,
+            outcome: crate::calib::Outcome::Done,
+            passed,
+            late: false,
+            ms: 0,
+            tokens: 0,
+            pct: None,
+            cost_micro: 0,
+        }
+    }
+
+    #[test]
+    fn each_ai_and_model_shows_its_latest_calibration() {
+        let log = vec![
+            measure("a", Agent::ClaudeCode, "sonnet", false),
+            measure("b", Agent::Codex, "", true),
+            measure("c", Agent::ClaudeCode, "sonnet", true),
+            measure("c", Agent::ClaudeCode, "sonnet", false),
+        ];
+        let lines = calibration_lines(&log);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with(Agent::Codex.label()), "{lines:?}");
+        assert!(
+            lines[0].contains("1 ") && lines[0].ends_with(" 1"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].contains("sonnet") && lines[1].ends_with(" 2"),
+            "{lines:?}"
+        );
+        assert!(calibration_lines(&[]).is_empty());
+    }
+}

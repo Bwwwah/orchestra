@@ -992,6 +992,10 @@ pub struct Workspace {
     /// the difficulty (calib.rs). This computer's only, like `runs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub step_results: Vec<crate::calib::StepResult>,
+    /// The calibration exercises done by each AI and model (« Calibrer mes IA », calib.rs),
+    /// checked by Orchestra's own tests. This computer's only, like `runs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calibration: Vec<crate::calib::Measure>,
     /// A team space (team.rs): every page is shared with its members, not only shared
     /// projects. Set when such a space is opened, never written.
     #[serde(skip)]

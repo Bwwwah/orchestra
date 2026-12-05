@@ -2254,6 +2254,7 @@ impl NotesApp {
         self.text_model_settings(ui, t, l);
         self.small_tasks_settings(ui, t, l);
         self.session_settings(ui, t, l);
+        self.calibration_settings(ui, t, l);
         // Subscription or API key, for each AI that bills by key.
         section(ui, crate::tr!("Abonnement ou clé API", "Subscription or API key"), t, l);
         for agent in crate::auto::Agent::ALL {

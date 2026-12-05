@@ -8,8 +8,6 @@
 //! back: an AI that changes the tests gains nothing. The files are in `assets/calibration/`,
 //! built into the program; a solution of each, used by the tests only, is in
 //! `assets/calibration/solutions/`.
-#![allow(dead_code)] // used by the « Calibrer mes IA » button, to come
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -154,8 +152,48 @@ impl Exercise {
 }
 
 /// The exercise of folder `id`.
+#[allow(dead_code)] // read by the calibration table, to come
 pub fn find(id: &str) -> Option<&'static Exercise> {
     EXERCISES.iter().find(|e| e.id == id)
+}
+
+/// The exercise a step of a calibration project is about: the one whose folder its
+/// description (`Exercise::mission`) names.
+pub fn of_step(description: &str) -> Option<&'static Exercise> {
+    EXERCISES
+        .iter()
+        .find(|e| description.contains(&format!("{}/", e.folder())))
+}
+
+impl Exercise {
+    /// The title of its step in a calibration project: « Calibrage : Lire une durée ».
+    pub fn step_title(&self) -> String {
+        crate::trf!("Calibrage : {}", "Calibration: {}", self.title())
+    }
+}
+
+/// Copy the exercises' folder (`tasks/`) of the repository `from` into `to`, left out the
+/// files Python writes by itself: what the AI left, to check once its copy may be gone.
+pub fn copy_work(from: &Path, to: &Path) -> Result<(), String> {
+    fn walk(from: &Path, to: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+        let entries = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name == "__pycache__" {
+                continue;
+            }
+            let (src, dst) = (entry.path(), to.join(&name));
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() {
+                walk(&src, &dst)?;
+            } else if kind.is_file() {
+                std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
+            }
+        }
+        Ok(())
+    }
+    walk(&from.join("tasks"), &to.join("tasks"))
 }
 
 /// Write the exercises into `dir`, which must be missing or empty, and make it a git
@@ -441,6 +479,33 @@ mod tests {
         // Not over something already there.
         assert!(create(&dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_step_names_its_exercise_and_the_work_is_copied_aside() {
+        for ex in &EXERCISES {
+            assert_eq!(of_step(&ex.mission()).map(|e| e.id), Some(ex.id));
+            assert!(ex.step_title().contains(ex.title()));
+        }
+        assert!(of_step("Corriger le README").is_none());
+        let (dir, aside) = (scratch(), scratch());
+        create(&dir).unwrap();
+        let ex = &EXERCISES[1];
+        let changed = dir.join(ex.folder()).join("duration.py");
+        std::fs::write(&changed, "# done\n").unwrap();
+        std::fs::create_dir_all(dir.join(ex.folder()).join("__pycache__")).unwrap();
+        copy_work(&dir, &aside).unwrap();
+        let copied = aside.join(ex.folder());
+        assert_eq!(
+            std::fs::read_to_string(copied.join("duration.py")).unwrap(),
+            "# done\n"
+        );
+        assert!(copied.join(ex.test).is_file());
+        assert!(!copied.join("__pycache__").exists());
+        // Only the exercises: neither git nor the README.
+        assert!(!aside.join(".git").exists() && !aside.join("README.md").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&aside);
     }
 
     /// Each exercise fails as given, passes with its solution, and changing its tests doesn't
