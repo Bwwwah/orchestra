@@ -636,6 +636,15 @@ fn refuse_stand_in(ws: &Workspace, path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Why `ws`, read by `load`, isn't the person's workspace (the file of the space in use is
+/// there but couldn't be read: `ws` is a stand-in); None when it is. For a caller that
+/// must refuse to work on it at all, before `save` would refuse to write it.
+pub fn stand_in_problem(ws: &Workspace) -> Option<String> {
+    refuse_stand_in(ws, &workspace_path())
+        .err()
+        .map(|e| e.to_string())
+}
+
 /// Icons from older versions that the fonts can't draw (they showed as a box of bars).
 pub(crate) fn fix_icons(ws: &mut Workspace) {
     for p in &mut ws.pages {
