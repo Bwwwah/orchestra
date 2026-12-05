@@ -268,6 +268,7 @@ fn load_from(path: &Path) -> Workspace {
     match read_workspace(path) {
         Ok(Some(mut ws)) => {
             prune_copies(path, crate::model::now_ms());
+            daily_backup(path, crate::model::now_ms());
             fix_icons(&mut ws);
             live_code_in(&mut ws);
             ws
@@ -401,6 +402,102 @@ fn copies_in(dir: &Path, path: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// The folder that holds the daily backups of a workspace file: `backups/` beside it, in
+/// the same data folder (so each space keeps its own).
+const BACKUP_DIR: &str = "backups";
+
+/// Daily backups kept: the seven most recent days.
+const KEEP_BACKUPS: usize = 7;
+
+/// The day of the backup at `p` (`<stem>-YYYY-MM-DD.<ext>`), when it is one of the file
+/// at `path`.
+fn backup_day(p: &Path, path: &Path) -> Option<String> {
+    let name = p.file_name()?.to_str()?;
+    let stem = path.file_stem()?.to_str()?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let day = name.strip_prefix(stem)?.strip_prefix('-')?;
+    let day = if ext.is_empty() {
+        day
+    } else {
+        day.strip_suffix(ext)?.strip_suffix('.')?
+    };
+    let b = day.as_bytes();
+    let shaped = b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        });
+    shaped.then(|| day.to_string())
+}
+
+/// Where the backup of day `day` of the file at `path` goes.
+fn backup_path(path: &Path, day: &str) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map_or_else(|| "workspace".into(), |s| s.to_string_lossy().into_owned());
+    let name = match path.extension() {
+        Some(ext) => format!("{stem}-{day}.{}", ext.to_string_lossy()),
+        None => format!("{stem}-{day}"),
+    };
+    path.with_file_name(BACKUP_DIR).join(name)
+}
+
+/// The daily backups of the file at `path`, oldest first, with their day.
+pub fn backups(path: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(path.with_file_name(BACKUP_DIR)) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter_map(|p| Some((backup_day(&p, path)?, p)))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Keeps one copy a day of the workspace file at `path`, as it is on disk, in `backups/`
+/// beside it (`workspace-YYYY-MM-DD.json`, by the local day of `now`), and only the seven
+/// most recent days. Run at each read of a readable file and before each save: the first
+/// of the day copies the file as the day before left it. A file that is missing or can't
+/// be read is never copied, and a day already backed up isn't written again. A failure is
+/// only told: it must never stop the read or the save it goes with.
+fn daily_backup(path: &Path, now: u64) {
+    let day = crate::auto::local_day(now);
+    let to = backup_path(path, &day);
+    if fs::symlink_metadata(&to).is_ok() {
+        return;
+    }
+    let Ok(bytes) = fs::read(path) else { return };
+    if serde_json::from_slice::<Workspace>(&bytes).is_err() {
+        return;
+    }
+    let written = (|| {
+        let mut b = fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            b.mode(0o700);
+        }
+        b.create(path.with_file_name(BACKUP_DIR))?;
+        write_atomic(&to, &bytes)
+    })();
+    if let Err(e) = written {
+        eprintln!("orchestra: no daily backup at {} ({e})", to.display());
+        return;
+    }
+    let all = backups(path);
+    for (_, old) in all.iter().take(all.len().saturating_sub(KEEP_BACKUPS)) {
+        if fs::symlink_metadata(old).is_ok_and(|m| m.is_file()) {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
 /// The refusal to save a stand-in (a starter read in place of an unreadable file) over
 /// the file at `path`, while that file is still there.
 fn refuse_stand_in(ws: &Workspace, path: &Path) -> std::io::Result<()> {
@@ -456,6 +553,7 @@ pub fn save(ws: &Workspace) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    daily_backup(&path, crate::model::now_ms());
     write_atomic(
         &path,
         serde_json::to_string_pretty(ws)
@@ -1183,6 +1281,87 @@ mod tests {
         assert!(!load_from(&path).stand_in);
         assert!(!copy(now - 29 * day).exists());
         assert!(copy(now - 25 * day).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One backup a day, in backups/, of the file as it was at the day's first read or
+    /// save; never of a missing or unreadable file, never twice the same day, and only the
+    /// seven most recent days stay, other files of the folder left alone.
+    #[test]
+    fn a_daily_backup_keeps_the_last_seven_days() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        let backup_dir = dir.join("backups");
+        let now: u64 = 1_800_000_000_000;
+        let today = crate::auto::local_day(now);
+        daily_backup(&path, now);
+        assert!(!backup_dir.exists(), "no file, no backup");
+        fs::write(&path, "{\"pages\": [").unwrap();
+        daily_backup(&path, now);
+        assert!(!backup_dir.exists(), "an unreadable file isn't backed up");
+        fs::write(&path, "{\"pages\": []}").unwrap();
+        daily_backup(&path, now);
+        let first = backup_dir.join(format!("workspace-{today}.json"));
+        assert_eq!(fs::read_to_string(&first).unwrap(), "{\"pages\": []}");
+        assert_eq!(backups(&path), vec![(today.clone(), first.clone())]);
+        // The same day again: the morning's copy stays as it was.
+        fs::write(&path, "{\"pages\": [], \"x\": 1}").unwrap();
+        daily_backup(&path, now + 60_000);
+        assert_eq!(fs::read_to_string(&first).unwrap(), "{\"pages\": []}");
+        // Eight older days and files that aren't backups: the next day keeps seven days.
+        for d in 1..=8 {
+            fs::write(
+                backup_dir.join(format!("workspace-2026-11-0{d}.json")),
+                "{}",
+            )
+            .unwrap();
+        }
+        let others = [
+            backup_dir.join("workspace-sans-date.json"),
+            backup_dir.join("autre-2026-11-01.json"),
+            backup_dir.join("notes.txt"),
+        ];
+        for p in &others {
+            fs::write(p, "x").unwrap();
+        }
+        let tomorrow = now + 24 * 60 * 60 * 1000;
+        daily_backup(&path, tomorrow);
+        let days: Vec<String> = backups(&path).into_iter().map(|(d, _)| d).collect();
+        let next = crate::auto::local_day(tomorrow);
+        assert_eq!(
+            days,
+            [
+                "2026-11-04",
+                "2026-11-05",
+                "2026-11-06",
+                "2026-11-07",
+                "2026-11-08",
+                today.as_str(),
+                next.as_str()
+            ]
+        );
+        assert!(others.iter().all(|p| p.exists()));
+        assert_eq!(
+            fs::read_to_string(backup_dir.join(format!("workspace-{next}.json"))).unwrap(),
+            "{\"pages\": [], \"x\": 1}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&first).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        // Reading a readable file backs it up too.
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        write_atomic(&path, b"{\"pages\": []}").unwrap();
+        assert!(!load_from(&path).stand_in);
+        assert_eq!(backups(&path).len(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 
