@@ -578,13 +578,32 @@ impl NotesApp {
 
 // ---------------------------------------------------------------- project page panel
 //
-// Layout, top to bottom, each part in its own card with air around it:
+// Layout, top to bottom, each part a section without a frame, apart by space alone:
 //   head     status · the folder's Git branch · « … » (the project's actions, where it stands)
 //   summary  the state of play, folded to a few lines with a fade and "Afficher tout"
 //   steps    open steps one line each (click to unfold), done steps folded away
 //   sessions one compact line each, details and resume buttons on unfold
 
 const TEXT: f32 = 14.0;
+
+thread_local! {
+    /// Set while the project page draws its sections (`as_sections`): `card` then draws
+    /// them without a frame, apart from each other by space alone.
+    static SECTIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Draws `f` with every `card` in it as a bare section of the project page: no fill,
+/// border nor shadow. The cards of the other screens keep their frame.
+fn as_sections<R>(f: impl FnOnce() -> R) -> R {
+    let before = SECTIONS.with(|s| s.replace(true));
+    let r = f();
+    SECTIONS.with(|s| s.set(before));
+    r
+}
+
+/// The blank space above and under a section of the project page, which has no frame to
+/// part it from its neighbours (a live block of the page's text as in the panel).
+const SECTION_PAD: i8 = 12;
 
 /// A card; `extra` adds blank space at its bottom (to line it up with its neighbours).
 /// Returns its natural height, without that space.
@@ -594,6 +613,19 @@ pub(super) fn card(
     extra: f32,
     add: impl FnOnce(&mut egui::Ui),
 ) -> f32 {
+    if SECTIONS.with(|s| s.get()) {
+        // A section of the project page: its content alone, lined up with the page's text.
+        let r = egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(0, SECTION_PAD))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                add(ui);
+                if extra > 0.5 {
+                    ui.add_space(extra);
+                }
+            });
+        return r.response.rect.height() - extra.max(0.0);
+    }
     // The border lights up softly under the pointer (last frame's rect).
     let id = ui.next_auto_id().with("card-hover");
     let prev: Option<egui::Rect> = ui.ctx().data(|d| d.get_temp(id));
@@ -620,6 +652,70 @@ pub(super) fn card(
         });
     ui.ctx().data_mut(|d| d.insert_temp(id, r.response.rect));
     r.response.rect.height() - extra.max(0.0)
+}
+
+/// The rectangles a `card` paints, drawn as a project page's section or not.
+#[cfg(test)]
+fn card_rects(sections: bool) -> Vec<egui::epaint::RectShape> {
+    let t = super::tone(false);
+    let ctx = egui::Context::default();
+    // Two passes: a new area is hidden on its first.
+    let mut out = egui::FullOutput::default();
+    for _ in 0..2 {
+        ctx.begin_pass(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        });
+        egui::Area::new(egui::Id::unique("card-rects"))
+            .fixed_pos(egui::Pos2::ZERO)
+            .show(&ctx, |ui| {
+                ui.set_width(400.0);
+                let draw = |ui: &mut egui::Ui| {
+                    card(ui, &t, 0.0, |ui| {
+                        ui.label("Étapes");
+                    })
+                };
+                if sections {
+                    as_sections(|| draw(ui))
+                } else {
+                    draw(ui)
+                };
+            });
+        out = ctx.end_pass();
+        // No screen to send the textures to: drop them on purpose.
+        out.textures_delta.clear();
+    }
+    // A frame with a shadow paints both in one `Shape::Vec`.
+    fn rects(s: egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match s {
+            egui::Shape::Rect(r) => out.push(r),
+            egui::Shape::Vec(v) => v.into_iter().for_each(|s| rects(s, out)),
+            _ => {}
+        }
+    }
+    let mut found = vec![];
+    for c in out.shapes {
+        rects(c.shape, &mut found);
+    }
+    found
+}
+
+/// The project page's sections have no fill, border nor shadow; the cards of the other
+/// screens keep theirs, and the flag doesn't outlive the sections.
+#[test]
+fn the_project_page_sections_have_no_frame() {
+    let t = super::tone(false);
+    let framed = |rects: &[egui::epaint::RectShape]| {
+        rects
+            .iter()
+            .any(|r| r.fill == t.card || r.stroke.width > 0.0 || r.blur_width > 0.0)
+    };
+    assert!(!framed(&card_rects(true)));
+    assert!(framed(&card_rects(false)));
+    assert!(!SECTIONS.with(|s| s.get()));
 }
 
 /// A card (`card`), or with `bare` its content alone, as a section of a larger card (the
@@ -1442,7 +1538,7 @@ fn draw(ui: &mut egui::Ui, cx: &mut Cx, k: CardKind, extra: f32) -> f32 {
         if e < 1.0 {
             ui.add_space(10.0 * (1.0 - e));
         }
-        let h = draw_card(ui, cx, k, extra);
+        let h = as_sections(|| draw_card(ui, cx, k, extra));
         // Where the card is, for the tutorial to point at.
         let w = ui
             .min_rect()
@@ -1677,7 +1773,8 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     );
     ui.ctx().data_mut(|d| d.insert_temp(tab_key, tab));
     ui.add_space(14.0);
-    let gap = 16.0;
+    // Sections bring their own space above and under (`SECTION_PAD`).
+    let gap = 8.0;
     use CardKind::*;
     // The cards shown in live blocks of the page aren't drawn here too.
     let activity_in_page = cx.in_page.contains(&crate::model::LiveKind::Activity);
@@ -1715,7 +1812,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ProjectTab::Pages => {
             columns(ui, cx, &[vec![Pages]], gap);
         }
-        ProjectTab::Review => review_card(ui, cx),
+        ProjectTab::Review => as_sections(|| review_card(ui, cx)),
         ProjectTab::Members => {
             columns(ui, cx, &[vec![Members]], gap);
         }
@@ -1994,21 +2091,21 @@ pub(super) fn live_card(ui: &mut egui::Ui, cx: &mut Cx, kind: crate::model::Live
         LiveKind::Review => {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                review_card(ui, cx);
+                as_sections(|| review_card(ui, cx));
             });
             return true;
         }
         LiveKind::Lessons => {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                lessons_card(ui, cx);
+                as_sections(|| lessons_card(ui, cx));
             });
             return true;
         }
         LiveKind::Goal => {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                goal_card(ui, cx);
+                as_sections(|| goal_card(ui, cx));
             });
             return true;
         }
