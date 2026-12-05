@@ -161,6 +161,100 @@ fn status_color(s: ProjectStatus, t: &Tone) -> Color32 {
     }
 }
 
+/// The project's status as a discreet pill next to the branch's: a dot in the status's
+/// colour and its name in grey, with a background only under the pointer. Same height as
+/// the branch pill, so both sit on one line. A click opens `status_menu`.
+fn status_pill(ui: &mut egui::Ui, status: ProjectStatus, t: &Tone) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(status.label().to_string(), FontId::proportional(12.5), t.secondary);
+    let size = egui::vec2(g.size().x + 26.0, g.size().y.max(15.0) + 8.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let a = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.15);
+    let p = ui.painter();
+    if a > 0.0 {
+        p.rect_filled(rect, 7.0, t.hover.gamma_multiply(a));
+    }
+    p.circle_filled(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        3.5,
+        status_color(status, t),
+    );
+    p.galley(
+        egui::pos2(rect.left() + 18.0, rect.center().y - g.size().y / 2.0),
+        g,
+        t.secondary,
+    );
+    // For a screen reader and the tests: what it is, and its value.
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| {
+        let mut w = egui::WidgetInfo::labeled(
+            egui::accesskit::Role::ComboBox,
+            enabled,
+            crate::tr!("Statut", "Status"),
+        );
+        w.current_text_value = Some(status.label().to_string());
+        w
+    });
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(crate::tr!("Statut du projet", "Project status"))
+    } else {
+        resp
+    }
+}
+
+/// Under the status pill `btn`: the four statuses, each with its dot; the current one in
+/// the text's colour, the others in grey.
+fn status_menu(btn: &egui::Response, status: &mut ProjectStatus, t: &Tone) {
+    egui::Popup::menu(btn).show(|ui| {
+        // Rows of a fixed width: `available_width` would let the popup grow without end.
+        let font = FontId::proportional(13.0);
+        let w = ProjectStatus::ALL
+            .iter()
+            .map(|st| {
+                ui.painter()
+                    .layout_no_wrap(st.label().to_string(), font.clone(), t.text)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max)
+            .max(110.0)
+            + 32.0;
+        for st in ProjectStatus::ALL {
+            let cur = st == *status;
+            let color = if cur { t.text } else { t.secondary };
+            let g = ui.painter().layout_no_wrap(st.label().to_string(), font.clone(), color);
+            let (rect, r) =
+                ui.allocate_exact_size(egui::vec2(w, g.size().y + 8.0), egui::Sense::click());
+            let p = ui.painter();
+            if r.hovered() {
+                p.rect_filled(rect, 5.0, t.hover);
+            }
+            p.circle_filled(
+                egui::pos2(rect.left() + 10.0, rect.center().y),
+                3.5,
+                status_color(st, t),
+            );
+            p.galley(
+                egui::pos2(rect.left() + 20.0, rect.center().y - g.size().y / 2.0),
+                g,
+                color,
+            );
+            let label = st.label();
+            r.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, cur, label)
+            });
+            if r.clicked() {
+                *status = st;
+                ui.close();
+            }
+        }
+    });
+}
+
 fn step_color(s: StepStatus, t: &Tone) -> Color32 {
     match s {
         StepStatus::Todo => t.secondary,
@@ -1830,8 +1924,8 @@ struct HeadAsks {
     add_step: bool,
 }
 
-/// The head of a project's page, under its title: the status, the folder's Git branch
-/// (click to work on another one) and the « … » menu of the project's actions (`head_menu`).
+/// The head of a project's page, under its title: the folder's Git branch (click to work
+/// on another one), the status as a discreet pill beside it, and the « … » menu of the project's actions (`head_menu`).
 /// The folder's field shows under it while there is none, or while it is being changed.
 fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     let mut asks = HeadAsks::default();
@@ -1841,25 +1935,14 @@ fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let pr = &mut *cx.pr;
-            ui.add_enabled_ui(!pr.read_only, |ui| {
-                let r = egui::ComboBox::from_id_salt(("project-status", page_id))
-                    .selected_text(RichText::new(pr.status.label()).color(status_color(pr.status, t)))
-                    .width(100.0)
-                    .show_ui(ui, |ui| {
-                        for st in ProjectStatus::ALL {
-                            ui.selectable_value(&mut pr.status, st, st.label());
-                        }
-                    });
-                // For a screen reader: the box shows its value, not what it is.
-                let enabled = ui.is_enabled();
-                r.response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, enabled, crate::tr!("Statut", "Status"))
-                });
-            });
             if pr.has_module(Module::Git) {
                 let folder = pr.folder.clone();
                 super::versions::branch_switch(ui, cx.vers, page_id, &folder, t);
             }
+            let pill = ui
+                .add_enabled_ui(!pr.read_only, |ui| status_pill(ui, pr.status, t))
+                .inner;
+            status_menu(&pill, &mut pr.status, t);
             // Asked from the menu, and long: said here while it runs.
             if filling {
                 ui.add(egui::Spinner::new().size(12.0));
@@ -4704,7 +4787,25 @@ mod new_step_field_tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         h.get_by_label("tronc");
-        h.get_by_label("Statut");
+        // The status is a pill right of the branch's, on the same line; a click opens the
+        // statuses and picking one changes it.
+        let (branch, status) = (h.get_by_label("tronc").rect(), h.get_by_label("Statut").rect());
+        assert!(status.min.x > branch.max.x, "{branch:?} {status:?}");
+        assert!((status.center().y - branch.center().y).abs() < 1.0, "{branch:?} {status:?}");
+        assert!((status.height() - branch.height()).abs() < 1.0, "{branch:?} {status:?}");
+        h.get_by_label("Statut").click();
+        h.run_steps(2);
+        h.get_by_label("En pause").click();
+        h.run_steps(2);
+        assert_eq!(h.state().pr.status, ProjectStatus::Paused);
+        assert!(h.query_by_label("En cours").is_none(), "the menu closes");
+        // Its rows are as wide as the longest status, not as the window.
+        h.get_by_label("Statut").click();
+        h.run_steps(2);
+        let row = h.get_by_label("Terminé").rect();
+        assert!(row.width() < 200.0, "{row:?}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
         for gone in ["▶  Lancer une IA", "Remplir avec l'IA", "Réglages de lancement…"] {
             assert!(h.query_by_label(gone).is_none(), "{gone}");
         }
