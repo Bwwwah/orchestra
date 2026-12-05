@@ -614,12 +614,24 @@ pub(super) fn versions_card(
                     idle && cmd.is_some(),
                     egui::Button::new(RichText::new(crate::tr!("▶ TEST", "▶ TEST")).size(12.5).color(if idle && cmd.is_some() { GREEN } else { t.tertiary })),
                 );
+                // Orchestra's own code works on a copy of the data, never on the real pages.
+                let own = cmd.is_some() && crate::test_copy::is_orchestra(std::path::Path::new(&s.root));
                 let tip = match &cmd {
-                    Some(c) => crate::trf!(
-                        "Lance le projet tel qu'il est sur la branche {} (choisie à gauche), dans le terminal intégré : {c}",
-                        "Starts the project as it is on the branch {} (picked on the left), in the built-in terminal: {c}",
-                        s.branch
-                    ),
+                    Some(c) => {
+                        let mut tip = crate::trf!(
+                            "Lance le projet tel qu'il est sur la branche {} (choisie à gauche), dans le terminal intégré : {c}",
+                            "Starts the project as it is on the branch {} (picked on the left), in the built-in terminal: {c}",
+                            s.branch
+                        );
+                        if own {
+                            tip.push_str(&crate::trf!(
+                                "\n\nCette version de test travaille sur une copie de « Mon espace », refaite à chaque lancement dans {} : vos vraies pages ne changent pas, et aucune IA n'y est branchée.",
+                                "\n\nThis test version works on a copy of « Mon espace », made afresh at each launch in {}: your real pages don't change, and no AI is plugged into it.",
+                                crate::test_copy::copy_dir_for(&crate::store::data_dir()).display()
+                            ));
+                        }
+                        tip
+                    }
                     None => String::new(),
                 };
                 let why = if !idle {
@@ -634,7 +646,26 @@ pub(super) fn versions_card(
                     && let Some(c) = cmd
                 {
                     let title = crate::trf!("Test · {}", "Test · {}", s.branch);
-                    super::term_ui::request(ui.ctx(), &title, &s.root, Some(c));
+                    if !own {
+                        super::term_ui::request(ui.ctx(), &title, &s.root, Some(c));
+                    } else {
+                        let data = crate::store::data_dir();
+                        match crate::test_copy::prepare(&data, &crate::test_copy::copy_dir_for(&data)) {
+                            Ok(dir) => super::term_ui::request_with_env(
+                                ui.ctx(),
+                                &title,
+                                &s.root,
+                                Some(c),
+                                vec![("ORCHESTRA_DIR".into(), dir.to_string_lossy().into_owned())],
+                            ),
+                            Err(e) => {
+                                v.status = Some(super::notices::Notice::Error(crate::trf!(
+                                    "La version de test n'est pas lancée : la copie des données a échoué ({e}).",
+                                    "The test version wasn't started: copying the data failed ({e})."
+                                )))
+                            }
+                        }
+                    }
                 }
             });
             ui.add_space(8.0);

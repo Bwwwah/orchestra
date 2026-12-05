@@ -61,6 +61,7 @@ mod sync;
 mod team;
 mod templates;
 mod terminal;
+mod test_copy;
 mod triage;
 mod update;
 mod usage;
