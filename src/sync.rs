@@ -1070,10 +1070,13 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
                 "--allowedTools".into(),
                 tools.into(),
             ]);
-            if !denied_tools.is_empty() {
-                a.push("--disallowedTools".into());
-                a.push(denied_tools.into());
-            }
+            // No skill is loaded: its `allowed-tools` would widen `tools` (`auto::SKILL_TOOL`).
+            a.push("--disallowedTools".into());
+            a.push(if denied_tools.is_empty() {
+                crate::auto::SKILL_TOOL.to_string()
+            } else {
+                format!("{denied_tools},{}", crate::auto::SKILL_TOOL)
+            });
             if let Some(m) = model {
                 a.push("--model".into());
                 a.push(m.into());
@@ -2059,6 +2062,9 @@ mod tests {
             ..Request::new("/tmp/x", "p")
         };
         assert_eq!(model(&cli_args(Tool::ClaudeCode, &full, None).unwrap()).as_deref(), Some("opus"));
+        // Nothing refused by the request: still no skill (`auto::SKILL_TOOL`).
+        let a = cli_args(Tool::ClaudeCode, &full, None).unwrap();
+        assert!(a.windows(2).any(|w| w[0] == "--disallowedTools" && w[1] == "Skill"), "{a:?}");
         let light = Request {
             weight: Weight::Light,
             ..full
@@ -2503,7 +2509,7 @@ mod tests {
         let a = cli_args(Tool::ClaudeCode, &request, None).unwrap().join(" ");
         assert!(
             a.contains("--allowedTools")
-                && a.contains("--disallowedTools mcp__orchestra__add_steps")
+                && a.contains("--disallowedTools mcp__orchestra__add_steps,Skill")
                 && !a.contains("Edit")
                 && !a.contains("Write")
                 && !a.contains("skip-permissions")

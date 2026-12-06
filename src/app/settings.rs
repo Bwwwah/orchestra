@@ -948,9 +948,10 @@ fn skill_runs(c: &crate::skills::preview::Contents) -> Vec<(&'static str, String
     }
     if !c.allowed_tools.is_empty() {
         out.push((
+            // Never in Orchestra's own sessions: no skill is loaded there (`auto::SKILL_TOOL`).
             crate::tr!(
-                "Outils que l'IA utilise sans demander",
-                "Tools the AI uses without asking"
+                "Outils que l'IA utilise sans demander dans vos sessions (jamais dans les sessions autonomes d'Orchestra)",
+                "Tools the AI uses without asking in your sessions (never in Orchestra's autonomous sessions)"
             ),
             joined(&c.allowed_tools, 10),
         ));
@@ -4833,6 +4834,7 @@ mod skills_tests {
         assert_eq!(runs.len(), 5);
         assert!(runs[1].0.contains("chargé") && runs[1].1 == "date");
         assert_eq!(runs[2].1, "Bash(git:*)");
+        assert!(runs[2].0.contains("jamais dans les sessions autonomes"), "{}", runs[2].0);
         assert!(runs[3].1.ends_with("c9 et 2 autres"), "{}", runs[3].1);
         assert!(super::skill_runs(&Contents::default()).is_empty());
 
