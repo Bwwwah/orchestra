@@ -749,6 +749,17 @@ pub(super) struct SkillAdd {
     note: Option<(bool, String)>,
     /// The skills in Orchestra's folder, read with the AIs' ones.
     added: Vec<crate::skills::github::Added>,
+    /// Where each of `added` stands in the AIs' folders (`link::spots`), by its folder.
+    spots: std::collections::HashMap<
+        std::path::PathBuf,
+        Vec<(crate::skills::link::Root, crate::skills::link::Spot)>,
+    >,
+    /// The skill of `added`, by folder, whose scan found a danger and that the person asked to
+    /// switch on: confirmed or not under its row.
+    confirm: Option<std::path::PathBuf>,
+    /// Under a skill of `added`, by folder: what switching it on or off gave, as (it worked,
+    /// sentence).
+    switch_note: Option<(std::path::PathBuf, bool, String)>,
     /// The words searched in the skills.sh catalog.
     query: String,
     searching: bool,
@@ -766,6 +777,19 @@ impl SkillAdd {
         self.from = from;
         self.note = None;
         self.pending = None;
+    }
+
+    /// Reads again where the skills of Orchestra stand in the AIs' folders, once the links
+    /// whose skill left `store` are removed.
+    fn refresh_spots(&mut self, store: &std::path::Path) {
+        use crate::skills::link;
+        let roots = link::user_roots();
+        link::prune(store, &roots);
+        self.spots = self
+            .added
+            .iter()
+            .map(|a| (a.dir.clone(), link::spots(&a.dir, &roots)))
+            .collect();
     }
 }
 
@@ -945,10 +969,49 @@ fn scan_lines(r: &crate::skills::scan::Report, max: usize) -> Vec<(bool, String)
     out
 }
 
-/// At the right of a skill of Orchestra: where it comes from, and under it what the scan
-/// found, its findings on hover.
-fn added_skill_status(ui: &mut egui::Ui, a: &crate::skills::github::Added, t: &Tone) {
+/// At the right of a skill of Orchestra: for which AIs it is switched on, where it comes from,
+/// and under it what the scan found, its findings on hover.
+fn added_skill_status(
+    ui: &mut egui::Ui,
+    a: &crate::skills::github::Added,
+    spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
+    t: &Tone,
+) {
     ui.spacing_mut().item_spacing.y = 2.0;
+    let (on, line, taken) = switch_status(&a.fetched.name, spots);
+    let links = spots
+        .iter()
+        .filter(|(_, s)| *s == crate::skills::link::Spot::On)
+        .map(|(r, _)| {
+            r.dir
+                .join(a.dir.file_name().unwrap_or_default())
+                .display()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let r = ui.label(
+        RichText::new(line)
+            .size(super::style::SMALL)
+            .color(if on { super::style::GREEN } else { t.tertiary }),
+    );
+    if on {
+        r.on_hover_text(crate::trf!(
+            "Pour tous les projets. Les IA le lisent à leur prochaine session, par ces liens vers la copie d'Orchestra :\n{links}",
+            "For all projects. The AIs read it from their next session, through these links to Orchestra's copy:\n{links}"
+        ));
+    }
+    if let Some(taken) = taken {
+        ui.label(
+            RichText::new(taken)
+                .size(super::style::SMALL)
+                .color(t.tertiary),
+        )
+        .on_hover_text(crate::tr!(
+            "Un skill de ce nom, qui ne vient pas d'Orchestra, est déjà dans le dossier de skills de cette IA. Orchestra n'y touche pas : cette IA garde le sien.",
+            "A skill of that name, not from Orchestra, is already in this AI's skills folder. Orchestra leaves it alone: this AI keeps its own."
+        ));
+    }
     ui.label(
         RichText::new(skill_fetched_where(a))
             .size(super::style::SMALL)
@@ -1044,6 +1107,41 @@ fn skills_added_note(added: &[crate::skills::github::Added]) -> String {
     }
 }
 
+/// The sentence shown once skills are added, `carried` saying for each whether it replaced a
+/// switched-on copy and stays switched on (`link::carry_over`).
+fn skills_added_carried_note(
+    added: &[crate::skills::github::Added],
+    carried: &[(bool, bool)],
+) -> String {
+    let mut note = skills_added_note(added);
+    if carried.iter().any(|c| *c == (true, true)) {
+        // Not « read by no AI yet » any more: each skill says where it stands below.
+        let (one, many) = (
+            crate::tr!(" Il n'est encore lu par aucune IA.", " No AI reads it yet."),
+            crate::tr!(
+                " Ils ne sont encore lus par aucune IA.",
+                " No AI reads them yet."
+            ),
+        );
+        note = note.replace(one, "").replace(many, "");
+    }
+    for (a, c) in added.iter().zip(carried) {
+        let name = &a.fetched.name;
+        match c {
+            (true, true) => note.push_str(&crate::trf!(
+                " « {name} » remplace une copie activée : il reste activé.",
+                " « {name} » replaces a switched-on copy: it stays switched on."
+            )),
+            (true, false) => note.push_str(&crate::trf!(
+                " « {name} » remplace une copie activée, mais l'activation n'a pas pu passer à la nouvelle copie (un danger trouvé par le scan, ou un autre skill de ce nom) : il est désactivé, activez-le de nouveau.",
+                " « {name} » replaces a switched-on copy, but the switch couldn't go to the new one (a danger found by the scan, or another skill of that name): it is switched off, switch it on again."
+            )),
+            _ => {}
+        }
+    }
+    note
+}
+
 /// Where a skill of Orchestra comes from, shown at its right.
 fn skill_fetched_where(a: &crate::skills::github::Added) -> String {
     if a.fetched.is_local() {
@@ -1055,17 +1153,137 @@ fn skill_fetched_where(a: &crate::skills::github::Added) -> String {
         } else {
             path
         };
-        return crate::trf!(
-            "copie de {path} · pas encore activé",
-            "copy of {path} · not switched on yet"
-        );
+        return crate::trf!("copie de {path}", "copy of {path}");
     }
-    crate::trf!(
-        "{} @ {} · pas encore activé",
-        "{} @ {} · not switched on yet",
-        a.fetched.repo,
-        a.fetched.short_commit()
-    )
+    format!("{} @ {}", a.fetched.repo, a.fetched.short_commit())
+}
+
+/// Whether a skill of Orchestra is switched on, and for which AIs, from where it stands in
+/// their folders: (on for one AI at least, « activé · Claude Code, Codex, Gemini »), then the
+/// AIs that already have another skill of that name, left alone, when there are some.
+fn switch_status(
+    name: &str,
+    spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
+) -> (bool, String, Option<String>) {
+    use crate::skills::link::Spot;
+    let (on, taken) = (agents_at(spots, Spot::On), agents_at(spots, Spot::Taken));
+    let taken = (!taken.is_empty()).then(|| {
+        crate::trf!(
+            "{taken} : déjà un autre « {name} »",
+            "{taken}: already another « {name} »"
+        )
+    });
+    if on.is_empty() {
+        (
+            false,
+            crate::tr!("pas encore activé", "not switched on yet").to_string(),
+            taken,
+        )
+    } else {
+        (
+            true,
+            crate::trf!("activé · {on}", "switched on · {on}"),
+            taken,
+        )
+    }
+}
+
+/// Under a skill of Orchestra whose scan found a danger, once « Activer » is clicked: what the
+/// scan found, then « Activer quand même » and « Annuler ». Gives (confirmed, cancelled).
+fn danger_confirmation(
+    ui: &mut egui::Ui,
+    name: &str,
+    r: &crate::skills::scan::Report,
+    t: &Tone,
+    l: &Look,
+) -> (bool, bool) {
+    let (mut yes, mut no) = (false, false);
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, super::style::RED))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add(
+                egui::Label::new(
+                    RichText::new(crate::trf!(
+                        "Le scan de sécurité a trouvé {} dans « {name} ». Une fois activé, Claude Code, Codex, Copilot et Gemini peuvent suivre ses instructions et lancer ce qu'il contient. Ne l'activez que si vous avez vérifié ces points :",
+                        "The security scan found {} in « {name} ». Once switched on, Claude Code, Codex, Copilot and Gemini can follow its instructions and run what it holds. Only switch it on if you checked these points:",
+                        r.summary()
+                    ))
+                    .size(super::style::SMALL)
+                    .color(super::style::RED),
+                )
+                .wrap(),
+            );
+            for (danger, line) in scan_lines(r, 6) {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(line)
+                            .size(super::style::SMALL)
+                            .color(if danger { super::style::RED } else { t.secondary }),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                yes = button(
+                    ui,
+                    crate::tr!("Activer quand même", "Switch on anyway"),
+                    t,
+                    l,
+                )
+                .clicked();
+                no = cancel_button(ui, t, l);
+            });
+        });
+    (yes, no)
+}
+
+/// The AIs whose folder holds the skill as `want` says, in `Agent::ALL` order:
+/// « Claude Code, Codex, Gemini ».
+fn agents_at(
+    spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
+    want: crate::skills::link::Spot,
+) -> String {
+    let mut out: Vec<crate::skills::Agent> = spots
+        .iter()
+        .filter(|(_, s)| *s == want)
+        .flat_map(|(r, _)| r.agents.iter().copied())
+        .collect();
+    out.sort();
+    out.dedup();
+    out.iter().map(|a| a.label()).collect::<Vec<_>>().join(", ")
+}
+
+/// Why a skill of Orchestra wasn't switched on, for the person.
+fn refused_note(name: &str, why: &crate::skills::link::Refused) -> String {
+    use crate::skills::link::Refused;
+    match why {
+        Refused::NotScanned => crate::trf!(
+            "« {name} » n'a pas encore été scanné avec les règles actuelles. Le scan est refait dans un instant : vérifiez-le, puis activez-le.",
+            "« {name} » hasn't been scanned with the current rules yet. The scan runs again in a moment: check it, then switch it on."
+        ),
+        Refused::Changed => crate::trf!(
+            "Les fichiers de « {name} » ont changé depuis son scan. Le scan est refait dans un instant : vérifiez-le, puis activez-le.",
+            "The files of « {name} » changed since its scan. The scan runs again in a moment: check it, then switch it on."
+        ),
+        Refused::Danger => crate::trf!(
+            "Le scan a trouvé un danger dans « {name} » : confirmez avant de l'activer.",
+            "The scan found a danger in « {name} »: confirm before switching it on."
+        ),
+        Refused::Nowhere(e) if e.is_empty() => crate::trf!(
+            "« {name} » n'est activé pour aucune IA : chacune a déjà un autre skill de ce nom.",
+            "« {name} » is switched on for no AI: each already has another skill of that name."
+        ),
+        Refused::Nowhere(e) => crate::trf!(
+            "« {name} » n'a pas pu être activé : {e}",
+            "« {name} » couldn't be switched on: {e}"
+        ),
+    }
 }
 
 /// `text` on one line, cut after `max` characters with « … ».
@@ -2428,8 +2646,9 @@ impl NotesApp {
                 })
                 .collect();
             self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
-            self.skill_add.added =
-                crate::skills::github::added(&crate::skills::github::store_dir());
+            let store = crate::skills::github::store_dir();
+            self.skill_add.added = crate::skills::github::added(&store);
+            self.skill_add.refresh_spots(&store);
             ui.ctx()
                 .request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));
         }
@@ -2640,15 +2859,119 @@ impl NotesApp {
             .font(semibold(super::style::SMALL))
             .color(t.secondary),
         );
-        for a in &self.skill_add.added {
+        // (the skill's index, switch it on: true, off: false), applied after the list.
+        let mut switch: Option<(usize, bool)> = None;
+        let mut confirmed = false;
+        let mut cancel = false;
+        for (i, a) in self.skill_add.added.iter().enumerate() {
             let desc = cut_chars(&a.description, 180);
-            // Where it comes from, and under it what the scan found.
+            let spots = self
+                .skill_add
+                .spots
+                .get(&a.dir)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let on = spots
+                .iter()
+                .any(|(_, s)| *s == crate::skills::link::Spot::On);
+            // « Activer » or « Désactiver », then for which AIs it is switched on, where it
+            // comes from and what the scan found.
             row(ui, &a.fetched.name, &desc, t, |ui| {
+                let label = if on {
+                    crate::tr!("Désactiver", "Switch off")
+                } else {
+                    crate::tr!("Activer", "Switch on")
+                };
+                if button(ui, label, t, l).clicked() {
+                    switch = Some((i, !on));
+                }
+                ui.add_space(10.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                    added_skill_status(ui, a, t)
+                    added_skill_status(ui, a, spots, t)
                 });
             });
+            if self.skill_add.confirm.as_ref() == Some(&a.dir)
+                && let Some(r) = &a.fetched.scan
+            {
+                let (yes, no) = danger_confirmation(ui, &a.fetched.name, r, t, l);
+                confirmed |= yes;
+                cancel |= no;
+            }
+            if let Some((dir, ok, note)) = &self.skill_add.switch_note
+                && *dir == a.dir
+            {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(note)
+                            .size(super::style::SMALL)
+                            .color(if *ok { t.secondary } else { super::style::RED }),
+                    )
+                    .wrap(),
+                );
+            }
         }
+        if cancel {
+            self.skill_add.confirm = None;
+        }
+        if confirmed
+            && let Some(dir) = self.skill_add.confirm.take()
+            && let Some(i) = self.skill_add.added.iter().position(|a| a.dir == dir)
+        {
+            self.switch_skill(i, true, true);
+        } else if let Some((i, on)) = switch {
+            self.switch_skill(i, on, false);
+        }
+    }
+
+    /// Switches the skill `i` of Orchestra on (`on`) or off for all the AIs, `confirmed`: the
+    /// person accepted the danger its scan found. A danger not confirmed yet asks first.
+    fn switch_skill(&mut self, i: usize, on: bool, confirmed: bool) {
+        use crate::skills::link::{self, Refused};
+        let Some(a) = self.skill_add.added.get(i).cloned() else {
+            return;
+        };
+        let roots = link::user_roots();
+        let name = &a.fetched.name;
+        self.skill_add.confirm = None;
+        let note = if !on {
+            match link::switch_off(&a.dir, &roots) {
+                Ok(()) => (
+                    true,
+                    crate::trf!(
+                        "« {name} » est désactivé : les IA ne le liront plus à partir de leur prochaine session. Il reste dans Orchestra.",
+                        "« {name} » is switched off: the AIs no longer read it from their next session. It stays in Orchestra."
+                    ),
+                ),
+                Err(e) => (false, e),
+            }
+        } else {
+            match link::switch_on(&a.dir, a.fetched.scan.as_ref(), confirmed, &roots) {
+                Ok(spots) => {
+                    let agents = agents_at(&spots, link::Spot::On);
+                    (
+                        true,
+                        crate::trf!(
+                            "« {name} » est activé pour tous les projets : {agents} le liront à leur prochaine session.",
+                            "« {name} » is switched on for all projects: {agents} read it from their next session."
+                        ),
+                    )
+                }
+                Err(Refused::Danger) => {
+                    self.skill_add.confirm = Some(a.dir.clone());
+                    self.skill_add.switch_note = None;
+                    return;
+                }
+                Err(why) => {
+                    if matches!(why, Refused::NotScanned | Refused::Changed) {
+                        // Listing the skills again scans it again.
+                        self.skills_seen = None;
+                    }
+                    (false, refused_note(name, &why))
+                }
+            }
+        };
+        self.skill_add.switch_note = Some((a.dir.clone(), note.0, note.1));
+        self.skill_add.spots.insert(a.dir.clone(), link::spots(&a.dir, &roots));
     }
 
     /// Under the control that started it: « Fetching the skill… » while an addition runs, then
@@ -2880,12 +3203,35 @@ impl NotesApp {
         if cancel {
             self.skill_add.pending = None;
         } else if install && let Some(pending) = self.skill_add.pending.take() {
+            // The copies each skill replaces, by folder: their switch goes to the new one.
+            let replaced: Vec<Vec<String>> = pending
+                .skills
+                .iter()
+                .map(|s| s.replaces.iter().map(|(f, _)| f.clone()).collect())
+                .collect();
             self.skill_add.note = Some(match pending.install() {
                 Ok(added) => {
                     if self.skill_add.from == AddFrom::Github {
                         self.skill_add.url.clear();
                     }
-                    (true, skills_added_note(&added))
+                    let (store, roots) = (
+                        crate::skills::github::store_dir(),
+                        crate::skills::link::user_roots(),
+                    );
+                    let carried: Vec<(bool, bool)> = added
+                        .iter()
+                        .zip(&replaced)
+                        .map(|(a, old)| {
+                            crate::skills::link::carry_over(
+                                &store,
+                                old,
+                                &a.dir,
+                                a.fetched.scan.as_ref(),
+                                &roots,
+                            )
+                        })
+                        .collect();
+                    (true, skills_added_carried_note(&added, &carried))
                 }
                 Err(e) => (false, e),
             });
@@ -4121,7 +4467,7 @@ mod skills_tests {
         let two = super::skills_added_note(&[added("pdf"), added("notes")]);
         assert!(two.contains("2 ") && two.contains("« notes »"));
         assert!(super::skills_added_note(&[]).is_empty());
-        assert!(super::skill_fetched_where(&added("pdf")).starts_with("acme/skills @ 0123456 · "));
+        assert_eq!(super::skill_fetched_where(&added("pdf")), "acme/skills @ 0123456");
 
         // Copied from a folder of this computer: the folder chosen, and that it is a copy.
         let local = |folder: &str, name: &str| Added {
@@ -4153,14 +4499,56 @@ mod skills_tests {
         );
         assert_eq!(
             super::skill_fetched_where(&local("/opt/skills/pdf", "pdf")),
-            "copie de /opt/skills/pdf · pas encore activé"
+            "copie de /opt/skills/pdf"
         );
         let long =
             super::skill_fetched_where(&local(&format!("/opt/{}/pdf", "x".repeat(80)), "pdf"));
         assert!(
-            long.starts_with("copie de …") && long.contains("xxx/pdf · "),
+            long.starts_with("copie de …") && long.ends_with("xxx/pdf"),
             "{long}"
         );
+    }
+
+    /// A skill of Orchestra says for which AIs it is switched on, and which AIs already have
+    /// another skill of its name.
+    #[test]
+    fn a_skill_says_which_ais_it_is_switched_on_for() {
+        use crate::skills::link::{Refused, Spot, roots};
+        let rs = roots(std::path::Path::new("/h"), &|_| None);
+        let at = |s: [Spot; 3]| -> Vec<_> { rs.iter().cloned().zip(s).collect() };
+        let (on, line, taken) = super::switch_status("pdf", &at([Spot::Off; 3]));
+        assert!(!on && line == "pas encore activé" && taken.is_none());
+        let (on, line, taken) =
+            super::switch_status("pdf", &at([Spot::On, Spot::On, Spot::Taken]));
+        assert!(on);
+        assert_eq!(line, "activé · Claude Code, Codex, Gemini");
+        assert_eq!(taken.unwrap(), "Copilot : déjà un autre « pdf »");
+        assert!(super::refused_note("pdf", &Refused::Nowhere(String::new()))
+            .contains("aucune IA"));
+        assert!(super::refused_note("pdf", &Refused::Changed).contains("ont changé"));
+
+        // A skill replacing a switched-on copy says whether it stays switched on.
+        use crate::skills::github::{Added, Fetched};
+        let added = Added {
+            fetched: Fetched {
+                name: "pdf".into(),
+                repo: "acme/skills".into(),
+                path: String::new(),
+                commit: "0123456789".into(),
+                reference: String::new(),
+                added_at: 0,
+                folder: String::new(),
+                scan: None,
+            },
+            description: String::new(),
+            dir: std::path::PathBuf::new(),
+        };
+        let plain = super::skills_added_carried_note(&[added.clone()], &[(false, false)]);
+        assert!(plain.ends_with("Il n'est encore lu par aucune IA."), "{plain}");
+        let kept = super::skills_added_carried_note(&[added.clone()], &[(true, true)]);
+        assert!(!kept.contains("aucune IA") && kept.ends_with("il reste activé."), "{kept}");
+        let off = super::skills_added_carried_note(&[added], &[(true, false)]);
+        assert!(off.contains("Il n'est encore lu par aucune IA.") && off.contains("désactivé"));
     }
 
     /// Before a skill is added: what it can run, one line per kind, and its files' tags.
