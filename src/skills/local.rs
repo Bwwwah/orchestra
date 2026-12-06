@@ -34,7 +34,7 @@ pub fn add_folder(dir: &Path, store: &Path) -> Result<Vec<Added>, String> {
     let work = store.join(format!(".work-{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let now = github::now_secs();
-    let result = github::install(&base, &shown, &store, &work, |skill| Fetched {
+    let result = github::install(&base, &shown, &store, &work, None, |skill| Fetched {
         name: String::new(),
         repo: String::new(),
         path: String::new(),

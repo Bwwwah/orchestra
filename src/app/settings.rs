@@ -732,8 +732,9 @@ fn skill_where(s: &crate::skills::Skill) -> String {
 pub(super) struct SkillAdd {
     url: String,
     busy: bool,
-    /// The running or last addition copies a folder of this computer, not a GitHub address.
-    local: bool,
+    /// Where the running or last addition comes from: its spinner and its result are shown
+    /// there.
+    from: AddFrom,
     done: std::sync::Arc<
         std::sync::Mutex<Option<Result<Vec<crate::skills::github::Added>, String>>>,
     >,
@@ -741,6 +742,30 @@ pub(super) struct SkillAdd {
     note: Option<(bool, String)>,
     /// The skills in Orchestra's folder, read with the AIs' ones.
     added: Vec<crate::skills::github::Added>,
+    /// The words searched in the skills.sh catalog.
+    query: String,
+    searching: bool,
+    searched: SearchSlot,
+    /// The last search, as (its words, the skills found or why not).
+    found: Option<(String, Result<Vec<crate::skills::catalog::Found>, String>)>,
+    /// All the skills found are shown, not only the first ones.
+    found_all: bool,
+}
+
+type SearchSlot = std::sync::Arc<
+    std::sync::Mutex<Option<(String, Result<Vec<crate::skills::catalog::Found>, String>)>>,
+>;
+
+/// Where a skill is being added from, in Settings › AI › Skills.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum AddFrom {
+    /// An address typed in « Ajouter depuis GitHub ».
+    #[default]
+    Github,
+    /// A folder of this computer.
+    Folder,
+    /// A result of the skills.sh catalog: owner/repo and the skill's name.
+    Catalog(String, String),
 }
 
 /// The sentence shown once skills are fetched from GitHub.
@@ -2261,7 +2286,7 @@ impl NotesApp {
             self.skill_add.busy = false;
             self.skill_add.note = Some(match result {
                 Ok(added) => {
-                    if !self.skill_add.local {
+                    if self.skill_add.from == AddFrom::Github {
                         self.skill_add.url.clear();
                     }
                     (true, skills_added_note(&added))
@@ -2271,6 +2296,7 @@ impl NotesApp {
             // Read the folders again at once, to list what was just added.
             self.skills_seen = None;
         }
+        self.skill_from_catalog(ui, t, l);
         ui.add_space(8.0);
         let ready = !self.skill_add.busy && !self.skill_add.url.trim().is_empty();
         let mut go = false;
@@ -2283,7 +2309,7 @@ impl NotesApp {
             ),
             t,
             |ui| {
-                if self.skill_add.busy && !self.skill_add.local {
+                if self.skill_add.busy && self.skill_add.from == AddFrom::Github {
                     ui.add(egui::Spinner::new().size(16.0));
                 } else {
                     let r = ui.add_enabled_ui(ready, |ui| {
@@ -2309,7 +2335,7 @@ impl NotesApp {
         go |= ready && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if go {
             self.skill_add.busy = true;
-            self.skill_add.local = false;
+            self.skill_add.from = AddFrom::Github;
             self.skill_add.note = None;
             let (url, done, c) = (
                 self.skill_add.url.trim().to_string(),
@@ -2323,6 +2349,7 @@ impl NotesApp {
                 c.request_repaint();
             });
         }
+        self.skill_add_status(ui, t, &AddFrom::Github);
 
         // From a folder of this computer: copied as soon as it is chosen.
         use super::projects::folder_picker;
@@ -2330,7 +2357,7 @@ impl NotesApp {
             && !self.skill_add.busy
         {
             self.skill_add.busy = true;
-            self.skill_add.local = true;
+            self.skill_add.from = AddFrom::Folder;
             self.skill_add.note = None;
             let (done, c) = (self.skill_add.done.clone(), ui.ctx().clone());
             std::thread::spawn(move || {
@@ -2350,7 +2377,7 @@ impl NotesApp {
             ),
             t,
             |ui| {
-                if self.skill_add.busy && self.skill_add.local {
+                if self.skill_add.busy && self.skill_add.from == AddFrom::Folder {
                     ui.add(egui::Spinner::new().size(16.0));
                 } else {
                     let free = !self.skill_add.busy && !folder_picker::busy();
@@ -2373,23 +2400,7 @@ impl NotesApp {
                 }
             },
         );
-        if self.skill_add.busy {
-            ui.label(
-                RichText::new(if self.skill_add.local {
-                    crate::tr!("Copie du skill…", "Copying the skill…")
-                } else {
-                    crate::tr!("Récupération du skill…", "Fetching the skill…")
-                })
-                .size(super::style::SMALL)
-                .color(t.secondary),
-            );
-        } else if let Some((ok, note)) = &self.skill_add.note {
-            let color = if *ok { t.secondary } else { super::style::RED };
-            ui.add(
-                egui::Label::new(RichText::new(note).size(super::style::SMALL).color(color))
-                    .wrap(),
-            );
-        }
+        self.skill_add_status(ui, t, &AddFrom::Folder);
         if self.skill_add.added.is_empty() {
             return;
         }
@@ -2414,6 +2425,201 @@ impl NotesApp {
                 .on_hover_text(format!("{}\n{}", a.fetched.url(), a.dir.display()));
             });
         }
+    }
+
+    /// Under the control that started it: « Fetching the skill… » while an addition runs, then
+    /// what it gave.
+    fn skill_add_status(&self, ui: &mut egui::Ui, t: &Tone, from: &AddFrom) {
+        let here = match (from, &self.skill_add.from) {
+            (AddFrom::Catalog(..), AddFrom::Catalog(..)) => true,
+            (a, b) => a == b,
+        };
+        if !here {
+            return;
+        }
+        if self.skill_add.busy {
+            ui.label(
+                RichText::new(if self.skill_add.from == AddFrom::Folder {
+                    crate::tr!("Copie du skill…", "Copying the skill…")
+                } else {
+                    crate::tr!("Récupération du skill…", "Fetching the skill…")
+                })
+                .size(super::style::SMALL)
+                .color(t.secondary),
+            );
+        } else if let Some((ok, note)) = &self.skill_add.note {
+            let color = if *ok { t.secondary } else { super::style::RED };
+            ui.add(
+                egui::Label::new(RichText::new(note).size(super::style::SMALL).color(color))
+                    .wrap(),
+            );
+        }
+    }
+
+    /// Settings › AI › Skills: « Rechercher dans skills.sh », the words under it, then the
+    /// skills found, each with « Ajouter » (fetched from GitHub like an address, that skill
+    /// only) or « Ajouté » once it is in Orchestra's folder.
+    fn skill_from_catalog(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        use crate::skills::catalog;
+        if let Some(found) = self.skill_add.searched.lock_or_recover().take() {
+            self.skill_add.searching = false;
+            self.skill_add.found_all = false;
+            self.skill_add.found = Some(found);
+        }
+        ui.add_space(8.0);
+        let ready = !self.skill_add.searching
+            && self.skill_add.query.trim().chars().count() >= catalog::MIN_CHARS;
+        let mut go = false;
+        row(
+            ui,
+            crate::tr!("Rechercher dans skills.sh", "Search skills.sh"),
+            crate::tr!(
+                "Le catalogue public de skills. Seuls les mots tapés sont envoyés à skills.sh. Un skill trouvé est récupéré depuis GitHub, au dernier commit de sa branche principale, puis ne change plus tant que vous ne le récupérez pas de nouveau. Il n'est lu par aucune IA tant qu'il n'est pas activé.",
+                "The public catalog of skills. Only the words typed are sent to skills.sh. A skill found is fetched from GitHub, at its main branch's latest commit, then no longer changes until you fetch it again. No AI reads it until it is switched on."
+            ),
+            t,
+            |ui| {
+                if self.skill_add.searching {
+                    ui.add(egui::Spinner::new().size(16.0));
+                } else {
+                    let r = ui.add_enabled_ui(ready, |ui| {
+                        button(ui, crate::tr!("Rechercher", "Search"), t, l)
+                    });
+                    go |= r.inner.clicked() && ready;
+                }
+            },
+        );
+        let r = ui.add(field(
+            &mut self.skill_add.query,
+            crate::tr!(
+                "pdf, revue de code, tests…",
+                "pdf, code review, tests…"
+            ),
+            f32::INFINITY,
+            t,
+            l,
+        ));
+        go |= ready && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if go {
+            self.skill_add.searching = true;
+            let (query, slot, c) = (
+                self.skill_add.query.trim().to_string(),
+                self.skill_add.searched.clone(),
+                ui.ctx().clone(),
+            );
+            std::thread::spawn(move || {
+                let got = catalog::search(&query);
+                *slot.lock_or_recover() = Some((query, got));
+                c.request_repaint();
+            });
+        }
+        let Some((query, found)) = &self.skill_add.found else {
+            return;
+        };
+        let list = match found {
+            Err(e) => {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(e)
+                            .size(super::style::SMALL)
+                            .color(super::style::RED),
+                    )
+                    .wrap(),
+                );
+                return;
+            }
+            Ok(list) if list.is_empty() => {
+                ui.label(
+                    RichText::new(crate::trf!(
+                        "Aucun skill trouvé pour « {query} ».",
+                        "No skill found for « {query} »."
+                    ))
+                    .size(super::style::SMALL)
+                    .color(t.tertiary),
+                );
+                return;
+            }
+            Ok(list) => list.clone(),
+        };
+        let shown = if self.skill_add.found_all {
+            list.len()
+        } else {
+            list.len().min(SKILLS_SHOWN)
+        };
+        let mut add: Option<catalog::Found> = None;
+        for f in &list[..shown] {
+            let desc = format!("{} · {}", f.repo, catalog::installs_label(f.installs));
+            let installing = self.skill_add.busy
+                && self.skill_add.from == AddFrom::Catalog(f.repo.clone(), f.skill.clone());
+            let added = f.is_in(&self.skill_add.added);
+            row(ui, &f.name, &desc, t, |ui| {
+                if installing {
+                    ui.add(egui::Spinner::new().size(16.0));
+                } else if added {
+                    // As high as the button it replaces: the rows below don't move.
+                    let text = crate::tr!("Ajouté ✓", "Added ✓");
+                    let w = ui
+                        .painter()
+                        .layout_no_wrap(
+                            text.to_string(),
+                            FontId::proportional(super::style::SMALL),
+                            t.tertiary,
+                        )
+                        .size()
+                        .x;
+                    ui.add_sized(
+                        egui::vec2(w + 2.0, 30.0),
+                        egui::Label::new(
+                            RichText::new(text)
+                                .size(super::style::SMALL)
+                                .color(t.tertiary),
+                        ),
+                    );
+                } else {
+                    let free = !self.skill_add.busy;
+                    let r = ui.add_enabled_ui(free, |ui| {
+                        button(ui, crate::tr!("Ajouter", "Add"), t, l)
+                    });
+                    if r.inner.clicked() && free {
+                        add = Some(f.clone());
+                    }
+                }
+                let page = f.page();
+                if super::projects::quiet_link(ui, "skills.sh ↗", t)
+                    .on_hover_text(&page)
+                    .clicked()
+                    && let Err(e) = crate::opener::open_url(&page)
+                {
+                    eprintln!("orchestra: {e}");
+                }
+            });
+        }
+        if list.len() > shown {
+            let more = format!(
+                "{} ({})",
+                crate::tr!("Afficher tout", "Show all"),
+                list.len()
+            );
+            if super::projects::quiet_link(ui, &more, t).clicked() {
+                self.skill_add.found_all = true;
+            }
+        }
+        if let Some(f) = add {
+            self.skill_add.busy = true;
+            self.skill_add.from = AddFrom::Catalog(f.repo.clone(), f.skill.clone());
+            self.skill_add.note = None;
+            let (done, c) = (self.skill_add.done.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let got = crate::skills::github::add_skill(
+                    &f.repo,
+                    &f.skill,
+                    &crate::skills::github::store_dir(),
+                );
+                *done.lock_or_recover() = Some(got);
+                c.request_repaint();
+            });
+        }
+        self.skill_add_status(ui, t, &AddFrom::Catalog(String::new(), String::new()));
     }
 
     /// Who fills projects in, who suggests their steps and who talks with the person about a

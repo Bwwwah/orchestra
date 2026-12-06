@@ -18,6 +18,7 @@
 //! GitHub) and `local.rs` (from a folder of this computer); linking and removing come with
 //! their own steps.
 
+pub mod catalog;
 pub mod github;
 pub mod local;
 

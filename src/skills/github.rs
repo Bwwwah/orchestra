@@ -112,6 +112,8 @@ pub fn store_dir() -> PathBuf {
 
 /// At most this many skills from one address: past it, the address should name a folder.
 const MAX_SKILLS: usize = 100;
+/// How many skills are looked through for one asked by name (a large collection).
+const MAX_SEARCHED: usize = 2000;
 /// At most this many files, and this many bytes, per skill.
 const MAX_FILES: usize = 1000;
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
@@ -244,14 +246,41 @@ pub fn add(input: &str, store: &Path) -> Result<Vec<Added>, String> {
 
 /// `add`, from any git remote (a local repository in tests).
 pub fn add_from(src: &Source, remote: &str, store: &Path) -> Result<Vec<Added>, String> {
+    add_only(src, remote, store, None)
+}
+
+/// Fetches the one skill called `skill` from `owner/repo` at its default branch, wherever it
+/// lies in the repository (a skill found in the skills.sh catalog, which gives its name, not
+/// its folder). Another skill of the repository is left out.
+pub fn add_skill(repo: &str, skill: &str, store: &Path) -> Result<Vec<Added>, String> {
+    let src = parse(repo)?;
+    if skill.trim().is_empty() {
+        return Err(crate::tr!("skill sans nom", "skill without a name").to_string());
+    }
+    add_only(&src, &src.remote(), store, Some(skill.trim()))
+}
+
+/// `add_from`, keeping only the skill named `only` when given.
+pub fn add_only(
+    src: &Source,
+    remote: &str,
+    store: &Path,
+    only: Option<&str>,
+) -> Result<Vec<Added>, String> {
     fs::create_dir_all(store).map_err(|e| e.to_string())?;
     let work = store.join(format!(".work-{}", uuid::Uuid::new_v4().simple()));
-    let result = fetch_into(src, remote, store, &work);
+    let result = fetch_into(src, remote, store, &work, only);
     let _ = fs::remove_dir_all(&work);
     result
 }
 
-fn fetch_into(src: &Source, remote: &str, store: &Path, work: &Path) -> Result<Vec<Added>, String> {
+fn fetch_into(
+    src: &Source,
+    remote: &str,
+    store: &Path,
+    work: &Path,
+    only: Option<&str>,
+) -> Result<Vec<Added>, String> {
     let checkout = work.join("repo");
     fs::create_dir_all(&checkout).map_err(|e| e.to_string())?;
     let asked = src.reference.clone().unwrap_or_default();
@@ -300,7 +329,7 @@ fn fetch_into(src: &Source, remote: &str, store: &Path, work: &Path) -> Result<V
         ));
     }
     let now = now_secs();
-    install(&base, &what, store, work, |dir| {
+    install(&base, &what, store, work, only, |dir| {
         let rel = dir
             .strip_prefix(&checkout)
             .unwrap_or(dir)
@@ -331,22 +360,34 @@ pub(super) fn now_secs() -> u64 {
 /// down at most) into `store`, each with where it comes from (`origin`, given the skill's
 /// folder; its name is filled in here). Everything is checked before anything is written:
 /// a skill of the same name from elsewhere stops it all. `what` names `base` in messages;
-/// `work` is a scratch folder on the same disk as `store`.
+/// `work` is a scratch folder on the same disk as `store`. With `only`, the one skill of that
+/// name (or folder name) is kept, however many others there are.
 pub(super) fn install(
     base: &Path,
     what: &str,
     store: &Path,
     work: &Path,
+    only: Option<&str>,
     origin: impl Fn(&Path) -> Fetched,
 ) -> Result<Vec<Added>, String> {
     let mut found = Vec::new();
     if base.join("SKILL.md").is_file() {
         found.push(base.to_path_buf());
     } else {
-        repo_skill_dirs(base, DEPTH, &mut found);
+        let cap = if only.is_some() { MAX_SEARCHED } else { MAX_SKILLS };
+        repo_skill_dirs(base, DEPTH, cap, &mut found);
     }
     // Never Orchestra's own copies (a folder chosen above the data folder holds them).
     found.retain(|d| d.starts_with(work) || !d.starts_with(store));
+    if let Some(wanted) = only {
+        found.retain(|d| is_named(d, wanted));
+        if found.is_empty() {
+            return Err(crate::trf!(
+                "aucun skill « {wanted} » dans {what}",
+                "no skill « {wanted} » in {what}"
+            ));
+        }
+    }
     if found.is_empty() {
         return Err(crate::trf!(
             "aucun skill (dossier avec un fichier SKILL.md) dans {what}",
@@ -469,8 +510,8 @@ pub fn added(store: &Path) -> Vec<Added> {
 /// The folders holding a `SKILL.md` in a fetched repository, `depth` levels down at most.
 /// Unlike the AIs' folders, hidden ones are searched (`.claude/skills`, `.agents/skills`), but
 /// not `.git`; a skill's own sub-folders aren't; links aren't followed.
-fn repo_skill_dirs(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
-    if depth == 0 || found.len() > MAX_SKILLS {
+fn repo_skill_dirs(dir: &Path, depth: usize, cap: usize, found: &mut Vec<PathBuf>) {
+    if depth == 0 || found.len() > cap {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -493,9 +534,23 @@ fn repo_skill_dirs(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
         if sub.join("SKILL.md").is_file() {
             found.push(sub);
         } else {
-            repo_skill_dirs(&sub, depth - 1, found);
+            repo_skill_dirs(&sub, depth - 1, cap, found);
         }
     }
+}
+
+/// Whether the skill in `dir` is called `wanted`: its name, as written in its `SKILL.md` or
+/// as a folder name, or its folder's name, case left aside.
+fn is_named(dir: &Path, wanted: &str) -> bool {
+    let text = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
+    let name = super::front_matter(&text).0.unwrap_or_default();
+    let folder = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    [name.as_str(), &folder_name(&name), &folder]
+        .iter()
+        .any(|n| !n.is_empty() && n.eq_ignore_ascii_case(wanted))
 }
 
 /// How many files and bytes a skill holds, links left out.
@@ -781,6 +836,35 @@ mod tests {
             )
             .is_err()
         );
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&store);
+    }
+
+    /// A skill picked in the catalog by its name: only it is copied, wherever it lies.
+    #[test]
+    fn one_skill_is_fetched_by_its_name() {
+        let repo = tmp("named-repo");
+        let store = tmp("named-store");
+        git(&repo, &["init", "-q"]).unwrap();
+        write_skill(&repo.join("skills/docs/pdf-tools"), "PDF Tools");
+        write_skill(&repo.join("skills/notes"), "notes");
+        commit_all(&repo, "v1");
+        let remote = format!("file://{}", repo.display());
+        let whole = src("acme", "skills", None, "");
+
+        // By the folder name made from its name, case left aside.
+        let got = add_only(&whole, &remote, &store, Some("pdf-tools")).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].fetched.name, "PDF Tools");
+        assert_eq!(got[0].fetched.path, "skills/docs/pdf-tools");
+        assert!(!store.join("notes").exists());
+        // By its name as written.
+        let got = add_only(&whole, &remote, &store, Some("NOTES")).unwrap();
+        assert_eq!(got[0].fetched.name, "notes");
+
+        let err = add_only(&whole, &remote, &store, Some("absent")).unwrap_err();
+        assert!(err.contains("absent"), "{err}");
 
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&store);
