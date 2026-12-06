@@ -726,6 +726,56 @@ fn skill_where(s: &crate::skills::Skill) -> String {
     out
 }
 
+/// Settings › AI › Skills: the GitHub address typed, the fetch running off the UI thread and
+/// what the last one gave.
+#[derive(Default)]
+pub(super) struct SkillAdd {
+    url: String,
+    busy: bool,
+    done: std::sync::Arc<
+        std::sync::Mutex<Option<Result<Vec<crate::skills::github::Added>, String>>>,
+    >,
+    /// The last result, as (it worked, sentence).
+    note: Option<(bool, String)>,
+    /// The skills in Orchestra's folder, read with the AIs' ones.
+    added: Vec<crate::skills::github::Added>,
+}
+
+/// The sentence shown once skills are fetched from GitHub.
+fn skills_added_note(added: &[crate::skills::github::Added]) -> String {
+    let names = added
+        .iter()
+        .map(|a| format!("« {} »", a.fetched.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let Some(first) = added.first() else {
+        return String::new();
+    };
+    let (repo, commit) = (&first.fetched.repo, first.fetched.short_commit());
+    if added.len() == 1 {
+        crate::trf!(
+            "{names} ajouté depuis {repo}, au commit {commit}. Il n'est encore lu par aucune IA.",
+            "{names} added from {repo}, at commit {commit}. No AI reads it yet."
+        )
+    } else {
+        crate::trf!(
+            "{n} skills ajoutés depuis {repo}, au commit {commit} : {names}. Ils ne sont encore lus par aucune IA.",
+            "{n} skills added from {repo}, at commit {commit}: {names}. No AI reads them yet.",
+            n = added.len()
+        )
+    }
+}
+
+/// Where a skill of Orchestra comes from, shown at its right.
+fn skill_fetched_where(a: &crate::skills::github::Added) -> String {
+    crate::trf!(
+        "{} @ {} · pas encore activé",
+        "{} @ {} · not switched on yet",
+        a.fetched.repo,
+        a.fetched.short_commit()
+    )
+}
+
 /// `text` on one line, cut after `max` characters with « … ».
 fn cut_chars(text: &str, max: usize) -> String {
     let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2086,6 +2136,8 @@ impl NotesApp {
                 })
                 .collect();
             self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
+            self.skill_add.added =
+                crate::skills::github::added(&crate::skills::github::store_dir());
             ui.ctx()
                 .request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));
         }
@@ -2100,6 +2152,7 @@ impl NotesApp {
             )
             .wrap(),
         );
+        self.skill_from_github(ui, t, l);
         let skills = self
             .skills_seen
             .as_ref()
@@ -2158,6 +2211,114 @@ impl NotesApp {
                     self.skills_all.remove(&key);
                 }
             }
+        }
+    }
+
+    /// Settings › AI › Skills: « Ajouter depuis GitHub », the address under it, what the last
+    /// fetch gave, then the skills already in Orchestra's folder (switched on for no AI yet).
+    fn skill_from_github(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        if let Some(result) = self.skill_add.done.lock_or_recover().take() {
+            self.skill_add.busy = false;
+            self.skill_add.note = Some(match result {
+                Ok(added) => {
+                    self.skill_add.url.clear();
+                    (true, skills_added_note(&added))
+                }
+                Err(e) => (false, e),
+            });
+            // Read the folders again at once, to list what was just added.
+            self.skills_seen = None;
+        }
+        ui.add_space(8.0);
+        let ready = !self.skill_add.busy && !self.skill_add.url.trim().is_empty();
+        let mut go = false;
+        row(
+            ui,
+            crate::tr!("Ajouter depuis GitHub", "Add from GitHub"),
+            crate::tr!(
+                "L'adresse d'un dépôt, d'un dossier ou d'un SKILL.md. Orchestra récupère le skill tel qu'il est au commit indiqué dans l'adresse, sinon au dernier commit de la branche principale, et garde ce commit : le skill ne change plus tant que vous ne le récupérez pas de nouveau. Il n'est lu par aucune IA tant qu'il n'est pas activé.",
+                "The address of a repository, a folder or a SKILL.md. Orchestra fetches the skill as it is at the commit given in the address, otherwise at the main branch's latest commit, and keeps that commit: the skill no longer changes until you fetch it again. No AI reads it until it is switched on."
+            ),
+            t,
+            |ui| {
+                if self.skill_add.busy {
+                    ui.add(egui::Spinner::new().size(16.0));
+                } else {
+                    let r = ui.add_enabled_ui(ready, |ui| {
+                        button(ui, crate::tr!("Ajouter", "Add"), t, l)
+                    });
+                    go |= r.inner.clicked() && ready;
+                }
+            },
+        );
+        let r = ui.add_enabled(
+            !self.skill_add.busy,
+            field(
+                &mut self.skill_add.url,
+                crate::tr!(
+                    "github.com/propriétaire/dépôt/tree/main/skills/nom",
+                    "github.com/owner/repository/tree/main/skills/name"
+                ),
+                f32::INFINITY,
+                t,
+                l,
+            ),
+        );
+        go |= ready && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if go {
+            self.skill_add.busy = true;
+            self.skill_add.note = None;
+            let (url, done, c) = (
+                self.skill_add.url.trim().to_string(),
+                self.skill_add.done.clone(),
+                ui.ctx().clone(),
+            );
+            std::thread::spawn(move || {
+                let got =
+                    crate::skills::github::add(&url, &crate::skills::github::store_dir());
+                *done.lock_or_recover() = Some(got);
+                c.request_repaint();
+            });
+        }
+        if self.skill_add.busy {
+            ui.label(
+                RichText::new(crate::tr!(
+                    "Récupération du skill…",
+                    "Fetching the skill…"
+                ))
+                .size(super::style::SMALL)
+                .color(t.secondary),
+            );
+        } else if let Some((ok, note)) = &self.skill_add.note {
+            let color = if *ok { t.secondary } else { super::style::RED };
+            ui.add(
+                egui::Label::new(RichText::new(note).size(super::style::SMALL).color(color))
+                    .wrap(),
+            );
+        }
+        if self.skill_add.added.is_empty() {
+            return;
+        }
+        ui.add_space(14.0);
+        ui.label(
+            RichText::new(format!(
+                "{} ({})",
+                crate::tr!("Ajoutés à Orchestra", "Added to Orchestra"),
+                self.skill_add.added.len()
+            ))
+            .font(semibold(super::style::SMALL))
+            .color(t.secondary),
+        );
+        for a in &self.skill_add.added {
+            let desc = cut_chars(&a.description, 180);
+            row(ui, &a.fetched.name, &desc, t, |ui| {
+                ui.label(
+                    RichText::new(skill_fetched_where(a))
+                        .size(super::style::SMALL)
+                        .color(t.tertiary),
+                )
+                .on_hover_text(format!("{}\n{}", a.fetched.url(), a.dir.display()));
+            });
         }
     }
 
@@ -3197,6 +3358,31 @@ mod skills_tests {
         assert_eq!(groups[1].2[0].name, "release");
         assert_eq!(super::skill_where(&skills[0]), "Claude Code · Codex");
         assert!(super::skill_where(&skills[1]).starts_with("Claude Code · Codex · "));
+    }
+
+    /// After « Ajouter depuis GitHub »: the skills, the repository and the short commit.
+    #[test]
+    fn the_github_note_names_the_skills_and_their_commit() {
+        use crate::skills::github::{Added, Fetched};
+        let added = |name: &str| Added {
+            fetched: Fetched {
+                name: name.into(),
+                repo: "acme/skills".into(),
+                path: format!("skills/{name}"),
+                commit: "0123456789abcdef0123456789abcdef01234567".into(),
+                reference: String::new(),
+                added_at: 0,
+            },
+            description: String::new(),
+            dir: std::path::PathBuf::new(),
+        };
+        let one = super::skills_added_note(&[added("pdf")]);
+        assert!(one.contains("« pdf »") && one.contains("acme/skills") && one.contains("0123456"));
+        assert!(!one.contains("01234567"));
+        let two = super::skills_added_note(&[added("pdf"), added("notes")]);
+        assert!(two.contains("2 ") && two.contains("« notes »"));
+        assert!(super::skills_added_note(&[]).is_empty());
+        assert!(super::skill_fetched_where(&added("pdf")).starts_with("acme/skills @ 0123456 · "));
     }
 
     #[test]

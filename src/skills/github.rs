@@ -1,0 +1,737 @@
+//! Adding a skill from a GitHub address, fetched at a pinned commit.
+//!
+//! The address may be a repository (`github.com/owner/repo`, `owner/repo`), a folder or a
+//! `SKILL.md` of it at a branch, tag or commit (`…/tree/<ref>/<path>`, `…/blob/<ref>/…/SKILL.md`),
+//! or `owner/repo@<ref>`. git fetches that one commit (`fetch --depth 1`, no history, no
+//! tags); the commit it got is written down, so the skill stays what was fetched until the
+//! person fetches it again. Every skill found under the address is copied into Orchestra's
+//! data folder (`<data>/skills/<name>/`), its files only: no `.git`, no symbolic link (it
+//! could point anywhere on this computer). Where it comes from goes next to it, in
+//! `<data>/skills/<name>.json`, so the skill's folder holds nothing but the skill.
+//!
+//! A skill added here is in no AI's folder yet: it is read by none of them until it is
+//! checked and switched on, which come with their own steps.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+/// Where a skill is fetched from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub owner: String,
+    pub repo: String,
+    /// A branch, a tag or a full commit; None: the repository's default branch.
+    pub reference: Option<String>,
+    /// The folder in the repository, `/`-separated; empty: the whole repository.
+    pub path: String,
+}
+
+impl Source {
+    pub fn repo_name(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
+    }
+
+    fn remote(&self) -> String {
+        format!("https://github.com/{}/{}.git", self.owner, self.repo)
+    }
+}
+
+/// Where a skill of Orchestra comes from, kept in `<data>/skills/<name>.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fetched {
+    pub name: String,
+    /// owner/repo.
+    pub repo: String,
+    /// The skill's folder in the repository, `/`-separated; empty: its root.
+    #[serde(default)]
+    pub path: String,
+    /// The full commit the files were taken from.
+    pub commit: String,
+    /// What the person asked for (a branch, a tag); empty: the default branch.
+    #[serde(default)]
+    pub reference: String,
+    /// When, in seconds since 1970.
+    #[serde(default)]
+    pub added_at: u64,
+}
+
+impl Fetched {
+    /// The skill's folder on GitHub, at its commit.
+    pub fn url(&self) -> String {
+        let mut u = format!("https://github.com/{}/tree/{}", self.repo, self.commit);
+        if !self.path.is_empty() {
+            u.push('/');
+            u.push_str(&self.path);
+        }
+        u
+    }
+
+    pub fn short_commit(&self) -> &str {
+        &self.commit[..self.commit.len().min(7)]
+    }
+}
+
+/// A skill in Orchestra's data folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Added {
+    pub fetched: Fetched,
+    pub description: String,
+    pub dir: PathBuf,
+}
+
+/// The folder holding Orchestra's own skills.
+pub fn store_dir() -> PathBuf {
+    crate::store::data_dir().join("skills")
+}
+
+/// At most this many skills from one address: past it, the address should name a folder.
+const MAX_SKILLS: usize = 100;
+/// At most this many files, and this many bytes, per skill.
+const MAX_FILES: usize = 1000;
+const MAX_BYTES: u64 = 20 * 1024 * 1024;
+/// How deep under the address a `SKILL.md` is looked for (`skills/<group>/<skill>`, `.claude/skills/<skill>`).
+const DEPTH: usize = 4;
+
+/// Reads a GitHub address.
+pub fn parse(input: &str) -> Result<Source, String> {
+    let mut s = input.trim();
+    s = s.split(['?', '#']).next().unwrap_or("");
+    s = s.trim_end_matches('/');
+    let bad = || {
+        crate::trf!(
+            "« {input} » : attendu une adresse GitHub, par exemple github.com/propriétaire/dépôt",
+            "« {input} »: expected a GitHub address, for example github.com/owner/repository"
+        )
+    };
+    let rest = if let Some(r) = s.strip_prefix("git@github.com:") {
+        r
+    } else {
+        let no_scheme = s
+            .strip_prefix("https://")
+            .or_else(|| s.strip_prefix("http://"))
+            .or_else(|| s.strip_prefix("ssh://git@"));
+        match no_scheme {
+            Some(r) => {
+                let r = r.strip_prefix("www.").unwrap_or(r);
+                r.strip_prefix("github.com/").ok_or_else(bad)?
+            }
+            None => {
+                let r = s.strip_prefix("www.").unwrap_or(s);
+                r.strip_prefix("github.com/").unwrap_or(r)
+            }
+        }
+    };
+    let segs: Vec<&str> = rest.split('/').filter(|x| !x.is_empty()).collect();
+    if segs.len() < 2 {
+        return Err(bad());
+    }
+    let owner = segs[0].to_string();
+    let (repo, mut reference) = match segs[1].split_once('@') {
+        Some((r, at)) => (r, Some(at.to_string())),
+        None => (segs[1], None),
+    };
+    let repo = repo.trim_end_matches(".git").to_string();
+    let mut path: Vec<&str> = Vec::new();
+    match segs.get(2).copied() {
+        Some("tree" | "blob" | "commit") if segs.len() >= 4 && reference.is_none() => {
+            reference = Some(segs[3].to_string());
+            path.extend(&segs[4..]);
+        }
+        Some("tree" | "blob" | "commit") => return Err(bad()),
+        _ => path.extend(&segs[2..]),
+    }
+    if path
+        .last()
+        .is_some_and(|f| f.eq_ignore_ascii_case("SKILL.md"))
+    {
+        path.pop();
+    }
+    if !safe_part(&owner) || !safe_part(&repo) {
+        return Err(bad());
+    }
+    if let Some(r) = &reference
+        && !safe_reference(r)
+    {
+        return Err(crate::trf!(
+            "« {r} » : nom de branche, d'étiquette ou de commit invalide",
+            "« {r} »: invalid branch, tag or commit name"
+        ));
+    }
+    if path.iter().any(|p| !safe_path_part(p)) {
+        return Err(bad());
+    }
+    Ok(Source {
+        owner,
+        repo,
+        reference,
+        path: path.join("/"),
+    })
+}
+
+/// A GitHub owner or repository name: [A-Za-z0-9._-], not starting with « - » or « . ».
+fn safe_part(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && !s.starts_with(['-', '.'])
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A branch, tag or commit given to `git fetch`: no option, no refspec (« : », « + »), no « .. ».
+fn safe_reference(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && !s.starts_with(['-', '.', '/'])
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+}
+
+/// One folder of a path in the repository: never « .. », never an option.
+fn safe_path_part(s: &str) -> bool {
+    s != "." && s != ".." && !s.starts_with('-') && !s.contains('\\') && !s.contains('\0')
+}
+
+/// The folder name a skill gets in Orchestra's store: its name with [A-Za-z0-9._-] only.
+pub fn folder_name(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let s: String = s.trim_matches(['-', '.']).chars().take(64).collect();
+    if s.is_empty() { "skill".into() } else { s }
+}
+
+/// Fetches the skills at a GitHub address into `store`, at the commit the address names (or
+/// the default branch's latest one). Fetching again a skill from the same place replaces it;
+/// another skill of the same name is left alone and stops everything.
+pub fn add(input: &str, store: &Path) -> Result<Vec<Added>, String> {
+    let src = parse(input)?;
+    add_from(&src, &src.remote(), store)
+}
+
+/// `add`, from any git remote (a local repository in tests).
+pub fn add_from(src: &Source, remote: &str, store: &Path) -> Result<Vec<Added>, String> {
+    fs::create_dir_all(store).map_err(|e| e.to_string())?;
+    let work = store.join(format!(".work-{}", uuid::Uuid::new_v4().simple()));
+    let result = fetch_into(src, remote, store, &work);
+    let _ = fs::remove_dir_all(&work);
+    result
+}
+
+fn fetch_into(src: &Source, remote: &str, store: &Path, work: &Path) -> Result<Vec<Added>, String> {
+    let checkout = work.join("repo");
+    fs::create_dir_all(&checkout).map_err(|e| e.to_string())?;
+    let asked = src.reference.clone().unwrap_or_default();
+    let what = if asked.is_empty() {
+        src.repo_name()
+    } else {
+        format!("{} ({asked})", src.repo_name())
+    };
+    git(&checkout, &["init", "-q"])?;
+    let wanted = if asked.is_empty() {
+        "HEAD"
+    } else {
+        asked.as_str()
+    };
+    git(
+        &checkout,
+        &["fetch", "-q", "--depth", "1", "--no-tags", remote, wanted],
+    )
+    .map_err(|e| {
+        crate::trf!(
+            "impossible de récupérer {what} : {e}",
+            "could not fetch {what}: {e}"
+        )
+    })?;
+    let commit = git(&checkout, &["rev-parse", "FETCH_HEAD^{commit}"])?
+        .trim()
+        .to_string();
+    if commit.len() < 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(crate::trf!(
+            "commit illisible : {commit}",
+            "unreadable commit: {commit}"
+        ));
+    }
+    git(&checkout, &["checkout", "-q", "--detach", &commit])?;
+
+    let base = if src.path.is_empty() {
+        checkout.clone()
+    } else {
+        checkout.join(&src.path)
+    };
+    if !base.is_dir() {
+        return Err(crate::trf!(
+            "le dossier « {} » n'existe pas dans {what}",
+            "the folder « {} » doesn't exist in {what}",
+            src.path
+        ));
+    }
+    let mut found = Vec::new();
+    if base.join("SKILL.md").is_file() {
+        found.push(base.clone());
+    } else {
+        repo_skill_dirs(&base, DEPTH, &mut found);
+    }
+    if found.is_empty() {
+        return Err(crate::trf!(
+            "aucun skill (dossier avec un fichier SKILL.md) dans {what}",
+            "no skill (folder with a SKILL.md file) in {what}"
+        ));
+    }
+    if found.len() > MAX_SKILLS {
+        return Err(crate::trf!(
+            "plus de {MAX_SKILLS} skills dans {what} : indiquez l'adresse d'un dossier précis",
+            "more than {MAX_SKILLS} skills in {what}: give the address of a precise folder"
+        ));
+    }
+
+    // Everything is checked before anything is written.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut planned: Vec<(PathBuf, String, Fetched, String)> = Vec::new();
+    for dir in found {
+        let text = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
+        let (name, description) = super::front_matter(&text);
+        let name = name.unwrap_or_else(|| {
+            dir.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        let rel = dir
+            .strip_prefix(&checkout)
+            .unwrap_or(&dir)
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        let folder = folder_name(&name);
+        if planned.iter().any(|p| p.1 == folder) {
+            return Err(crate::trf!(
+                "deux skills s'appellent « {name} » dans {what} : indiquez l'adresse de l'un d'eux",
+                "two skills are called « {name} » in {what}: give the address of one of them"
+            ));
+        }
+        if let Some(old) = read_fetched(&store.join(format!("{folder}.json")))
+            && !(old.repo.eq_ignore_ascii_case(&src.repo_name()) && old.path == rel)
+        {
+            return Err(crate::trf!(
+                "un skill « {name} » est déjà dans Orchestra, venu de {}",
+                "a skill « {name} » is already in Orchestra, from {}",
+                old.url()
+            ));
+        }
+        if store.join(&folder).exists() && !store.join(format!("{folder}.json")).is_file() {
+            return Err(crate::trf!(
+                "le dossier « {folder} » existe déjà dans {}",
+                "the folder « {folder} » already exists in {}",
+                store.display()
+            ));
+        }
+        let (files, bytes) = measure(&dir);
+        if files > MAX_FILES || bytes > MAX_BYTES {
+            return Err(crate::trf!(
+                "le skill « {name} » est trop gros ({files} fichiers, {} Mo)",
+                "the skill « {name} » is too big ({files} files, {} MB)",
+                bytes / (1024 * 1024)
+            ));
+        }
+        let fetched = Fetched {
+            name: name.clone(),
+            repo: src.repo_name(),
+            path: rel,
+            commit: commit.clone(),
+            reference: asked.clone(),
+            added_at: now,
+        };
+        planned.push((dir, folder, fetched, description.unwrap_or_default()));
+    }
+
+    let mut out = Vec::new();
+    for (dir, folder, fetched, description) in planned {
+        let staged = work.join("out").join(&folder);
+        copy_skill(&dir, &staged)?;
+        let target = store.join(&folder);
+        let old = work.join("old").join(&folder);
+        if target.exists() {
+            fs::create_dir_all(work.join("old")).map_err(|e| e.to_string())?;
+            fs::rename(&target, &old).map_err(|e| e.to_string())?;
+        }
+        if let Err(e) = fs::rename(&staged, &target) {
+            // Put the previous copy back rather than lose it.
+            let _ = fs::rename(&old, &target);
+            return Err(e.to_string());
+        }
+        let json = serde_json::to_string_pretty(&fetched).map_err(|e| e.to_string())?;
+        crate::store::write_atomic(&store.join(format!("{folder}.json")), json.as_bytes())
+            .map_err(|e| e.to_string())?;
+        out.push(Added {
+            fetched,
+            description,
+            dir: target,
+        });
+    }
+    Ok(out)
+}
+
+fn read_fetched(path: &Path) -> Option<Fetched> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+/// The skills in Orchestra's store, by name.
+pub fn added(store: &Path) -> Vec<Added> {
+    let Ok(entries) = fs::read_dir(store) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Added> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter_map(|p| {
+            let fetched = read_fetched(&p)?;
+            let dir = p.with_extension("");
+            if !dir.join("SKILL.md").is_file() {
+                return None;
+            }
+            let text = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
+            Some(Added {
+                fetched,
+                description: super::front_matter(&text).1.unwrap_or_default(),
+                dir,
+            })
+        })
+        .collect();
+    out.sort_by_key(|a| a.fetched.name.to_lowercase());
+    out
+}
+
+/// The folders holding a `SKILL.md` in a fetched repository, `depth` levels down at most.
+/// Unlike the AIs' folders, hidden ones are searched (`.claude/skills`, `.agents/skills`), but
+/// not `.git`; a skill's own sub-folders aren't; links aren't followed.
+fn repo_skill_dirs(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    if depth == 0 || found.len() > MAX_SKILLS {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut subs: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
+            name != ".git" && name != "node_modules"
+        })
+        .collect();
+    subs.sort();
+    for sub in subs {
+        if sub.join("SKILL.md").is_file() {
+            found.push(sub);
+        } else {
+            repo_skill_dirs(&sub, depth - 1, found);
+        }
+    }
+}
+
+/// How many files and bytes a skill holds, links left out.
+fn measure(dir: &Path) -> (usize, u64) {
+    let mut files = 0;
+    let mut bytes = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                if e.file_name() != ".git" {
+                    stack.push(e.path());
+                }
+            } else if t.is_file() {
+                files += 1;
+                bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+            if files > MAX_FILES {
+                return (files, bytes);
+            }
+        }
+    }
+    (files, bytes)
+}
+
+/// Copies a skill's files and folders: no `.git`, no symbolic link.
+fn copy_skill(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    let entries = fs::read_dir(from).map_err(|e| e.to_string())?;
+    for e in entries.flatten() {
+        let Ok(t) = e.file_type() else { continue };
+        let dest = to.join(e.file_name());
+        if t.is_dir() {
+            if e.file_name() != ".git" {
+                copy_skill(&e.path(), &dest)?;
+            }
+        } else if t.is_file() {
+            fs::copy(e.path(), &dest).map_err(|err| err.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs git in `dir`: never asks for a password, never downloads Git LFS files.
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let p = crate::sync::shell_path();
+    let exe = crate::sync::which("git", &p).unwrap_or_else(|| PathBuf::from("git"));
+    let o = crate::proc::command(exe)
+        .args([
+            "-c",
+            "advice.detachedHead=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("PATH", &p)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("git : {e}"))?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    let err = String::from_utf8_lossy(&o.stderr);
+    Err(err
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("hint:"))
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn src(owner: &str, repo: &str, reference: Option<&str>, path: &str) -> Source {
+        Source {
+            owner: owner.into(),
+            repo: repo.into(),
+            reference: reference.map(str::to_string),
+            path: path.into(),
+        }
+    }
+
+    #[test]
+    fn github_addresses_are_read() {
+        let ok = |s: &str| parse(s).unwrap();
+        assert_eq!(
+            ok("https://github.com/acme/skills"),
+            src("acme", "skills", None, "")
+        );
+        assert_eq!(
+            ok("github.com/acme/skills.git/"),
+            src("acme", "skills", None, "")
+        );
+        assert_eq!(ok("acme/skills"), src("acme", "skills", None, ""));
+        assert_eq!(
+            ok("git@github.com:acme/skills.git"),
+            src("acme", "skills", None, "")
+        );
+        assert_eq!(
+            ok("acme/skills@v1.2"),
+            src("acme", "skills", Some("v1.2"), "")
+        );
+        assert_eq!(
+            ok("https://github.com/acme/skills/tree/main/skills/pdf?tab=readme"),
+            src("acme", "skills", Some("main"), "skills/pdf")
+        );
+        assert_eq!(
+            ok("https://www.github.com/acme/skills/blob/0123abc/pdf/SKILL.md"),
+            src("acme", "skills", Some("0123abc"), "pdf")
+        );
+        assert_eq!(ok("acme/skills/pdf"), src("acme", "skills", None, "pdf"));
+    }
+
+    #[test]
+    fn other_addresses_are_refused() {
+        for bad in [
+            "",
+            "acme",
+            "https://gitlab.com/acme/skills",
+            "https://github.com/acme",
+            "acme/skills/tree",
+            "-x/skills",
+            "acme/skills@--upload-pack=x",
+            "acme/skills@main:refs/heads/x",
+            "acme/skills/tree/main/../../etc",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn folder_names_keep_safe_characters() {
+        assert_eq!(folder_name("pdf"), "pdf");
+        // No « / » left: one folder, never a way out of the store.
+        assert_eq!(folder_name("Mon skill/../x"), "Mon-skill-..-x");
+        assert_eq!(folder_name("..."), "skill");
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "orchestra-skillgh-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write_skill(dir: &Path, name: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Le skill {name}\n---\n# {name}\n"),
+        )
+        .unwrap();
+    }
+
+    fn commit_all(repo: &Path, msg: &str) -> String {
+        git(repo, &["add", "-A"]).unwrap();
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                msg,
+            ],
+        )
+        .unwrap();
+        git(repo, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    /// A local repository stands for GitHub: the skills are fetched at the commit asked
+    /// (or the latest), their files copied without links, where they come from noted.
+    #[test]
+    fn skills_are_fetched_at_a_pinned_commit() {
+        let repo = tmp("repo");
+        let store = tmp("store");
+        git(&repo, &["init", "-q"]).unwrap();
+        write_skill(&repo.join("skills/pdf"), "pdf");
+        fs::create_dir_all(repo.join("skills/pdf/scripts")).unwrap();
+        fs::write(repo.join("skills/pdf/scripts/run.sh"), "echo v1\n").unwrap();
+        write_skill(&repo.join(".claude/skills/notes"), "notes");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc/hosts", repo.join("skills/pdf/hosts")).unwrap();
+        let first = commit_all(&repo, "v1");
+        fs::write(repo.join("skills/pdf/scripts/run.sh"), "echo v2\n").unwrap();
+        let second = commit_all(&repo, "v2");
+        let remote = format!("file://{}", repo.display());
+
+        // The whole repository, at its latest commit: both skills, hidden folder included.
+        let got = add_from(&src("acme", "skills", None, ""), &remote, &store).unwrap();
+        let names: Vec<_> = got.iter().map(|a| a.fetched.name.as_str()).collect();
+        assert_eq!(names, ["notes", "pdf"]);
+        assert!(got.iter().all(|a| a.fetched.commit == second));
+        assert_eq!(got[1].fetched.path, "skills/pdf");
+        assert_eq!(
+            fs::read_to_string(store.join("pdf/scripts/run.sh")).unwrap(),
+            "echo v2\n"
+        );
+        assert!(fs::symlink_metadata(store.join("pdf/hosts")).is_err());
+        assert!(!store.join("pdf/.git").exists());
+
+        // The same skill at the first commit replaces it.
+        let got = add_from(
+            &src("acme", "skills", Some(&first), "skills/pdf"),
+            &remote,
+            &store,
+        )
+        .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].fetched.commit, first);
+        assert_eq!(got[0].fetched.reference, first);
+        assert_eq!(
+            fs::read_to_string(store.join("pdf/scripts/run.sh")).unwrap(),
+            "echo v1\n"
+        );
+
+        // Listed back from the store, with their origin.
+        let listed = added(&store);
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[1].fetched.commit, first);
+        assert_eq!(listed[1].description, "Le skill pdf");
+        assert!(
+            listed[1]
+                .fetched
+                .url()
+                .ends_with(&format!("acme/skills/tree/{first}/skills/pdf"))
+        );
+        // No work folder left behind.
+        assert!(
+            fs::read_dir(&store)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".work-"))
+        );
+
+        // Another repository's skill of the same name is refused, the first one kept.
+        let err =
+            add_from(&src("other", "skills", None, "skills/pdf"), &remote, &store).unwrap_err();
+        assert!(err.contains("pdf"), "{err}");
+        assert_eq!(
+            read_fetched(&store.join("pdf.json")).unwrap().repo,
+            "acme/skills"
+        );
+
+        // A folder without a skill, or missing.
+        assert!(
+            add_from(
+                &src("acme", "skills", None, "skills/pdf/scripts"),
+                &remote,
+                &store
+            )
+            .is_err()
+        );
+        assert!(add_from(&src("acme", "skills", None, "nothing"), &remote, &store).is_err());
+        assert!(
+            add_from(
+                &src("acme", "skills", Some("no-such-branch"), ""),
+                &remote,
+                &store
+            )
+            .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&store);
+    }
+}
