@@ -3307,6 +3307,7 @@ impl NotesApp {
             }
         }
         self.skill_packs(ui, t, l);
+        self.skill_selection(ui, t, l);
         self.skill_from_catalog(ui, t, l);
         ui.add_space(8.0);
         let ready = !self.skill_add.busy && !self.skill_add.url.trim().is_empty();
@@ -3822,6 +3823,13 @@ impl NotesApp {
                         "Récupération et scan de la nouvelle version…",
                         "Fetching and scanning the new version…"
                     )
+                } else if let AddFrom::Pack(id) = self.skill_add.from
+                    && crate::skills::packs::SELECTION.iter().any(|p| p.id == id)
+                {
+                    crate::tr!(
+                        "Récupération et scan depuis GitHub…",
+                        "Fetching and scanning from GitHub…"
+                    )
                 } else if matches!(self.skill_add.from, AddFrom::Pack(_)) {
                     crate::tr!(
                         "Récupération et scan des skills du pack…",
@@ -4178,7 +4186,7 @@ impl NotesApp {
     /// ajouter… », which fetches those not in Orchestra yet, to be shown and scanned like any
     /// addition before they are added together.
     fn skill_packs(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        use crate::skills::packs::{PACKS, Pack, PackSkill};
+        use crate::skills::packs::PACKS;
         ui.add_space(8.0);
         let head = ui.label(
             RichText::new(crate::tr!("Packs de skills", "Packs of skills"))
@@ -4199,8 +4207,45 @@ impl NotesApp {
             )
             .wrap(),
         );
+        self.skill_pack_rows(ui, t, l, &PACKS);
+    }
+
+    /// Settings › AI › Skills: the catalog's selection (`skills::packs::SELECTION`), a few
+    /// well-known skills listed above the skills.sh search, each fetched, shown and scanned
+    /// like a pack's skills on a click.
+    fn skill_selection(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(crate::tr!("Sélection du catalogue", "The catalog's selection"))
+                .font(semibold(super::style::BODY))
+                .color(t.text),
+        );
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Des skills connus, prêts à ajouter. Comme pour les packs, rien n'est récupéré avant votre clic : vous voyez leurs fichiers et leur scan avant de les ajouter, et chacun s'active à part.",
+                    "Well-known skills, ready to add. As with the packs, nothing is fetched before you click: you see their files and their scan before adding them, and each one is switched on on its own."
+                ))
+                .size(super::style::SMALL)
+                .color(t.tertiary),
+            )
+            .wrap(),
+        );
+        self.skill_pack_rows(ui, t, l, &crate::skills::packs::SELECTION);
+    }
+
+    /// One row per pack of `packs`: what it brings, its template, its skills (✓: already in
+    /// Orchestra), its repositories and « Voir et ajouter… ».
+    fn skill_pack_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &Tone,
+        l: &Look,
+        packs: &'static [crate::skills::packs::Pack],
+    ) {
+        use crate::skills::packs::{Pack, PackSkill};
         let mut go: Option<(&'static str, Vec<PackSkill>)> = None;
-        for pack in &PACKS {
+        for pack in packs {
             let added = &self.skill_add.added;
             let to_add = pack.to_add(added);
             let names: Vec<String> = pack
@@ -4231,12 +4276,16 @@ impl NotesApp {
                 names.join(", "),
                 repos.join(", ")
             );
-            let title = crate::trf!(
-                "{} ({} skills)",
-                "{} ({} skills)",
-                pack.label(),
-                pack.skills.len()
-            );
+            let title = if pack.skills.len() == 1 {
+                pack.label().to_string()
+            } else {
+                crate::trf!(
+                    "{} ({} skills)",
+                    "{} ({} skills)",
+                    pack.label(),
+                    pack.skills.len()
+                )
+            };
             let installing = self.skill_add.busy && self.skill_add.from == AddFrom::Pack(pack.id);
             row(ui, &title, &desc, t, |ui| {
                 if installing {
@@ -4266,14 +4315,24 @@ impl NotesApp {
             });
             for s in pack.skills {
                 if let Some(other) = s.taken_by(added) {
+                    let text = if pack.in_selection() {
+                        crate::trf!(
+                            "« {} » : un autre skill de ce nom est déjà dans Orchestra ({}), celui de la sélection est laissé de côté.",
+                            "« {} »: another skill of that name is already in Orchestra ({}), the selection's one is left out.",
+                            s.name(),
+                            other.fetched.url()
+                        )
+                    } else {
+                        crate::trf!(
+                            "« {} » : un autre skill de ce nom est déjà dans Orchestra ({}), celui du pack est laissé de côté.",
+                            "« {} »: another skill of that name is already in Orchestra ({}), the pack's one is left out.",
+                            s.name(),
+                            other.fetched.url()
+                        )
+                    };
                     ui.add(
                         egui::Label::new(
-                            RichText::new(crate::trf!(
-                                "« {} » : un autre skill de ce nom est déjà dans Orchestra ({}), celui du pack est laissé de côté.",
-                                "« {} »: another skill of that name is already in Orchestra ({}), the pack's one is left out.",
-                                s.name(),
-                                other.fetched.url()
-                            ))
+                            RichText::new(text)
                             .size(super::style::SMALL)
                             .color(t.tertiary),
                         )
