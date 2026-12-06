@@ -726,12 +726,14 @@ fn skill_where(s: &crate::skills::Skill) -> String {
     out
 }
 
-/// Settings › AI › Skills: the GitHub address typed, the fetch running off the UI thread and
-/// what the last one gave.
+/// Settings › AI › Skills: the GitHub address typed, the fetch (or the copy of a folder)
+/// running off the UI thread and what the last one gave.
 #[derive(Default)]
 pub(super) struct SkillAdd {
     url: String,
     busy: bool,
+    /// The running or last addition copies a folder of this computer, not a GitHub address.
+    local: bool,
     done: std::sync::Arc<
         std::sync::Mutex<Option<Result<Vec<crate::skills::github::Added>, String>>>,
     >,
@@ -751,6 +753,30 @@ fn skills_added_note(added: &[crate::skills::github::Added]) -> String {
     let Some(first) = added.first() else {
         return String::new();
     };
+    if first.fetched.is_local() {
+        // The folder chosen: the one all the copied skills are in.
+        let mut common = std::path::PathBuf::from(&first.fetched.folder);
+        for a in &added[1..] {
+            while !std::path::Path::new(&a.fetched.folder).starts_with(&common) && common.pop() {}
+        }
+        let from = super::projects::tilde(&common.display().to_string());
+        let copy = crate::tr!(
+            "Orchestra en garde une copie : vos modifications de ce dossier n'y arrivent que si vous l'ajoutez de nouveau.",
+            "Orchestra keeps a copy: your changes to this folder only reach it if you add it again."
+        );
+        return if added.len() == 1 {
+            crate::trf!(
+                "{names} ajouté depuis {from}. {copy} Il n'est encore lu par aucune IA.",
+                "{names} added from {from}. {copy} No AI reads it yet."
+            )
+        } else {
+            crate::trf!(
+                "{n} skills ajoutés depuis {from} : {names}. {copy} Ils ne sont encore lus par aucune IA.",
+                "{n} skills added from {from}: {names}. {copy} No AI reads them yet.",
+                n = added.len()
+            )
+        };
+    }
     let (repo, commit) = (&first.fetched.repo, first.fetched.short_commit());
     if added.len() == 1 {
         crate::trf!(
@@ -768,6 +794,20 @@ fn skills_added_note(added: &[crate::skills::github::Added]) -> String {
 
 /// Where a skill of Orchestra comes from, shown at its right.
 fn skill_fetched_where(a: &crate::skills::github::Added) -> String {
+    if a.fetched.is_local() {
+        // A long path keeps its end, the skill's own folders.
+        let path = super::projects::tilde(&a.fetched.folder);
+        let n = path.chars().count();
+        let path = if n > 48 {
+            format!("…{}", path.chars().skip(n - 47).collect::<String>())
+        } else {
+            path
+        };
+        return crate::trf!(
+            "copie de {path} · pas encore activé",
+            "copy of {path} · not switched on yet"
+        );
+    }
     crate::trf!(
         "{} @ {} · pas encore activé",
         "{} @ {} · not switched on yet",
@@ -2221,7 +2261,9 @@ impl NotesApp {
             self.skill_add.busy = false;
             self.skill_add.note = Some(match result {
                 Ok(added) => {
-                    self.skill_add.url.clear();
+                    if !self.skill_add.local {
+                        self.skill_add.url.clear();
+                    }
                     (true, skills_added_note(&added))
                 }
                 Err(e) => (false, e),
@@ -2241,7 +2283,7 @@ impl NotesApp {
             ),
             t,
             |ui| {
-                if self.skill_add.busy {
+                if self.skill_add.busy && !self.skill_add.local {
                     ui.add(egui::Spinner::new().size(16.0));
                 } else {
                     let r = ui.add_enabled_ui(ready, |ui| {
@@ -2267,6 +2309,7 @@ impl NotesApp {
         go |= ready && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if go {
             self.skill_add.busy = true;
+            self.skill_add.local = false;
             self.skill_add.note = None;
             let (url, done, c) = (
                 self.skill_add.url.trim().to_string(),
@@ -2280,12 +2323,63 @@ impl NotesApp {
                 c.request_repaint();
             });
         }
+
+        // From a folder of this computer: copied as soon as it is chosen.
+        use super::projects::folder_picker;
+        if let Some(dir) = folder_picker::take("skill-folder")
+            && !self.skill_add.busy
+        {
+            self.skill_add.busy = true;
+            self.skill_add.local = true;
+            self.skill_add.note = None;
+            let (done, c) = (self.skill_add.done.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let got =
+                    crate::skills::local::add_folder(&dir, &crate::skills::github::store_dir());
+                *done.lock_or_recover() = Some(got);
+                c.request_repaint();
+            });
+        }
+        ui.add_space(6.0);
+        row(
+            ui,
+            crate::tr!("Ajouter depuis un dossier", "Add from a folder"),
+            crate::tr!(
+                "Le dossier d'un skill (avec son SKILL.md), ou un dossier qui en contient plusieurs. Orchestra en garde une copie : vos modifications du dossier n'y arrivent que si vous l'ajoutez de nouveau. Il n'est lu par aucune IA tant qu'il n'est pas activé.",
+                "A skill's folder (with its SKILL.md), or a folder holding several. Orchestra keeps a copy: your changes to the folder only reach it if you add it again. No AI reads it until it is switched on."
+            ),
+            t,
+            |ui| {
+                if self.skill_add.busy && self.skill_add.local {
+                    ui.add(egui::Spinner::new().size(16.0));
+                } else {
+                    let free = !self.skill_add.busy && !folder_picker::busy();
+                    let r = ui.add_enabled_ui(free, |ui| {
+                        button(
+                            ui,
+                            crate::tr!("Choisir un dossier…", "Choose a folder…"),
+                            t,
+                            l,
+                        )
+                    });
+                    if r.inner.clicked() && free {
+                        folder_picker::start(
+                            ui.ctx(),
+                            "skill-folder",
+                            crate::tr!("Dossier du skill", "Skill folder"),
+                            dirs::home_dir(),
+                        );
+                    }
+                }
+            },
+        );
         if self.skill_add.busy {
             ui.label(
-                RichText::new(crate::tr!(
-                    "Récupération du skill…",
-                    "Fetching the skill…"
-                ))
+                RichText::new(if self.skill_add.local {
+                    crate::tr!("Copie du skill…", "Copying the skill…")
+                } else {
+                    crate::tr!("Récupération du skill…", "Fetching the skill…")
+                })
                 .size(super::style::SMALL)
                 .color(t.secondary),
             );
@@ -3372,6 +3466,7 @@ mod skills_tests {
                 commit: "0123456789abcdef0123456789abcdef01234567".into(),
                 reference: String::new(),
                 added_at: 0,
+                folder: String::new(),
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
@@ -3383,6 +3478,44 @@ mod skills_tests {
         assert!(two.contains("2 ") && two.contains("« notes »"));
         assert!(super::skills_added_note(&[]).is_empty());
         assert!(super::skill_fetched_where(&added("pdf")).starts_with("acme/skills @ 0123456 · "));
+
+        // Copied from a folder of this computer: the folder chosen, and that it is a copy.
+        let local = |folder: &str, name: &str| Added {
+            fetched: Fetched {
+                name: name.into(),
+                repo: String::new(),
+                path: String::new(),
+                commit: String::new(),
+                reference: String::new(),
+                added_at: 0,
+                folder: folder.into(),
+            },
+            description: String::new(),
+            dir: std::path::PathBuf::new(),
+        };
+        let one = super::skills_added_note(&[local("/opt/skills/pdf", "pdf")]);
+        assert!(
+            one.contains("« pdf »") && one.contains("/opt/skills/pdf") && one.contains("copie")
+        );
+        assert!(!one.contains("commit"));
+        let two = super::skills_added_note(&[
+            local("/opt/skills/a/pdf", "pdf"),
+            local("/opt/skills/notes", "notes"),
+        ]);
+        assert!(
+            two.contains("2 skills ajoutés depuis /opt/skills : "),
+            "{two}"
+        );
+        assert_eq!(
+            super::skill_fetched_where(&local("/opt/skills/pdf", "pdf")),
+            "copie de /opt/skills/pdf · pas encore activé"
+        );
+        let long =
+            super::skill_fetched_where(&local(&format!("/opt/{}/pdf", "x".repeat(80)), "pdf"));
+        assert!(
+            long.starts_with("copie de …") && long.contains("xxx/pdf · "),
+            "{long}"
+        );
     }
 
     #[test]

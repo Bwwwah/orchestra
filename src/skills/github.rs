@@ -11,6 +11,9 @@
 //!
 //! A skill added here is in no AI's folder yet: it is read by none of them until it is
 //! checked and switched on, which come with their own steps.
+//!
+//! `install`, the copy into the store, also serves skills taken from a folder of this
+//! computer (`local.rs`).
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -55,11 +58,32 @@ pub struct Fetched {
     /// When, in seconds since 1970.
     #[serde(default)]
     pub added_at: u64,
+    /// The folder of this computer the skill was copied from (`local.rs`); empty: from
+    /// GitHub. Such a skill has no repository nor commit.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 impl Fetched {
-    /// The skill's folder on GitHub, at its commit.
+    /// Copied from a folder of this computer rather than fetched from GitHub.
+    pub fn is_local(&self) -> bool {
+        !self.folder.is_empty()
+    }
+
+    /// Whether `self` and `other` come from the same place: fetching it again replaces it.
+    fn same_origin(&self, other: &Fetched) -> bool {
+        if self.is_local() || other.is_local() {
+            return self.folder == other.folder;
+        }
+        self.repo.eq_ignore_ascii_case(&other.repo) && self.path == other.path
+    }
+
+    /// The skill's folder on GitHub, at its commit; for a local skill, the folder it was
+    /// copied from.
     pub fn url(&self) -> String {
+        if self.is_local() {
+            return self.folder.clone();
+        }
         let mut u = format!("https://github.com/{}/tree/{}", self.repo, self.commit);
         if !self.path.is_empty() {
             u.push('/');
@@ -275,12 +299,54 @@ fn fetch_into(src: &Source, remote: &str, store: &Path, work: &Path) -> Result<V
             src.path
         ));
     }
+    let now = now_secs();
+    install(&base, &what, store, work, |dir| {
+        let rel = dir
+            .strip_prefix(&checkout)
+            .unwrap_or(dir)
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        Fetched {
+            name: String::new(),
+            repo: src.repo_name(),
+            path: rel,
+            commit: commit.clone(),
+            reference: asked.clone(),
+            added_at: now,
+            folder: String::new(),
+        }
+    })
+}
+
+pub(super) fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Copies the skills found at `base` (a skill's folder, or one holding skills `DEPTH` levels
+/// down at most) into `store`, each with where it comes from (`origin`, given the skill's
+/// folder; its name is filled in here). Everything is checked before anything is written:
+/// a skill of the same name from elsewhere stops it all. `what` names `base` in messages;
+/// `work` is a scratch folder on the same disk as `store`.
+pub(super) fn install(
+    base: &Path,
+    what: &str,
+    store: &Path,
+    work: &Path,
+    origin: impl Fn(&Path) -> Fetched,
+) -> Result<Vec<Added>, String> {
     let mut found = Vec::new();
     if base.join("SKILL.md").is_file() {
-        found.push(base.clone());
+        found.push(base.to_path_buf());
     } else {
-        repo_skill_dirs(&base, DEPTH, &mut found);
+        repo_skill_dirs(base, DEPTH, &mut found);
     }
+    // Never Orchestra's own copies (a folder chosen above the data folder holds them).
+    found.retain(|d| d.starts_with(work) || !d.starts_with(store));
     if found.is_empty() {
         return Err(crate::trf!(
             "aucun skill (dossier avec un fichier SKILL.md) dans {what}",
@@ -295,10 +361,6 @@ fn fetch_into(src: &Source, remote: &str, store: &Path, work: &Path) -> Result<V
     }
 
     // Everything is checked before anything is written.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
     let mut planned: Vec<(PathBuf, String, Fetched, String)> = Vec::new();
     for dir in found {
         let text = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
@@ -308,13 +370,10 @@ fn fetch_into(src: &Source, remote: &str, store: &Path, work: &Path) -> Result<V
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         });
-        let rel = dir
-            .strip_prefix(&checkout)
-            .unwrap_or(&dir)
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
+        let fetched = Fetched {
+            name: name.clone(),
+            ..origin(&dir)
+        };
         let folder = folder_name(&name);
         if planned.iter().any(|p| p.1 == folder) {
             return Err(crate::trf!(
@@ -323,7 +382,7 @@ fn fetch_into(src: &Source, remote: &str, store: &Path, work: &Path) -> Result<V
             ));
         }
         if let Some(old) = read_fetched(&store.join(format!("{folder}.json")))
-            && !(old.repo.eq_ignore_ascii_case(&src.repo_name()) && old.path == rel)
+            && !old.same_origin(&fetched)
         {
             return Err(crate::trf!(
                 "un skill « {name} » est déjà dans Orchestra, venu de {}",
@@ -346,14 +405,6 @@ fn fetch_into(src: &Source, remote: &str, store: &Path, work: &Path) -> Result<V
                 bytes / (1024 * 1024)
             ));
         }
-        let fetched = Fetched {
-            name: name.clone(),
-            repo: src.repo_name(),
-            path: rel,
-            commit: commit.clone(),
-            reference: asked.clone(),
-            added_at: now,
-        };
         planned.push((dir, folder, fetched, description.unwrap_or_default()));
     }
 

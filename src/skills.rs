@@ -14,10 +14,12 @@
 //! A folder read by several AIs is listed once with all of them; the same skill name copied
 //! into several AIs' folders at the same scope, from the same origin, is one skill too, with
 //! each of its copies.
-//! Nothing here writes. Adding a skill from GitHub into Orchestra's own folder is in
-//! `github.rs`; linking and removing come with their own steps.
+//! Nothing here writes. Adding a skill into Orchestra's own folder is in `github.rs` (from
+//! GitHub) and `local.rs` (from a folder of this computer); linking and removing come with
+//! their own steps.
 
 pub mod github;
+pub mod local;
 
 use std::collections::BTreeMap;
 use std::fs;
