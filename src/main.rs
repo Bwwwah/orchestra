@@ -55,6 +55,7 @@ mod pricing;
 mod sessions;
 mod setup;
 mod shot;
+mod skills;
 mod space;
 mod store;
 mod sync;

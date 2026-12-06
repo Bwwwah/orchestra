@@ -675,6 +675,67 @@ fn small_tasks_choices() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
+/// Settings › AI › Skills: how often the skill folders are read again while shown.
+const SKILLS_REFRESH_SECS: u64 = 10;
+/// Settings › AI › Skills: the skills shown per scope before « Show all ».
+const SKILLS_SHOWN: usize = 8;
+
+/// The skills grouped by scope, as (key, title, skills): those of all projects first, then
+/// each project's, in the order `skills::scan` gives them.
+fn skill_groups(
+    skills: &[crate::skills::Skill],
+) -> Vec<(String, String, Vec<&crate::skills::Skill>)> {
+    use crate::skills::Scope;
+    let mut groups: Vec<(String, String, Vec<&crate::skills::Skill>)> = Vec::new();
+    for s in skills {
+        let (key, title) = match &s.scope {
+            Scope::Global => (
+                String::new(),
+                crate::tr!("Tous les projets", "All projects").to_string(),
+            ),
+            Scope::Project { id, title } => (
+                id.clone(),
+                format!("{} « {title} »", crate::tr!("Projet", "Project")),
+            ),
+        };
+        match groups.iter_mut().find(|g| g.0 == key) {
+            Some(g) => g.2.push(s),
+            None => groups.push((key, title, vec![s])),
+        }
+    }
+    groups
+}
+
+/// The AIs that read a skill, and who put it there when it's not the person.
+fn skill_where(s: &crate::skills::Skill) -> String {
+    use crate::skills::Origin;
+    let mut out = s
+        .agents
+        .iter()
+        .map(|a| a.label())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    match s.origin {
+        Origin::Installed => {}
+        Origin::BuiltIn => out.push_str(crate::tr!(" · fourni avec l'IA", " · shipped with the AI")),
+        Origin::Synced => out.push_str(crate::tr!(
+            " · depuis votre compte Claude",
+            " · from your Claude account"
+        )),
+    }
+    out
+}
+
+/// `text` on one line, cut after `max` characters with « … ».
+fn cut_chars(text: &str, max: usize) -> String {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return one;
+    }
+    let cut: String = one.chars().take(max).collect();
+    format!("{}…", cut.trim_end())
+}
+
 // ---------------------------------------------------------------- the window
 
 impl NotesApp {
@@ -1897,6 +1958,7 @@ impl NotesApp {
             t,
         );
         self.ai_list(ui, t, l);
+        self.skills_settings(ui, t, l);
         self.craft_settings(ui, t, l);
         let exe = std::env::current_exe()
             .map(|p| p.display().to_string())
@@ -1999,6 +2061,104 @@ impl NotesApp {
             .size(13.0)
             .color(t.tertiary),
         );
+    }
+
+    /// Settings › AI › Skills: the skills of this computer, those of all projects first, then
+    /// each project's, with the AIs that read them. Read again every few seconds while shown.
+    fn skills_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        section(ui, "Skills", t, l);
+        let stale = self
+            .skills_seen
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(SKILLS_REFRESH_SECS));
+        if stale {
+            let projects: Vec<crate::skills::ProjectFolder> = self
+                .ws
+                .projects()
+                .into_iter()
+                .filter_map(|p| {
+                    let folder = p.project.as_ref()?.folder.trim();
+                    (!folder.is_empty()).then(|| crate::skills::ProjectFolder {
+                        id: p.id.clone(),
+                        title: p.title.clone(),
+                        folder: crate::data_folder::expand(folder),
+                    })
+                })
+                .collect();
+            self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Un skill donne à une IA des instructions, et parfois des scripts, pour une tâche précise. Orchestra lit les dossiers de skills de Claude Code, Codex, Copilot et Gemini sur cet ordinateur, et ceux des dossiers de vos projets.",
+                    "A skill gives an AI instructions, and sometimes scripts, for a precise task. Orchestra reads the skill folders of Claude Code, Codex, Copilot and Gemini on this computer, and those in your projects' folders."
+                ))
+                .size(super::style::SMALL)
+                .color(t.secondary),
+            )
+            .wrap(),
+        );
+        let skills = self
+            .skills_seen
+            .as_ref()
+            .map(|(_, s)| s.clone())
+            .unwrap_or_default();
+        if skills.is_empty() {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(crate::tr!(
+                    "Aucun skill installé pour l'instant.",
+                    "No skill installed yet."
+                ))
+                .size(super::style::BODY)
+                .color(t.tertiary),
+            );
+            return;
+        }
+        for (key, title, group) in skill_groups(&skills) {
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new(format!("{title} ({})", group.len()))
+                    .font(semibold(super::style::SMALL))
+                    .color(t.secondary),
+            );
+            let all = self.skills_all.contains(&key);
+            let shown = if all { group.len() } else { group.len().min(SKILLS_SHOWN) };
+            for s in &group[..shown] {
+                let desc = cut_chars(&s.description, 180);
+                row(ui, &s.name, &desc, t, |ui| {
+                    let paths = s
+                        .paths
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ui.label(
+                        RichText::new(skill_where(s))
+                            .size(super::style::SMALL)
+                            .color(t.tertiary),
+                    )
+                    .on_hover_text(paths);
+                });
+            }
+            if group.len() > shown {
+                let more = format!(
+                    "{} ({})",
+                    crate::tr!("Afficher tout", "Show all"),
+                    group.len()
+                );
+                if super::projects::quiet_link(ui, &more, t).clicked() {
+                    self.skills_all.insert(key);
+                }
+            } else if all && group.len() > SKILLS_SHOWN {
+                if super::projects::quiet_link(ui, crate::tr!("Réduire", "Show less"), t).clicked()
+                {
+                    self.skills_all.remove(&key);
+                }
+            }
+        }
     }
 
     /// Who fills projects in, who suggests their steps and who talks with the person about a
@@ -2997,5 +3157,51 @@ mod third_party_tests {
         for w in ["Apache License 2.0", "RTK AI Labs", "rtk-LICENSE.txt", "BUSL-1.1"] {
             assert!(notes.contains(w), "{w}");
         }
+    }
+}
+
+#[cfg(test)]
+mod skills_tests {
+    use crate::skills::{Agent, Origin, Scope, Skill};
+
+    fn skill(name: &str, scope: Scope, origin: Origin) -> Skill {
+        Skill {
+            name: name.into(),
+            description: String::new(),
+            scope,
+            agents: vec![Agent::ClaudeCode, Agent::Codex],
+            paths: Vec::new(),
+            origin,
+        }
+    }
+
+    /// Settings › AI › Skills: one group for all projects, then one per project, each with
+    /// its skills; the AIs that read a skill are written next to it.
+    #[test]
+    fn skills_are_grouped_by_scope() {
+        let p = Scope::Project {
+            id: "p1".into(),
+            title: "Orchestra".into(),
+        };
+        let skills = [
+            skill("pdf", Scope::Global, Origin::Installed),
+            skill("imagegen", Scope::Global, Origin::BuiltIn),
+            skill("release", p.clone(), Origin::Installed),
+        ];
+        let groups = super::skill_groups(&skills);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, "");
+        assert_eq!(groups[0].2.len(), 2);
+        assert_eq!(groups[1].0, "p1");
+        assert!(groups[1].1.contains("« Orchestra »"));
+        assert_eq!(groups[1].2[0].name, "release");
+        assert_eq!(super::skill_where(&skills[0]), "Claude Code · Codex");
+        assert!(super::skill_where(&skills[1]).starts_with("Claude Code · Codex · "));
+    }
+
+    #[test]
+    fn a_long_description_is_cut_on_one_line() {
+        assert_eq!(super::cut_chars("Lit\n  et écrit", 50), "Lit et écrit");
+        assert_eq!(super::cut_chars("abcdef ghij", 7), "abcdef…");
     }
 }
