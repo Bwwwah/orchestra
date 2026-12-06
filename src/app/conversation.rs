@@ -180,8 +180,9 @@ impl NotesApp {
             "Écrire à l'IA… (Entrée pour envoyer)",
             "Write to the AI… (Enter to send)"
         );
-        // The field and « Envoyer » right under it (the button's row takes the height it is given).
-        let room = egui::vec2(ui.available_width(), 96.0);
+        // The field and « Envoyer » right under it (the button's row takes the height it is
+        // given, and centres the button in it: two lines of field, a gap and the button).
+        let room = egui::vec2(ui.available_width(), 76.0);
         let sent = ui
             .allocate_ui_with_layout(room, egui::Layout::top_down(egui::Align::Min), |ui| {
                 super::side::composer(ui, &mut self.thread_draft, hint, true)
