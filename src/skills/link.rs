@@ -1,5 +1,6 @@
 //! Switching a skill of Orchestra on: a symbolic link to its folder in Orchestra's store
-//! (`<data>/skills/<name>/`), put in the skill folders the AIs read for all projects.
+//! (`<data>/skills/<name>/`), put in the skill folders the AIs read for all projects, or in
+//! those of one project's folder (`project_roots`) for that project only.
 //!
 //! | folder                                         | read by         |
 //! |------------------------------------------------|-----------------|
@@ -59,6 +60,122 @@ pub fn user_roots() -> Vec<Root> {
     dirs::home_dir()
         .map(|home| roots(&home, &|v| std::env::var(v).ok()))
         .unwrap_or_default()
+}
+
+/// The folders, inside a project's folder, where Orchestra links the skills it switches on for
+/// that project only: one per AI, like `roots`.
+///
+/// | folder            | read by         |
+/// |-------------------|-----------------|
+/// | `.claude/skills`  | Claude Code     |
+/// | `.agents/skills`  | Codex, Gemini   |
+/// | `.github/skills`  | Copilot         |
+pub fn project_roots(folder: &Path) -> Vec<Root> {
+    vec![
+        Root {
+            dir: folder.join(".claude/skills"),
+            agents: vec![Agent::ClaudeCode],
+        },
+        Root {
+            dir: folder.join(".agents/skills"),
+            agents: vec![Agent::Codex, Agent::Gemini],
+        },
+        Root {
+            dir: folder.join(".github/skills"),
+            agents: vec![Agent::Copilot],
+        },
+    ]
+}
+
+/// Switches the skill in `dir` on for the project in `folder` only (`project_roots`), like
+/// `switch_on`, then keeps its links out of the project's Git repository, if it has one
+/// (`keep_out_of_git`): a link to this computer's data folder means nothing elsewhere.
+pub fn switch_on_in_project(
+    dir: &Path,
+    report: Option<&Report>,
+    confirmed: bool,
+    folder: &Path,
+) -> Result<Vec<(Root, Spot)>, Refused> {
+    // A project whose folder moved away doesn't get it made again.
+    if !folder.is_dir() {
+        return Err(Refused::Nowhere(format!(
+            "{} : {}",
+            folder.display(),
+            crate::tr!("dossier introuvable", "folder not found")
+        )));
+    }
+    let after = switch_on(dir, report, confirmed, &project_roots(folder))?;
+    if let Some(name) = dir.file_name() {
+        let links: Vec<PathBuf> = after
+            .iter()
+            .filter(|(_, s)| *s == Spot::On)
+            .map(|(r, _)| r.dir.join(name))
+            .collect();
+        // The links work without it: a repository that can't be written only loses that.
+        let _ = keep_out_of_git(folder, &links);
+    }
+    Ok(after)
+}
+
+/// The file of `.gitignore` patterns local to the Git repository holding `folder` (its
+/// `info/exclude`, never committed), with the repository's top folder; None outside a
+/// repository. A worktree's `.git` file leads to its repository's shared folder.
+fn git_exclude(folder: &Path) -> Option<(PathBuf, PathBuf)> {
+    let top = folder.ancestors().find(|d| d.join(".git").exists())?;
+    let dot = top.join(".git");
+    let git = if dot.is_dir() {
+        dot
+    } else {
+        let text = fs::read_to_string(&dot).ok()?;
+        let to = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+        let to = if to.is_relative() { top.join(to) } else { to };
+        match fs::read_to_string(to.join("commondir")) {
+            Ok(common) => {
+                let common = PathBuf::from(common.trim());
+                if common.is_relative() {
+                    to.join(common)
+                } else {
+                    common
+                }
+            }
+            Err(_) => to,
+        }
+    };
+    Some((git.join("info/exclude"), top.to_path_buf()))
+}
+
+/// Adds each of `links` (inside the Git repository holding `folder`) to the repository's
+/// `info/exclude`, as `/<path from its top>`, unless it is already there: Git then neither
+/// shows nor commits them. Nothing is done outside a repository, and the person's own lines
+/// are kept as they are.
+pub fn keep_out_of_git(folder: &Path, links: &[PathBuf]) -> std::io::Result<()> {
+    let Some((exclude, top)) = git_exclude(folder) else {
+        return Ok(());
+    };
+    let text = fs::read_to_string(&exclude).unwrap_or_default();
+    let mut add = String::new();
+    for link in links {
+        let Ok(rel) = link.strip_prefix(&top) else {
+            continue;
+        };
+        let line = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
+        if !text.lines().chain(add.lines()).any(|l| l.trim() == line) {
+            add.push_str(&line);
+            add.push('\n');
+        }
+    }
+    if add.is_empty() {
+        return Ok(());
+    }
+    let mut out = text;
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&add);
+    if let Some(parent) = exclude.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&exclude, out)
 }
 
 /// Where a skill of the store stands in one of the AIs' folders.
@@ -231,6 +348,28 @@ pub fn carry_over(
     report: Option<&Report>,
     roots: &[Root],
 ) -> (bool, bool) {
+    carry(store, old, roots, || {
+        switch_on(dir, report, false, roots).is_ok()
+    })
+}
+
+/// `carry_over` for the skill switched on for the project in `folder` only: its new links are
+/// kept out of the project's Git repository like the old ones (`switch_on_in_project`).
+pub fn carry_over_in_project(
+    store: &Path,
+    old: &[String],
+    dir: &Path,
+    report: Option<&Report>,
+    folder: &Path,
+) -> (bool, bool) {
+    carry(store, old, &project_roots(folder), || {
+        switch_on_in_project(dir, report, false, folder).is_ok()
+    })
+}
+
+/// Removes the links in `roots` to the `old` copies, then calls `on` if one was switched on:
+/// (was on, `on` gave true).
+fn carry(store: &Path, old: &[String], roots: &[Root], on: impl FnOnce() -> bool) -> (bool, bool) {
     let mut was_on = false;
     for folder in old {
         let old_dir = store.join(folder);
@@ -240,7 +379,7 @@ pub fn carry_over(
     if !was_on {
         return (false, false);
     }
-    (true, switch_on(dir, report, false, roots).is_ok())
+    (true, on())
 }
 
 #[cfg(unix)]
@@ -416,6 +555,125 @@ mod tests {
 
         let _ = fs::remove_dir_all(&home);
         let _ = fs::remove_dir_all(&store);
+    }
+
+    #[test]
+    fn a_skill_switched_on_for_one_project_only_is_kept_out_of_its_git() {
+        let (home, store, proj) = (tmp("home"), tmp("store"), tmp("proj"));
+        let (users, ps) = (roots(&home, &|_| None), project_roots(&proj));
+        let mut all: Vec<Agent> = ps.iter().flat_map(|r| r.agents.clone()).collect();
+        all.sort();
+        assert_eq!(all, Agent::ALL.to_vec());
+        let (dir, report) = stored(&store, "pdf", "# PDF");
+        // A repository with a line of the person's.
+        fs::create_dir_all(proj.join(".git/info")).unwrap();
+        fs::write(proj.join(".git/info/exclude"), "# mine\n*.log").unwrap();
+
+        let got = switch_on_in_project(&dir, Some(&report), false, &proj).unwrap();
+        assert!(got.iter().all(|(_, s)| *s == Spot::On));
+        assert!(is_on(&dir, &ps) && !is_on(&dir, &users));
+        for rel in [
+            ".claude/skills/pdf",
+            ".agents/skills/pdf",
+            ".github/skills/pdf",
+        ] {
+            assert!(proj.join(rel).join("SKILL.md").is_file(), "{rel}");
+        }
+        let exclude = proj.join(".git/info/exclude");
+        assert_eq!(
+            fs::read_to_string(&exclude).unwrap(),
+            "# mine\n*.log\n/.claude/skills/pdf\n/.agents/skills/pdf\n/.github/skills/pdf\n"
+        );
+        // The project lists it with Orchestra's skills, not as one of the person's.
+        let projects = [crate::skills::ProjectFolder {
+            id: "p".into(),
+            title: "P".into(),
+            folder: proj.clone(),
+        }];
+        assert!(crate::skills::scan(&home, &|_| None, &projects, Some(&store)).is_empty());
+        // Switching on again doesn't write the lines twice.
+        switch_on_in_project(&dir, Some(&report), false, &proj).unwrap();
+        assert_eq!(
+            fs::read_to_string(&exclude)
+                .unwrap()
+                .matches("/pdf")
+                .count(),
+            3
+        );
+
+        // Switched on for all projects too, then off for the project only.
+        switch_on(&dir, Some(&report), false, &users).unwrap();
+        switch_off(&dir, &ps).unwrap();
+        assert!(!is_on(&dir, &ps) && is_on(&dir, &users));
+        assert!(proj.join(".claude/skills").is_dir(), "the folders stay");
+
+        // A project folder that is gone isn't made again.
+        let gone = proj.join("gone");
+        assert!(matches!(
+            switch_on_in_project(&dir, Some(&report), false, &gone),
+            Err(Refused::Nowhere(_))
+        ));
+        assert!(!gone.exists());
+        // Its scan still decides.
+        assert_eq!(
+            switch_on_in_project(&dir, None, false, &proj),
+            Err(Refused::NotScanned)
+        );
+
+        // Fetched again under a new name: the project keeps it, under its new name, out of Git;
+        // the switch for all projects is carried over on its own.
+        switch_on_in_project(&dir, Some(&report), false, &proj).unwrap();
+        switch_off(&dir, &users).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let (new, new_report) = stored(&store, "pdf-tools", "# PDF");
+        let old = ["pdf".to_string()];
+        assert_eq!(
+            carry_over(&store, &old, &new, Some(&new_report), &users),
+            (false, false)
+        );
+        assert_eq!(
+            carry_over_in_project(&store, &old, &new, Some(&new_report), &proj),
+            (true, true)
+        );
+        assert!(is_on(&new, &ps) && !is_on(&new, &users));
+        assert!(fs::symlink_metadata(proj.join(".claude/skills/pdf")).is_err());
+        assert!(
+            fs::read_to_string(&exclude)
+                .unwrap()
+                .contains("/.github/skills/pdf-tools\n")
+        );
+
+        for d in [&home, &store, &proj] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn a_worktree_and_a_sub_folder_find_their_repository_s_exclude_file() {
+        let repo = tmp("repo");
+        fs::create_dir_all(repo.join(".git/worktrees/wt")).unwrap();
+        fs::write(repo.join(".git/worktrees/wt/commondir"), "../..\n").unwrap();
+        let wt = tmp("wt");
+        fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", repo.join(".git/worktrees/wt").display()),
+        )
+        .unwrap();
+        let sub = wt.join("app");
+        fs::create_dir_all(&sub).unwrap();
+        keep_out_of_git(&sub, &[sub.join(".claude/skills/pdf")]).unwrap();
+        let exclude = repo.join(".git/worktrees/wt/../../info/exclude");
+        assert_eq!(
+            fs::read_to_string(exclude).unwrap(),
+            "/app/.claude/skills/pdf\n"
+        );
+        // Outside a repository, nothing is written.
+        let bare = tmp("bare");
+        keep_out_of_git(&bare, &[bare.join(".claude/skills/pdf")]).unwrap();
+        assert_eq!(fs::read_dir(&bare).unwrap().count(), 0);
+        for d in [&repo, &wt, &bare] {
+            let _ = fs::remove_dir_all(d);
+        }
     }
 
     #[test]

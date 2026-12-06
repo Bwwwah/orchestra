@@ -694,7 +694,7 @@ fn chat_row(ui: &mut egui::Ui, c: &PastChat, on: bool, w: f32, t: &Tone) -> egui
 
 /// A row of a menu or list: its title, a detail in grey on the right, a tick before the one
 /// chosen; `name` is what screen readers and tests read.
-fn menu_row(
+pub(super) fn menu_row(
     ui: &mut egui::Ui,
     title: &str,
     detail: &str,

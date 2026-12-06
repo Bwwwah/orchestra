@@ -749,14 +749,18 @@ pub(super) struct SkillAdd {
     note: Option<(bool, String)>,
     /// The skills in Orchestra's folder, read with the AIs' ones.
     added: Vec<crate::skills::github::Added>,
-    /// Where each of `added` stands in the AIs' folders (`link::spots`), by its folder.
-    spots: std::collections::HashMap<
-        std::path::PathBuf,
-        Vec<(crate::skills::link::Root, crate::skills::link::Spot)>,
-    >,
+    /// Where each of `added` stands in the AIs' folders for all projects (`link::spots`), by
+    /// its folder.
+    spots: std::collections::HashMap<std::path::PathBuf, Spots>,
+    /// The projects with a folder, where a skill can be switched on for that project only.
+    projects: Vec<crate::skills::ProjectFolder>,
+    /// Where each of `added` stands in each project's folders (`link::project_roots`), by its
+    /// folder, then by project id in `projects` order.
+    project_spots: std::collections::HashMap<std::path::PathBuf, Vec<(String, Spots)>>,
     /// The skill of `added`, by folder, whose scan found a danger and that the person asked to
-    /// switch on: confirmed or not under its row.
-    confirm: Option<std::path::PathBuf>,
+    /// switch on, with where (None: all projects, or a project's id): confirmed or not under its
+    /// row.
+    confirm: Option<(std::path::PathBuf, Option<String>)>,
     /// Under a skill of `added`, by folder: what switching it on or off gave, as (it worked,
     /// sentence).
     switch_note: Option<(std::path::PathBuf, bool, String)>,
@@ -779,18 +783,59 @@ impl SkillAdd {
         self.pending = None;
     }
 
-    /// Reads again where the skills of Orchestra stand in the AIs' folders, once the links
-    /// whose skill left `store` are removed.
+    /// Reads again where the skills of Orchestra stand in the AIs' folders, for all projects and
+    /// in each project's, once the links whose skill left `store` are removed.
     fn refresh_spots(&mut self, store: &std::path::Path) {
         use crate::skills::link;
-        let roots = link::user_roots();
-        link::prune(store, &roots);
-        self.spots = self
-            .added
-            .iter()
-            .map(|a| (a.dir.clone(), link::spots(&a.dir, &roots)))
-            .collect();
+        link::prune(store, &link::user_roots());
+        for p in &self.projects {
+            link::prune(store, &link::project_roots(&p.folder));
+        }
+        let dirs: Vec<std::path::PathBuf> = self.added.iter().map(|a| a.dir.clone()).collect();
+        self.spots.clear();
+        self.project_spots.clear();
+        for dir in dirs {
+            self.respot(&dir);
+        }
     }
+
+    /// Reads again where the skill of Orchestra in `dir` stands, for all projects and in each
+    /// project's folders.
+    fn respot(&mut self, dir: &std::path::Path) {
+        use crate::skills::link;
+        self.spots
+            .insert(dir.to_path_buf(), link::spots(dir, &link::user_roots()));
+        let per_project = self
+            .projects
+            .iter()
+            .map(|p| {
+                (
+                    p.id.clone(),
+                    link::spots(dir, &link::project_roots(&p.folder)),
+                )
+            })
+            .collect();
+        self.project_spots.insert(dir.to_path_buf(), per_project);
+    }
+
+    /// The title of the project `id` among those with a folder.
+    fn project_title(&self, id: &str) -> String {
+        self.projects
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.title.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// Where a skill of Orchestra stands in each of a set of the AIs' folders.
+type Spots = Vec<(crate::skills::link::Root, crate::skills::link::Spot)>;
+
+/// Whether one of `spots` holds Orchestra's link.
+fn any_on(spots: &[(crate::skills::link::Root, crate::skills::link::Spot)]) -> bool {
+    spots
+        .iter()
+        .any(|(_, s)| *s == crate::skills::link::Spot::On)
 }
 
 /// A size in bytes, as people read it.
@@ -969,48 +1014,70 @@ fn scan_lines(r: &crate::skills::scan::Report, max: usize) -> Vec<(bool, String)
     out
 }
 
-/// At the right of a skill of Orchestra: for which AIs it is switched on, where it comes from,
-/// and under it what the scan found, its findings on hover.
+/// At the right of a skill of Orchestra: for which AIs it is switched on, for all projects
+/// (`spots`) and in each project (`projects`: its title and where the skill stands in its
+/// folder), where it comes from, and under it what the scan found, its findings on hover.
 fn added_skill_status(
     ui: &mut egui::Ui,
     a: &crate::skills::github::Added,
     spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
+    projects: &[(String, String, &Spots)],
     t: &Tone,
 ) {
     ui.spacing_mut().item_spacing.y = 2.0;
-    let (on, line, taken) = switch_status(&a.fetched.name, spots);
-    let links = spots
-        .iter()
-        .filter(|(_, s)| *s == crate::skills::link::Spot::On)
-        .map(|(r, _)| {
-            r.dir
-                .join(a.dir.file_name().unwrap_or_default())
-                .display()
-                .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let r = ui.label(
-        RichText::new(line)
-            .size(super::style::SMALL)
-            .color(if on { super::style::GREEN } else { t.tertiary }),
+    let links = |spots: &[(crate::skills::link::Root, crate::skills::link::Spot)]| {
+        spots
+            .iter()
+            .filter(|(_, s)| *s == crate::skills::link::Spot::On)
+            .map(|(r, _)| {
+                r.dir
+                    .join(a.dir.file_name().unwrap_or_default())
+                    .display()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let taken_hover = crate::tr!(
+        "Un skill de ce nom, qui ne vient pas d'Orchestra, est déjà dans le dossier de skills de cette IA. Orchestra n'y touche pas : cette IA garde le sien.",
+        "A skill of that name, not from Orchestra, is already in this AI's skills folder. Orchestra leaves it alone: this AI keeps its own."
     );
-    if on {
-        r.on_hover_text(crate::trf!(
-            "Pour tous les projets. Les IA le lisent à leur prochaine session, par ces liens vers la copie d'Orchestra :\n{links}",
-            "For all projects. The AIs read it from their next session, through these links to Orchestra's copy:\n{links}"
+    let small =
+        |text: String, color: Color32| RichText::new(text).size(super::style::SMALL).color(color);
+    let (on, line, taken) = switch_status(&a.fetched.name, None, spots);
+    let on_somewhere = on || projects.iter().any(|(_, _, s)| any_on(s));
+    if on || !on_somewhere {
+        let r = ui.label(small(
+            line,
+            if on { super::style::GREEN } else { t.tertiary },
         ));
+        if on {
+            r.on_hover_text(crate::trf!(
+                "Pour tous les projets. Les IA le lisent à leur prochaine session, par ces liens vers la copie d'Orchestra :\n{}",
+                "For all projects. The AIs read it from their next session, through these links to Orchestra's copy:\n{}",
+                links(spots)
+            ));
+        }
     }
     if let Some(taken) = taken {
-        ui.label(
-            RichText::new(taken)
-                .size(super::style::SMALL)
-                .color(t.tertiary),
-        )
-        .on_hover_text(crate::tr!(
-            "Un skill de ce nom, qui ne vient pas d'Orchestra, est déjà dans le dossier de skills de cette IA. Orchestra n'y touche pas : cette IA garde le sien.",
-            "A skill of that name, not from Orchestra, is already in this AI's skills folder. Orchestra leaves it alone: this AI keeps its own."
-        ));
+        ui.label(small(taken, t.tertiary))
+            .on_hover_text(taken_hover);
+    }
+    for (_, title, spots) in projects {
+        let (on, line, taken) = switch_status(&a.fetched.name, Some(title), spots);
+        if !on {
+            continue;
+        }
+        ui.label(small(line, super::style::GREEN))
+            .on_hover_text(crate::trf!(
+                "Pour ce projet seulement. Les IA le lisent à leur prochaine session dans ce projet, par ces liens vers la copie d'Orchestra, que Git ignore :\n{}",
+                "For this project only. The AIs read it from their next session in this project, through these links to Orchestra's copy, which Git ignores:\n{}",
+                links(spots)
+            ));
+        if let Some(taken) = taken {
+            ui.label(small(taken, t.tertiary))
+                .on_hover_text(taken_hover);
+        }
     }
     ui.label(
         RichText::new(skill_fetched_where(a))
@@ -1159,19 +1226,25 @@ fn skill_fetched_where(a: &crate::skills::github::Added) -> String {
 }
 
 /// Whether a skill of Orchestra is switched on, and for which AIs, from where it stands in
-/// their folders: (on for one AI at least, « activé · Claude Code, Codex, Gemini »), then the
-/// AIs that already have another skill of that name, left alone, when there are some.
+/// their folders, for all projects (`project` None) or in the project titled `project`:
+/// (on for one AI at least, « tous les projets · Claude Code, Codex, Gemini »), then the AIs
+/// that already have another skill of that name, left alone, when there are some.
 fn switch_status(
     name: &str,
+    project: Option<&str>,
     spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
 ) -> (bool, String, Option<String>) {
     use crate::skills::link::Spot;
     let (on, taken) = (agents_at(spots, Spot::On), agents_at(spots, Spot::Taken));
-    let taken = (!taken.is_empty()).then(|| {
-        crate::trf!(
+    let taken = (!taken.is_empty()).then(|| match project {
+        None => crate::trf!(
             "{taken} : déjà un autre « {name} »",
             "{taken}: already another « {name} »"
-        )
+        ),
+        Some(title) => crate::trf!(
+            "projet « {title} », {taken} : déjà un autre « {name} »",
+            "project « {title} », {taken}: already another « {name} »"
+        ),
     });
     if on.is_empty() {
         (
@@ -1180,11 +1253,11 @@ fn switch_status(
             taken,
         )
     } else {
-        (
-            true,
-            crate::trf!("activé · {on}", "switched on · {on}"),
-            taken,
-        )
+        let line = match project {
+            None => crate::trf!("tous les projets · {on}", "all projects · {on}"),
+            Some(title) => crate::trf!("projet « {title} » · {on}", "project « {title} » · {on}"),
+        };
+        (true, line, taken)
     }
 }
 
@@ -1241,6 +1314,100 @@ fn danger_confirmation(
             });
         });
     (yes, no)
+}
+
+/// The menu of « Activer ▾ » on a skill of Orchestra: « Tous les projets », then each project
+/// with a folder (`projects`: its id, title and where the skill stands in its folder), the
+/// places where it is switched on ticked. Gives the one clicked: (None for all projects or the
+/// project's id, switch it on: true, off: false).
+fn switch_menu(
+    btn: &egui::Response,
+    spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
+    projects: &[(String, String, &Spots)],
+    t: &Tone,
+) -> Option<(Option<String>, bool)> {
+    use super::conversation::menu_row;
+    let mut chosen = None;
+    egui::Popup::menu(btn)
+        .id(btn.id.with("skill-switch"))
+        .show(|ui| {
+            const W: f32 = 300.0;
+            ui.set_width(W);
+            let all = crate::tr!("Tous les projets", "All projects");
+            let on = any_on(spots);
+            if menu_row(ui, all, "", all, on, W, t).clicked() {
+                chosen = Some((None, !on));
+                ui.close();
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(crate::tr!("Un seul projet", "One project only"))
+                    .size(11.5)
+                    .color(t.tertiary),
+            );
+            if projects.is_empty() {
+                ui.label(
+                    RichText::new(crate::tr!(
+                        "Aucun projet n'a de dossier sur cet ordinateur.",
+                        "No project has a folder on this computer."
+                    ))
+                    .size(12.0)
+                    .color(t.tertiary),
+                );
+            }
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (id, title, s) in projects {
+                        let on = any_on(s);
+                        let name = format!("{} « {title} »", crate::tr!("Projet", "Project"));
+                        if menu_row(ui, title, "", &name, on, W, t).clicked() {
+                            chosen = Some((Some(id.clone()), !on));
+                            ui.close();
+                        }
+                    }
+                });
+        });
+    chosen
+}
+
+/// Once a skill is switched off for all projects (`project` None) or for the project titled
+/// `project`: what it means, `global` saying it is still switched on for all projects and
+/// `still` the projects it is still switched on for (« « Site » »).
+fn switched_off_sentence(
+    name: &str,
+    project: Option<&str>,
+    global: bool,
+    still: &[String],
+) -> String {
+    match project {
+        None if still.is_empty() => crate::trf!(
+            "« {name} » est désactivé : les IA ne le liront plus à partir de leur prochaine session. Il reste dans Orchestra.",
+            "« {name} » is switched off: the AIs no longer read it from their next session. It stays in Orchestra."
+        ),
+        None => {
+            let list = still.join(", ");
+            if still.len() == 1 {
+                crate::trf!(
+                    "« {name} » est désactivé pour tous les projets, mais reste activé pour le projet {list}.",
+                    "« {name} » is switched off for all projects, but stays switched on for the project {list}."
+                )
+            } else {
+                crate::trf!(
+                    "« {name} » est désactivé pour tous les projets, mais reste activé pour les projets {list}.",
+                    "« {name} » is switched off for all projects, but stays switched on for the projects {list}."
+                )
+            }
+        }
+        Some(title) if global => crate::trf!(
+            "« {name} » est désactivé pour le projet « {title} », mais il reste activé pour tous les projets : les IA le lisent encore dans celui-ci. Désactivez-le pour tous les projets pour qu'elles ne le lisent plus.",
+            "« {name} » is switched off for the project « {title} », but it stays switched on for all projects: the AIs still read it in this one. Switch it off for all projects so that they no longer read it."
+        ),
+        Some(title) => crate::trf!(
+            "« {name} » est désactivé pour le projet « {title} » : les IA ne l'y liront plus à partir de leur prochaine session. Il reste dans Orchestra.",
+            "« {name} » is switched off for the project « {title} »: the AIs no longer read it there from their next session. It stays in Orchestra."
+        ),
+    }
 }
 
 /// The AIs whose folder holds the skill as `want` says, in `Agent::ALL` order:
@@ -2646,6 +2813,8 @@ impl NotesApp {
                 })
                 .collect();
             self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
+            // A skill is switched on only in a project whose folder is on this computer.
+            self.skill_add.projects = projects.into_iter().filter(|p| p.folder.is_dir()).collect();
             let store = crate::skills::github::store_dir();
             self.skill_add.added = crate::skills::github::added(&store);
             self.skill_add.refresh_spots(&store);
@@ -2859,38 +3028,47 @@ impl NotesApp {
             .font(semibold(super::style::SMALL))
             .color(t.secondary),
         );
-        // (the skill's index, switch it on: true, off: false), applied after the list.
-        let mut switch: Option<(usize, bool)> = None;
+        // (the skill's index, where: None for all projects or a project's id, switch it on:
+        // true, off: false), applied after the list.
+        let mut switch: Option<(usize, Option<String>, bool)> = None;
         let mut confirmed = false;
         let mut cancel = false;
+        let no_spots = Vec::new();
         for (i, a) in self.skill_add.added.iter().enumerate() {
             let desc = cut_chars(&a.description, 180);
-            let spots = self
+            let spots = self.skill_add.spots.get(&a.dir).unwrap_or(&no_spots);
+            // Where it stands in each project's folder, with the project's title.
+            let projects: Vec<(String, String, &Spots)> = self
                 .skill_add
-                .spots
+                .project_spots
                 .get(&a.dir)
-                .map(Vec::as_slice)
+                .map(|ps| {
+                    ps.iter()
+                        .map(|(id, s)| (id.clone(), self.skill_add.project_title(id), s))
+                        .collect()
+                })
                 .unwrap_or_default();
-            let on = spots
-                .iter()
-                .any(|(_, s)| *s == crate::skills::link::Spot::On);
-            // « Activer » or « Désactiver », then for which AIs it is switched on, where it
-            // comes from and what the scan found.
+            // « Activer ▾ » (« Activé ▾ » once switched on somewhere): for all projects or one,
+            // then for which AIs it is switched on, where it comes from and what the scan found.
             row(ui, &a.fetched.name, &desc, t, |ui| {
-                let label = if on {
-                    crate::tr!("Désactiver", "Switch off")
+                let label = if any_on(spots) || projects.iter().any(|(_, _, s)| any_on(s)) {
+                    crate::tr!("Activé ▾", "Switched on ▾")
                 } else {
-                    crate::tr!("Activer", "Switch on")
+                    crate::tr!("Activer ▾", "Switch on ▾")
                 };
-                if button(ui, label, t, l).clicked() {
-                    switch = Some((i, !on));
+                let btn = button(ui, label, t, l).on_hover_text(crate::tr!(
+                    "Activer ou désactiver ce skill pour tous les projets, ou pour un seul projet.",
+                    "Switch this skill on or off for all projects, or for one project only."
+                ));
+                if let Some(s) = switch_menu(&btn, spots, &projects, t) {
+                    switch = Some((i, s.0, s.1));
                 }
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                    added_skill_status(ui, a, spots, t)
+                    added_skill_status(ui, a, spots, &projects, t)
                 });
             });
-            if self.skill_add.confirm.as_ref() == Some(&a.dir)
+            if self.skill_add.confirm.as_ref().map(|c| &c.0) == Some(&a.dir)
                 && let Some(r) = &a.fetched.scan
             {
                 let (yes, no) = danger_confirmation(ui, &a.fetched.name, r, t, l);
@@ -2914,50 +3092,72 @@ impl NotesApp {
             self.skill_add.confirm = None;
         }
         if confirmed
-            && let Some(dir) = self.skill_add.confirm.take()
+            && let Some((dir, project)) = self.skill_add.confirm.take()
             && let Some(i) = self.skill_add.added.iter().position(|a| a.dir == dir)
         {
-            self.switch_skill(i, true, true);
-        } else if let Some((i, on)) = switch {
-            self.switch_skill(i, on, false);
+            self.switch_skill(i, project, true, true);
+        } else if let Some((i, project, on)) = switch {
+            self.switch_skill(i, project, on, false);
         }
     }
 
-    /// Switches the skill `i` of Orchestra on (`on`) or off for all the AIs, `confirmed`: the
-    /// person accepted the danger its scan found. A danger not confirmed yet asks first.
-    fn switch_skill(&mut self, i: usize, on: bool, confirmed: bool) {
+    /// Switches the skill `i` of Orchestra on (`on`) or off for all the AIs, for all projects
+    /// (`project` None) or for the project of that id only; `confirmed`: the person accepted
+    /// the danger its scan found. A danger not confirmed yet asks first.
+    fn switch_skill(&mut self, i: usize, project: Option<String>, on: bool, confirmed: bool) {
         use crate::skills::link::{self, Refused};
         let Some(a) = self.skill_add.added.get(i).cloned() else {
             return;
         };
-        let roots = link::user_roots();
+        let folder = match &project {
+            None => None,
+            Some(id) => {
+                let Some(p) = self.skill_add.projects.iter().find(|p| p.id == *id) else {
+                    return;
+                };
+                Some((p.folder.clone(), p.title.clone()))
+            }
+        };
+        let roots = match &folder {
+            None => link::user_roots(),
+            Some((f, _)) => link::project_roots(f),
+        };
         let name = &a.fetched.name;
         self.skill_add.confirm = None;
         let note = if !on {
             match link::switch_off(&a.dir, &roots) {
-                Ok(()) => (
-                    true,
-                    crate::trf!(
-                        "« {name} » est désactivé : les IA ne le liront plus à partir de leur prochaine session. Il reste dans Orchestra.",
-                        "« {name} » is switched off: the AIs no longer read it from their next session. It stays in Orchestra."
-                    ),
-                ),
+                Ok(()) => {
+                    self.skill_add.respot(&a.dir);
+                    (
+                        true,
+                        self.switched_off_note(&a.dir, name, folder.as_ref().map(|f| f.1.as_str())),
+                    )
+                }
                 Err(e) => (false, e),
             }
         } else {
-            match link::switch_on(&a.dir, a.fetched.scan.as_ref(), confirmed, &roots) {
+            let report = a.fetched.scan.as_ref();
+            let got = match &folder {
+                None => link::switch_on(&a.dir, report, confirmed, &roots),
+                Some((f, _)) => link::switch_on_in_project(&a.dir, report, confirmed, f),
+            };
+            match got {
                 Ok(spots) => {
                     let agents = agents_at(&spots, link::Spot::On);
-                    (
-                        true,
-                        crate::trf!(
+                    let note = match &folder {
+                        None => crate::trf!(
                             "« {name} » est activé pour tous les projets : {agents} le liront à leur prochaine session.",
                             "« {name} » is switched on for all projects: {agents} read it from their next session."
                         ),
-                    )
+                        Some((_, title)) => crate::trf!(
+                            "« {name} » est activé pour le projet « {title} » seulement : {agents} le liront à leur prochaine session dans ce projet. Git ignore ses liens.",
+                            "« {name} » is switched on for the project « {title} » only: {agents} read it from their next session in this project. Git ignores its links."
+                        ),
+                    };
+                    (true, note)
                 }
                 Err(Refused::Danger) => {
-                    self.skill_add.confirm = Some(a.dir.clone());
+                    self.skill_add.confirm = Some((a.dir.clone(), project));
                     self.skill_add.switch_note = None;
                     return;
                 }
@@ -2971,7 +3171,30 @@ impl NotesApp {
             }
         };
         self.skill_add.switch_note = Some((a.dir.clone(), note.0, note.1));
-        self.skill_add.spots.insert(a.dir.clone(), link::spots(&a.dir, &roots));
+        self.skill_add.respot(&a.dir);
+    }
+
+    /// Once the skill `name` (in `dir`) is switched off for all projects (`project` None) or
+    /// for the project titled `project`: what it means, and where it stays switched on.
+    fn switched_off_note(
+        &self,
+        dir: &std::path::Path,
+        name: &str,
+        project: Option<&str>,
+    ) -> String {
+        let global = self.skill_add.spots.get(dir).is_some_and(|s| any_on(s));
+        let still: Vec<String> = self
+            .skill_add
+            .project_spots
+            .get(dir)
+            .map(|ps| {
+                ps.iter()
+                    .filter(|(_, s)| any_on(s))
+                    .map(|(id, _)| format!("« {} »", self.skill_add.project_title(id)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        switched_off_sentence(name, project, global, &still)
     }
 
     /// Under the control that started it: « Fetching the skill… » while an addition runs, then
@@ -3214,21 +3437,24 @@ impl NotesApp {
                     if self.skill_add.from == AddFrom::Github {
                         self.skill_add.url.clear();
                     }
-                    let (store, roots) = (
-                        crate::skills::github::store_dir(),
-                        crate::skills::link::user_roots(),
-                    );
+                    use crate::skills::link;
+                    let (store, roots) = (crate::skills::github::store_dir(), link::user_roots());
+                    // For all projects and in each project, each on its own: (switched on
+                    // somewhere, and still switched on everywhere it was).
                     let carried: Vec<(bool, bool)> = added
                         .iter()
                         .zip(&replaced)
                         .map(|(a, old)| {
-                            crate::skills::link::carry_over(
-                                &store,
-                                old,
-                                &a.dir,
-                                a.fetched.scan.as_ref(),
-                                &roots,
-                            )
+                            let report = a.fetched.scan.as_ref();
+                            let mut all =
+                                vec![link::carry_over(&store, old, &a.dir, report, &roots)];
+                            for p in &self.skill_add.projects {
+                                all.push(link::carry_over_in_project(
+                                    &store, old, &a.dir, report, &p.folder,
+                                ));
+                            }
+                            let was = all.iter().any(|c| c.0);
+                            (was, was && all.iter().all(|c| c.0 == c.1))
                         })
                         .collect();
                     (true, skills_added_carried_note(&added, &carried))
@@ -4516,13 +4742,33 @@ mod skills_tests {
         use crate::skills::link::{Refused, Spot, roots};
         let rs = roots(std::path::Path::new("/h"), &|_| None);
         let at = |s: [Spot; 3]| -> Vec<_> { rs.iter().cloned().zip(s).collect() };
-        let (on, line, taken) = super::switch_status("pdf", &at([Spot::Off; 3]));
+        let (on, line, taken) = super::switch_status("pdf", None, &at([Spot::Off; 3]));
         assert!(!on && line == "pas encore activé" && taken.is_none());
         let (on, line, taken) =
-            super::switch_status("pdf", &at([Spot::On, Spot::On, Spot::Taken]));
+            super::switch_status("pdf", None, &at([Spot::On, Spot::On, Spot::Taken]));
         assert!(on);
-        assert_eq!(line, "activé · Claude Code, Codex, Gemini");
+        assert_eq!(line, "tous les projets · Claude Code, Codex, Gemini");
         assert_eq!(taken.unwrap(), "Copilot : déjà un autre « pdf »");
+        // For one project only.
+        let ps = crate::skills::link::project_roots(std::path::Path::new("/p"));
+        let at = |s: [Spot; 3]| -> Vec<_> { ps.iter().cloned().zip(s).collect() };
+        let (on, line, taken) =
+            super::switch_status("pdf", Some("Site"), &at([Spot::On, Spot::On, Spot::Taken]));
+        assert!(on);
+        assert_eq!(line, "projet « Site » · Claude Code, Codex, Gemini");
+        assert_eq!(
+            taken.unwrap(),
+            "projet « Site », Copilot : déjà un autre « pdf »"
+        );
+        // Switched off somewhere, it says where it stays switched on.
+        use super::switched_off_sentence as off;
+        assert!(off("pdf", None, false, &[]).contains("ne le liront plus"));
+        assert!(
+            off("pdf", None, false, &["« Site »".into()])
+                .contains("reste activé pour le projet « Site »")
+        );
+        assert!(off("pdf", Some("Site"), true, &[]).contains("les IA le lisent encore"));
+        assert!(off("pdf", Some("Site"), false, &[]).contains("ne l'y liront plus"));
         assert!(super::refused_note("pdf", &Refused::Nowhere(String::new()))
             .contains("aucune IA"));
         assert!(super::refused_note("pdf", &Refused::Changed).contains("ont changé"));

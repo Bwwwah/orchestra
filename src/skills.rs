@@ -15,8 +15,8 @@
 //! into several AIs' folders at the same scope, from the same origin, is one skill too, with
 //! each of its copies.
 //! Nothing here writes. Adding a skill into Orchestra's own folder is in `github.rs` (from
-//! GitHub) and `local.rs` (from a folder of this computer); linking and removing come with
-//! their own steps.
+//! GitHub) and `local.rs` (from a folder of this computer); switching one on, for all projects
+//! or one project, in `link.rs`.
 
 pub mod catalog;
 pub mod github;
@@ -118,6 +118,7 @@ pub struct Skill {
 }
 
 /// A project whose folder may hold skills: its page id, title and folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectFolder {
     pub id: String,
     pub title: String,
