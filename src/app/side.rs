@@ -1,6 +1,8 @@
 //! The right-hand panel of a project: the team discussion (first tab) and the AI
-//! conversation (second tab). For a code project, that of one of its sessions, read live from
-//! Claude Code / Codex; for a project without code, its own conversation (`side_chat`).
+//! conversation (second tab). The second tab shows the project's conversation, the same as in
+//! full page (`conversation`, « Agrandir » to open it there); one click away, the AI's own
+//! sessions read live from Claude Code / Codex and, for a project without code, the panel's
+//! former conversation (`side_chat`).
 
 use super::chrome::relative_time;
 use super::*;
@@ -244,15 +246,6 @@ fn waiting(listed: bool, asked_at: f64, now: f64) -> Waiting {
     }
 }
 
-/// The way back to the conversation of a project without code; true when clicked.
-fn back_to_talk(ui: &mut egui::Ui) -> bool {
-    super::projects::action_link(
-        ui,
-        crate::tr!("‹ Conversation du projet", "‹ The project's conversation"),
-    )
-    .clicked()
-}
-
 /// A steady colour per person, for the round faces.
 pub(super) fn person_color(name: &str) -> Color32 {
     const COLORS: [Color32; 8] = [
@@ -373,9 +366,8 @@ impl NotesApp {
     /// Open this panel on the conversation a button asked for, if any.
     pub(super) fn take_conversation_request(&mut self, ctx: &egui::Context) {
         if let Some(p) = ctx.data_mut(|d| d.remove_temp::<String>(thread_key())) {
-            self.thread_pid = Some(p);
-            self.side_open = true;
-            self.side_tab = 1;
+            self.conversation_to_panel(&p);
+            self.panel_sessions = None;
             self.ai_session = None;
         }
         let Some(r) = ctx.data_mut(|d| d.remove_temp::<ConversationRequest>(conversation_key()))
@@ -384,7 +376,7 @@ impl NotesApp {
         };
         self.side_open = true;
         self.side_tab = 1;
-        self.thread_pid = None;
+        self.panel_sessions = Some(r.project.clone());
         // A project without code shows its own conversation unless a session is asked for.
         self.talks.sessions_of = Some(r.project.clone());
         self.ai_session = Some(r.resume.session.clone());
@@ -602,47 +594,21 @@ impl NotesApp {
         }
     }
 
-    /// The thread of the project's quick question with a field under it to answer the AI.
-    /// False when the project has no quick answer. A reply sent is queued as a
-    /// `ThreadReply`, for whoever carries the conversation on.
-    /// `offer_resume`: propose « Reprendre la session avec l'IA » when the answer left one
-    /// (not while that session is already on its way).
-    fn quick_thread_view(
-        &mut self,
-        ui: &mut egui::Ui,
-        pid: &str,
-        t: &Tone,
-        offer_resume: bool,
-    ) -> bool {
-        self.thread_view(ui, pid, t, offer_resume, true)
-    }
-
-    /// `quick_thread_view`; `heading`: say above it what this is (the full-page conversation
-    /// has its own title).
+    /// The thread of the project's conversation with a field under it to answer the AI.
+    /// False when the project has no answer yet. A reply sent is queued as a `ThreadReply`,
+    /// for whoever carries the conversation on.
+    /// `offer_resume`: propose « Reprendre la session avec l'IA » when the answer left one.
     pub(super) fn thread_view(
         &mut self,
         ui: &mut egui::Ui,
         pid: &str,
         t: &Tone,
         offer_resume: bool,
-        heading: bool,
     ) -> bool {
         let Some(a) = self.ai.answers.get(pid) else {
             return false;
         };
         let busy = self.ai.asking(pid).is_some();
-        // What this is: a local thread, not the AI's own session (which has its own view).
-        if heading {
-            ui.label(
-                RichText::new(crate::tr!("Fil de la question rapide", "Quick question thread"))
-                    .font(semibold(13.5))
-                    .color(t.text),
-            )
-            .on_hover_text(crate::tr!(
-                "La question posée depuis la page du projet et ses réponses, gardées dans Orchestra. Vos réponses sont envoyées à l'IA qui a répondu, sans ouvrir de terminal.",
-                "The question asked from the project page and its answers, kept in Orchestra. Your replies are sent to the AI that answered, without opening a terminal."
-            ));
-        }
         let resume = a.resume.clone().filter(|_| offer_resume);
         let question = a.question.clone();
         if let Some(resume) = resume {
@@ -796,6 +762,8 @@ impl NotesApp {
         true
     }
 
+    /// The « Conversation IA » tab: the project's conversation, as in full page, or, when
+    /// asked, the AI's own sessions.
     fn ai_conversation(
         &mut self,
         ui: &mut egui::Ui,
@@ -803,27 +771,108 @@ impl NotesApp {
         pr: &crate::project::Project,
         t: &Tone,
     ) {
-        let live: Vec<SessionInfo> = self.agents.by_project.get(pid).cloned().unwrap_or_default();
-        // A project without code has its conversation here, without a terminal.
-        let talks = !pr.is_code();
-        // The thread shown before the panel was closed comes back as it was (the answers and
-        // the replies live in the app, not in the panel).
-        if self.thread_pid.as_deref() == Some(pid) {
-            if talks && self.ai.answers.contains_key(pid) && back_to_talk(ui) {
-                self.thread_pid = None;
+        // Open in full page beside the panel: one place at a time, and one reply field.
+        if self.chat_page.as_deref() == Some(pid) && self.current.as_deref() == Some(pid) {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(crate::tr!(
+                    "La conversation est ouverte en pleine page.",
+                    "The conversation is open in full page."
+                ))
+                .size(12.5)
+                .color(t.tertiary),
+            );
+            if super::projects::action_link(ui, crate::tr!("Dans le volet", "In the panel"))
+                .clicked()
+            {
+                self.conversation_to_panel(pid);
+            }
+            return;
+        }
+        if self.panel_sessions.as_deref() == Some(pid) {
+            if super::projects::quiet_link(ui, crate::tr!("‹ Conversation", "‹ Conversation"), t)
+                .on_hover_text(crate::tr!(
+                    "Revenir à la conversation du projet avec l'IA",
+                    "Back to the project's conversation with the AI"
+                ))
+                .clicked()
+            {
+                self.panel_sessions = None;
                 self.talks.sessions_of = None;
                 ui.ctx().request_repaint();
                 return;
             }
-            if self.quick_thread_view(ui, pid, t, true) {
-                if self.ai.asking(pid).is_some() {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                }
-                return;
-            }
-            self.thread_pid = None;
+            ui.add_space(4.0);
+            self.ai_sessions(ui, pid, pr, t);
+            return;
         }
-        // A quick question carried on: its session shows up in the list within seconds.
+        self.other_conversations(ui, pid, pr, t);
+        self.conversation_view(ui, pid, pr, t, super::conversation::Place::Panel);
+    }
+
+    /// Above the panel's conversation, the ways to the AI's own sessions and, for a project
+    /// without code, to the panel's former conversation, when there are any.
+    fn other_conversations(
+        &mut self,
+        ui: &mut egui::Ui,
+        pid: &str,
+        pr: &crate::project::Project,
+        t: &Tone,
+    ) {
+        let live = self.agents.by_project.get(pid).map_or(0, |l| l.len());
+        let former = !pr.is_code() && self.has_former_talk(pid);
+        if live == 0 && !former {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if live > 0
+                && super::projects::quiet_link(
+                    ui,
+                    &crate::trf!("Sessions de l'IA ({})", "The AI's sessions ({})", live),
+                    t,
+                )
+                .on_hover_text(crate::tr!(
+                    "Les sessions Claude Code ou Codex du dossier du projet, avec tout leur contexte ; vous leur écrivez par leur terminal.",
+                    "The Claude Code or Codex sessions of the project's folder, with all their context; you write to them through their terminal."
+                ))
+                .clicked()
+            {
+                self.panel_sessions = Some(pid.to_string());
+                self.talks.sessions_of = Some(pid.to_string());
+                self.ai_session = None;
+            }
+            if former
+                && super::projects::quiet_link(
+                    ui,
+                    crate::tr!("Conversation précédente du volet", "The panel's former conversation"),
+                    t,
+                )
+                .on_hover_text(crate::tr!(
+                    "La conversation que ce volet avait avant d'être celle de la pleine page, gardée sur cet ordinateur.",
+                    "The conversation this panel had before it became the full page's one, kept on this computer."
+                ))
+                .clicked()
+            {
+                self.panel_sessions = Some(pid.to_string());
+                self.talks.sessions_of = None;
+            }
+        });
+        ui.add_space(2.0);
+    }
+
+    /// The AI's own sessions in the project's folder (a project without code: the panel's
+    /// former conversation, its sessions when asked).
+    fn ai_sessions(
+        &mut self,
+        ui: &mut egui::Ui,
+        pid: &str,
+        pr: &crate::project::Project,
+        t: &Tone,
+    ) {
+        let live: Vec<SessionInfo> = self.agents.by_project.get(pid).cloned().unwrap_or_default();
+        // A project without code has its former conversation here, without a terminal.
+        let talks = !pr.is_code();
+        // A conversation carried on: its session shows up in the list within seconds.
         let pending = ui
             .ctx()
             .data(|d| d.get_temp::<ConversationRequest>(pending_key()))
@@ -836,17 +885,13 @@ impl NotesApp {
                         .data_mut(|d| d.remove::<ConversationRequest>(pending_key()));
                 }
                 Waiting::Wait => {
-                    if self.quick_thread_view(ui, pid, t, false) {
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                        return;
-                    }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(12.0));
                         ui.label(
                             RichText::new(crate::tr!(
-                                "La conversation de la question rapide arrive…",
-                                "The quick question's conversation is on its way…"
+                                "La session de l'IA arrive…",
+                                "The AI's session is on its way…"
                             ))
                             .size(12.5)
                             .color(t.tertiary),
@@ -869,35 +914,11 @@ impl NotesApp {
                 }
             }
         }
-        if talks {
-            if self.talks.sessions_of.as_deref() != Some(pid) || live.is_empty() {
-                if !live.is_empty()
-                    && super::projects::action_link(
-                        ui,
-                        crate::tr!(
-                            "Voir les sessions Claude Code et Codex",
-                            "See the Claude Code and Codex sessions"
-                        ),
-                    )
-                    .clicked()
-                {
-                    self.talks.sessions_of = Some(pid.to_string());
-                    ui.ctx().request_repaint();
-                    return;
-                }
-                self.project_talk(ui, pid, t);
-                return;
-            }
-            if back_to_talk(ui) {
-                self.talks.sessions_of = None;
-                ui.ctx().request_repaint();
-                return;
-            }
+        if talks && (self.talks.sessions_of.as_deref() != Some(pid) || live.is_empty()) {
+            self.project_talk(ui, pid, t);
+            return;
         }
         if live.is_empty() {
-            if self.quick_thread_view(ui, pid, t, true) {
-                return;
-            }
             ui.add_space(16.0);
             ui.vertical_centered(|ui| {
                 ui.add(
@@ -937,23 +958,6 @@ impl NotesApp {
             .find(|s| s.id == sel)
             .unwrap_or(&live[0])
             .clone();
-        // What this is: the AI's own session, apart from the quick question's local thread.
-        if self.ai.answers.contains_key(pid)
-            && super::projects::quiet_link(
-                ui,
-                crate::tr!("‹ Fil de la question rapide", "‹ Quick question thread"),
-                t,
-            )
-            .on_hover_text(crate::tr!(
-                "Revenir au fil local de la question rapide, où vous répondez sans terminal",
-                "Back to the quick question's local thread, where you reply without a terminal"
-            ))
-            .clicked()
-        {
-            self.thread_pid = Some(pid.to_string());
-            ui.ctx().request_repaint();
-            return;
-        }
         ui.label(
             RichText::new(crate::trf!(
                 "Session {} reprenable",

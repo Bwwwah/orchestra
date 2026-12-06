@@ -2043,8 +2043,8 @@ impl NotesApp {
                 AiTask::Chat => (
                     crate::tr!("Conversation", "Conversation"),
                     crate::tr!(
-                        "Le volet de droite d'un projet : on lui pose des questions, il ne modifie rien.",
-                        "A project's right-hand panel: you ask it questions, it changes nothing."
+                        "La conversation précédente du volet des projets sans code : on lui pose des questions, il ne modifie rien. La conversation d'un projet choisit son IA dans son menu « IA ».",
+                        "The panel's former conversation of projects without code: you ask it questions, it changes nothing. A project's conversation chooses its AI in its « AI » menu."
                     ),
                 ),
             };

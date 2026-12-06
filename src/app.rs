@@ -195,10 +195,12 @@ pub struct NotesApp {
     side_tab: u8,
     chat_draft: String,
     ai_draft: String,
-    /// The reply being typed under a quick question's thread.
+    /// The reply being typed under a project's conversation with the AI.
     thread_draft: String,
-    /// The project whose quick-question thread the side panel shows (kept when it is closed).
-    thread_pid: Option<String>,
+    /// The project whose « Conversation IA » tab shows, instead of its conversation, the AI's
+    /// own sessions (or, for a project without code, the panel's former conversation). Kept
+    /// when the panel is closed.
+    panel_sessions: Option<String>,
     /// The project page shown as its conversation with the AI, in full page (`conversation`).
     chat_page: Option<String>,
     ai_session: Option<String>,
@@ -343,7 +345,7 @@ impl NotesApp {
             chat_draft: String::new(),
             ai_draft: String::new(),
             thread_draft: String::new(),
-            thread_pid: None,
+            panel_sessions: None,
             chat_page: None,
             ai_session: None,
             talks: side_chat::Talks::default(),

@@ -1499,7 +1499,7 @@ impl NotesApp {
                         if on {
                             self.chat_page = None;
                         } else if pid == cur {
-                            self.chat_page = Some(pid);
+                            self.show_conversation_page(&pid);
                         } else {
                             // From one of its pages: to the project, then its conversation
                             // (opened next frame, after `navigate` has left any other).
