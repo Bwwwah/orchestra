@@ -726,6 +726,35 @@ fn skill_where(s: &crate::skills::Skill) -> String {
     out
 }
 
+/// « utilisé 3 fois en 60 jours »: a skill's uses in the sessions read (`sessions::skill_uses`).
+fn skill_uses_line(n: u32) -> String {
+    let days = crate::sessions::MAX_AGE_DAYS;
+    match n {
+        0 => crate::trf!("pas utilisé en {days} jours", "not used in {days} days"),
+        1 => crate::trf!("utilisé 1 fois en {days} jours", "used once in {days} days"),
+        _ => crate::trf!("utilisé {n} fois en {days} jours", "used {n} times in {days} days"),
+    }
+}
+
+/// A skill's uses, under where it stands; `project`: only its project's sessions counted.
+fn skill_uses_label(ui: &mut egui::Ui, n: u32, project: bool, t: &Tone) {
+    let days = crate::sessions::MAX_AGE_DAYS;
+    let whose = if project {
+        crate::tr!("les sessions de ce projet", "this project's sessions")
+    } else {
+        crate::tr!("toutes les sessions", "all the sessions")
+    };
+    ui.label(
+        RichText::new(skill_uses_line(n))
+            .size(super::style::SMALL)
+            .color(t.tertiary),
+    )
+    .on_hover_text(crate::trf!(
+        "Compté par son nom dans {whose} de Claude Code et de Codex sur cet ordinateur, des {days} derniers jours : chaque fois que l'IA l'a chargé ou que vous l'avez demandé (/nom) dans Claude Code, chaque fois que Codex a ouvert son SKILL.md. Les sessions de Copilot et de Gemini ne sont pas comptées.",
+        "Counted by its name in {whose} of Claude Code and Codex on this computer, over the last {days} days: each time the AI loaded it or you asked for it (/name) in Claude Code, each time Codex opened its SKILL.md. Copilot and Gemini sessions are not counted."
+    ));
+}
+
 /// Settings › AI › Skills: the GitHub address typed, the fetch (or the copy of a folder)
 /// running off the UI thread and what the last one gave.
 #[derive(Default)]
@@ -1222,10 +1251,11 @@ fn added_skill_status(
     spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
     projects: &[(String, String, &Spots)],
     update: Option<&Result<crate::skills::update::Status, String>>,
+    uses: Option<u32>,
     t: &Tone,
 ) {
     ui.spacing_mut().item_spacing.y = 2.0;
-    let links = |spots: &[(crate::skills::link::Root, crate::skills::link::Spot)]| {
+    let links =|spots: &[(crate::skills::link::Root, crate::skills::link::Spot)]| {
         spots
             .iter()
             .filter(|(_, s)| *s == crate::skills::link::Spot::On)
@@ -1285,6 +1315,9 @@ fn added_skill_status(
             .color(t.tertiary),
     )
     .on_hover_text(format!("{}\n{}", a.fetched.url(), a.dir.display()));
+    if let Some(n) = uses {
+        skill_uses_label(ui, n, false, t);
+    }
     if let Some((new, line, hover)) = update.and_then(|u| update_label(u, &a.fetched)) {
         ui.label(small(
             line,
@@ -3157,7 +3190,10 @@ impl NotesApp {
             )
             .wrap(),
         );
-        self.skill_from_github(ui, t, l);
+        // The sessions of Claude Code and Codex read in the background, to count each skill's
+        // uses; none when they aren't read (`ORCHESTRA_NO_SESSIONS`).
+        let sessions = self.watcher.as_ref().map(|w| w.sessions());
+        self.skill_from_github(ui, t, l, sessions.as_deref().map(Vec::as_slice));
         let skills = self
             .skills_seen
             .as_ref()
@@ -3186,6 +3222,26 @@ impl NotesApp {
             let shown = if all { group.len() } else { group.len().min(SKILLS_SHOWN) };
             for s in &group[..shown] {
                 let desc = cut_chars(&s.description, 180);
+                // A project's skill: only that project's sessions.
+                let within = match &s.scope {
+                    crate::skills::Scope::Global => None,
+                    crate::skills::Scope::Project { id, .. } => self
+                        .skill_add
+                        .projects
+                        .iter()
+                        .find(|p| p.id == *id)
+                        .map(|p| p.folder.clone()),
+                };
+                let uses = sessions.as_ref().map(|all| {
+                    let folders: Vec<String> = s
+                        .paths
+                        .iter()
+                        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                        .collect();
+                    let mut names = vec![s.name.as_str()];
+                    names.extend(folders.iter().map(String::as_str));
+                    crate::sessions::skill_uses(all, &names, within.as_deref())
+                });
                 row(ui, &s.name, &desc, t, |ui| {
                     let paths = s
                         .paths
@@ -3193,12 +3249,18 @@ impl NotesApp {
                         .map(|p| p.display().to_string())
                         .collect::<Vec<_>>()
                         .join("\n");
-                    ui.label(
-                        RichText::new(skill_where(s))
-                            .size(super::style::SMALL)
-                            .color(t.tertiary),
-                    )
-                    .on_hover_text(paths);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new(skill_where(s))
+                                .size(super::style::SMALL)
+                                .color(t.tertiary),
+                        )
+                        .on_hover_text(paths);
+                        if let Some(n) = uses {
+                            skill_uses_label(ui, n, within.is_some(), t);
+                        }
+                    });
                 });
             }
             if group.len() > shown {
@@ -3220,8 +3282,15 @@ impl NotesApp {
     }
 
     /// Settings › AI › Skills: « Ajouter depuis GitHub », the address under it, what the last
-    /// fetch gave, then the skills already in Orchestra's folder (switched on for no AI yet).
-    fn skill_from_github(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+    /// fetch gave, then the skills already in Orchestra's folder (switched on for no AI yet),
+    /// each with its uses in `sessions` when they are read.
+    fn skill_from_github(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &Tone,
+        l: &Look,
+        sessions: Option<&[crate::sessions::SessionInfo]>,
+    ) {
         if let Some(result) = self.skill_add.done.lock_or_recover().take() {
             self.skill_add.busy = false;
             self.skill_add.files_open.clear();
@@ -3446,6 +3515,15 @@ impl NotesApp {
                         .collect()
                 })
                 .unwrap_or_default();
+            // By its name and its folder's, in every session: it may be switched on anywhere.
+            let uses = sessions.map(|all| {
+                let folder = a
+                    .dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                crate::sessions::skill_uses(all, &[&a.fetched.name, &folder], None)
+            });
             // « Activer ▾ » (« Activé ▾ » once switched on somewhere): for all projects or one,
             // then for which AIs it is switched on, where it comes from and what the scan found.
             row(ui, &a.fetched.name, &desc, t, |ui| {
@@ -3497,6 +3575,7 @@ impl NotesApp {
                         spots,
                         &projects,
                         self.skill_add.updates.get(&a.dir),
+                        uses,
                         t,
                     )
                 });
@@ -5206,6 +5285,40 @@ impl NotesApp {
 }
 
 #[cfg(test)]
+mod skill_uses_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// Settings › AI › Skills: a skill's uses are written under it, and pointing at them
+    /// says where they were counted.
+    #[test]
+    fn a_skills_uses_are_shown_and_explained() {
+        let mut h = Harness::builder().with_size([700.0, 300.0]).build_ui_state(
+            |ui, draw: &mut bool| {
+                if !*draw {
+                    return;
+                }
+                let t = tone(ui.visuals().dark_mode);
+                skill_uses_label(ui, 3, true, &t);
+                skill_uses_label(ui, 0, false, &t);
+            },
+            false,
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        *h.state_mut() = true;
+        h.run();
+        h.get_by_label(&skill_uses_line(0));
+        h.get_by_label(&skill_uses_line(3)).hover();
+        h.run();
+        let said = crate::tr!("les sessions de ce projet", "this project's sessions");
+        assert!(h.query_by_label_contains(said).is_some());
+    }
+}
+
+#[cfg(test)]
 mod danger_zone_tests {
     use super::*;
     use egui_kittest::Harness;
@@ -5402,6 +5515,24 @@ mod skills_tests {
             agents: vec![Agent::ClaudeCode, Agent::Codex],
             paths: Vec::new(),
             origin,
+        }
+    }
+
+    /// Settings › AI › Skills: each skill says how many times it was used in the sessions.
+    #[test]
+    fn skill_uses_are_written_out() {
+        let said = [0, 1, 12].map(super::skill_uses_line);
+        if !crate::i18n::en() {
+            assert_eq!(
+                said,
+                [
+                    "pas utilisé en 60 jours",
+                    "utilisé 1 fois en 60 jours",
+                    "utilisé 12 fois en 60 jours"
+                ]
+            );
+        } else {
+            assert_eq!(said, ["not used in 60 days", "used once in 60 days", "used 12 times in 60 days"]);
         }
     }
 

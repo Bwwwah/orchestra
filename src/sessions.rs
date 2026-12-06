@@ -13,7 +13,7 @@
 
 use crate::LockOrRecover;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -87,7 +87,12 @@ pub struct SessionInfo {
     /// One of Orchestra's own headless calls (see `is_internal_prompt`): left out of the
     /// session lists, still counted in what was consumed.
     pub internal: bool,
+    /// How many times each skill was used, by its name in lower case (see `skill_uses`).
+    pub skills: BTreeMap<String, u32>,
 }
+
+/// Sessions untouched for longer than this many days are not read.
+pub const MAX_AGE_DAYS: u64 = 60;
 
 /// How the prompts of Orchestra's own calls start, in both languages: the project card, the
 /// outside view, proposed steps, a text turned into tasks, commit and release texts, the
@@ -157,6 +162,7 @@ impl SessionInfo {
             tokens: Tokens::default(),
             path: path.to_path_buf(),
             internal: false,
+            skills: BTreeMap::new(),
         }
     }
 
@@ -328,7 +334,7 @@ impl Scanner {
         Scanner {
             roots,
             files: HashMap::new(),
-            max_age: Duration::from_secs(60 * 60 * 24 * 60),
+            max_age: Duration::from_secs(60 * 60 * 24 * MAX_AGE_DAYS),
             only: None,
         }
     }
@@ -598,6 +604,7 @@ fn claude_line(info: &mut SessionInfo, seen: &mut HashSet<String>, v: &Value) {
     }
     let msg = v.get("message").unwrap_or(&Value::Null);
     let text = content_text(msg.get("content").unwrap_or(&Value::Null));
+    claude_skill_uses(info, seen, kind, msg, &text);
     if kind == "user" {
         if v.get("isMeta").and_then(Value::as_bool) == Some(true) || !is_human_text(&text) {
             return;
@@ -649,6 +656,116 @@ fn claude_line(info: &mut SessionInfo, seen: &mut HashSet<String>, v: &Value) {
     }
 }
 
+/// A skill used in a Claude Code session: the `Skill` tool called by the AI (its `skill`
+/// input, `plugin:name` or `folder:name` counted by its name), or `/name` typed by the person
+/// (the `<command-name>` Claude Code writes then). A built-in command (`/clear`) is recorded
+/// too, but never matches a skill's name. Each call once, by its id: Claude repeats a message
+/// once per content block.
+fn claude_skill_uses(
+    info: &mut SessionInfo,
+    seen: &mut HashSet<String>,
+    kind: &str,
+    msg: &Value,
+    text: &str,
+) {
+    if kind == "user" {
+        if let Some(name) = text
+            .split("<command-name>")
+            .nth(1)
+            .and_then(|rest| rest.split("</command-name>").next())
+            .and_then(|n| n.trim().strip_prefix('/'))
+        {
+            count_skill(info, name);
+        }
+        return;
+    }
+    let Some(parts) = msg.get("content").and_then(Value::as_array) else {
+        return;
+    };
+    for part in parts {
+        if part.get("type").and_then(Value::as_str) != Some("tool_use")
+            || part.get("name").and_then(Value::as_str) != Some("Skill")
+        {
+            continue;
+        }
+        let id = part.get("id").and_then(Value::as_str).unwrap_or("");
+        if !id.is_empty() && !seen.insert(format!("skill:{id}")) {
+            continue;
+        }
+        if let Some(name) = str_at(part, &["input", "skill"]) {
+            count_skill(info, name.trim_start_matches('/'));
+        }
+    }
+}
+
+/// A skill used in a Codex session: a tool call (shell command, file read) that names a
+/// `…/<name>/SKILL.md`, which is how Codex opens a skill it uses. Each skill once per call.
+fn codex_skill_uses(info: &mut SessionInfo, p: &Value) {
+    if !matches!(
+        p.get("type").and_then(Value::as_str),
+        Some("function_call" | "custom_tool_call" | "local_shell_call")
+    ) {
+        return;
+    }
+    let call = ["arguments", "input"]
+        .iter()
+        .find_map(|k| p.get(k).and_then(Value::as_str).map(str::to_string))
+        .or_else(|| p.get("action").map(Value::to_string))
+        .unwrap_or_default();
+    for name in skill_files(&call) {
+        count_skill(info, &name);
+    }
+}
+
+/// The folder names of the `SKILL.md` files a text names (`~/.codex/skills/pdf/SKILL.md` →
+/// `pdf`), each once.
+fn skill_files(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (i, _) in text.match_indices("SKILL.md") {
+        let before = &text[..i];
+        let Some(before) = before
+            .strip_suffix('/')
+            .or_else(|| before.strip_suffix("\\\\"))
+            .or_else(|| before.strip_suffix('\\'))
+        else {
+            continue;
+        };
+        let start = before
+            .rfind(|c: char| {
+                matches!(c, '/' | '\\' | '"' | '\'' | '`' | '(' | '[' | '=' | ':') || c.is_whitespace()
+            })
+            .map_or(0, |j| j + before[j..].chars().next().map_or(1, char::len_utf8));
+        let name = &before[start..];
+        if !name.is_empty() && !name.starts_with('.') && !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// One more use of the skill `name` (`plugin:name` counted as `name`).
+fn count_skill(info: &mut SessionInfo, name: &str) {
+    let name = name.rsplit(':').next().unwrap_or(name).trim().to_lowercase();
+    if name.is_empty() || name.len() > 128 {
+        return;
+    }
+    *info.skills.entry(name).or_insert(0) += 1;
+}
+
+/// How many times the skill known by `names` (its name, its folder's name: compared in lower
+/// case, each once) was used in `sessions`, only those working in `within` (or inside it)
+/// when given.
+pub fn skill_uses(sessions: &[SessionInfo], names: &[&str], within: Option<&Path>) -> u32 {
+    let mut keys: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    keys.sort();
+    keys.dedup();
+    sessions
+        .iter()
+        .filter(|s| within.is_none_or(|f| Path::new(&s.cwd).starts_with(f)))
+        .map(|s| keys.iter().filter_map(|k| s.skills.get(k)).sum::<u32>())
+        .sum()
+}
+
 fn codex_line(info: &mut SessionInfo, v: &Value) {
     let ts = v.get("timestamp").and_then(Value::as_str);
     let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
@@ -676,6 +793,7 @@ fn codex_line(info: &mut SessionInfo, v: &Value) {
         }
         "response_item" | "" => {
             // Older files have the item itself on the line, without a wrapper.
+            codex_skill_uses(info, p);
             if p.get("type").and_then(Value::as_str) != Some("message") {
                 return;
             }
@@ -1088,6 +1206,7 @@ mod tests {
             tokens: Tokens { billed, cached, cost_micro: 0 },
             path: PathBuf::new(),
             internal: false,
+            skills: Default::default(),
         };
         let all = vec![
             mk(Tool::ClaudeCode, "/w/copy", 100, 10, 1000),
@@ -1292,6 +1411,76 @@ mod tests {
         assert_eq!(sc.files.len(), 1);
         assert_eq!(sc.sessions()[0].cwd, "/home/me/Code/app");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn skills_used_in_sessions_are_counted() {
+        let root = tmp("skill-uses");
+        let claude = root.join("claude/-w-app");
+        std::fs::create_dir_all(&claude).unwrap();
+        let mut f = File::create(claude.join("s1.jsonl")).unwrap();
+        // Typed by the person, then called by the AI (twice in one message, repeated once per
+        // content block: each call counted once), with a plugin's name; /clear is no skill.
+        writeln!(f, r#"{{"type":"user","sessionId":"s1","cwd":"/w/app","message":{{"content":"<command-message>pdf</command-message>\n<command-name>/pdf</command-name>"}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"user","sessionId":"s1","cwd":"/w/app","message":{{"content":"<command-name>/clear</command-name>"}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"user","sessionId":"s1","cwd":"/w/app","message":{{"content":"Fais le rapport"}}}}"#).unwrap();
+        for _ in 0..2 {
+            writeln!(f, r#"{{"type":"assistant","sessionId":"s1","cwd":"/w/app","message":{{"id":"m1","content":[{{"type":"tool_use","id":"t1","name":"Skill","input":{{"skill":"PDF"}}}},{{"type":"tool_use","id":"t2","name":"Skill","input":{{"skill":"docs:brand-guidelines"}}}}]}}}}"#).unwrap();
+        }
+        // A tool that only mentions the word, and a sub-agent's line: not counted.
+        writeln!(f, r#"{{"type":"assistant","sessionId":"s1","cwd":"/w/app","message":{{"id":"m2","content":[{{"type":"tool_use","id":"t3","name":"Read","input":{{"skill":"pdf"}}}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"type":"assistant","isSidechain":true,"message":{{"id":"m3","content":[{{"type":"tool_use","id":"t4","name":"Skill","input":{{"skill":"pdf"}}}}]}}}}"#).unwrap();
+        drop(f);
+        let codex = root.join("codex/2026/11/18");
+        std::fs::create_dir_all(&codex).unwrap();
+        let mut f = File::create(codex.join("rollout-2026-11-18T07-00-00-c1.jsonl")).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-11-18T07:00:00Z","type":"session_meta","payload":{{"id":"c1","cwd":"/w/other"}}}}"#).unwrap();
+        // The list of skills in its instructions is not a use; opening a SKILL.md is.
+        writeln!(f, r#"{{"timestamp":"2026-11-18T07:00:01Z","type":"response_item","payload":{{"type":"message","role":"developer","content":[{{"type":"input_text","text":"- pdf: PDF files (file: /h/.codex/skills/pdf/SKILL.md)"}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-11-18T07:00:02Z","type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"Lis le PDF"}}]}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-11-18T07:00:03Z","type":"response_item","payload":{{"type":"function_call","name":"shell","arguments":"{{\"command\":[\"bash\",\"-lc\",\"cat /h/.codex/skills/pdf/SKILL.md; sed -n 1,9p /h/.codex/skills/pdf/SKILL.md\"]}}","call_id":"x1"}}}}"#).unwrap();
+        writeln!(f, r#"{{"timestamp":"2026-11-18T07:00:04Z","type":"response_item","payload":{{"type":"function_call","name":"shell","arguments":"{{\"command\":\"type C:\\\\Users\\\\me\\\\.agents\\\\skills\\\\docx\\\\SKILL.md\"}}","call_id":"x2"}}}}"#).unwrap();
+        drop(f);
+
+        let mut sc = Scanner::new(vec![
+            (Tool::ClaudeCode, root.join("claude")),
+            (Tool::Codex, root.join("codex")),
+        ]);
+        sc.scan();
+        let all = sc.sessions();
+        let mut by_tool: Vec<(Tool, Vec<(String, u32)>)> = all
+            .iter()
+            .map(|s| (s.tool, s.skills.clone().into_iter().collect()))
+            .collect();
+        by_tool.sort_by_key(|(t, _)| t.name());
+        let skills = |v: &[(&str, u32)]| v.iter().map(|(n, c)| (n.to_string(), *c)).collect();
+        assert_eq!(
+            by_tool,
+            vec![
+                (Tool::ClaudeCode, skills(&[("brand-guidelines", 1), ("clear", 1), ("pdf", 2)])),
+                (Tool::Codex, skills(&[("docx", 1), ("pdf", 1)])),
+            ]
+        );
+        assert_eq!(skill_uses(&all, &["pdf"], None), 3);
+        // Its name and its folder's name, the same in lower case: counted once.
+        assert_eq!(skill_uses(&all, &["PDF", "pdf"], None), 3);
+        assert_eq!(skill_uses(&all, &["pdf"], Some(Path::new("/w/app"))), 2);
+        assert_eq!(skill_uses(&all, &["pdf"], Some(Path::new("/w/ap"))), 0);
+        assert_eq!(skill_uses(&all, &["Brand-Guidelines"], None), 1);
+        assert_eq!(skill_uses(&all, &["unused"], None), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn skill_files_named_in_a_command() {
+        assert_eq!(skill_files("cat ~/.codex/skills/pdf/SKILL.md"), ["pdf"]);
+        assert_eq!(skill_files(r#"{"path":"/a/b/web-testing/SKILL.md"}"#), ["web-testing"]);
+        assert_eq!(skill_files("cat a/x/SKILL.md b/y/SKILL.md"), ["x", "y"]);
+        assert_eq!(skill_files(r"type C:\s\docx\SKILL.md && type C:\s\docx\SKILL.md"), ["docx"]);
+        assert_eq!(skill_files(r#"{"command":"type C:\\s\\xlsx\\SKILL.md"}"#), ["xlsx"]);
+        // No folder, or a hidden one: nothing.
+        assert!(skill_files("cat SKILL.md").is_empty());
+        assert!(skill_files("cat ./SKILL.md").is_empty());
     }
 
     #[test]

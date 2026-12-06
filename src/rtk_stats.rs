@@ -339,6 +339,7 @@ mod tests {
             tokens: Tokens { billed, cached: 0, cost_micro: 0 },
             path: conv.clone(),
             internal: false,
+            skills: Default::default(),
         };
         let sessions = [
             session(Tool::ClaudeCode, &folder, 680),

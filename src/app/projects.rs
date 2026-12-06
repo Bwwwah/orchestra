@@ -6008,6 +6008,7 @@ mod card_layout_tests {
             tokens: Default::default(),
             path: PathBuf::new(),
             internal: false,
+            skills: Default::default(),
         };
         let row = |modules: Vec<Module>| {
             let s = s.clone();
