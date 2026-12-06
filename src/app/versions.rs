@@ -1601,7 +1601,7 @@ fn branch_pill(ui: &mut egui::Ui, name: &str, t: &Tone) -> egui::Response {
     let font = FontId::monospace(12.5);
     let g = ui.painter().layout_no_wrap(name.to_string(), font, t.text);
     let (rect, resp) =
-        ui.allocate_exact_size(g.size() + egui::vec2(36.0, 8.0), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(g.size().x + 36.0, super::style::PILL_H), egui::Sense::click());
     let a = ui
         .ctx()
         .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.15);

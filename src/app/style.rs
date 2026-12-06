@@ -22,6 +22,10 @@ pub const ORANGE: Color32 = Color32::from_rgb(217, 115, 13);
 /// Errors, dangers, destructive actions.
 pub const RED: Color32 = Color32::from_rgb(224, 62, 62);
 /// AI-made content (state of play, suggestions).
+/// Height of the head's pills (branch, status): fixed, so they line up whatever the
+/// platform's fonts (Segoe UI's lines are taller than SF's or the monospace font's).
+pub const PILL_H: f32 = 24.0;
+
 pub const PURPLE: Color32 = Color32::from_rgb(144, 101, 176);
 /// Claude's own colour (its sessions, its tile).
 pub const CORAL: Color32 = Color32::from_rgb(204, 120, 92);

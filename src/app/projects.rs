@@ -168,7 +168,7 @@ fn status_pill(ui: &mut egui::Ui, status: ProjectStatus, t: &Tone) -> egui::Resp
     let g = ui
         .painter()
         .layout_no_wrap(status.label().to_string(), FontId::proportional(12.5), t.secondary);
-    let size = egui::vec2(g.size().x + 26.0, g.size().y.max(15.0) + 8.0);
+    let size = egui::vec2(g.size().x + 26.0, super::style::PILL_H);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let a = ui
         .ctx()
