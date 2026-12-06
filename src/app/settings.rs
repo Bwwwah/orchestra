@@ -736,8 +736,15 @@ pub(super) struct SkillAdd {
     /// there.
     from: AddFrom,
     done: std::sync::Arc<
-        std::sync::Mutex<Option<Result<Vec<crate::skills::github::Added>, String>>>,
+        std::sync::Mutex<Option<Result<crate::skills::github::Pending, String>>>,
     >,
+    /// The skills fetched or copied, shown with their files and what they can run until the
+    /// person installs them or not. Dropping it removes the staged copies.
+    pending: Option<crate::skills::github::Pending>,
+    /// The skills of `pending` whose files are listed, by index.
+    files_open: std::collections::HashSet<usize>,
+    /// All the skills of `pending` are shown, not only the first ones.
+    pending_all: bool,
     /// The last result, as (it worked, sentence).
     note: Option<(bool, String)>,
     /// The skills in Orchestra's folder, read with the AIs' ones.
@@ -750,6 +757,122 @@ pub(super) struct SkillAdd {
     found: Option<(String, Result<Vec<crate::skills::catalog::Found>, String>)>,
     /// All the skills found are shown, not only the first ones.
     found_all: bool,
+}
+
+impl SkillAdd {
+    /// An addition starts from `from`: the skills shown and not installed are let go.
+    fn start(&mut self, from: AddFrom) {
+        self.busy = true;
+        self.from = from;
+        self.note = None;
+        self.pending = None;
+    }
+}
+
+/// A size in bytes, as people read it.
+fn size_label(bytes: u64) -> String {
+    let (ko, mo) = (crate::tr!("Ko", "KB"), crate::tr!("Mo", "MB"));
+    if bytes < 1024 {
+        crate::trf!("{bytes} octets", "{bytes} bytes")
+    } else if bytes < 1024 * 1024 {
+        format!("{} {ko}", bytes.div_ceil(1024))
+    } else {
+        format!("{:.1} {mo}", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// A list on one line, cut after `max` items with « et n autres ».
+fn joined(items: &[String], max: usize) -> String {
+    let mut out = items
+        .iter()
+        .take(max)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if items.len() > max {
+        out.push_str(&crate::trf!(
+            " et {} autres",
+            " and {} more",
+            items.len() - max
+        ));
+    }
+    out
+}
+
+/// Where a skill about to be added comes from: repository, commit and folder, or the folder
+/// of this computer.
+fn staged_origin(f: &crate::skills::github::Fetched) -> String {
+    if f.is_local() {
+        return super::projects::tilde(&f.folder);
+    }
+    let mut out = format!("{} @ {}", f.repo, f.short_commit());
+    if !f.path.is_empty() {
+        out.push_str(" · ");
+        out.push_str(&f.path);
+    }
+    out
+}
+
+/// What a file of a skill is, when it runs: « script », « programme », « exécutable ».
+fn file_tag(f: &crate::skills::preview::File) -> Option<&'static str> {
+    use crate::skills::preview::Kind;
+    match f.kind {
+        Kind::Script => Some(crate::tr!("script", "script")),
+        Kind::Program => Some(crate::tr!("programme", "program")),
+        Kind::Other if f.executable => Some(crate::tr!("exécutable", "executable")),
+        Kind::Other => None,
+    }
+}
+
+/// What a skill can run, one sentence per kind, before it is added: (its title, what).
+/// Empty: nothing runs (instructions only).
+fn skill_runs(c: &crate::skills::preview::Contents) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let files: Vec<String> = c.runnable().map(|f| f.path.clone()).collect();
+    if !files.is_empty() {
+        out.push((
+            crate::tr!("Scripts et programmes", "Scripts and programs"),
+            joined(&files, 8),
+        ));
+    }
+    if !c.load_commands.is_empty() {
+        out.push((
+            crate::tr!(
+                "Commandes lancées dès que le skill est chargé",
+                "Commands run as soon as the skill is loaded"
+            ),
+            joined(&c.load_commands, 6),
+        ));
+    }
+    if !c.allowed_tools.is_empty() {
+        out.push((
+            crate::tr!(
+                "Outils que l'IA utilise sans demander",
+                "Tools the AI uses without asking"
+            ),
+            joined(&c.allowed_tools, 10),
+        ));
+    }
+    if !c.commands.is_empty() {
+        out.push((
+            crate::tr!(
+                "Commandes que ses instructions font lancer",
+                "Commands its instructions have run"
+            ),
+            joined(&c.commands, 10),
+        ));
+    }
+    if c.hooks {
+        out.push((
+            crate::tr!("Hooks", "Hooks"),
+            crate::tr!(
+                "des commandes lancées à certains moments de la session de l'IA",
+                "commands run at some moments of the AI's session"
+            )
+            .to_string(),
+        ));
+    }
+    out
 }
 
 type SearchSlot = std::sync::Arc<
@@ -2284,17 +2407,18 @@ impl NotesApp {
     fn skill_from_github(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         if let Some(result) = self.skill_add.done.lock_or_recover().take() {
             self.skill_add.busy = false;
-            self.skill_add.note = Some(match result {
-                Ok(added) => {
-                    if self.skill_add.from == AddFrom::Github {
-                        self.skill_add.url.clear();
+            self.skill_add.files_open.clear();
+            self.skill_add.pending_all = false;
+            match result {
+                Ok(pending) => {
+                    // One skill: its files are listed at once.
+                    if pending.skills.len() == 1 {
+                        self.skill_add.files_open.insert(0);
                     }
-                    (true, skills_added_note(&added))
+                    self.skill_add.pending = Some(pending);
                 }
-                Err(e) => (false, e),
-            });
-            // Read the folders again at once, to list what was just added.
-            self.skills_seen = None;
+                Err(e) => self.skill_add.note = Some((false, e)),
+            }
         }
         self.skill_from_catalog(ui, t, l);
         ui.add_space(8.0);
@@ -2304,8 +2428,8 @@ impl NotesApp {
             ui,
             crate::tr!("Ajouter depuis GitHub", "Add from GitHub"),
             crate::tr!(
-                "L'adresse d'un dépôt, d'un dossier ou d'un SKILL.md. Orchestra récupère le skill tel qu'il est au commit indiqué dans l'adresse, sinon au dernier commit de la branche principale, et garde ce commit : le skill ne change plus tant que vous ne le récupérez pas de nouveau. Il n'est lu par aucune IA tant qu'il n'est pas activé.",
-                "The address of a repository, a folder or a SKILL.md. Orchestra fetches the skill as it is at the commit given in the address, otherwise at the main branch's latest commit, and keeps that commit: the skill no longer changes until you fetch it again. No AI reads it until it is switched on."
+                "L'adresse d'un dépôt, d'un dossier ou d'un SKILL.md. Orchestra récupère le skill tel qu'il est au commit indiqué dans l'adresse, sinon au dernier commit de la branche principale, et garde ce commit : le skill ne change plus tant que vous ne le récupérez pas de nouveau. Vous voyez ses fichiers et ce qu'il peut exécuter avant de l'ajouter. Il n'est lu par aucune IA tant qu'il n'est pas activé.",
+                "The address of a repository, a folder or a SKILL.md. Orchestra fetches the skill as it is at the commit given in the address, otherwise at the main branch's latest commit, and keeps that commit: the skill no longer changes until you fetch it again. You see its files and what it can run before adding it. No AI reads it until it is switched on."
             ),
             t,
             |ui| {
@@ -2334,9 +2458,7 @@ impl NotesApp {
         );
         go |= ready && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if go {
-            self.skill_add.busy = true;
-            self.skill_add.from = AddFrom::Github;
-            self.skill_add.note = None;
+            self.skill_add.start(AddFrom::Github);
             let (url, done, c) = (
                 self.skill_add.url.trim().to_string(),
                 self.skill_add.done.clone(),
@@ -2344,25 +2466,25 @@ impl NotesApp {
             );
             std::thread::spawn(move || {
                 let got =
-                    crate::skills::github::add(&url, &crate::skills::github::store_dir());
+                    crate::skills::github::preview(&url, &crate::skills::github::store_dir());
                 *done.lock_or_recover() = Some(got);
                 c.request_repaint();
             });
         }
-        self.skill_add_status(ui, t, &AddFrom::Github);
+        self.skill_add_status(ui, t, l, &AddFrom::Github);
 
         // From a folder of this computer: copied as soon as it is chosen.
         use super::projects::folder_picker;
         if let Some(dir) = folder_picker::take("skill-folder")
             && !self.skill_add.busy
         {
-            self.skill_add.busy = true;
-            self.skill_add.from = AddFrom::Folder;
-            self.skill_add.note = None;
+            self.skill_add.start(AddFrom::Folder);
             let (done, c) = (self.skill_add.done.clone(), ui.ctx().clone());
             std::thread::spawn(move || {
-                let got =
-                    crate::skills::local::add_folder(&dir, &crate::skills::github::store_dir());
+                let got = crate::skills::local::preview_folder(
+                    &dir,
+                    &crate::skills::github::store_dir(),
+                );
                 *done.lock_or_recover() = Some(got);
                 c.request_repaint();
             });
@@ -2372,8 +2494,8 @@ impl NotesApp {
             ui,
             crate::tr!("Ajouter depuis un dossier", "Add from a folder"),
             crate::tr!(
-                "Le dossier d'un skill (avec son SKILL.md), ou un dossier qui en contient plusieurs. Orchestra en garde une copie : vos modifications du dossier n'y arrivent que si vous l'ajoutez de nouveau. Il n'est lu par aucune IA tant qu'il n'est pas activé.",
-                "A skill's folder (with its SKILL.md), or a folder holding several. Orchestra keeps a copy: your changes to the folder only reach it if you add it again. No AI reads it until it is switched on."
+                "Le dossier d'un skill (avec son SKILL.md), ou un dossier qui en contient plusieurs. Orchestra en garde une copie : vos modifications du dossier n'y arrivent que si vous l'ajoutez de nouveau. Vous voyez ses fichiers et ce qu'il peut exécuter avant de l'ajouter. Il n'est lu par aucune IA tant qu'il n'est pas activé.",
+                "A skill's folder (with its SKILL.md), or a folder holding several. Orchestra keeps a copy: your changes to the folder only reach it if you add it again. You see its files and what it can run before adding it. No AI reads it until it is switched on."
             ),
             t,
             |ui| {
@@ -2400,7 +2522,7 @@ impl NotesApp {
                 }
             },
         );
-        self.skill_add_status(ui, t, &AddFrom::Folder);
+        self.skill_add_status(ui, t, l, &AddFrom::Folder);
         if self.skill_add.added.is_empty() {
             return;
         }
@@ -2428,8 +2550,8 @@ impl NotesApp {
     }
 
     /// Under the control that started it: « Fetching the skill… » while an addition runs, then
-    /// what it gave.
-    fn skill_add_status(&self, ui: &mut egui::Ui, t: &Tone, from: &AddFrom) {
+    /// what it found, to be installed or not, then what the installation gave.
+    fn skill_add_status(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look, from: &AddFrom) {
         let here = match (from, &self.skill_add.from) {
             (AddFrom::Catalog(..), AddFrom::Catalog(..)) => true,
             (a, b) => a == b,
@@ -2437,7 +2559,9 @@ impl NotesApp {
         if !here {
             return;
         }
-        if self.skill_add.busy {
+        if self.skill_add.pending.is_some() && !self.skill_add.busy {
+            self.skill_preview(ui, t, l);
+        } else if self.skill_add.busy {
             ui.label(
                 RichText::new(if self.skill_add.from == AddFrom::Folder {
                     crate::tr!("Copie du skill…", "Copying the skill…")
@@ -2453,6 +2577,190 @@ impl NotesApp {
                 egui::Label::new(RichText::new(note).size(super::style::SMALL).color(color))
                     .wrap(),
             );
+        }
+    }
+
+    /// The skills fetched or copied, before they are added: for each its name, description and
+    /// origin, its files and what it can run; then « Installer » and « Annuler ».
+    fn skill_preview(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        let Some(pending) = &self.skill_add.pending else {
+            return;
+        };
+        let n = pending.skills.len();
+        let shown = if self.skill_add.pending_all {
+            n
+        } else {
+            n.min(SKILLS_SHOWN)
+        };
+        let mut toggle: Option<usize> = None;
+        let (mut install, mut cancel, mut all) = (false, false, false);
+        let small = |text: String, color: Color32| {
+            egui::Label::new(RichText::new(text).size(super::style::SMALL).color(color)).wrap()
+        };
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .stroke(egui::Stroke::new(1.0, l.border))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.label(
+                    RichText::new(if n == 1 {
+                        crate::tr!(
+                            "À vérifier avant de l'ajouter",
+                            "To check before adding it"
+                        )
+                        .to_string()
+                    } else {
+                        crate::trf!(
+                            "{n} skills à vérifier avant de les ajouter",
+                            "{n} skills to check before adding them"
+                        )
+                    })
+                    .font(semibold(super::style::SMALL))
+                    .color(t.secondary),
+                );
+                for (i, s) in pending.skills.iter().enumerate().take(shown) {
+                    ui.add_space(if i == 0 { 6.0 } else { 14.0 });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(&s.fetched.name)
+                                .font(semibold(super::style::BODY))
+                                .color(t.text),
+                        );
+                        ui.label(
+                            RichText::new(staged_origin(&s.fetched))
+                                .size(super::style::SMALL)
+                                .color(t.tertiary),
+                        )
+                        .on_hover_text(s.fetched.url());
+                    });
+                    if s.description.trim().is_empty() {
+                        ui.add(small(
+                            crate::tr!("Sans description.", "No description.").into(),
+                            t.tertiary,
+                        ));
+                    } else {
+                        ui.add(small(s.description.clone(), t.secondary));
+                    }
+                    let c = &s.contents;
+                    let open = self.skill_add.files_open.contains(&i);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(crate::trf!(
+                                "{} fichier(s) · {}",
+                                "{} file(s) · {}",
+                                c.files.len(),
+                                size_label(c.bytes)
+                            ))
+                            .size(super::style::SMALL)
+                            .color(t.secondary),
+                        );
+                        let link = if open {
+                            crate::tr!("Masquer les fichiers", "Hide the files")
+                        } else {
+                            crate::tr!("Voir les fichiers", "Show the files")
+                        };
+                        if super::projects::quiet_link(ui, link, t).clicked() {
+                            toggle = Some(i);
+                        }
+                    });
+                    if open {
+                        for f in &c.files {
+                            ui.horizontal(|ui| {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new(&f.path)
+                                        .font(FontId::monospace(super::style::SMALL))
+                                        .color(t.text),
+                                );
+                                ui.label(
+                                    RichText::new(size_label(f.bytes))
+                                        .size(super::style::SMALL)
+                                        .color(t.tertiary),
+                                );
+                                if let Some(tag) = file_tag(f) {
+                                    ui.label(
+                                        RichText::new(tag)
+                                            .size(super::style::SMALL)
+                                            .color(super::style::ORANGE),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    let runs = skill_runs(c);
+                    if c.runs_nothing() {
+                        ui.add(small(
+                            crate::tr!(
+                                "Ne lance rien : des instructions seulement, sans script ni commande.",
+                                "Runs nothing: instructions only, no script nor command."
+                            )
+                            .into(),
+                            t.secondary,
+                        ));
+                    } else {
+                        ui.label(
+                            RichText::new(crate::tr!(
+                                "Ce qu'il peut exécuter",
+                                "What it can run"
+                            ))
+                            .font(semibold(super::style::SMALL))
+                            .color(super::style::ORANGE),
+                        );
+                        for (title, what) in runs {
+                            ui.add(small(format!("• {title} : {what}"), t.secondary));
+                        }
+                    }
+                }
+                if n > shown {
+                    ui.add_space(6.0);
+                    let more = format!("{} ({n})", crate::tr!("Afficher tout", "Show all"));
+                    all = super::projects::quiet_link(ui, &more, t).clicked();
+                }
+                ui.add_space(10.0);
+                ui.add(small(
+                    crate::tr!(
+                        "Rien n'est ajouté tant que vous ne cliquez pas « Ajouter ». Une fois ajouté, il n'est encore lu par aucune IA tant qu'il n'est pas activé.",
+                        "Nothing is added until you click « Add ». Once added, no AI reads it until it is switched on."
+                    )
+                    .into(),
+                    t.tertiary,
+                ));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let label = if n == 1 {
+                        crate::tr!("Ajouter", "Add").to_string()
+                    } else {
+                        crate::trf!("Ajouter les {n} skills", "Add the {n} skills")
+                    };
+                    install = super::style::primary(ui, &label).clicked();
+                    cancel = cancel_button(ui, t, l);
+                });
+            });
+        if let Some(i) = toggle
+            && !self.skill_add.files_open.remove(&i)
+        {
+            self.skill_add.files_open.insert(i);
+        }
+        if all {
+            self.skill_add.pending_all = true;
+        }
+        if cancel {
+            self.skill_add.pending = None;
+        } else if install && let Some(pending) = self.skill_add.pending.take() {
+            self.skill_add.note = Some(match pending.install() {
+                Ok(added) => {
+                    if self.skill_add.from == AddFrom::Github {
+                        self.skill_add.url.clear();
+                    }
+                    (true, skills_added_note(&added))
+                }
+                Err(e) => (false, e),
+            });
+            // Read the folders again at once, to list what was just added.
+            self.skills_seen = None;
         }
     }
 
@@ -2605,12 +2913,11 @@ impl NotesApp {
             }
         }
         if let Some(f) = add {
-            self.skill_add.busy = true;
-            self.skill_add.from = AddFrom::Catalog(f.repo.clone(), f.skill.clone());
-            self.skill_add.note = None;
+            self.skill_add
+                .start(AddFrom::Catalog(f.repo.clone(), f.skill.clone()));
             let (done, c) = (self.skill_add.done.clone(), ui.ctx().clone());
             std::thread::spawn(move || {
-                let got = crate::skills::github::add_skill(
+                let got = crate::skills::github::preview_skill(
                     &f.repo,
                     &f.skill,
                     &crate::skills::github::store_dir(),
@@ -2619,7 +2926,7 @@ impl NotesApp {
                 c.request_repaint();
             });
         }
-        self.skill_add_status(ui, t, &AddFrom::Catalog(String::new(), String::new()));
+        self.skill_add_status(ui, t, l, &AddFrom::Catalog(String::new(), String::new()));
     }
 
     /// Who fills projects in, who suggests their steps and who talks with the person about a
@@ -3722,6 +4029,50 @@ mod skills_tests {
             long.starts_with("copie de …") && long.contains("xxx/pdf · "),
             "{long}"
         );
+    }
+
+    /// Before a skill is added: what it can run, one line per kind, and its files' tags.
+    #[test]
+    fn what_a_skill_runs_is_written_out() {
+        use crate::skills::preview::{Contents, File, Kind};
+        let file = |path: &str, kind, executable| File {
+            path: path.into(),
+            bytes: 10,
+            kind,
+            executable,
+        };
+        let mut c = Contents {
+            files: vec![
+                file("SKILL.md", Kind::Other, false),
+                file("scripts/a.py", Kind::Script, false),
+                file("bin/tool", Kind::Program, true),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(super::file_tag(&c.files[0]), None);
+        assert_eq!(super::file_tag(&c.files[1]), Some("script"));
+        assert_eq!(super::file_tag(&c.files[2]), Some("programme"));
+        assert_eq!(
+            super::file_tag(&file("x.md", Kind::Other, true)),
+            Some("exécutable")
+        );
+        let runs = super::skill_runs(&c);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].1, "scripts/a.py, bin/tool");
+        c.allowed_tools = vec!["Bash(git:*)".into()];
+        c.load_commands = vec!["date".into()];
+        c.commands = (0..12).map(|i| format!("c{i}")).collect();
+        c.hooks = true;
+        let runs = super::skill_runs(&c);
+        assert_eq!(runs.len(), 5);
+        assert!(runs[1].0.contains("chargé") && runs[1].1 == "date");
+        assert_eq!(runs[2].1, "Bash(git:*)");
+        assert!(runs[3].1.ends_with("c9 et 2 autres"), "{}", runs[3].1);
+        assert!(super::skill_runs(&Contents::default()).is_empty());
+
+        assert_eq!(super::size_label(800), "800 octets");
+        assert_eq!(super::size_label(1500), "2 Ko");
+        assert_eq!(super::size_label(3 * 1024 * 1024), "3.0 Mo");
     }
 
     #[test]

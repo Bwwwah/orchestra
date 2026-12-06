@@ -21,6 +21,7 @@
 pub mod catalog;
 pub mod github;
 pub mod local;
+pub mod preview;
 
 use std::collections::BTreeMap;
 use std::fs;

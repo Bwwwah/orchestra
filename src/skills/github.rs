@@ -4,16 +4,18 @@
 //! `SKILL.md` of it at a branch, tag or commit (`…/tree/<ref>/<path>`, `…/blob/<ref>/…/SKILL.md`),
 //! or `owner/repo@<ref>`. git fetches that one commit (`fetch --depth 1`, no history, no
 //! tags); the commit it got is written down, so the skill stays what was fetched until the
-//! person fetches it again. Every skill found under the address is copied into Orchestra's
-//! data folder (`<data>/skills/<name>/`), its files only: no `.git`, no symbolic link (it
-//! could point anywhere on this computer). Where it comes from goes next to it, in
-//! `<data>/skills/<name>.json`, so the skill's folder holds nothing but the skill.
+//! person fetches it again. Every skill found under the address is first staged in a scratch
+//! folder of the store, its files only: no `.git`, no symbolic link (it could point anywhere
+//! on this computer). The person sees what it holds and what it can run (`preview.rs`), then
+//! installs it (`Pending::install`) into Orchestra's data folder (`<data>/skills/<name>/`), or
+//! not. Where it comes from goes next to it, in `<data>/skills/<name>.json`, so the skill's
+//! folder holds nothing but the skill.
 //!
 //! A skill added here is in no AI's folder yet: it is read by none of them until it is
 //! checked and switched on, which come with their own steps.
 //!
-//! `install`, the copy into the store, also serves skills taken from a folder of this
-//! computer (`local.rs`).
+//! `stage` and `Pending`, the copy into the store, also serve skills taken from a folder of
+//! this computer (`local.rs`).
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -236,42 +238,164 @@ pub fn folder_name(name: &str) -> String {
     if s.is_empty() { "skill".into() } else { s }
 }
 
-/// Fetches the skills at a GitHub address into `store`, at the commit the address names (or
-/// the default branch's latest one). Fetching again a skill from the same place replaces it;
-/// another skill of the same name is left alone and stops everything.
-pub fn add(input: &str, store: &Path) -> Result<Vec<Added>, String> {
-    let src = parse(input)?;
-    add_from(&src, &src.remote(), store)
+/// A skill fetched or copied, waiting in a scratch folder of the store until the person has
+/// seen what it holds and installs it (`Pending::install`). Nothing is in the store yet.
+#[derive(Debug)]
+pub struct Staged {
+    /// Where it comes from, its name filled in.
+    pub fetched: Fetched,
+    pub description: String,
+    /// Its files and what it can run, read from the staged copy.
+    pub contents: super::preview::Contents,
+    /// Its folder's name in the store.
+    folder: String,
+    /// The staged copy.
+    dir: PathBuf,
 }
 
-/// `add`, from any git remote (a local repository in tests).
+/// The skills of one addition, staged and read, not installed yet. Dropping it (cancelled,
+/// or replaced by another addition) removes the staged copies.
+#[derive(Debug)]
+pub struct Pending {
+    pub skills: Vec<Staged>,
+    store: PathBuf,
+    work: PathBuf,
+}
+
+impl Pending {
+    fn new(store: &Path) -> Result<Self, String> {
+        fs::create_dir_all(store).map_err(|e| e.to_string())?;
+        sweep(store);
+        let work = store.join(format!(".work-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        Ok(Pending {
+            skills: Vec::new(),
+            store: store.to_path_buf(),
+            work,
+        })
+    }
+
+    /// Moves the staged skills into the store, each with where it comes from. The store is
+    /// checked again first (a skill of the same name may have come in the meantime): a
+    /// conflict stops everything, and nothing is written.
+    pub fn install(self) -> Result<Vec<Added>, String> {
+        for s in &self.skills {
+            check_free(&self.store, &s.folder, &s.fetched)?;
+        }
+        let mut out = Vec::new();
+        for s in &self.skills {
+            let target = self.store.join(&s.folder);
+            let old = self.work.join("old").join(&s.folder);
+            if target.exists() {
+                fs::create_dir_all(self.work.join("old")).map_err(|e| e.to_string())?;
+                fs::rename(&target, &old).map_err(|e| e.to_string())?;
+            }
+            if let Err(e) = fs::rename(&s.dir, &target) {
+                // Put the previous copy back rather than lose it.
+                let _ = fs::rename(&old, &target);
+                return Err(e.to_string());
+            }
+            let json = serde_json::to_string_pretty(&s.fetched).map_err(|e| e.to_string())?;
+            crate::store::write_atomic(
+                &self.store.join(format!("{}.json", s.folder)),
+                json.as_bytes(),
+            )
+            .map_err(|e| e.to_string())?;
+            out.push(Added {
+                fetched: s.fetched.clone(),
+                description: s.description.clone(),
+                dir: target,
+            });
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.work);
+    }
+}
+
+/// Removes the scratch folders a previous launch left behind (quit while a skill was shown,
+/// not installed), once a day old.
+fn sweep(store: &Path) {
+    let Ok(entries) = fs::read_dir(store) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d.as_secs() > 24 * 3600);
+        if old && e.file_name().to_string_lossy().starts_with(".work-") {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Fetches the skills at a GitHub address, at the commit the address names (or the default
+/// branch's latest one), and stages them to be shown before they are installed into `store`.
+/// Fetching again a skill from the same place replaces it; another skill of the same name is
+/// left alone and stops everything.
+pub fn preview(input: &str, store: &Path) -> Result<Pending, String> {
+    let src = parse(input)?;
+    preview_only(&src, &src.remote(), store, None)
+}
+
+/// `preview` then install at once, from any git remote (a local repository in tests).
+#[cfg(test)]
 pub fn add_from(src: &Source, remote: &str, store: &Path) -> Result<Vec<Added>, String> {
     add_only(src, remote, store, None)
 }
 
 /// Fetches the one skill called `skill` from `owner/repo` at its default branch, wherever it
 /// lies in the repository (a skill found in the skills.sh catalog, which gives its name, not
-/// its folder). Another skill of the repository is left out.
-pub fn add_skill(repo: &str, skill: &str, store: &Path) -> Result<Vec<Added>, String> {
+/// its folder), and stages it. Another skill of the repository is left out.
+pub fn preview_skill(repo: &str, skill: &str, store: &Path) -> Result<Pending, String> {
     let src = parse(repo)?;
     if skill.trim().is_empty() {
         return Err(crate::tr!("skill sans nom", "skill without a name").to_string());
     }
-    add_only(&src, &src.remote(), store, Some(skill.trim()))
+    preview_only(&src, &src.remote(), store, Some(skill.trim()))
 }
 
 /// `add_from`, keeping only the skill named `only` when given.
+#[cfg(test)]
 pub fn add_only(
     src: &Source,
     remote: &str,
     store: &Path,
     only: Option<&str>,
 ) -> Result<Vec<Added>, String> {
-    fs::create_dir_all(store).map_err(|e| e.to_string())?;
-    let work = store.join(format!(".work-{}", uuid::Uuid::new_v4().simple()));
-    let result = fetch_into(src, remote, store, &work, only);
-    let _ = fs::remove_dir_all(&work);
-    result
+    preview_only(src, remote, store, only)?.install()
+}
+
+/// Fetches into a scratch folder of `store` and stages the skills found, keeping only the
+/// one named `only` when given. The fetched repository itself is removed once read.
+pub fn preview_only(
+    src: &Source,
+    remote: &str,
+    store: &Path,
+    only: Option<&str>,
+) -> Result<Pending, String> {
+    stage_into(store, |work| {
+        let staged = fetch_into(src, remote, store, work, only)?;
+        let _ = fs::remove_dir_all(work.join("repo"));
+        Ok(staged)
+    })
+}
+
+/// A scratch folder of `store`, the skills `fill` stages in it: removed if it fails.
+pub(super) fn stage_into(
+    store: &Path,
+    fill: impl FnOnce(&Path) -> Result<Vec<Staged>, String>,
+) -> Result<Pending, String> {
+    let mut pending = Pending::new(store)?;
+    pending.skills = fill(&pending.work)?;
+    Ok(pending)
 }
 
 fn fetch_into(
@@ -280,7 +404,7 @@ fn fetch_into(
     store: &Path,
     work: &Path,
     only: Option<&str>,
-) -> Result<Vec<Added>, String> {
+) -> Result<Vec<Staged>, String> {
     let checkout = work.join("repo");
     fs::create_dir_all(&checkout).map_err(|e| e.to_string())?;
     let asked = src.reference.clone().unwrap_or_default();
@@ -329,7 +453,7 @@ fn fetch_into(
         ));
     }
     let now = now_secs();
-    install(&base, &what, store, work, only, |dir| {
+    stage(&base, &what, store, work, only, |dir| {
         let rel = dir
             .strip_prefix(&checkout)
             .unwrap_or(dir)
@@ -357,24 +481,29 @@ pub(super) fn now_secs() -> u64 {
 }
 
 /// Copies the skills found at `base` (a skill's folder, or one holding skills `DEPTH` levels
-/// down at most) into `store`, each with where it comes from (`origin`, given the skill's
-/// folder; its name is filled in here). Everything is checked before anything is written:
-/// a skill of the same name from elsewhere stops it all. `what` names `base` in messages;
-/// `work` is a scratch folder on the same disk as `store`. With `only`, the one skill of that
-/// name (or folder name) is kept, however many others there are.
-pub(super) fn install(
+/// down at most) into `work/out/`, each with where it comes from (`origin`, given the skill's
+/// folder; its name is filled in here) and what it holds, ready to be installed into `store`.
+/// Everything is checked before anything is copied: a skill of the same name from elsewhere
+/// stops it all. `what` names `base` in messages; `work` is a scratch folder on the same disk
+/// as `store`. With `only`, the one skill of that name (or folder name) is kept, however many
+/// others there are.
+pub(super) fn stage(
     base: &Path,
     what: &str,
     store: &Path,
     work: &Path,
     only: Option<&str>,
     origin: impl Fn(&Path) -> Fetched,
-) -> Result<Vec<Added>, String> {
+) -> Result<Vec<Staged>, String> {
     let mut found = Vec::new();
     if base.join("SKILL.md").is_file() {
         found.push(base.to_path_buf());
     } else {
-        let cap = if only.is_some() { MAX_SEARCHED } else { MAX_SKILLS };
+        let cap = if only.is_some() {
+            MAX_SEARCHED
+        } else {
+            MAX_SKILLS
+        };
         repo_skill_dirs(base, DEPTH, cap, &mut found);
     }
     // Never Orchestra's own copies (a folder chosen above the data folder holds them).
@@ -422,22 +551,7 @@ pub(super) fn install(
                 "two skills are called « {name} » in {what}: give the address of one of them"
             ));
         }
-        if let Some(old) = read_fetched(&store.join(format!("{folder}.json")))
-            && !old.same_origin(&fetched)
-        {
-            return Err(crate::trf!(
-                "un skill « {name} » est déjà dans Orchestra, venu de {}",
-                "a skill « {name} » is already in Orchestra, from {}",
-                old.url()
-            ));
-        }
-        if store.join(&folder).exists() && !store.join(format!("{folder}.json")).is_file() {
-            return Err(crate::trf!(
-                "le dossier « {folder} » existe déjà dans {}",
-                "the folder « {folder} » already exists in {}",
-                store.display()
-            ));
-        }
+        check_free(store, &folder, &fetched)?;
         let (files, bytes) = measure(&dir);
         if files > MAX_FILES || bytes > MAX_BYTES {
             return Err(crate::trf!(
@@ -453,27 +567,38 @@ pub(super) fn install(
     for (dir, folder, fetched, description) in planned {
         let staged = work.join("out").join(&folder);
         copy_skill(&dir, &staged)?;
-        let target = store.join(&folder);
-        let old = work.join("old").join(&folder);
-        if target.exists() {
-            fs::create_dir_all(work.join("old")).map_err(|e| e.to_string())?;
-            fs::rename(&target, &old).map_err(|e| e.to_string())?;
-        }
-        if let Err(e) = fs::rename(&staged, &target) {
-            // Put the previous copy back rather than lose it.
-            let _ = fs::rename(&old, &target);
-            return Err(e.to_string());
-        }
-        let json = serde_json::to_string_pretty(&fetched).map_err(|e| e.to_string())?;
-        crate::store::write_atomic(&store.join(format!("{folder}.json")), json.as_bytes())
-            .map_err(|e| e.to_string())?;
-        out.push(Added {
+        out.push(Staged {
             fetched,
             description,
-            dir: target,
+            contents: super::preview::read(&staged),
+            folder,
+            dir: staged,
         });
     }
     Ok(out)
+}
+
+/// Whether the skill `fetched` may go into `store` as `folder`: no skill of that name from
+/// elsewhere, no folder of that name that isn't a skill of Orchestra.
+fn check_free(store: &Path, folder: &str, fetched: &Fetched) -> Result<(), String> {
+    let name = &fetched.name;
+    if let Some(old) = read_fetched(&store.join(format!("{folder}.json")))
+        && !old.same_origin(fetched)
+    {
+        return Err(crate::trf!(
+            "un skill « {name} » est déjà dans Orchestra, venu de {}",
+            "a skill « {name} » is already in Orchestra, from {}",
+            old.url()
+        ));
+    }
+    if store.join(folder).exists() && !store.join(format!("{folder}.json")).is_file() {
+        return Err(crate::trf!(
+            "le dossier « {folder} » existe déjà dans {}",
+            "the folder « {folder} » already exists in {}",
+            store.display()
+        ));
+    }
+    Ok(())
 }
 
 fn read_fetched(path: &Path) -> Option<Fetched> {
@@ -835,6 +960,88 @@ mod tests {
                 &store
             )
             .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&store);
+    }
+
+    /// Shown before it is added: nothing in the store until installed, nothing left once
+    /// cancelled, and a homonym that came in meanwhile stops the installation.
+    #[test]
+    fn a_skill_is_shown_before_it_is_installed() {
+        let repo = tmp("pv-repo");
+        let store = tmp("pv-store");
+        git(&repo, &["init", "-q"]).unwrap();
+        write_skill(&repo.join("skills/pdf"), "pdf");
+        fs::create_dir_all(repo.join("skills/pdf/scripts")).unwrap();
+        fs::write(repo.join("skills/pdf/scripts/run.sh"), "echo\n").unwrap();
+        commit_all(&repo, "v1");
+        let remote = format!("file://{}", repo.display());
+        let only_work = |store: &Path| {
+            fs::read_dir(store)
+                .unwrap()
+                .flatten()
+                .all(|e| e.file_name().to_string_lossy().starts_with(".work-"))
+        };
+
+        // Shown: its files and its script, the store still without it.
+        let pending =
+            preview_only(&src("acme", "skills", None, ""), &remote, &store, None).unwrap();
+        assert_eq!(pending.skills.len(), 1);
+        let s = &pending.skills[0];
+        assert_eq!(s.fetched.name, "pdf");
+        assert_eq!(s.description, "Le skill pdf");
+        let files: Vec<_> = s.contents.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(files, ["SKILL.md", "scripts/run.sh"]);
+        assert_eq!(s.contents.runnable().count(), 1);
+        assert!(only_work(&store));
+        assert!(added(&store).is_empty());
+        // The fetched repository isn't kept, only the staged skill.
+        assert!(!pending.work.join("repo").exists());
+
+        // Cancelled: nothing left.
+        drop(pending);
+        assert_eq!(fs::read_dir(&store).unwrap().count(), 0);
+
+        // Another « pdf » comes in while this one is shown: installing it is refused.
+        let pending =
+            preview_only(&src("acme", "skills", None, ""), &remote, &store, None).unwrap();
+        fs::create_dir_all(store.join("pdf")).unwrap();
+        let other = Fetched {
+            name: "pdf".into(),
+            repo: "other/skills".into(),
+            path: String::new(),
+            commit: "0".repeat(40),
+            reference: String::new(),
+            added_at: 0,
+            folder: String::new(),
+        };
+        fs::write(
+            store.join("pdf.json"),
+            serde_json::to_string(&other).unwrap(),
+        )
+        .unwrap();
+        let err = pending.install().unwrap_err();
+        assert!(err.contains("other/skills"), "{err}");
+        assert_eq!(
+            read_fetched(&store.join("pdf.json")).unwrap().repo,
+            "other/skills"
+        );
+        let _ = fs::remove_dir_all(store.join("pdf"));
+        let _ = fs::remove_file(store.join("pdf.json"));
+
+        // Installed: in the store, the scratch folder gone.
+        let pending =
+            preview_only(&src("acme", "skills", None, ""), &remote, &store, None).unwrap();
+        let got = pending.install().unwrap();
+        assert_eq!(got[0].fetched.name, "pdf");
+        assert_eq!(added(&store).len(), 1);
+        assert!(
+            fs::read_dir(&store)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".work-"))
         );
 
         let _ = fs::remove_dir_all(&repo);

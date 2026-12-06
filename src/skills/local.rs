@@ -7,13 +7,20 @@
 //! the folder afterwards reaches Orchestra only when the person adds it again, so what is
 //! checked and switched on is what was copied.
 
-use super::github::{self, Added, Fetched};
+use super::github::{self, Fetched, Pending};
 use std::fs;
 use std::path::Path;
 
-/// Copies the skills in `dir` into `store`. Adding again a skill from the same folder
-/// replaces it; another skill of the same name stops everything, and nothing is written.
-pub fn add_folder(dir: &Path, store: &Path) -> Result<Vec<Added>, String> {
+/// Copies the skills in `dir` into `store` at once (`preview_folder`, then installed).
+#[cfg(test)]
+pub fn add_folder(dir: &Path, store: &Path) -> Result<Vec<super::github::Added>, String> {
+    preview_folder(dir, store)?.install()
+}
+
+/// Stages the skills in `dir`, to be shown before they are installed into `store`. Adding
+/// again a skill from the same folder replaces it; another skill of the same name stops
+/// everything, and nothing is written.
+pub fn preview_folder(dir: &Path, store: &Path) -> Result<Pending, String> {
     let shown = dir.display().to_string();
     if !dir.is_absolute() || !dir.is_dir() {
         return Err(crate::trf!(
@@ -31,20 +38,18 @@ pub fn add_folder(dir: &Path, store: &Path) -> Result<Vec<Added>, String> {
         )
         .to_string());
     }
-    let work = store.join(format!(".work-{}", uuid::Uuid::new_v4().simple()));
-    fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let now = github::now_secs();
-    let result = github::install(&base, &shown, &store, &work, None, |skill| Fetched {
-        name: String::new(),
-        repo: String::new(),
-        path: String::new(),
-        commit: String::new(),
-        reference: String::new(),
-        added_at: now,
-        folder: skill.display().to_string(),
-    });
-    let _ = fs::remove_dir_all(&work);
-    result
+    github::stage_into(&store, |work| {
+        github::stage(&base, &shown, &store, work, None, |skill| Fetched {
+            name: String::new(),
+            repo: String::new(),
+            path: String::new(),
+            commit: String::new(),
+            reference: String::new(),
+            added_at: now,
+            folder: skill.display().to_string(),
+        })
+    })
 }
 
 #[cfg(test)]
