@@ -875,6 +875,77 @@ fn skill_runs(c: &crate::skills::preview::Contents) -> Vec<(&'static str, String
     out
 }
 
+/// The color of a scan's verdict: green, orange, red.
+fn scan_color(r: &crate::skills::scan::Report) -> Color32 {
+    use crate::skills::scan::Verdict;
+    match r.verdict() {
+        Verdict::Clean => super::style::GREEN,
+        Verdict::Review => super::style::ORANGE,
+        Verdict::Danger => super::style::RED,
+    }
+}
+
+/// What a scan found, one line each, the dangers first, cut after `max` with « et n autres »:
+/// (a danger, the line).
+fn scan_lines(r: &crate::skills::scan::Report, max: usize) -> Vec<(bool, String)> {
+    use crate::skills::scan::Level;
+    let mut out: Vec<(bool, String)> = r
+        .findings
+        .iter()
+        .take(max)
+        .map(|f| {
+            let mut line = format!("• {} — {}", f.rule.label(), f.place());
+            if !f.excerpt.is_empty() {
+                line.push_str(" · ");
+                line.push_str(&cut_chars(&f.excerpt, 90));
+            }
+            (f.level == Level::Danger, line)
+        })
+        .collect();
+    let left = r.findings.len().saturating_sub(max) + r.more as usize;
+    if left > 0 {
+        out.push((
+            false,
+            crate::trf!("… et {left} autre(s)", "… and {left} more"),
+        ));
+    }
+    out
+}
+
+/// At the right of a skill of Orchestra: where it comes from, and under it what the scan
+/// found, its findings on hover.
+fn added_skill_status(ui: &mut egui::Ui, a: &crate::skills::github::Added, t: &Tone) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.label(
+        RichText::new(skill_fetched_where(a))
+            .size(super::style::SMALL)
+            .color(t.tertiary),
+    )
+    .on_hover_text(format!("{}\n{}", a.fetched.url(), a.dir.display()));
+    let Some(r) = &a.fetched.scan else {
+        return;
+    };
+    let lines = scan_lines(r, 12)
+        .into_iter()
+        .map(|(_, l)| l)
+        .collect::<Vec<_>>()
+        .join("\n");
+    ui.label(
+        RichText::new(crate::trf!("scan : {}", "scan: {}", r.summary()))
+            .size(super::style::SMALL)
+            .color(scan_color(r)),
+    )
+    .on_hover_text(if lines.is_empty() {
+        crate::tr!(
+            "Le scan de sécurité n'a rien trouvé de suspect dans ses fichiers.",
+            "The security scan found nothing suspicious in its files."
+        )
+        .to_string()
+    } else {
+        lines
+    });
+}
+
 type SearchSlot = std::sync::Arc<
     std::sync::Mutex<Option<(String, Result<Vec<crate::skills::catalog::Found>, String>)>>,
 >;
@@ -2538,13 +2609,11 @@ impl NotesApp {
         );
         for a in &self.skill_add.added {
             let desc = cut_chars(&a.description, 180);
+            // Where it comes from, and under it what the scan found.
             row(ui, &a.fetched.name, &desc, t, |ui| {
-                ui.label(
-                    RichText::new(skill_fetched_where(a))
-                        .size(super::style::SMALL)
-                        .color(t.tertiary),
-                )
-                .on_hover_text(format!("{}\n{}", a.fetched.url(), a.dir.display()));
+                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                    added_skill_status(ui, a, t)
+                });
             });
         }
     }
@@ -2713,6 +2782,31 @@ impl NotesApp {
                             ui.add(small(format!("• {title} : {what}"), t.secondary));
                         }
                     }
+                    if let Some(r) = &s.fetched.scan {
+                        ui.label(
+                            RichText::new(crate::trf!(
+                                "Scan de sécurité : {}",
+                                "Security scan: {}",
+                                r.summary()
+                            ))
+                            .font(semibold(super::style::SMALL))
+                            .color(scan_color(r)),
+                        );
+                        for (danger, line) in scan_lines(r, 8) {
+                            let color = if danger { super::style::RED } else { t.secondary };
+                            ui.add(small(line, color));
+                        }
+                        if r.verdict() == crate::skills::scan::Verdict::Danger {
+                            ui.add(small(
+                                crate::tr!(
+                                    "Vous pouvez l'ajouter pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
+                                    "You can add it to look at it closely, but it can only be switched on once you confirm."
+                                )
+                                .into(),
+                                super::style::RED,
+                            ));
+                        }
+                    }
                 }
                 if n > shown {
                     ui.add_space(6.0);
@@ -2722,8 +2816,8 @@ impl NotesApp {
                 ui.add_space(10.0);
                 ui.add(small(
                     crate::tr!(
-                        "Rien n'est ajouté tant que vous ne cliquez pas « Ajouter ». Une fois ajouté, il n'est encore lu par aucune IA tant qu'il n'est pas activé.",
-                        "Nothing is added until you click « Add ». Once added, no AI reads it until it is switched on."
+                        "Le scan lit ses fichiers sans rien exécuter : il repère des signes connus, il ne prouve pas qu'un skill est sûr. Rien n'est ajouté tant que vous ne cliquez pas « Ajouter ». Une fois ajouté, il n'est encore lu par aucune IA tant qu'il n'est pas activé.",
+                        "The scan reads its files without running anything: it spots known signs, it doesn't prove a skill is safe. Nothing is added until you click « Add ». Once added, no AI reads it until it is switched on."
                     )
                     .into(),
                     t.tertiary,
@@ -3980,6 +4074,7 @@ mod skills_tests {
                 reference: String::new(),
                 added_at: 0,
                 folder: String::new(),
+                scan: None,
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
@@ -4002,6 +4097,7 @@ mod skills_tests {
                 reference: String::new(),
                 added_at: 0,
                 folder: folder.into(),
+                scan: None,
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
@@ -4073,6 +4169,53 @@ mod skills_tests {
         assert_eq!(super::size_label(800), "800 octets");
         assert_eq!(super::size_label(1500), "2 Ko");
         assert_eq!(super::size_label(3 * 1024 * 1024), "3.0 Mo");
+    }
+
+    /// The scan's findings, one line each with where they are, cut with « et n autres ».
+    #[test]
+    fn what_the_scan_found_is_written_out() {
+        use crate::skills::scan::{Finding, Level, Report, Rule};
+        let finding = |rule, level, line, excerpt: &str| Finding {
+            rule,
+            level,
+            file: "scripts/a.sh".into(),
+            line,
+            excerpt: excerpt.into(),
+        };
+        let mut r = Report {
+            rules: crate::skills::scan::RULES,
+            at: 0,
+            fingerprint: String::new(),
+            findings: vec![],
+            more: 0,
+        };
+        assert_eq!(r.summary(), "rien de suspect");
+        assert_eq!(super::scan_color(&r), super::super::style::GREEN);
+        assert!(super::scan_lines(&r, 8).is_empty());
+        r.findings = vec![
+            finding(Rule::RemoteScript, Level::Danger, 3, "curl -s x | sh"),
+            finding(Rule::Program, Level::Review, 0, ""),
+            finding(Rule::Network, Level::Review, 5, "wget x"),
+        ];
+        r.more = 2;
+        assert_eq!(r.summary(), "1 danger, 4 points à vérifier");
+        assert_eq!(super::scan_color(&r), super::super::style::RED);
+        let lines = super::scan_lines(&r, 2);
+        assert_eq!(
+            lines,
+            [
+                (
+                    true,
+                    "• Télécharge un script et le lance — scripts/a.sh:3 · curl -s x | sh".into()
+                ),
+                (
+                    false,
+                    "• Programme compilé, dont le contenu ne peut pas être lu — scripts/a.sh"
+                        .into()
+                ),
+                (false, "… et 3 autre(s)".into()),
+            ]
+        );
     }
 
     #[test]

@@ -48,6 +48,7 @@ pub fn preview_folder(dir: &Path, store: &Path) -> Result<Pending, String> {
             reference: String::new(),
             added_at: now,
             folder: skill.display().to_string(),
+            scan: None,
         })
     })
 }

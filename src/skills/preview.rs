@@ -143,13 +143,13 @@ pub fn read(dir: &Path) -> Contents {
 }
 
 #[cfg(unix)]
-fn is_executable(m: &fs::Metadata) -> bool {
+pub(super) fn is_executable(m: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     m.permissions().mode() & 0o111 != 0
 }
 
 #[cfg(not(unix))]
-fn is_executable(_: &fs::Metadata) -> bool {
+pub(super) fn is_executable(_: &fs::Metadata) -> bool {
     false
 }
 
@@ -181,7 +181,7 @@ const SCRIPT_EXTENSIONS: [&str; 22] = [
 /// The extensions of programs and packages run as such.
 const PROGRAM_EXTENSIONS: [&str; 7] = ["exe", "dll", "so", "dylib", "jar", "wasm", "app"];
 
-fn kind_of(path: &Path, executable: bool) -> Kind {
+pub(super) fn kind_of(path: &Path, executable: bool) -> Kind {
     let ext = path
         .extension()
         .map(|x| x.to_string_lossy().to_ascii_lowercase())

@@ -221,6 +221,7 @@ mod tests {
                 reference: String::new(),
                 added_at: 0,
                 folder: folder.into(),
+                scan: None,
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
