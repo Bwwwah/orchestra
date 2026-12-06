@@ -253,7 +253,12 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         fs::create_dir_all(&d).unwrap();
-        d.canonicalize().unwrap()
+        // Windows gives `\\?\C:\…`, which git cannot read in a `file://` address.
+        let d = d.canonicalize().unwrap();
+        match d.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(plain) => PathBuf::from(plain),
+            None => d,
+        }
     }
 
     fn write_skill(dir: &Path, name: &str) {
