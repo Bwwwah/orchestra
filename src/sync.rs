@@ -1610,13 +1610,25 @@ pub struct QuestionReply {
     pub resume: Option<Resume>,
 }
 
+/// The first message of a conversation: what Orchestra knows of the project (`context`, its
+/// state of play, steps, decisions and pages; may be empty), then the question's prompt.
+/// The replies carry the same session on: the context is sent once.
+fn with_context(context: &str, prompt: String) -> String {
+    if context.trim().is_empty() {
+        return prompt;
+    }
+    format!("{}\n\n---\n\n{prompt}", context.trim())
+}
+
 /// A quick question about a project, answered in a few lines by an agent (read-only).
+/// `context`: what Orchestra knows of the project, sent before the question.
 pub fn ask_question(
     folder: &str,
     question: &str,
     code: Option<bool>,
     prefer: Option<Tool>,
     framing: bool,
+    context: &str,
 ) -> Result<QuestionReply, String> {
     if question.trim().is_empty() {
         return Err(crate::tr!("question vide", "empty question").into());
@@ -1631,11 +1643,14 @@ pub fn ask_question(
     let code = crate::project::code_kind(&dir, code);
     let (answer, tool, session) = ask_full(
         &dir,
-        if framing {
-            framing_prompt(&dir, question, code)
-        } else {
-            question_prompt(&dir, question, code)
-        },
+        with_context(
+            context,
+            if framing {
+                framing_prompt(&dir, question, code)
+            } else {
+                question_prompt(&dir, question, code)
+            },
+        ),
         QUESTION_TOOLS,
         QUESTION_TURNS,
         prefer,
@@ -2243,7 +2258,16 @@ mod tests {
                 "the idea is cut at QUESTION_MAX"
             );
         }
-        assert!(ask_question("/tmp/x", " ", None, None, true).is_err());
+        assert!(ask_question("/tmp/x", " ", None, None, true, "").is_err());
+    }
+
+    #[test]
+    fn the_first_message_carries_the_project_context_before_the_question() {
+        let p = question_prompt("/tmp/x", "Et ensuite ?", true);
+        assert_eq!(with_context("  ", p.clone()), p, "no context, the prompt alone");
+        let m = with_context("# Mon appli\n- Export : écrire le PDF\n", p.clone());
+        assert!(m.starts_with("# Mon appli"));
+        assert!(m.ends_with(&p), "the question's prompt, with its rules, comes last");
     }
 
     #[test]
@@ -2268,7 +2292,7 @@ mod tests {
         assert!(p.contains("documents"));
         assert!(question_prompt("/tmp/x", "?", true).contains("code"));
         assert!(
-            ask_question("/tmp/x", "   ", None, None, false).is_err(),
+            ask_question("/tmp/x", "   ", None, None, false, "").is_err(),
             "an empty question never reaches an agent"
         );
     }

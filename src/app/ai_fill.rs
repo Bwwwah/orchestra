@@ -494,8 +494,11 @@ impl NotesApp {
                     }
                     let q = question.clone();
                     let code = self.code_forced(&page_id);
+                    // What only the dashboard knows (state of play, steps, decisions, pages),
+                    // sent with the first question; the replies go on the same session.
+                    let context = super::chat_context::context(&self.ws, &page_id);
                     let slot = spawn(ctx, move || {
-                        crate::sync::ask_question(&folder, &q, code, prefer, framing)
+                        crate::sync::ask_question(&folder, &q, code, prefer, framing, &context)
                     });
                     self.ai.answers.remove(&page_id);
                     self.ai.questions.insert(page_id, (question, slot));
