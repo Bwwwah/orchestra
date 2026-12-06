@@ -68,6 +68,8 @@ pub struct QuickAnswer {
     pub tool: Option<Tool>,
     /// The exchanges before this one in the thread (question, answer, who answered).
     pub earlier: Vec<Exchange>,
+    /// Its conversation in the project's history (`chat_history`), empty until kept there.
+    pub chat: String,
 }
 
 /// One earlier exchange of a quick question's thread: question, answer, who answered.
@@ -106,6 +108,9 @@ pub struct AiJobs {
     questions: HashMap<String, (String, AnswerSlot)>,
     /// The last answer per project, shown in the question box until closed.
     pub answers: HashMap<String, QuickAnswer>,
+    /// The conversations kept on this computer, read at the first tick of a space (none
+    /// until then).
+    pub chats: Option<super::chat_history::Chats>,
     /// Replies being sent on a thread: the thread so far, kept until the AI's answer comes
     /// to be added to it.
     carried: HashMap<String, QuickAnswer>,
@@ -327,7 +332,65 @@ impl NotesApp {
             .unwrap_or_default()
     }
 
+    /// The conversations kept on this computer; read from the space's file the first time,
+    /// when each project's latest comes back as its open thread.
+    pub(super) fn chats(&mut self) -> &mut super::chat_history::Chats {
+        if self.ai.chats.is_none() {
+            let chats = super::chat_history::path()
+                .map(|p| super::chat_history::Chats::load(&p))
+                .unwrap_or_default();
+            for c in chats.latest() {
+                if self.ws.page(&c.project).is_some()
+                    && !self.ai.answers.contains_key(&c.project)
+                    && let Some(a) = c.to_answer()
+                {
+                    self.ai.answers.insert(c.project.clone(), a);
+                }
+            }
+            self.ai.chats = Some(chats);
+        }
+        self.ai.chats.get_or_insert_default()
+    }
+
+    fn save_chats(&mut self) {
+        let Some(path) = super::chat_history::path() else {
+            return;
+        };
+        if let Err(e) = self.chats().save(&path) {
+            eprintln!("orchestra: conversations not saved ({e})");
+        }
+    }
+
+    /// Write project `pid`'s thread in its history, and save it; the conversation's id.
+    pub(super) fn keep_chat(&mut self, pid: &str, a: &QuickAnswer) -> String {
+        let id = self.chats().record(pid, a, crate::model::now_ms());
+        self.save_chats();
+        id
+    }
+
+    /// Take conversation `id` up again as project `pid`'s thread (not while the AI answers).
+    pub(super) fn resume_chat(&mut self, pid: &str, id: &str) {
+        if self.ai.asking(pid).is_some() {
+            return;
+        }
+        if let Some(a) = self.chats().get(id).and_then(|c| c.to_answer()) {
+            self.ai.answers.insert(pid.to_string(), a);
+            self.thread_draft.clear();
+        }
+    }
+
+    /// Forget conversation `id`; the thread shown leaves with it.
+    pub(super) fn forget_chat(&mut self, pid: &str, id: &str) {
+        self.chats().remove(id);
+        self.save_chats();
+        if self.ai.answers.get(pid).is_some_and(|a| a.chat == id) {
+            self.ai.answers.remove(pid);
+        }
+    }
+
     pub(super) fn ai_tick(&mut self, ctx: &egui::Context) {
+        // The kept conversations, and each project's latest, from the first tick on.
+        self.chats();
         self.ai.text_model.clone_from(&self.ws.settings.text_model);
         self.ai.fill_via = model_via(&self.ws.settings, AiTask::Fill);
         self.ai.steps_via = model_via(&self.ws.settings, AiTask::Steps);
@@ -528,6 +591,7 @@ impl NotesApp {
                 ),
             };
             // The thread so far, then this exchange.
+            let chat = carried.as_ref().map(|c| c.chat.clone()).unwrap_or_default();
             let earlier: Vec<Exchange> = carried
                 .map(|mut c| {
                     let mut e = std::mem::take(&mut c.earlier);
@@ -536,18 +600,18 @@ impl NotesApp {
                 })
                 .unwrap_or_default();
             let n = self.propose_steps(&id, steps);
-            self.ai.answers.insert(
-                id,
-                QuickAnswer {
-                    question,
-                    answer,
-                    by,
-                    steps: n,
-                    resume,
-                    tool,
-                    earlier,
-                },
-            );
+            let mut a = QuickAnswer {
+                question,
+                answer,
+                by,
+                steps: n,
+                resume,
+                tool,
+                earlier,
+                chat,
+            };
+            a.chat = self.keep_chat(&id, &a);
+            self.ai.answers.insert(id, a);
         }
         // Just-created projects: their page appears a frame later.
         let pending = std::mem::take(&mut self.ai.pending);

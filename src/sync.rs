@@ -1593,7 +1593,8 @@ fn question_prompt_base(folder: &str, question: &str, code: bool) -> String {
 
 /// An agent's conversation that can be carried on: its id, the folder it ran in (where its
 /// session is filed) and the command that reopens it (`claude --resume …`).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Resume {
     pub session: String,
     pub cwd: String,

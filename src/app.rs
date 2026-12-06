@@ -498,6 +498,7 @@ impl NotesApp {
                                 resume,
                                 tool: None,
                                 earlier: vec![],
+                                chat: String::new(),
                             },
                         );
                         if demo.starts_with("conversation") {
@@ -3685,6 +3686,7 @@ pub(crate) use crate::LockOrRecover;
 
 mod ai_fill;
 mod ai_ui;
+mod chat_history;
 mod chrome;
 mod comments_ui;
 mod conductor;

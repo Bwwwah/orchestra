@@ -79,6 +79,7 @@ impl NotesApp {
     ) {
         let busy = self.ai.asking(pid).is_some();
         let answer = self.ai.answers.get(pid).cloned();
+        let past = self.past_chats(pid);
         ui.horizontal(|ui| {
             if super::projects::quiet_link(ui, &format!("‹ {title}"), t)
                 .on_hover_text(crate::tr!(
@@ -93,6 +94,9 @@ impl NotesApp {
                 let Some(a) = &answer else {
                     return;
                 };
+                if !busy && past.iter().any(|c| c.id != a.chat) {
+                    self.history_menu(ui, pid, &past, &a.chat, t);
+                }
                 if !busy
                     && super::projects::quiet_link(
                         ui,
@@ -206,5 +210,160 @@ impl NotesApp {
                 },
             );
         }
+        let past = self.past_chats(pid);
+        if !past.is_empty() {
+            ui.add_space(18.0);
+            self.history_list(ui, pid, &past, t);
+        }
     }
+
+    /// Project `pid`'s kept conversations, the latest first.
+    fn past_chats(&mut self, pid: &str) -> Vec<PastChat> {
+        self.chats()
+            .of(pid)
+            .into_iter()
+            .map(|c| PastChat {
+                id: c.id.clone(),
+                title: crate::richtext::one_line(c.title(), 70),
+                detail: format!(
+                    "{} · {}",
+                    match c.exchanges.len() {
+                        1 => crate::tr!("1 échange", "1 exchange").to_string(),
+                        n => crate::trf!("{} échanges", "{} exchanges", n),
+                    },
+                    super::chrome::relative_time(c.at)
+                ),
+            })
+            .collect()
+    }
+
+    /// The conversations to take up again, under the field of an empty conversation: a click
+    /// brings one back, « Supprimer » forgets it.
+    fn history_list(&mut self, ui: &mut egui::Ui, pid: &str, past: &[PastChat], t: &Tone) {
+        ui.label(
+            RichText::new(crate::tr!(
+                "Conversations précédentes",
+                "Earlier conversations"
+            ))
+            .size(12.0)
+            .color(t.tertiary),
+        );
+        ui.add_space(4.0);
+        let w = ui.available_width();
+        let mut forget = None;
+        for c in past {
+            ui.horizontal(|ui| {
+                let del_w = 80.0;
+                if chat_row(ui, c, false, (w - del_w).max(120.0), t)
+                    .on_hover_text(crate::tr!(
+                        "Reprendre cette conversation",
+                        "Take this conversation up again"
+                    ))
+                    .clicked()
+                {
+                    self.resume_chat(pid, &c.id);
+                }
+                if super::projects::quiet_link(ui, crate::tr!("Supprimer", "Delete"), t)
+                    .on_hover_text(crate::tr!(
+                        "Retirer cette conversation de l'historique",
+                        "Remove this conversation from the history"
+                    ))
+                    .clicked()
+                {
+                    forget = Some(c.id.clone());
+                }
+            });
+        }
+        if let Some(id) = forget {
+            self.forget_chat(pid, &id);
+        }
+    }
+
+    /// « Historique (n) ▾ » in the head of a conversation: a menu of the kept ones, the one
+    /// shown ticked; choosing another brings it back (the one left stays in the history).
+    fn history_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        pid: &str,
+        past: &[PastChat],
+        shown: &str,
+        t: &Tone,
+    ) {
+        let btn = super::projects::quiet_link(
+            ui,
+            &crate::trf!("Historique ({}) ▾", "History ({}) ▾", past.len()),
+            t,
+        )
+        .on_hover_text(crate::tr!(
+            "Reprendre une conversation précédente",
+            "Take an earlier conversation up again"
+        ));
+        let mut chosen = None;
+        egui::Popup::menu(&btn)
+            .id(btn.id.with("chat-history"))
+            .show(|ui| {
+                const W: f32 = 340.0;
+                ui.set_width(W);
+                for c in past {
+                    if chat_row(ui, c, c.id == shown, W, t).clicked() {
+                        chosen = Some(c.id.clone());
+                        ui.close();
+                    }
+                }
+            });
+        if let Some(id) = chosen.filter(|id| id != shown) {
+            self.resume_chat(pid, &id);
+        }
+    }
+}
+
+/// A kept conversation, as the lists show it.
+struct PastChat {
+    id: String,
+    /// Its first question, on one line.
+    title: String,
+    /// How many exchanges, and when the last was.
+    detail: String,
+}
+
+/// One conversation of a list: its first question and, in grey, its exchanges and age; a tick
+/// before the one shown.
+fn chat_row(ui: &mut egui::Ui, c: &PastChat, on: bool, w: f32, t: &Tone) -> egui::Response {
+    let font = FontId::proportional(13.0);
+    let small = FontId::proportional(11.5);
+    let p = ui.painter();
+    let d = p.layout_no_wrap(c.detail.clone(), small, t.tertiary);
+    let room = (w - 22.0 - 16.0 - d.size().x).max(40.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(c.title.clone(), font, t.text);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let g = p.layout_job(job);
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(w, g.size().y + 10.0), egui::Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 5.0, t.hover);
+    }
+    let y = rect.center().y;
+    if on {
+        p.text(
+            egui::pos2(rect.left() + 10.0, y),
+            egui::Align2::CENTER_CENTER,
+            "✓",
+            FontId::proportional(12.0),
+            t.text,
+        );
+    }
+    p.galley(
+        egui::pos2(rect.left() + 22.0, y - g.size().y / 2.0),
+        g,
+        t.text,
+    );
+    p.galley(
+        egui::pos2(rect.right() - 8.0 - d.size().x, y - d.size().y / 2.0),
+        d,
+        t.tertiary,
+    );
+    let text = format!("{} · {}", c.title, c.detail);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, on, &text));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
