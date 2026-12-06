@@ -68,6 +68,11 @@ pub struct Fetched {
     /// when listed (`added`) if its files changed; None: a skill added before the scan existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan: Option<super::scan::Report>,
+    /// Usable in Orchestra's autonomous sessions (`autonomous.rs`): the fingerprint of the
+    /// files the person validated, their tools shown. None: not usable there (the default). A
+    /// new version, or files changed since, no longer match it: validated again first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autonomous: Option<String>,
 }
 
 impl Fetched {
@@ -342,14 +347,18 @@ impl Pending {
                 }
                 return Err(e);
             }
-            let json = serde_json::to_string_pretty(&s.fetched).map_err(|e| e.to_string())?;
+            // The validation for autonomous sessions of the copy it replaces is kept: it holds
+            // the files validated, so other files are to validate again (`autonomous.rs`).
+            let mut fetched = s.fetched.clone();
+            fetched.autonomous = copies.iter().find_map(|(_, f)| f.autonomous.clone());
+            let json = serde_json::to_string_pretty(&fetched).map_err(|e| e.to_string())?;
             crate::store::write_atomic(
                 &self.store.join(format!("{}.json", s.folder)),
                 json.as_bytes(),
             )
             .map_err(|e| e.to_string())?;
             out.push(Added {
-                fetched: s.fetched.clone(),
+                fetched,
                 description: s.description.clone(),
                 dir: target,
             });
@@ -583,6 +592,7 @@ impl Checkout {
                 added_at: now,
                 folder: String::new(),
                 scan: None,
+                autonomous: None,
             }
         })
     }
@@ -867,7 +877,7 @@ fn copies(store: &Path) -> Vec<(String, Fetched)> {
     out
 }
 
-fn read_fetched(path: &Path) -> Option<Fetched> {
+pub(super) fn read_fetched(path: &Path) -> Option<Fetched> {
     serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
@@ -1363,6 +1373,7 @@ mod tests {
             added_at: 0,
             folder: String::new(),
             scan: None,
+            autonomous: None,
         };
         fs::write(
             store.join("pdf.json"),

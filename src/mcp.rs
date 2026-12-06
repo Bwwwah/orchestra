@@ -131,6 +131,10 @@ fn handle(msg: &Value) -> Option<Value> {
             let mut list = tools();
             if in_autonomous_session() {
                 list.push(copy_document_tool());
+                let ready = crate::skills::autonomous::ready(&crate::skills::github::store_dir());
+                if !ready.is_empty() {
+                    list.push(use_skill_tool(&ready));
+                }
             }
             Ok(json!({"tools": list}))
         }
@@ -154,6 +158,9 @@ fn handle(msg: &Value) -> Option<Value> {
             }
             if name == "copy_document" && in_autonomous_session() {
                 return Some(json!({"jsonrpc":"2.0","id":id,"result":copy_document(&args)}));
+            }
+            if name == USE_SKILL && in_autonomous_session() {
+                return Some(json!({"jsonrpc":"2.0","id":id,"result":use_skill(&args)}));
             }
             match call_tool(&name, &args) {
                 Ok(text) => Ok(json!({"content":[{"type":"text","text":text}],"isError":false})),
@@ -387,14 +394,57 @@ fn in_autonomous_session() -> bool {
     crate::doc_copy::offered(std::env::var("ORCHESTRA_HOLDER").ok().as_deref())
 }
 
-/// The names of every tool this server can list, `copy_document` included: Mistral Vibe
-/// allows an MCP tool by its exact name only (`[tools.orchestra_<name>]`).
+/// The names of every tool this server can list, `copy_document` and `use_skill` included:
+/// Mistral Vibe allows an MCP tool by its exact name only (`[tools.orchestra_<name>]`).
 pub fn tool_names() -> Vec<String> {
     tools()
         .iter()
         .chain(std::iter::once(&copy_document_tool()))
+        .chain(std::iter::once(&use_skill_tool(&[])))
         .filter_map(|t| t["name"].as_str().map(str::to_string))
         .collect()
+}
+
+/// The tool reading a skill the person validated for autonomous sessions
+/// (`skills::autonomous`): listed in an autonomous session only, when there is one.
+const USE_SKILL: &str = "use_skill";
+
+/// `use_skill`, its description naming the skills `ready` gives (name and description).
+fn use_skill_tool(ready: &[crate::skills::autonomous::Ready]) -> Value {
+    let list: Vec<String> = ready
+        .iter()
+        .map(|r| {
+            let d: String = r.description.split_whitespace().collect::<Vec<_>>().join(" ");
+            let d: String = d.chars().take(300).collect();
+            format!("- {}: {d}", r.name)
+        })
+        .collect();
+    tool(
+        USE_SKILL,
+        &format!(
+            "Load a skill the person validated for autonomous sessions: its instructions (SKILL.md) and the list of its other files, or one of those files with `file`. Use one when the step matches its description, then follow it. These are the only skills available here:\n{}",
+            list.join("\n")
+        ),
+        json!({
+            "name":{"type":"string","description":"The skill's name"},
+            "file":{"type":"string","description":"One of its other files, as listed by the first call (empty: its SKILL.md)"}
+        }),
+        &["name"],
+    )
+}
+
+/// The `use_skill` tool's result: checked again at each call (validated, files unchanged).
+fn use_skill(args: &Value) -> Value {
+    let got = crate::skills::autonomous::load(
+        &crate::skills::github::store_dir(),
+        s(args, "name").unwrap_or(""),
+        s(args, "file").unwrap_or(""),
+    );
+    let (text, failed) = match got {
+        Ok(t) => (t, false),
+        Err(e) => (e, true),
+    };
+    json!({"content":[{"type":"text","text":text}],"isError":failed})
 }
 
 fn copy_document_tool() -> Value {

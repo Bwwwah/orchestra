@@ -817,6 +817,9 @@ pub(super) struct SkillAdd {
     checked_at: Option<Instant>,
     /// The page scrolls down to the packs of skills once (asked from a project template).
     reveal_packs: bool,
+    /// The skill of `added`, by folder, the person asked to make usable in autonomous
+    /// sessions, with what it holds and can run: confirmed or not under its row.
+    autonomous_ask: Option<(std::path::PathBuf, crate::skills::preview::Contents)>,
 }
 
 type UpdateSlot = std::sync::Arc<
@@ -1175,10 +1178,10 @@ fn skill_runs(c: &crate::skills::preview::Contents) -> Vec<(&'static str, String
     }
     if !c.allowed_tools.is_empty() {
         out.push((
-            // Never in Orchestra's own sessions: no skill is loaded there (`auto::SKILL_TOOL`).
+            // In Orchestra's own sessions only once validated for them (`skills::autonomous`).
             crate::tr!(
-                "Outils que l'IA utilise sans demander dans vos sessions (jamais dans les sessions autonomes d'Orchestra)",
-                "Tools the AI uses without asking in your sessions (never in Orchestra's autonomous sessions)"
+                "Outils que l'IA utilise sans demander dans vos sessions (dans les sessions autonomes d'Orchestra, seulement si vous validez le skill pour elles)",
+                "Tools the AI uses without asking in your sessions (in Orchestra's autonomous sessions, only if you validate the skill for them)"
             ),
             joined(&c.allowed_tools, 10),
         ));
@@ -1601,6 +1604,182 @@ fn danger_confirmation(
                 yes = button(
                     ui,
                     crate::tr!("Activer quand même", "Switch on anyway"),
+                    t,
+                    l,
+                )
+                .clicked();
+                no = cancel_button(ui, t, l);
+            });
+        });
+    (yes, no)
+}
+
+/// Under a skill of Orchestra: « Utilisable en session autonome », ticked once validated
+/// (`skills::autonomous`) or while its confirmation is open (`asking`), and where it stands.
+/// A skill whose scan found a danger can't be ticked. Gives the box's new state when clicked.
+fn autonomous_toggle(
+    ui: &mut egui::Ui,
+    a: &crate::skills::github::Added,
+    busy: bool,
+    asking: bool,
+    t: &Tone,
+) -> Option<bool> {
+    use crate::skills::autonomous;
+    let validated = autonomous::validated_as_listed(&a.fetched);
+    let danger = a
+        .fetched
+        .scan
+        .as_ref()
+        .is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger);
+    let mut ticked = validated || asking;
+    let mut out = None;
+    ui.horizontal(|ui| {
+        let label = RichText::new(crate::tr!(
+            "Utilisable en session autonome",
+            "Usable in autonomous sessions"
+        ))
+        .size(super::style::SMALL)
+        .color(t.secondary);
+        let r = ui.add_enabled(!busy && (!danger || validated), egui::Checkbox::new(&mut ticked, label));
+        let r = if danger {
+            r.on_disabled_hover_text(crate::tr!(
+                "Le scan de sécurité a trouvé un danger dans ce skill : il ne peut pas servir dans les sessions autonomes, où personne ne surveille.",
+                "The security scan found a danger in this skill: it can't be used in autonomous sessions, where nobody watches."
+            ))
+        } else {
+            r.on_hover_text(crate::tr!(
+                "Les sessions autonomes d'Orchestra ne chargent aucun skill, sauf ceux cochés ici, un par un. Avant de cocher, Orchestra montre ses outils et ce qu'il peut exécuter.",
+                "Orchestra's autonomous sessions load no skill, except those ticked here, one by one. Before ticking, Orchestra shows its tools and what it can run."
+            ))
+        };
+        if r.changed() {
+            out = Some(ticked);
+        }
+        let small =
+            |text: &str, color: Color32| RichText::new(text).size(super::style::SMALL).color(color);
+        if validated {
+            ui.label(small(
+                crate::tr!("chargé avec use_skill", "loaded with use_skill"),
+                super::style::GREEN,
+            ));
+        } else if autonomous::lapsed_as_listed(&a.fetched) {
+            ui.label(small(
+                crate::tr!(
+                    "ses fichiers ont changé depuis la validation : à valider de nouveau",
+                    "its files changed since it was validated: to validate again"
+                ),
+                super::style::ORANGE,
+            ));
+        }
+    });
+    out
+}
+
+/// Under a skill of Orchestra (`name`, holding `c`) the person ticked « Utilisable en session
+/// autonome »: what the autonomous sessions will be able to do with it, its allowed tools
+/// first, then « Rendre utilisable » and « Annuler ». Gives (confirmed, cancelled).
+fn autonomous_confirmation(
+    ui: &mut egui::Ui,
+    name: &str,
+    c: &crate::skills::preview::Contents,
+    t: &Tone,
+    l: &Look,
+) -> (bool, bool) {
+    let (mut yes, mut no) = (false, false);
+    let text = |ui: &mut egui::Ui, s: String, color: Color32| {
+        ui.add(egui::Label::new(RichText::new(s).size(super::style::SMALL).color(color)).wrap());
+    };
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, super::style::ORANGE))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            text(
+                ui,
+                crate::trf!(
+                    "Rendre « {name} » utilisable dans les sessions autonomes ? Elles tournent sans personne pour surveiller : une fois validé, ce skill leur est proposé (outil use_skill d'Orchestra) et elles peuvent suivre ses instructions. Seule cette version est validée.",
+                    "Make « {name} » usable in autonomous sessions? They run with nobody watching: once validated, this skill is offered to them (Orchestra's use_skill tool) and they can follow its instructions. Only this version is validated."
+                ),
+                t.text,
+            );
+            ui.add_space(4.0);
+            if c.allowed_tools.is_empty() {
+                text(
+                    ui,
+                    crate::tr!(
+                        "Outils autorisés : aucun. Les sessions gardent leurs propres règles.",
+                        "Allowed tools: none. The sessions keep their own rules."
+                    )
+                    .to_string(),
+                    t.secondary,
+                );
+            } else {
+                text(
+                    ui,
+                    crate::tr!(
+                        "Outils qu'il autorise sans demander, ajoutés aux sessions prudentes de Claude Code (les commandes qu'Orchestra refuse, comme git push, restent refusées) :",
+                        "Tools it allows without asking, added to Claude Code's prudent sessions (the commands Orchestra refuses, such as git push, stay refused):"
+                    )
+                    .to_string(),
+                    t.secondary,
+                );
+                for tool in c.allowed_tools.iter().take(20) {
+                    if crate::skills::autonomous::wide(tool) {
+                        text(
+                            ui,
+                            crate::trf!("• {tool} — n'importe quelle commande", "• {tool} — any command"),
+                            super::style::RED,
+                        );
+                    } else {
+                        text(ui, format!("• {tool}"), t.text);
+                    }
+                }
+                if c.allowed_tools.len() > 20 {
+                    let n = c.allowed_tools.len() - 20;
+                    text(ui, crate::trf!("… et {n} autre(s)", "… and {n} more"), t.secondary);
+                }
+            }
+            let files: Vec<String> = c.runnable().map(|f| f.path.clone()).collect();
+            let mut runs: Vec<(&str, String)> = Vec::new();
+            if !files.is_empty() {
+                runs.push((crate::tr!("Scripts et programmes", "Scripts and programs"), joined(&files, 8)));
+            }
+            if !c.commands.is_empty() {
+                runs.push((
+                    crate::tr!("Commandes que ses instructions font lancer", "Commands its instructions have run"),
+                    joined(&c.commands, 10),
+                ));
+            }
+            if !c.load_commands.is_empty() {
+                runs.push((
+                    crate::tr!(
+                        "Commandes prévues au chargement (montrées à l'IA, jamais lancées par Orchestra)",
+                        "Commands meant for loading (shown to the AI, never run by Orchestra)"
+                    ),
+                    joined(&c.load_commands, 6),
+                ));
+            }
+            if c.hooks {
+                runs.push((
+                    crate::tr!("Hooks", "Hooks"),
+                    crate::tr!(
+                        "pas installés dans les sessions autonomes",
+                        "not installed in autonomous sessions"
+                    )
+                    .to_string(),
+                ));
+            }
+            for (title, what) in runs {
+                text(ui, format!("{title} : {what}"), t.secondary);
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                yes = button(
+                    ui,
+                    crate::tr!("Rendre utilisable", "Make usable"),
                     t,
                     l,
                 )
@@ -3494,6 +3673,10 @@ impl NotesApp {
         // « Retirer… » clicked on a skill, then its confirmation answered.
         let mut remove_asked: Option<usize> = None;
         let (mut remove_now, mut remove_cancel) = (false, false);
+        // « Utilisable en session autonome » ticked (true) or not on a skill, then its
+        // confirmation answered.
+        let mut autonomous: Option<(usize, bool)> = None;
+        let (mut autonomous_yes, mut autonomous_no) = (false, false);
         let no_spots = Vec::new();
         for i in 0..self.skill_add.added.len() {
             let a = &self.skill_add.added[i];
@@ -3581,6 +3764,23 @@ impl NotesApp {
                     )
                 });
             });
+            // « Utilisable en session autonome »: off by default, its tools shown before.
+            if let Some(on) = autonomous_toggle(
+                ui,
+                a,
+                busy,
+                self.skill_add.autonomous_ask.as_ref().is_some_and(|x| x.0 == a.dir),
+                t,
+            ) {
+                autonomous = Some((i, on));
+            }
+            if let Some((dir, contents)) = &self.skill_add.autonomous_ask
+                && *dir == a.dir
+            {
+                let (yes, no) = autonomous_confirmation(ui, &a.fetched.name, contents, t, l);
+                autonomous_yes |= yes;
+                autonomous_no |= no;
+            }
             if self.skill_add.confirm.as_ref().map(|c| &c.0) == Some(&a.dir)
                 && let Some(r) = &a.fetched.scan
             {
@@ -3643,6 +3843,27 @@ impl NotesApp {
         if remove_now && let Some(dir) = self.skill_add.remove.take() {
             self.remove_skill(&dir);
             return;
+        }
+        if autonomous_no {
+            self.skill_add.autonomous_ask = None;
+        }
+        if autonomous_yes && let Some((dir, _)) = self.skill_add.autonomous_ask.take() {
+            self.set_autonomous(&dir, true);
+        } else if let Some((i, on)) = autonomous
+            && let Some(a) = self.skill_add.added.get(i)
+        {
+            let dir = a.dir.clone();
+            let asked = self.skill_add.autonomous_ask.as_ref().is_some_and(|x| x.0 == dir);
+            if on {
+                // Its tools and what it runs, read now, shown before it is validated.
+                self.skill_add.autonomous_ask =
+                    Some((dir.clone(), crate::skills::preview::read(&dir)));
+                self.skill_add.switch_note = None;
+            } else if asked {
+                self.skill_add.autonomous_ask = None;
+            } else {
+                self.set_autonomous(&dir, false);
+            }
         }
         if confirmed
             && let Some((dir, project)) = self.skill_add.confirm.take()
@@ -3725,6 +3946,54 @@ impl NotesApp {
         };
         self.skill_add.switch_note = Some((a.dir.clone(), note.0, note.1));
         self.skill_add.respot(&a.dir);
+    }
+
+    /// Makes the skill of Orchestra in `dir` usable in autonomous sessions (`on`, after its
+    /// confirmation) or not, then lists the skills again.
+    fn set_autonomous(&mut self, dir: &std::path::Path, on: bool) {
+        use crate::skills::autonomous::{self, Refused};
+        let name = self
+            .skill_add
+            .added
+            .iter()
+            .find(|a| a.dir == dir)
+            .map(|a| a.fetched.name.clone())
+            .unwrap_or_default();
+        let note = match autonomous::set(dir, on) {
+            Ok(()) if on => (
+                true,
+                crate::trf!(
+                    "« {name} » est utilisable dans les sessions autonomes : elles le chargeront avec use_skill à partir de leur prochain lancement. Une nouvelle version, ou un fichier modifié, devra être validé de nouveau.",
+                    "« {name} » is usable in autonomous sessions: they load it with use_skill from their next start. A new version, or a file changed, will have to be validated again."
+                ),
+            ),
+            Ok(()) => (
+                true,
+                crate::trf!(
+                    "« {name} » n'est plus proposé aux sessions autonomes, à partir de leur prochain lancement.",
+                    "« {name} » is no longer offered to autonomous sessions, from their next start."
+                ),
+            ),
+            Err(Refused::Danger) => (
+                false,
+                crate::trf!(
+                    "« {name} » ne peut pas servir dans les sessions autonomes : le scan de sécurité y a trouvé un danger.",
+                    "« {name} » can't be used in autonomous sessions: the security scan found a danger in it."
+                ),
+            ),
+            Err(Refused::NotScanned | Refused::Changed) => (
+                false,
+                crate::trf!(
+                    "Les fichiers de « {name} » ont changé depuis son scan : il vient d'être scanné de nouveau, vérifiez-le puis cochez encore.",
+                    "The files of « {name} » changed since its scan: it was just scanned again, check it then tick again."
+                ),
+            ),
+            Err(Refused::Io(e)) => (false, e),
+        };
+        self.skill_add.switch_note = Some((dir.to_path_buf(), note.0, note.1));
+        // Listing them again reads the validation (and scans again what changed).
+        let store = crate::skills::github::store_dir();
+        self.skill_add.added = crate::skills::github::added(&store);
     }
 
     /// Removes the skill of Orchestra in `dir`: from every AI, for all projects and in each
@@ -5633,6 +5902,7 @@ mod skills_tests {
                 added_at: 0,
                 folder: String::new(),
                 scan: None,
+                autonomous: None,
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
@@ -5656,6 +5926,7 @@ mod skills_tests {
                 added_at: 0,
                 folder: folder.into(),
                 scan: None,
+                autonomous: None,
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
@@ -5735,6 +6006,7 @@ mod skills_tests {
                 added_at: 0,
                 folder: String::new(),
                 scan: None,
+                autonomous: None,
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
@@ -5783,7 +6055,7 @@ mod skills_tests {
         assert_eq!(runs.len(), 5);
         assert!(runs[1].0.contains("chargé") && runs[1].1 == "date");
         assert_eq!(runs[2].1, "Bash(git:*)");
-        assert!(runs[2].0.contains("jamais dans les sessions autonomes"), "{}", runs[2].0);
+        assert!(runs[2].0.contains("seulement si vous validez le skill"), "{}", runs[2].0);
         assert!(runs[3].1.ends_with("c9 et 2 autres"), "{}", runs[3].1);
         assert!(super::skill_runs(&Contents::default()).is_empty());
 
@@ -5859,6 +6131,7 @@ mod skills_tests {
             added_at: 0,
             folder: String::new(),
             scan: None,
+            autonomous: None,
         };
         let new = f("pdf-tools", "b");
         assert_eq!(super::replaces_line(&new, &[]), None);
@@ -5889,6 +6162,7 @@ mod skills_tests {
             added_at: 0,
             folder: String::new(),
             scan: None,
+            autonomous: None,
         };
         let old = f("pdf", "a");
         assert_eq!(super::update_label(&Ok(Status::UpToDate), &old), None);

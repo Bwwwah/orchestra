@@ -258,6 +258,7 @@ mod tests {
                 added_at: 0,
                 folder: String::new(),
                 scan: None,
+                autonomous: None,
             },
             description: String::new(),
             dir: std::path::PathBuf::from("/store").join(folder),

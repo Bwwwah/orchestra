@@ -18,6 +18,7 @@
 //! GitHub) and `local.rs` (from a folder of this computer); switching one on, for all projects
 //! or one project, in `link.rs`.
 
+pub mod autonomous;
 pub mod catalog;
 pub mod github;
 pub mod link;
