@@ -342,8 +342,9 @@ impl NewProject {
     }
 }
 
-/// The choice of a template in the « Nouveau projet » form, and what the choice gives.
-fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, t: &Tone) {
+/// The choice of a template in the « Nouveau projet » form, and what the choice gives, with the
+/// pack of skills it suggests. True: the person asked to see that pack in Settings › AI › Skills.
+fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, t: &Tone) -> bool {
     ui.horizontal_wrapped(|ui| {
         ui.label(crate::tr!("Modèle", "Template"));
         ui.selectable_value(chosen, None, crate::tr!("Aucun", "None"));
@@ -371,6 +372,30 @@ fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, t: &Tone) {
         .to_string(),
     };
     ui.label(RichText::new(about).size(12.5).color(t.tertiary));
+    let Some(pack) = chosen.and_then(crate::skills::packs::Pack::for_template) else {
+        return false;
+    };
+    let mut open = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(
+            RichText::new(crate::trf!(
+                "Pack de skills proposé : {} ({} skills).",
+                "Suggested pack of skills: {} ({} skills).",
+                pack.label(),
+                pack.skills.len()
+            ))
+            .size(12.5)
+            .color(t.tertiary),
+        );
+        open = quiet_link(ui, crate::tr!("Voir le pack", "See the pack"), t)
+            .on_hover_text(crate::tr!(
+                "Dans Paramètres › IA › Skills : vous voyez chaque skill, ses fichiers et son scan avant de l'ajouter.",
+                "In Settings › AI › Skills: you see each skill, its files and its scan before adding it."
+            ))
+            .clicked();
+    });
+    open
 }
 
 impl NotesApp {
@@ -423,6 +448,7 @@ impl NotesApp {
                 // New project form: a name, the folder, and whether an AI should analyse it.
                 let mut create = None;
                 let mut cancel = false;
+                let mut open_packs = false;
                 if let Some(NewProject { title, folder, template }) = self.new_project.as_mut() {
                     egui::Frame::new().fill(t.card).stroke(egui::Stroke::new(1.0, t.border)).corner_radius(12.0).inner_margin(egui::Margin::symmetric(18, 16)).show(ui, |ui| {
                         ui.set_width(width - 38.0);
@@ -460,7 +486,7 @@ impl NotesApp {
                             ui.end_row();
                         });
                         ui.add_space(8.0);
-                        template_picker(ui, template, &t);
+                        open_packs = template_picker(ui, template, &t);
                         let analyse_key = egui::Id::unique("new-project-analyse");
                         let mut analyse = ui.ctx().data(|d| d.get_temp::<bool>(analyse_key)).unwrap_or(true);
                         let folder_ok = crate::project::normalize_folder(folder.trim()).is_dir();
@@ -515,6 +541,10 @@ impl NotesApp {
                     }
                 } else if cancel {
                     self.new_project = None;
+                }
+                // The form stays open behind the settings, its template still chosen.
+                if open_packs {
+                    self.show_skill_packs();
                 }
 
                 let projects: Vec<(String, String, String, Project, u64)> = self
@@ -5644,7 +5674,7 @@ mod new_step_field_tests {
                 // The emojis come from the system's fonts, which the tests don't load.
                 ui.ctx()
                     .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
-                template_picker(ui, &mut form.template, &tone(true));
+                let _ = template_picker(ui, &mut form.template, &tone(true));
             },
             NewProject::default(),
         );
@@ -5659,6 +5689,13 @@ mod new_step_field_tests {
             h.get_by_label_contains(template.description());
             let last = template.live_blocks().last().unwrap().label();
             h.get_by_label_contains(&format!("{last}. Pages"));
+            // Its pack of skills, if it has one.
+            let pack = crate::skills::packs::Pack::for_template(template);
+            let link = h.query_by_label(crate::tr!("Voir le pack", "See the pack"));
+            assert_eq!(link.is_some(), pack.is_some(), "{template:?}");
+            if let Some(pack) = pack {
+                h.get_by_label_contains(&format!("{} ({} skills)", pack.label(), pack.skills.len()));
+            }
         }
         let mut ws = Workspace::default();
         let event = h.state().create_in(&mut ws);
@@ -5971,6 +6008,7 @@ mod card_layout_tests {
             tokens: Default::default(),
             path: PathBuf::new(),
             internal: false,
+            skills: Default::default(),
         };
         let row = |modules: Vec<Module>| {
             let s = s.clone();

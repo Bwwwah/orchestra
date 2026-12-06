@@ -15,14 +15,18 @@
 //! into several AIs' folders at the same scope, from the same origin, is one skill too, with
 //! each of its copies.
 //! Nothing here writes. Adding a skill into Orchestra's own folder is in `github.rs` (from
-//! GitHub) and `local.rs` (from a folder of this computer); linking and removing come with
-//! their own steps.
+//! GitHub) and `local.rs` (from a folder of this computer); switching one on, for all projects
+//! or one project, in `link.rs`.
 
+pub mod autonomous;
 pub mod catalog;
 pub mod github;
+pub mod link;
 pub mod local;
+pub mod packs;
 pub mod preview;
 pub mod scan;
+pub mod update;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -117,6 +121,7 @@ pub struct Skill {
 }
 
 /// A project whose folder may hold skills: its page id, title and folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectFolder {
     pub id: String,
     pub title: String,
@@ -124,11 +129,14 @@ pub struct ProjectFolder {
 }
 
 /// The skills of this computer: those of all projects first, then each project's, by name.
+/// The skills of Orchestra switched on (`link.rs`) are left out: they are listed with
+/// Orchestra's own.
 pub fn installed(projects: &[ProjectFolder]) -> Vec<Skill> {
     let Some(home) = dirs::home_dir() else {
         return Vec::new();
     };
-    scan(&home, &|v| std::env::var(v).ok(), projects)
+    let store = github::store_dir();
+    scan(&home, &|v| std::env::var(v).ok(), projects, Some(&store))
 }
 
 /// How many folders deep under a skills folder a `SKILL.md` is looked for: the usual
@@ -137,10 +145,13 @@ const DEPTH: usize = 3;
 /// At most this many skills per folder, so a mistaken folder can't freeze the window.
 const MAX_PER_ROOT: usize = 300;
 
+/// `store`: Orchestra's own skills folder, whose links (its skills switched on) are skipped,
+/// so that a skill of the person's of the same name isn't merged with them.
 pub fn scan(
     home: &Path,
     env: &dyn Fn(&str) -> Option<String>,
     projects: &[ProjectFolder],
+    store: Option<&Path>,
 ) -> Vec<Skill> {
     // Every (folder, scope) once, with the AIs that read it.
     let mut roots: Vec<(PathBuf, Scope, Vec<Agent>)> = Vec::new();
@@ -184,6 +195,9 @@ pub fn scan(
         let mut found = Vec::new();
         skill_dirs(&root, DEPTH, &mut found);
         for dir in found.into_iter().take(MAX_PER_ROOT) {
+            if store.is_some_and(|s| link::points_into(&dir, s)) {
+                continue;
+            }
             let text = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
             let (name, description) = front_matter(&text);
             let name = name.unwrap_or_else(|| {
@@ -385,7 +399,7 @@ mod tests {
             title: "Orchestra".into(),
             folder: proj.clone(),
         }];
-        let got = scan(&home, &|_| None, &projects);
+        let got = scan(&home, &|_| None, &projects, None);
         let find = |n: &str| got.iter().find(|s| s.name == n).cloned();
 
         let pdf = find("pdf").unwrap();
@@ -433,7 +447,7 @@ mod tests {
         let claude = tmp("claude");
         skill(&claude.join("skills/notes"), "notes", "");
         let env = |v: &str| (v == "CLAUDE_CONFIG_DIR").then(|| claude.display().to_string());
-        let got = scan(&home, &env, &[]);
+        let got = scan(&home, &env, &[], None);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].name, "notes");
         assert_eq!(got[0].description, "");

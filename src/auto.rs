@@ -284,7 +284,13 @@ impl Agent {
             }
             Agent::ClaudeCode => {
                 let (allowed, denied) = match mode {
-                    SessionMode::Careful => permissions(allow_commits, extra),
+                    // The tools of the skills the person validated for these sessions
+                    // (`skills::autonomous`), after the session's own: the refused ones stay.
+                    SessionMode::Careful => {
+                        let (mut allowed, denied) = permissions(allow_commits, extra);
+                        allowed.extend(validated_skill_rules());
+                        (allowed, denied)
+                    }
                     SessionMode::Auto => (Vec::new(), Vec::new()),
                 };
                 let mut c = claude_command(
@@ -1066,8 +1072,8 @@ const RTK_DENIED: &[&str] = &["Bash(rtk proxy:*)", "Bash(rtk run:*)", "Bash(rtk 
 /// Pages on claude.ai (Artifact: its description alone is several thousand tokens),
 /// subagents, questions typed in the terminal nobody watches (ask_human replaces them),
 /// scheduling and remote sessions, plan mode, worktrees (the session already has its copy),
-/// feedback, skills (their listing is long and none is needed for a step). Claude Code only:
-/// the other agents have none of them.
+/// feedback, skills (their listing is long and none is needed for a step; also a safety rule,
+/// see `SKILL_TOOL`). Claude Code only: the other agents have none of them.
 const UNUSED_TOOLS: &[&str] = &[
     "Artifact",
     "ArtifactComments",
@@ -1093,8 +1099,30 @@ const UNUSED_TOOLS: &[&str] = &[
     "SendFeedback",
     "ReportFindings",
     "NotebookEdit",
-    "Skill",
+    SKILL_TOOL,
 ];
+
+/// Claude Code's tool that loads a skill, refused in every session Orchestra starts on its
+/// own, in both modes (`UNUSED_TOOLS`), and in its headless questions (`sync::cli_args`).
+/// A loaded skill's `allowed-tools` would let the AI use those tools without asking, past
+/// the session's list (`--allowedTools`) or auto mode's own judgement, and the tool would
+/// list every skill of the person (refusing one by name doesn't hide it). Only the skills
+/// the person validated one by one, their tools shown, reach an autonomous session, through
+/// Orchestra's `use_skill` (`skills::autonomous`); their tools alone join a prudent
+/// session's list (`validated_skill_rules`, `skills_never_widen_a_session`).
+/// The other agents: Codex reads `allowed-tools` without granting anything (it has no list
+/// of tools, its sandbox stays the barrier); Copilot's sessions get only the rules written
+/// by `copilot_options`, in a folder of their own (COPILOT_HOME), away from the skills
+/// switched on in `~/.copilot/skills`.
+pub const SKILL_TOOL: &str = "Skill";
+
+/// The `allowed-tools` of the skills the person validated for autonomous sessions, as they
+/// are now (`skills::autonomous::session_rules`): added to a prudent Claude Code session's
+/// allowed tools. None validated: nothing.
+fn validated_skill_rules() -> Vec<String> {
+    let ready = crate::skills::autonomous::ready(&crate::skills::github::store_dir());
+    crate::skills::autonomous::session_rules(&ready)
+}
 
 /// The rules, each shell rule followed by its form behind `rtk` (`Bash(git status:*)` →
 /// also `Bash(rtk git status:*)`). The other rules (`Grep`, `mcp__orchestra`…) are kept as is.
@@ -3505,6 +3533,21 @@ pub fn craft_off_rule(module_on: bool) -> &'static str {
     )
 }
 
+/// Added to the mission of a session when the person validated skills for autonomous
+/// sessions (`names`, see `skills::autonomous`): they are read with Orchestra's `use_skill`,
+/// and no other skill is there. Empty without any, and for Antigravity, whose sessions don't
+/// get Orchestra's server.
+pub fn skills_rule(agent: Agent, names: &[String]) -> String {
+    if names.is_empty() || agent == Agent::Antigravity {
+        return String::new();
+    }
+    let names = names.join(", ");
+    crate::trf!(
+        "\nSkills : la personne a validé ces skills pour les sessions autonomes : {names}. Quand une étape correspond à l'un d'eux, charge-le avec use_skill (outil d'Orchestra) et suis-le. Aucun autre skill n'est disponible ici.",
+        "\nSkills: the person validated these skills for autonomous sessions: {names}. When a step matches one of them, load it with use_skill (an Orchestra tool) and follow it. No other skill is available here."
+    )
+}
+
 fn mission_text(
     title: &str,
     project_id: &str,
@@ -4400,6 +4443,17 @@ mod tests {
         assert_eq!(craft_off_rule(true), "");
     }
 
+    /// Skills validated for autonomous sessions are named in the mission, with `use_skill`;
+    /// none, or Antigravity (no Orchestra server), adds nothing.
+    #[test]
+    fn validated_skills_are_named_in_the_mission() {
+        let names = vec!["pdf".to_string(), "tdd".to_string()];
+        let rule = skills_rule(Agent::ClaudeCode, &names);
+        assert!(rule.contains("use_skill") && rule.contains("pdf, tdd"), "{rule}");
+        assert!(skills_rule(Agent::Codex, &[]).is_empty());
+        assert!(skills_rule(Agent::Antigravity, &names).is_empty());
+    }
+
     #[test]
     fn the_session_brief_imposes_unchanged_behaviour_on_refactor_steps() {
         let text = mission_prompt("P", "id1", "b", "m", true);
@@ -5175,6 +5229,59 @@ mod tests {
         assert!(!plain.contains("mcp__wordcraft"), "{plain}");
         let auto = claude_command(&allowed, &denied, None, db, "", SessionMode::Auto, &craft);
         assert!(!auto.contains("--allowedTools"), "{auto}");
+    }
+
+    /// No skill widens an autonomous session unless the person validated it (`SKILL_TOOL`): in
+    /// both modes, with or without RTK, commits or the project's own commands, Claude Code's
+    /// tool that loads a skill stays refused, and nothing of a skill (its tool, a skill's
+    /// typical `allowed-tools`) joins the allowed tools. A validated skill's tools join a
+    /// prudent session's list only, never `Skill`, and the refused rules stay refused.
+    #[test]
+    fn skills_never_widen_a_session() {
+        let list = |c: &str, flag: &str| -> Vec<String> {
+            // Quoted whole (`launch_quote`), and a rule may hold « -- » (`git --config-env`).
+            let Some(rest) = c.split(&format!(" {flag} '")).nth(1) else {
+                return Vec::new();
+            };
+            let arg = rest.split('\'').next().unwrap_or("");
+            arg.split(',').map(String::from).collect()
+        };
+        for (commits, extra) in [(false, ""), (true, "npm test")] {
+            let (allowed, denied) = permissions(commits, extra);
+            for mode in [SessionMode::Careful, SessionMode::Auto] {
+                for rtk in [None, Some(Path::new("/o/rtk"))] {
+                    let c = claude_command(&allowed, &denied, rtk, Path::new("/d"), "", mode, &[]);
+                    assert!(list(&c, "--disallowedTools").iter().any(|r| r == SKILL_TOOL), "{c}");
+                    for r in list(&c, "--allowedTools") {
+                        assert!(!r.starts_with(SKILL_TOOL), "{r} {c}");
+                        assert!(!["Bash", "WebFetch", "Bash(curl:*)", "Bash(python:*)"].contains(&r.as_str()), "{r} {c}");
+                    }
+                }
+            }
+        }
+        assert!(UNUSED_TOOLS.contains(&SKILL_TOOL));
+        // A skill validated for autonomous sessions, as `validated_skill_rules` reads it.
+        let ready = crate::skills::autonomous::Ready {
+            name: "demo".into(),
+            description: String::new(),
+            dir: PathBuf::from("/s/demo"),
+            allowed_tools: vec!["Bash(python:*)".into(), "Skill(other)".into(), "Read".into()],
+        };
+        let rules = crate::skills::autonomous::session_rules(&[ready]);
+        assert_eq!(rules, vec!["Bash(python:*)", "Read"]);
+        let (mut allowed, denied) = permissions(true, "");
+        allowed.extend(rules);
+        for rtk in [None, Some(Path::new("/o/rtk"))] {
+            let c = claude_command(&allowed, &denied, rtk, Path::new("/d"), "", SessionMode::Careful, &[]);
+            let ok = list(&c, "--allowedTools");
+            let refused = list(&c, "--disallowedTools");
+            assert!(ok.iter().any(|r| r == "Bash(python:*)"), "{c}");
+            assert!(!ok.iter().any(|r| r.starts_with(SKILL_TOOL)), "{c}");
+            assert!(refused.iter().any(|r| r == SKILL_TOOL), "{c}");
+            assert!(refused.iter().any(|r| r == "Bash(git push:*)"), "{c}");
+            let auto = claude_command(&allowed, &denied, rtk, Path::new("/d"), "", SessionMode::Auto, &[]);
+            assert!(!auto.contains("python"), "{auto}");
+        }
     }
 
     /// The model chosen for a session reaches Claude Code as `--model`, quoted; no model

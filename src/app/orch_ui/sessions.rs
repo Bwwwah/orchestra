@@ -492,6 +492,13 @@ impl NotesApp {
             commits,
         ) + &auto::craft_copy_rule(agent, &craft)
             + auto::craft_off_rule(pr.has_module(crate::project::Module::Craft))
+            + &auto::skills_rule(
+                agent,
+                &crate::skills::autonomous::ready(&crate::skills::github::store_dir())
+                    .into_iter()
+                    .map(|r| r.name)
+                    .collect::<Vec<_>>(),
+            )
             + &endless
             .as_ref()
             .map(|c| auto::endless_rule(project, !c.when_done))

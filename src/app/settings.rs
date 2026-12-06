@@ -477,8 +477,8 @@ fn explained_confirmation_row(
 fn unplug_consequences(replug_at_start: bool) -> [&'static str; 4] {
     [
         crate::tr!(
-            "Toutes les IA installées sur cet ordinateur perdent le tableau de bord et les serveurs des apps Craft ajoutés par Orchestra, dans tous vos projets.",
-            "Every AI installed on this computer loses the dashboard and the Craft app servers Orchestra added, in all your projects."
+            "Toutes les IA installées sur cet ordinateur perdent le tableau de bord, les serveurs des apps Craft et les skills activés par Orchestra, dans tous vos projets. Les copies des skills restent dans le dossier des données.",
+            "Every AI installed on this computer loses the dashboard, the Craft app servers and the skills Orchestra switched on, in all your projects. The skills' copies stay in the data folder."
         ),
         crate::tr!(
             "Les sessions ouvertes dans vos terminaux ou dans les apps des IA n'auront plus ces outils une fois relancées. Les sessions autonomes lancées par Orchestra ont leur propre configuration du tableau de bord, qui n'est pas retirée.",
@@ -726,6 +726,35 @@ fn skill_where(s: &crate::skills::Skill) -> String {
     out
 }
 
+/// « utilisé 3 fois en 60 jours »: a skill's uses in the sessions read (`sessions::skill_uses`).
+fn skill_uses_line(n: u32) -> String {
+    let days = crate::sessions::MAX_AGE_DAYS;
+    match n {
+        0 => crate::trf!("pas utilisé en {days} jours", "not used in {days} days"),
+        1 => crate::trf!("utilisé 1 fois en {days} jours", "used once in {days} days"),
+        _ => crate::trf!("utilisé {n} fois en {days} jours", "used {n} times in {days} days"),
+    }
+}
+
+/// A skill's uses, under where it stands; `project`: only its project's sessions counted.
+fn skill_uses_label(ui: &mut egui::Ui, n: u32, project: bool, t: &Tone) {
+    let days = crate::sessions::MAX_AGE_DAYS;
+    let whose = if project {
+        crate::tr!("les sessions de ce projet", "this project's sessions")
+    } else {
+        crate::tr!("toutes les sessions", "all the sessions")
+    };
+    ui.label(
+        RichText::new(skill_uses_line(n))
+            .size(super::style::SMALL)
+            .color(t.tertiary),
+    )
+    .on_hover_text(crate::trf!(
+        "Compté par son nom dans {whose} de Claude Code et de Codex sur cet ordinateur, des {days} derniers jours : chaque fois que l'IA l'a chargé ou que vous l'avez demandé (/nom) dans Claude Code, chaque fois que Codex a ouvert son SKILL.md. Les sessions de Copilot et de Gemini ne sont pas comptées.",
+        "Counted by its name in {whose} of Claude Code and Codex on this computer, over the last {days} days: each time the AI loaded it or you asked for it (/name) in Claude Code, each time Codex opened its SKILL.md. Copilot and Gemini sessions are not counted."
+    ));
+}
+
 /// Settings › AI › Skills: the GitHub address typed, the fetch (or the copy of a folder)
 /// running off the UI thread and what the last one gave.
 #[derive(Default)]
@@ -749,6 +778,26 @@ pub(super) struct SkillAdd {
     note: Option<(bool, String)>,
     /// The skills in Orchestra's folder, read with the AIs' ones.
     added: Vec<crate::skills::github::Added>,
+    /// Where each of `added` stands in the AIs' folders for all projects (`link::spots`), by
+    /// its folder.
+    spots: std::collections::HashMap<std::path::PathBuf, Spots>,
+    /// The projects with a folder, where a skill can be switched on for that project only.
+    projects: Vec<crate::skills::ProjectFolder>,
+    /// Where each of `added` stands in each project's folders (`link::project_roots`), by its
+    /// folder, then by project id in `projects` order.
+    project_spots: std::collections::HashMap<std::path::PathBuf, Vec<(String, Spots)>>,
+    /// The skill of `added`, by folder, whose scan found a danger and that the person asked to
+    /// switch on, with where (None: all projects, or a project's id): confirmed or not under its
+    /// row.
+    confirm: Option<(std::path::PathBuf, Option<String>)>,
+    /// Under a skill of `added`, by folder: what switching it on or off gave, as (it worked,
+    /// sentence).
+    switch_note: Option<(std::path::PathBuf, bool, String)>,
+    /// The skill of `added`, by folder, the person asked to remove from Orchestra: confirmed or
+    /// not under its row.
+    remove: Option<std::path::PathBuf>,
+    /// What the last removal gave, as (it worked, sentence), above the list.
+    removed_note: Option<(bool, String)>,
     /// The words searched in the skills.sh catalog.
     query: String,
     searching: bool,
@@ -757,7 +806,36 @@ pub(super) struct SkillAdd {
     found: Option<(String, Result<Vec<crate::skills::catalog::Found>, String>)>,
     /// All the skills found are shown, not only the first ones.
     found_all: bool,
+    /// Where each of `added` stands against its origin (`update::check`), by folder.
+    updates: std::collections::HashMap<
+        std::path::PathBuf,
+        Result<crate::skills::update::Status, String>,
+    >,
+    /// The check for new versions running off the UI thread, and when the last one started.
+    checking: bool,
+    checked: UpdateSlot,
+    checked_at: Option<Instant>,
+    /// The page scrolls down to the packs of skills once (asked from a project template).
+    reveal_packs: bool,
+    /// The skill of `added`, by folder, the person asked to make usable in autonomous
+    /// sessions, with what it holds and can run: confirmed or not under its row.
+    autonomous_ask: Option<(std::path::PathBuf, crate::skills::preview::Contents)>,
 }
+
+type UpdateSlot = std::sync::Arc<
+    std::sync::Mutex<
+        Option<
+            Vec<(
+                std::path::PathBuf,
+                Result<crate::skills::update::Status, String>,
+            )>,
+        >,
+    >,
+>;
+
+/// Settings › AI › Skills: how often the skills of Orchestra are checked for a new version at
+/// their origin while shown.
+const SKILL_UPDATE_SECS: u64 = 3600;
 
 impl SkillAdd {
     /// An addition starts from `from`: the skills shown and not installed are let go.
@@ -767,6 +845,60 @@ impl SkillAdd {
         self.note = None;
         self.pending = None;
     }
+
+    /// Reads again where the skills of Orchestra stand in the AIs' folders, for all projects and
+    /// in each project's, once the links whose skill left `store` are removed.
+    fn refresh_spots(&mut self, store: &std::path::Path) {
+        use crate::skills::link;
+        link::prune(store, &link::user_roots());
+        for p in &self.projects {
+            link::prune(store, &link::project_roots(&p.folder));
+        }
+        let dirs: Vec<std::path::PathBuf> = self.added.iter().map(|a| a.dir.clone()).collect();
+        self.spots.clear();
+        self.project_spots.clear();
+        for dir in dirs {
+            self.respot(&dir);
+        }
+    }
+
+    /// Reads again where the skill of Orchestra in `dir` stands, for all projects and in each
+    /// project's folders.
+    fn respot(&mut self, dir: &std::path::Path) {
+        use crate::skills::link;
+        self.spots
+            .insert(dir.to_path_buf(), link::spots(dir, &link::user_roots()));
+        let per_project = self
+            .projects
+            .iter()
+            .map(|p| {
+                (
+                    p.id.clone(),
+                    link::spots(dir, &link::project_roots(&p.folder)),
+                )
+            })
+            .collect();
+        self.project_spots.insert(dir.to_path_buf(), per_project);
+    }
+
+    /// The title of the project `id` among those with a folder.
+    fn project_title(&self, id: &str) -> String {
+        self.projects
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.title.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// Where a skill of Orchestra stands in each of a set of the AIs' folders.
+type Spots = Vec<(crate::skills::link::Root, crate::skills::link::Spot)>;
+
+/// Whether one of `spots` holds Orchestra's link.
+fn any_on(spots: &[(crate::skills::link::Root, crate::skills::link::Spot)]) -> bool {
+    spots
+        .iter()
+        .any(|(_, s)| *s == crate::skills::link::Spot::On)
 }
 
 /// A size in bytes, as people read it.
@@ -813,6 +945,206 @@ fn staged_origin(f: &crate::skills::github::Fetched) -> String {
     out
 }
 
+/// Under a skill about to be added, the copies of it already in Orchestra that it replaces
+/// (Orchestra keeps one copy of each skill), with where they come from; None: a new skill.
+fn replaces_line(
+    new: &crate::skills::github::Fetched,
+    copies: &[(String, crate::skills::github::Fetched)],
+) -> Option<String> {
+    if copies.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = copies
+        .iter()
+        .map(|(_, old)| {
+            let from = staged_origin(old);
+            if old.name.eq_ignore_ascii_case(&new.name) {
+                crate::trf!(
+                    "remplace sa copie déjà dans Orchestra ({from})",
+                    "replaces its copy already in Orchestra ({from})"
+                )
+            } else {
+                crate::trf!(
+                    "remplace « {} », sa copie déjà dans Orchestra sous un autre nom ({from})",
+                    "replaces « {} », its copy already in Orchestra under another name ({from})",
+                    old.name
+                )
+            }
+        })
+        .collect();
+    let line = parts.join(" ; ");
+    let mut c = line.chars();
+    let first = c.next()?.to_uppercase().collect::<String>();
+    Some(format!("{first}{}.", c.as_str()))
+}
+
+/// Under a skill of Orchestra, where it stands against its origin: (a new version is there,
+/// the line, its hover); None: nothing to say (up to date, fixed at a commit).
+fn update_label(
+    r: &Result<crate::skills::update::Status, String>,
+    f: &crate::skills::github::Fetched,
+) -> Option<(bool, String, String)> {
+    use crate::skills::update::Status;
+    let review = crate::tr!(
+        "« Mettre à jour… » la récupère et la scanne, puis montre ce qui change avant de remplacer la copie d'Orchestra.",
+        "« Update… » fetches and scans it, then shows what changes before replacing Orchestra's copy."
+    );
+    match r {
+        Ok(Status::UpToDate | Status::Pinned) => None,
+        Ok(Status::Commit(c)) => Some((
+            true,
+            crate::trf!(
+                "nouvelle version : {} → {}",
+                "new version: {} → {}",
+                f.short_commit(),
+                &c[..c.len().min(7)]
+            ),
+            crate::trf!(
+                "{} a un commit plus récent que celui de la copie d'Orchestra. {review}",
+                "{} has a newer commit than Orchestra's copy. {review}",
+                f.repo
+            ),
+        )),
+        Ok(Status::Folder(n)) => Some((
+            true,
+            crate::trf!(
+                "nouvelle version : {n} fichier(s) modifié(s) dans son dossier",
+                "new version: {n} file(s) changed in its folder"
+            ),
+            crate::trf!(
+                "Le dossier {} a changé depuis sa copie dans Orchestra. {review}",
+                "The folder {} changed since its copy in Orchestra. {review}",
+                super::projects::tilde(&f.folder)
+            ),
+        )),
+        Err(e) => Some((
+            false,
+            crate::tr!(
+                "nouvelle version : vérification impossible",
+                "new version: couldn't check"
+            )
+            .to_string(),
+            e.clone(),
+        )),
+    }
+}
+
+/// What changes in a skill's files, one line each, cut after `max` with « et n autres ».
+fn change_lines(changes: &[crate::skills::update::Change], max: usize) -> Vec<String> {
+    use crate::skills::update::ChangeKind;
+    let mut out: Vec<String> = changes
+        .iter()
+        .take(max)
+        .map(|c| match c.kind {
+            ChangeKind::Added => crate::trf!(
+                "+ {} (ajouté, {})",
+                "+ {} (added, {})",
+                c.path,
+                size_label(c.after)
+            ),
+            ChangeKind::Removed => {
+                crate::trf!("− {} (retiré)", "− {} (removed)", c.path)
+            }
+            ChangeKind::Modified => crate::trf!(
+                "~ {} (modifié, {} → {})",
+                "~ {} (changed, {} → {})",
+                c.path,
+                size_label(c.before),
+                size_label(c.after)
+            ),
+        })
+        .collect();
+    if changes.len() > max {
+        out.push(crate::trf!(
+            "… et {} autre(s)",
+            "… and {} more",
+            changes.len() - max
+        ));
+    }
+    out
+}
+
+/// Under a skill about to replace its copy: what the new scan finds that it didn't find in the
+/// copy, one line each (a danger, the line), then how many of the copy's findings are gone.
+fn update_scan_lines(
+    old: Option<&crate::skills::scan::Report>,
+    new: &crate::skills::scan::Report,
+    max: usize,
+) -> Vec<(bool, String)> {
+    use crate::skills::scan::Level;
+    let (added, gone) = crate::skills::update::new_findings(old, new);
+    let mut out = Vec::new();
+    if added.is_empty() {
+        out.push((
+            false,
+            crate::tr!(
+                "Le scan ne trouve rien de nouveau par rapport à sa copie.",
+                "The scan finds nothing new compared with its copy."
+            )
+            .to_string(),
+        ));
+    } else {
+        out.push((
+            added.iter().any(|f| f.level == Level::Danger),
+            crate::trf!(
+                "Nouveau depuis sa copie, d'après le scan ({}) :",
+                "New since its copy, according to the scan ({}):",
+                added.len()
+            ),
+        ));
+        for f in added.iter().take(max) {
+            let mut line = format!("• {} — {}", f.rule.label(), f.place());
+            if !f.excerpt.is_empty() {
+                line.push_str(" · ");
+                line.push_str(&cut_chars(&f.excerpt, 90));
+            }
+            out.push((f.level == Level::Danger, line));
+        }
+        if added.len() > max {
+            out.push((
+                false,
+                crate::trf!("… et {} autre(s)", "… and {} more", added.len() - max),
+            ));
+        }
+    }
+    if gone > 0 {
+        out.push((
+            false,
+            crate::trf!(
+                "{gone} point(s) relevé(s) dans sa copie ne le sont plus.",
+                "{gone} point(s) found in its copy no longer are."
+            ),
+        ));
+    }
+    out
+}
+
+/// Where each skill of Orchestra (where it comes from, its folder) stands against its origin,
+/// by folder; a repository is asked once for the skills taken from it at the same commit.
+fn check_updates(
+    list: Vec<(crate::skills::github::Fetched, std::path::PathBuf)>,
+) -> Vec<(
+    std::path::PathBuf,
+    Result<crate::skills::update::Status, String>,
+)> {
+    use crate::skills::update;
+    let mut seen: std::collections::HashMap<(String, String, String), _> =
+        std::collections::HashMap::new();
+    list.into_iter()
+        .map(|(f, dir)| {
+            let got = if f.is_local() {
+                update::check(&f, &dir)
+            } else {
+                let key = (f.repo.to_lowercase(), f.reference.clone(), f.commit.clone());
+                seen.entry(key)
+                    .or_insert_with(|| update::check(&f, &dir))
+                    .clone()
+            };
+            (dir, got)
+        })
+        .collect()
+}
+
 /// What a file of a skill is, when it runs: « script », « programme », « exécutable ».
 fn file_tag(f: &crate::skills::preview::File) -> Option<&'static str> {
     use crate::skills::preview::Kind;
@@ -846,9 +1178,10 @@ fn skill_runs(c: &crate::skills::preview::Contents) -> Vec<(&'static str, String
     }
     if !c.allowed_tools.is_empty() {
         out.push((
+            // In Orchestra's own sessions only once validated for them (`skills::autonomous`).
             crate::tr!(
-                "Outils que l'IA utilise sans demander",
-                "Tools the AI uses without asking"
+                "Outils que l'IA utilise sans demander dans vos sessions (dans les sessions autonomes d'Orchestra, seulement si vous validez le skill pour elles)",
+                "Tools the AI uses without asking in your sessions (in Orchestra's autonomous sessions, only if you validate the skill for them)"
             ),
             joined(&c.allowed_tools, 10),
         ));
@@ -912,16 +1245,93 @@ fn scan_lines(r: &crate::skills::scan::Report, max: usize) -> Vec<(bool, String)
     out
 }
 
-/// At the right of a skill of Orchestra: where it comes from, and under it what the scan
-/// found, its findings on hover.
-fn added_skill_status(ui: &mut egui::Ui, a: &crate::skills::github::Added, t: &Tone) {
+/// At the right of a skill of Orchestra: for which AIs it is switched on, for all projects
+/// (`spots`) and in each project (`projects`: its title and where the skill stands in its
+/// folder), where it comes from, and under it what the scan found, its findings on hover.
+fn added_skill_status(
+    ui: &mut egui::Ui,
+    a: &crate::skills::github::Added,
+    spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
+    projects: &[(String, String, &Spots)],
+    update: Option<&Result<crate::skills::update::Status, String>>,
+    uses: Option<u32>,
+    t: &Tone,
+) {
     ui.spacing_mut().item_spacing.y = 2.0;
+    let links =|spots: &[(crate::skills::link::Root, crate::skills::link::Spot)]| {
+        spots
+            .iter()
+            .filter(|(_, s)| *s == crate::skills::link::Spot::On)
+            .map(|(r, _)| {
+                r.dir
+                    .join(a.dir.file_name().unwrap_or_default())
+                    .display()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let taken_hover = crate::tr!(
+        "Un skill de ce nom, qui ne vient pas d'Orchestra, est déjà dans le dossier de skills de cette IA. Orchestra n'y touche pas : cette IA garde le sien.",
+        "A skill of that name, not from Orchestra, is already in this AI's skills folder. Orchestra leaves it alone: this AI keeps its own."
+    );
+    let small =
+        |text: String, color: Color32| RichText::new(text).size(super::style::SMALL).color(color);
+    let (on, line, taken) = switch_status(&a.fetched.name, None, spots);
+    let on_somewhere = on || projects.iter().any(|(_, _, s)| any_on(s));
+    if on || !on_somewhere {
+        let r = ui.label(small(
+            line,
+            if on { super::style::GREEN } else { t.tertiary },
+        ));
+        if on {
+            r.on_hover_text(crate::trf!(
+                "Pour tous les projets. Les IA le lisent à leur prochaine session, par ces liens vers la copie d'Orchestra :\n{}",
+                "For all projects. The AIs read it from their next session, through these links to Orchestra's copy:\n{}",
+                links(spots)
+            ));
+        }
+    }
+    if let Some(taken) = taken {
+        ui.label(small(taken, t.tertiary))
+            .on_hover_text(taken_hover);
+    }
+    for (_, title, spots) in projects {
+        let (on, line, taken) = switch_status(&a.fetched.name, Some(title), spots);
+        if !on {
+            continue;
+        }
+        ui.label(small(line, super::style::GREEN))
+            .on_hover_text(crate::trf!(
+                "Pour ce projet seulement. Les IA le lisent à leur prochaine session dans ce projet, par ces liens vers la copie d'Orchestra, que Git ignore :\n{}",
+                "For this project only. The AIs read it from their next session in this project, through these links to Orchestra's copy, which Git ignores:\n{}",
+                links(spots)
+            ));
+        if let Some(taken) = taken {
+            ui.label(small(taken, t.tertiary))
+                .on_hover_text(taken_hover);
+        }
+    }
     ui.label(
         RichText::new(skill_fetched_where(a))
             .size(super::style::SMALL)
             .color(t.tertiary),
     )
     .on_hover_text(format!("{}\n{}", a.fetched.url(), a.dir.display()));
+    if let Some(n) = uses {
+        skill_uses_label(ui, n, false, t);
+    }
+    if let Some((new, line, hover)) = update.and_then(|u| update_label(u, &a.fetched)) {
+        ui.label(small(
+            line,
+            if new {
+                super::style::ORANGE
+            } else {
+                t.tertiary
+            },
+        ))
+        .on_hover_text(hover);
+    }
     let Some(r) = &a.fetched.scan else {
         return;
     };
@@ -960,6 +1370,10 @@ enum AddFrom {
     Folder,
     /// A result of the skills.sh catalog: owner/repo and the skill's name.
     Catalog(String, String),
+    /// The new version of a skill of Orchestra, by its folder.
+    Update(std::path::PathBuf),
+    /// The skills of a pack (`skills::packs`), by its id.
+    Pack(&'static str),
 }
 
 /// The sentence shown once skills are fetched from GitHub.
@@ -1011,6 +1425,88 @@ fn skills_added_note(added: &[crate::skills::github::Added]) -> String {
     }
 }
 
+/// The sentence shown once skills are added, `carried` saying for each whether it replaced a
+/// switched-on copy and stays switched on (`link::carry_over`).
+fn skills_added_carried_note(
+    added: &[crate::skills::github::Added],
+    carried: &[(bool, bool)],
+) -> String {
+    let mut note = skills_added_note(added);
+    if carried.iter().any(|c| *c == (true, true)) {
+        // Not « read by no AI yet » any more: each skill says where it stands below.
+        let (one, many) = (
+            crate::tr!(" Il n'est encore lu par aucune IA.", " No AI reads it yet."),
+            crate::tr!(
+                " Ils ne sont encore lus par aucune IA.",
+                " No AI reads them yet."
+            ),
+        );
+        note = note.replace(one, "").replace(many, "");
+    }
+    for (a, c) in added.iter().zip(carried) {
+        let name = &a.fetched.name;
+        match c {
+            (true, true) => note.push_str(&crate::trf!(
+                " « {name} » remplace une copie activée : il reste activé.",
+                " « {name} » replaces a switched-on copy: it stays switched on."
+            )),
+            (true, false) => note.push_str(&crate::trf!(
+                " « {name} » remplace une copie activée, mais l'activation n'a pas pu passer à la nouvelle copie (un danger trouvé par le scan, ou un autre skill de ce nom) : il est désactivé, activez-le de nouveau.",
+                " « {name} » replaces a switched-on copy, but the switch couldn't go to the new one (a danger found by the scan, or another skill of that name): it is switched off, switch it on again."
+            )),
+            _ => {}
+        }
+    }
+    note
+}
+
+/// The sentence shown once skills are updated to their new version: `before` the copies they
+/// replaced, `carried` as in `skills_added_carried_note`.
+fn skills_updated_note(
+    added: &[crate::skills::github::Added],
+    before: &[Option<crate::skills::github::Fetched>],
+    carried: &[(bool, bool)],
+) -> String {
+    let mut parts = Vec::new();
+    for (i, a) in added.iter().enumerate() {
+        let f = &a.fetched;
+        let name = &f.name;
+        let old = before.get(i).and_then(|o| o.as_ref());
+        parts.push(match old {
+            Some(o) if !f.is_local() && o.commit != f.commit => crate::trf!(
+                "« {name} » est mis à jour : commit {} → {}.",
+                "« {name} » is updated: commit {} → {}.",
+                o.short_commit(),
+                f.short_commit()
+            ),
+            Some(o) if o.name != f.name => crate::trf!(
+                "« {} » est mis à jour et s'appelle maintenant « {name} ».",
+                "« {} » is updated and is now called « {name} ».",
+                o.name
+            ),
+            _ => crate::trf!("« {name} » est mis à jour.", "« {name} » is updated."),
+        });
+        match carried.get(i) {
+            Some((true, true)) => parts.push(
+                crate::tr!(
+                    "Il reste activé là où il l'était.",
+                    "It stays switched on where it was."
+                )
+                .to_string(),
+            ),
+            Some((true, false)) => parts.push(
+                crate::tr!(
+                    "Il était activé, mais l'activation n'a pas pu passer à la nouvelle version (un danger trouvé par le scan, ou un autre skill de ce nom) : il est désactivé, activez-le de nouveau après l'avoir vérifié.",
+                    "It was switched on, but the switch couldn't go to the new version (a danger found by the scan, or another skill of that name): it is switched off, switch it on again once checked."
+                )
+                .to_string(),
+            ),
+            _ => {}
+        }
+    }
+    parts.join(" ")
+}
+
 /// Where a skill of Orchestra comes from, shown at its right.
 fn skill_fetched_where(a: &crate::skills::github::Added) -> String {
     if a.fetched.is_local() {
@@ -1022,17 +1518,470 @@ fn skill_fetched_where(a: &crate::skills::github::Added) -> String {
         } else {
             path
         };
-        return crate::trf!(
-            "copie de {path} · pas encore activé",
-            "copy of {path} · not switched on yet"
-        );
+        return crate::trf!("copie de {path}", "copy of {path}");
     }
-    crate::trf!(
-        "{} @ {} · pas encore activé",
-        "{} @ {} · not switched on yet",
-        a.fetched.repo,
-        a.fetched.short_commit()
-    )
+    format!("{} @ {}", a.fetched.repo, a.fetched.short_commit())
+}
+
+/// Whether a skill of Orchestra is switched on, and for which AIs, from where it stands in
+/// their folders, for all projects (`project` None) or in the project titled `project`:
+/// (on for one AI at least, « tous les projets · Claude Code, Codex, Gemini »), then the AIs
+/// that already have another skill of that name, left alone, when there are some.
+fn switch_status(
+    name: &str,
+    project: Option<&str>,
+    spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
+) -> (bool, String, Option<String>) {
+    use crate::skills::link::Spot;
+    let (on, taken) = (agents_at(spots, Spot::On), agents_at(spots, Spot::Taken));
+    let taken = (!taken.is_empty()).then(|| match project {
+        None => crate::trf!(
+            "{taken} : déjà un autre « {name} »",
+            "{taken}: already another « {name} »"
+        ),
+        Some(title) => crate::trf!(
+            "projet « {title} », {taken} : déjà un autre « {name} »",
+            "project « {title} », {taken}: already another « {name} »"
+        ),
+    });
+    if on.is_empty() {
+        (
+            false,
+            crate::tr!("pas encore activé", "not switched on yet").to_string(),
+            taken,
+        )
+    } else {
+        let line = match project {
+            None => crate::trf!("tous les projets · {on}", "all projects · {on}"),
+            Some(title) => crate::trf!("projet « {title} » · {on}", "project « {title} » · {on}"),
+        };
+        (true, line, taken)
+    }
+}
+
+/// Under a skill of Orchestra whose scan found a danger, once « Activer » is clicked: what the
+/// scan found, then « Activer quand même » and « Annuler ». Gives (confirmed, cancelled).
+fn danger_confirmation(
+    ui: &mut egui::Ui,
+    name: &str,
+    r: &crate::skills::scan::Report,
+    t: &Tone,
+    l: &Look,
+) -> (bool, bool) {
+    let (mut yes, mut no) = (false, false);
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, super::style::RED))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add(
+                egui::Label::new(
+                    RichText::new(crate::trf!(
+                        "Le scan de sécurité a trouvé {} dans « {name} ». Une fois activé, Claude Code, Codex, Copilot et Gemini peuvent suivre ses instructions et lancer ce qu'il contient. Ne l'activez que si vous avez vérifié ces points :",
+                        "The security scan found {} in « {name} ». Once switched on, Claude Code, Codex, Copilot and Gemini can follow its instructions and run what it holds. Only switch it on if you checked these points:",
+                        r.summary()
+                    ))
+                    .size(super::style::SMALL)
+                    .color(super::style::RED),
+                )
+                .wrap(),
+            );
+            for (danger, line) in scan_lines(r, 6) {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(line)
+                            .size(super::style::SMALL)
+                            .color(if danger { super::style::RED } else { t.secondary }),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                yes = button(
+                    ui,
+                    crate::tr!("Activer quand même", "Switch on anyway"),
+                    t,
+                    l,
+                )
+                .clicked();
+                no = cancel_button(ui, t, l);
+            });
+        });
+    (yes, no)
+}
+
+/// Under a skill of Orchestra: « Utilisable en session autonome », ticked once validated
+/// (`skills::autonomous`) or while its confirmation is open (`asking`), and where it stands.
+/// A skill whose scan found a danger can't be ticked. Gives the box's new state when clicked.
+fn autonomous_toggle(
+    ui: &mut egui::Ui,
+    a: &crate::skills::github::Added,
+    busy: bool,
+    asking: bool,
+    t: &Tone,
+) -> Option<bool> {
+    use crate::skills::autonomous;
+    let validated = autonomous::validated_as_listed(&a.fetched);
+    let danger = a
+        .fetched
+        .scan
+        .as_ref()
+        .is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger);
+    let mut ticked = validated || asking;
+    let mut out = None;
+    ui.horizontal(|ui| {
+        let label = RichText::new(crate::tr!(
+            "Utilisable en session autonome",
+            "Usable in autonomous sessions"
+        ))
+        .size(super::style::SMALL)
+        .color(t.secondary);
+        let r = ui.add_enabled(!busy && (!danger || validated), egui::Checkbox::new(&mut ticked, label));
+        let r = if danger {
+            r.on_disabled_hover_text(crate::tr!(
+                "Le scan de sécurité a trouvé un danger dans ce skill : il ne peut pas servir dans les sessions autonomes, où personne ne surveille.",
+                "The security scan found a danger in this skill: it can't be used in autonomous sessions, where nobody watches."
+            ))
+        } else {
+            r.on_hover_text(crate::tr!(
+                "Les sessions autonomes d'Orchestra ne chargent aucun skill, sauf ceux cochés ici, un par un. Avant de cocher, Orchestra montre ses outils et ce qu'il peut exécuter.",
+                "Orchestra's autonomous sessions load no skill, except those ticked here, one by one. Before ticking, Orchestra shows its tools and what it can run."
+            ))
+        };
+        if r.changed() {
+            out = Some(ticked);
+        }
+        let small =
+            |text: &str, color: Color32| RichText::new(text).size(super::style::SMALL).color(color);
+        if validated {
+            ui.label(small(
+                crate::tr!("chargé avec use_skill", "loaded with use_skill"),
+                super::style::GREEN,
+            ));
+        } else if autonomous::lapsed_as_listed(&a.fetched) {
+            ui.label(small(
+                crate::tr!(
+                    "ses fichiers ont changé depuis la validation : à valider de nouveau",
+                    "its files changed since it was validated: to validate again"
+                ),
+                super::style::ORANGE,
+            ));
+        }
+    });
+    out
+}
+
+/// Under a skill of Orchestra (`name`, holding `c`) the person ticked « Utilisable en session
+/// autonome »: what the autonomous sessions will be able to do with it, its allowed tools
+/// first, then « Rendre utilisable » and « Annuler ». Gives (confirmed, cancelled).
+fn autonomous_confirmation(
+    ui: &mut egui::Ui,
+    name: &str,
+    c: &crate::skills::preview::Contents,
+    t: &Tone,
+    l: &Look,
+) -> (bool, bool) {
+    let (mut yes, mut no) = (false, false);
+    let text = |ui: &mut egui::Ui, s: String, color: Color32| {
+        ui.add(egui::Label::new(RichText::new(s).size(super::style::SMALL).color(color)).wrap());
+    };
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, super::style::ORANGE))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            text(
+                ui,
+                crate::trf!(
+                    "Rendre « {name} » utilisable dans les sessions autonomes ? Elles tournent sans personne pour surveiller : une fois validé, ce skill leur est proposé (outil use_skill d'Orchestra) et elles peuvent suivre ses instructions. Seule cette version est validée.",
+                    "Make « {name} » usable in autonomous sessions? They run with nobody watching: once validated, this skill is offered to them (Orchestra's use_skill tool) and they can follow its instructions. Only this version is validated."
+                ),
+                t.text,
+            );
+            ui.add_space(4.0);
+            if c.allowed_tools.is_empty() {
+                text(
+                    ui,
+                    crate::tr!(
+                        "Outils autorisés : aucun. Les sessions gardent leurs propres règles.",
+                        "Allowed tools: none. The sessions keep their own rules."
+                    )
+                    .to_string(),
+                    t.secondary,
+                );
+            } else {
+                text(
+                    ui,
+                    crate::tr!(
+                        "Outils qu'il autorise sans demander, ajoutés aux sessions prudentes de Claude Code (les commandes qu'Orchestra refuse, comme git push, restent refusées) :",
+                        "Tools it allows without asking, added to Claude Code's prudent sessions (the commands Orchestra refuses, such as git push, stay refused):"
+                    )
+                    .to_string(),
+                    t.secondary,
+                );
+                for tool in c.allowed_tools.iter().take(20) {
+                    if crate::skills::autonomous::wide(tool) {
+                        text(
+                            ui,
+                            crate::trf!("• {tool} — n'importe quelle commande", "• {tool} — any command"),
+                            super::style::RED,
+                        );
+                    } else {
+                        text(ui, format!("• {tool}"), t.text);
+                    }
+                }
+                if c.allowed_tools.len() > 20 {
+                    let n = c.allowed_tools.len() - 20;
+                    text(ui, crate::trf!("… et {n} autre(s)", "… and {n} more"), t.secondary);
+                }
+            }
+            let files: Vec<String> = c.runnable().map(|f| f.path.clone()).collect();
+            let mut runs: Vec<(&str, String)> = Vec::new();
+            if !files.is_empty() {
+                runs.push((crate::tr!("Scripts et programmes", "Scripts and programs"), joined(&files, 8)));
+            }
+            if !c.commands.is_empty() {
+                runs.push((
+                    crate::tr!("Commandes que ses instructions font lancer", "Commands its instructions have run"),
+                    joined(&c.commands, 10),
+                ));
+            }
+            if !c.load_commands.is_empty() {
+                runs.push((
+                    crate::tr!(
+                        "Commandes prévues au chargement (montrées à l'IA, jamais lancées par Orchestra)",
+                        "Commands meant for loading (shown to the AI, never run by Orchestra)"
+                    ),
+                    joined(&c.load_commands, 6),
+                ));
+            }
+            if c.hooks {
+                runs.push((
+                    crate::tr!("Hooks", "Hooks"),
+                    crate::tr!(
+                        "pas installés dans les sessions autonomes",
+                        "not installed in autonomous sessions"
+                    )
+                    .to_string(),
+                ));
+            }
+            for (title, what) in runs {
+                text(ui, format!("{title} : {what}"), t.secondary);
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                yes = button(
+                    ui,
+                    crate::tr!("Rendre utilisable", "Make usable"),
+                    t,
+                    l,
+                )
+                .clicked();
+                no = cancel_button(ui, t, l);
+            });
+        });
+    (yes, no)
+}
+
+/// Under a skill of Orchestra (`name`) the person asked to remove, switched on for `agents`
+/// (empty: switched off everywhere): what removing it does, then « Retirer » or « Annuler ».
+/// Gives (removed, cancelled).
+fn removal_confirmation(
+    ui: &mut egui::Ui,
+    name: &str,
+    agents: &str,
+    t: &Tone,
+    l: &Look,
+) -> (bool, bool) {
+    let (mut yes, mut no) = (false, false);
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, l.border))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(removal_sentence(name, agents))
+                        .size(super::style::SMALL)
+                        .color(t.secondary),
+                )
+                .wrap(),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                yes = button(
+                    ui,
+                    &crate::trf!("Retirer « {name} »", "Remove « {name} »"),
+                    t,
+                    l,
+                )
+                .clicked();
+                no = cancel_button(ui, t, l);
+            });
+        });
+    (yes, no)
+}
+
+/// What removing the skill `name` from Orchestra does, `agents` being the AIs it is switched
+/// on for (empty: none).
+fn removal_sentence(name: &str, agents: &str) -> String {
+    if agents.is_empty() {
+        crate::trf!(
+            "Retirer « {name} » d'Orchestra ? Il n'est activé pour aucune IA : sa copie est supprimée de cet ordinateur. Vous pourrez l'ajouter de nouveau.",
+            "Remove « {name} » from Orchestra? It is switched on for no AI: its copy is deleted from this computer. You can add it again."
+        )
+    } else {
+        crate::trf!(
+            "Retirer « {name} » d'Orchestra ? Il est retiré de toutes les IA ({agents}), pour tous les projets et dans chaque projet, puis sa copie est supprimée de cet ordinateur. Les sessions en cours peuvent l'avoir déjà lu. Vous pourrez l'ajouter de nouveau.",
+            "Remove « {name} » from Orchestra? It is removed from every AI ({agents}), for all projects and in each project, then its copy is deleted from this computer. Running sessions may have read it already. You can add it again."
+        )
+    }
+}
+
+/// The menu of « Activer ▾ » on a skill of Orchestra: « Tous les projets », then each project
+/// with a folder (`projects`: its id, title and where the skill stands in its folder), the
+/// places where it is switched on ticked. Gives the one clicked: (None for all projects or the
+/// project's id, switch it on: true, off: false).
+fn switch_menu(
+    btn: &egui::Response,
+    spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
+    projects: &[(String, String, &Spots)],
+    t: &Tone,
+) -> Option<(Option<String>, bool)> {
+    use super::conversation::menu_row;
+    let mut chosen = None;
+    egui::Popup::menu(btn)
+        .id(btn.id.with("skill-switch"))
+        .show(|ui| {
+            const W: f32 = 300.0;
+            ui.set_width(W);
+            let all = crate::tr!("Tous les projets", "All projects");
+            let on = any_on(spots);
+            if menu_row(ui, all, "", all, on, W, t).clicked() {
+                chosen = Some((None, !on));
+                ui.close();
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(crate::tr!("Un seul projet", "One project only"))
+                    .size(11.5)
+                    .color(t.tertiary),
+            );
+            if projects.is_empty() {
+                ui.label(
+                    RichText::new(crate::tr!(
+                        "Aucun projet n'a de dossier sur cet ordinateur.",
+                        "No project has a folder on this computer."
+                    ))
+                    .size(12.0)
+                    .color(t.tertiary),
+                );
+            }
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (id, title, s) in projects {
+                        let on = any_on(s);
+                        let name = format!("{} « {title} »", crate::tr!("Projet", "Project"));
+                        if menu_row(ui, title, "", &name, on, W, t).clicked() {
+                            chosen = Some((Some(id.clone()), !on));
+                            ui.close();
+                        }
+                    }
+                });
+        });
+    chosen
+}
+
+/// Once a skill is switched off for all projects (`project` None) or for the project titled
+/// `project`: what it means, `global` saying it is still switched on for all projects and
+/// `still` the projects it is still switched on for (« « Site » »).
+fn switched_off_sentence(
+    name: &str,
+    project: Option<&str>,
+    global: bool,
+    still: &[String],
+) -> String {
+    match project {
+        None if still.is_empty() => crate::trf!(
+            "« {name} » est désactivé : les IA ne le liront plus à partir de leur prochaine session. Il reste dans Orchestra.",
+            "« {name} » is switched off: the AIs no longer read it from their next session. It stays in Orchestra."
+        ),
+        None => {
+            let list = still.join(", ");
+            if still.len() == 1 {
+                crate::trf!(
+                    "« {name} » est désactivé pour tous les projets, mais reste activé pour le projet {list}.",
+                    "« {name} » is switched off for all projects, but stays switched on for the project {list}."
+                )
+            } else {
+                crate::trf!(
+                    "« {name} » est désactivé pour tous les projets, mais reste activé pour les projets {list}.",
+                    "« {name} » is switched off for all projects, but stays switched on for the projects {list}."
+                )
+            }
+        }
+        Some(title) if global => crate::trf!(
+            "« {name} » est désactivé pour le projet « {title} », mais il reste activé pour tous les projets : les IA le lisent encore dans celui-ci. Désactivez-le pour tous les projets pour qu'elles ne le lisent plus.",
+            "« {name} » is switched off for the project « {title} », but it stays switched on for all projects: the AIs still read it in this one. Switch it off for all projects so that they no longer read it."
+        ),
+        Some(title) => crate::trf!(
+            "« {name} » est désactivé pour le projet « {title} » : les IA ne l'y liront plus à partir de leur prochaine session. Il reste dans Orchestra.",
+            "« {name} » is switched off for the project « {title} »: the AIs no longer read it there from their next session. It stays in Orchestra."
+        ),
+    }
+}
+
+/// The AIs whose folder holds the skill as `want` says, in `Agent::ALL` order:
+/// « Claude Code, Codex, Gemini ».
+fn agents_at(
+    spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
+    want: crate::skills::link::Spot,
+) -> String {
+    let mut out: Vec<crate::skills::Agent> = spots
+        .iter()
+        .filter(|(_, s)| *s == want)
+        .flat_map(|(r, _)| r.agents.iter().copied())
+        .collect();
+    out.sort();
+    out.dedup();
+    out.iter().map(|a| a.label()).collect::<Vec<_>>().join(", ")
+}
+
+/// Why a skill of Orchestra wasn't switched on, for the person.
+fn refused_note(name: &str, why: &crate::skills::link::Refused) -> String {
+    use crate::skills::link::Refused;
+    match why {
+        Refused::NotScanned => crate::trf!(
+            "« {name} » n'a pas encore été scanné avec les règles actuelles. Le scan est refait dans un instant : vérifiez-le, puis activez-le.",
+            "« {name} » hasn't been scanned with the current rules yet. The scan runs again in a moment: check it, then switch it on."
+        ),
+        Refused::Changed => crate::trf!(
+            "Les fichiers de « {name} » ont changé depuis son scan. Le scan est refait dans un instant : vérifiez-le, puis activez-le.",
+            "The files of « {name} » changed since its scan. The scan runs again in a moment: check it, then switch it on."
+        ),
+        Refused::Danger => crate::trf!(
+            "Le scan a trouvé un danger dans « {name} » : confirmez avant de l'activer.",
+            "The scan found a danger in « {name} »: confirm before switching it on."
+        ),
+        Refused::Nowhere(e) if e.is_empty() => crate::trf!(
+            "« {name} » n'est activé pour aucune IA : chacune a déjà un autre skill de ce nom.",
+            "« {name} » is switched on for no AI: each already has another skill of that name."
+        ),
+        Refused::Nowhere(e) => crate::trf!(
+            "« {name} » n'a pas pu être activé : {e}",
+            "« {name} » couldn't be switched on: {e}"
+        ),
+    }
 }
 
 /// `text` on one line, cut after `max` characters with « … ».
@@ -1050,6 +1999,12 @@ fn cut_chars(text: &str, max: usize) -> String {
 impl NotesApp {
     pub(super) fn open_settings(&mut self, tab: SettingsTab) {
         self.settings_tab = Some(tab);
+    }
+
+    /// Opens Settings › AI, scrolled down to the packs of skills.
+    pub(super) fn show_skill_packs(&mut self) {
+        self.skill_add.reveal_packs = true;
+        self.open_settings(SettingsTab::Ai);
     }
 
     pub(super) fn settings_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
@@ -1933,8 +2888,8 @@ impl NotesApp {
             (
                 crate::tr!("Avant de désinstaller", "Before uninstalling"),
                 crate::tr!(
-                    "Remet la ligne d'état de Claude Code comme avant et débranche Orchestra des IA, pour que rien ne tente de le relancer une fois supprimé. Vos pages restent dans le dossier des données.",
-                    "Puts Claude Code's status line back as before and unplugs Orchestra from the AIs, so that nothing tries to start it once removed. Your pages stay in the data folder."
+                    "Remet la ligne d'état de Claude Code comme avant, débranche Orchestra des IA et retire de leurs dossiers les skills qu'il a activés, pour que rien ne tente de le relancer une fois supprimé. Vos pages restent dans le dossier des données.",
+                    "Puts Claude Code's status line back as before, unplugs Orchestra from the AIs and removes the skills it switched on from their folders, so that nothing tries to start it once removed. Your pages stay in the data folder."
                 ),
             ),
             &unplug_consequences(!self.ws.settings.no_auto_mcp),
@@ -2395,8 +3350,11 @@ impl NotesApp {
                 })
                 .collect();
             self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
-            self.skill_add.added =
-                crate::skills::github::added(&crate::skills::github::store_dir());
+            // A skill is switched on only in a project whose folder is on this computer.
+            self.skill_add.projects = projects.into_iter().filter(|p| p.folder.is_dir()).collect();
+            let store = crate::skills::github::store_dir();
+            self.skill_add.added = crate::skills::github::added(&store);
+            self.skill_add.refresh_spots(&store);
             ui.ctx()
                 .request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));
         }
@@ -2411,7 +3369,10 @@ impl NotesApp {
             )
             .wrap(),
         );
-        self.skill_from_github(ui, t, l);
+        // The sessions of Claude Code and Codex read in the background, to count each skill's
+        // uses; none when they aren't read (`ORCHESTRA_NO_SESSIONS`).
+        let sessions = self.watcher.as_ref().map(|w| w.sessions());
+        self.skill_from_github(ui, t, l, sessions.as_deref().map(Vec::as_slice));
         let skills = self
             .skills_seen
             .as_ref()
@@ -2440,6 +3401,26 @@ impl NotesApp {
             let shown = if all { group.len() } else { group.len().min(SKILLS_SHOWN) };
             for s in &group[..shown] {
                 let desc = cut_chars(&s.description, 180);
+                // A project's skill: only that project's sessions.
+                let within = match &s.scope {
+                    crate::skills::Scope::Global => None,
+                    crate::skills::Scope::Project { id, .. } => self
+                        .skill_add
+                        .projects
+                        .iter()
+                        .find(|p| p.id == *id)
+                        .map(|p| p.folder.clone()),
+                };
+                let uses = sessions.as_ref().map(|all| {
+                    let folders: Vec<String> = s
+                        .paths
+                        .iter()
+                        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                        .collect();
+                    let mut names = vec![s.name.as_str()];
+                    names.extend(folders.iter().map(String::as_str));
+                    crate::sessions::skill_uses(all, &names, within.as_deref())
+                });
                 row(ui, &s.name, &desc, t, |ui| {
                     let paths = s
                         .paths
@@ -2447,12 +3428,18 @@ impl NotesApp {
                         .map(|p| p.display().to_string())
                         .collect::<Vec<_>>()
                         .join("\n");
-                    ui.label(
-                        RichText::new(skill_where(s))
-                            .size(super::style::SMALL)
-                            .color(t.tertiary),
-                    )
-                    .on_hover_text(paths);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new(skill_where(s))
+                                .size(super::style::SMALL)
+                                .color(t.tertiary),
+                        )
+                        .on_hover_text(paths);
+                        if let Some(n) = uses {
+                            skill_uses_label(ui, n, within.is_some(), t);
+                        }
+                    });
                 });
             }
             if group.len() > shown {
@@ -2474,8 +3461,15 @@ impl NotesApp {
     }
 
     /// Settings › AI › Skills: « Ajouter depuis GitHub », the address under it, what the last
-    /// fetch gave, then the skills already in Orchestra's folder (switched on for no AI yet).
-    fn skill_from_github(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+    /// fetch gave, then the skills already in Orchestra's folder (switched on for no AI yet),
+    /// each with its uses in `sessions` when they are read.
+    fn skill_from_github(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &Tone,
+        l: &Look,
+        sessions: Option<&[crate::sessions::SessionInfo]>,
+    ) {
         if let Some(result) = self.skill_add.done.lock_or_recover().take() {
             self.skill_add.busy = false;
             self.skill_add.files_open.clear();
@@ -2491,6 +3485,8 @@ impl NotesApp {
                 Err(e) => self.skill_add.note = Some((false, e)),
             }
         }
+        self.skill_packs(ui, t, l);
+        self.skill_selection(ui, t, l);
         self.skill_from_catalog(ui, t, l);
         ui.add_space(8.0);
         let ready = !self.skill_add.busy && !self.skill_add.url.trim().is_empty();
@@ -2594,28 +3590,485 @@ impl NotesApp {
             },
         );
         self.skill_add_status(ui, t, l, &AddFrom::Folder);
+        if let Some((ok, note)) = &self.skill_add.removed_note {
+            ui.add_space(10.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(note)
+                        .size(super::style::SMALL)
+                        .color(if *ok { t.secondary } else { super::style::RED }),
+                )
+                .wrap(),
+            );
+        }
         if self.skill_add.added.is_empty() {
             return;
         }
+        // New versions at their origin: checked when shown, then every hour, or when asked.
+        if let Some(found) = self.skill_add.checked.lock_or_recover().take() {
+            self.skill_add.checking = false;
+            self.skill_add.updates = found.into_iter().collect();
+        }
+        let due = self
+            .skill_add
+            .checked_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(SKILL_UPDATE_SECS));
+        let mut check = due && !self.skill_add.checking;
         ui.add_space(14.0);
-        ui.label(
-            RichText::new(format!(
-                "{} ({})",
-                crate::tr!("Ajoutés à Orchestra", "Added to Orchestra"),
-                self.skill_add.added.len()
-            ))
-            .font(semibold(super::style::SMALL))
-            .color(t.secondary),
-        );
-        for a in &self.skill_add.added {
-            let desc = cut_chars(&a.description, 180);
-            // Where it comes from, and under it what the scan found.
-            row(ui, &a.fetched.name, &desc, t, |ui| {
-                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                    added_skill_status(ui, a, t)
-                });
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} ({})",
+                    crate::tr!("Ajoutés à Orchestra", "Added to Orchestra"),
+                    self.skill_add.added.len()
+                ))
+                .font(semibold(super::style::SMALL))
+                .color(t.secondary),
+            );
+            ui.add_space(8.0);
+            if self.skill_add.checking {
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.label(
+                    RichText::new(crate::tr!(
+                        "Recherche de nouvelles versions…",
+                        "Looking for new versions…"
+                    ))
+                    .size(super::style::SMALL)
+                    .color(t.tertiary),
+                );
+            } else {
+                let r = super::projects::quiet_link(
+                    ui,
+                    crate::tr!("Rechercher des nouvelles versions", "Look for new versions"),
+                    t,
+                )
+                .on_hover_text(crate::tr!(
+                    "Demande à GitHub le dernier commit du dépôt de chaque skill (sans rien récupérer) et compare les skills copiés d'un dossier avec ce dossier. Fait aussi tout seul toutes les heures quand cette page est ouverte. Rien n'est remplacé sans vous.",
+                    "Asks GitHub for the latest commit of each skill's repository (fetching nothing) and compares the skills copied from a folder with that folder. Also done by itself every hour while this page is open. Nothing is replaced without you."
+                ));
+                check |= r.clicked();
+            }
+        });
+        if check {
+            self.skill_add.checking = true;
+            self.skill_add.checked_at = Some(Instant::now());
+            let list: Vec<(crate::skills::github::Fetched, std::path::PathBuf)> = self
+                .skill_add
+                .added
+                .iter()
+                .map(|a| (a.fetched.clone(), a.dir.clone()))
+                .collect();
+            let (slot, c) = (self.skill_add.checked.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                *slot.lock_or_recover() = Some(check_updates(list));
+                c.request_repaint();
             });
         }
+        // (the skill's index, where: None for all projects or a project's id, switch it on:
+        // true, off: false), applied after the list.
+        let mut switch: Option<(usize, Option<String>, bool)> = None;
+        let mut confirmed = false;
+        let mut cancel = false;
+        let mut update: Option<usize> = None;
+        // « Retirer… » clicked on a skill, then its confirmation answered.
+        let mut remove_asked: Option<usize> = None;
+        let (mut remove_now, mut remove_cancel) = (false, false);
+        // « Utilisable en session autonome » ticked (true) or not on a skill, then its
+        // confirmation answered.
+        let mut autonomous: Option<(usize, bool)> = None;
+        let (mut autonomous_yes, mut autonomous_no) = (false, false);
+        let no_spots = Vec::new();
+        for i in 0..self.skill_add.added.len() {
+            let a = &self.skill_add.added[i];
+            let new_version = matches!(
+                self.skill_add.updates.get(&a.dir),
+                Some(Ok(crate::skills::update::Status::Commit(_)
+                    | crate::skills::update::Status::Folder(_)))
+            );
+            let busy = self.skill_add.busy;
+            let desc = cut_chars(&a.description, 180);
+            let spots = self.skill_add.spots.get(&a.dir).unwrap_or(&no_spots);
+            // Where it stands in each project's folder, with the project's title.
+            let projects: Vec<(String, String, &Spots)> = self
+                .skill_add
+                .project_spots
+                .get(&a.dir)
+                .map(|ps| {
+                    ps.iter()
+                        .map(|(id, s)| (id.clone(), self.skill_add.project_title(id), s))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // By its name and its folder's, in every session: it may be switched on anywhere.
+            let uses = sessions.map(|all| {
+                let folder = a
+                    .dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                crate::sessions::skill_uses(all, &[&a.fetched.name, &folder], None)
+            });
+            // « Activer ▾ » (« Activé ▾ » once switched on somewhere): for all projects or one,
+            // then for which AIs it is switched on, where it comes from and what the scan found.
+            row(ui, &a.fetched.name, &desc, t, |ui| {
+                let label = if any_on(spots) || projects.iter().any(|(_, _, s)| any_on(s)) {
+                    crate::tr!("Activé ▾", "Switched on ▾")
+                } else {
+                    crate::tr!("Activer ▾", "Switch on ▾")
+                };
+                let btn = button(ui, label, t, l).on_hover_text(crate::tr!(
+                    "Activer ou désactiver ce skill pour tous les projets, ou pour un seul projet.",
+                    "Switch this skill on or off for all projects, or for one project only."
+                ));
+                if let Some(s) = switch_menu(&btn, spots, &projects, t) {
+                    switch = Some((i, s.0, s.1));
+                }
+                if new_version {
+                    let r = ui.add_enabled_ui(!busy, |ui| {
+                        button(ui, crate::tr!("Mettre à jour…", "Update…"), t, l)
+                    });
+                    if r.inner
+                        .on_hover_text(crate::tr!(
+                            "Récupère la nouvelle version et la scanne, puis montre ce qui change. La copie d'Orchestra n'est remplacée que si vous cliquez « Mettre à jour ».",
+                            "Fetches the new version and scans it, then shows what changes. Orchestra's copy is only replaced if you click « Update »."
+                        ))
+                        .clicked()
+                        && !busy
+                    {
+                        update = Some(i);
+                    }
+                }
+                let r = ui.add_enabled_ui(!busy, |ui| {
+                    button(ui, crate::tr!("Retirer…", "Remove…"), t, l)
+                });
+                if r.inner
+                    .on_hover_text(crate::tr!(
+                        "Retire ce skill de toutes les IA, pour tous les projets et dans chaque projet, puis supprime sa copie d'Orchestra. Demande confirmation.",
+                        "Removes this skill from every AI, for all projects and in each project, then deletes Orchestra's copy. Asks for confirmation."
+                    ))
+                    .clicked()
+                    && !busy
+                {
+                    remove_asked = Some(i);
+                }
+                ui.add_space(10.0);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                    added_skill_status(
+                        ui,
+                        a,
+                        spots,
+                        &projects,
+                        self.skill_add.updates.get(&a.dir),
+                        uses,
+                        t,
+                    )
+                });
+            });
+            // « Utilisable en session autonome »: off by default, its tools shown before.
+            if let Some(on) = autonomous_toggle(
+                ui,
+                a,
+                busy,
+                self.skill_add.autonomous_ask.as_ref().is_some_and(|x| x.0 == a.dir),
+                t,
+            ) {
+                autonomous = Some((i, on));
+            }
+            if let Some((dir, contents)) = &self.skill_add.autonomous_ask
+                && *dir == a.dir
+            {
+                let (yes, no) = autonomous_confirmation(ui, &a.fetched.name, contents, t, l);
+                autonomous_yes |= yes;
+                autonomous_no |= no;
+            }
+            if self.skill_add.confirm.as_ref().map(|c| &c.0) == Some(&a.dir)
+                && let Some(r) = &a.fetched.scan
+            {
+                let (yes, no) = danger_confirmation(ui, &a.fetched.name, r, t, l);
+                confirmed |= yes;
+                cancel |= no;
+            }
+            if self.skill_add.remove.as_ref() == Some(&a.dir) {
+                // The AIs it is switched on for, for all projects or in a project.
+                let mut all: Spots = spots.clone();
+                for (_, _, s) in &projects {
+                    all.extend(s.iter().cloned());
+                }
+                let agents = agents_at(&all, crate::skills::link::Spot::On);
+                let (yes, no) = removal_confirmation(ui, &a.fetched.name, &agents, t, l);
+                remove_now |= yes;
+                remove_cancel |= no;
+            }
+            if let Some((dir, ok, note)) = &self.skill_add.switch_note
+                && *dir == a.dir
+            {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(note)
+                            .size(super::style::SMALL)
+                            .color(if *ok { t.secondary } else { super::style::RED }),
+                    )
+                    .wrap(),
+                );
+            }
+            // Its new version, fetched and scanned, shown under it before it replaces it.
+            let here = AddFrom::Update(a.dir.clone());
+            self.skill_add_status(ui, t, l, &here);
+        }
+        if let Some(a) = update.and_then(|i| self.skill_add.added.get(i).cloned()) {
+            self.skill_add.start(AddFrom::Update(a.dir.clone()));
+            let (done, c) = (self.skill_add.done.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let got = crate::skills::update::preview(
+                    &a.fetched,
+                    &crate::skills::github::store_dir(),
+                );
+                *done.lock_or_recover() = Some(got);
+                c.request_repaint();
+            });
+        }
+        if cancel {
+            self.skill_add.confirm = None;
+        }
+        if remove_cancel {
+            self.skill_add.remove = None;
+        }
+        if let Some(i) = remove_asked
+            && let Some(a) = self.skill_add.added.get(i)
+        {
+            self.skill_add.remove = Some(a.dir.clone());
+            self.skill_add.confirm = None;
+            self.skill_add.switch_note = None;
+        }
+        if remove_now && let Some(dir) = self.skill_add.remove.take() {
+            self.remove_skill(&dir);
+            return;
+        }
+        if autonomous_no {
+            self.skill_add.autonomous_ask = None;
+        }
+        if autonomous_yes && let Some((dir, _)) = self.skill_add.autonomous_ask.take() {
+            self.set_autonomous(&dir, true);
+        } else if let Some((i, on)) = autonomous
+            && let Some(a) = self.skill_add.added.get(i)
+        {
+            let dir = a.dir.clone();
+            let asked = self.skill_add.autonomous_ask.as_ref().is_some_and(|x| x.0 == dir);
+            if on {
+                // Its tools and what it runs, read now, shown before it is validated.
+                self.skill_add.autonomous_ask =
+                    Some((dir.clone(), crate::skills::preview::read(&dir)));
+                self.skill_add.switch_note = None;
+            } else if asked {
+                self.skill_add.autonomous_ask = None;
+            } else {
+                self.set_autonomous(&dir, false);
+            }
+        }
+        if confirmed
+            && let Some((dir, project)) = self.skill_add.confirm.take()
+            && let Some(i) = self.skill_add.added.iter().position(|a| a.dir == dir)
+        {
+            self.switch_skill(i, project, true, true);
+        } else if let Some((i, project, on)) = switch {
+            self.switch_skill(i, project, on, false);
+        }
+    }
+
+    /// Switches the skill `i` of Orchestra on (`on`) or off for all the AIs, for all projects
+    /// (`project` None) or for the project of that id only; `confirmed`: the person accepted
+    /// the danger its scan found. A danger not confirmed yet asks first.
+    fn switch_skill(&mut self, i: usize, project: Option<String>, on: bool, confirmed: bool) {
+        use crate::skills::link::{self, Refused};
+        let Some(a) = self.skill_add.added.get(i).cloned() else {
+            return;
+        };
+        let folder = match &project {
+            None => None,
+            Some(id) => {
+                let Some(p) = self.skill_add.projects.iter().find(|p| p.id == *id) else {
+                    return;
+                };
+                Some((p.folder.clone(), p.title.clone()))
+            }
+        };
+        let roots = match &folder {
+            None => link::user_roots(),
+            Some((f, _)) => link::project_roots(f),
+        };
+        let name = &a.fetched.name;
+        self.skill_add.confirm = None;
+        let note = if !on {
+            match link::switch_off(&a.dir, &roots) {
+                Ok(()) => {
+                    self.skill_add.respot(&a.dir);
+                    (
+                        true,
+                        self.switched_off_note(&a.dir, name, folder.as_ref().map(|f| f.1.as_str())),
+                    )
+                }
+                Err(e) => (false, e),
+            }
+        } else {
+            let report = a.fetched.scan.as_ref();
+            let got = match &folder {
+                None => link::switch_on(&a.dir, report, confirmed, &roots),
+                Some((f, _)) => link::switch_on_in_project(&a.dir, report, confirmed, f),
+            };
+            match got {
+                Ok(spots) => {
+                    let agents = agents_at(&spots, link::Spot::On);
+                    let note = match &folder {
+                        None => crate::trf!(
+                            "« {name} » est activé pour tous les projets : {agents} le liront à leur prochaine session.",
+                            "« {name} » is switched on for all projects: {agents} read it from their next session."
+                        ),
+                        Some((_, title)) => crate::trf!(
+                            "« {name} » est activé pour le projet « {title} » seulement : {agents} le liront à leur prochaine session dans ce projet. Git ignore ses liens.",
+                            "« {name} » is switched on for the project « {title} » only: {agents} read it from their next session in this project. Git ignores its links."
+                        ),
+                    };
+                    (true, note)
+                }
+                Err(Refused::Danger) => {
+                    self.skill_add.confirm = Some((a.dir.clone(), project));
+                    self.skill_add.switch_note = None;
+                    return;
+                }
+                Err(why) => {
+                    if matches!(why, Refused::NotScanned | Refused::Changed) {
+                        // Listing the skills again scans it again.
+                        self.skills_seen = None;
+                    }
+                    (false, refused_note(name, &why))
+                }
+            }
+        };
+        self.skill_add.switch_note = Some((a.dir.clone(), note.0, note.1));
+        self.skill_add.respot(&a.dir);
+    }
+
+    /// Makes the skill of Orchestra in `dir` usable in autonomous sessions (`on`, after its
+    /// confirmation) or not, then lists the skills again.
+    fn set_autonomous(&mut self, dir: &std::path::Path, on: bool) {
+        use crate::skills::autonomous::{self, Refused};
+        let name = self
+            .skill_add
+            .added
+            .iter()
+            .find(|a| a.dir == dir)
+            .map(|a| a.fetched.name.clone())
+            .unwrap_or_default();
+        let note = match autonomous::set(dir, on) {
+            Ok(()) if on => (
+                true,
+                crate::trf!(
+                    "« {name} » est utilisable dans les sessions autonomes : elles le chargeront avec use_skill à partir de leur prochain lancement. Une nouvelle version, ou un fichier modifié, devra être validé de nouveau.",
+                    "« {name} » is usable in autonomous sessions: they load it with use_skill from their next start. A new version, or a file changed, will have to be validated again."
+                ),
+            ),
+            Ok(()) => (
+                true,
+                crate::trf!(
+                    "« {name} » n'est plus proposé aux sessions autonomes, à partir de leur prochain lancement.",
+                    "« {name} » is no longer offered to autonomous sessions, from their next start."
+                ),
+            ),
+            Err(Refused::Danger) => (
+                false,
+                crate::trf!(
+                    "« {name} » ne peut pas servir dans les sessions autonomes : le scan de sécurité y a trouvé un danger.",
+                    "« {name} » can't be used in autonomous sessions: the security scan found a danger in it."
+                ),
+            ),
+            Err(Refused::NotScanned | Refused::Changed) => (
+                false,
+                crate::trf!(
+                    "Les fichiers de « {name} » ont changé depuis son scan : il vient d'être scanné de nouveau, vérifiez-le puis cochez encore.",
+                    "The files of « {name} » changed since its scan: it was just scanned again, check it then tick again."
+                ),
+            ),
+            Err(Refused::Io(e)) => (false, e),
+        };
+        self.skill_add.switch_note = Some((dir.to_path_buf(), note.0, note.1));
+        // Listing them again reads the validation (and scans again what changed).
+        let store = crate::skills::github::store_dir();
+        self.skill_add.added = crate::skills::github::added(&store);
+    }
+
+    /// Removes the skill of Orchestra in `dir`: from every AI, for all projects and in each
+    /// project's folder, then its copy (`link::uninstall`); the list is read again.
+    fn remove_skill(&mut self, dir: &std::path::Path) {
+        use crate::skills::link;
+        let Some(a) = self.skill_add.added.iter().find(|a| a.dir == dir).cloned() else {
+            return;
+        };
+        let mut roots = link::user_roots();
+        for p in &self.skill_add.projects {
+            roots.extend(link::project_roots(&p.folder));
+        }
+        let store = crate::skills::github::store_dir();
+        let name = &a.fetched.name;
+        let note = match link::uninstall(&store, dir, &roots) {
+            Ok(agents) if agents.is_empty() => (
+                true,
+                crate::trf!(
+                    "« {name} » est retiré d'Orchestra : sa copie est supprimée.",
+                    "« {name} » is removed from Orchestra: its copy is deleted."
+                ),
+            ),
+            Ok(agents) => {
+                let agents = agents.iter().map(|a| a.label()).collect::<Vec<_>>().join(", ");
+                (
+                    true,
+                    crate::trf!(
+                        "« {name} » est retiré d'Orchestra et de {agents}, pour tous les projets et dans chaque projet : sa copie est supprimée.",
+                        "« {name} » is removed from Orchestra and from {agents}, for all projects and in each project: its copy is deleted."
+                    ),
+                )
+            }
+            Err(e) => (
+                false,
+                crate::trf!(
+                    "« {name} » n'est pas retiré : {e}",
+                    "« {name} » isn't removed: {e}"
+                ),
+            ),
+        };
+        // Its new version, shown and not installed, goes with it.
+        if self.skill_add.from == AddFrom::Update(dir.to_path_buf()) && !self.skill_add.busy {
+            self.skill_add.pending = None;
+            self.skill_add.note = None;
+        }
+        self.skill_add.updates.remove(dir);
+        self.skill_add.removed_note = Some(note);
+        self.skill_add.added = crate::skills::github::added(&store);
+        self.skill_add.refresh_spots(&store);
+        // The AIs' list no longer shows its links.
+        self.skills_seen = None;
+    }
+
+    /// Once the skill `name` (in `dir`) is switched off for all projects (`project` None) or
+    /// for the project titled `project`: what it means, and where it stays switched on.
+    fn switched_off_note(
+        &self,
+        dir: &std::path::Path,
+        name: &str,
+        project: Option<&str>,
+    ) -> String {
+        let global = self.skill_add.spots.get(dir).is_some_and(|s| any_on(s));
+        let still: Vec<String> = self
+            .skill_add
+            .project_spots
+            .get(dir)
+            .map(|ps| {
+                ps.iter()
+                    .filter(|(_, s)| any_on(s))
+                    .map(|(id, _)| format!("« {} »", self.skill_add.project_title(id)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        switched_off_sentence(name, project, global, &still)
     }
 
     /// Under the control that started it: « Fetching the skill… » while an addition runs, then
@@ -2634,6 +4087,23 @@ impl NotesApp {
             ui.label(
                 RichText::new(if self.skill_add.from == AddFrom::Folder {
                     crate::tr!("Copie du skill…", "Copying the skill…")
+                } else if matches!(self.skill_add.from, AddFrom::Update(_)) {
+                    crate::tr!(
+                        "Récupération et scan de la nouvelle version…",
+                        "Fetching and scanning the new version…"
+                    )
+                } else if let AddFrom::Pack(id) = self.skill_add.from
+                    && crate::skills::packs::SELECTION.iter().any(|p| p.id == id)
+                {
+                    crate::tr!(
+                        "Récupération et scan depuis GitHub…",
+                        "Fetching and scanning from GitHub…"
+                    )
+                } else if matches!(self.skill_add.from, AddFrom::Pack(_)) {
+                    crate::tr!(
+                        "Récupération et scan des skills du pack…",
+                        "Fetching and scanning the pack's skills…"
+                    )
                 } else {
                     crate::tr!("Récupération du skill…", "Fetching the skill…")
                 })
@@ -2661,6 +4131,7 @@ impl NotesApp {
         } else {
             n.min(SKILLS_SHOWN)
         };
+        let updating = matches!(self.skill_add.from, AddFrom::Update(_));
         let mut toggle: Option<usize> = None;
         let (mut install, mut cancel, mut all) = (false, false, false);
         let small = |text: String, color: Color32| {
@@ -2675,7 +4146,13 @@ impl NotesApp {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.label(
-                    RichText::new(if n == 1 {
+                    RichText::new(if updating {
+                        crate::tr!(
+                            "Nouvelle version à vérifier avant la mise à jour",
+                            "New version to check before updating"
+                        )
+                        .to_string()
+                    } else if n == 1 {
                         crate::tr!(
                             "À vérifier avant de l'ajouter",
                             "To check before adding it"
@@ -2690,6 +4167,18 @@ impl NotesApp {
                     .font(semibold(super::style::SMALL))
                     .color(t.secondary),
                 );
+                if !pending.missing.is_empty() {
+                    let names: Vec<String> =
+                        pending.missing.iter().map(|m| format!("« {m} »")).collect();
+                    ui.add(small(
+                        crate::trf!(
+                            "Introuvable dans son dépôt, laissé de côté : {}",
+                            "Not found in its repository, left out: {}",
+                            joined(&names, 6)
+                        ),
+                        super::style::ORANGE,
+                    ));
+                }
                 for (i, s) in pending.skills.iter().enumerate().take(shown) {
                     ui.add_space(if i == 0 { 6.0 } else { 14.0 });
                     ui.horizontal_wrapped(|ui| {
@@ -2705,6 +4194,45 @@ impl NotesApp {
                         )
                         .on_hover_text(s.fetched.url());
                     });
+                    if let Some(line) = replaces_line(&s.fetched, &s.replaces) {
+                        ui.add(small(line, t.secondary));
+                    }
+                    // What changes from the copy it replaces: its files, then the scan.
+                    if let Some((_, old)) = s.replaces.first() {
+                        ui.label(
+                            RichText::new(if s.changes.is_empty() {
+                                crate::tr!(
+                                    "Mêmes fichiers que sa copie",
+                                    "Same files as its copy"
+                                )
+                                .to_string()
+                            } else {
+                                crate::trf!(
+                                    "Changements depuis sa copie : {} fichier(s)",
+                                    "Changes since its copy: {} file(s)",
+                                    s.changes.len()
+                                )
+                            })
+                            .font(semibold(super::style::SMALL))
+                            .color(t.secondary),
+                        );
+                        for line in change_lines(&s.changes, 12) {
+                            ui.horizontal(|ui| {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new(line)
+                                        .font(FontId::monospace(super::style::SMALL))
+                                        .color(t.text),
+                                );
+                            });
+                        }
+                        if let Some(r) = &s.fetched.scan {
+                            for (danger, line) in update_scan_lines(old.scan.as_ref(), r, 8) {
+                                let color = if danger { super::style::RED } else { t.secondary };
+                                ui.add(small(line, color));
+                            }
+                        }
+                    }
                     if s.description.trim().is_empty() {
                         ui.add(small(
                             crate::tr!("Sans description.", "No description.").into(),
@@ -2798,10 +4326,17 @@ impl NotesApp {
                         }
                         if r.verdict() == crate::skills::scan::Verdict::Danger {
                             ui.add(small(
-                                crate::tr!(
-                                    "Vous pouvez l'ajouter pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
-                                    "You can add it to look at it closely, but it can only be switched on once you confirm."
-                                )
+                                if updating {
+                                    crate::tr!(
+                                        "Vous pouvez le mettre à jour pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
+                                        "You can update it to look at it closely, but it can only be switched on once you confirm."
+                                    )
+                                } else {
+                                    crate::tr!(
+                                        "Vous pouvez l'ajouter pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
+                                        "You can add it to look at it closely, but it can only be switched on once you confirm."
+                                    )
+                                }
                                 .into(),
                                 super::style::RED,
                             ));
@@ -2815,16 +4350,25 @@ impl NotesApp {
                 }
                 ui.add_space(10.0);
                 ui.add(small(
-                    crate::tr!(
-                        "Le scan lit ses fichiers sans rien exécuter : il repère des signes connus, il ne prouve pas qu'un skill est sûr. Rien n'est ajouté tant que vous ne cliquez pas « Ajouter ». Une fois ajouté, il n'est encore lu par aucune IA tant qu'il n'est pas activé.",
-                        "The scan reads its files without running anything: it spots known signs, it doesn't prove a skill is safe. Nothing is added until you click « Add ». Once added, no AI reads it until it is switched on."
-                    )
+                    if updating {
+                        crate::tr!(
+                            "Le scan lit ses fichiers sans rien exécuter : il repère des signes connus, il ne prouve pas qu'un skill est sûr. La copie d'Orchestra n'est remplacée que si vous cliquez « Mettre à jour ». Si elle est activée, la nouvelle version le reste, sauf si le scan y trouve un danger : il faudra alors la réactiver.",
+                            "The scan reads its files without running anything: it spots known signs, it doesn't prove a skill is safe. Orchestra's copy is only replaced if you click « Update ». If it is switched on, the new version stays switched on, unless the scan finds a danger in it: you'll then have to switch it on again."
+                        )
+                    } else {
+                        crate::tr!(
+                            "Le scan lit ses fichiers sans rien exécuter : il repère des signes connus, il ne prouve pas qu'un skill est sûr. Rien n'est ajouté tant que vous ne cliquez pas « Ajouter ». Une fois ajouté, il n'est encore lu par aucune IA tant qu'il n'est pas activé.",
+                            "The scan reads its files without running anything: it spots known signs, it doesn't prove a skill is safe. Nothing is added until you click « Add ». Once added, no AI reads it until it is switched on."
+                        )
+                    }
                     .into(),
                     t.tertiary,
                 ));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    let label = if n == 1 {
+                    let label = if updating {
+                        crate::tr!("Mettre à jour", "Update").to_string()
+                    } else if n == 1 {
                         crate::tr!("Ajouter", "Add").to_string()
                     } else {
                         crate::trf!("Ajouter les {n} skills", "Add the {n} skills")
@@ -2844,17 +4388,240 @@ impl NotesApp {
         if cancel {
             self.skill_add.pending = None;
         } else if install && let Some(pending) = self.skill_add.pending.take() {
+            // The copies each skill replaces, by folder: their switch goes to the new one.
+            let replaced: Vec<Vec<String>> = pending
+                .skills
+                .iter()
+                .map(|s| s.replaces.iter().map(|(f, _)| f.clone()).collect())
+                .collect();
+            // The copies replaced, for the sentence once updated.
+            let before: Vec<Option<crate::skills::github::Fetched>> = pending
+                .skills
+                .iter()
+                .map(|s| s.replaces.first().map(|(_, f)| f.clone()))
+                .collect();
             self.skill_add.note = Some(match pending.install() {
                 Ok(added) => {
                     if self.skill_add.from == AddFrom::Github {
                         self.skill_add.url.clear();
                     }
-                    (true, skills_added_note(&added))
+                    // Up to date now: no « new version » left on them, and the sentence goes
+                    // under the new copy (renamed at its origin, it has another folder).
+                    let store = crate::skills::github::store_dir();
+                    for (a, old) in added.iter().zip(&replaced) {
+                        self.skill_add.updates.remove(&a.dir);
+                        for f in old {
+                            self.skill_add.updates.remove(&store.join(f));
+                        }
+                    }
+                    if updating && let Some(a) = added.first() {
+                        self.skill_add.from = AddFrom::Update(a.dir.clone());
+                    }
+                    use crate::skills::link;
+                    let (store, roots) = (crate::skills::github::store_dir(), link::user_roots());
+                    // For all projects and in each project, each on its own: (switched on
+                    // somewhere, and still switched on everywhere it was).
+                    let carried: Vec<(bool, bool)> = added
+                        .iter()
+                        .zip(&replaced)
+                        .map(|(a, old)| {
+                            let report = a.fetched.scan.as_ref();
+                            let mut all =
+                                vec![link::carry_over(&store, old, &a.dir, report, &roots)];
+                            for p in &self.skill_add.projects {
+                                all.push(link::carry_over_in_project(
+                                    &store, old, &a.dir, report, &p.folder,
+                                ));
+                            }
+                            let was = all.iter().any(|c| c.0);
+                            (was, was && all.iter().all(|c| c.0 == c.1))
+                        })
+                        .collect();
+                    if updating {
+                        (true, skills_updated_note(&added, &before, &carried))
+                    } else {
+                        (true, skills_added_carried_note(&added, &carried))
+                    }
                 }
                 Err(e) => (false, e),
             });
             // Read the folders again at once, to list what was just added.
             self.skills_seen = None;
+        }
+    }
+
+    /// Settings › AI › Skills: the packs of skills (`skills::packs`), each with what it brings,
+    /// the template it comes with, its skills (✓: already in Orchestra) and « Voir et
+    /// ajouter… », which fetches those not in Orchestra yet, to be shown and scanned like any
+    /// addition before they are added together.
+    fn skill_packs(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        use crate::skills::packs::PACKS;
+        ui.add_space(8.0);
+        let head = ui.label(
+            RichText::new(crate::tr!("Packs de skills", "Packs of skills"))
+                .font(semibold(super::style::BODY))
+                .color(t.text),
+        );
+        if std::mem::take(&mut self.skill_add.reveal_packs) {
+            head.scroll_to_me(Some(egui::Align::TOP));
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Quelques skills publics pour commencer, selon le genre de projet. Rien n'est récupéré avant votre clic : vous voyez ensuite leurs fichiers et leur scan avant de les ajouter, et chacun s'active à part.",
+                    "A few public skills to start with, by kind of project. Nothing is fetched before you click: you then see their files and their scan before adding them, and each one is switched on on its own."
+                ))
+                .size(super::style::SMALL)
+                .color(t.tertiary),
+            )
+            .wrap(),
+        );
+        self.skill_pack_rows(ui, t, l, &PACKS);
+    }
+
+    /// Settings › AI › Skills: the catalog's selection (`skills::packs::SELECTION`), a few
+    /// well-known skills listed above the skills.sh search, each fetched, shown and scanned
+    /// like a pack's skills on a click.
+    fn skill_selection(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(crate::tr!("Sélection du catalogue", "The catalog's selection"))
+                .font(semibold(super::style::BODY))
+                .color(t.text),
+        );
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Des skills connus, prêts à ajouter. Comme pour les packs, rien n'est récupéré avant votre clic : vous voyez leurs fichiers et leur scan avant de les ajouter, et chacun s'active à part.",
+                    "Well-known skills, ready to add. As with the packs, nothing is fetched before you click: you see their files and their scan before adding them, and each one is switched on on its own."
+                ))
+                .size(super::style::SMALL)
+                .color(t.tertiary),
+            )
+            .wrap(),
+        );
+        self.skill_pack_rows(ui, t, l, &crate::skills::packs::SELECTION);
+    }
+
+    /// One row per pack of `packs`: what it brings, its template, its skills (✓: already in
+    /// Orchestra), its repositories and « Voir et ajouter… ».
+    fn skill_pack_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &Tone,
+        l: &Look,
+        packs: &'static [crate::skills::packs::Pack],
+    ) {
+        use crate::skills::packs::{Pack, PackSkill};
+        let mut go: Option<(&'static str, Vec<PackSkill>)> = None;
+        for pack in packs {
+            let added = &self.skill_add.added;
+            let to_add = pack.to_add(added);
+            let names: Vec<String> = pack
+                .skills
+                .iter()
+                .map(|s| {
+                    if s.is_in(added) {
+                        format!("{} ✓", s.name())
+                    } else {
+                        s.name().to_string()
+                    }
+                })
+                .collect();
+            let mut repos: Vec<&str> = pack.skills.iter().map(|s| s.repo).collect();
+            repos.sort_unstable();
+            repos.dedup();
+            let with = match pack.templates.first() {
+                Some(tpl) => crate::trf!(
+                    " Proposé avec le modèle de projet « {} ».",
+                    " Suggested with the « {} » project template.",
+                    tpl.label()
+                ),
+                None => String::new(),
+            };
+            let desc = format!(
+                "{}{with}\n{} · {}",
+                pack.description(),
+                names.join(", "),
+                repos.join(", ")
+            );
+            let title = if pack.skills.len() == 1 {
+                pack.label().to_string()
+            } else {
+                crate::trf!(
+                    "{} ({} skills)",
+                    "{} ({} skills)",
+                    pack.label(),
+                    pack.skills.len()
+                )
+            };
+            let installing = self.skill_add.busy && self.skill_add.from == AddFrom::Pack(pack.id);
+            row(ui, &title, &desc, t, |ui| {
+                if installing {
+                    ui.add(egui::Spinner::new().size(16.0));
+                } else if to_add.is_empty() {
+                    ui.label(
+                        RichText::new(crate::tr!("Ajouté ✓", "Added ✓"))
+                            .size(super::style::SMALL)
+                            .color(t.tertiary),
+                    );
+                } else {
+                    let free = !self.skill_add.busy;
+                    let label = if to_add.len() == pack.skills.len() {
+                        crate::tr!("Voir et ajouter…", "See and add…").to_string()
+                    } else {
+                        crate::trf!(
+                            "Voir et ajouter les {} autres…",
+                            "See and add the {} others…",
+                            to_add.len()
+                        )
+                    };
+                    let r = ui.add_enabled_ui(free, |ui| button(ui, &label, t, l));
+                    if r.inner.clicked() && free {
+                        go = Some((pack.id, to_add.clone()));
+                    }
+                }
+            });
+            for s in pack.skills {
+                if let Some(other) = s.taken_by(added) {
+                    let text = if pack.in_selection() {
+                        crate::trf!(
+                            "« {} » : un autre skill de ce nom est déjà dans Orchestra ({}), celui de la sélection est laissé de côté.",
+                            "« {} »: another skill of that name is already in Orchestra ({}), the selection's one is left out.",
+                            s.name(),
+                            other.fetched.url()
+                        )
+                    } else {
+                        crate::trf!(
+                            "« {} » : un autre skill de ce nom est déjà dans Orchestra ({}), celui du pack est laissé de côté.",
+                            "« {} »: another skill of that name is already in Orchestra ({}), the pack's one is left out.",
+                            s.name(),
+                            other.fetched.url()
+                        )
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(text)
+                            .size(super::style::SMALL)
+                            .color(t.tertiary),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
+            self.skill_add_status(ui, t, l, &AddFrom::Pack(pack.id));
+        }
+        if let Some((id, skills)) = go {
+            self.skill_add.start(AddFrom::Pack(id));
+            let (done, c) = (self.skill_add.done.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let got = crate::skills::github::preview_folders(
+                    &Pack::wanted(&skills),
+                    &crate::skills::github::store_dir(),
+                );
+                *done.lock_or_recover() = Some(got);
+                c.request_repaint();
+            });
         }
     }
 
@@ -3846,6 +5613,40 @@ impl NotesApp {
 }
 
 #[cfg(test)]
+mod skill_uses_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// Settings › AI › Skills: a skill's uses are written under it, and pointing at them
+    /// says where they were counted.
+    #[test]
+    fn a_skills_uses_are_shown_and_explained() {
+        let mut h = Harness::builder().with_size([700.0, 300.0]).build_ui_state(
+            |ui, draw: &mut bool| {
+                if !*draw {
+                    return;
+                }
+                let t = tone(ui.visuals().dark_mode);
+                skill_uses_label(ui, 3, true, &t);
+                skill_uses_label(ui, 0, false, &t);
+            },
+            false,
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        *h.state_mut() = true;
+        h.run();
+        h.get_by_label(&skill_uses_line(0));
+        h.get_by_label(&skill_uses_line(3)).hover();
+        h.run();
+        let said = crate::tr!("les sessions de ce projet", "this project's sessions");
+        assert!(h.query_by_label_contains(said).is_some());
+    }
+}
+
+#[cfg(test)]
 mod danger_zone_tests {
     use super::*;
     use egui_kittest::Harness;
@@ -3919,6 +5720,14 @@ mod danger_zone_tests {
         let (back, stay) = (unplug_consequences(true), unplug_consequences(false));
         assert_eq!(back[..3], stay[..3]);
         assert_ne!(back[3], stay[3]);
+    }
+
+    #[test]
+    fn removing_a_skill_says_which_ais_lose_it() {
+        let on = removal_sentence("pdf", "Claude Code, Codex");
+        assert!(on.contains("(Claude Code, Codex)") && on.contains("dans chaque projet"));
+        let off = removal_sentence("pdf", "");
+        assert!(off.contains("aucune IA") && !off.contains("()"));
     }
 
     #[test]
@@ -4037,6 +5846,24 @@ mod skills_tests {
         }
     }
 
+    /// Settings › AI › Skills: each skill says how many times it was used in the sessions.
+    #[test]
+    fn skill_uses_are_written_out() {
+        let said = [0, 1, 12].map(super::skill_uses_line);
+        if !crate::i18n::en() {
+            assert_eq!(
+                said,
+                [
+                    "pas utilisé en 60 jours",
+                    "utilisé 1 fois en 60 jours",
+                    "utilisé 12 fois en 60 jours"
+                ]
+            );
+        } else {
+            assert_eq!(said, ["not used in 60 days", "used once in 60 days", "used 12 times in 60 days"]);
+        }
+    }
+
     /// Settings › AI › Skills: one group for all projects, then one per project, each with
     /// its skills; the AIs that read a skill are written next to it.
     #[test]
@@ -4075,6 +5902,7 @@ mod skills_tests {
                 added_at: 0,
                 folder: String::new(),
                 scan: None,
+                autonomous: None,
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
@@ -4085,7 +5913,7 @@ mod skills_tests {
         let two = super::skills_added_note(&[added("pdf"), added("notes")]);
         assert!(two.contains("2 ") && two.contains("« notes »"));
         assert!(super::skills_added_note(&[]).is_empty());
-        assert!(super::skill_fetched_where(&added("pdf")).starts_with("acme/skills @ 0123456 · "));
+        assert_eq!(super::skill_fetched_where(&added("pdf")), "acme/skills @ 0123456");
 
         // Copied from a folder of this computer: the folder chosen, and that it is a copy.
         let local = |folder: &str, name: &str| Added {
@@ -4098,6 +5926,7 @@ mod skills_tests {
                 added_at: 0,
                 folder: folder.into(),
                 scan: None,
+                autonomous: None,
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
@@ -4117,14 +5946,77 @@ mod skills_tests {
         );
         assert_eq!(
             super::skill_fetched_where(&local("/opt/skills/pdf", "pdf")),
-            "copie de /opt/skills/pdf · pas encore activé"
+            "copie de /opt/skills/pdf"
         );
         let long =
             super::skill_fetched_where(&local(&format!("/opt/{}/pdf", "x".repeat(80)), "pdf"));
         assert!(
-            long.starts_with("copie de …") && long.contains("xxx/pdf · "),
+            long.starts_with("copie de …") && long.ends_with("xxx/pdf"),
             "{long}"
         );
+    }
+
+    /// A skill of Orchestra says for which AIs it is switched on, and which AIs already have
+    /// another skill of its name.
+    #[test]
+    fn a_skill_says_which_ais_it_is_switched_on_for() {
+        use crate::skills::link::{Refused, Spot, roots};
+        let rs = roots(std::path::Path::new("/h"), &|_| None);
+        let at = |s: [Spot; 3]| -> Vec<_> { rs.iter().cloned().zip(s).collect() };
+        let (on, line, taken) = super::switch_status("pdf", None, &at([Spot::Off; 3]));
+        assert!(!on && line == "pas encore activé" && taken.is_none());
+        let (on, line, taken) =
+            super::switch_status("pdf", None, &at([Spot::On, Spot::On, Spot::Taken]));
+        assert!(on);
+        assert_eq!(line, "tous les projets · Claude Code, Codex, Gemini");
+        assert_eq!(taken.unwrap(), "Copilot : déjà un autre « pdf »");
+        // For one project only.
+        let ps = crate::skills::link::project_roots(std::path::Path::new("/p"));
+        let at = |s: [Spot; 3]| -> Vec<_> { ps.iter().cloned().zip(s).collect() };
+        let (on, line, taken) =
+            super::switch_status("pdf", Some("Site"), &at([Spot::On, Spot::On, Spot::Taken]));
+        assert!(on);
+        assert_eq!(line, "projet « Site » · Claude Code, Codex, Gemini");
+        assert_eq!(
+            taken.unwrap(),
+            "projet « Site », Copilot : déjà un autre « pdf »"
+        );
+        // Switched off somewhere, it says where it stays switched on.
+        use super::switched_off_sentence as off;
+        assert!(off("pdf", None, false, &[]).contains("ne le liront plus"));
+        assert!(
+            off("pdf", None, false, &["« Site »".into()])
+                .contains("reste activé pour le projet « Site »")
+        );
+        assert!(off("pdf", Some("Site"), true, &[]).contains("les IA le lisent encore"));
+        assert!(off("pdf", Some("Site"), false, &[]).contains("ne l'y liront plus"));
+        assert!(super::refused_note("pdf", &Refused::Nowhere(String::new()))
+            .contains("aucune IA"));
+        assert!(super::refused_note("pdf", &Refused::Changed).contains("ont changé"));
+
+        // A skill replacing a switched-on copy says whether it stays switched on.
+        use crate::skills::github::{Added, Fetched};
+        let added = Added {
+            fetched: Fetched {
+                name: "pdf".into(),
+                repo: "acme/skills".into(),
+                path: String::new(),
+                commit: "0123456789".into(),
+                reference: String::new(),
+                added_at: 0,
+                folder: String::new(),
+                scan: None,
+                autonomous: None,
+            },
+            description: String::new(),
+            dir: std::path::PathBuf::new(),
+        };
+        let plain = super::skills_added_carried_note(&[added.clone()], &[(false, false)]);
+        assert!(plain.ends_with("Il n'est encore lu par aucune IA."), "{plain}");
+        let kept = super::skills_added_carried_note(&[added.clone()], &[(true, true)]);
+        assert!(!kept.contains("aucune IA") && kept.ends_with("il reste activé."), "{kept}");
+        let off = super::skills_added_carried_note(&[added], &[(true, false)]);
+        assert!(off.contains("Il n'est encore lu par aucune IA.") && off.contains("désactivé"));
     }
 
     /// Before a skill is added: what it can run, one line per kind, and its files' tags.
@@ -4163,6 +6055,7 @@ mod skills_tests {
         assert_eq!(runs.len(), 5);
         assert!(runs[1].0.contains("chargé") && runs[1].1 == "date");
         assert_eq!(runs[2].1, "Bash(git:*)");
+        assert!(runs[2].0.contains("seulement si vous validez le skill"), "{}", runs[2].0);
         assert!(runs[3].1.ends_with("c9 et 2 autres"), "{}", runs[3].1);
         assert!(super::skill_runs(&Contents::default()).is_empty());
 
@@ -4222,5 +6115,152 @@ mod skills_tests {
     fn a_long_description_is_cut_on_one_line() {
         assert_eq!(super::cut_chars("Lit\n  et écrit", 50), "Lit et écrit");
         assert_eq!(super::cut_chars("abcdef ghij", 7), "abcdef…");
+    }
+
+    /// Before it is added, a skill already in Orchestra says which copy it replaces, by name
+    /// when it was renamed at its origin.
+    #[test]
+    fn the_copy_a_skill_replaces_is_named() {
+        use crate::skills::github::Fetched;
+        let f = |name: &str, commit: &str| Fetched {
+            name: name.into(),
+            repo: "acme/skills".into(),
+            path: "skills/pdf".into(),
+            commit: commit.repeat(40),
+            reference: String::new(),
+            added_at: 0,
+            folder: String::new(),
+            scan: None,
+            autonomous: None,
+        };
+        let new = f("pdf-tools", "b");
+        assert_eq!(super::replaces_line(&new, &[]), None);
+        assert_eq!(
+            super::replaces_line(&new, &[("pdf-tools".into(), f("pdf-tools", "a"))]).unwrap(),
+            "Remplace sa copie déjà dans Orchestra (acme/skills @ aaaaaaa · skills/pdf)."
+        );
+        assert_eq!(
+            super::replaces_line(&new, &[("pdf".into(), f("pdf", "a"))]).unwrap(),
+            "Remplace « pdf », sa copie déjà dans Orchestra sous un autre nom \
+             (acme/skills @ aaaaaaa · skills/pdf)."
+        );
+    }
+
+    /// A new version is said under the skill, then shown with its changes and what the new
+    /// scan finds, and once updated the commits are named.
+    #[test]
+    fn a_new_version_is_said_with_its_changes() {
+        use crate::skills::github::{Added, Fetched};
+        use crate::skills::scan::{Finding, Level, Report, Rule};
+        use crate::skills::update::{Change, ChangeKind, Status};
+        let f = |name: &str, commit: &str| Fetched {
+            name: name.into(),
+            repo: "acme/skills".into(),
+            path: "skills/pdf".into(),
+            commit: commit.repeat(40),
+            reference: String::new(),
+            added_at: 0,
+            folder: String::new(),
+            scan: None,
+            autonomous: None,
+        };
+        let old = f("pdf", "a");
+        assert_eq!(super::update_label(&Ok(Status::UpToDate), &old), None);
+        assert_eq!(super::update_label(&Ok(Status::Pinned), &old), None);
+        let (new, line, _) =
+            super::update_label(&Ok(Status::Commit("b".repeat(40))), &old).unwrap();
+        assert!(new);
+        assert_eq!(line, "nouvelle version : aaaaaaa → bbbbbbb");
+        let local = Fetched {
+            folder: "/x/pdf".into(),
+            ..old.clone()
+        };
+        let (_, line, _) = super::update_label(&Ok(Status::Folder(2)), &local).unwrap();
+        assert_eq!(
+            line,
+            "nouvelle version : 2 fichier(s) modifié(s) dans son dossier"
+        );
+        let (new, _, hover) = super::update_label(&Err("hors ligne".into()), &old).unwrap();
+        assert!(!new);
+        assert_eq!(hover, "hors ligne");
+
+        let change = |path: &str, kind, before, after| Change {
+            path: path.into(),
+            kind,
+            before,
+            after,
+        };
+        let lines = super::change_lines(
+            &[
+                change("a.md", ChangeKind::Added, 0, 10),
+                change("b.sh", ChangeKind::Modified, 10, 2048),
+                change("c.md", ChangeKind::Removed, 5, 0),
+            ],
+            2,
+        );
+        assert_eq!(
+            lines,
+            [
+                "+ a.md (ajouté, 10 octets)",
+                "~ b.sh (modifié, 10 octets → 2 Ko)",
+                "… et 1 autre(s)"
+            ]
+        );
+
+        let finding = |rule, level, file: &str| Finding {
+            rule,
+            level,
+            file: file.into(),
+            line: 1,
+            excerpt: String::new(),
+        };
+        let report = |findings| Report {
+            rules: crate::skills::scan::RULES,
+            at: 0,
+            fingerprint: String::new(),
+            findings,
+            more: 0,
+        };
+        let before = report(vec![finding(Rule::Network, Level::Review, "a.sh")]);
+        let same = super::update_scan_lines(Some(&before), &before, 8);
+        assert_eq!(
+            same,
+            [(
+                false,
+                "Le scan ne trouve rien de nouveau par rapport à sa copie.".into()
+            )]
+        );
+        let after = report(vec![finding(Rule::RemoteScript, Level::Danger, "b.sh")]);
+        let lines = super::update_scan_lines(Some(&before), &after, 8);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].0 && lines[0].1.contains("(1)"), "{:?}", lines[0]);
+        assert!(lines[1].0 && lines[1].1.contains("b.sh"));
+        assert_eq!(
+            lines[2],
+            (
+                false,
+                "1 point(s) relevé(s) dans sa copie ne le sont plus.".into()
+            )
+        );
+
+        let added = |name: &str, commit: &str| Added {
+            fetched: f(name, commit),
+            description: String::new(),
+            dir: std::path::PathBuf::from("/s").join(name),
+        };
+        assert_eq!(
+            super::skills_updated_note(&[added("pdf", "b")], &[Some(old.clone())], &[(true, true)]),
+            "« pdf » est mis à jour : commit aaaaaaa → bbbbbbb. Il reste activé là où il l'était."
+        );
+        let note = super::skills_updated_note(
+            &[added("pdf", "b")],
+            &[Some(old.clone())],
+            &[(true, false)],
+        );
+        assert!(note.contains("il est désactivé"), "{note}");
+        assert_eq!(
+            super::skills_updated_note(&[added("pdf-tools", "a")], &[Some(old)], &[(false, false)]),
+            "« pdf » est mis à jour et s'appelle maintenant « pdf-tools »."
+        );
     }
 }

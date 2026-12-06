@@ -87,7 +87,7 @@ Utilisation :
   orchestra orchestra://page/<id>  ouvre la fenêtre sur cette page
   orchestra mcp             serveur MCP (stdio) pour brancher une IA
   orchestra statusline      ligne d'état de Claude Code (relève l'utilisation de l'abonnement)
-  orchestra nettoyer        avant de désinstaller : remet la ligne d'état de Claude Code et débranche les IA
+  orchestra nettoyer        avant de désinstaller : remet la ligne d'état de Claude Code, débranche les IA et retire leurs skills d'Orchestra
   orchestra export <dossier>  exporte toutes les pages en Markdown
   orchestra import <fichier.md>  importe un fichier Markdown comme page
   orchestra serveur [port] [code]  point de rencontre en direct, sans fenêtre (port 7878 par défaut)
