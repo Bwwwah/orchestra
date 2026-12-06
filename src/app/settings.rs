@@ -813,6 +813,39 @@ fn staged_origin(f: &crate::skills::github::Fetched) -> String {
     out
 }
 
+/// Under a skill about to be added, the copies of it already in Orchestra that it replaces
+/// (Orchestra keeps one copy of each skill), with where they come from; None: a new skill.
+fn replaces_line(
+    new: &crate::skills::github::Fetched,
+    copies: &[(String, crate::skills::github::Fetched)],
+) -> Option<String> {
+    if copies.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = copies
+        .iter()
+        .map(|(_, old)| {
+            let from = staged_origin(old);
+            if old.name.eq_ignore_ascii_case(&new.name) {
+                crate::trf!(
+                    "remplace sa copie déjà dans Orchestra ({from})",
+                    "replaces its copy already in Orchestra ({from})"
+                )
+            } else {
+                crate::trf!(
+                    "remplace « {} », sa copie déjà dans Orchestra sous un autre nom ({from})",
+                    "replaces « {} », its copy already in Orchestra under another name ({from})",
+                    old.name
+                )
+            }
+        })
+        .collect();
+    let line = parts.join(" ; ");
+    let mut c = line.chars();
+    let first = c.next()?.to_uppercase().collect::<String>();
+    Some(format!("{first}{}.", c.as_str()))
+}
+
 /// What a file of a skill is, when it runs: « script », « programme », « exécutable ».
 fn file_tag(f: &crate::skills::preview::File) -> Option<&'static str> {
     use crate::skills::preview::Kind;
@@ -2705,6 +2738,9 @@ impl NotesApp {
                         )
                         .on_hover_text(s.fetched.url());
                     });
+                    if let Some(line) = replaces_line(&s.fetched, &s.replaces) {
+                        ui.add(small(line, t.secondary));
+                    }
                     if s.description.trim().is_empty() {
                         ui.add(small(
                             crate::tr!("Sans description.", "No description.").into(),
@@ -4222,5 +4258,33 @@ mod skills_tests {
     fn a_long_description_is_cut_on_one_line() {
         assert_eq!(super::cut_chars("Lit\n  et écrit", 50), "Lit et écrit");
         assert_eq!(super::cut_chars("abcdef ghij", 7), "abcdef…");
+    }
+
+    /// Before it is added, a skill already in Orchestra says which copy it replaces, by name
+    /// when it was renamed at its origin.
+    #[test]
+    fn the_copy_a_skill_replaces_is_named() {
+        use crate::skills::github::Fetched;
+        let f = |name: &str, commit: &str| Fetched {
+            name: name.into(),
+            repo: "acme/skills".into(),
+            path: "skills/pdf".into(),
+            commit: commit.repeat(40),
+            reference: String::new(),
+            added_at: 0,
+            folder: String::new(),
+            scan: None,
+        };
+        let new = f("pdf-tools", "b");
+        assert_eq!(super::replaces_line(&new, &[]), None);
+        assert_eq!(
+            super::replaces_line(&new, &[("pdf-tools".into(), f("pdf-tools", "a"))]).unwrap(),
+            "Remplace sa copie déjà dans Orchestra (acme/skills @ aaaaaaa · skills/pdf)."
+        );
+        assert_eq!(
+            super::replaces_line(&new, &[("pdf".into(), f("pdf", "a"))]).unwrap(),
+            "Remplace « pdf », sa copie déjà dans Orchestra sous un autre nom \
+             (acme/skills @ aaaaaaa · skills/pdf)."
+        );
     }
 }

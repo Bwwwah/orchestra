@@ -76,12 +76,16 @@ impl Fetched {
         !self.folder.is_empty()
     }
 
-    /// Whether `self` and `other` come from the same place: fetching it again replaces it.
+    /// Whether `self` and `other` are the same skill: fetching it again replaces it. The same
+    /// folder of this computer; or the same repository, at the same path or under the same
+    /// name (a skill moved in its repository, or renamed where it is, stays one skill).
     fn same_origin(&self, other: &Fetched) -> bool {
         if self.is_local() || other.is_local() {
             return self.folder == other.folder;
         }
-        self.repo.eq_ignore_ascii_case(&other.repo) && self.path == other.path
+        self.repo.eq_ignore_ascii_case(&other.repo)
+            && (self.path == other.path
+                || folder_name(&self.name).eq_ignore_ascii_case(&folder_name(&other.name)))
     }
 
     /// The skill's folder on GitHub, at its commit; for a local skill, the folder it was
@@ -251,6 +255,10 @@ pub struct Staged {
     pub description: String,
     /// Its files and what it can run, read from the staged copy.
     pub contents: super::preview::Contents,
+    /// The copies of the same skill already in the store (`same_origin`), by folder: installing
+    /// it removes them, so the store keeps one copy of each skill. Usually the one of the same
+    /// name; another name when the skill was renamed at its origin.
+    pub replaces: Vec<(String, Fetched)>,
     /// Its folder's name in the store.
     folder: String,
     /// The staged copy.
@@ -279,25 +287,53 @@ impl Pending {
         })
     }
 
-    /// Moves the staged skills into the store, each with where it comes from. The store is
-    /// checked again first (a skill of the same name may have come in the meantime): a
-    /// conflict stops everything, and nothing is written.
+    /// Moves the staged skills into the store, each with where it comes from, in place of the
+    /// copies of the same skill already there. The store is checked again first (a skill of
+    /// the same name may have come in the meantime): a conflict stops everything, and nothing
+    /// is written.
     pub fn install(self) -> Result<Vec<Added>, String> {
+        let mut replaced = Vec::new();
         for s in &self.skills {
-            check_free(&self.store, &s.folder, &s.fetched)?;
+            replaced.push(check_free(&self.store, &s.folder, &s.fetched)?);
         }
+        let old_dir = self.work.join("old");
+        fs::create_dir_all(&old_dir).map_err(|e| e.to_string())?;
         let mut out = Vec::new();
-        for s in &self.skills {
+        for (i, (s, copies)) in self.skills.iter().zip(&replaced).enumerate() {
             let target = self.store.join(&s.folder);
-            let old = self.work.join("old").join(&s.folder);
-            if target.exists() {
-                fs::create_dir_all(self.work.join("old")).map_err(|e| e.to_string())?;
-                fs::rename(&target, &old).map_err(|e| e.to_string())?;
+            // The previous copies are set aside (removed with the scratch folder), their
+            // records removed, so that only the new one is left.
+            let mut aside: Vec<(PathBuf, PathBuf, &Fetched)> = Vec::new();
+            let mut moved = Ok(());
+            for (j, (folder, fetched)) in copies.iter().enumerate() {
+                let from = self.store.join(folder);
+                if !from.exists() {
+                    continue;
+                }
+                let to = old_dir.join(format!("{i}-{j}-{folder}"));
+                if let Err(e) = fs::rename(&from, &to) {
+                    moved = Err(e.to_string());
+                    break;
+                }
+                let _ = fs::remove_file(self.store.join(format!("{folder}.json")));
+                aside.push((from, to, fetched));
             }
-            if let Err(e) = fs::rename(&s.dir, &target) {
-                // Put the previous copy back rather than lose it.
-                let _ = fs::rename(&old, &target);
-                return Err(e.to_string());
+            let installed =
+                moved.and_then(|()| fs::rename(&s.dir, &target).map_err(|e| e.to_string()));
+            if let Err(e) = installed {
+                // Put the previous copies back rather than lose them.
+                for (from, to, fetched) in aside {
+                    let _ = fs::rename(&to, &from);
+                    if let (Ok(json), Some(folder)) =
+                        (serde_json::to_string_pretty(fetched), from.file_name())
+                    {
+                        let record = self
+                            .store
+                            .join(format!("{}.json", folder.to_string_lossy()));
+                        let _ = crate::store::write_atomic(&record, json.as_bytes());
+                    }
+                }
+                return Err(e);
             }
             let json = serde_json::to_string_pretty(&s.fetched).map_err(|e| e.to_string())?;
             crate::store::write_atomic(
@@ -536,7 +572,8 @@ pub(super) fn stage(
     }
 
     // Everything is checked before anything is written.
-    let mut planned: Vec<(PathBuf, String, Fetched, String)> = Vec::new();
+    type Planned = (PathBuf, String, Fetched, String, Vec<(String, Fetched)>);
+    let mut planned: Vec<Planned> = Vec::new();
     for dir in found {
         let text = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
         let (name, description) = super::front_matter(&text);
@@ -556,7 +593,7 @@ pub(super) fn stage(
                 "two skills are called « {name} » in {what}: give the address of one of them"
             ));
         }
-        check_free(store, &folder, &fetched)?;
+        let replaces = check_free(store, &folder, &fetched)?;
         let (files, bytes) = measure(&dir);
         if files > MAX_FILES || bytes > MAX_BYTES {
             return Err(crate::trf!(
@@ -565,11 +602,17 @@ pub(super) fn stage(
                 bytes / (1024 * 1024)
             ));
         }
-        planned.push((dir, folder, fetched, description.unwrap_or_default()));
+        planned.push((
+            dir,
+            folder,
+            fetched,
+            description.unwrap_or_default(),
+            replaces,
+        ));
     }
 
     let mut out = Vec::new();
-    for (dir, folder, mut fetched, description) in planned {
+    for (dir, folder, mut fetched, description, replaces) in planned {
         let staged = work.join("out").join(&folder);
         copy_skill(&dir, &staged)?;
         // Scanned as copied: the copy is what gets installed, then switched on.
@@ -578,6 +621,7 @@ pub(super) fn stage(
             fetched,
             description,
             contents: super::preview::read(&staged),
+            replaces,
             folder,
             dir: staged,
         });
@@ -585,12 +629,21 @@ pub(super) fn stage(
     Ok(out)
 }
 
-/// Whether the skill `fetched` may go into `store` as `folder`: no skill of that name from
-/// elsewhere, no folder of that name that isn't a skill of Orchestra.
-fn check_free(store: &Path, folder: &str, fetched: &Fetched) -> Result<(), String> {
+/// Whether the skill `fetched` may go into `store` as `folder`, and the copies of it already
+/// there, which it replaces: the store keeps one copy of each skill. Refused: a skill of that
+/// name from elsewhere, or a folder of that name that isn't a skill of Orchestra. Names are
+/// compared with case left aside (« PDF » and « pdf » would be one folder on a Mac, two
+/// elsewhere).
+fn check_free(
+    store: &Path,
+    folder: &str,
+    fetched: &Fetched,
+) -> Result<Vec<(String, Fetched)>, String> {
     let name = &fetched.name;
-    if let Some(old) = read_fetched(&store.join(format!("{folder}.json")))
-        && !old.same_origin(fetched)
+    let copies = copies(store);
+    if let Some((_, old)) = copies
+        .iter()
+        .find(|(f, old)| f.eq_ignore_ascii_case(folder) && !old.same_origin(fetched))
     {
         return Err(crate::trf!(
             "un skill « {name} » est déjà dans Orchestra, venu de {}",
@@ -598,14 +651,53 @@ fn check_free(store: &Path, folder: &str, fetched: &Fetched) -> Result<(), Strin
             old.url()
         ));
     }
-    if store.join(folder).exists() && !store.join(format!("{folder}.json")).is_file() {
+    let taken = fs::read_dir(store)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            !n.starts_with('.')
+                && n.eq_ignore_ascii_case(folder)
+                && e.file_type().is_ok_and(|t| t.is_dir())
+                && !copies.iter().any(|(f, _)| *f == n)
+        });
+    if let Some(e) = taken {
         return Err(crate::trf!(
-            "le dossier « {folder} » existe déjà dans {}",
-            "the folder « {folder} » already exists in {}",
+            "le dossier « {} » existe déjà dans {}",
+            "the folder « {} » already exists in {}",
+            e.file_name().to_string_lossy(),
             store.display()
         ));
     }
-    Ok(())
+    Ok(copies
+        .into_iter()
+        .filter(|(_, old)| old.same_origin(fetched))
+        .collect())
+}
+
+/// The skills in the store, by folder, each with where it comes from: a `<folder>.json`
+/// record that can be read, next to a folder.
+fn copies(store: &Path) -> Vec<(String, Fetched)> {
+    let Ok(entries) = fs::read_dir(store) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, Fetched)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let folder = p.file_stem()?.to_string_lossy().into_owned();
+            if folder.starts_with('.') || p.extension().is_none_or(|x| x != "json") {
+                return None;
+            }
+            if !store.join(&folder).is_dir() {
+                return None;
+            }
+            Some((folder, read_fetched(&p)?))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 fn read_fetched(path: &Path) -> Option<Fetched> {
@@ -1078,6 +1170,90 @@ mod tests {
                 .flatten()
                 .all(|e| !e.file_name().to_string_lossy().starts_with(".work-"))
         );
+
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&store);
+    }
+
+    /// One copy of each skill in the store: renamed or moved in its repository, it replaces
+    /// its copy instead of adding a second one; a name differing only by case is one name.
+    #[test]
+    fn the_store_keeps_one_copy_of_each_skill() {
+        let repo = tmp("one-repo");
+        let store = tmp("one-store");
+        git(&repo, &["init", "-q"]).unwrap();
+        write_skill(&repo.join("skills/pdf"), "pdf");
+        commit_all(&repo, "v1");
+        let remote = format!("file://{}", repo.display());
+        let at = |path: &str| src("acme", "skills", None, path);
+        let folders = |store: &Path| {
+            let mut v: Vec<String> = fs::read_dir(store)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        add_from(&at("skills/pdf"), &remote, &store).unwrap();
+
+        // Renamed where it is: shown as replacing its copy, then the only one left.
+        write_skill(&repo.join("skills/pdf"), "pdf-tools");
+        commit_all(&repo, "renamed");
+        let pending = preview_only(&at("skills/pdf"), &remote, &store, None).unwrap();
+        let replaced: Vec<_> = pending.skills[0]
+            .replaces
+            .iter()
+            .map(|(f, old)| (f.as_str(), old.name.as_str()))
+            .collect();
+        assert_eq!(replaced, [("pdf", "pdf")]);
+        pending.install().unwrap();
+        assert_eq!(folders(&store), ["pdf-tools", "pdf-tools.json"]);
+        let listed = added(&store);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].fetched.name, "pdf-tools");
+
+        // Moved in its repository under the same name: still one copy, the new path noted.
+        fs::create_dir_all(repo.join("tools")).unwrap();
+        fs::rename(repo.join("skills/pdf"), repo.join("tools/pdf-tools")).unwrap();
+        commit_all(&repo, "moved");
+        add_from(&at("tools/pdf-tools"), &remote, &store).unwrap();
+        assert_eq!(folders(&store), ["pdf-tools", "pdf-tools.json"]);
+        assert_eq!(added(&store)[0].fetched.path, "tools/pdf-tools");
+
+        // The same name with other capitals, from another repository: the same skill name,
+        // refused, the copy kept.
+        let err = add_from(
+            &src("other", "skills", None, "tools/pdf-tools"),
+            &remote,
+            &store,
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert!(err.contains("acme/skills"), "{err}");
+        write_skill(&repo.join("tools/pdf-tools"), "PDF-Tools");
+        commit_all(&repo, "capitals");
+        let err = add_from(
+            &src("other", "skills", None, "tools/pdf-tools"),
+            &remote,
+            &store,
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert!(err.contains("acme/skills"), "{err}");
+        // From its own repository, the capitals replace the copy rather than add one.
+        add_from(&at("tools/pdf-tools"), &remote, &store).unwrap();
+        assert_eq!(folders(&store), ["PDF-Tools", "PDF-Tools.json"]);
+        assert_eq!(added(&store)[0].fetched.name, "PDF-Tools");
+
+        // A folder of that name that isn't one of Orchestra's skills, whatever its capitals.
+        let _ = fs::remove_dir_all(store.join("PDF-Tools"));
+        let _ = fs::remove_file(store.join("PDF-Tools.json"));
+        fs::create_dir_all(store.join("pdf-TOOLS")).unwrap();
+        let err = add_from(&at("tools/pdf-tools"), &remote, &store)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.contains("pdf-TOOLS"), "{err}");
 
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&store);
