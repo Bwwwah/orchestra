@@ -22,6 +22,7 @@ pub mod catalog;
 pub mod github;
 pub mod link;
 pub mod local;
+pub mod packs;
 pub mod preview;
 pub mod scan;
 pub mod update;

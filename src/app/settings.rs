@@ -786,6 +786,8 @@ pub(super) struct SkillAdd {
     checking: bool,
     checked: UpdateSlot,
     checked_at: Option<Instant>,
+    /// The page scrolls down to the packs of skills once (asked from a project template).
+    reveal_packs: bool,
 }
 
 type UpdateSlot = std::sync::Arc<
@@ -1334,6 +1336,8 @@ enum AddFrom {
     Catalog(String, String),
     /// The new version of a skill of Orchestra, by its folder.
     Update(std::path::PathBuf),
+    /// The skills of a pack (`skills::packs`), by its id.
+    Pack(&'static str),
 }
 
 /// The sentence shown once skills are fetched from GitHub.
@@ -1783,6 +1787,12 @@ fn cut_chars(text: &str, max: usize) -> String {
 impl NotesApp {
     pub(super) fn open_settings(&mut self, tab: SettingsTab) {
         self.settings_tab = Some(tab);
+    }
+
+    /// Opens Settings › AI, scrolled down to the packs of skills.
+    pub(super) fn show_skill_packs(&mut self) {
+        self.skill_add.reveal_packs = true;
+        self.open_settings(SettingsTab::Ai);
     }
 
     pub(super) fn settings_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
@@ -3227,6 +3237,7 @@ impl NotesApp {
                 Err(e) => self.skill_add.note = Some((false, e)),
             }
         }
+        self.skill_packs(ui, t, l);
         self.skill_from_catalog(ui, t, l);
         ui.add_space(8.0);
         let ready = !self.skill_add.busy && !self.skill_add.url.trim().is_empty();
@@ -3732,6 +3743,11 @@ impl NotesApp {
                         "Récupération et scan de la nouvelle version…",
                         "Fetching and scanning the new version…"
                     )
+                } else if matches!(self.skill_add.from, AddFrom::Pack(_)) {
+                    crate::tr!(
+                        "Récupération et scan des skills du pack…",
+                        "Fetching and scanning the pack's skills…"
+                    )
                 } else {
                     crate::tr!("Récupération du skill…", "Fetching the skill…")
                 })
@@ -3795,6 +3811,18 @@ impl NotesApp {
                     .font(semibold(super::style::SMALL))
                     .color(t.secondary),
                 );
+                if !pending.missing.is_empty() {
+                    let names: Vec<String> =
+                        pending.missing.iter().map(|m| format!("« {m} »")).collect();
+                    ui.add(small(
+                        crate::trf!(
+                            "Introuvable dans son dépôt, laissé de côté : {}",
+                            "Not found in its repository, left out: {}",
+                            joined(&names, 6)
+                        ),
+                        super::style::ORANGE,
+                    ));
+                }
                 for (i, s) in pending.skills.iter().enumerate().take(shown) {
                     ui.add_space(if i == 0 { 6.0 } else { 14.0 });
                     ui.horizontal_wrapped(|ui| {
@@ -4063,6 +4091,130 @@ impl NotesApp {
             });
             // Read the folders again at once, to list what was just added.
             self.skills_seen = None;
+        }
+    }
+
+    /// Settings › AI › Skills: the packs of skills (`skills::packs`), each with what it brings,
+    /// the template it comes with, its skills (✓: already in Orchestra) and « Voir et
+    /// ajouter… », which fetches those not in Orchestra yet, to be shown and scanned like any
+    /// addition before they are added together.
+    fn skill_packs(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        use crate::skills::packs::{PACKS, Pack, PackSkill};
+        ui.add_space(8.0);
+        let head = ui.label(
+            RichText::new(crate::tr!("Packs de skills", "Packs of skills"))
+                .font(semibold(super::style::BODY))
+                .color(t.text),
+        );
+        if std::mem::take(&mut self.skill_add.reveal_packs) {
+            head.scroll_to_me(Some(egui::Align::TOP));
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Quelques skills publics pour commencer, selon le genre de projet. Rien n'est récupéré avant votre clic : vous voyez ensuite leurs fichiers et leur scan avant de les ajouter, et chacun s'active à part.",
+                    "A few public skills to start with, by kind of project. Nothing is fetched before you click: you then see their files and their scan before adding them, and each one is switched on on its own."
+                ))
+                .size(super::style::SMALL)
+                .color(t.tertiary),
+            )
+            .wrap(),
+        );
+        let mut go: Option<(&'static str, Vec<PackSkill>)> = None;
+        for pack in &PACKS {
+            let added = &self.skill_add.added;
+            let to_add = pack.to_add(added);
+            let names: Vec<String> = pack
+                .skills
+                .iter()
+                .map(|s| {
+                    if s.is_in(added) {
+                        format!("{} ✓", s.name())
+                    } else {
+                        s.name().to_string()
+                    }
+                })
+                .collect();
+            let mut repos: Vec<&str> = pack.skills.iter().map(|s| s.repo).collect();
+            repos.sort_unstable();
+            repos.dedup();
+            let with = match pack.templates.first() {
+                Some(tpl) => crate::trf!(
+                    " Proposé avec le modèle de projet « {} ».",
+                    " Suggested with the « {} » project template.",
+                    tpl.label()
+                ),
+                None => String::new(),
+            };
+            let desc = format!(
+                "{}{with}\n{} · {}",
+                pack.description(),
+                names.join(", "),
+                repos.join(", ")
+            );
+            let title = crate::trf!(
+                "{} ({} skills)",
+                "{} ({} skills)",
+                pack.label(),
+                pack.skills.len()
+            );
+            let installing = self.skill_add.busy && self.skill_add.from == AddFrom::Pack(pack.id);
+            row(ui, &title, &desc, t, |ui| {
+                if installing {
+                    ui.add(egui::Spinner::new().size(16.0));
+                } else if to_add.is_empty() {
+                    ui.label(
+                        RichText::new(crate::tr!("Ajouté ✓", "Added ✓"))
+                            .size(super::style::SMALL)
+                            .color(t.tertiary),
+                    );
+                } else {
+                    let free = !self.skill_add.busy;
+                    let label = if to_add.len() == pack.skills.len() {
+                        crate::tr!("Voir et ajouter…", "See and add…").to_string()
+                    } else {
+                        crate::trf!(
+                            "Voir et ajouter les {} autres…",
+                            "See and add the {} others…",
+                            to_add.len()
+                        )
+                    };
+                    let r = ui.add_enabled_ui(free, |ui| button(ui, &label, t, l));
+                    if r.inner.clicked() && free {
+                        go = Some((pack.id, to_add.clone()));
+                    }
+                }
+            });
+            for s in pack.skills {
+                if let Some(other) = s.taken_by(added) {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(crate::trf!(
+                                "« {} » : un autre skill de ce nom est déjà dans Orchestra ({}), celui du pack est laissé de côté.",
+                                "« {} »: another skill of that name is already in Orchestra ({}), the pack's one is left out.",
+                                s.name(),
+                                other.fetched.url()
+                            ))
+                            .size(super::style::SMALL)
+                            .color(t.tertiary),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
+            self.skill_add_status(ui, t, l, &AddFrom::Pack(pack.id));
+        }
+        if let Some((id, skills)) = go {
+            self.skill_add.start(AddFrom::Pack(id));
+            let (done, c) = (self.skill_add.done.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let got = crate::skills::github::preview_folders(
+                    &Pack::wanted(&skills),
+                    &crate::skills::github::store_dir(),
+                );
+                *done.lock_or_recover() = Some(got);
+                c.request_repaint();
+            });
         }
     }
 

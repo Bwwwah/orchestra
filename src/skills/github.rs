@@ -273,6 +273,9 @@ pub struct Staged {
 #[derive(Debug)]
 pub struct Pending {
     pub skills: Vec<Staged>,
+    /// The skills asked for by their folder that their repository no longer holds
+    /// (`preview_folders`), by name: left out of `skills`.
+    pub missing: Vec<String>,
     store: PathBuf,
     work: PathBuf,
 }
@@ -285,6 +288,7 @@ impl Pending {
         fs::create_dir_all(&work).map_err(|e| e.to_string())?;
         Ok(Pending {
             skills: Vec::new(),
+            missing: Vec::new(),
             store: store.to_path_buf(),
             work,
         })
@@ -403,6 +407,81 @@ pub fn preview_skill(repo: &str, skill: &str, store: &Path) -> Result<Pending, S
         return Err(crate::tr!("skill sans nom", "skill without a name").to_string());
     }
     preview_only(&src, &src.remote(), store, Some(skill.trim()))
+}
+
+/// Fetches several skills, each given as (owner/repo, its folder in the repository), and stages
+/// them together to be shown, then installed at once. Each repository is fetched once, at its
+/// default branch's latest commit. A folder missing from its repository (moved since) is left
+/// out and named in `Pending::missing`, rather than stopping the others; anything else stops
+/// them all.
+pub fn preview_folders(wanted: &[(String, String)], store: &Path) -> Result<Pending, String> {
+    stage_folders(wanted, |src| src.remote(), store)
+}
+
+/// `preview_folders`, with the address git fetches each repository from (a local repository in
+/// tests).
+pub(super) fn stage_folders(
+    wanted: &[(String, String)],
+    remote: impl Fn(&Source) -> String,
+    store: &Path,
+) -> Result<Pending, String> {
+    // The repositories, in the order they first come, each with its folders.
+    let mut repos: Vec<(Source, Vec<&str>)> = Vec::new();
+    for (repo, path) in wanted {
+        let src = parse(repo)?;
+        if path
+            .split('/')
+            .any(|c| c.is_empty() || c == "." || c == "..")
+        {
+            return Err(crate::trf!(
+                "« {path} » : chemin invalide dans {repo}",
+                "« {path} »: invalid path in {repo}"
+            ));
+        }
+        match repos
+            .iter_mut()
+            .find(|(s, _)| s.repo_name() == src.repo_name())
+        {
+            Some((_, paths)) => paths.push(path),
+            None => repos.push((src, vec![path])),
+        }
+    }
+    let mut missing = Vec::new();
+    let mut pending = stage_into(store, |work| {
+        let mut out: Vec<Staged> = Vec::new();
+        for (src, paths) in &repos {
+            let got = checkout(src, &remote(src), work)?;
+            for path in paths {
+                let at = got.dir.join(path);
+                if !at.join("SKILL.md").is_file() {
+                    missing.push(path.rsplit('/').next().unwrap_or(path).to_string());
+                    continue;
+                }
+                let staged = got.stage(&at, src, store, work, None)?;
+                for s in staged {
+                    if out.iter().any(|o| o.folder.eq_ignore_ascii_case(&s.folder)) {
+                        return Err(crate::trf!(
+                            "deux skills s'appellent « {} »",
+                            "two skills are called « {} »",
+                            s.fetched.name
+                        ));
+                    }
+                    out.push(s);
+                }
+            }
+            let _ = fs::remove_dir_all(work.join("repo"));
+        }
+        if out.is_empty() {
+            return Err(crate::tr!(
+                "aucun de ces skills n'a été trouvé dans son dépôt",
+                "none of these skills was found in its repository"
+            )
+            .to_string());
+        }
+        Ok(out)
+    })?;
+    pending.missing = missing;
+    Ok(pending)
 }
 
 /// `add_from`, keeping only the skill named `only` when given.
@@ -1178,6 +1257,59 @@ mod tests {
 
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&store);
+    }
+
+    /// Several skills by their folders (a pack): each repository fetched once, only the folders
+    /// asked staged, a missing one left out and named, all installed together.
+    #[test]
+    fn skills_are_fetched_by_their_folders_together() {
+        let (one, two) = (tmp("pk-one"), tmp("pk-two"));
+        let store = tmp("pk-store");
+        for (repo, names) in [
+            (&one, ["pdf", "docx", "xlsx"]),
+            (&two, ["tdd", "plans", "debug"]),
+        ] {
+            git(repo, &["init", "-q"]).unwrap();
+            for n in names {
+                write_skill(&repo.join("skills").join(n), n);
+            }
+            commit_all(repo, "v1");
+        }
+        let remote = |src: &Source| {
+            let dir = if src.owner == "one" { &one } else { &two };
+            format!("file://{}", dir.display())
+        };
+        let w = |repo: &str, path: &str| (repo.to_string(), path.to_string());
+        let wanted = [
+            w("one/skills", "skills/pdf"),
+            w("two/skills", "skills/tdd"),
+            w("one/skills", "skills/docx"),
+            w("two/skills", "skills/gone"),
+        ];
+        let pending = stage_folders(&wanted, remote, &store).unwrap();
+        assert_eq!(pending.missing, ["gone"]);
+        let names: Vec<_> = pending
+            .skills
+            .iter()
+            .map(|s| s.fetched.name.as_str())
+            .collect();
+        assert_eq!(names, ["pdf", "docx", "tdd"]);
+        assert!(pending.skills.iter().all(|s| s.fetched.scan.is_some()));
+        assert_eq!(pending.skills[2].fetched.repo, "two/skills");
+        assert_eq!(pending.skills[2].fetched.path, "skills/tdd");
+        assert!(added(&store).is_empty());
+        let got = pending.install().unwrap();
+        assert_eq!(got.len(), 3);
+        assert!(store.join("docx/SKILL.md").is_file() && !store.join("xlsx").exists());
+
+        // Nothing found, or a path that leaves its repository: refused, nothing written.
+        assert!(stage_folders(&[w("two/skills", "skills/none")], remote, &store).is_err());
+        assert!(stage_folders(&[w("two/skills", "../x")], remote, &store).is_err());
+        assert_eq!(added(&store).len(), 3);
+
+        for d in [&one, &two, &store] {
+            let _ = fs::remove_dir_all(d);
+        }
     }
 
     /// Shown before it is added: nothing in the store until installed, nothing left once
