@@ -55,7 +55,7 @@ fn thread_focus_key() -> egui::Id {
     egui::Id::unique("side-quick-thread-focus")
 }
 
-fn user_bubble(ui: &mut egui::Ui, text: &str, t: &Tone) {
+pub(super) fn user_bubble(ui: &mut egui::Ui, text: &str, t: &Tone) {
     egui::Frame::new()
         .fill(t.card)
         .stroke(egui::Stroke::new(1.0, t.border))
@@ -247,7 +247,12 @@ fn tab(ui: &mut egui::Ui, label: &str, on: bool, t: &Tone) -> bool {
 }
 
 /// A text box that sends on Enter (Maj+Entrée: new line). Returns the text to send.
-fn composer(ui: &mut egui::Ui, draft: &mut String, hint: &str, enabled: bool) -> Option<String> {
+pub(super) fn composer(
+    ui: &mut egui::Ui,
+    draft: &mut String,
+    hint: &str,
+    enabled: bool,
+) -> Option<String> {
     composer_focused(ui, draft, hint, enabled, false)
 }
 
@@ -539,20 +544,35 @@ impl NotesApp {
         t: &Tone,
         offer_resume: bool,
     ) -> bool {
+        self.thread_view(ui, pid, t, offer_resume, true)
+    }
+
+    /// `quick_thread_view`; `heading`: say above it what this is (the full-page conversation
+    /// has its own title).
+    pub(super) fn thread_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        pid: &str,
+        t: &Tone,
+        offer_resume: bool,
+        heading: bool,
+    ) -> bool {
         let Some(a) = self.ai.answers.get(pid) else {
             return false;
         };
         let busy = self.ai.asking(pid).is_some();
         // What this is: a local thread, not the AI's own session (which has its own view).
-        ui.label(
-            RichText::new(crate::tr!("Fil de la question rapide", "Quick question thread"))
-                .font(semibold(13.5))
-                .color(t.text),
-        )
-        .on_hover_text(crate::tr!(
-            "La question posée depuis la page du projet et ses réponses, gardées dans Orchestra. Vos réponses sont envoyées à l'IA qui a répondu, sans ouvrir de terminal.",
-            "The question asked from the project page and its answers, kept in Orchestra. Your replies are sent to the AI that answered, without opening a terminal."
-        ));
+        if heading {
+            ui.label(
+                RichText::new(crate::tr!("Fil de la question rapide", "Quick question thread"))
+                    .font(semibold(13.5))
+                    .color(t.text),
+            )
+            .on_hover_text(crate::tr!(
+                "La question posée depuis la page du projet et ses réponses, gardées dans Orchestra. Vos réponses sont envoyées à l'IA qui a répondu, sans ouvrir de terminal.",
+                "The question asked from the project page and its answers, kept in Orchestra. Your replies are sent to the AI that answered, without opening a terminal."
+            ));
+        }
         let resume = a.resume.clone().filter(|_| offer_resume);
         let question = a.question.clone();
         if let Some(resume) = resume {
