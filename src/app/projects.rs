@@ -6367,7 +6367,8 @@ fn ai_steps(
         if r.clicked() && folder_ok {
             super::ai_fill::request(ui.ctx(), super::ai_fill::AiReq::Tasks { page_id: page_id.to_string(), folder: folder.clone(), existing: existing.clone(), prefer, text: None, images: vec![] });
         }
-        if action_link(ui, crate::tr!("Depuis un texte", "From a text")).on_hover_text(crate::tr!("Collez un texte, joignez des images : l'IA en fait des tâches", "Paste a text, join images: the AI turns them into tasks")).clicked() {
+        // Grey: « Suggérer des tâches » is the row's main action, the one blue.
+        if quiet_link(ui, crate::tr!("Depuis un texte", "From a text"), t).on_hover_text(crate::tr!("Collez un texte, joignez des images : l'IA en fait des tâches", "Paste a text, join images: the AI turns them into tasks")).clicked() {
             toggle_flag(ui, paste_key);
         }
     });
@@ -7524,9 +7525,10 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
                 .inner
                 .clicked();
             // « Cadrer »: the AI gives its opinion on the idea and asks its questions first.
+            // Grey: « Demander » is the field's main action, the one blue.
             let framed = ui
                 .add_enabled_ui(ready, |ui| {
-                    action_link(ui, crate::tr!("Cadrer", "Frame")).on_hover_text(crate::tr!(
+                    quiet_link(ui, crate::tr!("Cadrer", "Frame"), t).on_hover_text(crate::tr!(
                         "L'IA donne son avis sur l'idée et pose ses questions avant toute étape.",
                         "The AI gives its opinion on the idea and asks its questions before any step."
                     ))

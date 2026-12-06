@@ -591,8 +591,9 @@ pub(super) fn versions_card(
                         });
                     }
                 }
+                // Grey: « Vérifier » is the row's one blue action.
                 if let Some(g) = &s.github
-                    && super::projects::action_link(ui, crate::tr!("Ouvrir sur GitHub", "Open on GitHub")).clicked()
+                    && super::projects::quiet_link(ui, crate::tr!("Ouvrir sur GitHub", "Open on GitHub"), t).clicked()
                 {
                     open_url(g);
                 }
@@ -811,10 +812,12 @@ pub(super) fn versions_card(
                                 },
                             );
                         }
+                        // Grey, beside « Enregistrer », the form's action.
                         if idle
-                            && super::projects::action_link(
+                            && super::projects::quiet_link(
                                 ui,
                                 crate::tr!("Reproposer", "Propose again"),
+                                t,
                             )
                             .clicked()
                         {
@@ -952,10 +955,12 @@ pub(super) fn versions_card(
                                 },
                             );
                         }
+                        // Grey, beside « Publier », the form's action.
                         if idle
-                            && super::projects::action_link(
+                            && super::projects::quiet_link(
                                 ui,
                                 crate::tr!("Reproposer", "Propose again"),
+                                t,
                             )
                             .clicked()
                         {
@@ -1220,7 +1225,7 @@ fn branches_part(
                     delete = Some((b.clone(), here, there));
                     confirm = None;
                 }
-                if super::projects::action_link(ui, crate::tr!("Annuler", "Cancel")).clicked() {
+                if super::projects::quiet_link(ui, crate::tr!("Annuler", "Cancel"), t).clicked() {
                     confirm = None;
                 }
             });
@@ -1247,12 +1252,14 @@ fn branches_part(
                     } else {
                         crate::tr!("Supprime la branche sur cet ordinateur", "Deletes the branch on this computer")
                     };
-                    if super::projects::action_link(ui, crate::tr!("Supprimer ici", "Delete here")).on_hover_text(tip).clicked() {
+                    // The deletions are grey: blue on every branch of the list would make
+                    // them the screen's main action.
+                    if super::projects::quiet_link(ui, crate::tr!("Supprimer ici", "Delete here"), t).on_hover_text(tip).clicked() {
                         ask(true, false);
                     }
                 }
                 if b.remote
-                    && super::projects::action_link(ui, crate::tr!("Supprimer sur GitHub", "Delete on GitHub"))
+                    && super::projects::quiet_link(ui, crate::tr!("Supprimer sur GitHub", "Delete on GitHub"), t)
                         .on_hover_text(crate::tr!("Supprime la branche du dépôt distant (git push --delete)", "Deletes the branch from the remote repository (git push --delete)"))
                         .clicked()
                 {
@@ -1260,7 +1267,7 @@ fn branches_part(
                 }
                 if here_ok
                     && b.remote
-                    && super::projects::action_link(ui, crate::tr!("Supprimer partout", "Delete everywhere")).clicked()
+                    && super::projects::quiet_link(ui, crate::tr!("Supprimer partout", "Delete everywhere"), t).clicked()
                 {
                     ask(true, true);
                 }

@@ -359,8 +359,15 @@ impl NotesApp {
                 } else {
                     crate::tr!("Effacer", "Erase")
                 };
+                // Erasing is never the panel's main action: grey, until it asks to confirm.
                 let r = ui
-                    .add_enabled_ui(!busy, |ui| super::projects::action_link(ui, label))
+                    .add_enabled_ui(!busy, |ui| {
+                        if talk.clearing {
+                            super::projects::action_link(ui, label)
+                        } else {
+                            super::projects::quiet_link(ui, label, t)
+                        }
+                    })
                     .inner
                     .on_hover_text(crate::tr!(
                         "Efface toute la conversation de ce projet, définitivement.",

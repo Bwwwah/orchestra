@@ -490,12 +490,14 @@ fn answer_view(ui: &mut egui::Ui, ask: &mut Ask, t: &Tone) {
                             crate::tr!("Se reconnecter à Claude", "Sign in to Claude again"),
                         )
                         .clicked();
-                        in_term = super::projects::action_link(
+                        // Grey: signing in again is the way out, the one blue.
+                        in_term = super::projects::quiet_link(
                             ui,
                             crate::tr!(
                                 "Poser la question dans le terminal",
                                 "Ask the question in the terminal"
                             ),
+                            t,
                         )
                         .clicked();
                     });
@@ -551,7 +553,7 @@ fn answer_view(ui: &mut egui::Ui, ask: &mut Ask, t: &Tone) {
                                 crate::tr!("Nouvelle question", "New question"),
                             )
                             .clicked();
-                            copy = super::projects::action_link(ui, crate::tr!("Copier", "Copy"))
+                            copy = super::projects::quiet_link(ui, crate::tr!("Copier", "Copy"), t)
                                 .clicked();
                         });
                     });

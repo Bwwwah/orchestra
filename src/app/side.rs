@@ -641,7 +641,8 @@ impl NotesApp {
         // The validated plan turned into proposed steps, ticked by the person before any is added.
         if ui
             .add_enabled_ui(!busy, |ui| {
-                super::projects::action_link(ui, crate::tr!("Proposer les tâches", "Propose the tasks"))
+                // Grey: « Valider le plan », next to it, is the framing's one blue action.
+                super::projects::quiet_link(ui, crate::tr!("Proposer les tâches", "Propose the tasks"), t)
                     .on_hover_text(crate::tr!(
                         "L'IA propose les tâches du plan validé dans l'onglet Tâches ; vous cochez celles à ajouter.",
                         "The AI proposes the validated plan's tasks in the Tasks tab; you tick the ones to add."
@@ -848,9 +849,10 @@ impl NotesApp {
             .clone();
         // What this is: the AI's own session, apart from the quick question's local thread.
         if self.ai.answers.contains_key(pid)
-            && super::projects::action_link(
+            && super::projects::quiet_link(
                 ui,
                 crate::tr!("‹ Fil de la question rapide", "‹ Quick question thread"),
+                t,
             )
             .on_hover_text(crate::tr!(
                 "Revenir au fil local de la question rapide, où vous répondez sans terminal",

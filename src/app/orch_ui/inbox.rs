@@ -224,7 +224,7 @@ impl NotesApp {
                                         let cut = galley.elided;
                                         ui.label(galley);
                                         if cut || all {
-                                            let more = super::projects::action_link(ui, if all { crate::tr!("Réduire", "Show less") } else { crate::tr!("Afficher tout", "Show all") });
+                                            let more = super::projects::quiet_link(ui, if all { crate::tr!("Réduire", "Show less") } else { crate::tr!("Afficher tout", "Show all") }, &t);
                                             more_top = Some(more.rect.top());
                                             if more.clicked() {
                                                 ui.data_mut(|d| d.insert_temp(more_id, !all));
@@ -390,7 +390,8 @@ impl NotesApp {
                         .color(t.tertiary),
                     );
                     if let Some(p) = &r.report
-                        && super::projects::action_link(ui, crate::tr!("Rapport", "Report"))
+                        // Grey: « Fusionner », under it, is the session's one blue action.
+                        && super::projects::quiet_link(ui, crate::tr!("Rapport", "Report"), t)
                             .clicked()
                     {
                         act = Some((p.clone(), "report"));
@@ -521,7 +522,7 @@ pub(super) fn run_actions(
                 if super::projects::action_link(ui, crate::tr!("Oui", "Yes")).clicked() {
                     act = Some(a);
                 }
-                if super::projects::action_link(ui, crate::tr!("Non", "No")).clicked() {
+                if super::projects::quiet_link(ui, crate::tr!("Non", "No"), t).clicked() {
                     act = Some("cancel");
                 }
             }
@@ -543,7 +544,8 @@ pub(super) fn run_actions(
                 {
                     act = Some("ask-merge");
                 }
-                if super::projects::action_link(ui, crate::tr!("Abandonner", "Discard"))
+                // Grey: « Fusionner » is the one blue action of the copy.
+                if super::projects::quiet_link(ui, crate::tr!("Abandonner", "Discard"), t)
                     .on_hover_text(crate::tr!(
                         "Supprime la copie et sa branche, sans rien changer à votre dossier",
                         "Deletes the copy and its branch, nothing changes in your folder"
@@ -552,7 +554,7 @@ pub(super) fn run_actions(
                 {
                     act = Some("ask-discard");
                 }
-                if super::projects::action_link(ui, crate::tr!("Ouvrir la copie", "Open the copy"))
+                if super::projects::quiet_link(ui, crate::tr!("Ouvrir la copie", "Open the copy"), t)
                     .clicked()
                 {
                     act = Some("open");
@@ -908,7 +910,7 @@ fn analysis_box(
                 } else {
                     crate::tr!("Afficher toute l'analyse", "Show the whole analysis")
                 };
-                if more && super::super::projects::action_link(ui, link).clicked() {
+                if more && super::super::projects::quiet_link(ui, link, t).clicked() {
                     ui.data_mut(|d| d.insert_temp(more_id, !all));
                 }
             });
@@ -1062,9 +1064,10 @@ pub(super) fn answer_box(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if super::projects::action_link(
+                                    if super::projects::quiet_link(
                                         ui,
                                         crate::tr!("Modifier", "Edit"),
+                                        t,
                                     )
                                     .clicked()
                                     {
@@ -1170,7 +1173,7 @@ pub(super) fn answer_box(
                     .clicked()
                     || (ok && send_key);
                 if editing
-                    && super::projects::action_link(ui, crate::tr!("Annuler", "Cancel")).clicked()
+                    && super::projects::quiet_link(ui, crate::tr!("Annuler", "Cancel"), t).clicked()
                 {
                     ui.data_mut(|d| d.insert_temp(edit_id, false));
                 }
