@@ -327,6 +327,39 @@ impl NotesApp {
         }
     }
 
+    /// A message of the AI turned into a task, a decision or a page of its project, by the
+    /// person's click under it; a short line says what was made.
+    fn apply_chat_action(&mut self, a: super::chat_actions::Action) {
+        use super::chat_actions::{self, Kind};
+        let author = self.my_name();
+        let made = match a.kind {
+            Kind::Task => self
+                .ws
+                .page_mut(&a.project)
+                .and_then(|p| p.project.as_mut())
+                .and_then(|pr| chat_actions::add_task(pr, &a.text))
+                .map(|title| crate::trf!("Tâche ajoutée : « {} »", "Task added: « {} »", title)),
+            Kind::Decision => self
+                .ws
+                .page_mut(&a.project)
+                .and_then(|p| p.project.as_mut())
+                .and_then(|pr| chat_actions::add_decision(pr, &a.text, &author, &a.by).then_some(()))
+                .map(|_| crate::tr!("Décision notée dans le projet.", "Decision noted in the project.").to_string()),
+            Kind::Page => chat_actions::add_page(&mut self.ws, &a.project, &a.text, &a.by)
+                .map(|(_, title)| crate::trf!("Page créée dans le projet : « {} »", "Page created in the project: « {} »", title)),
+        };
+        match made {
+            Some(m) => {
+                self.dirty_since.get_or_insert_with(Instant::now);
+                self.ack(m);
+            }
+            None => self.fail(crate::tr!(
+                "Ce message n'a rien pu donner : il est vide ou le projet n'existe plus.",
+                "Nothing could be made of this message: it is empty or the project is gone."
+            )),
+        }
+    }
+
     /// Put steps an AI proposed in the project's Steps box, where they wait for the person's
     /// choice; how many were new.
     pub(super) fn propose_steps(&mut self, page_id: &str, steps: Vec<String>) -> usize {
@@ -536,6 +569,10 @@ impl NotesApp {
                     self.ai.questions.insert(page_id, (question, slot));
                 }
             }
+        }
+        // Answers turned into a task, a decision or a page from the thread.
+        for a in super::chat_actions::take(ctx) {
+            self.apply_chat_action(a);
         }
         // Replies typed under a thread: sent on the same conversation.
         let replies: Vec<super::side::ThreadReply> = ctx

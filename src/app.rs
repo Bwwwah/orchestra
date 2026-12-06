@@ -3687,6 +3687,7 @@ pub(crate) use crate::LockOrRecover;
 
 mod ai_fill;
 mod ai_ui;
+mod chat_actions;
 mod chat_context;
 mod chat_history;
 mod chrome;

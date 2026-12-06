@@ -78,7 +78,15 @@ pub fn open_thread(ctx: &egui::Context, project: &str) {
 
 /// A quick question and its answer as a thread of messages: the question in a bubble, the
 /// answer (Markdown) below it, or the error that came instead.
-fn thread(ui: &mut egui::Ui, q: &str, a: &Result<String, String>, by: &str, steps: usize, t: &Tone) {
+fn thread(
+    ui: &mut egui::Ui,
+    pid: &str,
+    q: &str,
+    a: &Result<String, String>,
+    by: &str,
+    steps: usize,
+    t: &Tone,
+) {
     user_bubble(ui, q, t);
     ui.add_space(6.0);
     ui.horizontal_top(|ui| {
@@ -106,13 +114,17 @@ fn thread(ui: &mut egui::Ui, q: &str, a: &Result<String, String>, by: &str, step
                             .color(super::style::GREEN),
                         );
                     }
-                    if !by.is_empty() {
-                        ui.label(
-                            RichText::new(crate::trf!("réponse de {}", "answer by {}", by))
-                                .size(11.5)
-                                .color(t.tertiary),
-                        );
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if !by.is_empty() {
+                            ui.label(
+                                RichText::new(crate::trf!("réponse de {}", "answer by {}", by))
+                                    .size(11.5)
+                                    .color(t.tertiary),
+                            );
+                            ui.add_space(6.0);
+                        }
+                        message_actions(ui, pid, md, by, t);
+                    });
                 }
                 Err(e) => {
                     ui.add(
@@ -127,6 +139,64 @@ fn thread(ui: &mut egui::Ui, q: &str, a: &Result<String, String>, by: &str, step
             }
         });
     });
+}
+
+/// Under an answer of the AI: « + Tâche », « + Décision », « + Page » turn it, in one click,
+/// into a task, a decision or a page of the project. Once done, « ✓ » replaces the « + ».
+fn message_actions(ui: &mut egui::Ui, pid: &str, md: &str, by: &str, t: &Tone) {
+    use super::chat_actions::{self, Kind};
+    let items = [
+        (
+            Kind::Task,
+            crate::tr!("+ Tâche", "+ Task"),
+            crate::tr!("Tâche ajoutée au projet.", "Task added to the project."),
+            crate::tr!(
+                "Ajouter une tâche au projet : la première ligne de ce message en titre, le message entier en détail.",
+                "Add a task to the project: this message's first line as its title, the whole message as its details."
+            ),
+        ),
+        (
+            Kind::Decision,
+            crate::tr!("+ Décision", "+ Decision"),
+            crate::tr!("Décision notée dans le projet.", "Decision noted in the project."),
+            crate::tr!(
+                "Noter ce message parmi les décisions du projet, signé de votre nom et de l'IA qui l'a écrit.",
+                "Note this message among the project's decisions, signed with your name and the AI that wrote it."
+            ),
+        ),
+        (
+            Kind::Page,
+            crate::tr!("+ Page", "+ Page"),
+            crate::tr!("Page créée dans le projet.", "Page created in the project."),
+            crate::tr!(
+                "Créer une page du projet avec ce message : sa première ligne en titre, le reste en blocs (listes, code…).",
+                "Create a project page with this message: its first line as the title, the rest as blocks (lists, code…)."
+            ),
+        ),
+    ];
+    for (kind, label, done, tip) in items {
+        if chat_actions::done(ui.ctx(), pid, md, kind) {
+            // « ✓ Tâche » in the place of « + Tâche », as wide: a second quick click lands on
+            // the link it aimed at, not on its neighbour pushed under the pointer.
+            let shown = label.replacen('+', "✓", 1);
+            super::projects::quiet_link(ui, &shown, t).on_hover_text(done);
+            continue;
+        }
+        if super::projects::quiet_link(ui, label, t)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            chat_actions::queue(
+                ui.ctx(),
+                chat_actions::Action {
+                    project: pid.to_string(),
+                    kind,
+                    text: md.to_string(),
+                    by: by.to_string(),
+                },
+            );
+        }
+    }
 }
 
 pub fn open_conversation(
@@ -616,10 +686,10 @@ impl NotesApp {
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 for (q, ans, by, n) in &a.earlier {
-                    thread(ui, q, ans, by, *n, t);
+                    thread(ui, pid, q, ans, by, *n, t);
                     ui.add_space(10.0);
                 }
-                thread(ui, &a.question, &a.answer, &a.by, a.steps, t);
+                thread(ui, pid, &a.question, &a.answer, &a.by, a.steps, t);
                 // A reply being sent: its bubble shows at once, the answer follows.
                 if let Some(q) = self.ai.asking(pid).filter(|q| *q != a.question) {
                     ui.add_space(10.0);
