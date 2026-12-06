@@ -494,7 +494,8 @@ impl NotesApp {
                             c.clone(),
                             ai_fill::QuickAnswer {
                                 question: "Faut-il un mode hors ligne ?".into(),
-                                answer: Ok("Oui, pour les déplacements.".into()),
+                                answer: Ok("Oui, pour les **déplacements**. Pour l'essayer :\n\n```sh\ncargo run --release -- --offline\n```"
+                                    .into()),
                                 by: "Claude Code".into(),
                                 steps: 0,
                                 resume,

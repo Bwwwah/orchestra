@@ -165,6 +165,39 @@ fn list_line(
     });
 }
 
+/// How long « Copié » stays in place of « Copier » after a click, in seconds.
+const COPIED_FOR: f64 = 2.0;
+
+/// The top line of a code block: its language in grey on the left (if the AI wrote one),
+/// and « Copier » on the right, which puts the whole code on the clipboard, as written,
+/// and says « Copié » for two seconds. Right-aligned, so the link does not move.
+fn code_head(ui: &mut egui::Ui, lang: &str, code: &str, i: usize, t: &Tone) {
+    let key = ui.id().with(("code-copied", i));
+    let now = ui.input(|inp| inp.time);
+    let copied = ui
+        .data(|d| d.get_temp::<f64>(key))
+        .is_some_and(|at| now - at < COPIED_FOR);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(lang).size(11.5).color(t.tertiary));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let label = if copied {
+                crate::tr!("Copié ✓", "Copied ✓")
+            } else {
+                crate::tr!("Copier", "Copy")
+            };
+            if super::projects::quiet_link(ui, label, t)
+                .on_hover_text(crate::tr!("Copier le code", "Copy the code"))
+                .clicked()
+            {
+                ui.ctx().copy_text(code.to_string());
+                ui.data_mut(|d| d.insert_temp(key, now));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(COPIED_FOR));
+            }
+        });
+    });
+}
+
 /// Draw AI Markdown at `size` px (body text).
 pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
     ui.spacing_mut().item_spacing.y = 3.0;
@@ -261,14 +294,20 @@ pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
                         );
                     });
             }
-            RBlock::Code(code) => {
+            RBlock::Code { lang, code } => {
                 egui::Frame::new()
                     .fill(t.fill)
                     .corner_radius(6.0)
-                    .inner_margin(10)
+                    .inner_margin(egui::Margin {
+                        left: 10,
+                        right: 10,
+                        top: 4,
+                        bottom: 10,
+                    })
                     .show(ui, |ui| {
                         let w = ui.available_width();
                         ui.set_width(w);
+                        code_head(ui, lang, code, i, t);
                         egui::ScrollArea::horizontal()
                             .id_salt(("code", i))
                             .max_width(w)
@@ -448,6 +487,46 @@ mod tests {
         for line in ["Fait", "Première", "Deuxième", "Troisième", "Dernière"] {
             assert!(copied.contains(line), "{line} missing in {copied:?}");
         }
+    }
+
+    /// A code block shows its language and a « Copier » link that copies the code exactly
+    /// (indentation and line breaks kept, no fence), then reads « Copié ✓ ».
+    #[test]
+    fn a_code_block_is_copied_whole_by_its_link() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let t = super::super::tone(false);
+        let md = "Lancez :\n\n```sh\ncargo test\n  -- rich::\n```\n\nPuis :\n\n```\nbrut\n```";
+        let mut h = Harness::builder().with_size([500.0, 400.0]).build_ui(move |ui| {
+            // The app's fonts (for « ✓ ») first; they take effect on the next frame.
+            let ready = egui::Id::unique("fonts-ready");
+            if ui.data(|d| d.get_temp::<bool>(ready).is_none()) {
+                super::super::setup_fonts(ui.ctx());
+                ui.data_mut(|d| d.insert_temp(ready, true));
+                return;
+            }
+            markdown(ui, md, 14.0, &t);
+        });
+        h.run();
+        let _ = h.get_by_label("sh");
+        let links = h.get_all_by_label("Copier").count();
+        assert_eq!(links, 2);
+        h.get_all_by_label("Copier").next().unwrap().click();
+        h.step();
+        let copied: Vec<String> = h
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copied, vec!["cargo test\n  -- rich::".to_string()]);
+        h.run();
+        let _ = h.get_by_label("Copié ✓");
+        assert_eq!(h.get_all_by_label("Copier").count(), 1);
     }
 
     fn show(text: &str) -> String {
