@@ -121,6 +121,13 @@ pub struct NotesApp {
     shot: Option<crate::shot::Shot>,
     settings_tab: Option<SettingsTab>,
     settings_search: String,
+    /// Settings › AI › Skills: the skills found and when, read again every few seconds
+    /// while the tab is shown (see skills.rs).
+    skills_seen: Option<(Instant, Vec<crate::skills::Skill>)>,
+    /// The scopes of Settings › AI › Skills whose whole list is shown.
+    skills_all: std::collections::HashSet<String>,
+    /// Settings › AI › Skills: adding a skill from a GitHub address.
+    skill_add: settings::SkillAdd,
     ctx: egui::Context,
     live: Option<crate::live::Live>,
     peers: std::collections::BTreeMap<String, live_ui::Peer>,
@@ -296,6 +303,9 @@ impl NotesApp {
             shot: crate::shot::Shot::from_env(),
             settings_tab: None,
             settings_search: String::new(),
+            skills_seen: None,
+            skills_all: Default::default(),
+            skill_add: Default::default(),
             ctx: cc.egui_ctx.clone(),
             live: None,
             peers: Default::default(),

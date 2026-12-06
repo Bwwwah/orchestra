@@ -1,0 +1,443 @@
+//! The skills installed on this computer, read from the AIs' own skill folders — no network.
+//!
+//! A skill is a folder holding a `SKILL.md` file (a YAML front matter with its `name` and
+//! `description`, then instructions), sometimes with scripts and references next to it. Each
+//! AI reads its own folders:
+//!
+//! | AI          | all projects                                   | one project       |
+//! |-------------|------------------------------------------------|-------------------|
+//! | Claude Code | `~/.claude/skills` (or `$CLAUDE_CONFIG_DIR`)   | `.claude/skills`  |
+//! | Codex       | `~/.codex/skills` (or `$CODEX_HOME`), `~/.agents/skills` | `.agents/skills` |
+//! | Copilot CLI | `~/.copilot/skills`                            | `.github/skills`  |
+//! | Gemini CLI  | `~/.gemini/skills`, `~/.agents/skills`         | `.gemini/skills`, `.agents/skills` |
+//!
+//! A folder read by several AIs is listed once with all of them; the same skill name copied
+//! into several AIs' folders at the same scope, from the same origin, is one skill too, with
+//! each of its copies.
+//! Nothing here writes. Adding a skill into Orchestra's own folder is in `github.rs` (from
+//! GitHub) and `local.rs` (from a folder of this computer); linking and removing come with
+//! their own steps.
+
+pub mod catalog;
+pub mod github;
+pub mod local;
+pub mod preview;
+pub mod scan;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The AIs whose skill folders are read (Mistral Vibe has none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Agent {
+    ClaudeCode,
+    Codex,
+    Copilot,
+    Gemini,
+}
+
+impl Agent {
+    pub const ALL: [Agent; 4] = [
+        Agent::ClaudeCode,
+        Agent::Codex,
+        Agent::Copilot,
+        Agent::Gemini,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Agent::ClaudeCode => "Claude Code",
+            Agent::Codex => "Codex",
+            Agent::Copilot => "Copilot",
+            Agent::Gemini => "Gemini",
+        }
+    }
+
+    /// The folders this AI reads the skills of all projects from, `home` being the person's.
+    fn user_roots(self, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+        let config = |var: &str, usual: &str| {
+            env(var)
+                .filter(|v| !v.trim().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(usual))
+        };
+        match self {
+            Agent::ClaudeCode => vec![config("CLAUDE_CONFIG_DIR", ".claude").join("skills")],
+            Agent::Codex => vec![
+                config("CODEX_HOME", ".codex").join("skills"),
+                home.join(".agents/skills"),
+            ],
+            Agent::Copilot => vec![home.join(".copilot/skills")],
+            Agent::Gemini => vec![home.join(".gemini/skills"), home.join(".agents/skills")],
+        }
+    }
+
+    /// The folders, inside a project's folder, this AI reads that project's skills from.
+    fn project_roots(self) -> &'static [&'static str] {
+        match self {
+            Agent::ClaudeCode => &[".claude/skills"],
+            Agent::Codex => &[".agents/skills"],
+            Agent::Copilot => &[".github/skills"],
+            Agent::Gemini => &[".gemini/skills", ".agents/skills"],
+        }
+    }
+}
+
+/// Where a skill applies.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scope {
+    /// In the person's own folders: every project.
+    Global,
+    /// In a project's folder: that project only (its page id and title).
+    Project { id: String, title: String },
+}
+
+/// Who put the skill there, when it's not the person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Origin {
+    Installed,
+    /// Shipped with the AI itself (Codex's `.system` folder).
+    BuiltIn,
+    /// Brought by the person's Claude account (Claude Code's `synced` folder).
+    Synced,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skill {
+    pub name: String,
+    /// One paragraph; empty when the `SKILL.md` gives none.
+    pub description: String,
+    pub scope: Scope,
+    /// The AIs that read it, in `Agent::ALL` order.
+    pub agents: Vec<Agent>,
+    /// Its folder(s): one per copy.
+    pub paths: Vec<PathBuf>,
+    pub origin: Origin,
+}
+
+/// A project whose folder may hold skills: its page id, title and folder.
+pub struct ProjectFolder {
+    pub id: String,
+    pub title: String,
+    pub folder: PathBuf,
+}
+
+/// The skills of this computer: those of all projects first, then each project's, by name.
+pub fn installed(projects: &[ProjectFolder]) -> Vec<Skill> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    scan(&home, &|v| std::env::var(v).ok(), projects)
+}
+
+/// How many folders deep under a skills folder a `SKILL.md` is looked for: the usual
+/// `<root>/<skill>`, Codex's `<root>/.system/<skill>` and Claude's `<root>/synced/<id>/<skill>`.
+const DEPTH: usize = 3;
+/// At most this many skills per folder, so a mistaken folder can't freeze the window.
+const MAX_PER_ROOT: usize = 300;
+
+pub fn scan(
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    projects: &[ProjectFolder],
+) -> Vec<Skill> {
+    // Every (folder, scope) once, with the AIs that read it.
+    let mut roots: Vec<(PathBuf, Scope, Vec<Agent>)> = Vec::new();
+    let mut add = |root: PathBuf, scope: Scope, agent: Agent| {
+        let key = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        if let Some(r) = roots.iter_mut().find(|(p, s, _)| *p == key && *s == scope) {
+            if !r.2.contains(&agent) {
+                r.2.push(agent);
+            }
+        } else {
+            roots.push((key, scope, vec![agent]));
+        }
+    };
+    for agent in Agent::ALL {
+        for root in agent.user_roots(home, env) {
+            add(root, Scope::Global, agent);
+        }
+    }
+    for p in projects {
+        if p.folder.as_os_str().is_empty() || p.folder == home {
+            continue;
+        }
+        let scope = Scope::Project {
+            id: p.id.clone(),
+            title: p.title.clone(),
+        };
+        for agent in Agent::ALL {
+            for rel in agent.project_roots() {
+                add(p.folder.join(rel), scope.clone(), agent);
+            }
+        }
+    }
+
+    // Copies of one name from different origins (Codex's own and the account's) stay apart:
+    // they may differ, and only one of them is the person's to manage.
+    let mut by_name: BTreeMap<(Scope, String, Origin), Skill> = BTreeMap::new();
+    for (root, scope, agents) in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut found = Vec::new();
+        skill_dirs(&root, DEPTH, &mut found);
+        for dir in found.into_iter().take(MAX_PER_ROOT) {
+            let text = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
+            let (name, description) = front_matter(&text);
+            let name = name.unwrap_or_else(|| {
+                dir.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            let origin = origin(&root, &dir);
+            let skill = by_name
+                .entry((scope.clone(), name.to_lowercase(), origin))
+                .or_insert_with(|| Skill {
+                    name: name.clone(),
+                    description: description.clone().unwrap_or_default(),
+                    scope: scope.clone(),
+                    agents: Vec::new(),
+                    paths: Vec::new(),
+                    origin,
+                });
+            for a in &agents {
+                if !skill.agents.contains(a) {
+                    skill.agents.push(*a);
+                }
+            }
+            skill.agents.sort();
+            if !skill.paths.contains(&dir) {
+                skill.paths.push(dir);
+            }
+            if skill.description.is_empty()
+                && let Some(d) = description
+            {
+                skill.description = d;
+            }
+        }
+    }
+    by_name.into_values().collect()
+}
+
+/// The folders holding a `SKILL.md` under `dir`, `depth` levels down at most. A skill's own
+/// sub-folders aren't searched; hidden folders are skipped (a trash, a sync's working copy),
+/// except Codex's `.system`. Links are followed, the depth keeps loops short.
+fn skill_dirs(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    if depth == 0 || found.len() >= MAX_PER_ROOT {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut subs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
+            (!name.starts_with('.') || name == ".system") && name != "node_modules" && p.is_dir()
+        })
+        .collect();
+    subs.sort();
+    for sub in subs {
+        if sub.join("SKILL.md").is_file() {
+            found.push(sub);
+        } else {
+            skill_dirs(&sub, depth - 1, found);
+        }
+    }
+}
+
+fn origin(root: &Path, dir: &Path) -> Origin {
+    let first = dir
+        .strip_prefix(root)
+        .ok()
+        .and_then(|rel| rel.components().next())
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match first.as_str() {
+        ".system" => Origin::BuiltIn,
+        "synced" => Origin::Synced,
+        _ => Origin::Installed,
+    }
+}
+
+/// The `name` and `description` of a `SKILL.md`'s front matter (between its first two `---`
+/// lines), quotes removed; a folded (`>`) or literal (`|`) value is joined on one line.
+pub fn front_matter(text: &str) -> (Option<String>, Option<String>) {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (None, None);
+    }
+    let body: Vec<&str> = lines.take_while(|l| l.trim() != "---").collect();
+    let value = |key: &str| -> Option<String> {
+        let i = body.iter().position(|l| {
+            l.strip_prefix(key)
+                .is_some_and(|rest| rest.trim_start().starts_with(':'))
+        })?;
+        let raw = body[i][key.len()..].trim_start()[1..].trim();
+        let v = if raw.is_empty() || raw.starts_with('>') || raw.starts_with('|') {
+            body[i + 1..]
+                .iter()
+                .take_while(|l| l.is_empty() || l.starts_with(' ') || l.starts_with('\t'))
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            unquote(raw)
+        };
+        (!v.is_empty()).then_some(v)
+    };
+    (value("name"), value("description"))
+}
+
+fn unquote(s: &str) -> String {
+    for q in ['"', '\''] {
+        if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {
+            let inner = &s[1..s.len() - 1];
+            return if q == '\'' {
+                inner.replace("''", "'")
+            } else {
+                inner.replace("\\\"", "\"")
+            };
+        }
+    }
+    s.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skill(dir: &Path, name: &str, desc: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {desc}\n---\n\n# {name}\n"),
+        )
+        .unwrap();
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "orchestra-skills-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_front_matter_gives_the_name_and_description() {
+        assert_eq!(
+            front_matter("---\nname: pdf\ndescription: \"Lit et écrit des PDF\"\n---\n# x"),
+            (Some("pdf".into()), Some("Lit et écrit des PDF".into()))
+        );
+        assert_eq!(
+            front_matter("---\nname: 'it''s'\ndescription: >\n  Deux\n  lignes\nlicense: MIT\n---"),
+            (Some("it's".into()), Some("Deux lignes".into()))
+        );
+        assert_eq!(front_matter("# Sans en-tête"), (None, None));
+        // A key that merely starts like another one isn't taken for it.
+        assert_eq!(
+            front_matter("---\nnamespace: a\nname: b\n---").0,
+            Some("b".into())
+        );
+    }
+
+    #[test]
+    fn skills_are_listed_with_their_scope_and_ais() {
+        let home = tmp("home");
+        skill(&home.join(".claude/skills/pdf"), "pdf", "PDF");
+        // The same skill copied for Codex: one skill, two AIs, two copies.
+        skill(&home.join(".codex/skills/pdf"), "pdf", "PDF");
+        skill(
+            &home.join(".codex/skills/.system/imagegen"),
+            "imagegen",
+            "Images",
+        );
+        // One name shipped with Codex and brought by the account: two skills.
+        skill(
+            &home.join(".codex/skills/.system/creator"),
+            "creator",
+            "Codex",
+        );
+        skill(
+            &home.join(".claude/skills/synced/abc/creator"),
+            "creator",
+            "Claude",
+        );
+        skill(&home.join(".claude/skills/synced/abc/docx"), "docx", "Word");
+        // In the trash: not installed.
+        skill(&home.join(".claude/skills/.trash/1/old"), "old", "Old");
+        // Read by both Codex and Gemini.
+        skill(&home.join(".agents/skills/shared"), "shared", "Both");
+        let proj = tmp("proj");
+        skill(&proj.join(".claude/skills/release"), "release", "Publier");
+        skill(&proj.join(".github/skills/release"), "release", "Publier");
+        let projects = [ProjectFolder {
+            id: "p1".into(),
+            title: "Orchestra".into(),
+            folder: proj.clone(),
+        }];
+        let got = scan(&home, &|_| None, &projects);
+        let find = |n: &str| got.iter().find(|s| s.name == n).cloned();
+
+        let pdf = find("pdf").unwrap();
+        assert_eq!(pdf.scope, Scope::Global);
+        assert_eq!(pdf.agents, vec![Agent::ClaudeCode, Agent::Codex]);
+        assert_eq!(pdf.paths.len(), 2);
+        assert_eq!(find("imagegen").unwrap().origin, Origin::BuiltIn);
+        assert_eq!(find("docx").unwrap().origin, Origin::Synced);
+        assert!(find("old").is_none());
+        let creators: Vec<_> = got.iter().filter(|s| s.name == "creator").collect();
+        assert_eq!(creators.len(), 2);
+        assert!(
+            creators
+                .iter()
+                .any(|s| s.agents == [Agent::Codex] && s.origin == Origin::BuiltIn)
+        );
+        assert!(
+            creators
+                .iter()
+                .any(|s| s.agents == [Agent::ClaudeCode] && s.origin == Origin::Synced)
+        );
+        assert_eq!(
+            find("shared").unwrap().agents,
+            vec![Agent::Codex, Agent::Gemini]
+        );
+        let release = find("release").unwrap();
+        assert_eq!(
+            release.scope,
+            Scope::Project {
+                id: "p1".into(),
+                title: "Orchestra".into()
+            }
+        );
+        assert_eq!(release.agents, vec![Agent::ClaudeCode, Agent::Copilot]);
+        // All projects' skills come before a project's.
+        assert_eq!(got.last().unwrap().name, "release");
+
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&proj);
+    }
+
+    #[test]
+    fn the_config_folders_follow_their_variables() {
+        let home = tmp("home2");
+        let claude = tmp("claude");
+        skill(&claude.join("skills/notes"), "notes", "");
+        let env = |v: &str| (v == "CLAUDE_CONFIG_DIR").then(|| claude.display().to_string());
+        let got = scan(&home, &env, &[]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].name, "notes");
+        assert_eq!(got[0].description, "");
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&claude);
+    }
+}
