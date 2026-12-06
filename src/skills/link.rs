@@ -336,6 +336,69 @@ pub fn prune(store: &Path, roots: &[Root]) {
     }
 }
 
+/// Removes the skill in `dir` (a folder of the store `store`) from Orchestra: first Orchestra's
+/// links to it in each of `roots` (the folders for all projects and those of every project), then
+/// its origin file `<dir>.json` and its folder. A link that can't be removed stops it before
+/// anything of the store is deleted, so no AI is left with a link to nothing. The person's own
+/// folders and links of the same name stay. Gives the AIs it was switched on for, in
+/// `Agent::ALL` order.
+pub fn uninstall(store: &Path, dir: &Path, roots: &[Root]) -> Result<Vec<Agent>, String> {
+    let name = dir.file_name().map(|n| n.to_string_lossy().to_string());
+    let inside = dir.parent() == Some(store)
+        && name.as_deref().is_some_and(|n| !n.starts_with('.'))
+        && fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    if !inside {
+        return Err(format!(
+            "{} : {}",
+            dir.display(),
+            crate::tr!(
+                "pas un skill du dossier d'Orchestra",
+                "not a skill of Orchestra's folder"
+            )
+        ));
+    }
+    let mut agents: Vec<Agent> = spots(dir, roots)
+        .into_iter()
+        .filter(|(_, s)| *s == Spot::On)
+        .flat_map(|(r, _)| r.agents)
+        .collect();
+    agents.sort();
+    agents.dedup();
+    switch_off(dir, roots)?;
+    let json = store.join(format!("{}.json", name.unwrap_or_default()));
+    match fs::remove_file(&json) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{} : {e}", json.display()));
+        }
+        _ => {}
+    }
+    fs::remove_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+    Ok(agents)
+}
+
+/// Removes every link of Orchestra's (pointing into `store`) from `roots`, whatever skill it
+/// leads to, for « Avant de désinstaller »: the AIs no longer read Orchestra's skills. The
+/// person's own folders and links stay, and so does the store. Gives how many were removed,
+/// and the errors.
+pub fn unlink_all(store: &Path, roots: &[Root]) -> (usize, Vec<String>) {
+    let (mut removed, mut errors) = (0, Vec::new());
+    for root in roots {
+        let Ok(entries) = fs::read_dir(&root.dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if points_into(&p, store) {
+                match remove_link(&p) {
+                    Ok(()) => removed += 1,
+                    Err(e) => errors.push(format!("{} : {e}", p.display())),
+                }
+            }
+        }
+    }
+    (removed, errors)
+}
+
 /// After a skill was installed in place of `old` copies (their folders in the store), carries
 /// their switch over: the links to the old copies are removed, and if one was switched on the
 /// new copy (`dir`, scanned as `report`) is switched on too, unless its scan found a danger,
@@ -644,6 +707,76 @@ mod tests {
         );
 
         for d in [&home, &store, &proj] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn uninstalling_a_skill_removes_it_from_every_ai_and_project_then_from_the_store() {
+        let (home, store, proj) = (tmp("home"), tmp("store"), tmp("proj"));
+        let users = roots(&home, &|_| None);
+        let ps = project_roots(&proj);
+        let all: Vec<Root> = users.iter().chain(&ps).cloned().collect();
+        let (dir, report) = stored(&store, "pdf", "# PDF");
+        fs::write(store.join("pdf.json"), "{}").unwrap();
+        let (other, other_report) = stored(&store, "other", "# Other");
+        // On for all projects except Copilot (the person's own « pdf »), and in a project.
+        let own = home.join(".copilot/skills/pdf");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("SKILL.md"), "mine").unwrap();
+        switch_on(&dir, Some(&report), false, &users).unwrap();
+        switch_on_in_project(&dir, Some(&report), false, &proj).unwrap();
+        switch_on(&other, Some(&other_report), false, &users).unwrap();
+
+        assert_eq!(uninstall(&store, &dir, &all).unwrap(), Agent::ALL.to_vec());
+        assert!(!dir.exists() && !store.join("pdf.json").exists());
+        assert!(
+            [".claude/skills/pdf", ".agents/skills/pdf"]
+                .iter()
+                .all(|r| fs::symlink_metadata(home.join(r)).is_err())
+        );
+        assert!(
+            ps.iter()
+                .all(|r| fs::symlink_metadata(r.dir.join("pdf")).is_err())
+        );
+        assert_eq!(fs::read_to_string(own.join("SKILL.md")).unwrap(), "mine");
+        assert!(is_on(&other, &users), "the other skills stay");
+
+        // Only a skill folder of the store: never the store, a hidden folder or elsewhere.
+        assert!(uninstall(&store, &store, &all).is_err());
+        assert!(uninstall(&store, &home.join(".claude"), &all).is_err());
+        fs::create_dir_all(store.join(".work-x")).unwrap();
+        assert!(uninstall(&store, &store.join(".work-x"), &all).is_err());
+        assert!(store.join(".work-x").is_dir() && home.join(".claude").is_dir());
+        // Switched off everywhere already: it is still removed.
+        assert_eq!(uninstall(&store, &other, &ps), Ok(vec![]));
+        assert!(!other.exists());
+
+        for d in [&home, &store, &proj] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn before_uninstalling_orchestra_every_link_of_its_is_removed() {
+        let (home, store, proj) = (tmp("home"), tmp("store"), tmp("proj"));
+        let users = roots(&home, &|_| None);
+        let all: Vec<Root> = users.iter().chain(&project_roots(&proj)).cloned().collect();
+        let (a, ra) = stored(&store, "a", "# A");
+        let (b, rb) = stored(&store, "b", "# B");
+        switch_on(&a, Some(&ra), false, &users).unwrap();
+        switch_on_in_project(&b, Some(&rb), false, &proj).unwrap();
+        let own = home.join(".claude/skills/mine");
+        fs::create_dir_all(&own).unwrap();
+        let elsewhere = tmp("elsewhere");
+        symlink(&elsewhere, &home.join(".agents/skills/theirs")).unwrap();
+
+        assert_eq!(unlink_all(&store, &all), (6, vec![]));
+        assert!(!is_on(&a, &all) && !is_on(&b, &all));
+        assert!(a.is_dir() && b.is_dir(), "the store stays");
+        assert!(own.is_dir() && links_to(&home.join(".agents/skills/theirs"), &elsewhere));
+
+        for d in [&home, &store, &proj, &elsewhere] {
             let _ = fs::remove_dir_all(d);
         }
     }

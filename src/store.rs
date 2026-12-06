@@ -243,6 +243,21 @@ fn read_workspace(path: &Path) -> Result<Option<Workspace>, String> {
     }
 }
 
+/// The folders of the projects in the workspace file `path`, as written (`~/…` expanded);
+/// empty when it can't be read. Nothing is written: no backup, unlike `load_path`.
+pub fn project_folders_in(path: &Path) -> Vec<PathBuf> {
+    let Ok(Some(ws)) = read_workspace(path) else {
+        return Vec::new();
+    };
+    ws.projects()
+        .into_iter()
+        .filter_map(|p| {
+            let folder = p.project.as_ref()?.folder.trim();
+            (!folder.is_empty()).then(|| crate::data_folder::expand(folder))
+        })
+        .collect()
+}
+
 /// Why the workspace file at `path` can't be read; None when it reads, or when there is
 /// none yet. Nothing is written.
 pub fn unreadable(path: &Path) -> Option<String> {
@@ -1278,6 +1293,26 @@ mod tests {
         fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
         assert!(unreadable(&path).is_some());
         assert_eq!(fs::read(&path).unwrap(), [0xff, 0xfe, 0x00]);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The project folders of a workspace file are read without writing anything beside it.
+    #[test]
+    fn project_folders_are_read_without_a_backup() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        assert!(project_folders_in(&path).is_empty());
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace-v0.8.6.json"),
+            &path,
+        )
+        .unwrap();
+        assert_eq!(
+            project_folders_in(&path),
+            [PathBuf::from("/Users/exemple/Code/projet-exemple")]
+        );
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }

@@ -477,8 +477,8 @@ fn explained_confirmation_row(
 fn unplug_consequences(replug_at_start: bool) -> [&'static str; 4] {
     [
         crate::tr!(
-            "Toutes les IA installées sur cet ordinateur perdent le tableau de bord et les serveurs des apps Craft ajoutés par Orchestra, dans tous vos projets.",
-            "Every AI installed on this computer loses the dashboard and the Craft app servers Orchestra added, in all your projects."
+            "Toutes les IA installées sur cet ordinateur perdent le tableau de bord, les serveurs des apps Craft et les skills activés par Orchestra, dans tous vos projets. Les copies des skills restent dans le dossier des données.",
+            "Every AI installed on this computer loses the dashboard, the Craft app servers and the skills Orchestra switched on, in all your projects. The skills' copies stay in the data folder."
         ),
         crate::tr!(
             "Les sessions ouvertes dans vos terminaux ou dans les apps des IA n'auront plus ces outils une fois relancées. Les sessions autonomes lancées par Orchestra ont leur propre configuration du tableau de bord, qui n'est pas retirée.",
@@ -764,6 +764,11 @@ pub(super) struct SkillAdd {
     /// Under a skill of `added`, by folder: what switching it on or off gave, as (it worked,
     /// sentence).
     switch_note: Option<(std::path::PathBuf, bool, String)>,
+    /// The skill of `added`, by folder, the person asked to remove from Orchestra: confirmed or
+    /// not under its row.
+    remove: Option<std::path::PathBuf>,
+    /// What the last removal gave, as (it worked, sentence), above the list.
+    removed_note: Option<(bool, String)>,
     /// The words searched in the skills.sh catalog.
     query: String,
     searching: bool,
@@ -1567,6 +1572,63 @@ fn danger_confirmation(
             });
         });
     (yes, no)
+}
+
+/// Under a skill of Orchestra (`name`) the person asked to remove, switched on for `agents`
+/// (empty: switched off everywhere): what removing it does, then « Retirer » or « Annuler ».
+/// Gives (removed, cancelled).
+fn removal_confirmation(
+    ui: &mut egui::Ui,
+    name: &str,
+    agents: &str,
+    t: &Tone,
+    l: &Look,
+) -> (bool, bool) {
+    let (mut yes, mut no) = (false, false);
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, l.border))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(removal_sentence(name, agents))
+                        .size(super::style::SMALL)
+                        .color(t.secondary),
+                )
+                .wrap(),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                yes = button(
+                    ui,
+                    &crate::trf!("Retirer « {name} »", "Remove « {name} »"),
+                    t,
+                    l,
+                )
+                .clicked();
+                no = cancel_button(ui, t, l);
+            });
+        });
+    (yes, no)
+}
+
+/// What removing the skill `name` from Orchestra does, `agents` being the AIs it is switched
+/// on for (empty: none).
+fn removal_sentence(name: &str, agents: &str) -> String {
+    if agents.is_empty() {
+        crate::trf!(
+            "Retirer « {name} » d'Orchestra ? Il n'est activé pour aucune IA : sa copie est supprimée de cet ordinateur. Vous pourrez l'ajouter de nouveau.",
+            "Remove « {name} » from Orchestra? It is switched on for no AI: its copy is deleted from this computer. You can add it again."
+        )
+    } else {
+        crate::trf!(
+            "Retirer « {name} » d'Orchestra ? Il est retiré de toutes les IA ({agents}), pour tous les projets et dans chaque projet, puis sa copie est supprimée de cet ordinateur. Les sessions en cours peuvent l'avoir déjà lu. Vous pourrez l'ajouter de nouveau.",
+            "Remove « {name} » from Orchestra? It is removed from every AI ({agents}), for all projects and in each project, then its copy is deleted from this computer. Running sessions may have read it already. You can add it again."
+        )
+    }
 }
 
 /// The menu of « Activer ▾ » on a skill of Orchestra: « Tous les projets », then each project
@@ -2604,8 +2666,8 @@ impl NotesApp {
             (
                 crate::tr!("Avant de désinstaller", "Before uninstalling"),
                 crate::tr!(
-                    "Remet la ligne d'état de Claude Code comme avant et débranche Orchestra des IA, pour que rien ne tente de le relancer une fois supprimé. Vos pages restent dans le dossier des données.",
-                    "Puts Claude Code's status line back as before and unplugs Orchestra from the AIs, so that nothing tries to start it once removed. Your pages stay in the data folder."
+                    "Remet la ligne d'état de Claude Code comme avant, débranche Orchestra des IA et retire de leurs dossiers les skills qu'il a activés, pour que rien ne tente de le relancer une fois supprimé. Vos pages restent dans le dossier des données.",
+                    "Puts Claude Code's status line back as before, unplugs Orchestra from the AIs and removes the skills it switched on from their folders, so that nothing tries to start it once removed. Your pages stay in the data folder."
                 ),
             ),
             &unplug_consequences(!self.ws.settings.no_auto_mcp),
@@ -3268,6 +3330,17 @@ impl NotesApp {
             },
         );
         self.skill_add_status(ui, t, l, &AddFrom::Folder);
+        if let Some((ok, note)) = &self.skill_add.removed_note {
+            ui.add_space(10.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(note)
+                        .size(super::style::SMALL)
+                        .color(if *ok { t.secondary } else { super::style::RED }),
+                )
+                .wrap(),
+            );
+        }
         if self.skill_add.added.is_empty() {
             return;
         }
@@ -3337,6 +3410,9 @@ impl NotesApp {
         let mut confirmed = false;
         let mut cancel = false;
         let mut update: Option<usize> = None;
+        // « Retirer… » clicked on a skill, then its confirmation answered.
+        let mut remove_asked: Option<usize> = None;
+        let (mut remove_now, mut remove_cancel) = (false, false);
         let no_spots = Vec::new();
         for i in 0..self.skill_add.added.len() {
             let a = &self.skill_add.added[i];
@@ -3389,6 +3465,19 @@ impl NotesApp {
                         update = Some(i);
                     }
                 }
+                let r = ui.add_enabled_ui(!busy, |ui| {
+                    button(ui, crate::tr!("Retirer…", "Remove…"), t, l)
+                });
+                if r.inner
+                    .on_hover_text(crate::tr!(
+                        "Retire ce skill de toutes les IA, pour tous les projets et dans chaque projet, puis supprime sa copie d'Orchestra. Demande confirmation.",
+                        "Removes this skill from every AI, for all projects and in each project, then deletes Orchestra's copy. Asks for confirmation."
+                    ))
+                    .clicked()
+                    && !busy
+                {
+                    remove_asked = Some(i);
+                }
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                     added_skill_status(
@@ -3407,6 +3496,17 @@ impl NotesApp {
                 let (yes, no) = danger_confirmation(ui, &a.fetched.name, r, t, l);
                 confirmed |= yes;
                 cancel |= no;
+            }
+            if self.skill_add.remove.as_ref() == Some(&a.dir) {
+                // The AIs it is switched on for, for all projects or in a project.
+                let mut all: Spots = spots.clone();
+                for (_, _, s) in &projects {
+                    all.extend(s.iter().cloned());
+                }
+                let agents = agents_at(&all, crate::skills::link::Spot::On);
+                let (yes, no) = removal_confirmation(ui, &a.fetched.name, &agents, t, l);
+                remove_now |= yes;
+                remove_cancel |= no;
             }
             if let Some((dir, ok, note)) = &self.skill_add.switch_note
                 && *dir == a.dir
@@ -3438,6 +3538,20 @@ impl NotesApp {
         }
         if cancel {
             self.skill_add.confirm = None;
+        }
+        if remove_cancel {
+            self.skill_add.remove = None;
+        }
+        if let Some(i) = remove_asked
+            && let Some(a) = self.skill_add.added.get(i)
+        {
+            self.skill_add.remove = Some(a.dir.clone());
+            self.skill_add.confirm = None;
+            self.skill_add.switch_note = None;
+        }
+        if remove_now && let Some(dir) = self.skill_add.remove.take() {
+            self.remove_skill(&dir);
+            return;
         }
         if confirmed
             && let Some((dir, project)) = self.skill_add.confirm.take()
@@ -3520,6 +3634,58 @@ impl NotesApp {
         };
         self.skill_add.switch_note = Some((a.dir.clone(), note.0, note.1));
         self.skill_add.respot(&a.dir);
+    }
+
+    /// Removes the skill of Orchestra in `dir`: from every AI, for all projects and in each
+    /// project's folder, then its copy (`link::uninstall`); the list is read again.
+    fn remove_skill(&mut self, dir: &std::path::Path) {
+        use crate::skills::link;
+        let Some(a) = self.skill_add.added.iter().find(|a| a.dir == dir).cloned() else {
+            return;
+        };
+        let mut roots = link::user_roots();
+        for p in &self.skill_add.projects {
+            roots.extend(link::project_roots(&p.folder));
+        }
+        let store = crate::skills::github::store_dir();
+        let name = &a.fetched.name;
+        let note = match link::uninstall(&store, dir, &roots) {
+            Ok(agents) if agents.is_empty() => (
+                true,
+                crate::trf!(
+                    "« {name} » est retiré d'Orchestra : sa copie est supprimée.",
+                    "« {name} » is removed from Orchestra: its copy is deleted."
+                ),
+            ),
+            Ok(agents) => {
+                let agents = agents.iter().map(|a| a.label()).collect::<Vec<_>>().join(", ");
+                (
+                    true,
+                    crate::trf!(
+                        "« {name} » est retiré d'Orchestra et de {agents}, pour tous les projets et dans chaque projet : sa copie est supprimée.",
+                        "« {name} » is removed from Orchestra and from {agents}, for all projects and in each project: its copy is deleted."
+                    ),
+                )
+            }
+            Err(e) => (
+                false,
+                crate::trf!(
+                    "« {name} » n'est pas retiré : {e}",
+                    "« {name} » isn't removed: {e}"
+                ),
+            ),
+        };
+        // Its new version, shown and not installed, goes with it.
+        if self.skill_add.from == AddFrom::Update(dir.to_path_buf()) && !self.skill_add.busy {
+            self.skill_add.pending = None;
+            self.skill_add.note = None;
+        }
+        self.skill_add.updates.remove(dir);
+        self.skill_add.removed_note = Some(note);
+        self.skill_add.added = crate::skills::github::added(&store);
+        self.skill_add.refresh_spots(&store);
+        // The AIs' list no longer shows its links.
+        self.skills_seen = None;
     }
 
     /// Once the skill `name` (in `dir`) is switched off for all projects (`project` None) or
@@ -4961,6 +5127,14 @@ mod danger_zone_tests {
         let (back, stay) = (unplug_consequences(true), unplug_consequences(false));
         assert_eq!(back[..3], stay[..3]);
         assert_ne!(back[3], stay[3]);
+    }
+
+    #[test]
+    fn removing_a_skill_says_which_ais_lose_it() {
+        let on = removal_sentence("pdf", "Claude Code, Codex");
+        assert!(on.contains("(Claude Code, Codex)") && on.contains("dans chaque projet"));
+        let off = removal_sentence("pdf", "");
+        assert!(off.contains("aucune IA") && !off.contains("()"));
     }
 
     #[test]

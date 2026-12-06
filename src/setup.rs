@@ -1420,7 +1420,40 @@ pub fn clean_up_for_uninstall() -> Vec<String> {
             Err(e) => crate::trf!("{name} : {e}", "{name}: {e}"),
         });
     }
+    out.extend(unlink_skills());
     out
+}
+
+/// Orchestra's links to its skills, removed from the AIs' folders for all projects and from
+/// those of every project of every space: once Orchestra is gone, no AI reads them. Its copies
+/// stay in the data folder. One line, none when there was nothing.
+fn unlink_skills() -> Option<String> {
+    use crate::skills::link;
+    let mut roots = link::user_roots();
+    let mut seen = std::collections::HashSet::new();
+    for s in crate::space::load().spaces {
+        for folder in crate::store::project_folders_in(&crate::store::workspace_path_in(&s.id)) {
+            if folder.is_dir() && seen.insert(folder.clone()) {
+                roots.extend(link::project_roots(&folder));
+            }
+        }
+    }
+    let (n, errors) = link::unlink_all(&crate::skills::github::store_dir(), &roots);
+    if n == 0 && errors.is_empty() {
+        return None;
+    }
+    Some(if errors.is_empty() {
+        crate::trf!(
+            "Skills : retirés des IA ({n} lien(s) d'Orchestra).",
+            "Skills: removed from the AIs ({n} link(s) of Orchestra's)."
+        )
+    } else {
+        let e = errors.join(" ; ");
+        crate::trf!(
+            "Skills : {n} lien(s) retiré(s), mais pas : {e}",
+            "Skills: {n} link(s) removed, but not: {e}"
+        )
+    })
 }
 
 /// Plug every AI found, except those the person unplugged (`off`, by key), with the Craft
