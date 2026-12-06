@@ -24,6 +24,7 @@ pub mod link;
 pub mod local;
 pub mod preview;
 pub mod scan;
+pub mod update;
 
 use std::collections::BTreeMap;
 use std::fs;

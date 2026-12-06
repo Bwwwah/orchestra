@@ -259,6 +259,9 @@ pub struct Staged {
     /// it removes them, so the store keeps one copy of each skill. Usually the one of the same
     /// name; another name when the skill was renamed at its origin.
     pub replaces: Vec<(String, Fetched)>,
+    /// What changes in its files from the first copy it replaces (`update::changes`); empty: a
+    /// new skill, or the same files.
+    pub changes: Vec<super::update::Change>,
     /// Its folder's name in the store.
     folder: String,
     /// The staged copy.
@@ -445,6 +448,70 @@ fn fetch_into(
     work: &Path,
     only: Option<&str>,
 ) -> Result<Vec<Staged>, String> {
+    let got = checkout(src, remote, work)?;
+    let base = if src.path.is_empty() {
+        got.dir.clone()
+    } else {
+        got.dir.join(&src.path)
+    };
+    if !base.is_dir() {
+        return Err(crate::trf!(
+            "le dossier « {} » n'existe pas dans {}",
+            "the folder « {} » doesn't exist in {}",
+            src.path,
+            got.what
+        ));
+    }
+    got.stage(&base, src, store, work, only)
+}
+
+/// A repository fetched at one commit into a scratch folder.
+struct Checkout {
+    /// The checked-out files.
+    dir: PathBuf,
+    /// The full commit.
+    commit: String,
+    /// « owner/repo » or « owner/repo (ref) », for messages.
+    what: String,
+}
+
+impl Checkout {
+    /// Stages the skills under `base`, a folder of the checkout, with where they come from.
+    fn stage(
+        &self,
+        base: &Path,
+        src: &Source,
+        store: &Path,
+        work: &Path,
+        only: Option<&str>,
+    ) -> Result<Vec<Staged>, String> {
+        let now = now_secs();
+        let asked = src.reference.clone().unwrap_or_default();
+        stage(base, &self.what, store, work, only, |dir| {
+            let rel = dir
+                .strip_prefix(&self.dir)
+                .unwrap_or(dir)
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            Fetched {
+                name: String::new(),
+                repo: src.repo_name(),
+                path: rel,
+                commit: self.commit.clone(),
+                reference: asked.clone(),
+                added_at: now,
+                folder: String::new(),
+                scan: None,
+            }
+        })
+    }
+}
+
+/// Fetches the commit `src` names (or the default branch's latest one) from `remote` into
+/// `work/repo`, and checks it out.
+fn checkout(src: &Source, remote: &str, work: &Path) -> Result<Checkout, String> {
     let checkout = work.join("repo");
     fs::create_dir_all(&checkout).map_err(|e| e.to_string())?;
     let asked = src.reference.clone().unwrap_or_default();
@@ -479,39 +546,55 @@ fn fetch_into(
         ));
     }
     git(&checkout, &["checkout", "-q", "--detach", &commit])?;
+    Ok(Checkout {
+        dir: checkout,
+        commit,
+        what,
+    })
+}
 
-    let base = if src.path.is_empty() {
-        checkout.clone()
-    } else {
-        checkout.join(&src.path)
-    };
-    if !base.is_dir() {
+/// The skill `old`, from GitHub, fetched again from `remote` at the latest commit of what the
+/// person asked for (a branch, a tag; or the default branch), and staged to be shown with its
+/// changes before it replaces its copy. Looked for at its folder in the repository, then by
+/// its name anywhere in it (moved since).
+pub(super) fn preview_again(old: &Fetched, remote: &str, store: &Path) -> Result<Pending, String> {
+    let src = source_of(old)?;
+    stage_into(store, |work| {
+        let got = checkout(&src, remote, work)?;
+        let at = if old.path.is_empty() {
+            got.dir.clone()
+        } else {
+            got.dir.join(&old.path)
+        };
+        let staged = if at.join("SKILL.md").is_file() {
+            got.stage(&at, &src, store, work, None)
+        } else {
+            got.stage(&got.dir.clone(), &src, store, work, Some(&old.name))
+        }?;
+        let _ = fs::remove_dir_all(work.join("repo"));
+        Ok(staged)
+    })
+}
+
+/// Where the skill `old`, from GitHub, is fetched again from: its repository, at the branch or
+/// tag the person asked for (None: the default branch), the whole repository.
+pub(super) fn source_of(old: &Fetched) -> Result<Source, String> {
+    let mut src = parse(&old.repo)?;
+    src.reference = (!old.reference.is_empty()).then(|| old.reference.clone());
+    if let Some(r) = &src.reference
+        && !safe_reference(r)
+    {
         return Err(crate::trf!(
-            "le dossier « {} » n'existe pas dans {what}",
-            "the folder « {} » doesn't exist in {what}",
-            src.path
+            "« {r} » : nom de branche, d'étiquette ou de commit invalide",
+            "« {r} »: invalid branch, tag or commit name"
         ));
     }
-    let now = now_secs();
-    stage(&base, &what, store, work, only, |dir| {
-        let rel = dir
-            .strip_prefix(&checkout)
-            .unwrap_or(dir)
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
-        Fetched {
-            name: String::new(),
-            repo: src.repo_name(),
-            path: rel,
-            commit: commit.clone(),
-            reference: asked.clone(),
-            added_at: now,
-            folder: String::new(),
-            scan: None,
-        }
-    })
+    Ok(src)
+}
+
+/// The address git fetches a skill's repository from.
+pub(super) fn remote_of(src: &Source) -> String {
+    src.remote()
 }
 
 pub(super) fn now_secs() -> u64 {
@@ -617,11 +700,16 @@ pub(super) fn stage(
         copy_skill(&dir, &staged)?;
         // Scanned as copied: the copy is what gets installed, then switched on.
         fetched.scan = Some(super::scan::scan(&staged));
+        let changes = replaces
+            .first()
+            .map(|(old, _)| super::update::changes(&store.join(old), &staged))
+            .unwrap_or_default();
         out.push(Staged {
             fetched,
             description,
             contents: super::preview::read(&staged),
             replaces,
+            changes,
             folder,
             dir: staged,
         });
@@ -832,7 +920,7 @@ fn copy_skill(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Runs git in `dir`: never asks for a password, never downloads Git LFS files.
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let p = crate::sync::shell_path();
     let exe = crate::sync::which("git", &p).unwrap_or_else(|| PathBuf::from("git"));
     let o = crate::proc::command(exe)
