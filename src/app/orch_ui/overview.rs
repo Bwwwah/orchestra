@@ -196,7 +196,7 @@ impl NotesApp {
                 self.ack(crate::trf!("{n} jour(s) de rapports condensés en une synthèse.", "{n} day(s) of reports condensed into a summary."));
                 actions.push(Action::Open(page));
             }
-            if super::projects::action_link(ui, crate::tr!("Voir les rapports", "See the reports")).clicked() {
+            if super::projects::quiet_link(ui, crate::tr!("Voir les rapports", "See the reports"), t).clicked() {
                 actions.push(Action::Open(self.ws.settings.orch.reports_page.clone()));
             }
         });
@@ -520,8 +520,10 @@ impl NotesApp {
             }
             for (i, r) in self.orch.runs.iter_mut().enumerate() {
                 // The session's links; in a right-to-left layout « Forcer l'arrêt » ends up last.
+                // One blue link per session: « Reprendre » when it waits, else « + Ajouter
+                // des tâches »; the others are grey.
                 let mut links = |ui: &mut egui::Ui, r: &mut LiveRun| {
-                    if super::projects::action_link(ui, crate::tr!("Forcer l'arrêt", "Force stop"))
+                    if super::projects::quiet_link(ui, crate::tr!("Forcer l'arrêt", "Force stop"), t)
                         .on_hover_text(crate::tr!(
                             "Ferme Claude Code tout de suite, sans compte rendu",
                             "Closes Claude Code right away, without a summary"
@@ -531,7 +533,7 @@ impl NotesApp {
                         stop = Some((i, true));
                     }
                     if r.stop.is_none()
-                        && super::projects::action_link(ui, crate::tr!("Arrêter", "Stop"))
+                        && super::projects::quiet_link(ui, crate::tr!("Arrêter", "Stop"), t)
                             .on_hover_text(crate::tr!(
                                 "Finit le tour en cours, écrit le compte rendu, puis s'arrête",
                                 "Finishes the current turn, writes the summary, then stops"
@@ -551,19 +553,26 @@ impl NotesApp {
                         r.resume();
                     }
                     let open = watching.as_deref() == Some(r.id.as_str());
-                    if super::projects::action_link(
+                    if super::projects::quiet_link(
                         ui,
                         if open {
                             crate::tr!("Masquer", "Hide")
                         } else {
                             crate::tr!("Regarder", "Watch")
                         },
+                        t,
                     )
                     .clicked()
                     {
                         watch = Some(if open { None } else { Some(r.id.clone()) });
                     }
-                    if super::projects::action_link(ui, crate::tr!("+ Ajouter des tâches", "+ Add tasks"))
+                    let add_label = crate::tr!("+ Ajouter des tâches", "+ Add tasks");
+                    let add = if r.waiting.is_some() {
+                        super::projects::quiet_link(ui, add_label, t)
+                    } else {
+                        super::projects::action_link(ui, add_label)
+                    };
+                    if add
                         .on_hover_text(crate::tr!("Ouvre les étapes du projet : l'IA prendra les nouvelles sans que la session s'arrête", "Opens the project's steps: the AI takes the new ones without the session stopping"))
                         .clicked()
                     {
@@ -794,7 +803,7 @@ impl NotesApp {
                             ui.label(RichText::new(crate::tr!("∞ sans fin", "∞ endless")).size(12.5).color(super::projects::BLUE));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if super::projects::action_link(ui, crate::tr!("Annuler la reprise", "Cancel the restart"))
+                            if super::projects::quiet_link(ui, crate::tr!("Annuler la reprise", "Cancel the restart"), t)
                                 .on_hover_text(crate::tr!("La session ne repartira pas d'elle-même", "The session won't start again by itself"))
                                 .clicked()
                             {

@@ -5,7 +5,7 @@
 //! « Commenter » in the block's menu, or with ⌘⇧M.
 
 use super::chrome::relative_time;
-use super::projects::{action_link, quiet_link};
+use super::projects::quiet_link;
 use super::*;
 use crate::model::Comment;
 use crate::project::ProjectMember;
@@ -351,7 +351,7 @@ fn cards(ui: &mut egui::Ui, spot: &Spot, who: &Who, t: &Tone, ops: &mut Vec<Op>)
                                 .color(super::style::GREEN),
                         );
                         if who.can_write
-                            && action_link(ui, crate::tr!("Rouvrir", "Reopen")).clicked()
+                            && quiet_link(ui, crate::tr!("Rouvrir", "Reopen"), t).clicked()
                         {
                             ops.push(Op::Resolve {
                                 thread: first.id.clone(),

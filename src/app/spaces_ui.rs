@@ -485,10 +485,13 @@ impl NotesApp {
         self.new_project = None;
         self.launch_settings = None;
         self.sync_dialog = None;
-        self.thread_pid = None;
+        self.panel_sessions = None;
         self.ai_session = None;
         self.ai.proposals.clear();
         self.ai.answers.clear();
+        // The new space's conversations are read at the next tick.
+        self.ai.chats = None;
+        self.chat_page = None;
         self.take_snapshot();
         self.dirty_since = None;
         if !existed {

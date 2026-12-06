@@ -245,6 +245,42 @@ pub fn test_banner(ui: &mut egui::Ui, m: &crate::test_copy::Marker, lights: bool
     });
 }
 
+/// A button of the page bar made of an icon and a word (« Conversation »), in blue while what
+/// it opens is shown.
+fn bar_button(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, t: &Tone) -> egui::Response {
+    let color = if on { super::style::BLUE } else { t.text };
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.into(), FontId::proportional(14.0), color);
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(g.size().x + 36.0, 28.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 6.0, t.hover);
+    }
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            rect.left_center() + egui::vec2(14.0, 0.0),
+            egui::vec2(14.0, 14.0),
+        ),
+        icon,
+        color,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0),
+        g,
+        color,
+    );
+    // For a screen reader and the tests: a painted button says nothing by itself.
+    let name = label.to_string();
+    resp.widget_info(|| {
+        let mut w = egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name);
+        w.selected = Some(on);
+        w
+    });
+    resp
+}
+
 /// The name of a view that isn't a page, for the open tab's title.
 fn view_label(v: View) -> Option<&'static str> {
     match v {
@@ -1443,6 +1479,35 @@ impl NotesApp {
                         ui.painter().circle_filled(c, 4.0, egui::Color32::from_rgb(229, 62, 62));
                     }
                 }
+                // The project's conversation with the AI, in full page, from any of its pages.
+                if let Some(pid) = self.ws.project_of(cur).map(|p| p.id.clone()) {
+                    let on = self.shows_conversation(cur);
+                    let busy = self.ai.asking(&pid).is_some();
+                    let resp = bar_button(ui, Icon::Sparkle, crate::tr!("Conversation", "Conversation"), on, &t)
+                        .on_hover_text(if on {
+                            crate::tr!("Revenir à la page du projet", "Back to the project's page")
+                        } else if busy {
+                            crate::tr!("L'IA répond : ouvrir la conversation du projet", "The AI is answering: open the project's conversation")
+                        } else {
+                            crate::tr!("Parler du projet avec l'IA, en pleine page", "Talk about the project with the AI, in full page")
+                        });
+                    if busy && !on {
+                        let c = resp.rect.right_top() + egui::vec2(-6.0, 6.0);
+                        ui.painter().circle_filled(c, 3.5, super::style::BLUE);
+                    }
+                    if resp.clicked() {
+                        if on {
+                            self.chat_page = None;
+                        } else if pid == cur {
+                            self.show_conversation_page(&pid);
+                        } else {
+                            // From one of its pages: to the project, then its conversation
+                            // (opened next frame, after `navigate` has left any other).
+                            actions.push(Action::Open(pid.clone()));
+                            super::conversation::open(ui.ctx(), &pid);
+                        }
+                    }
+                }
                 // Faces of the people looking at this page right now.
                 if !here.is_empty() {
                     ui.add_space(6.0);
@@ -2134,6 +2199,41 @@ mod home_tests {
                 .map(|x| x.2)
                 .collect::<Vec<_>>(),
             [HomeGo::Projects]
+        );
+    }
+}
+
+#[cfg(test)]
+mod bar_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    /// The page bar's « Conversation » button is a named button, said selected while the
+    /// conversation is shown, and it answers a click.
+    #[test]
+    fn a_bar_button_is_named_and_says_when_it_is_on() {
+        let t = tone(false);
+        let mut h = Harness::builder().with_size([300.0, 60.0]).build_ui_state(
+            move |ui, s: &mut (bool, usize)| {
+                if bar_button(ui, Icon::Sparkle, "Conversation", s.0, &t).clicked() {
+                    s.1 += 1;
+                }
+            },
+            (false, 0),
+        );
+        h.run();
+        let node = h.get_by_label("Conversation");
+        assert_eq!(node.accesskit_node().role(), egui::accesskit::Role::Button);
+        assert_eq!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+        node.click();
+        h.run();
+        assert_eq!(h.state().1, 1);
+        h.state_mut().0 = true;
+        h.run();
+        assert_eq!(
+            h.get_by_label("Conversation").accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
         );
     }
 }

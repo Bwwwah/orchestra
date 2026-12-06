@@ -195,10 +195,14 @@ pub struct NotesApp {
     side_tab: u8,
     chat_draft: String,
     ai_draft: String,
-    /// The reply being typed under a quick question's thread.
+    /// The reply being typed under a project's conversation with the AI.
     thread_draft: String,
-    /// The project whose quick-question thread the side panel shows (kept when it is closed).
-    thread_pid: Option<String>,
+    /// The project whose « Conversation IA » tab shows, instead of its conversation, the AI's
+    /// own sessions (or, for a project without code, the panel's former conversation). Kept
+    /// when the panel is closed.
+    panel_sessions: Option<String>,
+    /// The project page shown as its conversation with the AI, in full page (`conversation`).
+    chat_page: Option<String>,
     ai_session: Option<String>,
     /// The conversations projects without code have with an AI in the side panel.
     talks: side_chat::Talks,
@@ -341,7 +345,8 @@ impl NotesApp {
             chat_draft: String::new(),
             ai_draft: String::new(),
             thread_draft: String::new(),
-            thread_pid: None,
+            panel_sessions: None,
+            chat_page: None,
             ai_session: None,
             talks: side_chat::Talks::default(),
             transcripts: HashMap::new(),
@@ -477,8 +482,8 @@ impl NotesApp {
                     }
                 }
                 // The quick question's thread in the side panel; « thread:none » without a
-                // session to resume.
-                "thread" => {
+                // session to resume. « conversation »: the same in full page.
+                "thread" | "conversation" => {
                     if let Some(c) = app.current.clone() {
                         let resume = (!demo.ends_with(":none")).then(|| crate::sync::Resume {
                             session: "demo".into(),
@@ -489,15 +494,22 @@ impl NotesApp {
                             c.clone(),
                             ai_fill::QuickAnswer {
                                 question: "Faut-il un mode hors ligne ?".into(),
-                                answer: Ok("Oui, pour les déplacements.".into()),
+                                answer: Ok("Oui, pour les **déplacements**. Pour l'essayer :\n\n```sh\ncargo run --release -- --offline\n```"
+                                    .into()),
                                 by: "Claude Code".into(),
                                 steps: 0,
                                 resume,
                                 tool: None,
                                 earlier: vec![],
+                                chat: String::new(),
+                                model: None,
                             },
                         );
-                        side::open_thread(&cc.egui_ctx, &c);
+                        if demo.starts_with("conversation") {
+                            conversation::open(&cc.egui_ctx, &c);
+                        } else {
+                            side::open_thread(&cc.egui_ctx, &c);
+                        }
                     }
                 }
                 "search" => {
@@ -727,6 +739,8 @@ impl NotesApp {
     /// Show a page in the active tab, remembering where we came from.
     fn navigate(&mut self, id: String) {
         self.view = View::Page;
+        // Opening a page, the project's own included, leaves its conversation.
+        self.chat_page = None;
         if self.current.as_deref() == Some(id.as_str()) {
             return;
         }
@@ -1239,6 +1253,11 @@ impl NotesApp {
                 .collect()
         };
         self.page_top_bar(ui, &cur, &path, &move_choices, actions);
+        // A project's conversation with the AI takes the place of its page.
+        if self.shows_conversation(&cur) {
+            self.conversation_page(ui, &cur);
+            return;
+        }
         self.page_members_notice(ui, &cur);
 
         let full = self.ws.page(&cur).map(|p| p.full_width).unwrap_or(false);
@@ -1936,6 +1955,7 @@ impl eframe::App for NotesApp {
         let mut actions = vec![];
         self.take_term_request(&ctx);
         self.take_conversation_request(&ctx);
+        self.take_conversation_page_request(&ctx);
         self.review_tick(&ctx);
         self.ai_tick(&ctx);
         self.talk_tick(&ctx);
@@ -3670,9 +3690,13 @@ pub(crate) use crate::LockOrRecover;
 
 mod ai_fill;
 mod ai_ui;
+mod chat_actions;
+mod chat_context;
+mod chat_history;
 mod chrome;
 mod comments_ui;
 mod conductor;
+mod conversation;
 mod craft_ui;
 mod first_run;
 mod host_ui;

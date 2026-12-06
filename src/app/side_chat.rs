@@ -310,7 +310,22 @@ impl NotesApp {
         }
     }
 
-    /// The conversation of a project, in the « AI conversation » tab of the panel.
+    /// True when project `pid` has a former panel conversation: messages kept, a file that
+    /// can't be read, or an answer still on its way. Its file is read once.
+    pub(super) fn has_former_talk(&mut self, pid: &str) -> bool {
+        let Some(path) = file_of(pid) else {
+            return false;
+        };
+        let talk = self
+            .talks
+            .open
+            .entry(path.clone())
+            .or_insert_with(|| Talk::load(&path));
+        !talk.messages.is_empty() || talk.unreadable.is_some() || talk.job.is_some()
+    }
+
+    /// The former conversation of a project without code, one click away from the « AI
+    /// conversation » tab of the panel.
     pub(super) fn project_talk(
         &mut self,
         ui: &mut egui::Ui,
@@ -359,8 +374,15 @@ impl NotesApp {
                 } else {
                     crate::tr!("Effacer", "Erase")
                 };
+                // Erasing is never the panel's main action: grey, until it asks to confirm.
                 let r = ui
-                    .add_enabled_ui(!busy, |ui| super::projects::action_link(ui, label))
+                    .add_enabled_ui(!busy, |ui| {
+                        if talk.clearing {
+                            super::projects::action_link(ui, label)
+                        } else {
+                            super::projects::quiet_link(ui, label, t)
+                        }
+                    })
                     .inner
                     .on_hover_text(crate::tr!(
                         "Efface toute la conversation de ce projet, définitivement.",

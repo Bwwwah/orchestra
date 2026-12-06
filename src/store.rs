@@ -1166,7 +1166,7 @@ pub fn page_from_markdown(md: &str, fallback_title: &str) -> Page {
                 b
             }
             RBlock::Quote(t) => Block::new(BlockKind::Quote, t),
-            RBlock::Code(t) => Block::new(BlockKind::Code, t),
+            RBlock::Code { code, .. } => Block::new(BlockKind::Code, code),
             RBlock::Table(rows) => {
                 let mut block = Block::new_table();
                 block.table = rows;

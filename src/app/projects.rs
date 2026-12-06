@@ -1002,8 +1002,11 @@ fn toggle_flag(ui: &egui::Ui, key: (&str, &str)) {
         .data_mut(|d| d.insert_temp(egui::Id::unique(key), !v));
 }
 
+/// A secondary action of the project page (see all, open a page, fold, new page…): grey
+/// text, like `quiet_link`, so that the blue stays with the actions that move the project.
 fn link(ui: &mut egui::Ui, text: &str) -> bool {
-    action_link(ui, text).clicked()
+    let t = super::tone(ui.visuals().dark_mode);
+    quiet_link(ui, text, &t).clicked()
 }
 
 /// A small action: a soft blue pill that brightens under the pointer, an arrow that slides
@@ -1379,7 +1382,10 @@ fn session_row(
                         );
                         return;
                     };
-                    // Without the terminal module, only the command to copy.
+                    // « Reprendre ici » is the action; the other ways (the macOS Terminal,
+                    // the command to copy) wait in a « … » menu beside it. Without the
+                    // terminal module, only the command to copy.
+                    let (mut mac, mut copy) = (false, false);
                     if modules.contains(&Module::Terminal) {
                         if action_link(ui, crate::tr!("Reprendre ici", "Resume here"))
                             .on_hover_text(crate::tr!(
@@ -1395,32 +1401,53 @@ fn session_row(
                             );
                             super::term_ui::request(ui.ctx(), &title, &s.cwd, Some(resume));
                         }
-                        if action_link(ui, crate::tr!("Terminal macOS", "macOS Terminal"))
+                        let name = crate::tr!("Autres façons de reprendre", "Other ways to resume");
+                        let more = icons::button(ui, icons::Icon::More, 24.0, t.tertiary, t.hover, name);
+                        more.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name)
+                        });
+                        egui::Popup::menu(&more).show(|ui| {
+                            if ui
+                                .button(crate::tr!("Terminal macOS", "macOS Terminal"))
+                                .on_hover_text(&cmd)
+                                .clicked()
+                            {
+                                mac = true;
+                                ui.close();
+                            }
+                            if ui
+                                .button(crate::tr!("Copier la commande", "Copy the command"))
+                                .on_hover_text(&cmd)
+                                .clicked()
+                            {
+                                copy = true;
+                                ui.close();
+                            }
+                        });
+                    } else {
+                        copy = action_link(ui, crate::tr!("Copier la commande", "Copy the command"))
                             .on_hover_text(&cmd)
-                            .clicked()
-                        {
-                            msg = Some(match crate::sessions::open_in_terminal(&cmd) {
-                                Ok(()) => super::notices::Notice::Ack(
-                                    crate::tr!(
-                                        "Session rouverte dans le Terminal.",
-                                        "Session reopened in the Terminal."
-                                    )
-                                    .to_string(),
-                                ),
-                                Err(e) => {
-                                    ui.ctx().copy_text(cmd.clone());
-                                    super::notices::Notice::Error(crate::trf!(
-                                        "Terminal indisponible ({e}) : commande copiée.",
-                                        "Terminal unavailable ({e}): command copied."
-                                    ))
-                                }
-                            });
-                        }
+                            .clicked();
                     }
-                    if action_link(ui, crate::tr!("Copier la commande", "Copy the command"))
-                        .on_hover_text(&cmd)
-                        .clicked()
-                    {
+                    if mac {
+                        msg = Some(match crate::sessions::open_in_terminal(&cmd) {
+                            Ok(()) => super::notices::Notice::Ack(
+                                crate::tr!(
+                                    "Session rouverte dans le Terminal.",
+                                    "Session reopened in the Terminal."
+                                )
+                                .to_string(),
+                            ),
+                            Err(e) => {
+                                ui.ctx().copy_text(cmd.clone());
+                                super::notices::Notice::Error(crate::trf!(
+                                    "Terminal indisponible ({e}) : commande copiée.",
+                                    "Terminal unavailable ({e}): command copied."
+                                ))
+                            }
+                        });
+                    }
+                    if copy {
                         ui.ctx().copy_text(cmd.clone());
                         msg = Some(super::notices::Notice::Ack(
                             crate::tr!("Commande copiée.", "Command copied.").into(),
@@ -3489,7 +3516,7 @@ fn launch_block_line(ui: &mut egui::Ui, block: LaunchBlock, t: &Tone) -> bool {
     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.add(egui::Label::new(RichText::new(block.why()).size(12.5).color(t.secondary)).wrap());
         if matches!(block, LaunchBlock::NoStep | LaunchBlock::AllDone) {
-            add = link(ui, crate::tr!("+ Ajouter une tâche", "+ Add a task"));
+            add = action_link(ui, crate::tr!("+ Ajouter une tâche", "+ Add a task")).clicked();
         }
     });
     add
@@ -5797,58 +5824,64 @@ mod new_step_field_tests {
         h
     }
 
-    /// An answered quick question offers to carry the conversation on: the button asks for
-    /// the AI's conversation in the right-hand panel (or a terminal, failing that).
+    /// The quick question is a compact field: sending asks the AI and opens the project's
+    /// conversation in full page; the answer isn't shown under the field, only a line that
+    /// leads back to the conversation.
     #[test]
-    fn a_quick_answer_can_be_carried_on_in_the_side_panel() {
+    fn a_quick_question_opens_the_conversation_in_full_page() {
         let mut h = harness(quick_question);
-        let answer = |resume| super::super::ai_fill::QuickAnswer {
-            question: "Faut-il un mode hors ligne ?".into(),
-            answer: Ok("Oui, petit changement.".into()),
-            by: "Claude Code".into(),
-            steps: 0,
-            resume,
-            tool: None,
-            earlier: vec![],
+        let open_req = |h: &mut Harness<S>| {
+            h.ctx.data_mut(|d| {
+                d.remove_temp::<String>(egui::Id::unique("conversation-page-request"))
+            })
         };
-        // No conversation id given back: no session to resume, but the thread can be answered.
-        h.state_mut().ai.answers.insert("p1".into(), answer(None));
         h.run();
-        assert!(h.query_by_label("Reprendre la session avec l'IA").is_none());
-        assert!(h.query_by_label("Voir en fil").is_none());
-        h.get_by_label("Répondre dans le volet").click();
+        // Nothing asked yet: just the field.
+        assert!(h.query_by_label("Ouvrir la conversation").is_none());
+        h.get_by_role(egui::accesskit::Role::TextInput).focus();
         h.run();
-        let thread = h.ctx.data_mut(|d| {
-            d.remove_temp::<String>(egui::Id::unique("side-quick-thread-request"))
-        });
-        assert_eq!(thread.as_deref(), Some("p1"), "the thread opens in the side panel");
-        let focus = h.ctx.data_mut(|d| {
-            d.remove_temp::<bool>(egui::Id::unique("side-quick-thread-focus"))
-        });
-        assert_eq!(focus, Some(true), "with the cursor in its reply field");
-        let resume = crate::sync::Resume {
-            session: "0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b".into(),
-            cwd: "/tmp/projet".into(),
-            cmd: "claude --resume 0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b".into(),
-        };
-        h.state_mut()
-            .ai
-            .answers
-            .insert("p1".into(), answer(Some(resume.clone())));
+        type_text(&mut h, "Faut-il un mode hors ligne ?");
+        h.key_press(egui::Key::Enter);
         h.run();
-        h.get_by_label("Reprendre la session avec l'IA").click();
-        h.run();
-        let req = h
+        let asked = h
             .ctx
             .data_mut(|d| {
-                d.remove_temp::<super::super::side::ConversationRequest>(egui::Id::unique(
-                    "side-conversation-request",
+                d.remove_temp::<Vec<super::super::ai_fill::AiReq>>(egui::Id::unique(
+                    "ai-fill-requests",
                 ))
             })
-            .expect("the conversation is asked for in the side panel");
-        assert_eq!(req.project, "p1");
-        assert_eq!(req.resume, resume);
-        assert_eq!(req.title, "Faut-il un mode hors ligne ?");
+            .unwrap_or_default();
+        assert!(
+            matches!(
+                asked.as_slice(),
+                [super::super::ai_fill::AiReq::Question { page_id, question, framing: false, .. }]
+                    if page_id == "p1" && question == "Faut-il un mode hors ligne ?"
+            ),
+            "the question goes to the AI"
+        );
+        assert_eq!(open_req(&mut h).as_deref(), Some("p1"), "and its conversation opens");
+        // Answered: one line back to the conversation, the answer itself isn't in the field.
+        h.state_mut().ai.answers.insert(
+            "p1".into(),
+            super::super::ai_fill::QuickAnswer {
+                question: "Faut-il un mode hors ligne ?".into(),
+                answer: Ok("Oui, petit changement.".into()),
+                by: "Claude Code".into(),
+                steps: 0,
+                resume: None,
+                tool: None,
+                earlier: vec![],
+                chat: String::new(),
+                model: None,
+            },
+        );
+        h.run();
+        assert!(h.query_by_label_contains("Oui, petit changement").is_none());
+        assert!(h.query_by_label("Répondre dans le volet").is_none());
+        assert!(h.query_by_label_contains("Dernière question").is_some());
+        h.get_by_label("Ouvrir la conversation").click();
+        h.run();
+        assert_eq!(open_req(&mut h).as_deref(), Some("p1"));
     }
 
     /// The « Ajouter une étape » field keeps the focus while steps are added above it
@@ -5912,6 +5945,70 @@ mod card_layout_tests {
             1
         );
         assert!(provider_groups(&[], &[]).is_empty());
+    }
+
+    /// An open session offers « Reprendre ici »; the macOS Terminal and the command to copy
+    /// wait in its « … » menu. Without the terminal module, only the command to copy shows.
+    #[test]
+    fn a_session_keeps_its_other_ways_to_resume_in_a_menu() {
+        use super::{egui, session_row, tone};
+        use crate::sessions::{SessionInfo, Tool};
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        use std::path::PathBuf;
+        let s = SessionInfo {
+            tool: Tool::ClaudeCode,
+            id: "abc12345-0000".into(),
+            cwd: String::new(),
+            title: "Corriger le menu".into(),
+            last_reply: String::new(),
+            model: String::new(),
+            git_branch: String::new(),
+            started: 0,
+            last_activity: 0,
+            user_messages: 1,
+            agent_messages: 1,
+            tokens: Default::default(),
+            path: PathBuf::new(),
+            internal: false,
+        };
+        let row = |modules: Vec<Module>| {
+            let s = s.clone();
+            Harness::builder().with_size([700.0, 300.0]).build_ui_state(
+                move |ui, msg: &mut Option<super::super::notices::Notice>| {
+                    // The arrow of « Reprendre ici » comes from the system's fonts.
+                    ui.ctx()
+                        .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+                    let key = egui::Id::unique(("session-open", s.id.as_str()));
+                    ui.ctx().data_mut(|d| d.insert_temp(key, true));
+                    if let Some(m) = session_row(ui, "p1", &s, &modules, &tone(false)) {
+                        *msg = Some(m);
+                    }
+                },
+                None,
+            )
+        };
+        let mut h = row(vec![Module::Terminal]);
+        h.run();
+        h.get_by_label("Reprendre ici");
+        assert!(h.query_by_label("Copier la commande").is_none());
+        assert!(h.query_by_label("Terminal macOS").is_none());
+        h.get_by_label("Autres façons de reprendre").click();
+        h.run();
+        h.get_by_label("Terminal macOS");
+        h.get_by_label("Copier la commande").click();
+        h.run();
+        assert!(matches!(
+            h.state(),
+            Some(super::super::notices::Notice::Ack(m)) if m == "Commande copiée."
+        ));
+        h.run();
+        assert!(h.query_by_label("Terminal macOS").is_none());
+        let mut h = row(vec![]);
+        h.run();
+        assert!(h.query_by_label("Reprendre ici").is_none());
+        assert!(h.query_by_label("Autres façons de reprendre").is_none());
+        h.get_by_label("Copier la commande");
     }
 
     /// « Relecture du code » asks for the Git module and for tests in the folder, and is
@@ -6276,7 +6373,8 @@ fn ai_steps(
         if r.clicked() && folder_ok {
             super::ai_fill::request(ui.ctx(), super::ai_fill::AiReq::Tasks { page_id: page_id.to_string(), folder: folder.clone(), existing: existing.clone(), prefer, text: None, images: vec![] });
         }
-        if action_link(ui, crate::tr!("Depuis un texte", "From a text")).on_hover_text(crate::tr!("Collez un texte, joignez des images : l'IA en fait des tâches", "Paste a text, join images: the AI turns them into tasks")).clicked() {
+        // Grey: « Suggérer des tâches » is the row's main action, the one blue.
+        if quiet_link(ui, crate::tr!("Depuis un texte", "From a text"), t).on_hover_text(crate::tr!("Collez un texte, joignez des images : l'IA en fait des tâches", "Paste a text, join images: the AI turns them into tasks")).clicked() {
             toggle_flag(ui, paste_key);
         }
     });
@@ -7385,10 +7483,10 @@ pub(super) fn resume_title(question: &str) -> String {
     }
 }
 
-/// Full-width card at the bottom of a project: an AI's short, honest outside view —
-/// opinion, similar projects that appeared, what to do next.
-/// "Question rapide": one line to ask the AI something about the project (« would this
-/// feature be worth it? »); the answer comes in the same box, a few lines, read-only.
+/// "Question rapide": one compact line to ask the AI something about the project (« would
+/// this feature be worth it? »), with no card around it. Sending opens the project's
+/// conversation in full page (`conversation`), where the answer comes and the thread goes
+/// on; under the field, one line leads back to it while the AI answers or after.
 fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
     let (page_id, t) = (cx.page_id, cx.t);
     let prefer = cx.live.first().map(|s| s.tool);
@@ -7407,230 +7505,110 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
             "Quick question to the AI, e.g. « what do I still have to hand in? », « which document is missing? »"
         )
     };
-    let mut close = false;
-    card(ui, t, 0.0, |ui| {
-        inline_row(ui, |ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, INLINE_H), egui::Sense::hover());
-            ui.painter().text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                "?",
-                semibold(15.0),
-                super::style::PURPLE,
-            );
-            let send_w = 180.0;
-            let edit = ui.add_enabled(
-                asking.is_none(),
-                inline_edit(egui::TextEdit::singleline(&mut text))
-                    .hint_text(hint)
-                    .char_limit(crate::sync::QUESTION_MAX)
-                    .desired_width((ui.available_width() - send_w).max(80.0)),
-            );
-            let ready = asking.is_none() && !text.trim().is_empty();
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let sent = ui
-                .add_enabled_ui(ready, |ui| action_link(ui, crate::tr!("Demander", "Ask")))
-                .inner
-                .clicked();
-            // « Cadrer »: the AI gives its opinion on the idea and asks its questions first.
-            let framed = ui
-                .add_enabled_ui(ready, |ui| {
-                    action_link(ui, crate::tr!("Cadrer", "Frame")).on_hover_text(crate::tr!(
-                        "L'IA donne son avis sur l'idée et pose ses questions avant toute étape.",
-                        "The AI gives its opinion on the idea and asks its questions before any step."
-                    ))
-                })
-                .inner
-                .clicked();
-            if ready && (sent || enter || framed) {
-                super::ai_fill::request(
-                    ui.ctx(),
-                    super::ai_fill::AiReq::Question {
-                        page_id: page_id.to_string(),
-                        folder: folder.clone(),
-                        question: text.trim().to_string(),
-                        prefer,
-                        framing: framed,
-                    },
+    // A field with a thin border, one line high: the page's text goes on right under it.
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, t.border))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            inline_row(ui, |ui| {
+                let (r, _) =
+                    ui.allocate_exact_size(egui::vec2(18.0, INLINE_H), egui::Sense::hover());
+                ui.painter().text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "?",
+                    semibold(15.0),
+                    super::style::PURPLE,
                 );
-                text.clear();
+                let send_w = 180.0;
+                let edit = ui.add_enabled(
+                    asking.is_none(),
+                    inline_edit(egui::TextEdit::singleline(&mut text))
+                        .hint_text(hint)
+                        .char_limit(crate::sync::QUESTION_MAX)
+                        .desired_width((ui.available_width() - send_w).max(80.0)),
+                );
+                let ready = asking.is_none() && !text.trim().is_empty();
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let sent = ui
+                    .add_enabled_ui(ready, |ui| action_link(ui, crate::tr!("Demander", "Ask")))
+                    .inner
+                    .clicked();
+                // « Cadrer »: the AI gives its opinion on the idea and asks its questions first.
+                // Grey: « Demander » is the field's main action, the one blue.
+                let framed = ui
+                    .add_enabled_ui(ready, |ui| {
+                        quiet_link(ui, crate::tr!("Cadrer", "Frame"), t).on_hover_text(crate::tr!(
+                            "L'IA donne son avis sur l'idée et pose ses questions avant toute étape.",
+                            "The AI gives its opinion on the idea and asks its questions before any step."
+                        ))
+                    })
+                    .inner
+                    .clicked();
+                if ready && (sent || enter || framed) {
+                    super::ai_fill::request(
+                        ui.ctx(),
+                        super::ai_fill::AiReq::Question {
+                            page_id: page_id.to_string(),
+                            folder: folder.clone(),
+                            question: text.trim().to_string(),
+                            prefer,
+                            framing: framed,
+                        },
+                    );
+                    text.clear();
+                    // The answer comes in the conversation, in full page.
+                    super::conversation::open(ui.ctx(), page_id);
+                }
+            });
+        });
+    // The conversation going on, or the last one: one line to go back to it.
+    let last = asking
+        .clone()
+        .or_else(|| cx.ai.answers.get(page_id).map(|a| a.question.clone()));
+    if let Some(q) = last {
+        ui.add_space(2.0);
+        inline_row(ui, |ui| {
+            ui.add_space(8.0);
+            let busy = asking.is_some();
+            if busy {
+                ui.add(egui::Spinner::new().size(12.0));
+            }
+            let open_w = 150.0;
+            let line = if busy {
+                crate::trf!(
+                    "L'IA répond à « {} »",
+                    "The AI is answering « {} »",
+                    crate::richtext::one_line(&q, 60)
+                )
+            } else {
+                crate::trf!(
+                    "Dernière question : « {} »",
+                    "Last question: « {} »",
+                    crate::richtext::one_line(&q, 60)
+                )
+            };
+            ui.allocate_ui(egui::vec2((ui.available_width() - open_w).max(60.0), INLINE_H), |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(line).size(12.5).color(t.tertiary)).truncate(),
+                );
+            });
+            // Grey: « Demander », just above, is the field's one blue action.
+            if quiet_link(
+                ui,
+                crate::tr!("Ouvrir la conversation", "Open the conversation"),
+                t,
+            )
+            .on_hover_text(crate::tr!(
+                "La question, la réponse de l'IA et la suite de l'échange, en pleine page",
+                "The question, the AI's answer and the rest of the exchange, in full page"
+            ))
+            .clicked()
+            {
+                super::conversation::open(ui.ctx(), page_id);
             }
         });
-        if let Some(q) = &asking {
-            ui.add_space(6.0);
-            ui.label(RichText::new(q).size(12.5).color(t.secondary).italics());
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "L'IA réfléchit… (quelques dizaines de secondes)",
-                        "The AI is thinking… (a few dozen seconds)"
-                    ))
-                    .size(12.5)
-                    .color(t.tertiary),
-                );
-            });
-        } else if let Some(a) = cx.ai.answers.get(page_id) {
-            card_rule(ui, t);
-            // The app's labels can't be selected (a click on them does something else); the
-            // answer's can: drag over it to select, ⌘C to copy, or « Copier » for all of it.
-            ui.style_mut().interaction.selectable_labels = true;
-            let copied_key = egui::Id::unique(("quick-answer-copied", page_id));
-            let copied_at: Option<f64> = ui.ctx().data(|d| d.get_temp(copied_key));
-            let now_s = ui.input(|i| i.time);
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&a.question)
-                            .size(12.5)
-                            .color(t.secondary)
-                            .italics(),
-                    )
-                    .wrap(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    if icons::delete_cross(
-                        ui,
-                        20.0,
-                        t.tertiary,
-                        t.text,
-                        t.selected,
-                        crate::tr!("Fermer la réponse", "Close the answer"),
-                    )
-                    .clicked()
-                    {
-                        close = true;
-                    }
-                    if let Ok(md) = &a.answer {
-                        let just = copied_at.is_some_and(|at| now_s - at < 1.5);
-                        let label = if just {
-                            crate::tr!("Copié", "Copied")
-                        } else {
-                            crate::tr!("Copier", "Copy")
-                        };
-                        if quiet_link(ui, label, t)
-                            .on_hover_text(crate::tr!(
-                                "Copier toute la réponse (Markdown)",
-                                "Copy the whole answer (Markdown)"
-                            ))
-                            .clicked()
-                        {
-                            // The answer as the AI wrote it (Markdown).
-                            ui.ctx().copy_text(md.trim().to_string());
-                            ui.ctx().data_mut(|d| d.insert_temp(copied_key, now_s));
-                        }
-                        if just {
-                            ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_millis(300));
-                        }
-                    }
-                });
-            });
-            ui.add_space(4.0);
-            match &a.answer {
-                Ok(md) => {
-                    super::rich::markdown(ui, md, 13.5, t);
-                    if a.steps > 0 {
-                        ui.add_space(4.0);
-                        let s = crate::i18n::plural(a.steps);
-                        ui.label(
-                            RichText::new(crate::trf!(
-                                "{} tâche{s} proposée{s} dans l'onglet Tâches : cochez celles à garder.",
-                                "{} task{s} proposed in the Tasks tab: tick the ones to keep.",
-                                a.steps
-                            ))
-                            .size(12.5)
-                            .color(GREEN),
-                        );
-                    }
-                    {
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            if !a.by.is_empty() {
-                                ui.label(
-                                    RichText::new(crate::trf!(
-                                        "réponse de {}",
-                                        "answer by {}",
-                                        a.by
-                                    ))
-                                    .size(11.5)
-                                    .color(t.tertiary),
-                                );
-                            }
-                            // The main action: answer in the question/answer thread of the panel.
-                            if action_link(
-                                ui,
-                                crate::tr!("Répondre dans le volet", "Reply in the panel"),
-                            )
-                            .on_hover_text(crate::tr!(
-                                "Ouvrir le fil de cette question dans le volet de droite, avec son champ pour répondre à l'IA",
-                                "Open this question's thread in the right-hand panel, with its field to reply to the AI"
-                            ))
-                            .clicked()
-                            {
-                                super::side::open_thread(ui.ctx(), page_id);
-                            }
-                            // Apart from it: the AI's own session, carried on where it stopped.
-                            if let Some(resume) = &a.resume
-                                && quiet_link(
-                                    ui,
-                                    crate::tr!(
-                                        "Reprendre la session avec l'IA",
-                                        "Resume the session with the AI"
-                                    ),
-                                    t,
-                                )
-                                .on_hover_text(crate::tr!(
-                                    "Reprendre dans le volet de droite la session de l'IA qui a répondu, avec tout son contexte",
-                                    "Resume, in the right-hand panel, the session of the AI that answered, with all its context"
-                                ))
-                                .clicked()
-                            {
-                                super::side::open_conversation(
-                                    ui.ctx(),
-                                    page_id,
-                                    &resume_title(&a.question),
-                                    resume.clone(),
-                                );
-                            }
-                            if let Some(resume) = &a.resume
-                                && cx.pr.has_module(Module::Terminal)
-                                && quiet_link(
-                                    ui,
-                                    crate::tr!("Ouvrir dans un terminal", "Open in a terminal"),
-                                    t,
-                                )
-                                .on_hover_text(crate::tr!(
-                                    "Reprendre cette conversation dans le terminal intégré",
-                                    "Carry this conversation on in the built-in terminal"
-                                ))
-                                .clicked()
-                            {
-                                super::term_ui::request(
-                                    ui.ctx(),
-                                    &resume_title(&a.question),
-                                    &resume.cwd,
-                                    Some(resume.cmd.clone()),
-                                );
-                            }
-                        });
-                    }
-                }
-                Err(e) => {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(crate::trf!("Pas de réponse : {e}", "No answer: {e}"))
-                                .size(12.5)
-                                .color(ORANGE),
-                        )
-                        .wrap(),
-                    );
-                }
-            }
-        }
-    });
-    if close {
-        cx.ai.answers.remove(page_id);
     }
     ui.ctx().data_mut(|d| d.insert_temp(text_key, text));
 }

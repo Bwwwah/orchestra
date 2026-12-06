@@ -25,7 +25,12 @@ pub enum RBlock {
         text: String,
     },
     Quote(String),
-    Code(String),
+    /// A fenced block: the language written after the fence (`rust`, `sh`…, empty if none)
+    /// and the code, without the fence's own indentation.
+    Code {
+        lang: String,
+        code: String,
+    },
     /// First row is the header.
     Table(Vec<Vec<String>>),
     Rule,
@@ -286,13 +291,26 @@ pub fn parse(md: &str) -> Vec<RBlock> {
         if t.starts_with("```") || t.starts_with("~~~") {
             flush(&mut para, &mut out);
             let fence = &t[..3];
+            let lang = t
+                .trim_start_matches(fence.chars().next().unwrap_or('`'))
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            // A fence indented under a list item: its code loses that indentation too.
+            let shift = raw.len() - raw.trim_start().len();
             let mut code = vec![];
             i += 1;
             while i < lines.len() && !lines[i].trim().starts_with(fence) {
-                code.push(lines[i]);
+                let l = lines[i];
+                let lead = l.len() - l.trim_start_matches(' ').len();
+                code.push(&l[lead.min(shift)..]);
                 i += 1;
             }
-            out.push(RBlock::Code(code.join("\n")));
+            out.push(RBlock::Code {
+                lang,
+                code: code.join("\n"),
+            });
             i += 1;
             continue;
         }
@@ -478,7 +496,34 @@ mod tests {
                 text: "fini".into()
             }
         );
-        assert_eq!(b[7], RBlock::Code("fn x() {}".into()));
+        assert_eq!(
+            b[7],
+            RBlock::Code {
+                lang: "rust".into(),
+                code: "fn x() {}".into()
+            }
+        );
+    }
+
+    /// A fenced block keeps its language and, under a list item, loses only the fence's
+    /// own indentation; a fence without a language gives an empty one.
+    #[test]
+    fn code_fences_keep_language_and_drop_list_indent() {
+        let b = parse("- étape :\n   ```sh\n   cargo test\n     --release\n   ```\n```\nbrut\n```");
+        assert_eq!(
+            b[1],
+            RBlock::Code {
+                lang: "sh".into(),
+                code: "cargo test\n  --release".into()
+            }
+        );
+        assert_eq!(
+            b[2],
+            RBlock::Code {
+                lang: String::new(),
+                code: "brut".into()
+            }
+        );
     }
 
     #[test]

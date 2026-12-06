@@ -29,6 +29,9 @@ pub struct Request<'a> {
     pub images: &'a [String],
     /// How much thinking it takes: each provider picks its model accordingly.
     pub weight: Weight,
+    /// The model the person chose for this question (a conversation's « IA » menu): it goes
+    /// before the one the weight would pick. None: as the weight says.
+    pub model: Option<&'a str>,
     /// Longest the AI may take before it is stopped.
     pub limit: Duration,
 }
@@ -45,6 +48,7 @@ impl<'a> Request<'a> {
             max_turns: 1,
             images: &[],
             weight: Weight::Full,
+            model: None,
             limit: PER_PROJECT,
         }
     }
