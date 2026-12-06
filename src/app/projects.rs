@@ -1002,8 +1002,11 @@ fn toggle_flag(ui: &egui::Ui, key: (&str, &str)) {
         .data_mut(|d| d.insert_temp(egui::Id::unique(key), !v));
 }
 
+/// A secondary action of the project page (see all, open a page, fold, new page…): grey
+/// text, like `quiet_link`, so that the blue stays with the actions that move the project.
 fn link(ui: &mut egui::Ui, text: &str) -> bool {
-    action_link(ui, text).clicked()
+    let t = super::tone(ui.visuals().dark_mode);
+    quiet_link(ui, text, &t).clicked()
 }
 
 /// A small action: a soft blue pill that brightens under the pointer, an arrow that slides
@@ -1379,7 +1382,10 @@ fn session_row(
                         );
                         return;
                     };
-                    // Without the terminal module, only the command to copy.
+                    // « Reprendre ici » is the action; the other ways (the macOS Terminal,
+                    // the command to copy) wait in a « … » menu beside it. Without the
+                    // terminal module, only the command to copy.
+                    let (mut mac, mut copy) = (false, false);
                     if modules.contains(&Module::Terminal) {
                         if action_link(ui, crate::tr!("Reprendre ici", "Resume here"))
                             .on_hover_text(crate::tr!(
@@ -1395,32 +1401,53 @@ fn session_row(
                             );
                             super::term_ui::request(ui.ctx(), &title, &s.cwd, Some(resume));
                         }
-                        if action_link(ui, crate::tr!("Terminal macOS", "macOS Terminal"))
+                        let name = crate::tr!("Autres façons de reprendre", "Other ways to resume");
+                        let more = icons::button(ui, icons::Icon::More, 24.0, t.tertiary, t.hover, name);
+                        more.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name)
+                        });
+                        egui::Popup::menu(&more).show(|ui| {
+                            if ui
+                                .button(crate::tr!("Terminal macOS", "macOS Terminal"))
+                                .on_hover_text(&cmd)
+                                .clicked()
+                            {
+                                mac = true;
+                                ui.close();
+                            }
+                            if ui
+                                .button(crate::tr!("Copier la commande", "Copy the command"))
+                                .on_hover_text(&cmd)
+                                .clicked()
+                            {
+                                copy = true;
+                                ui.close();
+                            }
+                        });
+                    } else {
+                        copy = action_link(ui, crate::tr!("Copier la commande", "Copy the command"))
                             .on_hover_text(&cmd)
-                            .clicked()
-                        {
-                            msg = Some(match crate::sessions::open_in_terminal(&cmd) {
-                                Ok(()) => super::notices::Notice::Ack(
-                                    crate::tr!(
-                                        "Session rouverte dans le Terminal.",
-                                        "Session reopened in the Terminal."
-                                    )
-                                    .to_string(),
-                                ),
-                                Err(e) => {
-                                    ui.ctx().copy_text(cmd.clone());
-                                    super::notices::Notice::Error(crate::trf!(
-                                        "Terminal indisponible ({e}) : commande copiée.",
-                                        "Terminal unavailable ({e}): command copied."
-                                    ))
-                                }
-                            });
-                        }
+                            .clicked();
                     }
-                    if action_link(ui, crate::tr!("Copier la commande", "Copy the command"))
-                        .on_hover_text(&cmd)
-                        .clicked()
-                    {
+                    if mac {
+                        msg = Some(match crate::sessions::open_in_terminal(&cmd) {
+                            Ok(()) => super::notices::Notice::Ack(
+                                crate::tr!(
+                                    "Session rouverte dans le Terminal.",
+                                    "Session reopened in the Terminal."
+                                )
+                                .to_string(),
+                            ),
+                            Err(e) => {
+                                ui.ctx().copy_text(cmd.clone());
+                                super::notices::Notice::Error(crate::trf!(
+                                    "Terminal indisponible ({e}) : commande copiée.",
+                                    "Terminal unavailable ({e}): command copied."
+                                ))
+                            }
+                        });
+                    }
+                    if copy {
                         ui.ctx().copy_text(cmd.clone());
                         msg = Some(super::notices::Notice::Ack(
                             crate::tr!("Commande copiée.", "Command copied.").into(),
@@ -3489,7 +3516,7 @@ fn launch_block_line(ui: &mut egui::Ui, block: LaunchBlock, t: &Tone) -> bool {
     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.add(egui::Label::new(RichText::new(block.why()).size(12.5).color(t.secondary)).wrap());
         if matches!(block, LaunchBlock::NoStep | LaunchBlock::AllDone) {
-            add = link(ui, crate::tr!("+ Ajouter une tâche", "+ Add a task"));
+            add = action_link(ui, crate::tr!("+ Ajouter une tâche", "+ Add a task")).clicked();
         }
     });
     add
@@ -5912,6 +5939,70 @@ mod card_layout_tests {
             1
         );
         assert!(provider_groups(&[], &[]).is_empty());
+    }
+
+    /// An open session offers « Reprendre ici »; the macOS Terminal and the command to copy
+    /// wait in its « … » menu. Without the terminal module, only the command to copy shows.
+    #[test]
+    fn a_session_keeps_its_other_ways_to_resume_in_a_menu() {
+        use super::{egui, session_row, tone};
+        use crate::sessions::{SessionInfo, Tool};
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        use std::path::PathBuf;
+        let s = SessionInfo {
+            tool: Tool::ClaudeCode,
+            id: "abc12345-0000".into(),
+            cwd: String::new(),
+            title: "Corriger le menu".into(),
+            last_reply: String::new(),
+            model: String::new(),
+            git_branch: String::new(),
+            started: 0,
+            last_activity: 0,
+            user_messages: 1,
+            agent_messages: 1,
+            tokens: Default::default(),
+            path: PathBuf::new(),
+            internal: false,
+        };
+        let row = |modules: Vec<Module>| {
+            let s = s.clone();
+            Harness::builder().with_size([700.0, 300.0]).build_ui_state(
+                move |ui, msg: &mut Option<super::super::notices::Notice>| {
+                    // The arrow of « Reprendre ici » comes from the system's fonts.
+                    ui.ctx()
+                        .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+                    let key = egui::Id::unique(("session-open", s.id.as_str()));
+                    ui.ctx().data_mut(|d| d.insert_temp(key, true));
+                    if let Some(m) = session_row(ui, "p1", &s, &modules, &tone(false)) {
+                        *msg = Some(m);
+                    }
+                },
+                None,
+            )
+        };
+        let mut h = row(vec![Module::Terminal]);
+        h.run();
+        h.get_by_label("Reprendre ici");
+        assert!(h.query_by_label("Copier la commande").is_none());
+        assert!(h.query_by_label("Terminal macOS").is_none());
+        h.get_by_label("Autres façons de reprendre").click();
+        h.run();
+        h.get_by_label("Terminal macOS");
+        h.get_by_label("Copier la commande").click();
+        h.run();
+        assert!(matches!(
+            h.state(),
+            Some(super::super::notices::Notice::Ack(m)) if m == "Commande copiée."
+        ));
+        h.run();
+        assert!(h.query_by_label("Terminal macOS").is_none());
+        let mut h = row(vec![]);
+        h.run();
+        assert!(h.query_by_label("Reprendre ici").is_none());
+        assert!(h.query_by_label("Autres façons de reprendre").is_none());
+        h.get_by_label("Copier la commande");
     }
 
     /// « Relecture du code » asks for the Git module and for tests in the folder, and is
