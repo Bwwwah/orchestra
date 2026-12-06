@@ -499,6 +499,7 @@ impl NotesApp {
                                 tool: None,
                                 earlier: vec![],
                                 chat: String::new(),
+                                model: None,
                             },
                         );
                         if demo.starts_with("conversation") {

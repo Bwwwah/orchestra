@@ -38,6 +38,8 @@ pub struct SavedChat {
     pub resume: Option<crate::sync::Resume>,
     /// The AI that answered (`Tool::name`), to send replies to the same one.
     pub tool: String,
+    /// The model chosen for it in its « IA » menu; empty: the AI's default.
+    pub model: String,
 }
 
 impl SavedChat {
@@ -71,6 +73,7 @@ impl SavedChat {
                 .map(|e| (e.question.clone(), result(e), e.by.clone(), e.steps))
                 .collect(),
             chat: self.id.clone(),
+            model: Some(self.model.clone()).filter(|m| !m.is_empty()),
         })
     }
 }
@@ -142,6 +145,7 @@ impl Chats {
     pub fn record(&mut self, project: &str, a: &QuickAnswer, now: u64) -> String {
         let exchanges = exchanges_of(a);
         let tool = a.tool.map(|t| t.name().to_string()).unwrap_or_default();
+        let model = a.model.clone().unwrap_or_default();
         let id = match self
             .chats
             .iter_mut()
@@ -154,6 +158,7 @@ impl Chats {
                 if !tool.is_empty() {
                     c.tool = tool;
                 }
+                c.model = model;
                 c.id.clone()
             }
             None => {
@@ -170,6 +175,7 @@ impl Chats {
                     exchanges,
                     resume: a.resume.clone(),
                     tool,
+                    model,
                 });
                 id
             }
@@ -229,6 +235,7 @@ mod tests {
             tool: Some(crate::sessions::Tool::ClaudeCode),
             earlier,
             chat: chat.into(),
+            model: None,
         }
     }
 
@@ -251,6 +258,7 @@ mod tests {
             &id,
         );
         next.answer = Err("Délai dépassé".into());
+        next.model = Some("opus".into());
         assert_eq!(c.record("p1", &next, 20), id);
         assert_eq!(c.chats.len(), 1);
         let saved = c.get(&id).unwrap();
@@ -263,6 +271,13 @@ mod tests {
         assert_eq!(back.tool, Some(crate::sessions::Tool::ClaudeCode));
         assert_eq!(back.resume, next.resume);
         assert_eq!(back.chat, id);
+        assert_eq!(
+            back.model.as_deref(),
+            Some("opus"),
+            "the model chosen comes back with it"
+        );
+        let other = c.record("p1", &first, 30);
+        assert_eq!(c.get(&other).unwrap().to_answer().unwrap().model, None);
     }
 
     #[test]

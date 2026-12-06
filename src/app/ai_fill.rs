@@ -70,6 +70,19 @@ pub struct QuickAnswer {
     pub earlier: Vec<Exchange>,
     /// Its conversation in the project's history (`chat_history`), empty until kept there.
     pub chat: String,
+    /// The model the person chose for this conversation (its « IA » menu), sent with each
+    /// reply; None: the AI's own default.
+    pub model: Option<String>,
+}
+
+/// The AI and model the person chose for a project's next conversation, in its « IA » menu.
+/// The default, no AI, is « Automatique »: the AI that worked on the project, else the first
+/// one plugged in, on its default model.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatAi {
+    pub tool: Option<Tool>,
+    /// None: the AI's default model.
+    pub model: Option<String>,
 }
 
 /// One earlier exchange of a quick question's thread: question, answer, who answered.
@@ -108,12 +121,18 @@ pub struct AiJobs {
     questions: HashMap<String, (String, AnswerSlot)>,
     /// The last answer per project, shown in the question box until closed.
     pub answers: HashMap<String, QuickAnswer>,
+    /// The AI and model chosen for each project's next conversation; none: automatic. Kept
+    /// while Orchestra runs (a conversation keeps its own, `QuickAnswer::model`).
+    pub chat_ai: HashMap<String, ChatAi>,
     /// The conversations kept on this computer, read at the first tick of a space (none
     /// until then).
     pub chats: Option<super::chat_history::Chats>,
     /// Replies being sent on a thread: the thread so far, kept until the AI's answer comes
     /// to be added to it.
     carried: HashMap<String, QuickAnswer>,
+    /// The model chosen for each question or reply on its way (None: the AI's default), kept
+    /// with the thread when the answer comes.
+    asked_model: HashMap<String, Option<String>>,
     /// Projects whose reply being sent asks for the validated plan.
     plan_asked: std::collections::HashSet<String>,
     /// The settings' choice of who fills in and suggests steps, copied at each tick for the
@@ -497,9 +516,22 @@ impl NotesApp {
                     // What only the dashboard knows (state of play, steps, decisions, pages),
                     // sent with the first question; the replies go on the same session.
                     let context = super::chat_context::context(&self.ws, &page_id);
+                    // The AI and model chosen in the conversation's « IA » menu, if any.
+                    let chosen = self.ai.chat_ai.get(&page_id).cloned().unwrap_or_default();
+                    let model = chosen.tool.and(chosen.model.clone());
+                    let pick = model.clone();
                     let slot = spawn(ctx, move || {
-                        crate::sync::ask_question(&folder, &q, code, prefer, framing, &context)
+                        crate::sync::ask_question(
+                            &folder,
+                            &q,
+                            code,
+                            prefer,
+                            framing,
+                            &context,
+                            chosen.tool.map(|t| (t, pick.as_deref())),
+                        )
                     });
+                    self.ai.asked_model.insert(page_id.clone(), model);
                     self.ai.answers.remove(&page_id);
                     self.ai.questions.insert(page_id, (question, slot));
                 }
@@ -524,7 +556,11 @@ impl NotesApp {
                 continue;
             };
             let text = r.text.clone();
-            let slot = spawn(ctx, move || crate::sync::ask_followup(&resume, tool, &text));
+            let model = prev.model.clone();
+            self.ai.asked_model.insert(r.project.clone(), model.clone());
+            let slot = spawn(ctx, move || {
+                crate::sync::ask_followup(&resume, tool, &text, model.as_deref())
+            });
             self.ai.carried.insert(r.project.clone(), prev);
             // The plan's long request shows in the thread as a short line.
             let shown = if r.plan {
@@ -603,6 +639,7 @@ impl NotesApp {
                 })
                 .unwrap_or_default();
             let n = self.propose_steps(&id, steps);
+            let model = self.ai.asked_model.remove(&id).flatten();
             let mut a = QuickAnswer {
                 question,
                 answer,
@@ -612,6 +649,7 @@ impl NotesApp {
                 tool,
                 earlier,
                 chat,
+                model,
             };
             a.chat = self.keep_chat(&id, &a);
             self.ai.answers.insert(id, a);

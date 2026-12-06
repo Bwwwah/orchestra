@@ -4,6 +4,8 @@
 //! page bar stays) until « ‹ project » is clicked or another page is opened.
 
 use super::*;
+use crate::sessions::Tool;
+use std::collections::HashMap;
 
 fn open_key() -> egui::Id {
     egui::Id::unique("conversation-page-request")
@@ -135,11 +137,163 @@ impl NotesApp {
             });
         });
         ui.add_space(8.0);
-        ui.label(
-            RichText::new(crate::tr!("Conversation", "Conversation"))
-                .font(bold(26.0))
-                .color(t.text),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(crate::tr!("Conversation", "Conversation"))
+                    .font(bold(26.0))
+                    .color(t.text),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.ai_menu(ui, pid, busy, t);
+            });
+        });
+    }
+
+    /// The AIs of this computer a conversation can go to: those installed that the space
+    /// allows and that answer questions (Antigravity doesn't yet). Plugged into Orchestra or
+    /// not: a question runs their command line, as « Automatique » does.
+    fn chat_tools(&self) -> Vec<Tool> {
+        use crate::auto::Agent;
+        let installed: Vec<crate::setup::Ai> = self
+            .ais
+            .states
+            .lock_or_recover()
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|s| s.installed)
+            .map(|s| s.ai)
+            .collect();
+        let space = crate::space::current();
+        Agent::ALL
+            .into_iter()
+            .filter(|a| installed.contains(&a.ai()) && space.may_run(a.ai().key()))
+            .filter_map(|a| match a {
+                Agent::ClaudeCode => Some(Tool::ClaudeCode),
+                Agent::Codex => Some(Tool::Codex),
+                Agent::Vibe => Some(Tool::Vibe),
+                Agent::Copilot => Some(Tool::Copilot),
+                Agent::Antigravity => None,
+            })
+            .collect()
+    }
+
+    /// « IA : Automatique ▾ » beside the title: the AI and model of the conversation. Before
+    /// the first question every AI of this computer can be chosen, with its models, and
+    /// « Automatique » (the default); once the conversation has begun its AI stays (its
+    /// session can't move to another one) and only its model changes, for the next replies.
+    fn ai_menu(&mut self, ui: &mut egui::Ui, pid: &str, busy: bool, t: &Tone) {
+        // The thread's AI, once it answered.
+        let thread = self
+            .ai
+            .answers
+            .get(pid)
+            .and_then(|a| a.tool.map(|tool| (tool, a.model.clone())));
+        let now = match &thread {
+            Some((tool, model)) => super::ai_fill::ChatAi {
+                tool: Some(*tool),
+                model: model.clone(),
+            },
+            None => self.ai.chat_ai.get(pid).cloned().unwrap_or_default(),
+        };
+        let shown = match (now.tool, &now.model) {
+            (None, _) => crate::tr!("Automatique", "Automatic").to_string(),
+            (Some(tool), None) => tool.label().to_string(),
+            (Some(tool), Some(m)) => {
+                format!("{} · {}", tool.label(), model_label(ui.ctx(), tool, m))
+            }
+        };
+        let btn = ui
+            .add_enabled_ui(!busy, |ui| {
+                super::projects::quiet_link(ui, &crate::trf!("IA : {} ▾", "AI: {} ▾", shown), t)
+            })
+            .inner
+            .on_hover_text(match thread {
+                Some(_) => crate::tr!(
+                    "Le modèle des prochaines réponses. L'IA d'une conversation commencée ne change pas : « Nouvelle conversation » pour en choisir une autre.",
+                    "The model of the next replies. The AI of a conversation under way doesn't change: « New conversation » to choose another one."
+                ),
+                None => crate::tr!(
+                    "L'IA et le modèle de cette conversation. Automatique : l'IA qui a travaillé sur le projet, sinon la première branchée, avec son modèle par défaut.",
+                    "The AI and model of this conversation. Automatic: the AI that worked on the project, else the first one plugged in, on its default model."
+                ),
+            });
+        if btn.clicked() {
+            // The lists are read again each time the menu opens (an AI may have updated its own).
+            ui.ctx().data_mut(|d| d.remove_temp::<Models>(models_key()));
+        }
+        let tools = match &thread {
+            Some((tool, _)) => vec![*tool],
+            None => self.chat_tools(),
+        };
+        let mut chosen: Option<super::ai_fill::ChatAi> = None;
+        egui::Popup::menu(&btn)
+            .id(btn.id.with("chat-ai"))
+            .show(|ui| {
+                const W: f32 = 300.0;
+                ui.set_width(W);
+                if thread.is_none() {
+                    let auto = super::ai_fill::ChatAi::default();
+                    let name = crate::tr!("Automatique", "Automatic");
+                    if menu_row(ui, name, "", name, now == auto, W, t).clicked() {
+                        chosen = Some(auto);
+                        ui.close();
+                    }
+                }
+                for tool in tools {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(tool.label()).size(11.5).color(t.tertiary));
+                    let default = super::ai_fill::ChatAi {
+                        tool: Some(tool),
+                        model: None,
+                    };
+                    let title = crate::tr!("Modèle par défaut", "Default model");
+                    let name = format!("{} · {title}", tool.label());
+                    if menu_row(ui, title, "", &name, now == default, W, t).clicked() {
+                        chosen = Some(default);
+                        ui.close();
+                    }
+                    for (id, label) in models_of(ui.ctx(), tool) {
+                        // The id in grey when the name doesn't say it (« Opus » / opus-4-5).
+                        let detail = if label.eq_ignore_ascii_case(&id) {
+                            ""
+                        } else {
+                            id.as_str()
+                        };
+                        let name = format!("{} · {label}", tool.label());
+                        let on =
+                            now.tool == Some(tool) && now.model.as_deref() == Some(id.as_str());
+                        let row = menu_row(ui, &label, detail, &name, on, W, t);
+                        let pick = super::ai_fill::ChatAi {
+                            tool: Some(tool),
+                            model: Some(id),
+                        };
+                        if row.clicked() {
+                            chosen = Some(pick);
+                            ui.close();
+                        }
+                    }
+                }
+            });
+        let Some(c) = chosen.filter(|c| *c != now) else {
+            return;
+        };
+        if thread.is_some() {
+            // The conversation goes on with this model, kept with it.
+            if let Some(mut a) = self.ai.answers.get(pid).cloned() {
+                a.model = c.model.clone();
+                if !a.chat.is_empty() {
+                    self.keep_chat(pid, &a);
+                }
+                self.ai.answers.insert(pid.to_string(), a);
+            }
+        }
+        // And the next conversations, until changed.
+        if c == super::ai_fill::ChatAi::default() {
+            self.ai.chat_ai.remove(pid);
+        } else {
+            self.ai.chat_ai.insert(pid.to_string(), c);
+        }
     }
 
     /// No answer yet: the question on its way, or the field to ask the first one.
@@ -326,15 +480,66 @@ struct PastChat {
     detail: String,
 }
 
+/// The models of each AI listed in the « IA » menu (id, name), read once per opening.
+type Models = HashMap<&'static str, Vec<(String, String)>>;
+
+fn models_key() -> egui::Id {
+    egui::Id::unique("conversation-ai-models")
+}
+
+/// The models `tool` can be started with (id, name), from its own list when it has one, else
+/// the catalog's; those the account's plan leaves out are not offered.
+fn models_of(ctx: &egui::Context, tool: Tool) -> Vec<(String, String)> {
+    if let Some(m) = ctx.data(|d| {
+        d.get_temp::<Models>(models_key())
+            .and_then(|m| m.get(tool.name()).cloned())
+    }) {
+        return m;
+    }
+    let list: Vec<(String, String)> = crate::catalog::available(crate::sync::agent_of(tool))
+        .into_iter()
+        .filter(|m| !m.needs_higher_plan)
+        .map(|m| (m.id, m.label))
+        .collect();
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Models>(models_key())
+            .insert(tool.name(), list.clone())
+    });
+    list
+}
+
+/// The name of `tool`'s model `id`, as its list gives it; the id itself when it isn't listed.
+fn model_label(ctx: &egui::Context, tool: Tool, id: &str) -> String {
+    models_of(ctx, tool)
+        .into_iter()
+        .find(|(m, _)| m == id)
+        .map_or_else(|| id.to_string(), |(_, label)| label)
+}
+
 /// One conversation of a list: its first question and, in grey, its exchanges and age; a tick
 /// before the one shown.
 fn chat_row(ui: &mut egui::Ui, c: &PastChat, on: bool, w: f32, t: &Tone) -> egui::Response {
+    let name = format!("{} · {}", c.title, c.detail);
+    menu_row(ui, &c.title, &c.detail, &name, on, w, t)
+}
+
+/// A row of a menu or list: its title, a detail in grey on the right, a tick before the one
+/// chosen; `name` is what screen readers and tests read.
+fn menu_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    detail: &str,
+    name: &str,
+    on: bool,
+    w: f32,
+    t: &Tone,
+) -> egui::Response {
     let font = FontId::proportional(13.0);
     let small = FontId::proportional(11.5);
     let p = ui.painter();
-    let d = p.layout_no_wrap(c.detail.clone(), small, t.tertiary);
+    let d = p.layout_no_wrap(detail.to_string(), small, t.tertiary);
     let room = (w - 22.0 - 16.0 - d.size().x).max(40.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(c.title.clone(), font, t.text);
+    let mut job = egui::text::LayoutJob::simple_singleline(title.to_string(), font, t.text);
     job.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let g = p.layout_job(job);
     let (rect, resp) =
@@ -363,7 +568,6 @@ fn chat_row(ui: &mut egui::Ui, c: &PastChat, on: bool, w: f32, t: &Tone) -> egui
         d,
         t.tertiary,
     );
-    let text = format!("{} · {}", c.title, c.detail);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, on, &text));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, on, name));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

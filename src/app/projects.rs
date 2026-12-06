@@ -5872,6 +5872,7 @@ mod new_step_field_tests {
                 tool: None,
                 earlier: vec![],
                 chat: String::new(),
+                model: None,
             },
         );
         h.run();

@@ -430,7 +430,10 @@ impl Provider for Agent {
             )
             .into());
         }
-        let model = weight_model(self.tool, request.weight);
+        let model = match request.model {
+            Some(_) => None,
+            None => weight_model(self.tool, request.weight),
+        };
         let args = cli_args(self.tool, request, model.as_deref()).ok_or(cannot_resume())?;
         run_agent(
             self,
@@ -1047,8 +1050,10 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
     if resume.is_some_and(|id| !is_session_id(id)) {
         return None;
     }
-    let model = model
-        .filter(|_| weight != Weight::Full)
+    // The person's choice first; else a light or strong question's model.
+    let model = request
+        .model
+        .or(model.filter(|_| weight != Weight::Full))
         .and_then(crate::auto::model_arg);
     Some(match tool {
         Tool::ClaudeCode => {
@@ -1183,18 +1188,22 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
     })
 }
 
+/// The agent of the catalog and of the autonomous sessions that `tool` answers as.
+pub fn agent_of(tool: Tool) -> crate::auto::Agent {
+    match tool {
+        Tool::ClaudeCode => crate::auto::Agent::ClaudeCode,
+        Tool::Codex => crate::auto::Agent::Codex,
+        Tool::Vibe => crate::auto::Agent::Vibe,
+        Tool::Copilot => crate::auto::Agent::Copilot,
+    }
+}
+
 /// The model a question of `weight` runs on, chosen by the catalog: a light one the cheapest
 /// light model `tool` can be started with (Claude Code: Haiku; Codex: a mini model of its own
 /// list), a strong one the cheapest high-end model (Claude Code: Opus). None: it keeps its
 /// default.
 fn weight_model(tool: Tool, weight: Weight) -> Option<String> {
-    let agent = match tool {
-        Tool::ClaudeCode => crate::auto::Agent::ClaudeCode,
-        Tool::Codex => crate::auto::Agent::Codex,
-        Tool::Vibe => crate::auto::Agent::Vibe,
-        Tool::Copilot => crate::auto::Agent::Copilot,
-    };
-    let models = crate::catalog::available(agent);
+    let models = crate::catalog::available(agent_of(tool));
     match weight {
         Weight::Light => crate::catalog::light(&models),
         Weight::Strong => crate::catalog::strong(&models),
@@ -1620,8 +1629,17 @@ fn with_context(context: &str, prompt: String) -> String {
     format!("{}\n\n---\n\n{prompt}", context.trim())
 }
 
+/// The AIs a question may go to: all those found, or only the one the person chose.
+fn only_chosen(agents: Vec<Agent>, chosen: Option<Tool>) -> Vec<Agent> {
+    match chosen {
+        Some(t) => agents.into_iter().filter(|a| a.tool == t).collect(),
+        None => agents,
+    }
+}
+
 /// A quick question about a project, answered in a few lines by an agent (read-only).
-/// `context`: what Orchestra knows of the project, sent before the question.
+/// `context`: what Orchestra knows of the project, sent before the question. `chosen`: the
+/// AI and model the person picked for the conversation (None: automatic, `prefer` first).
 pub fn ask_question(
     folder: &str,
     question: &str,
@@ -1629,6 +1647,7 @@ pub fn ask_question(
     prefer: Option<Tool>,
     framing: bool,
     context: &str,
+    chosen: Option<(Tool, Option<&str>)>,
 ) -> Result<QuestionReply, String> {
     if question.trim().is_empty() {
         return Err(crate::tr!("question vide", "empty question").into());
@@ -1641,22 +1660,34 @@ pub fn ask_question(
         dirs::home_dir().unwrap_or_default().display().to_string()
     };
     let code = crate::project::code_kind(&dir, code);
-    let (answer, tool, session) = ask_full(
-        &dir,
-        with_context(
-            context,
-            if framing {
-                framing_prompt(&dir, question, code)
-            } else {
-                question_prompt(&dir, question, code)
-            },
-        ),
-        QUESTION_TOOLS,
-        QUESTION_TURNS,
-        prefer,
-        &[],
-        Weight::Full,
-    )?;
+    let prompt = with_context(
+        context,
+        if framing {
+            framing_prompt(&dir, question, code)
+        } else {
+            question_prompt(&dir, question, code)
+        },
+    );
+    // An AI the person chose answers alone, on its model (none: its default): another one
+    // answering in its place would not be what was asked for.
+    let agents = only_chosen(detect_headless(&shell_path()), chosen.map(|(t, _)| t));
+    let request = Request {
+        tools: QUESTION_TOOLS,
+        max_turns: QUESTION_TURNS,
+        model: chosen.and_then(|(_, m)| m),
+        ..Request::new(&dir, &prompt)
+    };
+    let prefer = chosen.map(|(t, _)| t).or(prefer);
+    let (answer, tool, session) = provider::ask_first(&agents, prefer.map(Tool::name), &request)
+        .map(|(reply, agent)| (reply.text, agent.tool, reply.session))
+        .map_err(|e| match chosen {
+            Some((t, _)) if agents.is_empty() => crate::trf!(
+                "{} n'est pas disponible sur cet ordinateur : choisissez une autre IA, ou « Automatique ».",
+                "{} isn't available on this computer: choose another AI, or « Automatic ».",
+                t.label()
+            ),
+            _ => e,
+        })?;
     Ok(QuestionReply {
         answer: answer.trim().to_string(),
         tool,
@@ -1686,8 +1717,14 @@ fn followup_request<'a>(folder: &'a str, session: &'a str, reply: &'a str) -> Re
 
 /// A reply to a quick question's AI, sent on the same conversation (`claude -p --resume`),
 /// run in the folder where that conversation is filed. The new answer keeps the same
-/// conversation to carry on.
-pub fn ask_followup(resume: &Resume, tool: Tool, reply: &str) -> Result<QuestionReply, String> {
+/// conversation to carry on. `model`: the one the person chose for the conversation (None:
+/// the AI's default).
+pub fn ask_followup(
+    resume: &Resume,
+    tool: Tool,
+    reply: &str,
+    model: Option<&str>,
+) -> Result<QuestionReply, String> {
     if reply.trim().is_empty() {
         return Err(crate::tr!("réponse vide", "empty reply").into());
     }
@@ -1703,7 +1740,10 @@ pub fn ask_followup(resume: &Resume, tool: Tool, reply: &str) -> Result<Question
             "The AI of this conversation is no longer installed."
         ))?;
     let text: String = reply.trim().chars().take(QUESTION_MAX).collect();
-    let request = followup_request(&resume.cwd, &resume.session, &text);
+    let request = Request {
+        model,
+        ..followup_request(&resume.cwd, &resume.session, &text)
+    };
     let got = provider::send(&agent, &request, &AtomicBool::new(false))
         .and_then(provider::answered)?;
     Ok(QuestionReply {
@@ -2004,6 +2044,56 @@ mod tests {
         cli_args(tool, &followup_request("/tmp/x", session, reply), None)
     }
 
+    /// The model the person chose for a conversation goes on the command line, on the first
+    /// question as on the replies, before any the weight would pick; and only the AI chosen
+    /// may answer.
+    #[test]
+    fn a_chosen_model_goes_to_the_ai_chosen() {
+        let model = |a: &[String]| {
+            a.windows(2)
+                .find(|w| w[0] == "--model")
+                .map(|w| w[1].clone())
+        };
+        let full = Request {
+            model: Some("opus"),
+            ..Request::new("/tmp/x", "p")
+        };
+        assert_eq!(model(&cli_args(Tool::ClaudeCode, &full, None).unwrap()).as_deref(), Some("opus"));
+        let light = Request {
+            weight: Weight::Light,
+            ..full
+        };
+        assert_eq!(
+            model(&cli_args(Tool::ClaudeCode, &light, Some("haiku")).unwrap()).as_deref(),
+            Some("opus"),
+            "the person's choice beats the light model"
+        );
+        let id = "0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b";
+        let reply = Request {
+            model: Some("gpt-5.2"),
+            ..followup_request("/tmp/x", id, "et ensuite ?")
+        };
+        let c = cli_args(Tool::Codex, &reply, None).unwrap();
+        assert_eq!(model(&c).as_deref(), Some("gpt-5.2"));
+        assert!(c.iter().position(|x| x == "--model") < c.iter().position(|x| x == "resume"));
+        let bad = Request {
+            model: Some("--x"),
+            ..Request::new("/tmp/x", "p")
+        };
+        assert!(model(&cli_args(Tool::ClaudeCode, &bad, None).unwrap()).is_none());
+        // Automatic: every AI found; chosen: that one only, or none.
+        let agents = || {
+            vec![
+                Agent { tool: Tool::ClaudeCode, bin: "/a/claude".into() },
+                Agent { tool: Tool::Codex, bin: "/a/codex".into() },
+            ]
+        };
+        assert_eq!(only_chosen(agents(), None).len(), 2);
+        let only = only_chosen(agents(), Some(Tool::Codex));
+        assert_eq!(only.iter().map(|a| a.tool).collect::<Vec<_>>(), vec![Tool::Codex]);
+        assert!(only_chosen(agents(), Some(Tool::Vibe)).is_empty());
+    }
+
     /// Only the keys that were set are handed over; subscription mode hands none.
     #[test]
     fn api_env_hands_over_only_set_keys_in_api_mode() {
@@ -2258,7 +2348,7 @@ mod tests {
                 "the idea is cut at QUESTION_MAX"
             );
         }
-        assert!(ask_question("/tmp/x", " ", None, None, true, "").is_err());
+        assert!(ask_question("/tmp/x", " ", None, None, true, "", None).is_err());
     }
 
     #[test]
@@ -2292,7 +2382,7 @@ mod tests {
         assert!(p.contains("documents"));
         assert!(question_prompt("/tmp/x", "?", true).contains("code"));
         assert!(
-            ask_question("/tmp/x", "   ", None, None, false, "").is_err(),
+            ask_question("/tmp/x", "   ", None, None, false, "", None).is_err(),
             "an empty question never reaches an agent"
         );
     }
@@ -2310,7 +2400,7 @@ mod tests {
         assert!(a.iter().any(|x| x == "json"));
         assert!(!a.iter().any(|x| x.contains("Edit") || x.contains("Write")));
         assert!(followup_args(Tool::ClaudeCode, "abc;ls", "x").is_none());
-        assert!(ask_followup(&Resume::default(), Tool::ClaudeCode, "  ").is_err());
+        assert!(ask_followup(&Resume::default(), Tool::ClaudeCode, "  ", None).is_err());
         // Codex: same conversation through `exec resume`, still read-only.
         let c = followup_args(Tool::Codex, id, "et ensuite ?").unwrap();
         let i = c.iter().position(|x| x == "resume").unwrap();
