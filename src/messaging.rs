@@ -411,7 +411,10 @@ mod tests {
     use super::*;
 
     const TELEGRAM: &str = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
-    const DISCORD: &str = "fake-discord-token";
+
+    fn discord_token() -> String {
+        format!("{}.{}.{}", "x".repeat(20), "y".repeat(8), "z".repeat(24))
+    }
 
     #[test]
     fn off_by_default_and_in_older_files() {
@@ -427,9 +430,10 @@ mod tests {
 
     #[test]
     fn only_a_bot_token_is_taken() {
+        let discord = discord_token();
         assert!(token_shape(Service::Telegram, TELEGRAM).is_ok());
-        assert!(token_shape(Service::Discord, DISCORD).is_ok());
-        assert!(token_shape(Service::Telegram, DISCORD).is_err());
+        assert!(token_shape(Service::Discord, &discord).is_ok());
+        assert!(token_shape(Service::Telegram, &discord).is_err());
         assert!(token_shape(Service::Discord, TELEGRAM).is_err());
         assert!(token_shape(Service::Telegram, "").is_err());
         assert!(token_shape(Service::Telegram, "abc:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw").is_err());
@@ -437,7 +441,7 @@ mod tests {
         for bad in ["/../getUpdates", "\"", "\n", " ", "?x=1", "#"] {
             let t = format!("{TELEGRAM}{bad}");
             assert!(token_shape(Service::Telegram, &t).is_err(), "{bad:?}");
-            let d = format!("{DISCORD}{bad}");
+            let d = format!("{discord}{bad}");
             assert!(token_shape(Service::Discord, &d).is_err(), "{bad:?}");
         }
     }
@@ -449,9 +453,10 @@ mod tests {
             c,
             format!("url = \"https://api.telegram.org/bot{TELEGRAM}/getMe\"\n")
         );
-        let c = whoami_config(Service::Discord, DISCORD);
+        let discord = discord_token();
+        let c = whoami_config(Service::Discord, &discord);
         assert!(c.starts_with("url = \"https://discord.com/api/v10/users/@me\"\n"));
-        assert!(c.contains(&format!("header = \"Authorization: Bot {DISCORD}\"")));
+        assert!(c.contains(&format!("header = \"Authorization: Bot {discord}\"")));
     }
 
     #[test]
@@ -583,11 +588,12 @@ mod tests {
         assert_eq!(v["text"], text);
         assert_eq!(v["chat_id"], "42");
         assert!(v.get("parse_mode").is_none());
-        let c = send_config(Service::Discord, DISCORD, "1098765432109876543", text);
+        let discord = discord_token();
+        let c = send_config(Service::Discord, &discord, "1098765432109876543", text);
         assert!(c.starts_with(
             "url = \"https://discord.com/api/v10/channels/1098765432109876543/messages\"\n"
         ));
-        assert!(c.contains(&format!("header = \"Authorization: Bot {DISCORD}\"")));
+        assert!(c.contains(&format!("header = \"Authorization: Bot {discord}\"")));
         assert!(c.contains(r#"\"allowed_mentions\":{\"parse\":[]}"#), "{c}");
         assert_eq!(c.lines().count(), 4, "{c}");
     }
@@ -617,6 +623,6 @@ mod tests {
     fn a_wrong_token_is_never_kept() {
         // Refused before anything is written, Keychain or file.
         assert!(set_token(Service::Discord, "not a token").is_err());
-        assert!(set_token(Service::Telegram, DISCORD).is_err());
+        assert!(set_token(Service::Telegram, &discord_token()).is_err());
     }
 }
