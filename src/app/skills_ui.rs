@@ -151,6 +151,9 @@ pub(super) struct SkillAdd {
     /// The skill of `added`, by folder, the person asked to make usable in autonomous
     /// sessions, with what it holds and can run: confirmed or not under its row.
     autonomous_ask: Option<(std::path::PathBuf, crate::skills::preview::Contents)>,
+    /// The skills whose details are open under their line, by folder (a skill of Orchestra) or
+    /// by first copy (a skill of an AI).
+    open: std::collections::HashSet<std::path::PathBuf>,
 }
 
 type UpdateSlot = std::sync::Arc<
@@ -1315,6 +1318,146 @@ fn refused_note(name: &str, why: &crate::skills::link::Refused) -> String {
     }
 }
 
+/// A skill on one line: a chevron, its name, its description on one line under it, and at the
+/// right `control` (its switch). A click on the name or the description opens or closes its
+/// details (`open`). Gives the click on the line, and whether the description was cut to fit.
+fn skill_line(
+    ui: &mut egui::Ui,
+    key: &std::path::Path,
+    name: &str,
+    desc: &str,
+    open: bool,
+    t: &Tone,
+    control: impl FnOnce(&mut egui::Ui),
+) -> (egui::Response, bool) {
+    // The whole line opens the details; the switch, added after, takes its own clicks.
+    let h = if desc.is_empty() { 36.0 } else { 52.0 };
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
+    let id = ui.scope_id().with(("skill-line", key));
+    let resp = ui.interact(rect, id, egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, name));
+    if resp.hovered() || resp.has_focus() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(rect, 6.0, t.hover);
+    }
+    let inner = rect.shrink2(egui::vec2(6.0, 0.0));
+    let mut c = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    control(&mut c);
+    let right = c.min_rect().left() - 12.0;
+    let mut text = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(
+                inner.min,
+                egui::pos2(right.max(inner.left() + 80.0), inner.bottom()),
+            ))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    // Rows as tall as their text, not as a button.
+    text.spacing_mut().interact_size.y = 0.0;
+    text.spacing_mut().item_spacing.y = 2.0;
+    text.add_space(7.0);
+    text.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+        let chevron = if open {
+            icons::Icon::ChevronDown
+        } else {
+            icons::Icon::ChevronRight
+        };
+        icons::paint(ui.painter(), r, chevron, t.tertiary);
+        ui.add(
+            egui::Label::new(
+                RichText::new(name)
+                    .font(semibold(super::style::BODY))
+                    .color(t.text),
+            )
+            .selectable(false)
+            .truncate(),
+        );
+    });
+    let mut cut = false;
+    if !desc.is_empty() {
+        text.horizontal(|ui| {
+            ui.add_space(18.0);
+            let width = ui
+                .painter()
+                .layout_no_wrap(
+                    desc.to_string(),
+                    FontId::proportional(super::style::SMALL),
+                    t.secondary,
+                )
+                .size()
+                .x;
+            cut = width > ui.available_width();
+            ui.add(
+                egui::Label::new(
+                    RichText::new(desc)
+                        .size(super::style::SMALL)
+                        .color(t.secondary),
+                )
+                .selectable(false)
+                .truncate(),
+            );
+        });
+    }
+    (resp, cut)
+}
+
+/// A skill's switch, named for screen readers: on for all projects (`on`), greyed when
+/// `enabled` is false. Gives the response, changed when clicked.
+fn skill_switch(
+    ui: &mut egui::Ui,
+    name: &str,
+    on: &mut bool,
+    enabled: bool,
+    l: &Look,
+) -> egui::Response {
+    let label = crate::trf!(
+        "Activer « {name} » pour tous les projets",
+        "Switch « {name} » on for all projects"
+    );
+    let state = *on;
+    let r = ui
+        .add_enabled_ui(enabled, |ui| super::settings::switch(ui, on, l))
+        .inner;
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, state, &label));
+    r
+}
+
+/// At the left of a skill of Orchestra's switch, when it is switched on for some projects only
+/// (`projects`, their titles) and not for all: where it is.
+fn project_only_line(global: bool, projects: &[String]) -> Option<String> {
+    match projects {
+        _ if global => None,
+        [] => None,
+        [title] => Some(crate::trf!("projet « {title} »", "project « {title} »")),
+        _ => {
+            let n = projects.len();
+            Some(crate::trf!("{n} projets", "{n} projects"))
+        }
+    }
+}
+
+/// The details of a skill, under its line: indented to its name.
+fn skill_details(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 22,
+            right: 0,
+            top: 2,
+            bottom: 10,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            add(ui);
+        });
+}
+
 /// `text` on one line, cut after `max` characters with « … ».
 fn cut_chars(text: &str, max: usize) -> String {
     let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1428,26 +1571,64 @@ impl NotesApp {
                     names.extend(folders.iter().map(String::as_str));
                     crate::sessions::skill_uses(all, &names, within.as_deref())
                 });
-                row(ui, &s.name, &desc, t, |ui| {
-                    let paths = s
-                        .paths
+                // Read by the AIs from their own folders: on, and not Orchestra's to switch off.
+                let key = s
+                    .paths
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| s.name.clone().into());
+                let open = self.skill_add.open.contains(&key);
+                let (line, cut) = skill_line(ui, &key, &s.name, &desc, open, t, |ui| {
+                    let mut on = true;
+                    let agents = s
+                        .agents
                         .iter()
-                        .map(|p| p.display().to_string())
+                        .map(|a| a.label())
                         .collect::<Vec<_>>()
-                        .join("\n");
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(
-                            RichText::new(skill_where(s))
-                                .size(super::style::SMALL)
-                                .color(t.tertiary),
-                        )
-                        .on_hover_text(paths);
+                        .join(", ");
+                    skill_switch(ui, &s.name, &mut on, false, l).on_disabled_hover_text(
+                        crate::trf!(
+                            "Ce skill est dans le dossier de skills de {agents}, qui le lit. Orchestra ne le change pas : ajoutez-le à Orchestra pour l'activer ou le désactiver ici.",
+                            "This skill is in the skills folder of {agents}, which reads it. Orchestra doesn't change it: add it to Orchestra to switch it on or off here."
+                        ),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(crate::trf!("géré par {agents}", "managed by {agents}"))
+                            .size(super::style::SMALL)
+                            .color(t.tertiary),
+                    );
+                });
+                if line.clicked() {
+                    if open {
+                        self.skill_add.open.remove(&key);
+                    } else {
+                        self.skill_add.open.insert(key.clone());
+                    }
+                }
+                if open {
+                    skill_details(ui, |ui| {
+                        let small = |text: String, color: Color32| {
+                            egui::Label::new(
+                                RichText::new(text).size(super::style::SMALL).color(color),
+                            )
+                            .wrap()
+                        };
+                        if cut {
+                            ui.add(small(s.description.clone(), t.secondary));
+                        }
+                        ui.add(small(skill_where(s), t.tertiary));
+                        for p in &s.paths {
+                            ui.add(small(
+                                super::projects::tilde(&p.to_string_lossy()),
+                                t.tertiary,
+                            ));
+                        }
                         if let Some(n) = uses {
                             skill_uses_label(ui, n, within.is_some(), t);
                         }
                     });
-                });
+                }
             }
             if group.len() > shown {
                 let more = format!(
@@ -1715,71 +1896,129 @@ impl NotesApp {
                     .unwrap_or_default();
                 crate::sessions::skill_uses(all, &[&a.fetched.name, &folder], None)
             });
-            // « Activer ▾ » (« Activé ▾ » once switched on somewhere): for all projects or one,
-            // then for which AIs it is switched on, where it comes from and what the scan found.
-            row(ui, &a.fetched.name, &desc, t, |ui| {
-                let label = if any_on(spots) || projects.iter().any(|(_, _, s)| any_on(s)) {
-                    crate::tr!("Activé ▾", "Switched on ▾")
-                } else {
-                    crate::tr!("Activer ▾", "Switch on ▾")
+            // One line: its name, its description, the switch for all projects; where else it
+            // is switched on and a new version at its left.
+            let global = any_on(spots);
+            let open = self.skill_add.open.contains(&a.dir);
+            let in_projects: Vec<String> = projects
+                .iter()
+                .filter(|(_, _, s)| any_on(s))
+                .map(|(_, title, _)| title.clone())
+                .collect();
+            let (line, cut) = skill_line(ui, &a.dir, &a.fetched.name, &desc, open, t, |ui| {
+                let mut on = global;
+                if skill_switch(ui, &a.fetched.name, &mut on, !busy, l)
+                    .on_hover_text(crate::tr!(
+                        "Activé pour tous les projets : Claude Code, Codex, Copilot et Gemini le lisent à leur prochaine session. Pour un seul projet, ouvrez le skill.",
+                        "Switched on for all projects: Claude Code, Codex, Copilot and Gemini read it from their next session. For one project only, open the skill."
+                    ))
+                    .changed()
+                {
+                    switch = Some((i, None, on));
+                }
+                let small = |text: String, color: Color32| {
+                    RichText::new(text).size(super::style::SMALL).color(color)
                 };
-                let btn = button(ui, label, t, l).on_hover_text(crate::tr!(
-                    "Activer ou désactiver ce skill pour tous les projets, ou pour un seul projet.",
-                    "Switch this skill on or off for all projects, or for one project only."
-                ));
-                if let Some(s) = switch_menu(&btn, spots, &projects, t) {
-                    switch = Some((i, s.0, s.1));
+                if let Some(where_) = project_only_line(global, &in_projects) {
+                    ui.add_space(8.0);
+                    ui.label(small(where_, t.tertiary));
                 }
                 if new_version {
-                    let r = ui.add_enabled_ui(!busy, |ui| {
-                        button(ui, crate::tr!("Mettre à jour…", "Update…"), t, l)
-                    });
-                    if r.inner
-                        .on_hover_text(crate::tr!(
-                            "Récupère la nouvelle version et la scanne, puis montre ce qui change. La copie d'Orchestra n'est remplacée que si vous cliquez « Mettre à jour ».",
-                            "Fetches the new version and scans it, then shows what changes. Orchestra's copy is only replaced if you click « Update »."
-                        ))
-                        .clicked()
-                        && !busy
-                    {
-                        update = Some(i);
+                    ui.add_space(8.0);
+                    ui.label(small(
+                        crate::tr!("nouvelle version", "new version").to_string(),
+                        super::style::ORANGE,
+                    ));
+                }
+            });
+            if line.clicked() {
+                if open {
+                    self.skill_add.open.remove(&a.dir);
+                } else {
+                    self.skill_add.open.insert(a.dir.clone());
+                }
+            }
+            // Opened: its full description, for which AIs and projects it is switched on,
+            // where it comes from, its uses, a new version and what the scan found, then
+            // « Pour un projet ▾ », « Mettre à jour… », « Retirer… » and the autonomous box.
+            if open {
+                skill_details(ui, |ui| {
+                    // Its full description, when the line had to cut it.
+                    if cut {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&a.description)
+                                    .size(super::style::SMALL)
+                                    .color(t.secondary),
+                            )
+                            .wrap(),
+                        );
                     }
-                }
-                let r = ui.add_enabled_ui(!busy, |ui| {
-                    button(ui, crate::tr!("Retirer…", "Remove…"), t, l)
-                });
-                if r.inner
-                    .on_hover_text(crate::tr!(
-                        "Retire ce skill de toutes les IA, pour tous les projets et dans chaque projet, puis supprime sa copie d'Orchestra. Demande confirmation.",
-                        "Removes this skill from every AI, for all projects and in each project, then deletes Orchestra's copy. Asks for confirmation."
-                    ))
-                    .clicked()
-                    && !busy
-                {
-                    remove_asked = Some(i);
-                }
-                ui.add_space(10.0);
-                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                    added_skill_status(
+                    ui.vertical(|ui| {
+                        added_skill_status(
+                            ui,
+                            a,
+                            spots,
+                            &projects,
+                            self.skill_add.updates.get(&a.dir),
+                            uses,
+                            t,
+                        )
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let label = if in_projects.is_empty() {
+                            crate::tr!("Pour un projet ▾", "For one project ▾")
+                        } else {
+                            crate::tr!("Projets ▾", "Projects ▾")
+                        };
+                        let btn = button(ui, label, t, l).on_hover_text(crate::tr!(
+                            "Activer ou désactiver ce skill pour tous les projets, ou pour un seul projet.",
+                            "Switch this skill on or off for all projects, or for one project only."
+                        ));
+                        if let Some(s) = switch_menu(&btn, spots, &projects, t) {
+                            switch = Some((i, s.0, s.1));
+                        }
+                        if new_version {
+                            let r = ui.add_enabled_ui(!busy, |ui| {
+                                button(ui, crate::tr!("Mettre à jour…", "Update…"), t, l)
+                            });
+                            if r.inner
+                                .on_hover_text(crate::tr!(
+                                    "Récupère la nouvelle version et la scanne, puis montre ce qui change. La copie d'Orchestra n'est remplacée que si vous cliquez « Mettre à jour ».",
+                                    "Fetches the new version and scans it, then shows what changes. Orchestra's copy is only replaced if you click « Update »."
+                                ))
+                                .clicked()
+                                && !busy
+                            {
+                                update = Some(i);
+                            }
+                        }
+                        let r = ui.add_enabled_ui(!busy, |ui| {
+                            button(ui, crate::tr!("Retirer…", "Remove…"), t, l)
+                        });
+                        if r.inner
+                            .on_hover_text(crate::tr!(
+                                "Retire ce skill de toutes les IA, pour tous les projets et dans chaque projet, puis supprime sa copie d'Orchestra. Demande confirmation.",
+                                "Removes this skill from every AI, for all projects and in each project, then deletes Orchestra's copy. Asks for confirmation."
+                            ))
+                            .clicked()
+                            && !busy
+                        {
+                            remove_asked = Some(i);
+                        }
+                    });
+                    // « Utilisable en session autonome »: off by default, its tools shown before.
+                    if let Some(on) = autonomous_toggle(
                         ui,
                         a,
-                        spots,
-                        &projects,
-                        self.skill_add.updates.get(&a.dir),
-                        uses,
+                        busy,
+                        self.skill_add.autonomous_ask.as_ref().is_some_and(|x| x.0 == a.dir),
                         t,
-                    )
+                    ) {
+                        autonomous = Some((i, on));
+                    }
                 });
-            });
-            // « Utilisable en session autonome »: off by default, its tools shown before.
-            if let Some(on) = autonomous_toggle(
-                ui,
-                a,
-                busy,
-                self.skill_add.autonomous_ask.as_ref().is_some_and(|x| x.0 == a.dir),
-                t,
-            ) {
-                autonomous = Some((i, on));
             }
             if let Some((dir, contents)) = &self.skill_add.autonomous_ask
                 && *dir == a.dir
@@ -2829,6 +3068,22 @@ mod skill_uses_tests {
         h.run();
         let said = crate::tr!("les sessions de ce projet", "this project's sessions");
         assert!(h.query_by_label_contains(said).is_some());
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    #[test]
+    fn a_skill_on_for_some_projects_only_says_where() {
+        let one = vec!["Site".to_string()];
+        let two = vec!["Site".to_string(), "Blog".to_string()];
+        // Switched on for all projects: the switch says it all.
+        assert_eq!(super::project_only_line(true, &one), None);
+        assert_eq!(super::project_only_line(false, &[]), None);
+        let site = super::project_only_line(false, &one).unwrap();
+        assert!(site.contains("« Site »"), "{site}");
+        let both = super::project_only_line(false, &two).unwrap();
+        assert!(both.starts_with("2 "), "{both}");
     }
 }
 
