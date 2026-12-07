@@ -1381,6 +1381,7 @@ fn the_project_page_shows_the_analysis_apart_and_foldable() {
     assert!(h.query_by_label("git push").is_none(), "folded again");
 }
 
+/// A question is deleted from its list with its ✕, then a red « Supprimer ? » to confirm.
 #[test]
 fn a_question_can_be_deleted_from_its_list() {
     use egui_kittest::Harness;
@@ -1415,7 +1416,12 @@ fn a_question_can_be_deleted_from_its_list() {
         h.run();
     }
     h.run();
-    // The click was seen: the id waits for the app to take it.
+    // A first click only asks: an AI may be waiting for this answer.
+    assert_eq!(super::take_removed_question(&h.ctx), None);
+    h.get_by_label("Supprimer ?").click();
+    h.run();
+    h.run();
+    // The second click was seen: the id waits for the app to take it.
     assert_eq!(
         super::take_removed_question(&h.ctx).as_deref(),
         Some("q9")

@@ -151,7 +151,8 @@ pub fn launchers_from(states: &[AiState]) -> Vec<(&'static str, Option<&'static 
                 .map(|c| (a.label(), Some(c), Color32::from_rgb(r, g, b)))
         })
         .collect();
-    out.push(("Shell", None, Color32::GRAY));
+    // « Terminal »: a word anyone knows, where « Shell » is a developer's.
+    out.push(("Terminal", None, Color32::GRAY));
     out
 }
 
@@ -172,7 +173,7 @@ mod launcher_tests {
         let labels: Vec<&str> = launchers_from(&states).iter().map(|l| l.0).collect();
         // The setup list's order; installed even if not plugged; never an app (Cursor) nor
         // an AI that isn't there (Antigravity); the shell last.
-        assert_eq!(labels, ["Claude Code", "Codex", "Mistral Vibe", "Shell"]);
+        assert_eq!(labels, ["Claude Code", "Codex", "Mistral Vibe", "Terminal"]);
         let l = launchers_from(&states);
         assert_eq!(l[0].1, Some("claude"));
         assert_eq!(l.last().unwrap().1, None);

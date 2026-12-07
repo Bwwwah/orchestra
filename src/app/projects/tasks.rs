@@ -988,8 +988,9 @@ fn row_tag_list(s: &Step, c: &Ctx) -> Vec<RowTag> {
         let late = s.due.as_str() < crate::auto::local_day(crate::model::now_ms()).as_str();
         tags.push(RowTag::Due(late));
     }
-    if open && s.priority != StepPriority::Normal {
-        tags.push(RowTag::Priority(s.priority == StepPriority::High));
+    // Only the high priority shows: a lone ↓ at the end of a row said little.
+    if open && s.priority == StepPriority::High {
+        tags.push(RowTag::Priority(true));
     }
     if !s.branch.is_empty() {
         tags.push(RowTag::Branch);
@@ -1043,13 +1044,16 @@ fn row_tags(ui: &mut egui::Ui, s: &Step, pr: &Project, c: &Ctx) {
                     crate::trf!("Prévue pour le {}", "Due {}", s.due)
                 });
             }
+            // In ink: red means an error or something that can't be undone. The word on
+            // hover and for a screen reader.
             RowTag::Priority(high) => {
-                let color = if high { RED } else { t.tertiary };
-                quiet_tag(ui, &text, color, t).on_hover_text(crate::trf!(
+                let color = if high { t.text } else { t.tertiary };
+                let said = crate::trf!(
                     "Priorité {}",
                     "Priority {}",
                     s.priority.label().to_lowercase()
-                ));
+                );
+                quiet_tag_said(ui, &text, &said, color, t).on_hover_text(&said);
             }
             RowTag::Branch => {
                 quiet_tag(ui, &text, t.tertiary, t).on_hover_text(crate::trf!(
@@ -1064,6 +1068,17 @@ fn row_tags(ui: &mut egui::Ui, s: &Step, pr: &Project, c: &Ctx) {
 
 /// A tag of a task's row as plain small text in `color`, a light background on hover.
 fn quiet_tag(ui: &mut egui::Ui, text: &str, color: Color32, t: &Tone) -> egui::Response {
+    quiet_tag_said(ui, text, text, color, t)
+}
+
+/// `quiet_tag`, named `said` for a screen reader (when `text` is only a sign).
+fn quiet_tag_said(
+    ui: &mut egui::Ui,
+    text: &str,
+    said: &str,
+    color: Color32,
+    t: &Tone,
+) -> egui::Response {
     let g = ui
         .painter()
         .layout_no_wrap(text.to_string(), FontId::proportional(12.0), color);
@@ -1074,7 +1089,7 @@ fn quiet_tag(ui: &mut egui::Ui, text: &str, color: Color32, t: &Tone) -> egui::R
     }
     ui.painter()
         .galley(rect.min + egui::vec2(4.0, 3.0), g, color);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, said));
     resp
 }
 

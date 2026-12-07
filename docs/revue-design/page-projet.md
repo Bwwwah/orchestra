@@ -194,6 +194,31 @@ en orange, comme une alerte.
 
 Total : 3 P1, 7 P2, 6 P3.
 
+## Suite donnée (07/12/2026)
+
+Appliqués : les 3 P1 et les 7 premiers P2 (F1 à F10, option B de la question posée à la
+personne, faute de réponse). Les P3 (F11 à F16) restent pour la finition (`polish`).
+
+- **F1** : quand une IA attend, une bande « 1 question vous attend » (bord orange fin) se
+  place sous la ligne du statut, avant la question rapide, avec la question et son champ de
+  réponse. Les questions déjà répondues restent dans le bloc Activité.
+- **F2** : la croix d'une question devient « Supprimer ? » en rouge pendant 4 s ; seul ce
+  second clic supprime.
+- **F3** : « Lancer une IA » est un bouton de la ligne du statut, à gauche du « … » ; grisé,
+  sa raison s'écrit dessous. « IA au travail · Suivre » prend sa place pendant une session.
+- **F4** : « En pause » a un point gris ; la flèche de priorité haute est en encre.
+- **F5** : « Répondre » est le bouton principal ; quand une question attend, « Lancer une
+  IA » passe en secondaire. « Suggérer des tâches » est discret dès qu'il y a des tâches.
+- **F6** : « Shell » → « Terminal », « Cadrer » → « Avis d'abord », « claude-code » →
+  « Claude Code » dans la signature de l'état des lieux.
+- **F7** : « Nouvelle session » n'est plus une section : « + Nouvelle session » dans le
+  titre « Sessions IA » déplie la ligne de lancement.
+- **F8** : le vide sous la question rapide passe d'environ 60 à 30 points (12 points du bloc et son titre).
+- **F9** : seule la priorité haute s'affiche (↑), nommée « Priorité haute » pour le lecteur
+  d'écran et au survol.
+- **F10** : chaque session dit « en cours » (vert), « terminée » ou « notée par l'IA »
+  (rond creux) devant sa date.
+
 ## Notes de l'exécution
 
 - Cible : `src/app/projects.rs` (page projet). Pas de liste d'exclusions

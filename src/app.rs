@@ -1562,7 +1562,9 @@ impl NotesApp {
                                         self.said.push(m);
                                     }
                                 });
-                            ui.add_space(16.0);
+                            // Without tabs, the page's blocks follow; the first one brings
+                            // its own space above (`SECTION_PAD`): the page's 12 px rhythm.
+                            ui.add_space(if cx.tabs { 16.0 } else { 0.0 });
                         }
                         if let Some(src) = page.source.clone() {
                             egui::Frame::new()

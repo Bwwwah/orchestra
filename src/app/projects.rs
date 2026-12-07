@@ -152,11 +152,12 @@ pub(super) const BLUE: Color32 = super::style::BLUE;
 pub(super) const GREEN: Color32 = super::style::GREEN;
 pub(super) const ORANGE: Color32 = super::style::ORANGE;
 
+/// A status's colour. « En pause » is grey: orange means something waits for the person.
 fn status_color(s: ProjectStatus, t: &Tone) -> Color32 {
     match s {
         ProjectStatus::Idea => t.secondary,
         ProjectStatus::Active => BLUE,
-        ProjectStatus::Paused => ORANGE,
+        ProjectStatus::Paused => t.tertiary,
         ProjectStatus::Done => GREEN,
     }
 }
@@ -1322,10 +1323,16 @@ fn session_row(
             ui.painter().circle_filled(r.center(), 4.0, t.border);
         }
         tool_chip(ui, s.tool.label(), t);
-        let when = relative_time(s.last_activity);
+        // The dot's meaning in words, before the date.
+        let (word, color) = if live {
+            (crate::tr!("en cours", "running"), GREEN)
+        } else {
+            (crate::tr!("terminée", "finished"), t.tertiary)
+        };
+        let when = format!("{word} · {}", relative_time(s.last_activity));
         let when_w = ui
             .painter()
-            .layout_no_wrap(when.clone(), FontId::proportional(12.5), t.tertiary)
+            .layout_no_wrap(when.clone(), FontId::proportional(12.5), color)
             .size()
             .x;
         let room = ui.available_width() - when_w - 16.0;
@@ -1334,7 +1341,7 @@ fn session_row(
             egui::TextFormat::simple(FontId::proportional(TEXT), t.text),
         );
         let r = line(ui, job, room);
-        ui.label(RichText::new(when).size(12.5).color(t.tertiary));
+        ui.label(RichText::new(when).size(12.5).color(color));
         r
     });
     hover_end(
@@ -1855,16 +1862,22 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         cx.actions
             .push(Action::LaunchSettings(cx.page_id.to_string()));
     }
+    // What waits for the person comes before everything else.
+    if waiting_questions(cx.questions) > 0 {
+        waiting_band(ui, cx);
+        ui.add_space(12.0);
+    }
     quick_question(ui, cx);
-    ui.add_space(14.0);
     // Every card is a live block of the page's text (put there by itself or with « / »):
-    // no tabs. « Ajouter une tâche » opens the new step's field of the Steps block.
+    // no tabs. « Ajouter une tâche » opens the new step's field of the Steps block. The
+    // page's text follows after the app's space and the block's own (`SECTION_PAD`).
     if !cx.tabs {
         if add_step_asked {
             open_new_step(ui.ctx(), cx.page_id);
         }
         return cx.msg.take();
     }
+    ui.add_space(12.0);
     // On a page in « Lecture seule », the rest in tabs: the overview (where it stands, what is left, the sessions) is what
     // one comes for; versions, the watch, the pages and the outside view are a click away.
     let mut tabs = project_tabs(!cx.pr.members.is_empty(), &cx.pr.modules());
@@ -1932,8 +1945,8 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     match tab {
         ProjectTab::Overview if no_overview => {}
         ProjectTab::Overview => {
-            // The AIs' questions, when there are some, come first: they wait for the person.
-            if !cx.questions.is_empty() && !activity_in_page {
+            // The AIs' answered questions (those waiting are at the top of the page).
+            if answered_questions(cx.questions).next().is_some() && !activity_in_page {
                 columns(ui, cx, &[vec![Questions]], gap);
                 ui.add_space(gap);
             }
@@ -1988,6 +2001,13 @@ fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     let mut asks = HeadAsks::default();
     let (page_id, t) = (cx.page_id, cx.t);
     let filling = cx.ai.filling(page_id);
+    let launch = head_launch(cx);
+    // One main button per screen: the answer to a waiting question takes it.
+    let kind = if waiting_questions(cx.questions) > 0 {
+        super::style::Kind::Secondary
+    } else {
+        super::style::Kind::Primary
+    };
     let more = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
@@ -2009,12 +2029,24 @@ fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
                 let name = crate::tr!("Actions du projet", "Project actions");
                 let more = icons::button(ui, icons::Icon::More, 28.0, t.text, t.hover, name);
                 more.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
-                super::tutorial::mark(ui, "project:actions", more.rect);
+                let mut marked = more.rect;
+                if let Some(r) = launch_button(ui, &launch, kind, &mut asks) {
+                    marked = marked.union(r.rect);
+                }
+                super::tutorial::mark(ui, "project:actions", marked);
                 more
             })
             .inner
         })
         .inner;
+    // Why « Lancer une IA » is greyed out: said under it, not only on hover.
+    if let HeadLaunch::Launch {
+        blocked: Some(why), ..
+    } = launch
+        && launch_block_line(ui, why, t)
+    {
+        asks.add_step = true;
+    }
     let mut review = false;
     egui::Popup::menu(&more).show(|ui| {
         ui.set_min_width(260.0);
@@ -2046,9 +2078,141 @@ fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     asks
 }
 
-/// The « … » menu of a project's head: start an AI (or follow the one at work) and its
-/// settings, fill the project in with the AI, the code review, the folder; then where the
-/// project stands, in small.
+/// How many of `questions` still wait for the person's answer.
+fn waiting_questions(questions: &[crate::model::InboxMsg]) -> usize {
+    questions.iter().filter(|m| m.answer.trim().is_empty()).count()
+}
+
+/// The questions the person already answered.
+fn answered_questions(
+    questions: &[crate::model::InboxMsg],
+) -> impl Iterator<Item = &crate::model::InboxMsg> {
+    questions.iter().filter(|m| !m.answer.trim().is_empty())
+}
+
+/// Under the head, when AIs wait for the person: « 1 question vous attend » and the
+/// questions, answerable right here, before anything else of the page. Nothing otherwise.
+fn waiting_band(ui: &mut egui::Ui, cx: &mut Cx) {
+    let n = waiting_questions(cx.questions);
+    if n == 0 {
+        return;
+    }
+    let t = cx.t;
+    let msgs: Vec<&crate::model::InboxMsg> = cx
+        .questions
+        .iter()
+        .filter(|m| m.answer.trim().is_empty())
+        .collect();
+    let mut sent = None;
+    egui::Frame::new()
+        .fill(ORANGE.gamma_multiply(0.05))
+        .stroke(egui::Stroke::new(1.0, ORANGE.gamma_multiply(0.35)))
+        .corner_radius(12.0)
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let title = if n == 1 {
+                crate::tr!("1 question vous attend", "1 question is waiting for you").to_string()
+            } else {
+                crate::trf!("{n} questions vous attendent", "{n} questions are waiting for you")
+            };
+            ui.label(RichText::new(title).font(semibold(super::style::HEADING)).color(t.text));
+            ui.add_space(4.0);
+            sent = super::orch_ui::question_list(ui, &msgs, |_| None, t);
+        });
+    if sent.is_some() {
+        *cx.answered = sent;
+    }
+}
+
+/// What the head offers to start an AI: follow the one at work, start one (greyed out
+/// with its reason, or with the plan of a session per AI), or nothing.
+enum HeadLaunch {
+    None,
+    Follow,
+    Launch {
+        blocked: Option<LaunchBlock>,
+        split: Option<LaunchSplit>,
+    },
+}
+
+fn head_launch(cx: &Cx) -> HeadLaunch {
+    let pr = &*cx.pr;
+    if cx.running {
+        HeadLaunch::Follow
+    } else if !pr.read_only && pr.has_module(Module::Autonomous) {
+        let blocked = launch_block(cx.can_launch, !pr.folder.trim().is_empty(), pr);
+        // Steps entrusted to other AIs than the one starting wait for their own session:
+        // said before starting, instead of letting it look like the whole project starts.
+        let split = blocked
+            .is_none()
+            .then(|| launch_split(pr, &cx.team.me))
+            .flatten();
+        HeadLaunch::Launch { blocked, split }
+    } else {
+        HeadLaunch::None
+    }
+}
+
+/// « Lancer une IA » (or « IA au travail · Suivre ») in the head's right-to-left row: the
+/// project's main action, in `kind`.
+fn launch_button(
+    ui: &mut egui::Ui,
+    launch: &HeadLaunch,
+    kind: super::style::Kind,
+    asks: &mut HeadAsks,
+) -> Option<egui::Response> {
+    match launch {
+        HeadLaunch::None => None,
+        HeadLaunch::Follow => {
+            let r = super::style::secondary(
+                ui,
+                crate::tr!("IA au travail · Suivre", "AI at work · Follow"),
+            )
+            .on_hover_text(crate::tr!(
+                "Voir la session dans Orchestration",
+                "See the session in Orchestration"
+            ));
+            if r.clicked() {
+                asks.follow = true;
+            }
+            Some(r)
+        }
+        HeadLaunch::Launch { blocked, split } => {
+            let t = super::tone(ui.visuals().dark_mode);
+            let label = crate::tr!("Lancer une IA", "Start an AI");
+            let tip = crate::tr!(
+                "Une IA avance seule sur ses tâches et les tâches libres, dans une copie à part du dossier, avec les réglages de lancement de ce projet. Une tâche confiée à une autre IA attend la session de celle-ci.",
+                "An AI works alone on its own tasks and the free ones, in a separate copy of the folder, with this project's launch settings. A task entrusted to another AI waits for that AI's session."
+            );
+            let r = ui
+                .add_enabled_ui(blocked.is_none(), |ui| super::style::button(ui, kind, label))
+                .inner;
+            let r = match blocked {
+                Some(why) => r.on_disabled_hover_text(why.why()),
+                None => r.on_hover_text(tip),
+            };
+            match split {
+                Some(split) => {
+                    egui::Popup::menu(&r).show(|ui| {
+                        ui.set_max_width(320.0);
+                        match launch_split_ui(ui, split, &t) {
+                            Some(true) => asks.launch_all = true,
+                            Some(false) => asks.launch = true,
+                            None => {}
+                        }
+                    });
+                }
+                None if r.clicked() => asks.launch = true,
+                None => {}
+            }
+            Some(r)
+        }
+    }
+}
+
+/// The « … » menu of a project's head: the launch settings, fill the project in with the
+/// AI, the code review, the folder; then where the project stands, in small.
 fn head_menu(
     ui: &mut egui::Ui,
     cx: &mut Cx,
@@ -2058,62 +2222,12 @@ fn head_menu(
 ) {
     let (page_id, t, live) = (cx.page_id, cx.t, cx.live);
     let prefer = live.first().map(|s| s.tool);
-    let me = cx.team.me.clone();
     let pr = &mut *cx.pr;
     let folder = pr.folder.trim().to_string();
     let mut any = false;
-    if cx.running {
+    // « Lancer une IA » itself is a button of the head (`launch_button`).
+    if !cx.running && !pr.read_only && pr.has_module(Module::Autonomous) {
         any = true;
-        if ui
-            .button(crate::tr!("IA au travail · Suivre", "AI at work · Follow"))
-            .on_hover_text(crate::tr!("Voir la session dans Orchestration", "See the session in Orchestration"))
-            .clicked()
-        {
-            asks.follow = true;
-            ui.close();
-        }
-    } else if !pr.read_only && pr.has_module(Module::Autonomous) {
-        any = true;
-        let blocked = launch_block(cx.can_launch, !folder.is_empty(), pr);
-        let label = crate::tr!("▶  Lancer une IA", "▶  Start an AI");
-        let tip = crate::tr!(
-            "Une IA avance seule sur ses tâches et les tâches libres, dans une copie à part du dossier, avec les réglages de lancement de ce projet. Une tâche confiée à une autre IA attend la session de celle-ci.",
-            "An AI works alone on its own tasks and the free ones, in a separate copy of the folder, with this project's launch settings. A task entrusted to another AI waits for that AI's session."
-        );
-        // Steps entrusted to other AIs than the one starting wait for their own session:
-        // say so before starting, instead of letting it look like the whole project is
-        // launched.
-        match (blocked, launch_split(pr, &me)) {
-            (None, Some(split)) => {
-                ui.menu_button(label, |ui| {
-                    ui.set_max_width(320.0);
-                    match launch_split_ui(ui, &split, t) {
-                        Some(true) => asks.launch_all = true,
-                        Some(false) => asks.launch = true,
-                        None => {}
-                    }
-                })
-                .response
-                .on_hover_text(tip);
-            }
-            _ => {
-                let r = ui
-                    .add_enabled(blocked.is_none(), egui::Button::new(label))
-                    .on_disabled_hover_text(blocked.map_or("", LaunchBlock::why))
-                    .on_hover_text(tip);
-                if r.clicked() {
-                    asks.launch = true;
-                    ui.close();
-                }
-            }
-        }
-        // Why it is greyed out: said in the menu, not only on hover.
-        if let Some(why) = blocked
-            && launch_block_line(ui, why, t)
-        {
-            asks.add_step = true;
-            ui.close();
-        }
         if ui
             .button(crate::tr!("Réglages de lancement…", "Launch settings…"))
             .on_hover_text(crate::tr!("L'IA, le modèle, le plafond, une consigne, le mode sans fin : gardés pour les prochaines sessions de ce projet.", "The AI, the model, the ceiling, a mission, endless mode: kept for this project's next sessions."))
@@ -2653,16 +2767,12 @@ fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
 fn activity_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     let t = cx.t;
     card(ui, t, extra, |ui| {
-        if !cx.questions.is_empty() {
+        if answered_questions(cx.questions).next().is_some() {
             questions_card(ui, cx, 0.0, true);
             card_rule(ui, t);
             ui.add_space(4.0);
         }
-        if !cx.pr.folder.trim().is_empty() && cx.pr.has_module(Module::Terminal) {
-            new_session_card(ui, cx, 0.0, true);
-            card_rule(ui, t);
-            ui.add_space(4.0);
-        }
+        // Starting a new session is an action of the sessions' title (`sessions_card`).
         // The tour presents the sessions here when they are in this block.
         let top = ui.cursor().min;
         sessions_card(ui, cx, 0.0, true);
@@ -3883,9 +3993,10 @@ fn tab_bar(
 /// The questions the AIs asked about this project (ask_human) and the person's answers:
 /// those waiting first, answerable right here, as on the Orchestration page.
 /// `bare`: without its card, as a section of the Activity block.
+/// Those waiting are at the top of the page (`waiting_band`): only the answered ones here.
 fn questions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 {
     let t = cx.t;
-    let msgs: Vec<&crate::model::InboxMsg> = cx.questions.iter().collect();
+    let msgs: Vec<&crate::model::InboxMsg> = answered_questions(cx.questions).collect();
     let mut sent = None;
     let h = card_or_bare(ui, t, extra, bare, |ui| {
         card_title(
@@ -3909,7 +4020,8 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
         let by = if pr.summary_by.is_empty() {
             String::new()
         } else {
-            format!("{} · {}", pr.summary_by, relative_time(pr.summary_updated))
+            // « Claude Code », not the « claude-code » an AI signs with.
+            format!("{} · {}", tool_label(&pr.summary_by), relative_time(pr.summary_updated))
         };
         card_title(ui, crate::tr!("État des lieux", "Current state"), &by, t);
         if cx.ai.filling(page_id) {
@@ -4433,7 +4545,7 @@ mod session_pick_tests {
         let l = [
             ("Claude Code", Some("claude"), Color32::RED),
             ("Mistral Vibe", Some("vibe"), Color32::BLUE),
-            ("Shell", None, Color32::GRAY),
+            ("Terminal", None, Color32::GRAY),
         ];
         // Nothing chosen yet: the first AI, its default model.
         let p = new_session_pick(&l, "", "");
@@ -4451,10 +4563,10 @@ mod session_pick_tests {
         // An AI without a model list (Vibe, the shell): only « par défaut ».
         let p = new_session_pick(&l, "Mistral Vibe", "opus");
         assert!(p.models.is_empty() && p.model.is_empty());
-        assert_eq!(new_session_pick(&l, "Shell", "").cmd, None);
+        assert_eq!(new_session_pick(&l, "Terminal", "").cmd, None);
         // An AI unplugged since: the first one again.
         assert_eq!(new_session_pick(&l, "Codex", "gpt-5").label, "Claude Code");
-        assert_eq!(new_session_pick(&[], "Codex", "").label, "Shell");
+        assert_eq!(new_session_pick(&[], "Codex", "").label, "Terminal");
         // The command: --model for a chosen model, nothing added for « par défaut ».
         assert_eq!(
             new_session_pick(&l, "Claude Code", "").command().as_deref(),
@@ -4479,7 +4591,7 @@ mod session_pick_tests {
                 .as_deref(),
             Some("vibe")
         );
-        assert_eq!(new_session_pick(&l, "Shell", "opus").command(), None);
+        assert_eq!(new_session_pick(&l, "Terminal", "opus").command(), None);
         // Every AI that opens in a terminal knows its models (possibly none).
         for a in crate::setup::Ai::ALL {
             assert_eq!(crate::setup::Ai::from_label(a.label()), Some(a));
@@ -4937,14 +5049,20 @@ mod new_step_field_tests {
         assert!(row.width() < 200.0, "{row:?}");
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
-        for gone in ["▶  Lancer une IA", "Remplir avec l'IA", "Réglages de lancement…"] {
+        // « Lancer une IA » is the head's button, on the status's line, right of it; greyed
+        // out without a task, its reason under it.
+        let launch = h.get_by_label("Lancer une IA").rect();
+        assert!(launch.min.x > status.max.x, "{status:?} {launch:?}");
+        assert!((launch.center().y - status.center().y).abs() < 4.0, "{status:?} {launch:?}");
+        h.get_by_label(super::LaunchBlock::NoStep.why());
+        for gone in ["Remplir avec l'IA", "Réglages de lancement…"] {
             assert!(h.query_by_label(gone).is_none(), "{gone}");
         }
         assert!(h.query_by_label_contains("tâches ·").is_none());
         // (Its menu of branches marks the current one with « ✔ », a glyph the test fonts lack.)
         h.get_by_label("Actions du projet").click();
         h.run_steps(2);
-        h.get_by_label("▶  Lancer une IA");
+        assert_eq!(h.query_all_by_label("Lancer une IA").count(), 1, "not in the menu too");
         h.get_by_label("Remplir avec l'IA");
         h.get_by_label_contains("0/0 tâches ·");
         let name = super::short_folder(&dir.to_string_lossy());
@@ -5533,7 +5651,7 @@ mod new_step_field_tests {
         h.run();
         let ai = h.get_by_label("Confiée à Codex").rect();
         let face = h.get_by_label_contains("Responsable :").rect();
-        let high = h.get_by_label("↑").rect();
+        let high = h.get_by_label("Priorité haute").rect();
         let title = h.get_by_label("Relire").rect();
         assert!(title.right() <= high.left(), "the title first");
         assert!(high.right() <= ai.left(), "then the quiet tags");
@@ -5800,6 +5918,7 @@ mod new_step_field_tests {
         sessions: Vec<StepSession>,
         runs: Vec<StepRun>,
         answered: Option<(String, String)>,
+        questions: Vec<crate::model::InboxMsg>,
         reports: Option<(String, Vec<(String, String, String)>)>,
         chat: Vec<crate::model::ChatMsg>,
         lessons: (Option<String>, Vec<String>),
@@ -5840,7 +5959,7 @@ mod new_step_field_tests {
                     small_tasks: None,
                     launchers: vec![],
                     ai: &mut s.ai,
-                    questions: &[],
+                    questions: &s.questions,
                     answered: &mut s.answered,
                     team: Default::default(),
                     in_page: vec![],
@@ -5859,6 +5978,59 @@ mod new_step_field_tests {
         h.run();
         h.state_mut().draw = true;
         h
+    }
+
+    /// A question waiting for the person comes right under the head, before the quick
+    /// question, answerable there with « Répondre » as the one main button; the launch
+    /// button steps back. Answered questions stay in the Activity block.
+    #[test]
+    fn a_waiting_question_comes_first_on_the_page() {
+        use crate::model::{InboxMsg, LiveKind};
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            cx.in_page = vec![LiveKind::Activity];
+            project_panel(ui, cx);
+            assert!(live_card(ui, cx, LiveKind::Activity));
+        });
+        let q = |id: &str, text: &str, answer: &str| InboxMsg {
+            id: id.into(),
+            kind: "question".into(),
+            project: "p1".into(),
+            text: text.into(),
+            answer: answer.into(),
+            ..Default::default()
+        };
+        let s = h.state_mut();
+        s.pr.folder = std::env::temp_dir().to_string_lossy().into_owned();
+        s.pr.add_step("Relire", "moi");
+        s.questions = vec![
+            q("q1", "Garder l'export CSV ?", ""),
+            q("q2", "Quelle licence ?", "MIT"),
+        ];
+        h.run_steps(5);
+        let band = h.get_by_label("1 question vous attend").rect();
+        let asked = h.get_by_label("Garder l'export CSV ?").rect();
+        // The quick question's field (one line; the answer's box has several).
+        let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+        assert!(band.max.y <= asked.min.y && asked.max.y < field.min.y, "{band:?} {asked:?} {field:?}");
+        // Answered: below, in the Activity block, under its title.
+        let answered = h.get_by_label("Quelle licence ?").rect();
+        assert!(h.get_by_label("Questions des IA").rect().max.y <= answered.min.y);
+        assert!(answered.min.y > field.max.y);
+        // The waiting one is answered from the band.
+        let answer = h.get_by_role(egui::accesskit::Role::MultilineTextInput);
+        assert!(answer.rect().max.y < field.min.y, "its answer box too");
+        answer.focus();
+        h.run();
+        type_text(&mut h, "Oui");
+        h.get_by_label("Répondre").click();
+        h.run_steps(2);
+        assert_eq!(h.state().answered, Some(("q1".into(), "Oui".into())));
+        // No question waits: no band, and « Lancer une IA » is the main button again.
+        h.state_mut().questions[0].answer = "Oui".into();
+        h.run_steps(2);
+        assert!(h.query_by_label("1 question vous attend").is_none());
+        h.get_by_label("Lancer une IA");
     }
 
     /// The quick question is a compact field: sending asks the AI and opens the project's
@@ -6400,7 +6572,14 @@ fn ai_steps(
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let r = ui.add_enabled_ui(folder_ok, |ui| action_link(ui, crate::tr!("Suggérer des tâches", "Suggest tasks"))).inner;
+        // Blue only while the project has no task: then it is how a project starts. Once
+        // it has some, the blue stays with the project's main actions.
+        let suggest = crate::tr!("Suggérer des tâches", "Suggest tasks");
+        let r = if pr.steps.is_empty() {
+            ui.add_enabled_ui(folder_ok, |ui| action_link(ui, suggest)).inner
+        } else {
+            ui.add_enabled_ui(folder_ok, |ui| quiet_link(ui, suggest, t)).inner
+        };
         let how = match ai.steps_via {
             Some(service) => crate::trf!("{} reçoit un résumé du dossier (Paramètres › IA) et propose des tâches ; vous choisissez celles à garder.", "{} gets a summary of the folder (Settings › AI) and proposes tasks; you choose which to keep.", service),
             None => crate::tr!("L'IA lit le code sans rien modifier et propose des tâches précises (fonctionnalité, technique, sécurité), faites pour être menées par une IA en autonomie ; vous choisissez celles à garder.", "The AI reads the code without changing anything and proposes precise tasks (feature, technical, security), made to be carried out by an AI on its own; you choose which to keep.").to_string(),
@@ -6411,7 +6590,7 @@ fn ai_steps(
         if r.clicked() && folder_ok {
             super::ai_fill::request(ui.ctx(), super::ai_fill::AiReq::Tasks { page_id: page_id.to_string(), folder: folder.clone(), existing: existing.clone(), prefer, text: None, images: vec![] });
         }
-        // Grey: « Suggérer des tâches » is the row's main action, the one blue.
+        // Grey: « Suggérer des tâches » is the row's main action.
         if quiet_link(ui, crate::tr!("Depuis un texte", "From a text"), t).on_hover_text(crate::tr!("Collez un texte, joignez des images : l'IA en fait des tâches", "Paste a text, join images: the AI turns them into tasks")).clicked() {
             toggle_flag(ui, paste_key);
         }
@@ -6426,102 +6605,106 @@ fn new_session_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f
     let (page_id, pr, t) = (cx.page_id, &*cx.pr, cx.t);
     card_or_bare(ui, t, extra, bare, |ui| {
         card_title(ui, crate::tr!("Nouvelle session", "New session"), "", t);
-        {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let name = std::path::Path::new(pr.folder.trim())
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let launchers = cx.launchers.clone();
-                let (ai_key, model_key) = (
-                    egui::Id::unique(("session-ai", page_id)),
-                    egui::Id::unique(("session-model", page_id)),
-                );
-                let (mut ai, mut model) = ui.ctx().data(|d| {
-                    (
-                        d.get_temp::<String>(ai_key).unwrap_or_default(),
-                        d.get_temp::<String>(model_key).unwrap_or_default(),
-                    )
-                });
-                let pick = new_session_pick(&launchers, &ai, &model);
-                // The AI.
-                let before = ai.clone();
-                egui::ComboBox::from_id_salt(("session-ai-list", page_id))
-                    .selected_text(pick.label)
-                    .width(130.0)
-                    .show_ui(ui, |ui| {
-                        for (label, _, _) in &launchers {
-                            ui.selectable_value(&mut ai, label.to_string(), *label);
-                        }
-                    })
-                    .response
-                    .on_hover_text(crate::tr!("L'IA à ouvrir", "The AI to open"));
-                if ai != before {
-                    // Another AI: its own models, so back to « par défaut ».
-                    model.clear();
-                }
-                let pick = new_session_pick(&launchers, &ai, &model);
-                // A model this AI doesn't offer (or no longer): back to « par défaut ».
-                model = pick.model.clone();
-                // Its model: « par défaut » (the AI's own choice), then those it offers.
-                ui.add_enabled_ui(!pick.models.is_empty(), |ui| {
-                    egui::ComboBox::from_id_salt(("session-model-list", page_id))
-                        .selected_text(if model.is_empty() {
-                            crate::tr!("Modèle par défaut", "Default model")
-                        } else {
-                            model.as_str()
-                        })
-                        .width(150.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut model,
-                                String::new(),
-                                crate::tr!("Par défaut", "Default"),
-                            );
-                            for m in pick.models {
-                                ui.selectable_value(&mut model, m.to_string(), *m);
-                            }
-                        })
-                        .response
-                        .on_hover_text(crate::tr!(
-                            "Le modèle de la session ; « par défaut » laisse l'IA choisir",
-                            "The session's model; « default » lets the AI choose"
-                        ))
-                        .on_disabled_hover_text(crate::tr!(
-                            "Cette IA choisit son modèle dans ses propres réglages",
-                            "This AI picks its model in its own settings"
-                        ));
-                });
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(ai_key, ai.clone());
-                    d.insert_temp(model_key, model.clone());
-                });
-                // The model just chosen in the list, if any.
-                let pick = new_session_pick(&launchers, &ai, &model);
-                let label = pick.label;
-                let accent = if pick.cmd.is_none() {
-                    t.secondary
-                } else {
-                    pick.accent
-                };
-                if launch_pill(ui, crate::tr!("Ouvrir", "Open"), accent, t)
-                    .on_hover_text(crate::trf!(
-                        "Ouvrir {label} dans {name}, dans le terminal intégré",
-                        "Open {label} in {name}, in the built-in terminal"
-                    ))
-                    .clicked()
-                {
-                    let title = if pick.model.is_empty() {
-                        format!("{label} · {name}")
-                    } else {
-                        format!("{label} ({}) · {name}", pick.model)
-                    };
-                    super::term_ui::request(ui.ctx(), &title, pr.folder.trim(), pick.command());
-                }
-            });
-        }
+        new_session_line(ui, page_id, pr.folder.trim(), &cx.launchers, t);
     })
+}
+
+/// The line that starts a new session in the built-in terminal: the AI, its model, « Ouvrir ».
+fn new_session_line(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    folder: &str,
+    launchers: &[(&'static str, Option<&'static str>, Color32)],
+    t: &Tone,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let name = std::path::Path::new(folder)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let (ai_key, model_key) = (
+            egui::Id::unique(("session-ai", page_id)),
+            egui::Id::unique(("session-model", page_id)),
+        );
+        let (mut ai, mut model) = ui.ctx().data(|d| {
+            (
+                d.get_temp::<String>(ai_key).unwrap_or_default(),
+                d.get_temp::<String>(model_key).unwrap_or_default(),
+            )
+        });
+        let pick = new_session_pick(launchers, &ai, &model);
+        // The AI.
+        let before = ai.clone();
+        egui::ComboBox::from_id_salt(("session-ai-list", page_id))
+            .selected_text(pick.label)
+            .width(130.0)
+            .show_ui(ui, |ui| {
+                for (label, _, _) in launchers {
+                    ui.selectable_value(&mut ai, label.to_string(), *label);
+                }
+            })
+            .response
+            .on_hover_text(crate::tr!("L'IA à ouvrir", "The AI to open"));
+        if ai != before {
+            // Another AI: its own models, so back to « par défaut ».
+            model.clear();
+        }
+        let pick = new_session_pick(launchers, &ai, &model);
+        // A model this AI doesn't offer (or no longer): back to « par défaut ».
+        model = pick.model.clone();
+        // Its model: « par défaut » (the AI's own choice), then those it offers.
+        ui.add_enabled_ui(!pick.models.is_empty(), |ui| {
+            egui::ComboBox::from_id_salt(("session-model-list", page_id))
+                .selected_text(if model.is_empty() {
+                    crate::tr!("Modèle par défaut", "Default model")
+                } else {
+                    model.as_str()
+                })
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut model, String::new(), crate::tr!("Par défaut", "Default"));
+                    for m in pick.models {
+                        ui.selectable_value(&mut model, m.to_string(), *m);
+                    }
+                })
+                .response
+                .on_hover_text(crate::tr!(
+                    "Le modèle de la session ; « par défaut » laisse l'IA choisir",
+                    "The session's model; « default » lets the AI choose"
+                ))
+                .on_disabled_hover_text(crate::tr!(
+                    "Cette IA choisit son modèle dans ses propres réglages",
+                    "This AI picks its model in its own settings"
+                ));
+        });
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(ai_key, ai.clone());
+            d.insert_temp(model_key, model.clone());
+        });
+        // The model just chosen in the list, if any.
+        let pick = new_session_pick(launchers, &ai, &model);
+        let label = pick.label;
+        let accent = if pick.cmd.is_none() {
+            t.secondary
+        } else {
+            pick.accent
+        };
+        if launch_pill(ui, crate::tr!("Ouvrir", "Open"), accent, t)
+            .on_hover_text(crate::trf!(
+                "Ouvrir {label} dans {name}, dans le terminal intégré",
+                "Open {label} in {name}, in the built-in terminal"
+            ))
+            .clicked()
+        {
+            let title = if pick.model.is_empty() {
+                format!("{label} · {name}")
+            } else {
+                format!("{label} ({}) · {name}", pick.model)
+            };
+            super::term_ui::request(ui.ctx(), &title, folder, pick.command());
+        }
+    });
 }
 
 /// The sessions grouped by AI provider, in the order they first come (the live ones first):
@@ -6560,7 +6743,12 @@ fn other_session_row(ui: &mut egui::Ui, s: &crate::project::SessionRef, t: &Tone
         ui.painter()
             .circle_stroke(r.center(), 3.5, egui::Stroke::new(1.2, t.border));
         tool_chip(ui, &tool_label(&s.tool), t);
-        let when = relative_time(s.last_activity);
+        // The hollow dot in words: noted by an AI (link_session), not read on this computer.
+        let when = crate::trf!(
+            "notée par l'IA · {}",
+            "noted by the AI · {}",
+            relative_time(s.last_activity)
+        );
         let room = ui.available_width()
             - ui.painter()
                 .layout_no_wrap(when.clone(), FontId::proportional(12.5), t.tertiary)
@@ -6581,7 +6769,11 @@ fn other_session_row(ui: &mut egui::Ui, s: &crate::project::SessionRef, t: &Tone
         } else {
             &s.location
         });
-        ui.label(RichText::new(when).size(12.5).color(t.tertiary));
+        ui.label(RichText::new(when).size(12.5).color(t.tertiary))
+            .on_hover_text(crate::tr!(
+                "Une IA a noté cette session dans le projet ; elle n'est pas parmi les sessions lues sur cet ordinateur.",
+                "An AI noted this session in the project; it isn't among the sessions read on this computer."
+            ));
     });
     hover_end(
         ui,
@@ -6593,10 +6785,12 @@ fn other_session_row(ui: &mut egui::Ui, s: &crate::project::SessionRef, t: &Tone
     ui.add_space(4.0);
 }
 
-/// `bare`: without its card, as a section of the Activity block.
+/// `bare`: without its card, as a section of the Activity block; there, its title also
+/// offers « + Nouvelle session », which unfolds `new_session_line` under it.
 fn sessions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 {
     let (page_id, pr, t, live) = (cx.page_id, &*cx.pr, cx.t, cx.live);
     let modules = pr.modules();
+    let offer_new = bare && !pr.folder.trim().is_empty() && pr.has_module(Module::Terminal);
     // ---- Sessions: live ones read from disk, plus those an AI linked itself.
     let mut msg = None;
     let mut clear = false;
@@ -6607,12 +6801,42 @@ fn sessions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 
             .filter(|x| !live.iter().any(|l| l.id == x.id))
             .collect();
         let n = live.len() + others.len();
-        card_title(
-            ui,
-            crate::tr!("Sessions IA", "AI sessions"),
-            &if n > 0 { n.to_string() } else { String::new() },
-            t,
-        );
+        let count = if n > 0 { n.to_string() } else { String::new() };
+        if offer_new {
+            let key = ("new-session-open", page_id);
+            let open = flag(ui, key);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(crate::tr!("Sessions IA", "AI sessions"))
+                        .font(semibold(super::style::SMALL))
+                        .color(t.secondary),
+                );
+                ui.label(RichText::new(&count).size(super::style::SMALL).color(t.tertiary));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if open {
+                        crate::tr!("Fermer", "Close")
+                    } else {
+                        crate::tr!("+ Nouvelle session", "+ New session")
+                    };
+                    if quiet_link(ui, label, t)
+                        .on_hover_text(crate::tr!(
+                            "Ouvrir une IA ou un terminal dans le dossier du projet, dans le terminal intégré",
+                            "Open an AI or a terminal in the project's folder, in the built-in terminal"
+                        ))
+                        .clicked()
+                    {
+                        toggle_flag(ui, key);
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            if open {
+                new_session_line(ui, page_id, pr.folder.trim(), &cx.launchers, t);
+                ui.add_space(8.0);
+            }
+        } else {
+            card_title(ui, crate::tr!("Sessions IA", "AI sessions"), &count, t);
+        }
         if n == 0 {
             let hint = if pr.folder.trim().is_empty() {
                 crate::tr!(
@@ -7284,7 +7508,7 @@ fn new_session_pick(
         .find(|(l, _, _)| *l == ai)
         .or(launchers.first())
         .copied()
-        .unwrap_or(("Shell", None, Color32::GRAY));
+        .unwrap_or(("Terminal", None, Color32::GRAY));
     let models = crate::setup::Ai::from_label(label)
         .map(|a| a.models())
         .unwrap_or(&[]);
@@ -7573,11 +7797,11 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
                     .add_enabled_ui(ready, |ui| action_link(ui, crate::tr!("Demander", "Ask")))
                     .inner
                     .clicked();
-                // « Cadrer »: the AI gives its opinion on the idea and asks its questions first.
-                // Grey: « Demander » is the field's main action, the one blue.
+                // « Avis d'abord »: the AI gives its opinion on the idea and asks its questions
+                // first. Grey: « Demander » is the field's main action, the one blue.
                 let framed = ui
                     .add_enabled_ui(ready, |ui| {
-                        quiet_link(ui, crate::tr!("Cadrer", "Frame"), t).on_hover_text(crate::tr!(
+                        quiet_link(ui, crate::tr!("Avis d'abord", "Opinion first"), t).on_hover_text(crate::tr!(
                             "L'IA donne son avis sur l'idée et pose ses questions avant toute étape.",
                             "The AI gives its opinion on the idea and asks its questions before any step."
                         ))
