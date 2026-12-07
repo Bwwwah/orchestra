@@ -1548,6 +1548,17 @@ impl Workspace {
         self.inbox.iter().filter(|m| !m.read).count()
     }
 
+    /// The person stayed long enough in the inbox to see its messages: those shown are
+    /// read (a question still with the responder is not shown yet). Returns how many changed.
+    pub fn mark_inbox_seen(&mut self) -> usize {
+        let mut n = 0;
+        for m in self.inbox.iter_mut().filter(|m| !m.read && !m.being_sorted()) {
+            m.read = true;
+            n += 1;
+        }
+        n
+    }
+
     /// The questions the AIs asked about a project and the person's answers, as Markdown
     /// for the AIs (MCP `get_project_state`). Newest first; None when there are none.
     /// The answers `questions_markdown` hands an AI and that no AI had received since their
@@ -3214,6 +3225,22 @@ mod tests {
             back.blocks[0].highlight,
             Some(super::HighlightColor::Yellow)
         );
+    }
+
+    /// Seen in the inbox: every shown message is read, but a question still with the
+    /// responder stays unread for when the person gets it.
+    #[test]
+    fn seen_inbox_messages_are_read_except_those_being_sorted() {
+        let mut ws = super::Workspace::default();
+        ws.notify("fin", "p", "Fin", "", None);
+        ws.notify("question", "p", "Question", "", None);
+        ws.inbox[1].triage = super::TRIAGE_RUNNING.into();
+        ws.notify("rapport", "p", "Rapport", "", None);
+        ws.inbox[2].read = true;
+        assert_eq!(ws.mark_inbox_seen(), 1);
+        assert_eq!(ws.unread(), 1);
+        assert!(!ws.inbox[1].read);
+        assert_eq!(ws.mark_inbox_seen(), 0);
     }
 
     /// A Crafting App is off until switched on, once; switched off, it isn't saved at all.

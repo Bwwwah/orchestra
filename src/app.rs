@@ -28,7 +28,12 @@ enum View {
 const INBOX_BADGE_DELAY: Duration = Duration::from_secs(3);
 
 fn inbox_badges_visible(view: View, elapsed: Duration) -> bool {
-    view != View::Inbox || elapsed < INBOX_BADGE_DELAY
+    view != View::Inbox || !inbox_seen(elapsed)
+}
+
+/// Long enough in the inbox for its messages to count as seen.
+fn inbox_seen(elapsed: Duration) -> bool {
+    elapsed >= INBOX_BADGE_DELAY
 }
 
 enum Action {
@@ -233,7 +238,14 @@ impl NotesApp {
         let elapsed = self
             .inbox_entered_at
             .map_or(Duration::ZERO, |entered| entered.elapsed());
-        inbox_badges_visible(self.view, elapsed)
+        // Left the inbox during this frame: its messages are read at the next one, so the
+        // badge doesn't come back meanwhile.
+        let view = if self.inbox_entered_at.is_some() {
+            View::Inbox
+        } else {
+            self.view
+        };
+        inbox_badges_visible(view, elapsed)
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<String>) -> Self {
@@ -1947,8 +1959,13 @@ impl eframe::App for NotesApp {
             if !remaining.is_zero() {
                 ctx.request_repaint_after(remaining);
             }
-        } else {
-            self.inbox_entered_at = None;
+        } else if let Some(entered) = self.inbox_entered_at.take() {
+            // Its badges were hidden as seen: on leaving, those messages are read for good,
+            // or the badge would come back elsewhere. Not while still in the inbox, where
+            // the « Non lus » filter would empty under the person's eyes.
+            if inbox_seen(entered.elapsed()) && self.ws.mark_inbox_seen() > 0 {
+                self.dirty_since.get_or_insert_with(Instant::now);
+            }
         }
         let pref = self.theme_preference();
         if self.applied_theme != Some(pref) {
@@ -4295,6 +4312,9 @@ mod tests {
             View::Home,
             Duration::from_secs(10)
         ));
+        // Left before: nothing is read; after: the hidden badges stay hidden.
+        assert!(!inbox_seen(Duration::from_millis(2999)));
+        assert!(inbox_seen(Duration::from_secs(3)));
     }
 
     /// A background task that panics while holding its slot: the window still reads it.
