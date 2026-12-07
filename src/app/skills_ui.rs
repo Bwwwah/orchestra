@@ -101,8 +101,8 @@ pub(super) struct SkillAdd {
     /// The skills fetched or copied, shown with their files and what they can run until the
     /// person installs them or not. Dropping it removes the staged copies.
     pending: Option<crate::skills::github::Pending>,
-    /// The skills of `pending` whose files are listed, by index.
-    files_open: std::collections::HashSet<usize>,
+    /// The skills of `pending` whose detail (files, what they run, the scan) is open, by index.
+    details_open: std::collections::HashSet<usize>,
     /// All the skills of `pending` are shown, not only the first ones.
     pending_all: bool,
     /// The last result, as (it worked, sentence).
@@ -602,6 +602,123 @@ fn scan_lines(r: &crate::skills::scan::Report, max: usize) -> Vec<(bool, String)
         ));
     }
     out
+}
+
+/// A skill to check before it is added, on one line: its files and their size, whether it can
+/// run anything, and the scan's verdict. Each part with its color (None: the secondary text),
+/// shown with « · » between them.
+fn preview_digest(
+    c: &crate::skills::preview::Contents,
+    scan: Option<&crate::skills::scan::Report>,
+) -> Vec<(String, Option<Color32>)> {
+    let mut out = vec![(
+        crate::trf!(
+            "{} fichier(s) · {}",
+            "{} file(s) · {}",
+            c.files.len(),
+            size_label(c.bytes)
+        ),
+        None,
+    )];
+    out.push(if c.runs_nothing() {
+        (crate::tr!("ne lance rien", "runs nothing").to_string(), None)
+    } else {
+        (
+            crate::tr!("peut exécuter des commandes", "can run commands").to_string(),
+            Some(super::style::ORANGE),
+        )
+    });
+    if let Some(r) = scan {
+        out.push((
+            crate::trf!("scan : {}", "scan: {}", r.summary()),
+            Some(scan_color(r)),
+        ));
+    }
+    out
+}
+
+/// The detail of a skill to check before it is added, opened on a click: its files, what it
+/// can run and what the scan found.
+fn preview_details(
+    ui: &mut egui::Ui,
+    c: &crate::skills::preview::Contents,
+    scan: Option<&crate::skills::scan::Report>,
+    t: &Tone,
+) {
+    let small = |text: String, color: Color32| {
+        egui::Label::new(RichText::new(text).size(super::style::SMALL).color(color)).wrap()
+    };
+    let head = |ui: &mut egui::Ui, text: String, color: Color32| {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(text)
+                .font(semibold(super::style::SMALL))
+                .color(color),
+        );
+    };
+    egui::Frame::new()
+        .fill(t.hover)
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // Rows as tall as their text: a skill may hold dozens of files.
+            ui.spacing_mut().interact_size.y = 0.0;
+            head(ui, crate::tr!("Fichiers", "Files").into(), t.secondary);
+            for f in &c.files {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&f.path)
+                            .font(FontId::monospace(super::style::SMALL))
+                            .color(t.text),
+                    );
+                    ui.label(
+                        RichText::new(size_label(f.bytes))
+                            .size(super::style::SMALL)
+                            .color(t.tertiary),
+                    );
+                    if let Some(tag) = file_tag(f) {
+                        ui.label(
+                            RichText::new(tag)
+                                .size(super::style::SMALL)
+                                .color(super::style::ORANGE),
+                        );
+                    }
+                });
+            }
+            if c.runs_nothing() {
+                ui.add_space(4.0);
+                ui.add(small(
+                    crate::tr!(
+                        "Ne lance rien : des instructions seulement, sans script ni commande.",
+                        "Runs nothing: instructions only, no script nor command."
+                    )
+                    .into(),
+                    t.secondary,
+                ));
+            } else {
+                head(
+                    ui,
+                    crate::tr!("Ce qu'il peut exécuter", "What it can run").into(),
+                    super::style::ORANGE,
+                );
+                for (title, what) in skill_runs(c) {
+                    ui.add(small(format!("• {title} : {what}"), t.secondary));
+                }
+            }
+            if let Some(r) = scan {
+                head(
+                    ui,
+                    crate::trf!("Scan de sécurité : {}", "Security scan: {}", r.summary()),
+                    scan_color(r),
+                );
+                for (danger, line) in scan_lines(r, 8) {
+                    let color = if danger { super::style::RED } else { t.secondary };
+                    ui.add(small(line, color));
+                }
+            }
+        });
 }
 
 /// At the right of a skill of Orchestra: for which AIs it is switched on, for all projects
@@ -1712,16 +1829,10 @@ impl NotesApp {
     fn skill_received(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.skill_add.done.lock_or_recover().take() {
             self.skill_add.busy = false;
-            self.skill_add.files_open.clear();
+            self.skill_add.details_open.clear();
             self.skill_add.pending_all = false;
             match result {
-                Ok(pending) => {
-                    // One skill: its files are listed at once.
-                    if pending.skills.len() == 1 {
-                        self.skill_add.files_open.insert(0);
-                    }
-                    self.skill_add.pending = Some(pending);
-                }
+                Ok(pending) => self.skill_add.pending = Some(pending),
                 Err(e) => self.skill_add.note = Some((false, e)),
             }
         }
@@ -2639,105 +2750,64 @@ impl NotesApp {
                         ui.add(small(s.description.clone(), t.secondary));
                     }
                     let c = &s.contents;
-                    let open = self.skill_add.files_open.contains(&i);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(crate::trf!(
-                                "{} fichier(s) · {}",
-                                "{} file(s) · {}",
-                                c.files.len(),
-                                size_label(c.bytes)
-                            ))
-                            .size(super::style::SMALL)
-                            .color(t.secondary),
-                        );
+                    let open = self.skill_add.details_open.contains(&i);
+                    // One line: its files, whether it runs anything and the scan's verdict;
+                    // the files, the commands and the findings only in its detail, on a click.
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let parts = preview_digest(c, s.fetched.scan.as_ref());
+                        for (k, (part, color)) in parts.into_iter().enumerate() {
+                            if k > 0 {
+                                ui.label(
+                                    RichText::new(" · ")
+                                        .size(super::style::SMALL)
+                                        .color(t.secondary),
+                                );
+                            }
+                            ui.label(
+                                RichText::new(part)
+                                    .size(super::style::SMALL)
+                                    .color(color.unwrap_or(t.secondary)),
+                            );
+                        }
+                        ui.add_space(10.0);
                         let link = if open {
-                            crate::tr!("Masquer les fichiers", "Hide the files")
+                            crate::tr!("Masquer le détail", "Hide the detail")
                         } else {
-                            crate::tr!("Voir les fichiers", "Show the files")
+                            crate::tr!("Voir le détail", "Show the detail")
                         };
-                        if super::projects::quiet_link(ui, link, t).clicked() {
+                        if super::projects::quiet_link(ui, link, t)
+                            .on_hover_text(crate::tr!(
+                                "Ses fichiers, ce qu'il peut exécuter et ce que le scan de sécurité a trouvé.",
+                                "Its files, what it can run and what the security scan found."
+                            ))
+                            .clicked()
+                        {
                             toggle = Some(i);
                         }
                     });
                     if open {
-                        for f in &c.files {
-                            ui.horizontal(|ui| {
-                                ui.add_space(12.0);
-                                ui.label(
-                                    RichText::new(&f.path)
-                                        .font(FontId::monospace(super::style::SMALL))
-                                        .color(t.text),
-                                );
-                                ui.label(
-                                    RichText::new(size_label(f.bytes))
-                                        .size(super::style::SMALL)
-                                        .color(t.tertiary),
-                                );
-                                if let Some(tag) = file_tag(f) {
-                                    ui.label(
-                                        RichText::new(tag)
-                                            .size(super::style::SMALL)
-                                            .color(super::style::ORANGE),
-                                    );
-                                }
-                            });
-                        }
+                        preview_details(ui, c, s.fetched.scan.as_ref(), t);
                     }
-                    let runs = skill_runs(c);
-                    if c.runs_nothing() {
+                    // A danger is said under the line, the detail open or not.
+                    if let Some(r) = &s.fetched.scan
+                        && r.verdict() == crate::skills::scan::Verdict::Danger
+                    {
                         ui.add(small(
-                            crate::tr!(
-                                "Ne lance rien : des instructions seulement, sans script ni commande.",
-                                "Runs nothing: instructions only, no script nor command."
-                            )
+                            if updating {
+                                crate::tr!(
+                                    "Vous pouvez le mettre à jour pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
+                                    "You can update it to look at it closely, but it can only be switched on once you confirm."
+                                )
+                            } else {
+                                crate::tr!(
+                                    "Vous pouvez l'ajouter pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
+                                    "You can add it to look at it closely, but it can only be switched on once you confirm."
+                                )
+                            }
                             .into(),
-                            t.secondary,
+                            super::style::RED,
                         ));
-                    } else {
-                        ui.label(
-                            RichText::new(crate::tr!(
-                                "Ce qu'il peut exécuter",
-                                "What it can run"
-                            ))
-                            .font(semibold(super::style::SMALL))
-                            .color(super::style::ORANGE),
-                        );
-                        for (title, what) in runs {
-                            ui.add(small(format!("• {title} : {what}"), t.secondary));
-                        }
-                    }
-                    if let Some(r) = &s.fetched.scan {
-                        ui.label(
-                            RichText::new(crate::trf!(
-                                "Scan de sécurité : {}",
-                                "Security scan: {}",
-                                r.summary()
-                            ))
-                            .font(semibold(super::style::SMALL))
-                            .color(scan_color(r)),
-                        );
-                        for (danger, line) in scan_lines(r, 8) {
-                            let color = if danger { super::style::RED } else { t.secondary };
-                            ui.add(small(line, color));
-                        }
-                        if r.verdict() == crate::skills::scan::Verdict::Danger {
-                            ui.add(small(
-                                if updating {
-                                    crate::tr!(
-                                        "Vous pouvez le mettre à jour pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
-                                        "You can update it to look at it closely, but it can only be switched on once you confirm."
-                                    )
-                                } else {
-                                    crate::tr!(
-                                        "Vous pouvez l'ajouter pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
-                                        "You can add it to look at it closely, but it can only be switched on once you confirm."
-                                    )
-                                }
-                                .into(),
-                                super::style::RED,
-                            ));
-                        }
                     }
                 }
                 if n > shown {
@@ -2775,9 +2845,9 @@ impl NotesApp {
                 });
             });
         if let Some(i) = toggle
-            && !self.skill_add.files_open.remove(&i)
+            && !self.skill_add.details_open.remove(&i)
         {
-            self.skill_add.files_open.insert(i);
+            self.skill_add.details_open.insert(i);
         }
         if all {
             self.skill_add.pending_all = true;
@@ -3486,6 +3556,48 @@ mod skills_tests {
         assert_eq!(super::size_label(800), "800 octets");
         assert_eq!(super::size_label(1500), "2 Ko");
         assert_eq!(super::size_label(3 * 1024 * 1024), "3.0 Mo");
+    }
+
+    /// Before a skill is added, one line says what its detail holds: its files, whether it
+    /// runs anything, the scan's verdict.
+    #[test]
+    fn a_skill_to_add_is_summed_up_on_one_line() {
+        use crate::skills::preview::{Contents, File, Kind};
+        use crate::skills::scan::Report;
+        let text = |parts: Vec<(String, Option<super::Color32>)>| {
+            parts.into_iter().map(|(s, _)| s).collect::<Vec<_>>().join(" · ")
+        };
+        let mut c = Contents {
+            files: vec![File {
+                path: "SKILL.md".into(),
+                bytes: 800,
+                kind: Kind::Other,
+                executable: false,
+            }],
+            bytes: 800,
+            ..Default::default()
+        };
+        let clean = Report {
+            rules: crate::skills::scan::RULES,
+            at: 0,
+            fingerprint: String::new(),
+            findings: vec![],
+            more: 0,
+        };
+        assert_eq!(
+            text(super::preview_digest(&c, Some(&clean))),
+            "1 fichier(s) · 800 octets · ne lance rien · scan : rien de suspect"
+        );
+        c.commands = vec!["git status".into()];
+        let parts = super::preview_digest(&c, None);
+        assert_eq!(
+            parts[1],
+            (
+                "peut exécuter des commandes".into(),
+                Some(super::super::style::ORANGE)
+            )
+        );
+        assert_eq!(parts.len(), 2);
     }
 
     /// The scan's findings, one line each with where they are, cut with « et n autres ».
