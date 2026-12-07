@@ -146,8 +146,11 @@ pub(super) struct SkillAdd {
     checking: bool,
     checked: UpdateSlot,
     checked_at: Option<Instant>,
-    /// The page scrolls down to the packs of skills once (asked from a project template).
+    /// The page scrolls down to the packs of skills once, unfolded (asked from a project
+    /// template).
     reveal_packs: bool,
+    /// The suggested packs of skills, under the lists, are unfolded (folded at first).
+    packs_open: bool,
     /// The skill of `added`, by folder, the person asked to make usable in autonomous
     /// sessions, with what it holds and can run: confirmed or not under its row.
     autonomous_ask: Option<(std::path::PathBuf, crate::skills::preview::Contents)>,
@@ -1666,7 +1669,7 @@ fn cut_chars(text: &str, max: usize) -> String {
 // ---------------------------------------------------------------- the section
 
 impl NotesApp {
-    /// Opens Settings › AI, scrolled down to the packs of skills.
+    /// Opens Settings › AI, scrolled down to the packs of skills, unfolded.
     pub(super) fn show_skill_packs(&mut self) {
         self.skill_add.reveal_packs = true;
         self.open_settings(SettingsTab::Ai);
@@ -1755,6 +1758,7 @@ impl NotesApp {
                 .size(super::style::BODY)
                 .color(t.tertiary),
             );
+            self.skill_packs(ui, t, l);
             return;
         }
         for (key, title, group) in skill_groups(&skills) {
@@ -1863,6 +1867,7 @@ impl NotesApp {
                 }
             }
         }
+        self.skill_packs(ui, t, l);
     }
 
     /// What the addition running off the UI thread gave, if it is done; and the folder chosen
@@ -2071,8 +2076,8 @@ impl NotesApp {
         self.skill_add_status(ui, t, l, &AddFrom::Folder);
     }
 
-    /// Settings › AI › Skills: the packs, what the last removal gave, then the skills already
-    /// in Orchestra's folder, each with its uses in `sessions` when they are read.
+    /// Settings › AI › Skills: what the last removal gave, then the skills already in
+    /// Orchestra's folder, each with its uses in `sessions` when they are read.
     fn skills_of_orchestra(
         &mut self,
         ui: &mut egui::Ui,
@@ -2080,7 +2085,6 @@ impl NotesApp {
         l: &Look,
         sessions: Option<&[crate::sessions::SessionInfo]>,
     ) {
-        self.skill_packs(ui, t, l);
         if let Some((ok, note)) = &self.skill_add.removed_note {
             ui.add_space(10.0);
             ui.add(
@@ -2969,33 +2973,65 @@ impl NotesApp {
         }
     }
 
-    /// Settings › AI › Skills: the packs of skills (`skills::packs`), each with what it brings,
-    /// the template it comes with, its skills (✓: already in Orchestra) and « Voir et
-    /// ajouter… », which fetches those not in Orchestra yet, to be shown and scanned like any
-    /// addition before they are added together.
+    /// Settings › AI › Skills, under the lists: the suggested packs of skills
+    /// (`skills::packs`), folded on one line at first. Unfolded, each with what it brings, the
+    /// template it comes with, its skills (✓: already in Orchestra) and « Voir et ajouter… »,
+    /// which fetches those not in Orchestra yet, to be shown and scanned like any addition
+    /// before they are added together. Stays unfolded while a pack's addition runs or waits.
     fn skill_packs(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         use crate::skills::packs::PACKS;
-        ui.add_space(8.0);
-        let head = ui.label(
-            RichText::new(crate::tr!("Packs de skills", "Packs of skills"))
-                .font(semibold(super::style::BODY))
-                .color(t.text),
+        let reveal = std::mem::take(&mut self.skill_add.reveal_packs);
+        if reveal {
+            self.skill_add.packs_open = true;
+        }
+        let a_pack = matches!(self.skill_add.from, AddFrom::Pack(_))
+            && !self.skill_add.from.in_window()
+            && (self.skill_add.busy || self.skill_add.pending.is_some());
+        let open = self.skill_add.packs_open || a_pack;
+        ui.add_space(14.0);
+        let title = crate::trf!("Packs suggérés ({})", "Suggested packs ({})", PACKS.len());
+        let (head, _) = skill_line(
+            ui,
+            std::path::Path::new("skill-packs"),
+            &title,
+            crate::tr!(
+                "Quelques skills publics pour commencer, selon le genre de projet.",
+                "A few public skills to start with, by kind of project."
+            ),
+            open,
+            t,
+            |_| {},
         );
-        if std::mem::take(&mut self.skill_add.reveal_packs) {
+        if reveal {
             head.scroll_to_me(Some(egui::Align::TOP));
         }
-        ui.add(
-            egui::Label::new(
-                RichText::new(crate::tr!(
-                    "Quelques skills publics pour commencer, selon le genre de projet. Rien n'est récupéré avant votre clic : vous voyez ensuite leurs fichiers et leur scan avant de les ajouter, et chacun s'active à part.",
-                    "A few public skills to start with, by kind of project. Nothing is fetched before you click: you then see their files and their scan before adding them, and each one is switched on on its own."
-                ))
-                .size(super::style::SMALL)
-                .color(t.tertiary),
-            )
-            .wrap(),
-        );
-        self.skill_pack_rows(ui, t, l, &PACKS);
+        if head.clicked() && !a_pack {
+            self.skill_add.packs_open = !open;
+        }
+        if !open {
+            return;
+        }
+        // Indented to the header's name, so the packs read as its content.
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: 22,
+                ..Default::default()
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::tr!(
+                            "Rien n'est récupéré avant votre clic : vous voyez ensuite leurs fichiers et leur scan avant de les ajouter, et chacun s'active à part.",
+                            "Nothing is fetched before you click: you then see their files and their scan before adding them, and each one is switched on on its own."
+                        ))
+                        .size(super::style::SMALL)
+                        .color(t.tertiary),
+                    )
+                    .wrap(),
+                );
+                self.skill_pack_rows(ui, t, l, &PACKS);
+            });
     }
 
     /// The tab « Catalogue » of « Ajouter un skill »: the catalog's selection
