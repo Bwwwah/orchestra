@@ -36,6 +36,7 @@ mod maestro;
 mod mcp;
 mod measure;
 mod mentions;
+mod messaging;
 mod model;
 mod netdiag;
 mod opener;

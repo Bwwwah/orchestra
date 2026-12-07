@@ -742,6 +742,10 @@ pub struct Settings {
     /// server is offered to every AI alike. Absent: off, the default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub craft_on: Vec<String>,
+    /// Settings › Messaging: the Telegram or Discord bot, off by default (its token is in
+    /// the Keychain, see messaging.rs).
+    #[serde(default)]
+    pub messaging: crate::messaging::MessagingSettings,
     /// Who fills projects in and suggests their steps.
     #[serde(default, skip_serializing_if = "TextModel::is_unset")]
     pub text_model: TextModel,

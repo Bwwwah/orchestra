@@ -133,6 +133,8 @@ pub struct NotesApp {
     skills_all: std::collections::HashSet<String>,
     /// Settings › AI › Skills: adding a skill from a GitHub address.
     skill_add: settings::SkillAdd,
+    /// Settings › Messaging: the bot token being typed and the last connection check.
+    bot_check: messaging_ui::BotCheck,
     ctx: egui::Context,
     live: Option<crate::live::Live>,
     peers: std::collections::BTreeMap<String, live_ui::Peer>,
@@ -318,6 +320,7 @@ impl NotesApp {
             skills_seen: None,
             skills_all: Default::default(),
             skill_add: Default::default(),
+            bot_check: Default::default(),
             ctx: cc.egui_ctx.clone(),
             live: None,
             peers: Default::default(),
@@ -450,6 +453,7 @@ impl NotesApp {
                     app.demo_calibration();
                 }
                 "collab" => app.settings_tab = Some(SettingsTab::Collab),
+                "messaging" => app.settings_tab = Some(SettingsTab::Messaging),
                 "projects" => app.view = View::Projects,
                 "orchestra" => app.view = View::Orchestra,
                 "inbox" => app.view = View::Inbox,
@@ -3731,6 +3735,7 @@ mod invite_ui;
 mod lan_ui;
 mod live_ui;
 mod members_ui;
+mod messaging_ui;
 mod my_tasks;
 mod notices;
 mod orch_ui;
