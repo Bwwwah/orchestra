@@ -154,6 +154,31 @@ pub(super) struct SkillAdd {
     /// The skills whose details are open under their line, by folder (a skill of Orchestra) or
     /// by first copy (a skill of an AI).
     open: std::collections::HashSet<std::path::PathBuf>,
+    /// The window « Ajouter un skill » is open, on the tab `tab`.
+    adding: bool,
+    tab: AddTab,
+}
+
+/// The tabs of the window « Ajouter un skill ».
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum AddTab {
+    /// The catalog's selection and the skills.sh search.
+    #[default]
+    Catalog,
+    /// A GitHub address.
+    Github,
+    /// A folder of this computer.
+    Folder,
+}
+
+impl AddTab {
+    fn label(self) -> &'static str {
+        match self {
+            AddTab::Catalog => crate::tr!("Catalogue", "Catalog"),
+            AddTab::Github => crate::tr!("Adresse GitHub", "GitHub address"),
+            AddTab::Folder => crate::tr!("Dossier", "Folder"),
+        }
+    }
 }
 
 type UpdateSlot = std::sync::Arc<
@@ -697,7 +722,7 @@ type SearchSlot = std::sync::Arc<
 /// Where a skill is being added from, in Settings › AI › Skills.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum AddFrom {
-    /// An address typed in « Ajouter depuis GitHub ».
+    /// An address typed in the window « Ajouter un skill ».
     #[default]
     Github,
     /// A folder of this computer.
@@ -708,6 +733,18 @@ enum AddFrom {
     Update(std::path::PathBuf),
     /// The skills of a pack (`skills::packs`), by its id.
     Pack(&'static str),
+}
+
+impl AddFrom {
+    /// Started from the window « Ajouter un skill »: an address, a folder, the skills.sh
+    /// catalog or the catalog's selection (not a pack, nor a new version).
+    fn in_window(&self) -> bool {
+        match self {
+            AddFrom::Github | AddFrom::Folder | AddFrom::Catalog(..) => true,
+            AddFrom::Pack(id) => crate::skills::packs::SELECTION.iter().any(|p| p.id == *id),
+            AddFrom::Update(_) => false,
+        }
+    }
 }
 
 /// The sentence shown once skills are fetched from GitHub.
@@ -1519,10 +1556,32 @@ impl NotesApp {
             )
             .wrap(),
         );
+        self.skill_received(ui.ctx());
+        ui.add_space(8.0);
+        let free = !self.skill_add.busy || self.skill_add.from.in_window();
+        let r = ui.add_enabled_ui(free, |ui| {
+            button(ui, crate::tr!("Ajouter un skill…", "Add a skill…"), t, l)
+        });
+        if r.inner
+            .on_hover_text(crate::tr!(
+                "Depuis le catalogue, une adresse GitHub ou un dossier de cet ordinateur.",
+                "From the catalog, a GitHub address or a folder of this computer."
+            ))
+            .clicked()
+            && free
+        {
+            self.skill_add.adding = true;
+        }
+        // Once the window is closed: what the addition gave, or its skills to add.
+        if !self.skill_add.adding && self.skill_add.from.in_window() {
+            let from = self.skill_add.from.clone();
+            self.skill_add_status(ui, t, l, &from);
+        }
+        self.skill_add_window(ui.ctx(), t, l);
         // The sessions of Claude Code and Codex read in the background, to count each skill's
         // uses; none when they aren't read (`ORCHESTRA_NO_SESSIONS`).
         let sessions = self.watcher.as_ref().map(|w| w.sessions());
-        self.skill_from_github(ui, t, l, sessions.as_deref().map(Vec::as_slice));
+        self.skills_of_orchestra(ui, t, l, sessions.as_deref().map(Vec::as_slice));
         let skills = self
             .skills_seen
             .as_ref()
@@ -1648,16 +1707,9 @@ impl NotesApp {
         }
     }
 
-    /// Settings › AI › Skills: « Ajouter depuis GitHub », the address under it, what the last
-    /// fetch gave, then the skills already in Orchestra's folder (switched on for no AI yet),
-    /// each with its uses in `sessions` when they are read.
-    fn skill_from_github(
-        &mut self,
-        ui: &mut egui::Ui,
-        t: &Tone,
-        l: &Look,
-        sessions: Option<&[crate::sessions::SessionInfo]>,
-    ) {
+    /// What the addition running off the UI thread gave, if it is done; and the folder chosen
+    /// in « Choisir un dossier… », copied as soon as it is chosen.
+    fn skill_received(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.skill_add.done.lock_or_recover().take() {
             self.skill_add.busy = false;
             self.skill_add.files_open.clear();
@@ -1673,18 +1725,116 @@ impl NotesApp {
                 Err(e) => self.skill_add.note = Some((false, e)),
             }
         }
-        self.skill_packs(ui, t, l);
-        self.skill_selection(ui, t, l);
-        self.skill_from_catalog(ui, t, l);
+        use super::projects::folder_picker;
+        if let Some(dir) = folder_picker::take("skill-folder")
+            && !self.skill_add.busy
+        {
+            self.skill_add.start(AddFrom::Folder);
+            let (done, c) = (self.skill_add.done.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let got = crate::skills::local::preview_folder(
+                    &dir,
+                    &crate::skills::github::store_dir(),
+                );
+                *done.lock_or_recover() = Some(got);
+                c.request_repaint();
+            });
+        }
+    }
+
+    /// The window « Ajouter un skill », when open: its tabs (Catalogue, Adresse GitHub,
+    /// Dossier), the one shown, then the one sentence of guarantee and « Fermer ». The skills
+    /// fetched are shown in it, under what fetched them; once added, the window closes.
+    fn skill_add_window(&mut self, ctx: &egui::Context, t: &Tone, l: &Look) {
+        if !self.skill_add.adding {
+            return;
+        }
+        let mut close = false;
+        let resp = egui::Modal::new(egui::Id::unique("skill-add-window"))
+            .backdrop_color(Color32::from_black_alpha(100))
+            .frame(
+                egui::Frame::new()
+                    .fill(l.window)
+                    .stroke(egui::Stroke::new(1.0, l.border))
+                    .corner_radius(12.0)
+                    .inner_margin(egui::Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(560.0);
+                ui.label(
+                    RichText::new(crate::tr!("Ajouter un skill", "Add a skill"))
+                        .font(semibold(super::style::HEADING + 2.0))
+                        .color(t.text),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    for tab in [AddTab::Catalog, AddTab::Github, AddTab::Folder] {
+                        ui.selectable_value(
+                            &mut self.skill_add.tab,
+                            tab,
+                            RichText::new(tab.label()).size(super::style::BODY),
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+                ui.separator();
+                let high = (ctx.content_rect().height() - 260.0).max(200.0);
+                egui::ScrollArea::vertical()
+                    .max_height(high)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| match self.skill_add.tab {
+                        AddTab::Catalog => {
+                            self.skill_from_catalog(ui, t, l);
+                            ui.add_space(8.0);
+                            self.skill_selection(ui, t, l);
+                        }
+                        AddTab::Github => self.skill_github_tab(ui, t, l),
+                        AddTab::Folder => self.skill_folder_tab(ui, t, l),
+                    });
+                ui.separator();
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::tr!(
+                            "Vous verrez ses fichiers et ce qu'il peut lancer avant de l'ajouter. Orchestra en garde une copie, qui ne change pas sans vous, et aucune IA ne la lit tant que vous ne l'activez pas.",
+                            "You'll see its files and what it can run before adding it. Orchestra keeps a copy, which doesn't change without you, and no AI reads it until you switch it on."
+                        ))
+                        .size(super::style::SMALL)
+                        .color(t.tertiary),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = button(ui, crate::tr!("Fermer", "Close"), t, l).clicked();
+                    });
+                });
+            });
+        if close || resp.should_close() {
+            self.close_skill_add();
+        }
+    }
+
+    /// Closes the window « Ajouter un skill »: the skills it fetched and not added are let go.
+    fn close_skill_add(&mut self) {
+        self.skill_add.adding = false;
+        if self.skill_add.from.in_window() && !self.skill_add.busy {
+            self.skill_add.pending = None;
+        }
+    }
+
+    /// The tab « Adresse GitHub »: the address, « Ajouter », then what the fetch gave.
+    fn skill_github_tab(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         ui.add_space(8.0);
         let ready = !self.skill_add.busy && !self.skill_add.url.trim().is_empty();
         let mut go = false;
         row(
             ui,
-            crate::tr!("Ajouter depuis GitHub", "Add from GitHub"),
+            crate::tr!("Adresse GitHub", "GitHub address"),
             crate::tr!(
-                "L'adresse d'un dépôt, d'un dossier ou d'un SKILL.md. Orchestra récupère le skill tel qu'il est au commit indiqué dans l'adresse, sinon au dernier commit de la branche principale, et garde ce commit : le skill ne change plus tant que vous ne le récupérez pas de nouveau. Vous voyez ses fichiers et ce qu'il peut exécuter avant de l'ajouter. Il n'est lu par aucune IA tant qu'il n'est pas activé.",
-                "The address of a repository, a folder or a SKILL.md. Orchestra fetches the skill as it is at the commit given in the address, otherwise at the main branch's latest commit, and keeps that commit: the skill no longer changes until you fetch it again. You see its files and what it can run before adding it. No AI reads it until it is switched on."
+                "L'adresse d'un dépôt, d'un dossier ou d'un SKILL.md. Sans commit dans l'adresse, Orchestra prend le dernier de la branche principale.",
+                "The address of a repository, a folder or a SKILL.md. Without a commit in the address, Orchestra takes the main branch's latest one."
             ),
             t,
             |ui| {
@@ -1727,30 +1877,19 @@ impl NotesApp {
             });
         }
         self.skill_add_status(ui, t, l, &AddFrom::Github);
+    }
 
-        // From a folder of this computer: copied as soon as it is chosen.
+    /// The tab « Dossier »: « Choisir un dossier… » (copied as soon as it is chosen, in
+    /// `skill_received`), then what the copy gave.
+    fn skill_folder_tab(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         use super::projects::folder_picker;
-        if let Some(dir) = folder_picker::take("skill-folder")
-            && !self.skill_add.busy
-        {
-            self.skill_add.start(AddFrom::Folder);
-            let (done, c) = (self.skill_add.done.clone(), ui.ctx().clone());
-            std::thread::spawn(move || {
-                let got = crate::skills::local::preview_folder(
-                    &dir,
-                    &crate::skills::github::store_dir(),
-                );
-                *done.lock_or_recover() = Some(got);
-                c.request_repaint();
-            });
-        }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         row(
             ui,
-            crate::tr!("Ajouter depuis un dossier", "Add from a folder"),
+            crate::tr!("Dossier de cet ordinateur", "Folder of this computer"),
             crate::tr!(
-                "Le dossier d'un skill (avec son SKILL.md), ou un dossier qui en contient plusieurs. Orchestra en garde une copie : vos modifications du dossier n'y arrivent que si vous l'ajoutez de nouveau. Vous voyez ses fichiers et ce qu'il peut exécuter avant de l'ajouter. Il n'est lu par aucune IA tant qu'il n'est pas activé.",
-                "A skill's folder (with its SKILL.md), or a folder holding several. Orchestra keeps a copy: your changes to the folder only reach it if you add it again. You see its files and what it can run before adding it. No AI reads it until it is switched on."
+                "Le dossier d'un skill (avec son SKILL.md), ou un dossier qui en contient plusieurs. Vos modifications du dossier n'arrivent dans la copie d'Orchestra que si vous l'ajoutez de nouveau.",
+                "A skill's folder (with its SKILL.md), or a folder holding several. Your changes to the folder only reach Orchestra's copy if you add it again."
             ),
             t,
             |ui| {
@@ -1778,6 +1917,18 @@ impl NotesApp {
             },
         );
         self.skill_add_status(ui, t, l, &AddFrom::Folder);
+    }
+
+    /// Settings › AI › Skills: the packs, what the last removal gave, then the skills already
+    /// in Orchestra's folder, each with its uses in `sessions` when they are read.
+    fn skills_of_orchestra(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &Tone,
+        l: &Look,
+        sessions: Option<&[crate::sessions::SessionInfo]>,
+    ) {
+        self.skill_packs(ui, t, l);
         if let Some((ok, note)) = &self.skill_add.removed_note {
             ui.add_space(10.0);
             ui.add(
@@ -2651,6 +2802,10 @@ impl NotesApp {
                     if self.skill_add.from == AddFrom::Github {
                         self.skill_add.url.clear();
                     }
+                    // Added from the window: back to the list, the sentence under the button.
+                    if self.skill_add.from.in_window() {
+                        self.skill_add.adding = false;
+                    }
                     // Up to date now: no « new version » left on them, and the sentence goes
                     // under the new copy (renamed at its origin, it has another folder).
                     let store = crate::skills::github::store_dir();
@@ -2725,9 +2880,9 @@ impl NotesApp {
         self.skill_pack_rows(ui, t, l, &PACKS);
     }
 
-    /// Settings › AI › Skills: the catalog's selection (`skills::packs::SELECTION`), a few
-    /// well-known skills listed above the skills.sh search, each fetched, shown and scanned
-    /// like a pack's skills on a click.
+    /// The tab « Catalogue » of « Ajouter un skill »: the catalog's selection
+    /// (`skills::packs::SELECTION`), a few well-known skills listed under the skills.sh search,
+    /// each fetched, shown and scanned like a pack's skills on a click.
     fn skill_selection(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         ui.add_space(8.0);
         ui.label(
@@ -2738,8 +2893,8 @@ impl NotesApp {
         ui.add(
             egui::Label::new(
                 RichText::new(crate::tr!(
-                    "Des skills connus, prêts à ajouter. Comme pour les packs, rien n'est récupéré avant votre clic : vous voyez leurs fichiers et leur scan avant de les ajouter, et chacun s'active à part.",
-                    "Well-known skills, ready to add. As with the packs, nothing is fetched before you click: you see their files and their scan before adding them, and each one is switched on on its own."
+                    "Des skills connus, prêts à ajouter.",
+                    "Well-known skills, ready to add."
                 ))
                 .size(super::style::SMALL)
                 .color(t.tertiary),
@@ -2871,9 +3026,9 @@ impl NotesApp {
         }
     }
 
-    /// Settings › AI › Skills: « Rechercher dans skills.sh », the words under it, then the
-    /// skills found, each with « Ajouter » (fetched from GitHub like an address, that skill
-    /// only) or « Ajouté » once it is in Orchestra's folder.
+    /// The tab « Catalogue » of « Ajouter un skill »: « Rechercher dans skills.sh », the words
+    /// under it, then the skills found, each with « Ajouter » (fetched from GitHub like an
+    /// address, that skill only) or « Ajouté » once it is in Orchestra's folder.
     fn skill_from_catalog(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         use crate::skills::catalog;
         if let Some(found) = self.skill_add.searched.lock_or_recover().take() {
@@ -2889,8 +3044,8 @@ impl NotesApp {
             ui,
             crate::tr!("Rechercher dans skills.sh", "Search skills.sh"),
             crate::tr!(
-                "Le catalogue public de skills. Seuls les mots tapés sont envoyés à skills.sh. Un skill trouvé est récupéré depuis GitHub, au dernier commit de sa branche principale, puis ne change plus tant que vous ne le récupérez pas de nouveau. Il n'est lu par aucune IA tant qu'il n'est pas activé.",
-                "The public catalog of skills. Only the words typed are sent to skills.sh. A skill found is fetched from GitHub, at its main branch's latest commit, then no longer changes until you fetch it again. No AI reads it until it is switched on."
+                "Le catalogue public de skills. Seuls les mots tapés sont envoyés à skills.sh ; un skill trouvé est récupéré depuis GitHub.",
+                "The public catalog of skills. Only the words typed are sent to skills.sh; a skill found is fetched from GitHub."
             ),
             t,
             |ui| {
@@ -3378,6 +3533,17 @@ mod skills_tests {
                 (false, "… et 3 autre(s)".into()),
             ]
         );
+    }
+
+    /// What « Ajouter un skill » adds closes it; a pack or a new version stays in the list.
+    #[test]
+    fn the_add_window_holds_the_catalog_an_address_and_a_folder() {
+        assert!(super::AddFrom::Github.in_window());
+        assert!(super::AddFrom::Folder.in_window());
+        assert!(super::AddFrom::Catalog("o/r".into(), "s".into()).in_window());
+        assert!(super::AddFrom::Pack("ponytail").in_window());
+        assert!(!super::AddFrom::Pack("code").in_window());
+        assert!(!super::AddFrom::Update("x".into()).in_window());
     }
 
     #[test]
