@@ -270,6 +270,12 @@ pub(super) fn menu_item(
 ) -> egui::Response {
     let w = ui.available_width().max(160.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
+    // Named for screen readers (and the tests); a row without a label names itself.
+    if !label.is_empty() {
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, checked, label)
+        });
+    }
     let p = ui.painter();
     if resp.hovered() {
         p.rect_filled(rect, 6.0, t.selected);

@@ -5,7 +5,7 @@
 //! a session's report…) would otherwise land in the space shown at the time they come back.
 
 use super::icons::Icon;
-use super::settings::{MENU_INDENT, MENU_TEXT, field, look, menu_item};
+use super::settings::{Look, MENU_INDENT, MENU_TEXT, field, look, menu_item};
 use super::*;
 use crate::space::{self, LOCAL};
 
@@ -133,7 +133,7 @@ const GROUP_GAP: f32 = 10.0;
 
 /// The width of the buttons' column in `entry_row`: the same on every row, whatever the
 /// button says, so that the fields come out equally wide.
-const ENTRY_BUTTON: f32 = 80.0;
+const ENTRY_BUTTON: f32 = 100.0;
 
 /// The title of the switcher's menu: written like its rows, in grey, and starting where
 /// their labels start.
@@ -229,9 +229,10 @@ fn members_notice(ws: &Workspace, page: &str, role: &str) -> Option<&'static str
     })
 }
 
-/// The reminder's line: the people icon then `text`, in the blue of the « Shared » badge,
-/// level with the top bar's breadcrumb. It wraps in a narrow window.
+/// The reminder's line: the people icon then `text`, in the grey of the « Shared » badge
+/// (blue is for actions), level with the top bar's breadcrumb. It wraps in a narrow window.
 fn notice_line(ui: &mut egui::Ui, text: &str) {
+    let ink = tone(ui.visuals().dark_mode).secondary;
     egui::Frame::new()
         .inner_margin(egui::Margin {
             left: 18,
@@ -244,17 +245,15 @@ fn notice_line(ui: &mut egui::Ui, text: &str) {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (icon, _) =
                     ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                super::icons::paint(ui.painter(), icon, Icon::People, super::style::BLUE);
-                ui.add(
-                    egui::Label::new(RichText::new(text).size(12.5).color(super::style::BLUE))
-                        .wrap(),
-                );
+                super::icons::paint(ui.painter(), icon, Icon::People, ink);
+                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(ink)).wrap());
             });
         });
 }
 
 /// A space in the switcher's menu: a menu row with its name, cut short if needed, then its
-/// badge, left of the tick's place so that all the badges line up.
+/// badge, left of the tick's place so that all the badges line up. Both badges are grey
+/// (blue is for actions); « Shared » has the people icon.
 fn space_row(
     ui: &mut egui::Ui,
     name: &str,
@@ -263,21 +262,45 @@ fn space_row(
     t: &Tone,
 ) -> egui::Response {
     let row = menu_item(ui, None, "", checked, t);
+    let label = if checked {
+        crate::trf!(
+            "{name}, {}, ouvert",
+            "{name}, {}, open",
+            reach.badge()
+        )
+    } else {
+        format!("{name}, {}", reach.badge())
+    };
+    row.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, checked, &label)
+    });
     let rect = row.rect;
     let p = ui.painter();
-    let (ink, fill) = if reach == Reach::Private {
-        (t.secondary, t.fill)
-    } else {
-        (super::style::BLUE, super::style::BLUE.gamma_multiply(0.14))
-    };
+    let ink = t.secondary;
+    let icon = if reach == Reach::Private { 0.0 } else { 14.0 };
     let badge = p.layout_no_wrap(reach.badge().to_string(), FontId::proportional(11.5), ink);
-    let size = badge.size() + egui::vec2(12.0, 4.0);
+    let size = badge.size() + egui::vec2(12.0 + icon, 4.0);
     let pill = egui::Rect::from_min_size(
         egui::pos2(rect.right() - 30.0 - size.x, rect.center().y - size.y / 2.0),
         size,
     );
-    p.rect_filled(pill, 4.0, fill);
-    p.galley(pill.center() - badge.size() / 2.0, badge, ink);
+    p.rect_filled(pill, 4.0, t.fill);
+    if icon > 0.0 {
+        super::icons::paint(
+            p,
+            egui::Rect::from_center_size(
+                egui::pos2(pill.left() + 6.0 + 5.5, pill.center().y),
+                egui::vec2(11.0, 11.0),
+            ),
+            Icon::People,
+            ink,
+        );
+    }
+    p.galley(
+        pill.center() + egui::vec2(icon / 2.0, 0.0) - badge.size() / 2.0,
+        badge,
+        ink,
+    );
     let left = rect.left() + f32::from(MENU_INDENT);
     let mut job = egui::text::LayoutJob::single_section(
         name.to_string(),
@@ -290,7 +313,8 @@ fn space_row(
         galley,
         t.text,
     );
-    row.on_hover_text(reach.explanation())
+    // The whole name too: the row may cut it short.
+    row.on_hover_text(format!("{name}\n{}", reach.explanation()))
 }
 
 /// The row that opens a submenu, with the size and the margins of `menu_item`'s rows. It
@@ -309,21 +333,33 @@ fn submenu_row(ui: &mut egui::Ui, text: &str, content: impl FnOnce(&mut egui::Ui
 }
 
 /// A field and its button on one line, filling the menu's width. True when the button or
-/// Enter sends a `ready` text.
+/// Enter sends a `ready` text. The button is the app's: the main one once the text is ready,
+/// greyed out before. `label` names the field for screen readers (its hint goes away as
+/// soon as something is typed).
 fn entry_row(
     ui: &mut egui::Ui,
     text: &mut String,
     hint: &str,
+    label: Option<egui::Id>,
     button: &str,
     ready: bool,
 ) -> bool {
     ui.horizontal(|ui| {
         let width = ui.available_width() - ENTRY_BUTTON - ui.spacing().item_spacing.x;
-        let r = ui.add(menu_field(ui, text, hint, width));
+        let mut r = ui.add(menu_field(ui, text, hint, width));
+        if let Some(id) = label {
+            r = r.labelled_by(id);
+        }
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let size = egui::vec2(ENTRY_BUTTON, ui.spacing().interact_size.y);
+        let kind = if ready {
+            super::style::Kind::Primary
+        } else {
+            super::style::Kind::Secondary
+        };
         let clicked = ui
-            .add_enabled_ui(ready, |ui| ui.add_sized(size, egui::Button::new(button)))
+            .add_enabled_ui(ready, |ui| {
+                super::style::button_min(ui, kind, button, ENTRY_BUTTON)
+            })
             .inner
             .clicked();
         (clicked || enter) && ready
@@ -382,10 +418,19 @@ impl NotesApp {
     /// Why the space can't be changed right now (an AI or a terminal at work), if so.
     pub(super) fn space_busy(&self) -> Option<String> {
         let runs = self.runs_working();
-        if runs > 0 {
+        if runs == 1 {
+            return Some(
+                crate::tr!(
+                    "une session autonome est en cours",
+                    "an autonomous session is running"
+                )
+                .into(),
+            );
+        }
+        if runs > 1 {
             return Some(crate::trf!(
-                "{runs} session(s) autonome(s) en cours",
-                "{runs} autonomous session(s) running"
+                "{runs} sessions autonomes sont en cours",
+                "{runs} autonomous sessions are running"
             ));
         }
         if self.ai.any() || !self.reviews.is_empty() {
@@ -403,10 +448,13 @@ impl NotesApp {
             );
         }
         let terms = self.terms.iter().filter(|t| !t.exited()).count();
-        if terms > 0 {
+        if terms == 1 {
+            return Some(crate::tr!("un terminal est ouvert", "a terminal is open").into());
+        }
+        if terms > 1 {
             return Some(crate::trf!(
-                "{terms} terminal(aux) ouvert(s)",
-                "{terms} terminal(s) open"
+                "{terms} terminaux sont ouverts",
+                "{terms} terminals are open"
             ));
         }
         None
@@ -557,75 +605,32 @@ impl NotesApp {
             }
         }
         ui.add_space(GROUP_GAP);
-        let key = egui::Id::unique("new-space");
-        let mut draft: NewSpace = ui.data(|d| d.get_temp(key)).unwrap_or_default();
-        let mut shared: Option<String> = None;
-        match new_space_rows(ui, &mut draft, || self.served_space_taken(), &t) {
-            Some(NewSpaceAction::Create) => {
-                let made = std::mem::take(&mut draft);
-                if made.choice == Some(NewReach::Private) {
-                    let mut list = space::load();
-                    let id = list.add(&made.name, space::SpaceKind::Local);
-                    match space::save(&list) {
-                        Ok(()) => pick = Some(id),
-                        Err(e) => self.fail(crate::trf!(
-                            "Espace non créé : {e}",
-                            "Space not created: {e}"
-                        )),
-                    }
-                } else {
-                    shared = Some(made.name);
-                }
-                ui.close();
-            }
-            Some(NewSpaceAction::ServerSettings) => {
-                draft = NewSpace::default();
-                self.open_settings(SettingsTab::Collab);
-                ui.close();
-            }
-            None => {}
-        }
-        ui.data_mut(|d| d.insert_temp(key, draft));
-
-        // Join someone with the invitation link they sent (team server or live host).
-        let jkey = egui::Id::unique("join-space-link");
-        let mut link: String = ui.data(|d| d.get_temp(jkey)).unwrap_or_default();
-        let parsed = crate::invite::parse(&link);
-        let mut invitation = None;
-        let join = entry_row(
+        // Making and joining a space are rare: each in its own small window, which starts
+        // empty every time it opens.
+        if menu_item(
             ui,
-            &mut link,
-            crate::tr!("Lien d'invitation…", "Invitation link…"),
-            crate::tr!("Rejoindre", "Join"),
-            parsed.is_some(),
-        );
-        if !link.trim().is_empty() && parsed.is_none() {
-            ui.label(
-                RichText::new(crate::tr!(
-                    "Collez le lien d'invitation en entier.",
-                    "Paste the whole invitation link."
-                ))
-                .size(11.5)
-                .color(super::style::RED),
-            );
-        }
-        if matches!(parsed, Some(crate::invite::Invitation::Live { .. })) {
-            ui.label(
-                RichText::new(crate::tr!(
-                    "Vos projets déjà partagés seront visibles des personnes reliées.",
-                    "Your already shared projects will be visible to the people connected."
-                ))
-                .size(11.5)
-                .color(t.tertiary),
-            );
-        }
-        if join && parsed.is_some() {
-            invitation = parsed;
-            link.clear();
+            Some(Icon::Plus),
+            crate::tr!("Nouvel espace…", "New space…"),
+            false,
+            &t,
+        )
+        .clicked()
+        {
+            self.space_dialog = Some(SpaceDialog::New(NewSpace::default()));
             ui.close();
         }
-        ui.data_mut(|d| d.insert_temp(jkey, link));
-        self.lan_section(ui, &t);
+        if menu_item(
+            ui,
+            Some(Icon::Link),
+            crate::tr!("Rejoindre un espace…", "Join a space…"),
+            false,
+            &t,
+        )
+        .clicked()
+        {
+            self.space_dialog = Some(SpaceDialog::Join(String::new()));
+            ui.close();
+        }
         ui.add_space(GROUP_GAP);
         submenu_row(ui, crate::tr!("Cet espace", "This space"), |ui| {
             self.this_space_menu(ui)
@@ -633,7 +638,7 @@ impl NotesApp {
         if menu_item(
             ui,
             Some(Icon::Gear),
-            crate::tr!("Réglages", "Settings"),
+            crate::tr!("Paramètres", "Settings"),
             false,
             &t,
         )
@@ -645,11 +650,79 @@ impl NotesApp {
         if let Some(id) = pick {
             self.switch_space(&id);
         }
-        if let Some(name) = shared {
-            self.create_shared_space(&name);
+    }
+
+    /// The small window of « Nouvel espace… » or « Rejoindre un espace… », while open.
+    pub(super) fn space_dialog_window(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.space_dialog.take() else {
+            return;
+        };
+        let dark = ctx.global_style().visuals.dark_mode;
+        let (t, lk) = (tone(dark), look(dark));
+        let title = match dialog {
+            SpaceDialog::New(_) => crate::tr!("Nouvel espace", "New space"),
+            SpaceDialog::Join(_) => crate::tr!("Rejoindre un espace", "Join a space"),
+        };
+        let mut done: Option<DialogEnd> = None;
+        let resp = egui::Modal::new(egui::Id::unique("space-dialog"))
+            .backdrop_color(Color32::from_black_alpha(100))
+            .frame(
+                egui::Frame::new()
+                    .fill(lk.window)
+                    .stroke(egui::Stroke::new(1.0, lk.border))
+                    .corner_radius(12.0)
+                    .inner_margin(egui::Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.label(
+                    RichText::new(title)
+                        .font(semibold(super::style::HEADING + 2.0))
+                        .color(t.text),
+                );
+                ui.add_space(4.0);
+                match &mut dialog {
+                    SpaceDialog::New(draft) => {
+                        let taken = || self.served_space_taken();
+                        done = new_space_form(ui, draft, taken, &t, &lk).map(DialogEnd::New);
+                    }
+                    SpaceDialog::Join(link) => {
+                        done = join_form(ui, link, &t, &lk);
+                        ui.add_space(GROUP_GAP);
+                        self.lan_section(ui, &t);
+                    }
+                }
+            });
+        if resp.should_close() {
+            done.get_or_insert(DialogEnd::Cancel);
         }
-        if let Some(invitation) = invitation {
-            self.join_invitation(invitation);
+        let Some(end) = done else {
+            self.space_dialog = Some(dialog);
+            return;
+        };
+        ctx.data_mut(|d| d.remove_temp::<bool>(dialog_focus_id()));
+        match (end, dialog) {
+            (DialogEnd::New(NewSpaceAction::Create), SpaceDialog::New(made)) => {
+                if made.choice == Some(NewReach::Private) {
+                    let mut list = space::load();
+                    let id = list.add(made.name.trim(), space::SpaceKind::Local);
+                    match space::save(&list) {
+                        Ok(()) => self.switch_space(&id),
+                        Err(e) => self.fail(crate::trf!(
+                            "Espace non créé : {e}",
+                            "Space not created: {e}"
+                        )),
+                    }
+                } else {
+                    self.create_shared_space(&made.name);
+                }
+            }
+            (DialogEnd::New(NewSpaceAction::ServerSettings), _) => {
+                self.open_settings(SettingsTab::Collab);
+            }
+            (DialogEnd::Join(invitation), _) => self.join_invitation(invitation),
+            _ => {}
         }
     }
 
@@ -670,11 +743,13 @@ impl NotesApp {
         let mut name: String = ui
             .data(|d| d.get_temp(key))
             .unwrap_or_else(|| self.space_name());
-        ui.label(
-            RichText::new(crate::tr!("Nom", "Name"))
-                .size(12.0)
-                .color(t.tertiary),
-        );
+        let name_label = ui
+            .label(
+                RichText::new(crate::tr!("Nom", "Name"))
+                    .size(12.0)
+                    .color(t.tertiary),
+            )
+            .id;
         // A team space is named by its server.
         let from_server = cur.server().is_some();
         ui.add_enabled_ui(!from_server, |ui| {
@@ -683,6 +758,7 @@ impl NotesApp {
                 ui,
                 &mut name,
                 crate::tr!("Nom de l'espace…", "Space name…"),
+                Some(name_label),
                 crate::tr!("Renommer", "Rename"),
                 ready,
             ) {
@@ -700,15 +776,38 @@ impl NotesApp {
         ui.data_mut(|d| d.insert_temp(key, name));
         if let Some((url, _)) = cur.server() {
             let st = self.live.as_ref().map(|l| l.status());
-            let line = match st {
-                Some(s) if s.connected => crate::trf!("Relié à {url}", "Connected to {url}"),
+            // In plain words; the address and the server's own words on hover.
+            let (line, detail) = match st {
+                Some(s) if s.connected => (
+                    crate::tr!("Relié au serveur de l'équipe", "Connected to the team's server"),
+                    url.to_string(),
+                ),
                 Some(s) => match s.error {
-                    Some(e) => crate::trf!("{url} : {e}", "{url}: {e}"),
-                    None => crate::trf!("Connexion à {url}…", "Connecting to {url}…"),
+                    Some(e) => (
+                        crate::tr!(
+                            "Serveur de l'équipe injoignable pour l'instant",
+                            "The team's server can't be reached for now"
+                        ),
+                        format!("{url}\n{e}"),
+                    ),
+                    None => (
+                        crate::tr!(
+                            "Connexion au serveur de l'équipe…",
+                            "Connecting to the team's server…"
+                        ),
+                        url.to_string(),
+                    ),
                 },
-                None => crate::trf!("Non relié à {url}", "Not connected to {url}"),
+                None => (
+                    crate::tr!(
+                        "Pas relié au serveur de l'équipe",
+                        "Not connected to the team's server"
+                    ),
+                    url.to_string(),
+                ),
             };
-            ui.label(RichText::new(line).size(11.5).color(t.tertiary));
+            ui.label(RichText::new(line).size(11.5).color(t.secondary))
+                .on_hover_text(detail);
             if let Some(role) = crate::team::Role::from_key(&cur.role) {
                 ui.label(
                     RichText::new(crate::trf!(
@@ -720,9 +819,11 @@ impl NotesApp {
                     .color(t.tertiary),
                 );
                 if role == crate::team::Role::Admin
-                    && ui
-                        .button(crate::tr!("Administrer l'espace…", "Manage the space…"))
-                        .clicked()
+                    && super::style::secondary(
+                        ui,
+                        crate::tr!("Administrer l'espace…", "Manage the space…"),
+                    )
+                    .clicked()
                 {
                     self.admin_open = true;
                     self.send_admin(crate::team::AdminOp::List);
@@ -730,8 +831,7 @@ impl NotesApp {
                 }
             }
             if self.live.as_ref().is_none_or(|l| l.stopped())
-                && ui
-                    .button(crate::tr!("Se reconnecter", "Reconnect"))
+                && super::style::secondary(ui, crate::tr!("Se reconnecter", "Reconnect"))
                     .clicked()
             {
                 self.start_team();
@@ -754,34 +854,39 @@ impl NotesApp {
                 space::AiRule::Free,
                 crate::tr!("Vos IA", "Your AIs"),
             );
-            ui.radio_value(
-                &mut rule,
-                space::AiRule::SpaceOnly,
-                crate::tr!("IA de l'espace seulement", "The space's AIs only"),
-            );
+            // Only a space that can provide AIs (a team's) offers them; a space of this
+            // computer never does, so the choice would mean « no AI ».
+            if from_server || !cur.ais.is_empty() || rule == space::AiRule::SpaceOnly {
+                ui.radio_value(
+                    &mut rule,
+                    space::AiRule::SpaceOnly,
+                    crate::tr!("IA de l'espace seulement", "The space's AIs only"),
+                );
+            }
             ui.radio_value(
                 &mut rule,
                 space::AiRule::NoAi,
                 crate::tr!("Aucune IA", "No AI"),
             );
             if rule == space::AiRule::Free {
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "Rien de coché : toutes vos IA.",
-                        "Nothing ticked: all your AIs."
-                    ))
-                    .size(11.5)
-                    .color(t.tertiary),
-                );
+                // A tick is an AI allowed: all ticked while all are (`allowed` empty).
                 for a in crate::setup::Ai::ALL {
-                    let mut on = allowed.iter().any(|k| k == a.key());
+                    let mut on = ai_ticked(&allowed, a.key());
                     if ui.checkbox(&mut on, a.label()).changed() {
-                        allowed.retain(|k| k != a.key());
-                        if on {
-                            allowed.push(a.key().to_string());
+                        match tick_ai(&allowed, a.key(), on) {
+                            Some(now) => allowed = now,
+                            None => {
+                                allowed.clear();
+                                rule = space::AiRule::NoAi;
+                            }
                         }
                     }
                 }
+                ui.label(
+                    RichText::new(allowed_summary(&allowed))
+                        .size(11.5)
+                        .color(t.secondary),
+                );
             }
             if !cur.ais.is_empty() {
                 ui.label(
@@ -833,14 +938,20 @@ impl NotesApp {
                 }
                 changed = true;
             }
-            ui.label(
-                RichText::new(crate::tr!(
-                    "Orchestra respecte cette règle ; il ne peut pas empêcher de lancer une IA hors de l'application.",
-                    "Orchestra keeps to this rule; it can't stop an AI being started outside the app."
-                ))
-                .size(11.5)
-                .color(t.tertiary),
-            );
+            // Not the menu's justified layout, which would spread the words apart.
+            ui.vertical(|ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::tr!(
+                            "Orchestra respecte cette règle ; il ne peut pas empêcher de lancer une IA hors de l'application.",
+                            "Orchestra keeps to this rule; it can't stop an AI being started outside the app."
+                        ))
+                        .size(11.5)
+                        .color(t.tertiary),
+                    )
+                    .wrap(),
+                );
+            });
         }
 
         if changed {
@@ -855,13 +966,12 @@ impl NotesApp {
 
         // All its pages as Markdown, in the folder chosen in the settings.
         ui.add_space(GROUP_GAP);
-        if ui
-            .button(crate::tr!(
-                "Exporter tout en Markdown",
-                "Export all as Markdown"
-            ))
-            .on_hover_text(crate::trf!(
-                "Toutes les pages de cet espace, dans {} (dossier modifiable dans Réglages › Importer et exporter). Rien n'est écrasé.",
+        if super::style::secondary(
+            ui,
+            crate::tr!("Exporter tout en Markdown", "Export all as Markdown"),
+        )
+        .on_hover_text(crate::trf!(
+                "Toutes les pages de cet espace, dans {} (dossier modifiable dans Paramètres › Importer et exporter). Rien n'est écrasé.",
                 "All the pages of this space, in {} (folder set in Settings › Import and export). Nothing is overwritten.",
                 self.export_dir
             ))
@@ -871,11 +981,15 @@ impl NotesApp {
             self.export_space();
         }
 
-        // Take it off the list (two clicks; its files stay on disk).
+        // Take it off the list: a second click within a few seconds, as everywhere else; its
+        // files stay on disk.
         if !cur.is_local() {
             ui.add_space(GROUP_GAP);
             let confirm = egui::Id::unique(("space-remove", here.as_str()));
-            let asked: bool = ui.data(|d| d.get_temp(confirm)).unwrap_or(false);
+            let now = ui.input(|i| i.time);
+            let asked = ui
+                .data(|d| d.get_temp::<f64>(confirm))
+                .is_some_and(|at| now - at < REMOVE_ARMED_SECS);
             let label = if asked {
                 crate::tr!(
                     "Confirmer : retirer cet espace",
@@ -884,18 +998,34 @@ impl NotesApp {
             } else {
                 crate::tr!("Retirer cet espace…", "Remove this space…")
             };
+            if asked {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(REMOVE_ARMED_SECS));
+            }
             if ui
                 .button(RichText::new(label).color(super::style::RED))
+                .on_hover_text(crate::tr!(
+                    "Retiré de cette liste seulement : ses fichiers restent sur cet ordinateur.",
+                    "Taken off this list only: its files stay on this computer."
+                ))
                 .clicked()
             {
                 if asked {
-                    ui.data_mut(|d| d.remove_temp::<bool>(confirm));
+                    ui.data_mut(|d| d.remove_temp::<f64>(confirm));
                     ui.close();
                     self.remove_space(&here);
                 } else {
-                    ui.data_mut(|d| d.insert_temp(confirm, true));
+                    ui.data_mut(|d| d.insert_temp(confirm, now));
                 }
             }
+            ui.label(
+                RichText::new(crate::tr!(
+                    "Ses fichiers restent sur cet ordinateur.",
+                    "Its files stay on this computer."
+                ))
+                .size(11.5)
+                .color(t.tertiary),
+            );
         }
     }
 
@@ -969,9 +1099,80 @@ impl NotesApp {
     }
 }
 
-/// The space being made in the switcher's menu.
+/// How long « Confirmer : retirer cet espace » waits for its click (seconds), as the
+/// questions' « Supprimer ? ».
+const REMOVE_ARMED_SECS: f64 = 4.0;
+
+/// Is the person's own AI `key` ticked in « Cet espace »: allowed there. `allowed` empty
+/// means all of them (`Space::allowed_ai`).
+fn ai_ticked(allowed: &[String], key: &str) -> bool {
+    allowed.is_empty() || allowed.iter().any(|k| k == key)
+}
+
+/// `allowed` once AI `key` is ticked (`on`) or unticked, in `Ai::ALL`'s order: empty again
+/// once every AI is ticked; None when none is left (no AI may work there).
+fn tick_ai(allowed: &[String], key: &str, on: bool) -> Option<Vec<String>> {
+    let all: Vec<&str> = crate::setup::Ai::ALL.iter().map(|a| a.key()).collect();
+    let now: Vec<String> = all
+        .iter()
+        .filter(|k| if **k == key { on } else { ai_ticked(allowed, k) })
+        .map(|k| k.to_string())
+        .collect();
+    if now.is_empty() {
+        None
+    } else if now.len() == all.len() {
+        Some(vec![])
+    } else {
+        Some(now)
+    }
+}
+
+/// The rule of `allowed` in one sentence, by the shorter list: « Toutes vos IA. », « Toutes
+/// vos IA sauf Codex. » or « Claude Code et Codex seulement. ».
+fn allowed_summary(allowed: &[String]) -> String {
+    if allowed.is_empty() {
+        return crate::tr!("Toutes vos IA.", "All your AIs.").to_string();
+    }
+    let (on, off): (Vec<_>, Vec<_>) = crate::setup::Ai::ALL
+        .iter()
+        .partition(|a| ai_ticked(allowed, a.key()));
+    let names = |ais: &[&crate::setup::Ai]| {
+        let labels: Vec<&str> = ais.iter().map(|a| a.label()).collect();
+        match labels.as_slice() {
+            [first @ .., last] if !first.is_empty() => {
+                let first = first.join(", ");
+                crate::trf!("{first} et {last}", "{first} and {last}")
+            }
+            _ => labels.concat(),
+        }
+    };
+    if off.len() < on.len() {
+        let off = names(&off);
+        crate::trf!("Toutes vos IA sauf {off}.", "All your AIs except {off}.")
+    } else {
+        let on = names(&on);
+        crate::trf!("{on} seulement.", "{on} only.")
+    }
+}
+
+/// The small window opened from the switcher's menu, with what is typed in it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum SpaceDialog {
+    New(NewSpace),
+    /// The invitation link being pasted.
+    Join(String),
+}
+
+/// How the window of a new space or of a link was left.
+enum DialogEnd {
+    Cancel,
+    New(NewSpaceAction),
+    Join(crate::invite::Invitation),
+}
+
+/// The space being made in « Nouvel espace… ».
 #[derive(Clone, Debug, Default, PartialEq)]
-struct NewSpace {
+pub(super) struct NewSpace {
     name: String,
     /// Who will see it: nothing until the person says.
     choice: Option<NewReach>,
@@ -997,99 +1198,262 @@ impl NewSpace {
     }
 }
 
-/// What to do once the new space's rows were used.
+/// What to do once the new space's window was used.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum NewSpaceAction {
     Create,
     /// To the settings of the server that already serves a space.
     ServerSettings,
+    Cancel,
 }
 
-/// The rows that make a space: its name and « Create », then, once a name is typed, private
-/// or shared, with what the choice means. `taken` is asked when « Shared » is ticked.
-fn new_space_rows(
+/// Remembers that the window's field got the focus when it opened.
+fn dialog_focus_id() -> egui::Id {
+    egui::Id::unique("space-dialog-focused")
+}
+
+/// The field `r` takes the keyboard once, when its window opens: the person types at once,
+/// and a later click elsewhere keeps its focus.
+fn focus_once(ui: &egui::Ui, r: &egui::Response) {
+    if !ui.data(|d| d.get_temp::<bool>(dialog_focus_id()).unwrap_or(false)) {
+        r.request_focus();
+        ui.data_mut(|d| d.insert_temp(dialog_focus_id(), true));
+    }
+}
+
+/// A field's name above it, in grey; its id names the field for screen readers.
+fn field_label(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Id {
+    ui.label(
+        RichText::new(text)
+            .size(super::style::SMALL)
+            .color(t.secondary),
+    )
+    .id
+}
+
+/// The window's buttons, on the right: « Annuler » then its main one (greyed out until
+/// `ready`). True when the main one is clicked, false for « Annuler », None otherwise.
+fn dialog_buttons(ui: &mut egui::Ui, main: &str, ready: bool) -> Option<bool> {
+    ui.add_space(6.0);
+    let row = egui::vec2(ui.available_width(), super::style::BUTTON_H);
+    ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if ui
+            .add_enabled_ui(ready, |ui| super::style::primary(ui, main))
+            .inner
+            .clicked()
+        {
+            return Some(true);
+        }
+        super::style::quiet(ui, crate::tr!("Annuler", "Cancel"))
+            .clicked()
+            .then_some(false)
+    })
+    .inner
+}
+
+/// « Rejoindre un espace »: the invitation link, what is wrong with it, and « Rejoindre ».
+fn join_form(ui: &mut egui::Ui, link: &mut String, t: &Tone, lk: &Look) -> Option<DialogEnd> {
+    let label = field_label(
+        ui,
+        crate::tr!("Lien d'invitation", "Invitation link"),
+        t,
+    );
+    let r = ui
+        .add(field(
+            link,
+            crate::tr!("Collez le lien reçu…", "Paste the link you got…"),
+            ui.available_width(),
+            t,
+            lk,
+        ))
+        .labelled_by(label);
+    focus_once(ui, &r);
+    let parsed = crate::invite::parse(link);
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if !link.trim().is_empty() && parsed.is_none() {
+        ui.label(
+            RichText::new(crate::tr!(
+                "Collez le lien d'invitation en entier.",
+                "Paste the whole invitation link."
+            ))
+            .size(super::style::SMALL)
+            .color(super::style::RED),
+        );
+    }
+    if matches!(parsed, Some(crate::invite::Invitation::Live { .. })) {
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Vos projets déjà partagés seront visibles des personnes reliées.",
+                    "Your already shared projects will be visible to the people connected."
+                ))
+                .size(super::style::SMALL)
+                .color(t.secondary),
+            )
+            .wrap(),
+        );
+    }
+    match dialog_buttons(ui, crate::tr!("Rejoindre", "Join"), parsed.is_some()) {
+        Some(false) => Some(DialogEnd::Cancel),
+        Some(true) => parsed.map(DialogEnd::Join),
+        None if enter => parsed.map(DialogEnd::Join),
+        None => None,
+    }
+}
+
+/// The line that warns about a choice: an orange dot, then `text` in the body's ink (not a
+/// grey footnote).
+fn warning_line(ui: &mut egui::Ui, text: &str, t: &Tone) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 18.0), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(dot.center(), 3.5, super::style::ORANGE);
+        ui.add(
+            egui::Label::new(
+                RichText::new(text)
+                    .size(super::style::SMALL)
+                    .color(t.text),
+            )
+            .wrap(),
+        );
+    });
+}
+
+/// « Nouvel espace »: its name, then private or shared with what each means, the warning of
+/// a shared space, and « Créer » (« Créer et partager » for a shared one). `taken` is asked
+/// when « Partagé » is chosen.
+fn new_space_form(
     ui: &mut egui::Ui,
     draft: &mut NewSpace,
     taken: impl FnOnce() -> Option<String>,
     t: &Tone,
+    lk: &Look,
 ) -> Option<NewSpaceAction> {
-    let ready = draft.ready();
-    let create = entry_row(
-        ui,
-        &mut draft.name,
-        crate::tr!("Nouvel espace…", "New space…"),
-        crate::tr!("Créer", "Create"),
-        ready,
-    );
-    let mut action = create.then_some(NewSpaceAction::Create);
-    if draft.name.trim().is_empty() {
-        return action;
-    }
+    let label = field_label(ui, crate::tr!("Nom", "Name"), t);
+    let r = ui
+        .add(field(
+            &mut draft.name,
+            crate::tr!("Par exemple : Projet client", "For example: Client project"),
+            ui.available_width(),
+            t,
+            lk,
+        ))
+        .labelled_by(label);
+    focus_once(ui, &r);
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.add_space(GROUP_GAP);
+    field_label(ui, crate::tr!("Qui le verra ?", "Who will see it?"), t);
     let private = draft.choice == Some(NewReach::Private);
     let shared = matches!(draft.choice, Some(NewReach::Shared { .. }));
-    ui.horizontal(|ui| {
-        ui.add_space(f32::from(MENU_INDENT));
-        if ui.radio(private, Reach::Private.badge()).clicked() {
-            draft.choice = Some(NewReach::Private);
-        }
-        if ui.radio(shared, Reach::Team.badge()).clicked() && !shared {
-            draft.choice = Some(NewReach::Shared { taken: taken() });
-        }
-    });
-    let said = match &draft.choice {
-        None => crate::tr!(
-            "Choisissez qui le verra : privé ou partagé.",
-            "Choose who will see it: private or shared."
-        )
-        .to_string(),
-        Some(NewReach::Private) => crate::tr!(
-            "Sur cet ordinateur seulement.",
-            "On this computer only."
-        )
-        .to_string(),
-        Some(NewReach::Shared { taken: None }) => crate::tr!(
-            "Pour les membres que vous inviterez. Le serveur d'espace démarre sur cet ordinateur, visible du réseau local ; il ne chiffre pas la connexion : réseau de confiance seulement.",
-            "For the members you invite. The space server starts on this computer, visible to the local network; it doesn't encrypt the connection: trusted networks only."
-        )
-        .to_string(),
-        Some(NewReach::Shared { taken: Some(other) }) => crate::trf!(
-            "Cet ordinateur sert déjà l'espace partagé « {other} » : il n'en sert qu'un.",
-            "This computer already serves the shared space « {other} »: it serves only one."
-        ),
-    };
-    // Level with the menu's labels.
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: MENU_INDENT,
-            ..egui::Margin::ZERO
-        })
-        .show(ui, |ui| {
-            // Not the menu's justified layout, which would spread the words apart.
-            ui.vertical(|ui| {
-                ui.add(egui::Label::new(RichText::new(said).size(11.5).color(t.tertiary)).wrap());
+    let choice = |ui: &mut egui::Ui, on: bool, name: &str, said: &str| {
+        let clicked = ui.radio(on, name).clicked();
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: 24,
+                ..egui::Margin::ZERO
+            })
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(said)
+                            .size(super::style::SMALL)
+                            .color(t.secondary),
+                    )
+                    .wrap(),
+                );
             });
-        });
-    if matches!(&draft.choice, Some(NewReach::Shared { taken: Some(_) }))
-        && ui
-            .button(crate::tr!("Réglages du serveur…", "Server settings…"))
-            .clicked()
-    {
-        action = Some(NewSpaceAction::ServerSettings);
+        clicked
+    };
+    if choice(
+        ui,
+        private,
+        Reach::Private.badge(),
+        crate::tr!("Sur cet ordinateur seulement.", "On this computer only."),
+    ) {
+        draft.choice = Some(NewReach::Private);
     }
-    action
+    if choice(
+        ui,
+        shared,
+        Reach::Team.badge(),
+        crate::tr!(
+            "Pour les membres que vous inviterez.",
+            "For the members you invite."
+        ),
+    ) && !shared
+    {
+        draft.choice = Some(NewReach::Shared { taken: taken() });
+    }
+    let mut action = None;
+    match &draft.choice {
+        Some(NewReach::Shared { taken: None }) => {
+            ui.add_space(4.0);
+            warning_line(
+                ui,
+                crate::tr!(
+                    "Les ordinateurs de votre réseau pourront s'y connecter, sans chiffrement : à utiliser chez vous ou au bureau.",
+                    "Computers on your network will be able to connect to it, without encryption: use it at home or at the office."
+                ),
+                t,
+            );
+        }
+        Some(NewReach::Shared { taken: Some(other) }) => {
+            ui.add_space(4.0);
+            warning_line(
+                ui,
+                &crate::trf!(
+                    "Cet ordinateur sert déjà l'espace partagé « {other} » : il n'en sert qu'un.",
+                    "This computer already serves the shared space « {other} »: it serves only one."
+                ),
+                t,
+            );
+            if super::style::secondary(
+                ui,
+                crate::tr!("Paramètres du serveur…", "Server settings…"),
+            )
+            .clicked()
+            {
+                action = Some(NewSpaceAction::ServerSettings);
+            }
+        }
+        _ => {}
+    }
+    let main = if shared {
+        crate::tr!("Créer et partager", "Create and share")
+    } else {
+        crate::tr!("Créer", "Create")
+    };
+    let ready = draft.ready();
+    match dialog_buttons(ui, main, ready) {
+        Some(true) => Some(NewSpaceAction::Create),
+        Some(false) => Some(NewSpaceAction::Cancel),
+        None if enter && ready => Some(NewSpaceAction::Create),
+        None => action,
+    }
 }
 
 /// Export every page of `ws` into `dir`, and say what happened: how many pages and in
 /// which folder, or why not.
 fn export_message(ws: &Workspace, dir: &str) -> Result<String, String> {
     store::export_all(ws, std::path::Path::new(dir))
-        .map(|e| {
-            crate::trf!(
-                "{} page(s) exportée(s) dans {}",
-                "{} page(s) exported to {}",
-                e.pages,
+        .map(|e| match e.pages {
+            0 => crate::trf!(
+                "Aucune page à exporter dans {}",
+                "No page to export to {}",
                 e.dir.display()
-            )
+            ),
+            1 => crate::trf!(
+                "1 page exportée dans {}",
+                "1 page exported to {}",
+                e.dir.display()
+            ),
+            n => crate::trf!(
+                "{n} pages exportées dans {}",
+                "{n} pages exported to {}",
+                e.dir.display()
+            ),
         })
         .map_err(|e| crate::trf!("Export impossible : {e}", "Export failed: {e}"))
 }
@@ -1129,28 +1493,50 @@ impl NotesApp {
             return;
         }
         let dark = ctx.global_style().visuals.dark_mode;
-        let t = tone(dark);
+        let (t, lk) = (tone(dark), look(dark));
         let key = egui::Id::unique("team-admin-draft");
         let mut d: AdminDraft = ctx.data(|x| x.get_temp(key)).unwrap_or_default();
         let view = self.team_admin.clone().unwrap_or_default();
         let mut ops: Vec<AdminOp> = vec![];
         let mut close = false;
-        let role_label = |r: Role| r.label().to_string();
-        let resp = egui::Modal::new(egui::Id::unique("team-admin")).show(ctx, |ui| {
+        let roles = [Role::Admin, Role::Member, Role::Reader];
+        let role_names: Vec<&str> = roles.iter().map(|r| r.label()).collect();
+        let role_index = |r: Role| roles.iter().position(|x| *x == r).unwrap_or(1);
+        // A section's title: the app's card titles, not egui's bold.
+        let section = |ui: &mut egui::Ui, text: &str| {
+            ui.add_space(14.0);
+            ui.label(RichText::new(text).font(semibold(14.0)).color(t.text));
+        };
+        let small = |text: String| RichText::new(text).size(super::style::SMALL).color(t.secondary);
+        let resp = egui::Modal::new(egui::Id::unique("team-admin"))
+            .backdrop_color(Color32::from_black_alpha(100))
+            .frame(
+                egui::Frame::new()
+                    .fill(lk.window)
+                    .stroke(egui::Stroke::new(1.0, lk.border))
+                    .corner_radius(12.0)
+                    .inner_margin(egui::Margin::same(22)),
+            )
+            .show(ctx, |ui| {
             ui.set_width(560.0);
-            ui.heading(crate::trf!("Administrer « {} »", "Manage « {} »", view.name));
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.label(
+                RichText::new(crate::trf!("Administrer « {} »", "Manage « {} »", view.name))
+                    .font(semibold(super::style::HEADING + 2.0))
+                    .color(t.text),
+            );
             egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
                 // The space.
-                ui.add_space(6.0);
-                ui.label(RichText::new(crate::tr!("Espace", "Space")).strong());
+                section(ui, crate::tr!("Espace", "Space"));
                 let mut name = d.name.clone().unwrap_or_else(|| view.name.clone());
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut name).desired_width(260.0));
+                    ui.add(field(&mut name, "", 260.0, &t, &lk));
                     if ui
-                        .add_enabled(
+                        .add_enabled_ui(
                             !name.trim().is_empty() && name.trim() != view.name,
-                            egui::Button::new(crate::tr!("Renommer", "Rename")),
+                            |ui| super::style::secondary(ui, crate::tr!("Renommer", "Rename")),
                         )
+                        .inner
                         .clicked()
                     {
                         ops.push(AdminOp::Rename {
@@ -1162,7 +1548,7 @@ impl NotesApp {
                 d.name = (name != view.name).then_some(name);
                 let mut rule = view.rule;
                 ui.horizontal(|ui| {
-                    ui.label(crate::tr!("IA autorisées :", "AIs allowed:"));
+                    ui.label(small(crate::tr!("IA autorisées :", "AIs allowed:").into()));
                     ui.radio_value(&mut rule, crate::space::AiRule::Free, crate::tr!("leurs IA", "their AIs"));
                     ui.radio_value(
                         &mut rule,
@@ -1179,37 +1565,40 @@ impl NotesApp {
                 }
 
                 // Members.
-                ui.separator();
-                ui.label(RichText::new(crate::tr!("Membres", "Members")).strong());
-                egui::Grid::new("admin-members").striped(true).show(ui, |ui| {
+                section(ui, crate::tr!("Membres", "Members"));
+                egui::Grid::new("admin-members")
+                    .spacing(egui::vec2(10.0, 8.0))
+                    .show(ui, |ui| {
                     for m in &view.members {
                         let mut label = m.name.clone();
                         if m.me {
                             label.push_str(crate::tr!(" (vous)", " (you)"));
                         }
+                        // The key tells two members of the same name apart: on hover only.
                         ui.label(if m.revoked {
                             RichText::new(label).strikethrough().color(t.tertiary)
                         } else {
-                            RichText::new(label)
-                        });
-                        ui.label(RichText::new(&m.key[..12.min(m.key.len())]).monospace().color(t.tertiary));
+                            RichText::new(label).color(t.text)
+                        })
+                        .on_hover_text(crate::trf!(
+                            "Clé de cet ordinateur : {}…",
+                            "This computer's key: {}…",
+                            &m.key[..12.min(m.key.len())]
+                        ));
                         ui.add_enabled_ui(!m.me && !m.revoked, |ui| {
-                            egui::ComboBox::from_id_salt(("role", &m.key))
-                                .selected_text(role_label(m.role))
-                                .show_ui(ui, |ui| {
-                                    for r in [Role::Admin, Role::Member, Role::Reader] {
-                                        if ui.selectable_label(m.role == r, role_label(r)).clicked() && r != m.role {
-                                            ops.push(AdminOp::SetRole {
-                                                key: m.key.clone(),
-                                                role: r,
-                                            });
-                                        }
-                                    }
+                            let id = format!("role-{}", m.key);
+                            if let Some(i) =
+                                super::settings::dropdown(ui, &id, &role_names, role_index(m.role), &t, &lk)
+                                && roles[i] != m.role
+                            {
+                                ops.push(AdminOp::SetRole {
+                                    key: m.key.clone(),
+                                    role: roles[i],
                                 });
+                            }
                         });
                         if !m.revoked
-                            && ui
-                                .button(crate::tr!("Nouveau jeton", "New token"))
+                            && super::style::quiet(ui, crate::tr!("Nouveau jeton", "New token"))
                                 .on_hover_text(crate::tr!(
                                     "Régénère le jeton relais de ce membre : l'ancien ne marche plus, le nouveau lui arrive à sa prochaine connexion",
                                     "Renews this member's relay token: the old one stops working, the new one reaches them at their next connection"
@@ -1222,7 +1611,7 @@ impl NotesApp {
                         }
                         if !m.me {
                             if m.revoked {
-                                if ui.button(crate::tr!("Réintégrer", "Restore")).clicked() {
+                                if super::style::secondary(ui, crate::tr!("Réintégrer", "Restore")).clicked() {
                                     ops.push(AdminOp::Restore { key: m.key.clone() });
                                 }
                             } else if ui
@@ -1239,38 +1628,41 @@ impl NotesApp {
                 });
                 ui.horizontal(|ui| {
                     let r = d.invite_role.unwrap_or(Role::Member);
-                    egui::ComboBox::from_id_salt("invite-role")
-                        .selected_text(role_label(r))
-                        .show_ui(ui, |ui| {
-                            for x in [Role::Member, Role::Reader, Role::Admin] {
-                                if ui.selectable_label(r == x, role_label(x)).clicked() {
-                                    d.invite_role = Some(x);
-                                }
-                            }
-                        });
-                    if ui
-                        .button(crate::tr!("Créer une invitation (copiée)", "Create an invitation (copied)"))
-                        .clicked()
+                    ui.label(small(crate::tr!("Inviter comme", "Invite as").into()));
+                    if let Some(i) = super::settings::dropdown(ui, "invite-role", &role_names, role_index(r), &t, &lk) {
+                        d.invite_role = Some(roles[i]);
+                    }
+                    if super::style::secondary(
+                        ui,
+                        crate::tr!("Créer une invitation (copiée)", "Create an invitation (copied)"),
+                    )
+                    .clicked()
                     {
                         ops.push(AdminOp::Invite { role: r });
                     }
                 });
 
                 // The space's AIs.
-                ui.separator();
-                ui.label(RichText::new(crate::tr!("IA de l'espace", "The space's AIs")).strong());
-                ui.label(
-                    RichText::new(crate::tr!(
+                section(ui, crate::tr!("IA de l'espace", "The space's AIs"));
+                ui.add(
+                    egui::Label::new(small(crate::tr!(
                         "Les membres passent par ce serveur : ils ne voient jamais la clé, et un membre retiré est coupé aussitôt.",
                         "Members go through this server: they never see the key, and a removed member is cut off at once."
-                    ))
-                    .size(11.5)
-                    .color(t.tertiary),
+                    ).into()))
+                    .wrap(),
                 );
+                let tool_label = |key: &str| {
+                    crate::setup::Ai::ALL
+                        .into_iter()
+                        .find(|x| x.key() == key)
+                        .map(|x| x.label().to_string())
+                        .unwrap_or_else(|| key.to_string())
+                };
                 for a in &view.ais {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&a.name).strong());
-                        ui.label(RichText::new(format!("{} · {} · {}", a.tool, a.base_url, if a.model.is_empty() { "—" } else { &a.model })).size(12.0).color(t.tertiary));
+                        ui.label(RichText::new(&a.name).font(semibold(14.0)).color(t.text));
+                        let model = if a.model.is_empty() { "—" } else { &a.model };
+                        ui.label(small(format!("{} · {} · {model}", tool_label(&a.tool), a.base_url)));
                         if ui
                             .small_button(RichText::new(crate::tr!("Supprimer", "Delete")).color(super::style::RED))
                             .clicked()
@@ -1279,16 +1671,28 @@ impl NotesApp {
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label(crate::trf!("{} clé(s)", "{} key(s)", a.keys));
+                        let keys = match a.keys {
+                            0 => crate::tr!("Aucune clé", "No key").to_string(),
+                            1 => crate::tr!("1 clé", "1 key").to_string(),
+                            n => crate::trf!("{n} clés", "{n} keys"),
+                        };
+                        ui.label(small(keys));
                         let k = d.keys.entry(a.name.clone()).or_default();
                         ui.add(
-                            egui::TextEdit::singleline(k)
-                                .password(true)
-                                .hint_text(crate::tr!("clé de l'entreprise, pour tous", "company key, for everyone"))
-                                .desired_width(200.0),
+                            field(
+                                k,
+                                crate::tr!("clé de l'entreprise, pour tous", "company key, for everyone"),
+                                200.0,
+                                &t,
+                                &lk,
+                            )
+                            .password(true),
                         );
                         if ui
-                            .add_enabled(!k.trim().is_empty(), egui::Button::new(crate::tr!("Enregistrer", "Save")))
+                            .add_enabled_ui(!k.trim().is_empty(), |ui| {
+                                super::style::secondary(ui, crate::tr!("Enregistrer", "Save"))
+                            })
+                            .inner
                             .clicked()
                         {
                             ops.push(AdminOp::SetKey {
@@ -1302,11 +1706,12 @@ impl NotesApp {
                             .quotas
                             .entry(a.name.clone())
                             .or_insert_with(|| a.quota.to_string());
-                        ui.label(crate::tr!("quota/jour :", "quota/day:"));
-                        ui.add(egui::TextEdit::singleline(q).desired_width(50.0));
+                        ui.label(small(crate::tr!("Appels par jour", "Calls per day").into()));
+                        ui.add(field(q, "", 50.0, &t, &lk));
                         if let Ok(n) = q.trim().parse::<u64>()
                             && n != a.quota
-                            && ui.small_button("✓").clicked()
+                            && super::style::secondary(ui, crate::tr!("Enregistrer", "Save"))
+                                .clicked()
                         {
                             ops.push(AdminOp::Quota {
                                 ai: a.name.clone(),
@@ -1316,20 +1721,21 @@ impl NotesApp {
                     });
                 }
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut d.ai_name).hint_text(crate::tr!("nom", "name")).desired_width(100.0));
+                    ui.add(field(&mut d.ai_name, crate::tr!("Nom", "Name"), 100.0, &t, &lk));
                     if d.ai_tool.is_empty() {
                         d.ai_tool = "claude-code".into();
                     }
-                    egui::ComboBox::from_id_salt("ai-tool")
-                        .selected_text(&d.ai_tool)
-                        .show_ui(ui, |ui| {
-                            for x in ["claude-code", "codex"] {
-                                ui.selectable_value(&mut d.ai_tool, x.to_string(), x);
-                            }
-                        });
-                    ui.add(egui::TextEdit::singleline(&mut d.ai_url).hint_text("https://…").desired_width(150.0));
-                    ui.add(egui::TextEdit::singleline(&mut d.ai_model).hint_text(crate::tr!("modèle", "model")).desired_width(80.0));
-                    if ui.button(crate::tr!("Ajouter", "Add")).clicked() {
+                    // Named as everywhere else in the app; the key is what the server keeps.
+                    let tools = ["claude-code", "codex"];
+                    let tool_names: Vec<String> = tools.iter().map(|k| tool_label(k)).collect();
+                    let tool_names: Vec<&str> = tool_names.iter().map(String::as_str).collect();
+                    let at = tools.iter().position(|k| *k == d.ai_tool).unwrap_or(0);
+                    if let Some(i) = super::settings::dropdown(ui, "ai-tool", &tool_names, at, &t, &lk) {
+                        d.ai_tool = tools[i].to_string();
+                    }
+                    ui.add(field(&mut d.ai_url, "https://…", 150.0, &t, &lk));
+                    ui.add(field(&mut d.ai_model, crate::tr!("Modèle", "Model"), 80.0, &t, &lk));
+                    if super::style::secondary(ui, crate::tr!("Ajouter", "Add")).clicked() {
                         ops.push(AdminOp::AddAi {
                             ai: crate::space::SpaceAi {
                                 name: d.ai_name.trim().to_string(),
@@ -1345,27 +1751,33 @@ impl NotesApp {
                     }
                 });
                 if !view.today.is_empty() {
-                    ui.label(RichText::new(crate::tr!("Appels aujourd'hui", "Calls today")).size(12.0).color(t.tertiary));
+                    section(ui, crate::tr!("Appels aujourd'hui", "Calls today"));
                     for (who, ai, n) in &view.today {
-                        ui.label(format!("{who} · {ai} · {n}"));
+                        ui.label(small(format!("{who} · {ai} · {n}")));
                     }
                 }
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "Les changements atteignent les membres à leur prochaine connexion (un membre retiré : dans les secondes).",
-                        "Changes reach members at their next connection (a removed member: within seconds)."
-                    ))
-                    .size(11.5)
-                    .color(t.tertiary),
+                ui.add_space(10.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::tr!(
+                            "Les changements atteignent les membres à leur prochaine connexion (un membre retiré : dans les secondes).",
+                            "Changes reach members at their next connection (a removed member: within seconds)."
+                        ))
+                        .size(11.5)
+                        .color(t.tertiary),
+                    )
+                    .wrap(),
                 );
             });
-            ui.horizontal(|ui| {
-                if ui.button(crate::tr!("Actualiser", "Refresh")).clicked() {
-                    ops.push(AdminOp::List);
-                }
-                if ui.button(crate::tr!("Fermer", "Close")).clicked() {
+            ui.add_space(6.0);
+            let row = egui::vec2(ui.available_width(), super::style::BUTTON_H);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if super::style::secondary(ui, crate::tr!("Fermer", "Close")).clicked() {
                     close = true;
+                }
+                if super::style::quiet(ui, crate::tr!("Actualiser", "Refresh")).clicked() {
+                    ops.push(AdminOp::List);
                 }
             });
         });
@@ -1410,7 +1822,7 @@ mod tests {
                 ui.allocate_ui(egui::vec2(260.0, 100.0), |ui| {
                     ui.set_max_width(260.0);
                     let (text, ready) = (&mut s.text, s.ready);
-                    let inner = ui.scope(|ui| entry_row(ui, text, "Lien…", button, ready));
+                    let inner = ui.scope(|ui| entry_row(ui, text, "Lien…", None, button, ready));
                     s.sent |= inner.inner;
                     s.width = inner.response.rect.width();
                 });
@@ -1461,42 +1873,65 @@ mod tests {
             draft: NewSpace,
             taken: Option<String>,
             actions: Vec<NewSpaceAction>,
+            /// The main button's semibold is drawn once the app's fonts are in.
+            draw: bool,
         }
-        let mut h = Harness::builder().with_size([500.0, 400.0]).build_ui_state(
+        let mut h = Harness::builder().with_size([500.0, 500.0]).build_ui_state(
             |ui, s: &mut New| {
-                ui.allocate_ui(egui::vec2(260.0, 300.0), |ui| {
-                    ui.set_max_width(260.0);
-                    let t = tone(ui.visuals().dark_mode);
+                if !s.draw {
+                    return;
+                }
+                ui.allocate_ui(egui::vec2(380.0, 400.0), |ui| {
+                    ui.set_max_width(380.0);
+                    let dark = ui.visuals().dark_mode;
+                    let (t, lk) = (tone(dark), look(dark));
                     let taken = s.taken.clone();
                     s.actions
-                        .extend(new_space_rows(ui, &mut s.draft, || taken, &t));
+                        .extend(new_space_form(ui, &mut s.draft, || taken, &t, &lk));
                 });
             },
             New {
                 draft: NewSpace::default(),
                 taken: None,
                 actions: vec![],
+                draw: false,
             },
         );
         let (private, shared) = (Reach::Private.badge(), Reach::Team.badge());
         let create = crate::tr!("Créer", "Create");
+        let create_shared = crate::tr!("Créer et partager", "Create and share");
+        let warning = crate::tr!("sans chiffrement", "without encryption");
+        setup_fonts(&h.ctx);
         h.run();
-        // No name yet: nothing to choose.
-        assert!(h.query_by_label(private).is_none());
-        h.state_mut().draft.name = "Atelier".into();
+        h.state_mut().draw = true;
+        h.run();
+        // The buttons' row doesn't stretch the window down to the screen's bottom.
+        let bottom = h.get_by_label(create).rect().bottom();
+        assert!(bottom < 300.0, "{bottom}");
+        // No name yet: « Create » does nothing, even once a choice is made.
+        h.get_by_label(private).click();
+        h.run();
+        h.get_by_label(create).click();
+        h.run();
+        assert!(h.state().actions.is_empty());
+        h.state_mut().draft = NewSpace {
+            name: "Atelier".into(),
+            choice: None,
+        };
         h.run();
         // Named, nothing chosen: neither box ticked, « Create » does nothing.
-        assert_eq!(h.state().draft.choice, None);
         h.get_by_label(create).click();
         h.run();
         assert!(h.state().actions.is_empty());
         h.get_by_label(private).click();
         h.run();
         assert_eq!(h.state().draft.choice, Some(NewReach::Private));
+        assert!(h.query_by_label_contains(warning).is_none());
         h.get_by_label(create).click();
         h.run();
         assert_eq!(h.state().actions, [NewSpaceAction::Create]);
 
+        // Shared: the warning in plain words, and the button says it shares.
         h.state_mut().actions.clear();
         h.get_by_label(shared).click();
         h.run();
@@ -1504,7 +1939,9 @@ mod tests {
             h.state().draft.choice,
             Some(NewReach::Shared { taken: None })
         );
-        h.get_by_label(create).click();
+        h.get_by_label_contains(warning);
+        assert!(h.query_by_label(create).is_none());
+        h.get_by_label(create_shared).click();
         h.run();
         assert_eq!(h.state().actions, [NewSpaceAction::Create]);
 
@@ -1515,13 +1952,70 @@ mod tests {
         h.run();
         h.get_by_label(shared).click();
         h.run();
-        h.get_by_label(create).click();
+        h.get_by_label(create_shared).click();
         h.run();
         assert!(h.state().actions.is_empty());
-        h.get_by_label(crate::tr!("Réglages du serveur…", "Server settings…"))
+        h.get_by_label(crate::tr!("Paramètres du serveur…", "Server settings…"))
             .click();
         h.run();
         assert_eq!(h.state().actions, [NewSpaceAction::ServerSettings]);
+
+        h.state_mut().actions.clear();
+        h.get_by_label(crate::tr!("Annuler", "Cancel")).click();
+        h.run();
+        assert_eq!(h.state().actions, [NewSpaceAction::Cancel]);
+    }
+
+    #[test]
+    fn a_tick_is_an_ai_allowed() {
+        let keys: Vec<&str> = crate::setup::Ai::ALL.iter().map(|a| a.key()).collect();
+        let (first, second) = (keys[0], keys[1]);
+        // Nothing in the file: all allowed, all ticked.
+        assert!(keys.iter().all(|k| ai_ticked(&[], k)));
+        // Unticking one keeps all the others, instead of allowing it alone.
+        let without = tick_ai(&[], first, false).unwrap();
+        assert_eq!(without.len(), keys.len() - 1);
+        assert!(!ai_ticked(&without, first));
+        assert!(ai_ticked(&without, second));
+        // Ticking it again: all of them, written as an empty list as before.
+        assert_eq!(tick_ai(&without, first, true), Some(vec![]));
+        // Unticking the last one left: no AI.
+        let only = vec![first.to_string()];
+        assert_eq!(tick_ai(&only, first, false), None);
+    }
+
+    #[test]
+    fn the_rule_is_said_in_one_sentence() {
+        let ais = crate::setup::Ai::ALL;
+        assert_eq!(
+            allowed_summary(&[]),
+            crate::tr!("Toutes vos IA.", "All your AIs.")
+        );
+        let one = vec![ais[0].key().to_string()];
+        assert_eq!(
+            allowed_summary(&one),
+            crate::trf!("{} seulement.", "{} only.", ais[0].label())
+        );
+        let two = vec![ais[0].key().to_string(), ais[1].key().to_string()];
+        assert_eq!(
+            allowed_summary(&two),
+            crate::trf!(
+                "{} et {} seulement.",
+                "{} and {} only.",
+                ais[0].label(),
+                ais[1].label()
+            )
+        );
+        // All but one: said by the one left out.
+        let but_one = tick_ai(&[], ais[1].key(), false).unwrap();
+        assert_eq!(
+            allowed_summary(&but_one),
+            crate::trf!(
+                "Toutes vos IA sauf {}.",
+                "All your AIs except {}.",
+                ais[1].label()
+            )
+        );
     }
 
     #[test]
@@ -1692,7 +2186,7 @@ mod tests {
                         menu_title(ui, "Espaces", &t);
                         menu_item(ui, None, "Mon espace", true, &t);
                         submenu_row(ui, "Cet espace", |_| {});
-                        menu_item(ui, Some(Icon::Gear), "Réglages", false, &t);
+                        menu_item(ui, Some(Icon::Gear), "Paramètres", false, &t);
                     },
                 );
             },
@@ -1714,10 +2208,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{label} not painted: {found:?}"))
         };
         let row = of("Mon espace");
-        for label in ["Espaces", "Cet espace", "Réglages"] {
+        for label in ["Espaces", "Cet espace", "Paramètres"] {
             assert_eq!(of(label).2, row.2, "{label}: {found:?}");
         }
-        // « Réglages » starts after its icon.
+        // « Paramètres » starts after its icon.
         for label in ["Espaces", "Cet espace"] {
             assert!((of(label).1 - row.1).abs() < 0.5, "{label}: {found:?}");
         }

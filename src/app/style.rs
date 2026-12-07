@@ -65,6 +65,11 @@ pub fn quiet(ui: &mut egui::Ui, text: &str) -> egui::Response {
 
 /// One button of the given kind; greyed out when the `ui` is disabled.
 pub fn button(ui: &mut egui::Ui, kind: Kind, text: &str) -> egui::Response {
+    button_min(ui, kind, text, 0.0)
+}
+
+/// `button`, at least `min_width` wide: buttons of a column that line up whatever they say.
+pub fn button_min(ui: &mut egui::Ui, kind: Kind, text: &str, min_width: f32) -> egui::Response {
     let t = tone(ui.visuals().dark_mode);
     let enabled = ui.is_enabled();
     let font = match kind {
@@ -73,7 +78,7 @@ pub fn button(ui: &mut egui::Ui, kind: Kind, text: &str) -> egui::Response {
     };
     let g = ui.painter().layout_no_wrap(text.to_string(), font, t.text);
     let pad = if kind == Kind::Quiet { 10.0 } else { 14.0 };
-    let size = egui::vec2(g.size().x + 2.0 * pad, BUTTON_H);
+    let size = egui::vec2((g.size().x + 2.0 * pad).max(min_width), BUTTON_H);
     let sense = if enabled {
         egui::Sense::click()
     } else {

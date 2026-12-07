@@ -144,8 +144,11 @@ pub struct NotesApp {
     team_admin: Option<crate::team::AdminView>,
     /// The invitation just made, while its window is open (invite_ui.rs).
     invite_card: Option<invite_ui::InviteCard>,
-    /// The search for the local network's spaces, while the spaces menu is open (lan_ui.rs).
+    /// The search for the local network's spaces, while « Rejoindre un espace » is open
+    /// (lan_ui.rs).
     lan: Option<lan_ui::LanSearch>,
+    /// « Nouvel espace… » or « Rejoindre un espace… », while its window is open.
+    space_dialog: Option<spaces_ui::SpaceDialog>,
     /// The team space's server, while the app runs it (host_ui.rs).
     server: Option<crate::team::Server>,
     tabs: Vec<Tab>,
@@ -318,6 +321,7 @@ impl NotesApp {
             team_admin: None,
             invite_card: None,
             lan: None,
+            space_dialog: None,
             server: None,
             tabs: vec![],
             active_tab: 0,
@@ -2156,6 +2160,7 @@ impl eframe::App for NotesApp {
         self.launch_settings_window(&ctx);
         self.page_versions_window(&ctx);
         self.team_admin_window(&ctx);
+        self.space_dialog_window(&ctx);
         self.invite_card_window(&ctx);
         self.lan_tick();
         let had_actions = !actions.is_empty();

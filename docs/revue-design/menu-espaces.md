@@ -245,3 +245,39 @@ Total : 2 P1, 10 P2, 7 P3.
   design » d'Orchestra en tiennent lieu.
 - Copie de test arrêtée après les captures ; données de test dans un dossier temporaire.
   Aucun espace n'a été créé, retiré ni rejoint.
+
+## Suite donnée (07/12/2026)
+
+Option B appliquée (les 2 P1 et les 10 P2), faute de réponse à la question posée, avec
+quelques P3 voisins. Captures « après » : [menu](apres/espaces-menu.png), [nouvel espace
+partagé](apres/espaces-nouvel-espace.png), [rejoindre un espace](apres/espaces-rejoindre.png),
+[« Cet espace »](apres/espaces-cet-espace.png).
+
+- **F1** Une case cochée est une IA permise : tout est coché quand tout l'est (`allowed_ai`
+  reste vide dans le fichier), décocher une IA n'interdit qu'elle, décocher la dernière passe
+  à « Aucune IA ». Une phrase résume la règle (« Toutes vos IA sauf Codex. »).
+- **F2** Choisir « Partagé » affiche une phrase simple en encre normale avec un point
+  orange ; le bouton devient « Créer et partager ».
+- **F3** Boutons de l'app (`style::button`) : principal quand prêt, grisé sinon.
+- **F4, F9, F12** Le menu garde la liste, puis « Nouvel espace… », « Rejoindre un
+  espace… », « Cet espace », « Paramètres ». Créer et rejoindre ont chacun leur petite
+  fenêtre, vide à chaque ouverture ; la recherche « Sur ce réseau » ne tourne que dans
+  « Rejoindre un espace », sous un vrai titre de groupe.
+- **F5** « Partagé » et le rappel en haut des pages sont en encre seconde, avec l'icône des
+  personnes.
+- **F6, F19** Champs nommés (libellé au-dessus, relié pour le lecteur d'écran) ; les lignes
+  du menu (`menu_item`) et des espaces (« Mon espace, Privé, ouvert ») ont un nom.
+- **F7** « Réglages » devient « Paramètres » dans le menu, l'infobulle de l'export et
+  « Paramètres du serveur… ». Les « Réglages › IA » d'autres écrans restent à reprendre.
+- **F8** « Confirmer : retirer cet espace » s'éteint après 4 s ; une ligne dit que les
+  fichiers restent sur l'ordinateur.
+- **F10** « IA de l'espace seulement » n'est proposé que pour un espace d'équipe (ou s'il
+  est déjà choisi).
+- **F11, F14, F16, F17** Note des IA non justifiée ; nom entier de l'espace dans
+  l'infobulle ; « Relié au serveur de l'équipe » (adresse et erreur en infobulle) ; plus de
+  « (s) » dans les refus et l'export.
+- **F15** « Administrer l'espace » prend les jetons de DESIGN.md : cadre et titre des
+  fenêtres de l'app, titres de section, listes déroulantes de l'app, champs de l'app, boutons
+  `style`, clé d'un membre en infobulle, « Claude Code » au lieu de `claude-code`,
+  « Enregistrer » au lieu de « ✓ ».
+- Restent : **F13** (sans objet dans la nouvelle fenêtre), **F18** (espaces dans ⌘K).
