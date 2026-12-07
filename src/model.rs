@@ -1107,6 +1107,9 @@ pub struct InboxMsg {
     /// answer by itself, its recommendation first. The person picks one or writes their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// Sent to the person through the messaging bot (messaging.rs): never sent twice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sent_to_bot: bool,
 }
 
 pub const TRIAGE_RUNNING: &str = "en_cours";

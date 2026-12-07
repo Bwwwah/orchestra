@@ -6,6 +6,7 @@
 //! never to workspace.json. The calls go through `curl`, everything handed over on its
 //! standard input: the token (part of Telegram's address) never shows on a command line.
 
+use crate::model::InboxMsg;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::process::Stdio;
@@ -46,12 +47,99 @@ pub struct MessagingSettings {
     pub on: bool,
     #[serde(default)]
     pub service: Service,
+    /// Where the bot writes: a Telegram chat id, or a Discord channel id (see `chat_shape`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chat: String,
+    /// When the person last switched the bot on (ms): only the messages that came to the
+    /// inbox since are sent, never its history.
+    #[serde(default, skip_serializing_if = "crate::model::is_zero")]
+    pub since: u64,
 }
 
 impl MessagingSettings {
-    /// Whether Orchestra may go through the bot: switched on, and its token still kept.
+    /// Whether Orchestra may go through the bot: switched on, its token still kept, and
+    /// somewhere to write.
     pub fn active(&self) -> bool {
-        self.on && has_token(self.service)
+        self.on && has_token(self.service) && chat_shape(self.service, &self.chat).is_ok()
+    }
+}
+
+/// The inbox messages to send through the bot: the AIs' questions that wait for the person
+/// and the ends of sessions, come since the bot was switched on (`since`), not read yet in
+/// Orchestra, and never sent before. Oldest first.
+pub fn to_send(inbox: &[InboxMsg], since: u64) -> Vec<&InboxMsg> {
+    inbox
+        .iter()
+        .filter(|m| m.at >= since && !m.read && !m.sent_to_bot)
+        .filter(|m| m.waits_for_person() || m.kind == "fin")
+        .collect()
+}
+
+/// What the bot writes for `m`, in plain text (`project`: its project's title, if any),
+/// cut to what both services take in one message.
+pub fn message_text(m: &InboxMsg, project: &str) -> String {
+    let head = if m.kind == "question" {
+        crate::tr!("❓ Question d'une IA", "❓ Question from an AI")
+    } else {
+        crate::tr!("✅ Session terminée", "✅ Session finished")
+    };
+    let mut out = head.to_string();
+    if !project.trim().is_empty() {
+        out.push_str(" · ");
+        out.push_str(project.trim());
+    }
+    let (body, _) = crate::model::split_analysis(&m.text);
+    for part in [m.title.trim(), body.trim()] {
+        if !part.is_empty() {
+            out.push_str("\n\n");
+            out.push_str(part);
+        }
+    }
+    if m.kind == "question" {
+        out.push_str("\n\n");
+        out.push_str(crate::tr!(
+            "Répondez dans la boîte de réception d'Orchestra.",
+            "Answer in Orchestra's inbox."
+        ));
+    }
+    cut(&out, MAX_CHARS)
+}
+
+/// Discord takes 2,000 characters in a message, Telegram 4,096.
+const MAX_CHARS: usize = 1900;
+
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max - 1).collect();
+    out.push('…');
+    out
+}
+
+/// Whether `chat` names where the bot writes: a Telegram chat id (digits, `-` first for a
+/// group), or a Discord channel id (digits). The trimmed id, or why not.
+pub fn chat_shape(service: Service, chat: &str) -> Result<String, String> {
+    let chat = chat.trim();
+    let digits = |s: &str| !s.is_empty() && s.len() <= 20 && s.chars().all(|c| c.is_ascii_digit());
+    let ok = match service {
+        Service::Telegram => digits(chat.strip_prefix('-').unwrap_or(chat)),
+        Service::Discord => chat.len() >= 15 && digits(chat),
+    };
+    if ok {
+        Ok(chat.to_string())
+    } else {
+        Err(match service {
+            Service::Telegram => crate::tr!(
+                "Ce n'est pas un identifiant de conversation Telegram : des chiffres, comme 123456789.",
+                "This isn't a Telegram chat id: digits, like 123456789."
+            ),
+            Service::Discord => crate::tr!(
+                "Ce n'est pas un identifiant de salon Discord : une longue suite de chiffres.",
+                "This isn't a Discord channel id: a long string of digits."
+            ),
+        }
+        .to_string())
     }
 }
 
@@ -175,6 +263,93 @@ fn without(text: &str, token: &str) -> String {
     }
 }
 
+/// The `curl` config that has the bot of `token` write `text` in `chat` (checked by
+/// `chat_shape`). The text goes in a JSON body, as plain text: no Telegram markup, and no
+/// Discord mention (`@everyone`…) pings anyone.
+fn send_config(service: Service, token: &str, chat: &str, text: &str) -> String {
+    let (url, auth, body) = match service {
+        Service::Telegram => (
+            format!("https://api.telegram.org/bot{token}/sendMessage"),
+            None,
+            serde_json::json!({ "chat_id": chat, "text": text }),
+        ),
+        Service::Discord => (
+            format!("https://discord.com/api/v10/channels/{chat}/messages"),
+            Some(format!("Authorization: Bot {token}")),
+            serde_json::json!({ "content": text, "allowed_mentions": { "parse": [] } }),
+        ),
+    };
+    let mut c = format!("url = {}\n", quoted(&url));
+    if let Some(auth) = auth {
+        c.push_str(&format!("header = {}\n", quoted(&auth)));
+    }
+    c.push_str(&format!(
+        "header = {}\n",
+        quoted("Content-Type: application/json")
+    ));
+    // serde_json writes no raw line break: the body stays on its line.
+    c.push_str(&format!("data-raw = {}\n", quoted(&body.to_string())));
+    c
+}
+
+/// Whether `service` took the message (HTTP `status`, `body`), or why not.
+fn sent(service: Service, status: u16, body: &str) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let ok = match service {
+        Service::Telegram => v["ok"] == true,
+        Service::Discord => (200..300).contains(&status),
+    };
+    if ok {
+        return Ok(());
+    }
+    if status == 401 {
+        return Err(crate::trf!(
+            "{} refuse ce jeton : vérifiez-le ou créez-en un nouveau.",
+            "{} refuses this token: check it or make a new one.",
+            service.label()
+        ));
+    }
+    let said = match service {
+        Service::Telegram => v["description"].as_str(),
+        Service::Discord => v["message"].as_str(),
+    }
+    .unwrap_or("")
+    .chars()
+    .take(200)
+    .collect::<String>();
+    Err(match (service, status) {
+        (Service::Telegram, 400 | 403) => crate::trf!(
+            "Telegram ne peut pas écrire dans cette conversation : écrivez d'abord à votre bot, puis vérifiez l'identifiant ({}).",
+            "Telegram can't write in this chat: write to your bot first, then check the id ({}).",
+            said
+        ),
+        (Service::Discord, 403 | 404) => crate::trf!(
+            "Discord ne laisse pas le bot écrire dans ce salon : invitez-le sur le serveur avec le droit d'envoyer des messages, puis vérifiez l'identifiant ({}).",
+            "Discord doesn't let the bot write in this channel: invite it to the server with the right to send messages, then check the id ({}).",
+            said
+        ),
+        _ => crate::trf!(
+            "Réponse inattendue de {} (erreur {}).",
+            "Unexpected answer from {} (error {}).",
+            service.label(),
+            status
+        ),
+    })
+}
+
+/// Have the bot of `service` write `text` in `chat`. Runs `curl` and waits for it (up to
+/// 20 s): call it off the UI thread.
+pub fn send(service: Service, chat: &str, text: &str) -> Result<(), String> {
+    let token = token(service);
+    if token.is_empty() {
+        return Err(crate::tr!("Aucun jeton enregistré.", "No token saved.").into());
+    }
+    token_shape(service, &token)?;
+    let chat = chat_shape(service, chat)?;
+    let (status, body) = run_curl(service, &token, &send_config(service, &token, &chat, text))?;
+    sent(service, status, &body).map_err(|e| without(&e, &token))
+}
+
 /// Ask `service` who the bot of the kept token is: its name (« @orchestra_bot »), or why not.
 /// Runs `curl` and waits for it (up to 20 s): call it off the UI thread.
 pub fn check(service: Service) -> Result<String, String> {
@@ -183,6 +358,13 @@ pub fn check(service: Service) -> Result<String, String> {
         return Err(crate::tr!("Aucun jeton enregistré.", "No token saved.").into());
     }
     token_shape(service, &token)?;
+    let (status, body) = run_curl(service, &token, &whoami_config(service, &token))?;
+    bot_name(service, status, &body).map_err(|e| without(&e, &token))
+}
+
+/// Run `curl` with `config` on its standard input: the HTTP status and the body, or why
+/// it couldn't reach `service` (never showing `token`).
+fn run_curl(service: Service, token: &str, config: &str) -> Result<(u16, String), String> {
     let path = crate::sync::shell_path();
     let curl = crate::sync::which("curl", &path)
         .ok_or(crate::tr!("« curl » introuvable.", "« curl » not found."))?;
@@ -199,7 +381,7 @@ pub fn check(service: Service) -> Result<String, String> {
         .spawn()
         .map_err(|e| e.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(whoami_config(service, &token).as_bytes());
+        let _ = stdin.write_all(config.as_bytes());
     }
     let o = child.wait_with_output().map_err(|e| e.to_string())?;
     let out = String::from_utf8_lossy(&o.stdout);
@@ -217,11 +399,11 @@ pub fn check(service: Service) -> Result<String, String> {
                 service.label(),
                 said.trim()
             ),
-            &token,
+            token,
         ));
     }
     let (body, code) = out.rsplit_once('\n').unwrap_or(("", &out));
-    bot_name(service, code.trim().parse().unwrap_or(0), body).map_err(|e| without(&e, &token))
+    Ok((code.trim().parse().unwrap_or(0), body.to_string()))
 }
 
 #[cfg(test)]
@@ -293,6 +475,142 @@ mod tests {
     fn an_error_never_shows_the_token() {
         let e = format!("could not reach https://api.telegram.org/bot{TELEGRAM}/getMe");
         assert!(!without(&e, TELEGRAM).contains(TELEGRAM));
+    }
+
+    fn msg(id: &str, kind: &str, at: u64) -> InboxMsg {
+        InboxMsg {
+            id: id.into(),
+            kind: kind.into(),
+            at,
+            title: format!("titre {id}"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_new_questions_and_ends_of_sessions_are_sent() {
+        let mut answered = msg("answered", "question", 20);
+        answered.answer = "oui".into();
+        let mut sorting = msg("sorting", "question", 20);
+        sorting.triage = crate::model::TRIAGE_RUNNING.into();
+        let mut read = msg("read", "fin", 20);
+        read.read = true;
+        let mut sent = msg("sent", "question", 20);
+        sent.sent_to_bot = true;
+        let inbox = vec![
+            msg("old", "question", 5),
+            msg("q", "question", 10),
+            msg("report", "rapport", 20),
+            msg("error", "erreur", 20),
+            answered,
+            sorting,
+            read,
+            sent,
+            msg("end", "fin", 30),
+        ];
+        let ids: Vec<&str> = to_send(&inbox, 10).iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["q", "end"]);
+    }
+
+    #[test]
+    fn the_message_says_what_and_where_in_plain_text() {
+        let mut q = msg("q", "question", 1);
+        q.title = "Quelle base de données ?".into();
+        q.text = format!(
+            "SQLite ou Postgres ?\n\n{} rien trouvé.",
+            crate::model::ANALYSIS_MARK
+        );
+        let t = message_text(&q, "Orchestra");
+        assert!(t.contains("Orchestra"), "{t}");
+        assert!(t.contains("Quelle base de données ?"), "{t}");
+        assert!(t.contains("SQLite ou Postgres ?"), "{t}");
+        // The responder's analysis stays in Orchestra.
+        assert!(!t.contains("rien trouvé"), "{t}");
+        let mut end = msg("end", "fin", 1);
+        end.text = "x".repeat(5000);
+        let t = message_text(&end, "");
+        assert!(t.chars().count() <= MAX_CHARS, "{}", t.chars().count());
+        assert!(t.ends_with('…'));
+    }
+
+    #[test]
+    fn only_a_chat_id_is_taken() {
+        assert_eq!(
+            chat_shape(Service::Telegram, " 123456789 ").unwrap(),
+            "123456789"
+        );
+        assert!(chat_shape(Service::Telegram, "-1001234567890").is_ok());
+        assert!(chat_shape(Service::Discord, "1098765432109876543").is_ok());
+        for bad in [
+            "",
+            "-",
+            "@moi",
+            "12/../getMe",
+            "123 456",
+            "12\"",
+            "1\n2",
+            "123456",
+        ] {
+            assert!(chat_shape(Service::Discord, bad).is_err(), "{bad:?}");
+        }
+        for bad in ["", "-", "@moi", "12/../getMe", "123 456", "12\"", "1\n2"] {
+            assert!(chat_shape(Service::Telegram, bad).is_err(), "{bad:?}");
+        }
+        let s = MessagingSettings {
+            on: true,
+            ..Default::default()
+        };
+        // Nowhere to write: never active, token or not.
+        assert!(!s.active());
+    }
+
+    #[test]
+    fn a_message_goes_as_plain_json_to_the_chat() {
+        let text = "Ligne 1\nLigne \"2\" \\ @everyone";
+        let c = send_config(Service::Telegram, TELEGRAM, "42", text);
+        assert!(c.starts_with(&format!(
+            "url = \"https://api.telegram.org/bot{TELEGRAM}/sendMessage\"\n"
+        )));
+        // One line per option: the text can't add one.
+        assert_eq!(c.lines().count(), 3, "{c}");
+        let data = c.lines().find(|l| l.starts_with("data-raw = ")).unwrap();
+        // curl unescapes \\ and \" inside quotes: what reaches Telegram is the JSON.
+        let body = data["data-raw = \"".len()..data.len() - 1]
+            .replace("\\\\", "\u{1}")
+            .replace("\\\"", "\"")
+            .replace('\u{1}', "\\");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["text"], text);
+        assert_eq!(v["chat_id"], "42");
+        assert!(v.get("parse_mode").is_none());
+        let c = send_config(Service::Discord, DISCORD, "1098765432109876543", text);
+        assert!(c.starts_with(
+            "url = \"https://discord.com/api/v10/channels/1098765432109876543/messages\"\n"
+        ));
+        assert!(c.contains(&format!("header = \"Authorization: Bot {DISCORD}\"")));
+        assert!(c.contains(r#"\"allowed_mentions\":{\"parse\":[]}"#), "{c}");
+        assert_eq!(c.lines().count(), 4, "{c}");
+    }
+
+    #[test]
+    fn a_refused_send_says_why() {
+        assert!(sent(Service::Telegram, 200, r#"{"ok":true,"result":{}}"#).is_ok());
+        assert!(sent(Service::Discord, 200, r#"{"id":"1"}"#).is_ok());
+        let e = sent(
+            Service::Telegram,
+            403,
+            r#"{"ok":false,"description":"Forbidden: bot can't initiate conversation with a user"}"#,
+        )
+        .unwrap_err();
+        assert!(e.contains("initiate"), "{e}");
+        let e = sent(Service::Discord, 403, r#"{"message":"Missing Access"}"#).unwrap_err();
+        assert!(e.contains("Missing Access"), "{e}");
+        assert!(
+            sent(Service::Discord, 401, "{}")
+                .unwrap_err()
+                .contains("Discord")
+        );
+        assert!(sent(Service::Telegram, 500, "<html>").is_err());
     }
 
     #[test]

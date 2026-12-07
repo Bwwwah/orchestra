@@ -1977,6 +1977,7 @@ impl eframe::App for NotesApp {
             self.applied_theme = Some(pref);
         }
         self.poll_file();
+        self.messaging_tick();
         if let Some(w) = &self.watcher {
             self.agents.refresh(&self.ws, w.sessions());
         }
@@ -2298,6 +2299,7 @@ impl NotesApp {
     fn conductor_tick(&mut self, ctx: &egui::Context) {
         self.poll_file();
         self.orch_tick(ctx, false);
+        self.messaging_tick();
         self.history_tick();
         if let Some(t) = self.dirty_since
             && t.elapsed() > Duration::from_millis(400)
