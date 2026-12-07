@@ -132,7 +132,7 @@ pub struct NotesApp {
     /// The scopes of Settings › AI › Skills whose whole list is shown.
     skills_all: std::collections::HashSet<String>,
     /// Settings › AI › Skills: adding a skill from a GitHub address.
-    skill_add: settings::SkillAdd,
+    skill_add: skills_ui::SkillAdd,
     /// Settings › Messaging: the bot token being typed and the last connection check.
     bot_check: messaging_ui::BotCheck,
     ctx: egui::Context,
@@ -151,8 +151,11 @@ pub struct NotesApp {
     team_admin: Option<crate::team::AdminView>,
     /// The invitation just made, while its window is open (invite_ui.rs).
     invite_card: Option<invite_ui::InviteCard>,
-    /// The search for the local network's spaces, while the spaces menu is open (lan_ui.rs).
+    /// The search for the local network's spaces, while « Rejoindre un espace » is open
+    /// (lan_ui.rs).
     lan: Option<lan_ui::LanSearch>,
+    /// « Nouvel espace… » or « Rejoindre un espace… », while its window is open.
+    space_dialog: Option<spaces_ui::SpaceDialog>,
     /// The team space's server, while the app runs it (host_ui.rs).
     server: Option<crate::team::Server>,
     tabs: Vec<Tab>,
@@ -333,6 +336,7 @@ impl NotesApp {
             team_admin: None,
             invite_card: None,
             lan: None,
+            space_dialog: None,
             server: None,
             tabs: vec![],
             active_tab: 0,
@@ -1578,7 +1582,9 @@ impl NotesApp {
                                         self.said.push(m);
                                     }
                                 });
-                            ui.add_space(16.0);
+                            // Without tabs, the page's blocks follow; the first one brings
+                            // its own space above (`SECTION_PAD`): the page's 12 px rhythm.
+                            ui.add_space(if cx.tabs { 16.0 } else { 0.0 });
                         }
                         if let Some(src) = page.source.clone() {
                             egui::Frame::new()
@@ -2176,6 +2182,7 @@ impl eframe::App for NotesApp {
         self.launch_settings_window(&ctx);
         self.page_versions_window(&ctx);
         self.team_admin_window(&ctx);
+        self.space_dialog_window(&ctx);
         self.invite_card_window(&ctx);
         self.lan_tick();
         let had_actions = !actions.is_empty();
@@ -3749,6 +3756,7 @@ mod search;
 mod settings;
 mod side;
 mod side_chat;
+mod skills_ui;
 mod slash;
 mod spaces_ui;
 mod style;

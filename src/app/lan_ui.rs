@@ -1,4 +1,4 @@
-//! « Sur ce réseau », under « Rejoindre » in the spaces menu: the spaces the other computers
+//! « Sur ce réseau », under the link in « Rejoindre un espace »: the spaces the other computers
 //! announce on the local network (discovery.rs). An announcement holds neither a code nor an
 //! invitation, so clicking a space says what to ask its owner for.
 
@@ -11,7 +11,7 @@ const LOOKING: Duration = Duration::from_secs(4);
 /// The list's height before it scrolls.
 const LIST_HEIGHT: f32 = 190.0;
 
-/// The search under way, while the spaces menu is open.
+/// The search under way, while « Rejoindre un espace » is open.
 pub(super) struct LanSearch {
     /// Err: the search couldn't start, and why.
     browser: Result<Browser, String>,
@@ -79,9 +79,11 @@ fn lan_list(
                 ui.label(RichText::new(text).size(11.5).color(t.tertiary));
             });
     };
-    small(
-        ui,
-        crate::tr!("Sur ce réseau", "On this network").to_string(),
+    // A group's title, set apart from what it holds.
+    ui.label(
+        RichText::new(crate::tr!("Sur ce réseau", "On this network"))
+            .font(semibold(13.0))
+            .color(t.secondary),
     );
     if spaces.is_empty() {
         let text = match empty {
@@ -130,7 +132,7 @@ fn lan_list(
 }
 
 impl NotesApp {
-    /// The section, drawn in the spaces menu: the search starts with it.
+    /// The section, drawn in « Rejoindre un espace »: the search starts with it.
     pub(super) fn lan_section(&mut self, ui: &mut egui::Ui, t: &Tone) {
         // The tests of the window open the menu too: nothing of theirs goes on the network.
         if cfg!(test) {
@@ -165,7 +167,7 @@ impl NotesApp {
         lan_list(ui, &spaces, empty, &mut search.open, t);
     }
 
-    /// At the end of each frame: the search stops once the menu is no longer drawn.
+    /// At the end of each frame: the search stops once the window is no longer drawn.
     pub(super) fn lan_tick(&mut self) {
         if let Some(search) = &mut self.lan
             && !std::mem::take(&mut search.shown)
@@ -182,8 +184,15 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     fn list(spaces: Vec<Found>, empty: Empty<'static>) -> Harness<'static, Option<String>> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // The title's semibold is drawn once the app's fonts are in.
+        let draw = std::sync::Arc::new(AtomicBool::new(false));
+        let drawn = draw.clone();
         let mut h = Harness::builder().with_size([300.0, 400.0]).build_ui_state(
             move |ui, open: &mut Option<String>| {
+                if !drawn.load(Ordering::Relaxed) {
+                    return;
+                }
                 let t = tone(ui.visuals().dark_mode);
                 let empty = match &empty {
                     Empty::Looking => Empty::Looking,
@@ -194,6 +203,9 @@ mod tests {
             },
             None,
         );
+        setup_fonts(&h.ctx);
+        h.run();
+        draw.store(true, Ordering::Relaxed);
         h.run();
         h
     }

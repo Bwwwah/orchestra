@@ -768,16 +768,10 @@ pub(in crate::app) fn question_list(
                 ui.label(RichText::new(p).size(12.0).color(t.secondary));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Delete: the app removes the message after the frame (`take_removed_question`).
-                let x = super::icons::delete_cross(
-                    ui,
-                    22.0,
-                    t.tertiary,
-                    t.text,
-                    t.selected,
-                    crate::tr!("Supprimer cette question", "Delete this question"),
-                );
-                if x.clicked() {
+                // Delete: an AI may be waiting for this answer, so a second click, on a red
+                // « Supprimer ? », confirms within a few seconds. The app removes the message
+                // after the frame (`take_removed_question`).
+                if delete_question_button(ui, &m.id, t) {
                     ui.data_mut(|d| d.insert_temp(removed_question_id(), m.id.clone()));
                 }
                 ui.label(
@@ -810,6 +804,48 @@ pub(in crate::app) fn question_list(
         }
     }
     out
+}
+
+/// How long the red « Supprimer ? » waits for its confirming click (seconds).
+const DELETE_ARMED_SECS: f64 = 4.0;
+
+/// The ✕ of a question, in a right-to-left layout. A first click turns it into a red
+/// « Supprimer ? » for `DELETE_ARMED_SECS`; true when that one is clicked.
+fn delete_question_button(ui: &mut egui::Ui, id: &str, t: &Tone) -> bool {
+    let key = egui::Id::unique(("question-delete-armed", id));
+    let now = ui.input(|i| i.time);
+    let armed = ui
+        .data(|d| d.get_temp::<f64>(key))
+        .filter(|at| now - at < DELETE_ARMED_SECS);
+    if armed.is_some() {
+        // In red: it can't be undone.
+        let sure = crate::tr!("Supprimer ?", "Delete?");
+        let r = super::projects::chip(ui, sure, super::style::RED, egui::Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, sure));
+        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::tr!(
+            "Cliquer encore pour supprimer la question : l'IA qui l'a posée ne recevra pas de réponse.",
+            "Click again to delete the question: the AI that asked it won't get an answer."
+        ));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(DELETE_ARMED_SECS));
+        if r.clicked() {
+            ui.data_mut(|d| d.remove_temp::<f64>(key));
+            return true;
+        }
+        return false;
+    }
+    let x = super::icons::delete_cross(
+        ui,
+        22.0,
+        t.tertiary,
+        t.text,
+        t.selected,
+        crate::tr!("Supprimer cette question", "Delete this question"),
+    );
+    if x.clicked() {
+        ui.data_mut(|d| d.insert_temp(key, now));
+    }
+    false
 }
 
 fn removed_question_id() -> egui::Id {
@@ -1168,8 +1204,12 @@ pub(super) fn answer_box(
             let mut send = false;
             ui.horizontal(|ui| {
                 let ok = pick.is_some() || !draft.trim().is_empty();
+                // The main button: an AI waits for this answer.
                 send = ui
-                    .add_enabled(ok, egui::Button::new(crate::tr!("Répondre", "Answer")))
+                    .add_enabled_ui(ok, |ui| {
+                        super::style::primary(ui, crate::tr!("Répondre", "Answer"))
+                    })
+                    .inner
                     .clicked()
                     || (ok && send_key);
                 if editing
