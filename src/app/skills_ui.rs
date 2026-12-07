@@ -577,6 +577,56 @@ fn scan_color(r: &crate::skills::scan::Report) -> Color32 {
     }
 }
 
+/// A scan's verdict in one word, for its badge, with its color: « sûr », « à vérifier », or
+/// « bloqué » for a danger (switched on only once the person confirms).
+fn scan_badge_label(r: &crate::skills::scan::Report) -> (&'static str, Color32) {
+    use crate::skills::scan::Verdict;
+    let word = match r.verdict() {
+        Verdict::Clean => crate::tr!("sûr", "safe"),
+        Verdict::Review => crate::tr!("à vérifier", "to check"),
+        Verdict::Danger => crate::tr!("bloqué", "blocked"),
+    };
+    (word, scan_color(r))
+}
+
+/// What a scan's badge says on hover: its verdict, what it means for switching the skill on,
+/// then what it found, one line each.
+fn scan_badge_hover(r: &crate::skills::scan::Report) -> String {
+    use crate::skills::scan::Verdict;
+    let meaning = match r.verdict() {
+        Verdict::Clean => crate::tr!(
+            "Le scan de sécurité n'a rien trouvé de suspect dans ses fichiers.",
+            "The security scan found nothing suspicious in its files."
+        ),
+        Verdict::Review => crate::tr!(
+            "Le scan de sécurité a trouvé des points à vérifier : lisez-les avant de l'activer.",
+            "The security scan found points to check: read them before switching it on."
+        ),
+        Verdict::Danger => crate::tr!(
+            "Le scan de sécurité a trouvé un danger : il ne peut être activé qu'après votre confirmation.",
+            "The security scan found a danger: it can only be switched on once you confirm."
+        ),
+    };
+    let mut out = format!(
+        "{}\n{meaning}",
+        crate::trf!("Scan : {}", "Scan: {}", r.summary())
+    );
+    for (_, line) in scan_lines(r, 8) {
+        out.push('\n');
+        out.push_str(&line);
+    }
+    out
+}
+
+/// A scan's verdict as a badge (`scan_badge_label`), what it found on hover.
+fn scan_badge(ui: &mut egui::Ui, r: &crate::skills::scan::Report) -> egui::Response {
+    let (word, color) = scan_badge_label(r);
+    let resp = super::projects::chip(ui, word, color, egui::Sense::hover());
+    let name = crate::trf!("Scan de sécurité : {word}", "Security scan: {word}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+    resp.on_hover_text(scan_badge_hover(r))
+}
+
 /// What a scan found, one line each, the dangers first, cut after `max` with « et n autres »:
 /// (a danger, the line).
 fn scan_lines(r: &crate::skills::scan::Report, max: usize) -> Vec<(bool, String)> {
@@ -604,13 +654,10 @@ fn scan_lines(r: &crate::skills::scan::Report, max: usize) -> Vec<(bool, String)
     out
 }
 
-/// A skill to check before it is added, on one line: its files and their size, whether it can
-/// run anything, and the scan's verdict. Each part with its color (None: the secondary text),
-/// shown with « · » between them.
-fn preview_digest(
-    c: &crate::skills::preview::Contents,
-    scan: Option<&crate::skills::scan::Report>,
-) -> Vec<(String, Option<Color32>)> {
+/// A skill to check before it is added, on one line: its files and their size, and whether it
+/// can run anything (the scan's verdict is a badge by its name). Each part with its color
+/// (None: the secondary text), shown with « · » between them.
+fn preview_digest(c: &crate::skills::preview::Contents) -> Vec<(String, Option<Color32>)> {
     let mut out = vec![(
         crate::trf!(
             "{} fichier(s) · {}",
@@ -628,12 +675,6 @@ fn preview_digest(
             Some(super::style::ORANGE),
         )
     });
-    if let Some(r) = scan {
-        out.push((
-            crate::trf!("scan : {}", "scan: {}", r.summary()),
-            Some(scan_color(r)),
-        ));
-    }
     out
 }
 
@@ -2178,6 +2219,10 @@ impl NotesApp {
                 {
                     switch = Some((i, None, on));
                 }
+                if let Some(r) = &a.fetched.scan {
+                    ui.add_space(8.0);
+                    scan_badge(ui, r);
+                }
                 let small = |text: String, color: Color32| {
                     RichText::new(text).size(super::style::SMALL).color(color)
                 };
@@ -2701,6 +2746,9 @@ impl NotesApp {
                                 .color(t.tertiary),
                         )
                         .on_hover_text(s.fetched.url());
+                        if let Some(r) = &s.fetched.scan {
+                            scan_badge(ui, r);
+                        }
                     });
                     if let Some(line) = replaces_line(&s.fetched, &s.replaces) {
                         ui.add(small(line, t.secondary));
@@ -2751,11 +2799,11 @@ impl NotesApp {
                     }
                     let c = &s.contents;
                     let open = self.skill_add.details_open.contains(&i);
-                    // One line: its files, whether it runs anything and the scan's verdict;
-                    // the files, the commands and the findings only in its detail, on a click.
+                    // One line: its files and whether it runs anything; the files, the
+                    // commands and the findings only in its detail, on a click.
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        let parts = preview_digest(c, s.fetched.scan.as_ref());
+                        let parts = preview_digest(c);
                         for (k, (part, color)) in parts.into_iter().enumerate() {
                             if k > 0 {
                                 ui.label(
@@ -3558,12 +3606,11 @@ mod skills_tests {
         assert_eq!(super::size_label(3 * 1024 * 1024), "3.0 Mo");
     }
 
-    /// Before a skill is added, one line says what its detail holds: its files, whether it
-    /// runs anything, the scan's verdict.
+    /// Before a skill is added, one line says what its detail holds: its files and whether it
+    /// runs anything; the scan's verdict is its badge.
     #[test]
     fn a_skill_to_add_is_summed_up_on_one_line() {
         use crate::skills::preview::{Contents, File, Kind};
-        use crate::skills::scan::Report;
         let text = |parts: Vec<(String, Option<super::Color32>)>| {
             parts.into_iter().map(|(s, _)| s).collect::<Vec<_>>().join(" · ")
         };
@@ -3577,19 +3624,12 @@ mod skills_tests {
             bytes: 800,
             ..Default::default()
         };
-        let clean = Report {
-            rules: crate::skills::scan::RULES,
-            at: 0,
-            fingerprint: String::new(),
-            findings: vec![],
-            more: 0,
-        };
         assert_eq!(
-            text(super::preview_digest(&c, Some(&clean))),
-            "1 fichier(s) · 800 octets · ne lance rien · scan : rien de suspect"
+            text(super::preview_digest(&c)),
+            "1 fichier(s) · 800 octets · ne lance rien"
         );
         c.commands = vec!["git status".into()];
-        let parts = super::preview_digest(&c, None);
+        let parts = super::preview_digest(&c);
         assert_eq!(
             parts[1],
             (
@@ -3598,6 +3638,41 @@ mod skills_tests {
             )
         );
         assert_eq!(parts.len(), 2);
+    }
+
+    /// A scan's verdict is one word on the skill's line: sûr, à vérifier or bloqué, its color
+    /// and, on hover, what it means and what the scan found.
+    #[test]
+    fn the_scan_is_one_badge() {
+        use super::super::style::{GREEN, ORANGE, RED};
+        use crate::skills::scan::{Finding, Level, Report, Rule};
+        let finding = |level| Finding {
+            rule: Rule::Network,
+            level,
+            file: "scripts/a.sh".into(),
+            line: 5,
+            excerpt: "wget x".into(),
+        };
+        let mut r = Report {
+            rules: crate::skills::scan::RULES,
+            at: 0,
+            fingerprint: String::new(),
+            findings: vec![],
+            more: 0,
+        };
+        assert_eq!(super::scan_badge_label(&r), ("sûr", GREEN));
+        assert!(super::scan_badge_hover(&r).contains("rien trouvé de suspect"));
+        r.more = 1;
+        assert_eq!(super::scan_badge_label(&r), ("à vérifier", ORANGE));
+        r.more = 0;
+        r.findings = vec![finding(Level::Review)];
+        assert_eq!(super::scan_badge_label(&r), ("à vérifier", ORANGE));
+        r.findings.insert(0, finding(Level::Danger));
+        assert_eq!(super::scan_badge_label(&r), ("bloqué", RED));
+        let hover = super::scan_badge_hover(&r);
+        assert!(hover.starts_with("Scan : 1 danger, 1 point à vérifier\n"));
+        assert!(hover.contains("qu'après votre confirmation"));
+        assert!(hover.contains("scripts/a.sh:5"));
     }
 
     /// The scan's findings, one line each with where they are, cut with « et n autres ».
