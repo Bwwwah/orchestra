@@ -28,7 +28,12 @@ enum View {
 const INBOX_BADGE_DELAY: Duration = Duration::from_secs(3);
 
 fn inbox_badges_visible(view: View, elapsed: Duration) -> bool {
-    view != View::Inbox || elapsed < INBOX_BADGE_DELAY
+    view != View::Inbox || !inbox_seen(elapsed)
+}
+
+/// Long enough in the inbox for its messages to count as seen.
+fn inbox_seen(elapsed: Duration) -> bool {
+    elapsed >= INBOX_BADGE_DELAY
 }
 
 enum Action {
@@ -128,6 +133,8 @@ pub struct NotesApp {
     skills_all: std::collections::HashSet<String>,
     /// Settings › AI › Skills: adding a skill from a GitHub address.
     skill_add: settings::SkillAdd,
+    /// Settings › Messaging: the bot token being typed and the last connection check.
+    bot_check: messaging_ui::BotCheck,
     ctx: egui::Context,
     live: Option<crate::live::Live>,
     peers: std::collections::BTreeMap<String, live_ui::Peer>,
@@ -233,7 +240,14 @@ impl NotesApp {
         let elapsed = self
             .inbox_entered_at
             .map_or(Duration::ZERO, |entered| entered.elapsed());
-        inbox_badges_visible(self.view, elapsed)
+        // Left the inbox during this frame: its messages are read at the next one, so the
+        // badge doesn't come back meanwhile.
+        let view = if self.inbox_entered_at.is_some() {
+            View::Inbox
+        } else {
+            self.view
+        };
+        inbox_badges_visible(view, elapsed)
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<String>) -> Self {
@@ -306,6 +320,7 @@ impl NotesApp {
             skills_seen: None,
             skills_all: Default::default(),
             skill_add: Default::default(),
+            bot_check: Default::default(),
             ctx: cc.egui_ctx.clone(),
             live: None,
             peers: Default::default(),
@@ -438,6 +453,7 @@ impl NotesApp {
                     app.demo_calibration();
                 }
                 "collab" => app.settings_tab = Some(SettingsTab::Collab),
+                "messaging" => app.settings_tab = Some(SettingsTab::Messaging),
                 "projects" => app.view = View::Projects,
                 "orchestra" => app.view = View::Orchestra,
                 "inbox" => app.view = View::Inbox,
@@ -1947,8 +1963,13 @@ impl eframe::App for NotesApp {
             if !remaining.is_zero() {
                 ctx.request_repaint_after(remaining);
             }
-        } else {
-            self.inbox_entered_at = None;
+        } else if let Some(entered) = self.inbox_entered_at.take() {
+            // Its badges were hidden as seen: on leaving, those messages are read for good,
+            // or the badge would come back elsewhere. Not while still in the inbox, where
+            // the « Non lus » filter would empty under the person's eyes.
+            if inbox_seen(entered.elapsed()) && self.ws.mark_inbox_seen() > 0 {
+                self.dirty_since.get_or_insert_with(Instant::now);
+            }
         }
         let pref = self.theme_preference();
         if self.applied_theme != Some(pref) {
@@ -1956,6 +1977,7 @@ impl eframe::App for NotesApp {
             self.applied_theme = Some(pref);
         }
         self.poll_file();
+        self.messaging_tick();
         if let Some(w) = &self.watcher {
             self.agents.refresh(&self.ws, w.sessions());
         }
@@ -2277,6 +2299,7 @@ impl NotesApp {
     fn conductor_tick(&mut self, ctx: &egui::Context) {
         self.poll_file();
         self.orch_tick(ctx, false);
+        self.messaging_tick();
         self.history_tick();
         if let Some(t) = self.dirty_since
             && t.elapsed() > Duration::from_millis(400)
@@ -3714,6 +3737,7 @@ mod invite_ui;
 mod lan_ui;
 mod live_ui;
 mod members_ui;
+mod messaging_ui;
 mod my_tasks;
 mod notices;
 mod orch_ui;
@@ -4295,6 +4319,9 @@ mod tests {
             View::Home,
             Duration::from_secs(10)
         ));
+        // Left before: nothing is read; after: the hidden badges stay hidden.
+        assert!(!inbox_seen(Duration::from_millis(2999)));
+        assert!(inbox_seen(Duration::from_secs(3)));
     }
 
     /// A background task that panics while holding its slot: the window still reads it.

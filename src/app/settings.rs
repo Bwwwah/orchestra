@@ -23,6 +23,7 @@ pub enum SettingsTab {
     ImportExport,
     Ai,
     Collab,
+    Messaging,
 }
 
 impl SettingsTab {
@@ -35,6 +36,14 @@ impl SettingsTab {
             SettingsTab::ImportExport => crate::tr!("Importer et exporter", "Import and export"),
             SettingsTab::Ai => crate::tr!("IA (MCP)", "AI (MCP)"),
             SettingsTab::Collab => crate::tr!("Collaboration", "Collaboration"),
+            SettingsTab::Messaging => crate::tr!("Messagerie", "Messaging"),
+        }
+    }
+    /// Other words the settings search finds the tab by.
+    fn words(self) -> &'static str {
+        match self {
+            SettingsTab::Messaging => "telegram discord bot",
+            _ => "",
         }
     }
     fn icon(self) -> Icon {
@@ -46,6 +55,7 @@ impl SettingsTab {
             SettingsTab::ImportExport => Icon::Download,
             SettingsTab::Ai => Icon::Sparkle,
             SettingsTab::Collab => Icon::People,
+            SettingsTab::Messaging => Icon::Callout,
         }
     }
 }
@@ -66,7 +76,7 @@ fn groups() -> [(&'static str, &'static [SettingsTab]); 3] {
         ),
         (
             crate::tr!("Fonctionnalités", "Features"),
-            &[SettingsTab::Ai, SettingsTab::Collab],
+            &[SettingsTab::Ai, SettingsTab::Collab, SettingsTab::Messaging],
         ),
     ]
 }
@@ -110,7 +120,7 @@ pub(super) fn look(dark: bool) -> Look {
 // ---------------------------------------------------------------- widgets
 
 /// Title and subtitle at the top of a settings page.
-fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str, t: &Tone) {
+pub(super) fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str, t: &Tone) {
     ui.add_space(40.0);
     ui.label(
         RichText::new(title)
@@ -2129,6 +2139,7 @@ impl NotesApp {
                                     q.is_empty()
                                         || x.label().to_lowercase().contains(&q)
                                         || group.to_lowercase().contains(&q)
+                                        || x.words().contains(&q)
                                 })
                                 .collect();
                             if shown.is_empty() {
@@ -2248,6 +2259,7 @@ impl NotesApp {
                                     }
                                     SettingsTab::Ai => self.tab_ai(ui, &t, &l),
                                     SettingsTab::Collab => self.tab_collab(ui, &t, &l),
+                                    SettingsTab::Messaging => self.tab_messaging(ui, &t, &l),
                                 }
                             });
                     });

@@ -742,6 +742,10 @@ pub struct Settings {
     /// server is offered to every AI alike. Absent: off, the default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub craft_on: Vec<String>,
+    /// Settings › Messaging: the Telegram or Discord bot, off by default (its token is in
+    /// the Keychain, see messaging.rs).
+    #[serde(default)]
+    pub messaging: crate::messaging::MessagingSettings,
     /// Who fills projects in and suggests their steps.
     #[serde(default, skip_serializing_if = "TextModel::is_unset")]
     pub text_model: TextModel,
@@ -1103,6 +1107,9 @@ pub struct InboxMsg {
     /// answer by itself, its recommendation first. The person picks one or writes their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// Sent to the person through the messaging bot (messaging.rs): never sent twice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sent_to_bot: bool,
 }
 
 pub const TRIAGE_RUNNING: &str = "en_cours";
@@ -1546,6 +1553,17 @@ impl Workspace {
 
     pub fn unread(&self) -> usize {
         self.inbox.iter().filter(|m| !m.read).count()
+    }
+
+    /// The person stayed long enough in the inbox to see its messages: those shown are
+    /// read (a question still with the responder is not shown yet). Returns how many changed.
+    pub fn mark_inbox_seen(&mut self) -> usize {
+        let mut n = 0;
+        for m in self.inbox.iter_mut().filter(|m| !m.read && !m.being_sorted()) {
+            m.read = true;
+            n += 1;
+        }
+        n
     }
 
     /// The questions the AIs asked about a project and the person's answers, as Markdown
@@ -3214,6 +3232,22 @@ mod tests {
             back.blocks[0].highlight,
             Some(super::HighlightColor::Yellow)
         );
+    }
+
+    /// Seen in the inbox: every shown message is read, but a question still with the
+    /// responder stays unread for when the person gets it.
+    #[test]
+    fn seen_inbox_messages_are_read_except_those_being_sorted() {
+        let mut ws = super::Workspace::default();
+        ws.notify("fin", "p", "Fin", "", None);
+        ws.notify("question", "p", "Question", "", None);
+        ws.inbox[1].triage = super::TRIAGE_RUNNING.into();
+        ws.notify("rapport", "p", "Rapport", "", None);
+        ws.inbox[2].read = true;
+        assert_eq!(ws.mark_inbox_seen(), 1);
+        assert_eq!(ws.unread(), 1);
+        assert!(!ws.inbox[1].read);
+        assert_eq!(ws.mark_inbox_seen(), 0);
     }
 
     /// A Crafting App is off until switched on, once; switched off, it isn't saved at all.
