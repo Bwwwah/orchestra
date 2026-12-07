@@ -443,20 +443,208 @@ const CLAUDE: Color32 = super::style::CORAL;
 /// Height of one AI's line in the sidebar's usage block.
 const USAGE_ROW: f32 = 26.0;
 
-/// "repart dans 2 h 14": the time left before the 5-hour window (or a budget's month) resets, for the header of
-/// the subscription tile. None when that time isn't known or has passed.
-fn five_reset_in(u: &crate::usage::Usage, now: u64) -> Option<String> {
-    let left = crate::usage::until(u.measured()?.resets_at?, now)?;
-    Some(crate::trf!(
-        "repart dans {}",
-        "resets in {}",
-        crate::usage::left_text(left)
+/// Width of an AI's usage details, the same for every AI.
+const DETAIL_W: f32 = 260.0;
+
+/// A window's name in the details: « Sur 5 heures », « Sur 7 jours », « Sur le mois »
+/// (never « Session », a word Orchestra keeps for its AI sessions).
+fn window_name(label: &str) -> String {
+    if label.starts_with("Session") {
+        crate::tr!("Sur 5 heures", "Over 5 hours").into()
+    } else if label == crate::usage::MONTH {
+        crate::tr!("Sur le mois", "Over the month").into()
+    } else if let Some(rest) = label.strip_prefix("Semaine") {
+        format!("{}{rest}", crate::tr!("Sur 7 jours", "Over 7 days"))
+    } else {
+        crate::usage::shown(label)
+    }
+}
+
+/// The same window, short, in the sidebar line: « 5 h », « 7 j », « mois ».
+fn window_short(label: &str) -> String {
+    if label.starts_with("Session") {
+        "5 h".into()
+    } else if label == crate::usage::MONTH {
+        crate::tr!("mois", "month").into()
+    } else if label.starts_with("Semaine") {
+        crate::tr!("7 j", "7 d").into()
+    } else {
+        crate::usage::shown(label)
+    }
+}
+
+/// When a window starts again, in one line: « repart à zéro dans 1 h 57, à 22:34 » within a
+/// day, else « repart à zéro le 22/12 à 13:39 ». None once that time has passed.
+fn reset_text(resets_at: u64, now: u64) -> Option<String> {
+    let left = crate::usage::until(resets_at, now)?;
+    Some(if left < 86_400_000 {
+        crate::trf!(
+            "repart à zéro dans {}, {}",
+            "resets in {}, {}",
+            crate::usage::left_text(left),
+            when(resets_at)
+        )
+    } else {
+        crate::trf!("repart à zéro {}", "resets {}", when(resets_at))
+    })
+}
+
+/// Where Orchestra's autonomous sessions stop on a window of `agent`: its 5-hour limit on the
+/// window they are measured on, the week's reserve on the week. None for a window they don't
+/// look at, a reserve of nothing, or an AI that can't work alone.
+fn window_limit(
+    agent: crate::auto::Agent,
+    u: &crate::usage::Usage,
+    win: &crate::usage::Window,
+    orch: &crate::model::OrchSettings,
+) -> Option<f32> {
+    if !agent.ready() {
+        return None;
+    }
+    if u.measured().is_some_and(|m| m.label == win.label) {
+        Some(orch.five_limit(agent))
+    } else if u.week().is_some_and(|w| w.label == win.label) {
+        Some(orch.week_limit_of(agent)).filter(|l| *l < 100.0)
+    } else {
+        None
+    }
+}
+
+/// What Orchestra's autonomous sessions do with `agent`'s figures, in one sentence, and
+/// whether they are paused by them now: the same checks as before a session starts (5-hour
+/// limit, then the week's reserve). None for an AI that can't work alone.
+fn autonomy(
+    agent: crate::auto::Agent,
+    u: &crate::usage::Usage,
+    orch: &crate::model::OrchSettings,
+    now: u64,
+) -> Option<(bool, String)> {
+    if !agent.ready() {
+        return None;
+    }
+    let five = orch.five_limit(agent);
+    let measured = u.measured();
+    if let Some(m) = measured
+        && m.pct >= five
+    {
+        return Some((
+            true,
+            match m.resets_at.filter(|r| *r > now) {
+                Some(r) => crate::trf!(
+                    "Sessions autonomes en pause {} (limite de {five:.0} %)",
+                    "Autonomous sessions paused {} ({five:.0} % limit)",
+                    until_text(r)
+                ),
+                None => crate::trf!(
+                    "Sessions autonomes en pause : limite de {five:.0} % atteinte",
+                    "Autonomous sessions paused: {five:.0} % limit reached"
+                ),
+            },
+        ));
+    }
+    let reserve = orch.reserve_of(agent);
+    if let Some(w) = u.week()
+        && crate::usage::near_reserve(w.pct, orch.week_limit_of(agent), 0.0)
+    {
+        return Some((
+            true,
+            match w.resets_at.filter(|r| *r > now) {
+                Some(r) => crate::trf!(
+                    "Sessions autonomes en pause {} (réserve de {reserve:.0} % des 7 jours)",
+                    "Autonomous sessions paused {} ({reserve:.0} % reserve of the 7 days)",
+                    until_text(r)
+                ),
+                None => crate::trf!(
+                    "Sessions autonomes en pause : réserve de {reserve:.0} % des 7 jours atteinte",
+                    "Autonomous sessions paused: {reserve:.0} % reserve of the 7 days reached"
+                ),
+            },
+        ));
+    }
+    let on = window_name(&measured?.label).to_lowercase();
+    Some((
+        false,
+        if u.week().is_some() && reserve > 0.0 {
+            crate::trf!(
+                "Les sessions autonomes s'arrêtent à {five:.0} % {on} et vous laissent {reserve:.0} % des 7 jours.",
+                "Autonomous sessions stop at {five:.0} % {on} and leave you {reserve:.0} % of the 7 days."
+            )
+        } else {
+            crate::trf!(
+                "Les sessions autonomes s'arrêtent à {five:.0} % {on}.",
+                "Autonomous sessions stop at {five:.0} % {on}."
+            )
+        },
     ))
 }
 
 #[cfg(test)]
-mod reset_tests {
+mod autonomy_tests {
+    use crate::auto::Agent;
+    use crate::model::OrchSettings;
     use crate::usage::{Usage, Window};
+
+    fn usage(five: f32, week: f32, now: u64) -> Usage {
+        let win = |label: &str, pct, resets_at| Window { label: label.into(), pct, resets_at: Some(resets_at) };
+        Usage {
+            windows: vec![win("Session (5 h)", five, now + 2 * 3_600_000), win("Semaine", week, now + 3 * 86_400_000)],
+            at: now,
+        }
+    }
+
+    /// Past the 5-hour limit (60 % by default), the details say the sessions are paused and
+    /// till when; under it, where they stop; the week's reserve pauses them too.
+    #[test]
+    fn the_details_say_when_autonomous_sessions_are_paused() {
+        let now = 1_000_000_000u64;
+        let o = OrchSettings::default();
+        let (paused, text) = super::autonomy(Agent::ClaudeCode, &usage(78.0, 41.0, now), &o, now).unwrap();
+        assert!(paused);
+        assert!(text.contains("60 %"), "{text}");
+        let (paused, text) = super::autonomy(Agent::ClaudeCode, &usage(30.0, 41.0, now), &o, now).unwrap();
+        assert!(!paused);
+        assert!(text.contains("60 %") && text.contains("5 %"), "{text}");
+        let (paused, _) = super::autonomy(Agent::ClaudeCode, &usage(30.0, 96.0, now), &o, now).unwrap();
+        assert!(paused);
+        // Each AI by its own limit; nothing for one that can't work alone.
+        let mut o = o;
+        o.set_five_limit(Agent::Codex, 90.0);
+        assert!(!super::autonomy(Agent::Codex, &usage(78.0, 41.0, now), &o, now).unwrap().0);
+        assert!(super::autonomy(Agent::Antigravity, &usage(78.0, 41.0, now), &o, now).is_none());
+        // The tick on the bars: the 5-hour limit, the week's.
+        let u = usage(30.0, 41.0, now);
+        assert_eq!(super::window_limit(Agent::ClaudeCode, &u, &u.windows[0], &o), Some(60.0));
+        assert_eq!(super::window_limit(Agent::ClaudeCode, &u, &u.windows[1], &o), Some(95.0));
+    }
+
+    /// Never « Session » for a subscription's window: Orchestra's sessions are its AIs'.
+    #[test]
+    fn windows_are_named_by_their_length() {
+        for (label, long, short) in [
+            ("Session (5 h)", ["Sur 5 heures", "Over 5 hours"], ["5 h", "5 h"]),
+            ("Semaine", ["Sur 7 jours", "Over 7 days"], ["7 j", "7 d"]),
+            (crate::usage::MONTH, ["Sur le mois", "Over the month"], ["mois", "month"]),
+        ] {
+            assert!(long.contains(&super::window_name(label).as_str()), "{label}");
+            assert!(short.contains(&super::window_short(label).as_str()), "{label}");
+        }
+        assert!(super::window_name("Semaine (Opus)").ends_with("(Opus)"));
+    }
+
+    /// One line per window: the time left within a day, the date beyond.
+    #[test]
+    fn a_window_says_once_when_it_resets() {
+        let now = 1_000_000_000u64;
+        let s = super::reset_text(now + (60 + 57) * 60_000, now).unwrap();
+        assert!(s.contains("1 h 57"), "{s}");
+        let s = super::reset_text(now + 3 * 86_400_000, now).unwrap();
+        assert!(!s.contains(" j ") && !s.contains(" d "), "{s}");
+        assert!(super::reset_text(now - 1, now).is_none());
+    }
+}
+
+#[cfg(test)]
+mod reset_tests {
 
     /// The Mistral tile says on itself why it has no percentage, in one line that fits the
     /// narrowest sidebar (220 px, less its margins and the text's indent).
@@ -489,52 +677,6 @@ mod reset_tests {
         }
         // Its monthly budget is read like Claude's and Codex's windows, never "not readable".
         assert!(crate::usage::unreadable_reason(crate::auto::Agent::Vibe).is_none());
-    }
-
-    #[test]
-    fn header_shows_time_left_before_the_month_of_a_budget_resets() {
-        let now = 1_000_000_000u64;
-        let u = Usage {
-            windows: vec![Window {
-                label: crate::usage::MONTH.into(),
-                pct: 12.0,
-                resets_at: Some(now + 3 * 86_400_000 + 5 * 3_600_000),
-            }],
-            at: now,
-        };
-        let s = super::five_reset_in(&u, now).unwrap();
-        assert!(s.ends_with("3 j 5 h") || s.ends_with("3 d 5 h"), "{s}");
-    }
-
-    #[test]
-    fn header_shows_time_left_before_the_five_hour_reset() {
-        let now = 1_000_000_000u64;
-        let win = |label: &str, resets_at: Option<u64>| Window {
-            label: label.into(),
-            pct: 40.0,
-            resets_at,
-        };
-        let u = Usage {
-            windows: vec![
-                win("Session (5 h)", Some(now + (2 * 60 + 14) * 60_000)),
-                win("Semaine", Some(now + 3 * 86_400_000)),
-            ],
-            at: now,
-        };
-        let s = super::five_reset_in(&u, now).unwrap();
-        assert!(s.ends_with("2 h 14"), "{s}");
-        // Passed, unknown, or no 5-hour window: nothing (the reading's age is shown instead).
-        assert!(super::five_reset_in(&u, now + 3 * 3_600_000).is_none());
-        let u = Usage {
-            windows: vec![win("Session (5 h)", None)],
-            at: now,
-        };
-        assert!(super::five_reset_in(&u, now).is_none());
-        let u = Usage {
-            windows: vec![win("Semaine", Some(now + 1))],
-            at: now,
-        };
-        assert!(super::five_reset_in(&u, now).is_none());
     }
 }
 
@@ -573,7 +715,8 @@ impl NotesApp {
                     for (agent, usage) in self.ais.others.clone() {
                         let vibe = self.ais.vibe.as_ref().filter(|_| agent == crate::auto::Agent::Vibe);
                         let rtk = self.rtk_line_of(agent);
-                        if other_usage_tile(ui, agent, usage.as_ref(), vibe, rtk, t).clicked() {
+                        let orch = &self.ws.settings.orch;
+                        if other_usage_tile(ui, agent, usage.as_ref(), vibe, rtk, orch, t).clicked() {
                             self.open_settings(SettingsTab::Ai);
                         }
                     }
@@ -599,7 +742,7 @@ impl NotesApp {
     }
 
     /// The tile line « ≈ X % déjà économisé avec RTK… » of an AI, if it has one.
-    fn rtk_line_of(&self, agent: crate::auto::Agent) -> Option<String> {
+    pub(super) fn rtk_line_of(&self, agent: crate::auto::Agent) -> Option<String> {
         let all = self.ais.rtk_week.lock_or_recover();
         let (_, w) = all.iter().find(|(a, _)| *a == agent)?;
         crate::rtk_stats::saving_line(w)
@@ -612,17 +755,22 @@ impl NotesApp {
         if usage.is_none() && !plugged && !self.ais.tracking {
             return;
         }
-        let rtk = self.rtk_line_of(crate::auto::Agent::ClaudeCode);
-        let has_rtk = rtk.is_some();
-        let first = usage.as_ref().and_then(|u| u.windows.first().cloned());
-        let (rect, resp, name_end) = usage_row(ui, CLAUDE, crate::auto::Agent::ClaudeCode.short_name(), t);
-        match (&first, &usage) {
-            (Some(_), Some(u)) => {
-                row_figures(ui, rect, name_end, resp.id, u, t);
+        let agent = crate::auto::Agent::ClaudeCode;
+        let rtk = self.rtk_line_of(agent);
+        let orch = &self.ws.settings.orch;
+        let now = crate::model::now_ms();
+        let usage = usage.filter(|u| !u.windows.is_empty());
+        let auto = usage.as_ref().and_then(|u| autonomy(agent, u, orch, now));
+        let paused = auto.as_ref().is_some_and(|a| a.0);
+        let (rect, resp) = usage_row(ui, CLAUDE, agent.short_name(), t);
+        let waiting = match &usage {
+            Some(u) => {
+                row_figure(ui, rect, resp.id, u, paused, t);
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_secs(30));
+                None
             }
-            _ => {
+            None => {
                 let (text, color) = if self.ais.tracking {
                     (crate::tr!("en attente…", "waiting…"), t.tertiary)
                 } else {
@@ -635,49 +783,34 @@ impl NotesApp {
                     FontId::proportional(12.0),
                     color,
                 );
+                Some(text)
             }
-        }
-        let resp = resp.on_hover_ui(|ui| {
-            ui.set_min_width(240.0);
+        };
+        name_row(&resp, agent, usage.as_ref(), paused, waiting);
+        let plan = match self.ais.claude_account() {
+            Some(Account::SignedIn { plan: Some(p), .. }) => Some(p),
+            _ => None,
+        };
+        let tracking = self.ais.tracking;
+        usage_tooltip(&resp, |ui| {
+            detail_title(ui, agent, plan.as_deref());
             match &usage {
-                None if self.ais.tracking => {
-                    ui.label(crate::tr!("Les chiffres arrivent à la prochaine réponse de Claude Code.", "The figures arrive with Claude Code's next answer."));
+                None if tracking => {
+                    ui.label(RichText::new(crate::tr!("Les chiffres arrivent à la prochaine réponse de Claude Code.", "The figures arrive with Claude Code's next answer.")).size(12.5).color(t.secondary));
                 }
                 None => {
-                    ui.label(crate::tr!("Cliquer pour afficher ici l'utilisation de votre abonnement Claude.", "Click to show the use of your Claude subscription here."));
-                    ui.label(RichText::new(crate::tr!("Orchestra devient la ligne d'état de Claude Code ; la vôtre continue de s'afficher. Aucun jeton n'est lu.", "Orchestra becomes Claude Code's status line; yours keeps showing. No token is read.")).size(12.0).color(t.tertiary));
+                    ui.label(RichText::new(crate::tr!("Cliquer pour afficher ici l'utilisation de votre abonnement Claude.", "Click to show the use of your Claude subscription here.")).size(12.5));
+                    ui.label(RichText::new(crate::tr!("Orchestra lit les chiffres que Claude Code affiche en bas de son écran. Votre affichage ne change pas ; vous pouvez l'arrêter dans Paramètres › IA.", "Orchestra reads the figures Claude Code shows at the bottom of its screen. Your display doesn't change; you can stop it in Settings › AI.")).size(12.0).color(t.tertiary));
                 }
                 Some(u) => {
-                    ui.label(RichText::new(crate::tr!("Abonnement Claude", "Claude subscription")).font(semibold(14.0)));
-                    ui.add_space(4.0);
-                    for win in &u.windows {
-                        let color = level_color(win.pct);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(crate::usage::shown(&win.label)).size(13.0));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{:.0} %", win.pct)).font(semibold(13.0)).color(color));
-                            });
-                        });
-                        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
-                        ui.painter().rect_filled(bar, 3.0, t.fill);
-                        ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * win.pct / 100.0, 6.0)), 3.0, color);
-                        let left = 100.0 - win.pct;
-                        let reset = win.resets_at.map(|r| crate::trf!(" · repart à zéro {}", " · resets {}", when(r))).unwrap_or_default();
-                        ui.label(RichText::new(format!("{left:.0} % restant{reset}")).size(12.0).color(t.tertiary));
-                        ui.add_space(6.0);
-                    }
-                    if let Some(r) = five_reset_in(u, crate::model::now_ms()) {
-                        ui.label(RichText::new(crate::trf!("Fenêtre de 5 h : {r}", "5-hour window: {r}")).size(12.0).color(t.secondary));
-                    }
-                    ui.label(RichText::new(crate::trf!("Relevé par Claude Code {}", "Read from Claude Code {}", super::chrome::relative_time(u.at))).size(11.5).color(t.tertiary));
+                    detail_windows(ui, agent, u, orch, now, t);
+                    autonomy_line(ui, auto.as_ref(), t);
+                    source_line(ui, "Claude Code", u.at, t);
                 }
             }
-            if let Some(line) = &rtk {
-                ui.add_space(4.0);
-                ui.label(RichText::new(line).size(12.0).color(t.secondary));
-            }
-            if has_rtk {
-                rtk_explanation(ui, t);
+            rtk_lines(ui, rtk.as_deref(), t);
+            if usage.is_some() || tracking {
+                click_hint(ui, t);
             }
         });
         if resp.clicked() {
@@ -699,11 +832,16 @@ pub(super) fn quota_title(agent: crate::auto::Agent) -> String {
     }
 }
 
-/// Mistral Vibe's plan and tokens, in the tile's hover and the settings.
+/// Mistral Vibe's plan and tokens, in the settings.
 pub(super) fn vibe_details(ui: &mut egui::Ui, v: &crate::usage::VibeUse, t: &Tone) {
     if let Some(plan) = &v.plan {
         ui.label(RichText::new(crate::trf!("Forfait : {}", "Plan: {}", plan)).size(13.0));
     }
+    vibe_tokens(ui, v, t);
+}
+
+/// Mistral Vibe's tokens and last session (its plan is in the details' title).
+fn vibe_tokens(ui: &mut egui::Ui, v: &crate::usage::VibeUse, t: &Tone) {
     ui.label(
         RichText::new(crate::trf!(
             "Jetons utilisés : {} sur 24 h, {} sur 7 jours",
@@ -761,14 +899,21 @@ fn other_usage_tile(
     usage: Option<&crate::usage::Usage>,
     vibe: Option<&crate::usage::VibeUse>,
     rtk: Option<String>,
+    orch: &crate::model::OrchSettings,
     t: &Tone,
 ) -> egui::Response {
     let (r, g, b) = agent.ai().accent();
     let accent = Color32::from_rgb(r, g, b);
-    let has_rtk = rtk.is_some();
-    let (rect, resp, name_end) = usage_row(ui, accent, agent.short_name(), t);
-    match (usage.filter(|u| !u.windows.is_empty()), vibe) {
-        (Some(u), _) => row_figures(ui, rect, name_end, resp.id, u, t),
+    let now = crate::model::now_ms();
+    let shown = usage.filter(|u| !u.windows.is_empty());
+    let auto = shown.and_then(|u| autonomy(agent, u, orch, now));
+    let paused = auto.as_ref().is_some_and(|a| a.0);
+    let (rect, resp) = usage_row(ui, accent, agent.short_name(), t);
+    let waiting = match (shown, vibe) {
+        (Some(u), _) => {
+            row_figure(ui, rect, resp.id, u, paused, t);
+            None
+        }
         (None, v) => {
             let text = match v {
                 Some(v) => crate::trf!(
@@ -790,27 +935,27 @@ fn other_usage_tile(
             ui.painter().text(
                 egui::pos2(rect.right() - 10.0, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
-                text,
+                &text,
                 FontId::proportional(11.5),
                 t.tertiary,
             );
+            Some(text)
         }
-    }
-    let rtk_line = rtk;
-    resp.on_hover_ui(|ui| {
-        ui.set_min_width(240.0);
-        ui.label(RichText::new(quota_title(agent)).font(semibold(14.0)));
-        ui.add_space(4.0);
+    };
+    name_row(&resp, agent, shown, paused, waiting.as_deref());
+    let plan = vibe.and_then(|v| v.plan.clone());
+    usage_tooltip(&resp, |ui| {
+        detail_title(ui, agent, plan.as_deref());
         match (usage, crate::usage::unreadable_reason(agent)) {
             (_, Some(why)) => {
                 if let Some(v) = vibe {
-                    vibe_details(ui, v, t);
+                    vibe_tokens(ui, v, t);
                 }
                 ui.label(RichText::new(why).size(12.5).color(t.secondary));
             }
             (None, None) if vibe.is_some() => {
                 if let Some(v) = vibe {
-                    vibe_details(ui, v, t);
+                    vibe_tokens(ui, v, t);
                     ui.label(RichText::new(vibe_no_pct_note(v)).size(12.0).color(t.tertiary));
                     vibe_budget_note(ui, v, t);
                 }
@@ -833,59 +978,207 @@ fn other_usage_tile(
                 )).size(12.5).color(t.secondary));
             }
             (Some(u), None) => {
-                for win in &u.windows {
-                    let reset = win
-                        .resets_at
-                        .map(|r| crate::trf!(" · repart à zéro {}", " · resets {}", when(r)))
-                        .unwrap_or_default();
-                    ui.label(
-                        RichText::new(format!(
-                            "{} : {:.0} %{reset}",
-                            crate::usage::shown(&win.label),
-                            win.pct
-                        ))
-                        .size(13.0),
-                    );
-                }
-                if let Some(r) = five_reset_in(u, crate::model::now_ms()) {
-                    ui.label(RichText::new(r).size(12.0).color(t.secondary));
-                }
-                let from = if agent == crate::auto::Agent::Vibe {
-                    "Mistral".to_string()
-                } else if agent == crate::auto::Agent::Copilot {
-                    "GitHub".to_string()
-                } else {
-                    agent.label().to_string()
+                detail_windows(ui, agent, u, orch, now, t);
+                autonomy_line(ui, auto.as_ref(), t);
+                let from = match agent {
+                    crate::auto::Agent::Vibe => "Mistral",
+                    crate::auto::Agent::Copilot => "GitHub",
+                    _ => agent.label(),
                 };
-                ui.label(
-                    RichText::new(crate::trf!(
-                        "Relevé par {} {}",
-                        "Read from {} {}",
-                        from,
-                        super::chrome::relative_time(u.at)
-                    ))
-                    .size(11.5)
-                    .color(t.tertiary),
-                );
+                source_line(ui, from, u.at, t);
                 if let Some(v) = vibe {
                     ui.add_space(4.0);
-                    vibe_details(ui, v, t);
+                    vibe_tokens(ui, v, t);
                 }
             }
         }
-        if let Some(line) = &rtk_line {
-            ui.add_space(4.0);
-            ui.label(RichText::new(line).size(12.0).color(t.secondary));
+        rtk_lines(ui, rtk.as_deref(), t);
+        click_hint(ui, t);
+    });
+    resp
+}
+
+/// An AI's usage details, opened on hover or keyboard focus of its line: to the right of the
+/// sidebar (never over the other lines), the same width for every AI.
+fn usage_tooltip(resp: &egui::Response, add: impl FnOnce(&mut egui::Ui)) {
+    const ALIGNS: [egui::RectAlign; 3] = [
+        egui::RectAlign::RIGHT_END,
+        egui::RectAlign::RIGHT_START,
+        egui::RectAlign::TOP_START,
+    ];
+    let open =
+        resp.enabled() && (egui::Tooltip::should_show_tooltip(resp, true) || resp.has_focus());
+    let mut tip = egui::Tooltip::for_widget(resp).width(DETAIL_W).gap(10.0);
+    tip.popup = tip
+        .popup
+        .open(open)
+        .align(egui::RectAlign::RIGHT_END)
+        .align_alternatives(&ALIGNS);
+    tip.show(|ui| {
+        ui.set_width(DETAIL_W);
+        add(ui);
+    });
+}
+
+/// The details' title: the AI's name, then its plan when known (« Mistral Vibe · Le Chat Free »).
+fn detail_title(ui: &mut egui::Ui, agent: crate::auto::Agent, plan: Option<&str>) {
+    let title = match plan.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => {
+            let mut c = p.chars();
+            let p: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+            format!("{} · {p}", agent.label())
         }
-        if has_rtk {
-            rtk_explanation(ui, t);
+        None => agent.label().to_string(),
+    };
+    ui.label(RichText::new(title).font(semibold(14.0)));
+    ui.add_space(4.0);
+}
+
+/// One line per window: its name and figure, a bar with a tick where the autonomous sessions
+/// stop, and when it starts again.
+fn detail_windows(
+    ui: &mut egui::Ui,
+    agent: crate::auto::Agent,
+    u: &crate::usage::Usage,
+    orch: &crate::model::OrchSettings,
+    now: u64,
+    t: &Tone,
+) {
+    for win in &u.windows {
+        let color = level_color(win.pct);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(window_name(&win.label)).size(13.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(format!("{:.0} %", win.pct)).font(semibold(13.0)).color(color));
+            });
+        });
+        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(bar, 3.0, t.fill);
+        let frac = (win.pct / 100.0).clamp(0.0, 1.0);
+        p.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * frac, 6.0)), 3.0, color);
+        if let Some(limit) = window_limit(agent, u, win, orch) {
+            let x = bar.left() + bar.width() * (limit / 100.0).clamp(0.0, 1.0);
+            p.line_segment(
+                [egui::pos2(x, bar.top() - 3.0), egui::pos2(x, bar.bottom() + 3.0)],
+                egui::Stroke::new(1.5, t.text),
+            );
         }
-    })
+        if let Some(r) = win.resets_at.and_then(|r| reset_text(r, now)) {
+            ui.label(RichText::new(r).size(12.0).color(t.tertiary));
+        }
+        ui.add_space(6.0);
+    }
+}
+
+/// What the autonomous sessions do with these figures; set apart when they are paused.
+fn autonomy_line(ui: &mut egui::Ui, auto: Option<&(bool, String)>, t: &Tone) {
+    let Some((paused, text)) = auto else {
+        return;
+    };
+    let text = RichText::new(text).size(12.5);
+    ui.label(if *paused {
+        text.font(semibold(12.5)).color(super::style::ORANGE)
+    } else {
+        text.color(t.secondary)
+    });
+    ui.add_space(4.0);
+}
+
+/// « Relevé par Claude Code il y a 2 min ».
+fn source_line(ui: &mut egui::Ui, from: &str, at: u64, t: &Tone) {
+    ui.label(
+        RichText::new(crate::trf!(
+            "Relevé par {} {}",
+            "Read from {} {}",
+            from,
+            super::chrome::relative_time(at)
+        ))
+        .size(11.5)
+        .color(t.tertiary),
+    );
+}
+
+/// The RTK line of an AI, and what it is in one sentence (the calculation is in the settings).
+fn rtk_lines(ui: &mut egui::Ui, rtk: Option<&str>, t: &Tone) {
+    let Some(line) = rtk else {
+        return;
+    };
+    ui.add_space(4.0);
+    ui.label(RichText::new(line).size(12.0).color(t.secondary));
+    ui.label(
+        RichText::new(crate::tr!(
+            "Jetons évités par RTK dans les sessions autonomes ; le calcul est expliqué dans Paramètres › IA.",
+            "Tokens RTK spared in autonomous sessions; the calculation is explained in Settings › AI."
+        ))
+        .size(11.5)
+        .color(t.tertiary),
+    );
+}
+
+/// The details' last line: what a click on the line does.
+fn click_hint(ui: &mut egui::Ui, t: &Tone) {
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(crate::tr!("Cliquer pour les réglages de l'IA", "Click for the AI's settings"))
+            .size(11.5)
+            .color(t.tertiary),
+    );
+}
+
+/// What a screen reader says of a line: « Claude, 78 % sur 5 heures, 41 % sur 7 jours,
+/// sessions autonomes en pause », or the line's word when there is no figure.
+fn row_label(
+    agent: crate::auto::Agent,
+    usage: Option<&crate::usage::Usage>,
+    paused: bool,
+    waiting: Option<&str>,
+) -> String {
+    let mut s = agent.short_name().to_string();
+    for win in usage.map(|u| u.windows.as_slice()).unwrap_or_default() {
+        s += &format!(", {:.0} % {}", win.pct, window_name(&win.label).to_lowercase());
+    }
+    if let Some(w) = waiting {
+        s += &format!(", {w}");
+    }
+    if paused {
+        s += crate::tr!(", sessions autonomes en pause", ", autonomous sessions paused");
+    }
+    s
+}
+
+/// Names a line for screen readers (see `row_label`).
+fn name_row(
+    resp: &egui::Response,
+    agent: crate::auto::Agent,
+    usage: Option<&crate::usage::Usage>,
+    paused: bool,
+    waiting: Option<&str>,
+) {
+    let label = row_label(agent, usage, paused, waiting);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+}
+
+#[cfg(test)]
+mod row_label_tests {
+    use crate::auto::Agent;
+    use crate::usage::{Usage, Window};
+
+    #[test]
+    fn a_line_is_named_with_its_figures() {
+        let win = |label: &str, pct| Window { label: label.into(), pct, resets_at: None };
+        let u = Usage { windows: vec![win("Session (5 h)", 78.0), win("Semaine", 41.0)], at: 0 };
+        let s = super::row_label(Agent::ClaudeCode, Some(&u), true, None);
+        assert!(s.starts_with("Claude, 78 % "), "{s}");
+        assert!(s.contains("41 %"), "{s}");
+        assert_eq!(s.matches(", ").count(), 3, "{s}");
+        assert_eq!(super::row_label(Agent::Codex, None, false, Some("non lu")), "Codex, non lu");
+    }
 }
 
 /// One AI's line in the sidebar's usage block: its mark and its name; the figure is drawn
 /// on the right by the caller. Returns the row and its response (hover tint included).
-fn usage_row(ui: &mut egui::Ui, accent: Color32, name: &str, t: &Tone) -> (egui::Rect, egui::Response, f32) {
+fn usage_row(ui: &mut egui::Ui, accent: Color32, name: &str, t: &Tone) -> (egui::Rect, egui::Response) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, USAGE_ROW), egui::Sense::click());
     let hov = ui
@@ -897,84 +1190,23 @@ fn usage_row(ui: &mut egui::Ui, accent: Color32, name: &str, t: &Tone) -> (egui:
     }
     let cy = rect.center().y;
     p.circle_filled(egui::pos2(rect.left() + 12.0, cy), 3.5, accent);
-    let named = p.text(
+    p.text(
         egui::pos2(rect.left() + 22.0, cy),
         egui::Align2::LEFT_CENTER,
         name,
         FontId::proportional(12.5),
         t.text,
     );
-    (rect, resp.on_hover_cursor(egui::CursorIcon::PointingHand), named.right())
+    (rect, resp.on_hover_cursor(egui::CursorIcon::PointingHand))
 }
 
-/// The right of a usage line with every figure that fits: the measured window (5 h, or
-/// Mistral's month) and the week when the AI gives one, as « 5 h 23 % · sem. 40 % », each
-/// figure in its level's colour. Too narrow for both (a slim sidebar): the measured window
-/// alone, with its bar.
-fn row_figures(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    name_end: f32,
-    id: egui::Id,
-    u: &crate::usage::Usage,
-    t: &Tone,
-) {
-    let Some(first) = u.measured().or_else(|| u.windows.first()) else {
+/// The right of a usage line, the same for every AI: the window the autonomous sessions are
+/// measured on (« 5 h », else « mois »), a short bar and its figure; the other windows are in
+/// the details. A pause mark before it when those sessions are paused by the limits.
+fn row_figure(ui: &egui::Ui, rect: egui::Rect, id: egui::Id, u: &crate::usage::Usage, paused: bool, t: &Tone) {
+    let Some(win) = u.measured().or_else(|| u.windows.first()) else {
         return;
     };
-    let week = u.week().filter(|w| w.label != first.label);
-    let Some(week) = week else {
-        row_figure(ui, rect, id, first, t);
-        return;
-    };
-    let short = |w: &crate::usage::Window| -> String {
-        if w.label.starts_with("Session") {
-            "5 h".into()
-        } else if w.label == crate::usage::MONTH {
-            crate::tr!("mois", "month").into()
-        } else {
-            crate::tr!("sem.", "wk").into()
-        }
-    };
-    let p = ui.painter();
-    let lay = |text: String, font: FontId, c: Color32| p.layout_no_wrap(text, font, c);
-    // Right to left: the week, a dot, the 5 hours.
-    let parts = [(short(week), week.pct), (short(first), first.pct)];
-    let galleys: Vec<_> = parts
-        .iter()
-        .map(|(l, pct)| {
-            (
-                lay(l.clone(), FontId::proportional(11.0), t.tertiary),
-                lay(format!("{pct:.0} %"), semibold(11.5), level_color(*pct)),
-            )
-        })
-        .collect();
-    let sep = lay("·".into(), FontId::proportional(11.0), t.tertiary);
-    let need: f32 = galleys.iter().map(|(a, b)| a.size().x + 4.0 + b.size().x).sum::<f32>()
-        + sep.size().x
-        + 12.0;
-    let right = rect.right() - 10.0;
-    if right - need < name_end + 10.0 {
-        row_figure(ui, rect, id, first, t);
-        return;
-    }
-    let cy = rect.center().y;
-    let mut x = right;
-    for (k, (label, pct)) in galleys.into_iter().enumerate() {
-        if k == 1 {
-            x -= 6.0 + sep.size().x;
-            p.galley(egui::pos2(x, cy - sep.size().y / 2.0), sep.clone(), t.tertiary);
-            x -= 6.0;
-        }
-        x -= pct.size().x;
-        p.galley(egui::pos2(x, cy - pct.size().y / 2.0), pct, t.text);
-        x -= 4.0 + label.size().x;
-        p.galley(egui::pos2(x, cy - label.size().y / 2.0), label, t.tertiary);
-    }
-}
-
-/// The right of a usage line: « 5 h » or « Sem. », a short bar and the percentage.
-fn row_figure(ui: &egui::Ui, rect: egui::Rect, id: egui::Id, win: &crate::usage::Window, t: &Tone) {
     let p = ui.painter();
     let cy = rect.center().y;
     let color = level_color(win.pct);
@@ -996,32 +1228,34 @@ fn row_figure(ui: &egui::Ui, rect: egui::Rect, id: egui::Id, win: &crate::usage:
         2.0,
         color,
     );
-    let short = if win.label.starts_with("Session") {
-        "5 h".to_string()
-    } else if win.label == crate::usage::MONTH {
-        crate::tr!("Mois", "Month").to_string()
-    } else {
-        win.label.replace("Semaine", crate::tr!("Sem.", "Wk"))
-    };
-    p.text(
+    let short = p.text(
         egui::pos2(bar.left() - 6.0, cy),
         egui::Align2::RIGHT_CENTER,
-        short,
+        window_short(&win.label),
         FontId::proportional(11.0),
         t.tertiary,
     );
+    if paused {
+        // Two small bars: a pause mark, in the figure's colour.
+        let x = short.left() - 11.0;
+        for dx in [0.0, 4.0] {
+            p.rect_filled(
+                egui::Rect::from_min_size(egui::pos2(x + dx, cy - 4.0), egui::vec2(2.0, 8.0)),
+                0.5,
+                color,
+            );
+        }
+    }
 }
 
-/// The hover paragraph under a tile's RTK line: how the estimate is calculated.
-fn rtk_explanation(ui: &mut egui::Ui, t: &Tone) {
-    ui.add_space(6.0);
-    ui.separator();
+/// How the RTK estimate of the usage details is calculated (Settings › AI).
+pub(super) fn rtk_explanation(ui: &mut egui::Ui, t: &Tone) {
     ui.label(
         RichText::new(crate::tr!(
             "Estimation RTK sur 7 jours glissants : RTK raccourcit les sorties des commandes que l'IA lance dans les sessions autonomes d'Orchestra. Chaque sortie raccourcie est comptée autant de fois qu'elle aurait été renvoyée au modèle. Le pourcentage est « jetons économisés ÷ (jetons consommés, cache compris + jetons économisés) », calculé séparément pour chaque IA. Ce sont des jetons, pas un pourcentage de votre abonnement : une lecture en cache pèse moins que les jetons neufs, et RTK estime lui-même ses économies. Il se masque sous 1 % ou sans session RTK dans la semaine.",
             "RTK estimate over a rolling 7 days: RTK shortens the outputs of the commands the AI runs in Orchestra's autonomous sessions. Each shortened output is counted as many times as it would have been sent back to the model. The share is \"tokens saved ÷ (tokens consumed, cache included + tokens saved)\", worked out for each AI separately. These are tokens, not a share of your subscription: a cache read weighs less than new tokens, and RTK itself estimates its savings. It is hidden under 1 % or without an RTK session in the week."
         ))
-        .size(11.5)
+        .size(12.0)
         .color(t.tertiary),
     );
 }
@@ -1074,6 +1308,27 @@ pub(super) fn usage_strip(ui: &mut egui::Ui, title: &str, u: &crate::usage::Usag
             ));
         }
     });
+}
+
+/// "jusqu'à 15:40", "jusqu'à demain 09:00", "jusqu'au 24/11 à 18:00" (local time).
+fn until_text(ms: u64) -> String {
+    let (days, hm, m, d) = local_parts(ms);
+    match days {
+        0 => crate::trf!("jusqu'à {hm}", "until {hm}"),
+        1 => crate::trf!("jusqu'à demain {hm}", "until tomorrow {hm}"),
+        _ => crate::trf!("jusqu'au {d:02}/{m:02} à {hm}", "until {m:02}/{d:02} at {hm}"),
+    }
+}
+
+/// A moment, local time: days from today, "HH:MM", month and day.
+fn local_parts(ms: u64) -> (i64, String, u32, u32) {
+    let now = crate::model::now_ms();
+    let off = local_offset_ms();
+    let day = |x: u64| (x as i64 + off).div_euclid(86_400_000);
+    let mins = ((ms as i64 + off).rem_euclid(86_400_000)) / 60_000;
+    let hm = format!("{:02}:{:02}", mins / 60, mins % 60);
+    let (_, m, d) = civil(day(ms));
+    (day(ms) - day(now), hm, m, d)
 }
 
 /// "à 15:40", "demain à 09:00", "le 24/11 à 18:00" (local time).

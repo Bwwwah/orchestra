@@ -5415,6 +5415,14 @@ impl NotesApp {
                 ui.add_space(4.0);
             }
         }
+        // The RTK line of the sidebar's usage details sends here for how it is calculated.
+        let rtk_shown = std::iter::once(crate::auto::Agent::ClaudeCode)
+            .chain(others.iter().map(|(a, _)| *a))
+            .any(|a| self.rtk_line_of(a).is_some());
+        if rtk_shown {
+            section(ui, crate::tr!("Économies RTK", "RTK savings"), t, l);
+            super::ai_ui::rtk_explanation(ui, t);
+        }
         if let Some((ai, on)) = toggle {
             self.set_ai(&ctx, ai, on);
         }
