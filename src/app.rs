@@ -127,7 +127,7 @@ pub struct NotesApp {
     /// The scopes of Settings › AI › Skills whose whole list is shown.
     skills_all: std::collections::HashSet<String>,
     /// Settings › AI › Skills: adding a skill from a GitHub address.
-    skill_add: settings::SkillAdd,
+    skill_add: skills_ui::SkillAdd,
     ctx: egui::Context,
     live: Option<crate::live::Live>,
     peers: std::collections::BTreeMap<String, live_ui::Peer>,
@@ -3732,6 +3732,7 @@ mod search;
 mod settings;
 mod side;
 mod side_chat;
+mod skills_ui;
 mod slash;
 mod spaces_ui;
 mod style;
