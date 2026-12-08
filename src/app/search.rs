@@ -232,7 +232,7 @@ impl NotesApp {
                                     crate::richtext::one_line(&query, 60)
                                 ),
                                 None => crate::tr!(
-                                    "Branchez une IA (Réglages › IA) pour lui poser la question",
+                                    "Branchez une IA (Paramètres › IA) pour lui poser la question",
                                     "Plug in an AI (Settings › AI) to ask it the question"
                                 )
                                 .into(),

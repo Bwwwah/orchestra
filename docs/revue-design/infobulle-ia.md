@@ -234,6 +234,13 @@ ailleurs. Rien ne rassure au moment où ça compte (« vos sessions reprendront 
 
 Total : 1 P1, 10 P2, 6 P3.
 
+## Finition (`polish`, 08/12/2026)
+
+- Le détail s'ouvrait 4 points sur le bord de la barre latérale : il s'ouvre maintenant
+  10 points après (écart de 24 points depuis la ligne).
+- Les P3 (F12 à F17) ne sont pas appliqués, comme la personne l'a demandé : ils restent
+  notés ci-dessus.
+
 ## Notes de l'exécution
 
 - Cible : `src/app/ai_ui.rs` (bloc de consommation et ses infobulles). Pas de liste

@@ -1305,19 +1305,18 @@ fn join_form(ui: &mut egui::Ui, link: &mut String, t: &Tone, lk: &Look) -> Optio
 /// The line that warns about a choice: an orange dot, then `text` in the body's ink (not a
 /// grey footnote).
 pub(super) fn warning_line(ui: &mut egui::Ui, text: &str, t: &Tone) {
+    dot_line(ui, text, t.text);
+}
+
+/// An orange dot, then `text` in `ink`: `warning_line`, or a quieter note in the
+/// secondary ink (« Peut-être périmé » over a project's state of play).
+pub(super) fn dot_line(ui: &mut egui::Ui, text: &str, ink: egui::Color32) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 18.0), egui::Sense::hover());
         ui.painter()
             .circle_filled(dot.center(), 3.5, super::style::ORANGE);
-        ui.add(
-            egui::Label::new(
-                RichText::new(text)
-                    .size(super::style::SMALL)
-                    .color(t.text),
-            )
-            .wrap(),
-        );
+        ui.add(egui::Label::new(RichText::new(text).size(super::style::SMALL).color(ink)).wrap());
     });
 }
 

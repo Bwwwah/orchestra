@@ -60,11 +60,11 @@ impl SettingsTab {
     fn icon(self) -> Icon {
         match self {
             SettingsTab::Preferences => Icon::Sliders,
-            SettingsTab::Shortcuts => Icon::TextT,
+            SettingsTab::Shortcuts => Icon::Keyboard,
             SettingsTab::About => Icon::Help,
             SettingsTab::General => Icon::Gear,
             SettingsTab::Sidebar => Icon::Sidebar,
-            SettingsTab::ImportExport => Icon::Download,
+            SettingsTab::ImportExport => Icon::Transfer,
             SettingsTab::Ai => Icon::Sparkle,
             SettingsTab::Sessions => Icon::Board,
             SettingsTab::Assistants => Icon::Compose,
@@ -1183,7 +1183,17 @@ impl NotesApp {
                 let full = ui.max_rect();
                 ui.set_clip_rect(full);
                 // Left column: 240 px, narrower on smaller windows, icons only when very narrow.
-                let nav_w = if compact {
+                // There, the search opens from a magnifier and takes the whole window, with
+                // the tabs' names, until a result is picked.
+                let search_id = egui::Id::unique("settings-compact-search");
+                let field_id = egui::Id::unique("settings-search-field");
+                let searching = compact
+                    && (!self.settings_search.is_empty()
+                        || ui.ctx().data(|d| d.get_temp::<bool>(search_id).unwrap_or(false)));
+                let icons_only = compact && !searching;
+                let nav_w = if searching {
+                    size.x
+                } else if compact {
                     56.0
                 } else {
                     (size.x * 0.26).clamp(200.0, 240.0)
@@ -1191,25 +1201,54 @@ impl NotesApp {
                 let nav_rect = egui::Rect::from_min_size(full.min, egui::vec2(nav_w, size.y));
                 ui.painter().rect_filled(
                     nav_rect,
-                    egui::CornerRadius {
-                        nw: 12,
-                        sw: 12,
-                        ne: 0,
-                        se: 0,
+                    if searching {
+                        egui::CornerRadius::same(12)
+                    } else {
+                        egui::CornerRadius {
+                            nw: 12,
+                            sw: 12,
+                            ne: 0,
+                            se: 0,
+                        }
                     },
                     l.nav,
                 );
+                let mut nav_inner = nav_rect.shrink2(egui::vec2(8.0, 10.0));
+                if searching {
+                    // Clear of the close button, top right.
+                    nav_inner.set_right(nav_rect.right() - 48.0);
+                }
                 let mut nav = ui.new_child(
                     egui::UiBuilder::new()
-                        .max_rect(nav_rect.shrink2(egui::vec2(8.0, 10.0)))
+                        .max_rect(nav_inner)
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
                 nav.spacing_mut().item_spacing.y = 2.0;
-                if compact {
-                    self.settings_search.clear();
+                if icons_only {
+                    let name = crate::tr!("Chercher dans les paramètres", "Search the settings");
+                    let w = nav.available_width();
+                    let (rect, r) =
+                        nav.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, name)
+                    });
+                    if r.hovered() {
+                        nav.painter().rect_filled(rect, 6.0, t.hover);
+                    }
+                    icons::paint(
+                        nav.painter(),
+                        egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)),
+                        Icon::Search,
+                        t.secondary,
+                    );
+                    if r.on_hover_text(name).clicked() {
+                        nav.ctx().data_mut(|d| d.insert_temp(search_id, true));
+                        nav.ctx().memory_mut(|m| m.request_focus(field_id));
+                    }
                 } else {
-                    nav.add(
+                    let field = nav.add(
                         egui::TextEdit::singleline(&mut self.settings_search)
+                            .id(field_id)
                             .hint_text(
                                 RichText::new(crate::tr!(
                                     "Chercher dans les paramètres",
@@ -1242,7 +1281,14 @@ impl NotesApp {
                         Icon::Search,
                         t.tertiary,
                     );
+                    // Left empty: back to the icons and the page.
+                    if searching && field.lost_focus() && self.settings_search.trim().is_empty() {
+                        self.settings_search.clear();
+                        nav.ctx().data_mut(|d| d.remove::<bool>(search_id));
+                    }
                 }
+                // A result picked in the narrow window: the page comes back in place of the list.
+                let mut picked = false;
                 let q = self.settings_search.trim().to_string();
                 // What the search finds: tabs, with the settings found in each.
                 let hits = (!q.is_empty()).then(|| search_settings(&q));
@@ -1266,7 +1312,7 @@ impl NotesApp {
                             }
                             found = true;
                             ui.add_space(12.0);
-                            if compact {
+                            if icons_only {
                                 let w = ui.available_width();
                                 let (r, _) = ui
                                     .allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
@@ -1297,7 +1343,7 @@ impl NotesApp {
                                     x.icon(),
                                     t.secondary,
                                 );
-                                let r = if compact {
+                                let r = if icons_only {
                                     r.on_hover_text(x.label())
                                 } else {
                                     let font = if x == tab {
@@ -1316,6 +1362,7 @@ impl NotesApp {
                                 };
                                 if r.clicked() {
                                     self.settings_tab = Some(x);
+                                    picked = true;
                                 }
                                 // The settings found in it: a click opens the tab on the one.
                                 for title in entries {
@@ -1370,10 +1417,11 @@ impl NotesApp {
                                         t.secondary,
                                     );
                                     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    let r = if compact { r.on_hover_text(title) } else { r };
+                                    let r = if icons_only { r.on_hover_text(title) } else { r };
                                     if r.clicked() {
                                         self.settings_tab = Some(x);
                                         asked_now = true;
+                                        picked = true;
                                         let ctx = ui.ctx().clone();
                                         ctx.data_mut(|d| {
                                             d.insert_temp(focus_id(), title.to_string())
@@ -1394,61 +1442,14 @@ impl NotesApp {
                             );
                         }
                     });
-                // Content.
-                let content_rect =
-                    egui::Rect::from_min_max(egui::pos2(nav_rect.right(), full.top()), full.max);
-                ui.painter().vline(
-                    nav_rect.right(),
-                    full.y_range(),
-                    egui::Stroke::new(1.0, l.border),
-                );
-                let mut content = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(content_rect)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                // 68 px of padding as on the reference, less on narrow windows; the text column
-                // never exceeds 800 px and always fits.
-                let cw = content_rect.width();
-                let pad: i8 = if cw > 940.0 {
-                    68
-                } else if cw > 560.0 {
-                    40
-                } else {
-                    20
-                };
-                let inner_w = (cw - 2.0 * pad as f32 - 12.0).clamp(120.0, 800.0);
-                egui::ScrollArea::vertical()
-                    .id_salt(("settings-content", tab as u8))
-                    .auto_shrink([false, false])
-                    .show(&mut content, |ui| {
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin {
-                                left: pad,
-                                right: pad,
-                                top: 0,
-                                bottom: 40,
-                            })
-                            .show(ui, |ui| {
-                                ui.set_width(inner_w);
-                                match tab {
-                                    SettingsTab::Preferences => self.tab_preferences(ui, &t, &l),
-                                    SettingsTab::Shortcuts => self.tab_shortcuts(ui, &t, &l),
-                                    SettingsTab::General => self.tab_general(ui, &t, &l),
-                                    SettingsTab::Sidebar => self.tab_sidebar(ui, &t, &l),
-                                    SettingsTab::ImportExport => {
-                                        self.tab_import_export(ui, &t, &l, actions)
-                                    }
-                                    SettingsTab::About => self.tab_about(ui, &t, &l),
-                                    SettingsTab::Ai => self.tab_ai(ui, &t, &l),
-                                    SettingsTab::Sessions => self.tab_sessions(ui, &t, &l),
-                                    SettingsTab::Assistants => self.tab_assistants(ui, &t, &l),
-                                    SettingsTab::Skills => self.skills_settings(ui, &t, &l),
-                                    SettingsTab::Collab => self.tab_collab(ui, &t, &l),
-                                    SettingsTab::Messaging => self.tab_messaging(ui, &t, &l),
-                                }
-                            });
-                    });
+                if searching && picked {
+                    self.settings_search.clear();
+                    ui.ctx().data_mut(|d| d.remove::<bool>(search_id));
+                }
+                // Content (hidden while the narrow window's search covers it).
+                if !searching {
+                    self.settings_content(ui, full, nav_rect, tab, &t, &l, actions);
+                }
                 // Kept through a pass drawn again (`row`'s heights): its scroll would be lost.
                 if !asked_now && !ui.ctx().will_discard() {
                     ui.ctx().data_mut(|d| d.remove::<String>(focus_id()));
@@ -1474,12 +1475,74 @@ impl NotesApp {
         }
     }
 
+    /// The right side of the settings window, beside the `nav` column: the open tab's page,
+    /// in a column that never exceeds 800 px and always fits.
+    #[allow(clippy::too_many_arguments)]
+    fn settings_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        full: egui::Rect,
+        nav: egui::Rect,
+        tab: SettingsTab,
+        t: &Tone,
+        l: &Look,
+        actions: &mut Vec<Action>,
+    ) {
+        let content_rect = egui::Rect::from_min_max(egui::pos2(nav.right(), full.top()), full.max);
+        ui.painter()
+            .vline(nav.right(), full.y_range(), egui::Stroke::new(1.0, l.border));
+        let mut content = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(content_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        // 68 px of padding as on the reference, less on narrow windows.
+        let cw = content_rect.width();
+        let pad: i8 = if cw > 940.0 {
+            68
+        } else if cw > 560.0 {
+            40
+        } else {
+            20
+        };
+        let inner_w = (cw - 2.0 * pad as f32 - 12.0).clamp(120.0, 800.0);
+        egui::ScrollArea::vertical()
+            .id_salt(("settings-content", tab as u8))
+            .auto_shrink([false, false])
+            .show(&mut content, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: pad,
+                        right: pad,
+                        top: 0,
+                        bottom: 40,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        match tab {
+                            SettingsTab::Preferences => self.tab_preferences(ui, t, l),
+                            SettingsTab::Shortcuts => self.tab_shortcuts(ui, t, l),
+                            SettingsTab::General => self.tab_general(ui, t, l),
+                            SettingsTab::Sidebar => self.tab_sidebar(ui, t, l),
+                            SettingsTab::ImportExport => self.tab_import_export(ui, t, l, actions),
+                            SettingsTab::About => self.tab_about(ui, t, l),
+                            SettingsTab::Ai => self.tab_ai(ui, t, l),
+                            SettingsTab::Sessions => self.tab_sessions(ui, t, l),
+                            SettingsTab::Assistants => self.tab_assistants(ui, t, l),
+                            SettingsTab::Skills => self.skills_settings(ui, t, l),
+                            SettingsTab::Collab => self.tab_collab(ui, t, l),
+                            SettingsTab::Messaging => self.tab_messaging(ui, t, l),
+                        }
+                    });
+            });
+    }
+
     fn tab_preferences(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         page_title(
             ui,
             crate::tr!("Préférences", "Preferences"),
             crate::tr!(
-                "Choisissez l'apparence et le comportement de Orchestra",
+                "Choisissez l'apparence et le comportement d'Orchestra",
                 "Choose how Orchestra looks and behaves"
             ),
             t,
@@ -1606,7 +1669,7 @@ impl NotesApp {
             ),
             t,
             |ui| {
-                replay = button(ui, crate::tr!("Relancer le tuto", "Replay the tutorial"), t, l)
+                replay = button(ui, crate::tr!("Revoir le tutoriel", "Replay the tutorial"), t, l)
                     .clicked();
             },
         );
@@ -1801,12 +1864,15 @@ impl NotesApp {
         section(ui, crate::tr!("Données", "Data"), t, l);
         let dir = store::data_dir();
         let path = dir.display().to_string();
+        // What it holds first; the path from the home folder (« ~/… »), without the
+        // account's name. « Copier le chemin » gives it whole.
+        let shown = super::projects::tilde(&path);
         row(
             ui,
             crate::tr!("Dossier des données", "Data folder"),
             &crate::trf!(
-                "{path}\nVos pages et réglages, les copies des sessions autonomes, le suivi de l'abonnement.",
-                "{path}\nYour pages and settings, the copies of autonomous sessions, the subscription tracking."
+                "Vos pages et réglages, les copies des sessions autonomes, le suivi de l'abonnement.\n{shown}",
+                "Your pages and settings, the copies of autonomous sessions, the subscription tracking.\n{shown}"
             ),
             t,
             |ui| {
@@ -1869,8 +1935,8 @@ impl NotesApp {
             )
         } else {
             crate::tr!(
-                "Une copie par jour des 7 derniers jours d'utilisation, et celles mises de côté quand workspace.json était illisible ou avant une restauration.",
-                "One copy a day for the last 7 days of use, and those kept aside when workspace.json couldn't be read or before a restoration."
+                "Une copie par jour des 7 derniers jours d'utilisation, et celles mises de côté quand le fichier de vos pages était illisible ou avant une restauration.",
+                "One copy a day for the last 7 days of use, and those kept aside when the file of your pages couldn't be read or before a restoration."
             )
         };
         row(ui, crate::tr!("Sauvegardes", "Backups"), desc, t, |ui| {

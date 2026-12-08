@@ -637,7 +637,7 @@ impl NotesApp {
                             let w = bar.width() * done as f32 / total as f32;
                             ui2.painter().rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(w, bar.height())), 3.0, GREEN);
                         }
-                        ui2.label(RichText::new(crate::trf!("{done}/{total} tâches", "{done}/{total} tasks")).size(12.0).color(t.secondary));
+                        ui2.label(RichText::new(crate::trf!("{done} sur {total} tâches faites", "{done} of {total} tasks done")).size(12.0).color(t.secondary));
                         let next = pr.next_step().map(|s| format!("→ {}", s.title)).unwrap_or_else(|| crate::tr!("Aucune tâche en attente", "No task pending").into());
                         let mut job = egui::text::LayoutJob::single_section(next, egui::TextFormat::simple(FontId::proportional(13.0), t.text));
                         job.wrap = egui::text::TextWrapping::truncate_at_width(card_w - 34.0);
@@ -2380,11 +2380,14 @@ fn head_menu(
         let ok = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();
         let fill = crate::tr!("Remplir avec l'IA", "Fill in with the AI");
         if filling || !ok {
-            ui.add_enabled(false, egui::Button::new(fill)).on_disabled_hover_text(if filling {
-                crate::tr!("L'IA remplit déjà le projet", "The AI is already filling in the project")
+            // Why it is greyed out: said under it, like « Lancer une IA » in the head.
+            let why = if filling {
+                crate::tr!("L'IA remplit déjà le projet.", "The AI is already filling in the project.")
             } else {
-                crate::tr!("Indiquez d'abord le dossier du projet", "Set the project's folder first")
-            });
+                crate::tr!("Indiquez d'abord le dossier du projet.", "Set the project's folder first.")
+            };
+            ui.add_enabled(false, egui::Button::new(fill));
+            ui.add(egui::Label::new(RichText::new(why).size(12.0).color(t.tertiary)).wrap());
         } else {
             ui.menu_button(fill, |ui| {
                 ui.set_max_width(300.0);
@@ -2451,7 +2454,7 @@ fn head_menu(
     }
     let (done, total) = pr.progress();
     let (last, _, tokens) = activity(pr, 0, live);
-    let mut stands = crate::trf!("{done}/{total} tâches · {}", "{done}/{total} tasks · {}", relative_time(last));
+    let mut stands = crate::trf!("{done} sur {total} tâches faites · {}", "{done} of {total} tasks done · {}", relative_time(last));
     if tokens > 0 && pr.has_module(Module::Budget) {
         stands.push_str(&crate::trf!(" · {} tokens", " · {} tokens", human_tokens(tokens)));
     }
@@ -3006,11 +3009,12 @@ fn discussion_section(ui: &mut egui::Ui, cx: &mut Cx) {
     }
     ui.add_space(2.0);
     let label = if n == 0 {
-        crate::tr!("Écrire à l'équipe", "Write to the team")
+        crate::tr!("Écrire à l'équipe…", "Write to the team…")
     } else {
-        crate::tr!("Ouvrir la discussion", "Open the discussion")
+        crate::tr!("Ouvrir la discussion…", "Open the discussion…")
     };
-    if link(ui, label) {
+    // A button, not a grey line that reads like a hint; its border lines up with the column.
+    if super::style::secondary(ui, label).clicked() {
         cx.actions.push(Action::OpenDiscussion);
     }
 }
@@ -4240,7 +4244,8 @@ fn summary_text(
         if !filling
             && let Some(note) = pr.stale_summary_note()
         {
-            ui.label(RichText::new(note).size(12.5).color(ORANGE));
+            // An orange dot says it; the sentence itself stays quiet.
+            super::spaces_ui::dot_line(ui, &note, t.secondary);
             ui.add_space(6.0);
         }
         let key = ("summary-open", page_id);
@@ -5193,13 +5198,13 @@ mod new_step_field_tests {
         for gone in ["Remplir avec l'IA", "Réglages de lancement…"] {
             assert!(h.query_by_label(gone).is_none(), "{gone}");
         }
-        assert!(h.query_by_label_contains("tâches ·").is_none());
+        assert!(h.query_by_label_contains("tâches faites ·").is_none());
         // (Its menu of branches marks the current one with « ✔ », a glyph the test fonts lack.)
         h.get_by_label("Actions du projet").click();
         h.run_steps(2);
         assert_eq!(h.query_all_by_label("Lancer une IA").count(), 1, "not in the menu too");
         h.get_by_label("Remplir avec l'IA");
-        h.get_by_label_contains("0/0 tâches ·");
+        h.get_by_label_contains("0 sur 0 tâches faites ·");
         let name = super::short_folder(&dir.to_string_lossy());
         h.get_by_label(&format!("Dossier : {name}…"));
         h.get_by_label("Réglages de lancement…").click();
@@ -6845,31 +6850,34 @@ fn new_session_line(
         let pick = new_session_pick(launchers, &ai, &model);
         // A model this AI doesn't offer (or no longer): back to « par défaut ».
         model = pick.model.clone();
-        // Its model: « par défaut » (the AI's own choice), then those it offers.
-        ui.add_enabled_ui(!pick.models.is_empty(), |ui| {
-            egui::ComboBox::from_id_salt(("session-model-list", page_id))
-                .selected_text(if model.is_empty() {
-                    crate::tr!("Modèle par défaut", "Default model")
-                } else {
-                    model.as_str()
-                })
-                .width(150.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut model, String::new(), crate::tr!("Par défaut", "Default"));
-                    for m in pick.models {
-                        ui.selectable_value(&mut model, m.to_string(), *m);
-                    }
-                })
-                .response
-                .on_hover_text(crate::tr!(
-                    "Le modèle de la session ; « par défaut » laisse l'IA choisir",
-                    "The session's model; « default » lets the AI choose"
-                ))
-                .on_disabled_hover_text(crate::tr!(
-                    "Cette IA choisit son modèle dans ses propres réglages",
-                    "This AI picks its model in its own settings"
-                ));
-        });
+        // Its model: « par défaut » (the AI's own choice), then those it offers. None for the
+        // plain terminal, which runs no AI.
+        if pick.cmd.is_some() {
+            ui.add_enabled_ui(!pick.models.is_empty(), |ui| {
+                egui::ComboBox::from_id_salt(("session-model-list", page_id))
+                    .selected_text(if model.is_empty() {
+                        crate::tr!("Modèle par défaut", "Default model")
+                    } else {
+                        model.as_str()
+                    })
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut model, String::new(), crate::tr!("Par défaut", "Default"));
+                        for m in pick.models {
+                            ui.selectable_value(&mut model, m.to_string(), *m);
+                        }
+                    })
+                    .response
+                    .on_hover_text(crate::tr!(
+                        "Le modèle de la session ; « par défaut » laisse l'IA choisir",
+                        "The session's model; « default » lets the AI choose"
+                    ))
+                    .on_disabled_hover_text(crate::tr!(
+                        "Cette IA choisit son modèle dans ses propres réglages",
+                        "This AI picks its model in its own settings"
+                    ));
+            });
+        }
         ui.ctx().data_mut(|d| {
             d.insert_temp(ai_key, ai.clone());
             d.insert_temp(model_key, model.clone());
@@ -7965,6 +7973,8 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
         .corner_radius(8.0)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
+            // Full width, so its right edge lines up with the band and the sections around it.
+            ui.set_width(ui.available_width());
             inline_row(ui, |ui| {
                 let (r, _) =
                     ui.allocate_exact_size(egui::vec2(18.0, INLINE_H), egui::Sense::hover());

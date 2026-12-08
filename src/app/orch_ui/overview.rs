@@ -2271,7 +2271,7 @@ pub(super) fn agent_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool,
                         agent_unavailable(a)
                     } else {
                         Some(crate::tr!(
-                            "Pas branchée à Orchestra sur cet ordinateur : branchez-la dans Réglages › IA.",
+                            "Pas branchée à Orchestra sur cet ordinateur : branchez-la dans Paramètres › IA.",
                             "Not plugged into Orchestra on this computer: plug it in under Settings › AI."
                         ))
                     };

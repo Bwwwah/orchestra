@@ -478,7 +478,7 @@ impl NotesApp {
                 self.start_live();
                 ui.close();
             }
-            if ui.button(crate::tr!("Réglages…", "Settings…")).clicked() {
+            if ui.button(crate::tr!("Paramètres…", "Settings…")).clicked() {
                 self.open_settings(SettingsTab::Collab);
                 ui.close();
             }

@@ -340,6 +340,23 @@ Appliqué : les 3 P1 et les 14 P2 (option B, proposée à la personne et faute d
 - **F16** : « Apparence » au lieu de « Préférences » ; « Sans compte ni abonnement » devient une
   phrase en bas de page ; les cinq lignes « Ce que l'assistant peut faire », une phrase.
 
+## Finition (`polish`, 08/12/2026)
+
+Les P3 restants, vus dans une copie isolée à 1200 × 800 et à 680 × 560 :
+
+- **F18** : « d'Orchestra ». **F19** : « Revoir le tutoriel ».
+- **F20** : icône de clavier pour Raccourcis clavier, double flèche (`Icon::Transfer`) pour
+  Importer et exporter.
+- **F21** : déjà réglé par le passage précédent (« Commandes autorisées » est une ligne au
+  gabarit de l'app).
+- **F22** : sous 720 points, une loupe en tête de la colonne d'icônes ouvre la recherche sur
+  toute la fenêtre, avec les noms des onglets ; choisir un résultat rend la page, défilée
+  jusqu'au réglage. Le contenu des onglets passe dans `settings_content`.
+- **F23** : le dossier des données dit d'abord ce qu'il contient, puis son chemin depuis le
+  dossier personnel (« ~/… », sans le nom du compte) ; « Copier le chemin » donne le chemin
+  entier.
+- Vu en plus : « workspace.json » restait sous « Sauvegardes » (« le fichier de vos pages »).
+
 ## Notes de l'exécution
 
 - Cible : `src/app/settings.rs` et les sections des paramètres rangées ailleurs
