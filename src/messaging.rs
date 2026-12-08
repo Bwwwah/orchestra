@@ -422,7 +422,8 @@ fn safe_line(line: &str) -> String {
             named = false;
             continue;
         }
-        if named && value_like(core) {
+        // Whatever follows a secret's name is its value, whatever its shape (« token : hunter »).
+        if named {
             out.push_str(lead);
             out.push_str(crate::risk::MASK);
             out.push_str(trail);
@@ -501,13 +502,6 @@ fn short_path(path: &str) -> String {
         Some(name) => format!("…/{name}"),
         None => "…".to_string(),
     }
-}
-
-/// Whether `word`, given after a secret's name, is its value rather than a plain word
-/// (« token : l'ancien ou le nouveau ? »): it holds a digit or a sign.
-fn value_like(word: &str) -> bool {
-    word.chars()
-        .any(|c| c.is_ascii_digit() || "_-./+=@#$%!*&^~:".contains(c))
 }
 
 /// `word` with what is secret in it masked: the value given to a secret's name
@@ -1184,9 +1178,16 @@ mod tests {
             assert!(!safe.contains(gone), "{text} → {safe}");
             assert!(safe.contains(crate::risk::MASK), "{text} → {safe}");
         }
-        // A plain word after a secret's name is no value: the question stays readable.
-        let q = "Quel token : l'ancien ou le nouveau ?";
-        assert_eq!(safe_text(q), q);
+        // A value of letters only is masked too: the name decides, not the value's shape.
+        for (text, gone) in [("token : hunter", "hunter"), ("password: secret", "secret")] {
+            let safe = safe_text(text);
+            assert!(!safe.contains(gone), "{text} → {safe}");
+        }
+        // Only the word right after the name: the rest of the line stays readable.
+        assert_eq!(
+            safe_text("Quel token : l'ancien ou le nouveau ?"),
+            format!("Quel token : {} ou le nouveau ?", crate::risk::MASK)
+        );
         // The address itself stays.
         assert!(safe_text("https://bob:pw@git.example.com/x").contains("git.example.com/x"));
         // A private key: nothing of it.
