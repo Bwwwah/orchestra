@@ -452,13 +452,14 @@ impl NotesApp {
             app.first_run = Some(Default::default());
         }
         // Developer aid for screenshots:
-        // ORCHESTRA_DEMO=first-run | settings | ai | collab | slash[:text].
+        // ORCHESTRA_DEMO=first-run | settings | ai | skills | collab | slash[:text].
         if let Ok(demo) = std::env::var("ORCHESTRA_DEMO") {
             match demo.split(':').next().unwrap_or("") {
                 "first-run" => app.first_run = Some(Default::default()),
                 "settings" => app.settings_tab = Some(SettingsTab::Preferences),
                 "sidebar-settings" => app.settings_tab = Some(SettingsTab::Sidebar),
                 "ai" => app.settings_tab = Some(SettingsTab::Ai),
+                "skills" => app.settings_tab = Some(SettingsTab::Skills),
                 // The confirmation of « Calibrer mes IA », with its estimated cost.
                 "calibrate" => {
                     app.settings_tab = Some(SettingsTab::Ai);

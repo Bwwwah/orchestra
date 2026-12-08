@@ -391,8 +391,8 @@ fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, t: &Tone) -
         );
         open = quiet_link(ui, crate::tr!("Voir le pack", "See the pack"), t)
             .on_hover_text(crate::tr!(
-                "Dans Paramètres › IA › Skills : vous voyez chaque skill, ses fichiers et son scan avant de l'ajouter.",
-                "In Settings › AI › Skills: you see each skill, its files and its scan before adding it."
+                "Dans Paramètres › Skills : vous voyez chaque skill, ses fichiers et sa vérification de sécurité avant de l'ajouter.",
+                "In Settings › Skills: you see each skill, its files and its security check before adding it."
             ))
             .clicked();
     });
@@ -2077,8 +2077,8 @@ fn skills_menu(
                         let mut row = super::conversation::menu_row(ui, &s.name, detail, &name, s.on, W, t);
                         if s.danger && !s.on {
                             row = row.on_hover_text(crate::tr!(
-                                "Le scan de sécurité y a trouvé un danger : vous confirmerez dans Paramètres › IA › Skills.",
-                                "The security scan found a danger in it: you confirm in Settings › AI › Skills."
+                                "La vérification de sécurité y a trouvé un danger : vous confirmerez dans Paramètres › Skills.",
+                                "The security check found a danger in it: you confirm in Settings › Skills."
                             ));
                         } else if s.global {
                             row = row.on_hover_text(crate::tr!(
@@ -2101,8 +2101,8 @@ fn skills_menu(
         }
     });
     r.response.on_hover_text(crate::tr!(
-        "Activer un skill de Paramètres › IA › Skills pour ce projet seulement.",
-        "Switch on a skill of Settings › AI › Skills for this project only."
+        "Activer un skill de Paramètres › Skills pour ce projet seulement.",
+        "Switch on a skill of Settings › Skills for this project only."
     ));
 }
 

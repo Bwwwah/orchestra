@@ -22,6 +22,7 @@ pub enum SettingsTab {
     Sidebar,
     ImportExport,
     Ai,
+    Skills,
     Collab,
     Messaging,
 }
@@ -35,6 +36,7 @@ impl SettingsTab {
             SettingsTab::Sidebar => crate::tr!("Barre latérale", "Sidebar"),
             SettingsTab::ImportExport => crate::tr!("Importer et exporter", "Import and export"),
             SettingsTab::Ai => crate::tr!("IA (MCP)", "AI (MCP)"),
+            SettingsTab::Skills => crate::tr!("Skills", "Skills"),
             SettingsTab::Collab => crate::tr!("Collaboration", "Collaboration"),
             SettingsTab::Messaging => crate::tr!("Messagerie", "Messaging"),
         }
@@ -43,6 +45,7 @@ impl SettingsTab {
     fn words(self) -> &'static str {
         match self {
             SettingsTab::Messaging => "telegram discord bot",
+            SettingsTab::Skills => "skill compétence instructions catalogue pack github sécurité",
             _ => "",
         }
     }
@@ -54,6 +57,7 @@ impl SettingsTab {
             SettingsTab::Sidebar => Icon::Sidebar,
             SettingsTab::ImportExport => Icon::Download,
             SettingsTab::Ai => Icon::Sparkle,
+            SettingsTab::Skills => Icon::Library,
             SettingsTab::Collab => Icon::People,
             SettingsTab::Messaging => Icon::Callout,
         }
@@ -76,7 +80,12 @@ fn groups() -> [(&'static str, &'static [SettingsTab]); 3] {
         ),
         (
             crate::tr!("Fonctionnalités", "Features"),
-            &[SettingsTab::Ai, SettingsTab::Collab, SettingsTab::Messaging],
+            &[
+                SettingsTab::Ai,
+                SettingsTab::Skills,
+                SettingsTab::Collab,
+                SettingsTab::Messaging,
+            ],
         ),
     ]
 }
@@ -402,7 +411,7 @@ pub(super) fn button(ui: &mut egui::Ui, text: &str, t: &Tone, l: &Look) -> egui:
 }
 
 /// The danger zone's button: the settings' button, written and framed in red.
-fn danger_button(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
+pub(super) fn danger_button(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
     danger_button_if(ui, text, true, t)
 }
 
@@ -939,6 +948,7 @@ impl NotesApp {
                                         self.tab_import_export(ui, &t, &l, actions)
                                     }
                                     SettingsTab::Ai => self.tab_ai(ui, &t, &l),
+                                    SettingsTab::Skills => self.skills_settings(ui, &t, &l),
                                     SettingsTab::Collab => self.tab_collab(ui, &t, &l),
                                     SettingsTab::Messaging => self.tab_messaging(ui, &t, &l),
                                 }
@@ -1915,7 +1925,6 @@ impl NotesApp {
             t,
         );
         self.ai_list(ui, t, l);
-        self.skills_settings(ui, t, l);
         self.craft_settings(ui, t, l);
         let exe = std::env::current_exe()
             .map(|p| p.display().to_string())
