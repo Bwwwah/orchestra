@@ -1354,14 +1354,15 @@ impl NotesApp {
         };
         // Its latest reports and its team discussion, for its Activity block.
         // And its « Leçons » page, for its Lessons block.
-        let (reports, chat, lessons) = if project_page {
+        let (reports, chat, lessons, recurring) = if project_page {
             let mut chat: Vec<crate::model::ChatMsg> =
                 self.ws.chat.values().filter(|m| m.project == cur).cloned().collect();
             chat.sort_by_key(|m| m.at);
             let lessons = (self.ws.lessons_page(&cur), self.ws.lessons(&cur));
-            (self.ws.project_reports(&cur, 4), chat, lessons)
+            let recurring = self.recurring_lessons(ui.ctx(), &cur, lessons.0.as_deref());
+            (self.ws.project_reports(&cur, 4), chat, lessons, recurring)
         } else {
-            (None, vec![], (None, vec![]))
+            (None, vec![], (None, vec![]), vec![])
         };
         let mut answered: Option<(String, String)> = None;
         let who = self.comment_author(ui.ctx(), &cur);
@@ -1592,6 +1593,7 @@ impl NotesApp {
                                 reports: reports.clone(),
                                 chat: chat.clone(),
                                 lessons: lessons.clone(),
+                                recurring: recurring.clone(),
                                 skills: skills_seen.clone(),
                             }
                         });
@@ -1745,6 +1747,39 @@ impl NotesApp {
             // The target wasn't drawn yet (a new page appears next frame): keep asking.
             self.focus = focus;
         }
+    }
+
+    /// The recurring lessons of `project` (`Workspace::recurring_lessons`), read again only
+    /// when its « Leçons » page (`page`) or its repeat counts change: comparing every lesson
+    /// with every other is too much for each frame.
+    fn recurring_lessons(
+        &self,
+        ctx: &egui::Context,
+        project: &str,
+        page: Option<&str>,
+    ) -> Vec<crate::model::RecurringLesson> {
+        let Some(page) = page.and_then(|id| self.ws.page(id)) else {
+            return vec![];
+        };
+        let repeats: u64 = self
+            .ws
+            .page(project)
+            .and_then(|p| p.project.as_ref())
+            .map(|p| p.lesson_repeats.values().map(|&n| n as u64).sum())
+            .unwrap_or(0);
+        // The page's size too: an edit of a block may leave the page's date alone.
+        let size: usize = page.blocks.iter().map(|b| b.text.len() + 1).sum();
+        let stamp = (page.id.clone(), page.updated, size, repeats);
+        let key = egui::Id::unique(("recurring_lessons", project));
+        type Kept = ((String, u64, usize, u64), Vec<crate::model::RecurringLesson>);
+        if let Some((s, r)) = ctx.data(|d| d.get_temp::<Kept>(key))
+            && s == stamp
+        {
+            return r;
+        }
+        let r = self.ws.recurring_lessons(project);
+        ctx.data_mut(|d| d.insert_temp::<Kept>(key, (stamp, r.clone())));
+        r
     }
 
     /// Who this person is for the comments of page `id`, as for the discussion.

@@ -579,6 +579,11 @@ pub struct Project {
     /// with `Workspace::lessons_page`, which checks it is still there); empty: none yet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lessons_page: String,
+    /// How many later sessions gave again, word for word, a lesson of the « Leçons » page
+    /// (by block id; absent: none). Lessons said differently are new blocks, found again as
+    /// similar (`Workspace::recurring_lessons`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lesson_repeats: std::collections::BTreeMap<String, u32>,
     #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub steps: Vec<Step>,
     /// Steps deleted, and when: a shared project's copies agree on them (a step deleted on
@@ -929,6 +934,11 @@ impl Project {
                 self.cve_watch = o.cve_watch;
                 self.cve_seen = o.cve_seen;
                 self.members = o.members.clone();
+                // Each copy counts its own sessions: the most either saw.
+                for (id, n) in &o.lesson_repeats {
+                    let e = self.lesson_repeats.entry(id.clone()).or_default();
+                    *e = (*e).max(*n);
+                }
                 // Append-only: ours and theirs are united, none lost nor doubled.
                 let theirs = std::mem::take(&mut self.decisions);
                 self.decisions = o.decisions.clone();

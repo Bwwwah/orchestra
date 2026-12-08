@@ -1573,6 +1573,8 @@ pub(super) struct Cx<'a> {
     /// The project's « Leçons » page (None: not made yet) and what it says, one text per
     /// block (`Workspace::lessons`), for the Lessons block.
     pub lessons: (Option<String>, Vec<String>),
+    /// The lessons that came back in several sessions (`Workspace::recurring_lessons`).
+    pub recurring: Vec<crate::model::RecurringLesson>,
     /// The skills of Orchestra for the « … › Skills » menu, as last read for this project
     /// (None: not read yet; the menu asks with `Action::ReadSkills`).
     pub skills: Option<super::skills_ui::ProjectSkills>,
@@ -2874,7 +2876,35 @@ fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
                 .wrap(),
             );
         }
-        for lesson in lessons.iter().skip(n.saturating_sub(LESSONS_SHOWN)) {
+        // The lessons that keep coming back first: the sessions keep learning them.
+        for r in &cx.recurring {
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new("↻").size(TEXT).color(t.secondary));
+                ui.vertical(|ui| {
+                    let text = RichText::new(&r.text).size(TEXT).color(t.text);
+                    ui.add(egui::Label::new(text).wrap());
+                    ui.label(
+                        RichText::new(crate::trf!(
+                            "Revient dans {} sessions",
+                            "Back in {} sessions",
+                            r.sessions
+                        ))
+                        .size(super::style::SMALL)
+                        .color(t.secondary),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+        }
+        if !cx.recurring.is_empty() && n > 0 {
+            card_rule(ui, t);
+            ui.add_space(4.0);
+        }
+        for lesson in lessons
+            .iter()
+            .skip(n.saturating_sub(LESSONS_SHOWN))
+            .filter(|l| !cx.recurring.iter().any(|r| r.text == **l))
+        {
             ui.horizontal_top(|ui| {
                 ui.label(RichText::new("•").size(TEXT).color(t.tertiary));
                 ui.add(egui::Label::new(RichText::new(lesson).size(TEXT).color(t.text)).wrap());
@@ -5302,6 +5332,17 @@ mod new_step_field_tests {
         h.get_by_label("Leçon 3");
         h.get_by_label("Leçon 10");
         h.get_by_label("Toutes les leçons (10)");
+        // A lesson back in several sessions comes first, said once, with how many.
+        h.state_mut().recurring = vec![crate::model::RecurringLesson {
+            text: "Leçon 9".into(),
+            others: vec!["Leçon 4".into()],
+            sessions: 3,
+        }];
+        h.run_steps(5);
+        assert_eq!(h.query_all_by_label("Leçon 9").count(), 1);
+        h.get_by_label("Revient dans 3 sessions");
+        let top = |h: &Harness<S>, l: &str| h.get_by_label(l).rect().min.y;
+        assert!(top(&h, "Leçon 9") < top(&h, "Leçon 3"));
     }
 
     /// The Objectif block is a field where the person writes what they want: what is typed
@@ -6117,6 +6158,7 @@ mod new_step_field_tests {
         reports: Option<(String, Vec<(String, String, String)>)>,
         chat: Vec<crate::model::ChatMsg>,
         lessons: (Option<String>, Vec<String>),
+        recurring: Vec<crate::model::RecurringLesson>,
         skills: Option<super::super::skills_ui::ProjectSkills>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
@@ -6165,6 +6207,7 @@ mod new_step_field_tests {
                     reports: s.reports.clone(),
                     chat: s.chat.clone(),
                     lessons: s.lessons.clone(),
+                    recurring: s.recurring.clone(),
                     skills: s.skills.clone(),
                 };
                 draw(ui, &mut cx);
