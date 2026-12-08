@@ -160,6 +160,36 @@ pub(super) struct SkillAdd {
     /// The window « Ajouter un skill » is open, on the tab `tab`.
     adding: bool,
     tab: AddTab,
+    /// The page scrolls once to the Skills section (asked from a project's « … » menu).
+    reveal_section: bool,
+    /// The page scrolls once to the confirmation of `confirm` (a danger, asked from a
+    /// project's « … » menu).
+    reveal_confirm: bool,
+    /// The skills of Orchestra as one project's « … › Skills » menu shows them: (its page id,
+    /// when they were read, what was read).
+    for_project: Option<(String, Instant, ProjectSkills)>,
+}
+
+/// A skill of Orchestra as a project's « … › Skills » menu shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ProjectSkill {
+    /// Its folder in Orchestra's store.
+    pub dir: std::path::PathBuf,
+    pub name: String,
+    /// Switched on for this project only (links in the project's folder).
+    pub on: bool,
+    /// Switched on for all projects.
+    pub global: bool,
+    /// Its scan found a danger: switching it on asks a confirmation in Settings.
+    pub danger: bool,
+}
+
+/// What a project's « … › Skills » menu lists.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ProjectSkills {
+    /// The project has no folder on this computer: a skill can't be switched on in it.
+    NoFolder,
+    List(Vec<ProjectSkill>),
 }
 
 /// The tabs of the window « Ajouter un skill ».
@@ -261,6 +291,37 @@ fn any_on(spots: &[(crate::skills::link::Root, crate::skills::link::Spot)]) -> b
     spots
         .iter()
         .any(|(_, s)| *s == crate::skills::link::Spot::On)
+}
+
+/// The skills of Orchestra in `s`, as the « … › Skills » menu of the project `page_id` lists
+/// them, in their order.
+fn project_skill_list(s: &SkillAdd, page_id: &str) -> ProjectSkills {
+    if !s.projects.iter().any(|p| p.id == page_id) {
+        return ProjectSkills::NoFolder;
+    }
+    let list = s
+        .added
+        .iter()
+        .map(|a| {
+            let on = s
+                .project_spots
+                .get(&a.dir)
+                .and_then(|ps| ps.iter().find(|(id, _)| id == page_id))
+                .is_some_and(|(_, spots)| any_on(spots));
+            ProjectSkill {
+                dir: a.dir.clone(),
+                name: a.fetched.name.clone(),
+                on,
+                global: s.spots.get(&a.dir).is_some_and(|sp| any_on(sp)),
+                danger: a
+                    .fetched
+                    .scan
+                    .as_ref()
+                    .is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger),
+            }
+        })
+        .collect();
+    ProjectSkills::List(list)
 }
 
 /// A size in bytes, as people read it.
@@ -1675,34 +1736,115 @@ impl NotesApp {
         self.open_settings(SettingsTab::Ai);
     }
 
+    /// Opens Settings › AI, scrolled down to the Skills section.
+    pub(super) fn show_skills(&mut self) {
+        self.skill_add.reveal_section = true;
+        self.open_settings(SettingsTab::Ai);
+    }
+
+    /// The projects with a folder set (on this computer or not).
+    fn project_folders(&self) -> Vec<crate::skills::ProjectFolder> {
+        self.ws
+            .projects()
+            .into_iter()
+            .filter_map(|p| {
+                let folder = p.project.as_ref()?.folder.trim();
+                (!folder.is_empty()).then(|| crate::skills::ProjectFolder {
+                    id: p.id.clone(),
+                    title: p.title.clone(),
+                    folder: crate::data_folder::expand(folder),
+                })
+            })
+            .collect()
+    }
+
+    /// Reads again the skills of Orchestra and where each stands, for all projects and in
+    /// each of `projects` whose folder is on this computer.
+    fn read_added_skills(&mut self, projects: Vec<crate::skills::ProjectFolder>) {
+        // A skill is switched on only in a project whose folder is on this computer.
+        self.skill_add.projects = projects.into_iter().filter(|p| p.folder.is_dir()).collect();
+        let store = crate::skills::github::store_dir();
+        self.skill_add.added = crate::skills::github::added(&store);
+        self.skill_add.refresh_spots(&store);
+    }
+
+    /// The skills of Orchestra for the « … › Skills » menu of the project `page_id`, read again
+    /// when they are older than a few seconds or were read for another project.
+    pub(super) fn project_skills(&mut self, page_id: &str) -> ProjectSkills {
+        if let Some((id, at, got)) = &self.skill_add.for_project
+            && id == page_id
+            && at.elapsed() < Duration::from_secs(SKILLS_REFRESH_SECS)
+        {
+            return got.clone();
+        }
+        let projects = self.project_folders();
+        self.read_added_skills(projects);
+        let got = project_skill_list(&self.skill_add, page_id);
+        self.skill_add.for_project = Some((page_id.to_string(), Instant::now(), got.clone()));
+        got
+    }
+
+    /// The skills of Orchestra as last read for a project's menu, if they were for `page_id`.
+    pub(super) fn project_skills_seen(&self, page_id: &str) -> Option<ProjectSkills> {
+        self.skill_add
+            .for_project
+            .as_ref()
+            .filter(|(id, _, _)| id == page_id)
+            .map(|(_, _, got)| got.clone())
+    }
+
+    /// « … › Skills » on a project's page: switches the skill of Orchestra in `dir` on (`on`)
+    /// or off for the project `page_id` only, then says what it gave. A danger found by its
+    /// scan is confirmed in Settings › AI › Skills, opened on it.
+    pub(super) fn switch_project_skill(&mut self, page_id: &str, dir: &std::path::Path, on: bool) {
+        // Read now: the skill or the project's folder may have changed since the menu showed.
+        let projects = self.project_folders();
+        self.read_added_skills(projects);
+        self.skill_add.for_project = None;
+        let Some(i) = self.skill_add.added.iter().position(|a| a.dir == dir) else {
+            self.fail(crate::tr!(
+                "Ce skill n'est plus dans Orchestra.",
+                "This skill is no longer in Orchestra."
+            ));
+            return;
+        };
+        if !self.skill_add.projects.iter().any(|p| p.id == page_id) {
+            self.fail(crate::tr!(
+                "Le dossier de ce projet n'est pas sur cet ordinateur : un skill ne peut pas y être activé.",
+                "This project's folder isn't on this computer: a skill can't be switched on in it."
+            ));
+            return;
+        }
+        self.skill_add.switch_note = None;
+        self.switch_skill(i, Some(page_id.to_string()), on, false);
+        if self.skill_add.confirm.as_ref().is_some_and(|c| c.0 == dir) {
+            // Its confirmation shows under its line in the settings, scrolled to.
+            self.skill_add.reveal_confirm = true;
+            self.open_settings(SettingsTab::Ai);
+            return;
+        }
+        match self.skill_add.switch_note.take() {
+            Some((_, true, sentence)) => self.ack(sentence),
+            Some((_, false, sentence)) => self.fail(sentence),
+            None => {}
+        }
+    }
+
     /// Settings › AI › Skills: the skills of this computer, those of all projects first, then
     /// each project's, with the AIs that read them. Read again every few seconds while shown.
     pub(super) fn skills_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        if std::mem::take(&mut self.skill_add.reveal_section) {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
         section(ui, "Skills", t, l);
         let stale = self
             .skills_seen
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(SKILLS_REFRESH_SECS));
         if stale {
-            let projects: Vec<crate::skills::ProjectFolder> = self
-                .ws
-                .projects()
-                .into_iter()
-                .filter_map(|p| {
-                    let folder = p.project.as_ref()?.folder.trim();
-                    (!folder.is_empty()).then(|| crate::skills::ProjectFolder {
-                        id: p.id.clone(),
-                        title: p.title.clone(),
-                        folder: crate::data_folder::expand(folder),
-                    })
-                })
-                .collect();
+            let projects = self.project_folders();
             self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
-            // A skill is switched on only in a project whose folder is on this computer.
-            self.skill_add.projects = projects.into_iter().filter(|p| p.folder.is_dir()).collect();
-            let store = crate::skills::github::store_dir();
-            self.skill_add.added = crate::skills::github::added(&store);
-            self.skill_add.refresh_spots(&store);
+            self.read_added_skills(projects);
             ui.ctx()
                 .request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));
         }
@@ -2341,6 +2483,9 @@ impl NotesApp {
             if self.skill_add.confirm.as_ref().map(|c| &c.0) == Some(&a.dir)
                 && let Some(r) = &a.fetched.scan
             {
+                if std::mem::take(&mut self.skill_add.reveal_confirm) {
+                    ui.scroll_to_cursor(Some(egui::Align::Center));
+                }
                 let (yes, no) = danger_confirmation(ui, &a.fetched.name, r, t, l);
                 confirmed |= yes;
                 cancel |= no;

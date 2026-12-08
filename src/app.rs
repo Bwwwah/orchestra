@@ -75,6 +75,14 @@ enum Action {
     WatchRun(String),
     /// Open a project's « Réglages de lancement ».
     LaunchSettings(String),
+    /// The « … › Skills » menu of a project's page is open: read the skills of Orchestra for
+    /// that project (again when old).
+    ReadSkills(String),
+    /// A skill of Orchestra (its folder) switched on (true) or off for that project only, from
+    /// its page's « … › Skills ».
+    SwitchSkill(String, std::path::PathBuf, bool),
+    /// « Gérer les skills… »: Settings › AI › Skills.
+    ShowSkills,
     /// « Versions de la page… » in the page's « … » menu.
     PageVersions(String),
     /// « Gérer les membres… » on a team project's page: the space's administration window.
@@ -1178,6 +1186,11 @@ impl NotesApp {
                 Action::ShowOrchestra => self.view = View::Orchestra,
                 Action::WatchRun(run) => self.watch_run(run),
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
+                Action::ReadSkills(id) => {
+                    self.project_skills(&id);
+                }
+                Action::SwitchSkill(id, dir, on) => self.switch_project_skill(&id, &dir, on),
+                Action::ShowSkills => self.show_skills(),
                 Action::PageVersions(id) => self.page_versions = Some(page_versions::Open::of(&self.ws, &id)),
                 Action::ManageMembers => {
                     self.admin_open = true;
@@ -1390,6 +1403,7 @@ impl NotesApp {
                             .find(|r| r.report.as_deref() == Some(cur.as_str()))
                             .map(|r| r.id.clone());
                         let small_tasks = self.ws.settings.small_tasks_choice();
+                        let skills_seen = self.project_skills_seen(&cur);
                         let page = self.ws.page_mut(&cur).unwrap();
                         let header_key = egui::Id::unique(("page-header", &page.id));
                         let header_hovered = ui
@@ -1566,6 +1580,7 @@ impl NotesApp {
                                 reports: reports.clone(),
                                 chat: chat.clone(),
                                 lessons: lessons.clone(),
+                                skills: skills_seen.clone(),
                             }
                         });
                         if let Some(cx) = cx.as_mut() {

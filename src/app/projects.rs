@@ -1551,6 +1551,9 @@ pub(super) struct Cx<'a> {
     /// The project's « Leçons » page (None: not made yet) and what it says, one text per
     /// block (`Workspace::lessons`), for the Lessons block.
     pub lessons: (Option<String>, Vec<String>),
+    /// The skills of Orchestra for the « … › Skills » menu, as last read for this project
+    /// (None: not read yet; the menu asks with `Action::ReadSkills`).
+    pub skills: Option<super::skills_ui::ProjectSkills>,
 }
 
 /// An autonomous session that is over, as a task's history lists it.
@@ -1862,6 +1865,16 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         cx.actions
             .push(Action::LaunchSettings(cx.page_id.to_string()));
     }
+    if asks.read_skills {
+        cx.actions.push(Action::ReadSkills(cx.page_id.to_string()));
+    }
+    if let Some((dir, on)) = asks.switch_skill {
+        cx.actions
+            .push(Action::SwitchSkill(cx.page_id.to_string(), dir, on));
+    }
+    if asks.show_skills {
+        cx.actions.push(Action::ShowSkills);
+    }
     // What waits for the person comes before everything else.
     if waiting_questions(cx.questions) > 0 {
         waiting_band(ui, cx);
@@ -1992,6 +2005,105 @@ struct HeadAsks {
     follow: bool,
     settings: bool,
     add_step: bool,
+    /// The « Skills » submenu is open: the skills of Orchestra are read (again if old).
+    read_skills: bool,
+    /// A skill of Orchestra (its folder) ticked (true) or unticked in « Skills ».
+    switch_skill: Option<(std::path::PathBuf, bool)>,
+    /// « Gérer les skills… »: Settings › AI › Skills.
+    show_skills: bool,
+}
+
+/// « Skills ▸ » in the « … » menu of a project's page: each skill of Orchestra, ticked when it
+/// is switched on for this project only; a click switches it on or off here. `skills` None:
+/// not read yet (asked through `asks`).
+fn skills_menu(
+    ui: &mut egui::Ui,
+    skills: Option<&super::skills_ui::ProjectSkills>,
+    t: &Tone,
+    asks: &mut HeadAsks,
+) {
+    use super::skills_ui::ProjectSkills;
+    let r = ui.menu_button("Skills", |ui| {
+        const W: f32 = 300.0;
+        ui.set_width(W);
+        asks.read_skills = true;
+        // Left-aligned: the menu's justified layout would stretch the words apart.
+        let note = |ui: &mut egui::Ui, text: &str| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.tertiary)).wrap());
+            });
+        };
+        match skills {
+            None => {
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.ctx().request_repaint();
+            }
+            Some(ProjectSkills::NoFolder) => note(
+                ui,
+                crate::tr!(
+                    "Le dossier du projet n'est pas sur cet ordinateur : un skill ne peut pas y être activé.",
+                    "The project's folder isn't on this computer: a skill can't be switched on in it."
+                ),
+            ),
+            Some(ProjectSkills::List(list)) if list.is_empty() => note(
+                ui,
+                crate::tr!(
+                    "Aucun skill dans Orchestra pour l'instant.",
+                    "No skill in Orchestra yet."
+                ),
+            ),
+            Some(ProjectSkills::List(list)) => {
+                note(
+                    ui,
+                    crate::tr!(
+                        "Coché : activé pour ce projet. Les IA le lisent à leur prochaine session.",
+                        "Ticked: switched on for this project. The AIs read it from their next session."
+                    ),
+                );
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for s in list {
+                        let detail = if s.danger && !s.on {
+                            crate::tr!("bloqué", "blocked")
+                        } else if s.global {
+                            crate::tr!("aussi tous les projets", "also all projects")
+                        } else {
+                            ""
+                        };
+                        let mut name = format!("Skill « {} »", s.name);
+                        if !detail.is_empty() {
+                            name = format!("{name} · {detail}");
+                        }
+                        let mut row = super::conversation::menu_row(ui, &s.name, detail, &name, s.on, W, t);
+                        if s.danger && !s.on {
+                            row = row.on_hover_text(crate::tr!(
+                                "Le scan de sécurité y a trouvé un danger : vous confirmerez dans Paramètres › IA › Skills.",
+                                "The security scan found a danger in it: you confirm in Settings › AI › Skills."
+                            ));
+                        } else if s.global {
+                            row = row.on_hover_text(crate::tr!(
+                                "Déjà activé pour tous les projets : les IA le lisent aussi dans celui-ci.",
+                                "Already switched on for all projects: the AIs read it in this one too."
+                            ));
+                        }
+                        if row.clicked() {
+                            asks.switch_skill = Some((s.dir.clone(), !s.on));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        }
+        ui.separator();
+        if ui.button(crate::tr!("Gérer les skills…", "Manage skills…")).clicked() {
+            asks.show_skills = true;
+            ui.close();
+        }
+    });
+    r.response.on_hover_text(crate::tr!(
+        "Activer un skill de Paramètres › IA › Skills pour ce projet seulement.",
+        "Switch on a skill of Settings › AI › Skills for this project only."
+    ));
 }
 
 /// The head of a project's page, under its title: the folder's Git branch (click to work
@@ -2290,6 +2402,7 @@ fn head_menu(
             *review = true;
             ui.close();
         }
+        skills_menu(ui, cx.skills.as_ref(), t, asks);
         // The folder's name only (the full path shows under the pointer).
         let name = if folder.is_empty() {
             crate::tr!("Pas de dossier", "No folder").to_string()
@@ -5073,6 +5186,61 @@ mod new_step_field_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// « … › Skills » on a project's page: asks for the skills of Orchestra while open, lists
+    /// them ticked when switched on for this project, and a click switches one on or off here.
+    #[test]
+    fn the_project_menu_switches_a_skill_on_for_this_project() {
+        use super::super::skills_ui::{ProjectSkill, ProjectSkills};
+        use egui_kittest::kittest::NodeT;
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            project_panel(ui, cx);
+        });
+        h.state_mut().pr.folder = "/tmp/projet".into();
+        h.run();
+        h.get_by_label("Actions du projet").click();
+        h.run_steps(2);
+        h.get_by_label("Skills").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::ReadSkills(id) if id == "p1")));
+        let skill = |name: &str, on: bool, global: bool| ProjectSkill {
+            dir: format!("/store/{name}").into(),
+            name: name.into(),
+            on,
+            global,
+            danger: false,
+        };
+        h.state_mut().skills = Some(ProjectSkills::List(vec![
+            skill("tdd", false, false),
+            skill("revue", true, false),
+            skill("partout", false, true),
+        ]));
+        h.run_steps(2);
+        h.get_by_label_contains("Coché : activé pour ce projet");
+        let ticked = |h: &Harness<S>, name: &str| {
+            h.get_by_label(name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        };
+        assert!(!ticked(&h, "Skill « tdd »"));
+        assert!(ticked(&h, "Skill « revue »"));
+        h.get_by_label("Skill « partout » · aussi tous les projets");
+        h.get_by_label("Skill « tdd »").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(
+            a,
+            Action::SwitchSkill(id, dir, true) if id == "p1" && dir.ends_with("tdd")
+        )));
+        // Without the project's folder on this computer, it says so.
+        h.state_mut().skills = Some(ProjectSkills::NoFolder);
+        h.get_by_label("Actions du projet").click();
+        h.run_steps(2);
+        h.get_by_label("Skills").click();
+        h.run_steps(2);
+        h.get_by_label_contains("n'est pas sur cet ordinateur");
+        h.get_by_label("Gérer les skills…").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::ShowSkills)));
+    }
+
     /// The Lessons block lists the latest lessons of the « Leçons » page and opens it; without
     /// any, it says where they come from.
     #[test]
@@ -5922,6 +6090,7 @@ mod new_step_field_tests {
         reports: Option<(String, Vec<(String, String, String)>)>,
         chat: Vec<crate::model::ChatMsg>,
         lessons: (Option<String>, Vec<String>),
+        skills: Option<super::super::skills_ui::ProjectSkills>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
     }
@@ -5969,6 +6138,7 @@ mod new_step_field_tests {
                     reports: s.reports.clone(),
                     chat: s.chat.clone(),
                     lessons: s.lessons.clone(),
+                    skills: s.skills.clone(),
                 };
                 draw(ui, &mut cx);
             },
