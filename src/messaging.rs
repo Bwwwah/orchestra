@@ -5,6 +5,7 @@
 //! only be switched on once a bot token is kept. The token goes to the Keychain (secret.rs),
 //! never to workspace.json. The calls go through `curl`, everything handed over on its
 //! standard input: the token (part of Telegram's address) never shows on a command line.
+//! Nothing the bot sends holds a secret, a full path or a file's content (`safe_text`).
 
 use crate::model::InboxMsg;
 use serde::{Deserialize, Serialize};
@@ -197,7 +198,7 @@ pub fn message_text(m: &InboxMsg, project: &str) -> String {
             )
         });
     }
-    cut(&out, MAX_CHARS)
+    cut(&safe_text(&out), MAX_CHARS)
 }
 
 /// A message the person wrote to the bot.
@@ -333,6 +334,231 @@ fn cut(text: &str, max: usize) -> String {
     }
     let mut out: String = text.chars().take(max - 1).collect();
     out.push('…');
+    out
+}
+
+/// What the bot of `token` really sends for `text`: `safe_text`, without the bot's own token
+/// even in a form not recognised as a key, cut to what both services take.
+fn outgoing(text: &str, token: &str) -> String {
+    cut(&safe_text(&without(text, token)), MAX_CHARS)
+}
+
+/// What stands, in a message of the bot, for a file's content left out.
+fn content_left_out() -> &'static str {
+    crate::tr!(
+        "[contenu de fichier non envoyé : à lire dans Orchestra]",
+        "[file content not sent: read it in Orchestra]"
+    )
+}
+
+/// `text` fit to leave the computer through a bot: no secret (masked « ••• »), no full path
+/// (only its last name, « …/main.rs »), no file content (a fenced block or a private key, left
+/// out). It errs on the side of hiding too much: the whole text stays in Orchestra's inbox.
+/// Masked before it is cut: half a key would no longer be recognised.
+pub fn safe_text(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    // The fence (« ``` », « ~~~ ») of the block being left out, or the end of a private key.
+    let mut inside: Option<&str> = None;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if let Some(end) = inside {
+            if t.starts_with(end) {
+                inside = None;
+            }
+            continue;
+        }
+        if let Some(fence) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+            inside = Some(fence);
+            lines.push(content_left_out().to_string());
+            continue;
+        }
+        if let Some(at) = line.find("-----BEGIN") {
+            if !line[at..].contains("-----END") {
+                inside = Some("-----END");
+            }
+            lines.push(format!("{}{}", safe_line(&line[..at]), crate::risk::MASK));
+            continue;
+        }
+        lines.push(safe_line(line));
+    }
+    lines.join("\n")
+}
+
+/// One line of `safe_text`: its full paths shortened, its secrets masked.
+fn safe_line(line: &str) -> String {
+    let runs = runs(line);
+    let mut out = String::new();
+    // The word before was a secret's name followed by « : » (« token: », « mot de passe : »).
+    let mut named = false;
+    let mut last_name = false;
+    let mut i = 0;
+    while i < runs.len() {
+        let w = runs[i];
+        i += 1;
+        if w.starts_with(char::is_whitespace) {
+            out.push_str(w);
+            continue;
+        }
+        let (lead, core, mut trail) = punct(w);
+        if full_path(core) {
+            // A name with spaces (« Application Support/orchestra ») goes on in the next word.
+            let mut path = core.to_string();
+            while runs.get(i) == Some(&" ")
+                && let Some(next) = runs.get(i + 1)
+                && let ("", c, t) = punct(next)
+                && c.contains('/')
+                && !c.starts_with('/')
+                && !c.contains("://")
+            {
+                path.push(' ');
+                path.push_str(c);
+                trail = t;
+                i += 2;
+            }
+            out.push_str(lead);
+            out.push_str(&short_path(&path));
+            out.push_str(trail);
+            last_name = false;
+            named = false;
+            continue;
+        }
+        if named && value_like(core) {
+            out.push_str(lead);
+            out.push_str(crate::risk::MASK);
+            out.push_str(trail);
+            named = false;
+            continue;
+        }
+        let name = core.trim_end_matches(':');
+        named = (core.ends_with(':') && secret_word(name)) || (core == ":" && last_name);
+        last_name = secret_word(name);
+        out.push_str(&mask_keys(w));
+    }
+    out
+}
+
+/// A name whose value is a secret, in English (`risk::secret_name`) or in French
+/// (« mot de passe », « jeton », « clé »).
+fn secret_word(name: &str) -> bool {
+    let n = name.to_lowercase();
+    crate::risk::secret_name(&n)
+        || matches!(
+            n.as_str(),
+            "passe" | "jeton" | "clé" | "clef" | "cle" | "mdp"
+        )
+}
+
+/// `line` cut into its runs of spaces and of the rest, in order.
+fn runs(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut prev = None;
+    for (i, c) in line.char_indices() {
+        let space = c.is_whitespace();
+        if prev.is_some_and(|p| p != space) {
+            out.push(&line[start..i]);
+            start = i;
+        }
+        prev = Some(space);
+    }
+    if start < line.len() {
+        out.push(&line[start..]);
+    }
+    out
+}
+
+/// `word` as what opens it (« ( », « ` », « « »), its core, and what closes it (« ), », « . »).
+fn punct(word: &str) -> (&str, &str, &str) {
+    let lead = word.len()
+        - word
+            .trim_start_matches(['(', '[', '«', '"', '\'', '`', '<'])
+            .len();
+    let rest = &word[lead..];
+    let core = rest.trim_end_matches([')', ']', '»', '"', '\'', '`', '>', '.', ',', ';', '!', '?']);
+    (&word[..lead], core, &rest[core.len()..])
+}
+
+/// Whether `word` is a full path on this computer: from the root (`/Users/…`, two names at
+/// least), the home (`~/…`, `$HOME/…`), a drive (`C:\…`) or a `file://` address.
+fn full_path(word: &str) -> bool {
+    let word = word.strip_prefix("file://").unwrap_or(word);
+    let b = word.as_bytes();
+    let rooted = word.starts_with('/')
+        && b.get(1)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || b"._".contains(c))
+        && word[1..].contains('/');
+    let home = word.starts_with("~/") || word.starts_with("$HOME/") || word.starts_with("${HOME}/");
+    let drive = b.len() > 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'\\' || b[2] == b'/');
+    rooted || home || drive
+}
+
+/// A full path as its last name only: « …/main.rs ».
+fn short_path(path: &str) -> String {
+    match path.split(['/', '\\']).rfind(|p| !p.is_empty()) {
+        Some(name) => format!("…/{name}"),
+        None => "…".to_string(),
+    }
+}
+
+/// Whether `word`, given after a secret's name, is its value rather than a plain word
+/// (« token : l'ancien ou le nouveau ? »): it holds a digit or a sign.
+fn value_like(word: &str) -> bool {
+    word.chars()
+        .any(|c| c.is_ascii_digit() || "_-./+=@#$%!*&^~:".contains(c))
+}
+
+/// `word` with what is secret in it masked: the value given to a secret's name
+/// (`password=…`), the sign-in of an address (`https://user:pass@host`), the keys.
+fn mask_keys(word: &str) -> String {
+    let mask = crate::risk::MASK;
+    if let Some(eq) = word.find('=') {
+        let name = word[..eq].trim_start_matches(['(', '"', '\'', '`', '-', '$']);
+        let name = name.trim_end_matches(['"', '\'']);
+        if secret_word(name) && eq + 1 < word.len() {
+            return format!("{}{mask}", &word[..=eq]);
+        }
+    }
+    let mut word = word.to_string();
+    if let Some(s) = word.find("://") {
+        let host = s + 3;
+        let end = word[host..]
+            .find(['/', '?', '#'])
+            .map_or(word.len(), |e| host + e);
+        if let Some(at) = word[host..end].rfind('@') {
+            word.replace_range(host..host + at, mask);
+        }
+    }
+    let in_key = |x: char| x.is_ascii_alphanumeric() || "_-.+/=".contains(x);
+    let mut out = String::new();
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        let parts: Vec<&str> = run.split_inclusive(['/', '=']).collect();
+        for p in parts {
+            let sep = p.ends_with(['/', '=']);
+            let body = if sep { &p[..p.len() - 1] } else { p };
+            if crate::risk::keylike(body) {
+                out.push_str(mask);
+            } else {
+                out.push_str(body);
+            }
+            if sep {
+                out.push_str(&p[p.len() - 1..]);
+            }
+        }
+        run.clear();
+    };
+    for c in word.chars() {
+        if in_key(c) {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
     out
 }
 
@@ -714,6 +940,7 @@ fn accepted(service: Service, status: u16, body: &str) -> Result<serde_json::Val
 
 /// Have the bot of `service` write `text` in `chat`: the id of its message ("" if the
 /// service gave none). Runs `curl` and waits for it (up to 20 s): call it off the UI thread.
+/// Whatever `text` holds, no secret, full path or file content leaves (`outgoing`).
 pub fn send(service: Service, chat: &str, text: &str) -> Result<String, String> {
     let token = token(service);
     if token.is_empty() {
@@ -721,7 +948,8 @@ pub fn send(service: Service, chat: &str, text: &str) -> Result<String, String> 
     }
     token_shape(service, &token)?;
     let chat = chat_shape(service, chat)?;
-    let (status, body) = run_curl(service, &token, &send_config(service, &token, &chat, text))?;
+    let text = outgoing(text, &token);
+    let (status, body) = run_curl(service, &token, &send_config(service, &token, &chat, &text))?;
     sent(service, status, &body).map_err(|e| without(&e, &token))
 }
 
@@ -933,6 +1161,113 @@ mod tests {
         let t = message_text(&end, "");
         assert!(t.chars().count() <= MAX_CHARS, "{}", t.chars().count());
         assert!(t.ends_with('…'));
+    }
+
+    #[test]
+    fn no_secret_leaves_through_the_bot() {
+        let key = "sk-ant-api03-AbCdEf0123456789GhIjKl";
+        let gh = "ghp_0123456789abcdefABCDEF0123456789abcd";
+        for (text, gone) in [
+            (format!("La clé {key} marche-t-elle ?"), key),
+            (format!("export GITHUB_TOKEN={gh}"), gh),
+            ("password=hunter2 est refusé".to_string(), "hunter2"),
+            ("API_KEY: x9Yq-77rT est-il bon ?".to_string(), "x9Yq-77rT"),
+            ("mot de passe : Az3!kq".to_string(), "Az3!kq"),
+            ("token : Az3-kq9".to_string(), "Az3-kq9"),
+            (
+                "Clone https://bob:s3cret@git.example.com/x".to_string(),
+                "s3cret",
+            ),
+            (format!("Bearer {gh}"), gh),
+        ] {
+            let safe = safe_text(&text);
+            assert!(!safe.contains(gone), "{text} → {safe}");
+            assert!(safe.contains(crate::risk::MASK), "{text} → {safe}");
+        }
+        // A plain word after a secret's name is no value: the question stays readable.
+        let q = "Quel token : l'ancien ou le nouveau ?";
+        assert_eq!(safe_text(q), q);
+        // The address itself stays.
+        assert!(safe_text("https://bob:pw@git.example.com/x").contains("git.example.com/x"));
+        // A private key: nothing of it.
+        let pem = "Voici :\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\nOK ?";
+        let safe = safe_text(pem);
+        assert!(!safe.contains("b3BlbnNzaC1rZXktdjEAAAAA"), "{safe}");
+        assert!(!safe.contains("PRIVATE KEY"), "{safe}");
+        assert!(
+            safe.starts_with("Voici :") && safe.ends_with("OK ?"),
+            "{safe}"
+        );
+    }
+
+    #[test]
+    fn no_full_path_leaves_through_the_bot() {
+        for (text, kept, gone) in [
+            (
+                "Voir /Users/dupont/Code/app/src/main.rs.",
+                "…/main.rs.",
+                "dupont",
+            ),
+            ("(~/Code/app/Cargo.toml)", "(…/Cargo.toml)", "Code/app"),
+            ("`/home/dupont/x/y.txt`", "`…/y.txt`", "dupont"),
+            ("C:\\Users\\dupont\\a.txt", "…/a.txt", "dupont"),
+            ("file:///Users/dupont/a.txt", "…/a.txt", "dupont"),
+            ("$HOME/.ssh/config", "…/config", ".ssh"),
+            (
+                "dans /Users/dupont/Library/Application Support/orchestra/worktrees ?",
+                "dans …/worktrees ?",
+                "dupont",
+            ),
+        ] {
+            let safe = safe_text(text);
+            assert!(safe.contains(kept), "{text} → {safe}");
+            assert!(!safe.contains(gone), "{text} → {safe}");
+        }
+        // Not full paths: a project's own path, a command, an address, a date.
+        for text in [
+            "src/app/main.rs et and/or",
+            "/start",
+            "https://github.com/x/y",
+            "le 08/12/2026",
+        ] {
+            assert_eq!(safe_text(text), text);
+        }
+    }
+
+    #[test]
+    fn no_file_content_leaves_through_the_bot() {
+        let text = "Je change ceci :\n```rust\nfn secret() {}\n```\nD'accord ?\n~~~\nTOKEN=1\n~~~";
+        let safe = safe_text(text);
+        assert!(!safe.contains("fn secret"), "{safe}");
+        assert!(!safe.contains("TOKEN"), "{safe}");
+        assert!(safe.contains("Je change ceci :"), "{safe}");
+        assert!(safe.contains("D'accord ?"), "{safe}");
+        assert_eq!(safe.matches(content_left_out()).count(), 2, "{safe}");
+        // A block left open goes to the end.
+        let safe = safe_text("Ceci :\n```\nlet a = 1;\nlet b = 2;");
+        assert_eq!(safe, format!("Ceci :\n{}", content_left_out()));
+    }
+
+    #[test]
+    fn what_the_bot_sends_is_safe_and_short() {
+        let mut q = msg("q", "question", 1);
+        q.title = "Le build casse".into();
+        q.text = format!(
+            "Dans /Users/dupont/app/build.rs :\n```\n{}\n```\nAvec la clé sk-ant-api03-AbCdEf0123456789GhIjKl ?",
+            "x".repeat(4000)
+        );
+        q.options = vec!["Ouvrir ~/app/build.rs".into()];
+        let t = message_text(&q, "App");
+        assert!(!t.contains("dupont") && !t.contains("~/app"), "{t}");
+        assert!(!t.contains("xxxx") && !t.contains("AbCdEf0123"), "{t}");
+        assert!(
+            t.contains("…/build.rs") && t.contains("1. Ouvrir …/build.rs"),
+            "{t}"
+        );
+        // The bot's own token, even in no key's form, and the length.
+        let out = outgoing(&format!("abc tokenpart {}", "é".repeat(3000)), "tokenpart");
+        assert!(!out.contains("tokenpart"), "{out}");
+        assert!(out.chars().count() <= MAX_CHARS);
     }
 
     #[test]
