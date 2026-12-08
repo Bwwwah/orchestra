@@ -1573,6 +1573,8 @@ pub(super) struct Cx<'a> {
     /// The project's « Leçons » page (None: not made yet) and what it says, one text per
     /// block (`Workspace::lessons`), for the Lessons block.
     pub lessons: (Option<String>, Vec<String>),
+    /// The lessons that came back in several sessions (`Workspace::recurring_lessons`).
+    pub recurring: Vec<crate::model::RecurringLesson>,
     /// The skills of Orchestra for the « … › Skills » menu, as last read for this project
     /// (None: not read yet; the menu asks with `Action::ReadSkills`).
     pub skills: Option<super::skills_ui::ProjectSkills>,
@@ -2874,7 +2876,36 @@ fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
                 .wrap(),
             );
         }
-        for lesson in lessons.iter().skip(n.saturating_sub(LESSONS_SHOWN)) {
+        // The lessons that keep coming back first: the sessions keep learning them.
+        for r in &cx.recurring {
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new("↻").size(TEXT).color(t.secondary));
+                ui.vertical(|ui| {
+                    let text = RichText::new(&r.text).size(TEXT).color(t.text);
+                    ui.add(egui::Label::new(text).wrap());
+                    ui.label(
+                        RichText::new(crate::trf!(
+                            "Revient dans {} sessions",
+                            "Back in {} sessions",
+                            r.sessions
+                        ))
+                        .size(super::style::SMALL)
+                        .color(t.secondary),
+                    );
+                    lesson_skill_offer(ui, cx.pr, cx.actions, cx.page_id, r, t);
+                });
+            });
+            ui.add_space(4.0);
+        }
+        if !cx.recurring.is_empty() && n > 0 {
+            card_rule(ui, t);
+            ui.add_space(4.0);
+        }
+        for lesson in lessons
+            .iter()
+            .skip(n.saturating_sub(LESSONS_SHOWN))
+            .filter(|l| !cx.recurring.iter().any(|r| r.text == **l))
+        {
             ui.horizontal_top(|ui| {
                 ui.label(RichText::new("•").size(TEXT).color(t.tertiary));
                 ui.add(egui::Label::new(RichText::new(lesson).size(TEXT).color(t.text)).wrap());
@@ -2897,6 +2928,76 @@ fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
             }
         }
     })
+}
+
+/// Under a recurring lesson: the offer to make it a skill of the project, to accept or refuse,
+/// or the answer given, which can be taken back. Accepted, the skill is written for this
+/// project (`Action::LessonSkill`); taken back, it is removed.
+fn lesson_skill_offer(
+    ui: &mut egui::Ui,
+    pr: &mut Project,
+    actions: &mut Vec<Action>,
+    page_id: &str,
+    r: &crate::model::RecurringLesson,
+    t: &Tone,
+) {
+    let small = |s: &str| {
+        RichText::new(s)
+            .size(super::style::SMALL)
+            .color(t.secondary)
+    };
+    match pr.lesson_skill(&r.blocks) {
+        None => {
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(small(crate::tr!(
+                    "En faire un skill du projet ? Les sessions le liront au lieu de le réapprendre.",
+                    "Make it a skill of the project? Sessions will read it instead of learning it again."
+                )))
+                .wrap(),
+            );
+            ui.horizontal(|ui| {
+                let yes = action_link(ui, crate::tr!("Créer le skill", "Create the skill"))
+                    .on_hover_text(crate::tr!(
+                        "Le skill sera écrit pour ce projet seulement, après la vérification de sécurité.",
+                        "The skill will be written for this project only, after the security check."
+                    ));
+                if yes.clicked() {
+                    pr.choose_lesson_skill(&r.blocks, Some(true));
+                    actions.push(Action::LessonSkill(page_id.to_string(), r.clone(), true));
+                }
+                if link(ui, crate::tr!("Non merci", "No thanks")) {
+                    pr.choose_lesson_skill(&r.blocks, Some(false));
+                }
+            });
+        }
+        Some(accepted) => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(small(if accepted {
+                    crate::tr!(
+                        "Skill accepté : il sera écrit pour ce projet.",
+                        "Skill accepted: it will be written for this project."
+                    )
+                } else {
+                    crate::tr!(
+                        "Pas de skill pour cette leçon.",
+                        "No skill for this lesson."
+                    )
+                }));
+                let undo = if accepted {
+                    crate::tr!("Annuler", "Undo")
+                } else {
+                    crate::tr!("Proposer de nouveau", "Offer again")
+                };
+                if link(ui, undo) {
+                    pr.choose_lesson_skill(&r.blocks, None);
+                    if accepted {
+                        actions.push(Action::LessonSkill(page_id.to_string(), r.clone(), false));
+                    }
+                }
+            });
+        }
+    }
 }
 
 /// The Activity live block: what happens on the project, in one card. The AIs' questions
@@ -5302,6 +5403,48 @@ mod new_step_field_tests {
         h.get_by_label("Leçon 3");
         h.get_by_label("Leçon 10");
         h.get_by_label("Toutes les leçons (10)");
+        // A lesson back in several sessions comes first, said once, with how many.
+        h.state_mut().recurring = vec![crate::model::RecurringLesson {
+            text: "Leçon 9".into(),
+            others: vec!["Leçon 4".into()],
+            sessions: 3,
+            blocks: vec!["b4".into(), "b9".into()],
+        }];
+        h.run_steps(5);
+        assert_eq!(h.query_all_by_label("Leçon 9").count(), 1);
+        h.get_by_label("Revient dans 3 sessions");
+        let top = |h: &Harness<S>, l: &str| h.get_by_label(l).rect().min.y;
+        assert!(top(&h, "Leçon 9") < top(&h, "Leçon 3"));
+
+        // It is offered as a skill of the project: accepted, taken back, refused.
+        h.get_by_label_contains("En faire un skill du projet ?");
+        h.get_by_label_contains("Créer le skill").click();
+        h.run_steps(3);
+        assert_eq!(h.state().pr.lesson_skill(&["b9".into()]), Some(true));
+        assert_eq!(h.state().pr.lesson_skills.len(), 2, "on each of its blocks");
+        h.get_by_label_contains("Skill accepté");
+        assert!(h.query_by_label_contains("En faire un skill").is_none());
+        h.get_by_label("Annuler").click();
+        h.run_steps(3);
+        assert_eq!(h.state().pr.lesson_skill(&["b4".into()]), None);
+        h.get_by_label("Non merci").click();
+        h.run_steps(3);
+        assert_eq!(h.state().pr.lesson_skill(&["b4".into()]), Some(false));
+        h.get_by_label("Pas de skill pour cette leçon.");
+        h.get_by_label("Proposer de nouveau");
+        assert!(h.query_by_label_contains("Créer le skill").is_none());
+        // Accepted, the skill is written; taken back, removed; a refusal writes nothing.
+        let sent: Vec<(&str, &[String], bool)> = h
+            .state()
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::LessonSkill(id, r, on) => Some((id.as_str(), r.blocks.as_slice(), *on)),
+                _ => None,
+            })
+            .collect();
+        let blocks = ["b4".to_string(), "b9".to_string()];
+        assert_eq!(sent, [("p1", &blocks[..], true), ("p1", &blocks[..], false)]);
     }
 
     /// The Objectif block is a field where the person writes what they want: what is typed
@@ -6117,6 +6260,7 @@ mod new_step_field_tests {
         reports: Option<(String, Vec<(String, String, String)>)>,
         chat: Vec<crate::model::ChatMsg>,
         lessons: (Option<String>, Vec<String>),
+        recurring: Vec<crate::model::RecurringLesson>,
         skills: Option<super::super::skills_ui::ProjectSkills>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
@@ -6165,6 +6309,7 @@ mod new_step_field_tests {
                     reports: s.reports.clone(),
                     chat: s.chat.clone(),
                     lessons: s.lessons.clone(),
+                    recurring: s.recurring.clone(),
                     skills: s.skills.clone(),
                 };
                 draw(ui, &mut cx);

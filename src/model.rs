@@ -1314,6 +1314,61 @@ fn lesson_key(text: &str) -> String {
         .join(" ")
 }
 
+/// A block of a « Leçons » page that is a lesson: headings, dividers, links to pages and
+/// empty lines aren't.
+fn is_lesson(b: &Block) -> bool {
+    use BlockKind::*;
+    !matches!(b.kind, Heading1 | Heading2 | Heading3 | Divider | PageLink)
+        && !b.text.trim().is_empty()
+}
+
+/// A lesson's meaningful words, cut to their first 5 letters (« lancer » and « lancez »
+/// are one): what tells that two lessons say the same thing in other words.
+fn lesson_stems(text: &str) -> std::collections::BTreeSet<String> {
+    const SKIP: &[&str] = &[
+        "les", "des", "une", "est", "pas", "que", "qui", "pour", "dans", "avec", "sans", "sur",
+        "par", "plus", "mais", "donc", "ont", "peut", "faut", "aux", "ces", "cette", "son", "ses",
+        "leur", "leurs", "tout", "toute", "tous", "elle", "elles", "ils", "comme", "être", "sont",
+        "fait", "faire", "avant", "après", "quand", "alors", "aussi", "même", "encore", "très",
+        "puis", "lui", "nous", "vous", "car", "ici", "doit", "dont", "entre", "the", "and", "for",
+        "with", "not", "are", "its", "this", "that", "from", "into", "only", "when", "then", "can",
+        "must", "use", "was", "has", "have", "you", "your",
+    ];
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3 && !SKIP.contains(w))
+        .map(|w| w.chars().take(5).collect())
+        .collect()
+}
+
+/// Two lessons say the same thing: at least 3 meaningful words in common, and those make
+/// 40 % of the shorter one's.
+fn similar_lessons(
+    a: &std::collections::BTreeSet<String>,
+    b: &std::collections::BTreeSet<String>,
+) -> bool {
+    let shared = a.intersection(b).count();
+    shared >= 3 && shared * 5 >= a.len().min(b.len()) * 2
+}
+
+/// The sessions a lesson must come back in to be recurring (`Workspace::recurring_lessons`).
+pub const RECURRING_SESSIONS: usize = 3;
+
+/// A lesson of the « Leçons » page that came back in several sessions, in the same words or
+/// in others.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecurringLesson {
+    /// Its latest wording on the page.
+    pub text: String,
+    /// Its other wordings, in the page's order.
+    pub others: Vec<String>,
+    /// How many sessions gave it (a lesson the person wrote counts as one).
+    pub sessions: usize,
+    /// The ids of its blocks on the page, its latest wording last: what the person's answer
+    /// to « En faire un skill ? » is kept by (`Project::lesson_skill`).
+    pub blocks: Vec<String>,
+}
+
 /// The steps a session report lists under « Étapes terminées » (« aucune » left out).
 fn finished_steps(report: &Page) -> Vec<String> {
     let heading = |k: BlockKind| {
@@ -3001,18 +3056,80 @@ Cmd/Ctrl+P or K to search all pages.").into();
     /// the lessons sessions left and what the person wrote there. Headings, dividers and
     /// links to pages aren't lessons.
     pub fn lessons(&self, project: &str) -> Vec<String> {
-        use BlockKind::*;
         let Some(page) = self.lessons_page(project).and_then(|id| self.page(&id)) else {
             return vec![];
         };
         page.blocks
             .iter()
-            .filter(|b| {
-                !matches!(b.kind, Heading1 | Heading2 | Heading3 | Divider | PageLink)
-                    && !b.text.trim().is_empty()
-            })
+            .filter(|b| is_lesson(b))
             .map(|b| b.text.clone())
             .collect()
+    }
+
+    /// The lessons of the « Leçons » page that came back in at least `RECURRING_SESSIONS`
+    /// sessions, the most frequent first. Each block was written by one session (or the
+    /// person), plus the sessions that gave it again word for word (`lesson_repeats`); a
+    /// lesson in other words is another block, gathered with those it resembles
+    /// (`similar_lessons`). A block belongs to one recurring lesson at most.
+    pub fn recurring_lessons(&self, project: &str) -> Vec<RecurringLesson> {
+        let Some(pr) = self.page(project).and_then(|p| p.project.as_ref()) else {
+            return vec![];
+        };
+        let Some(page) = self.lessons_page(project).and_then(|id| self.page(&id)) else {
+            return vec![];
+        };
+        let lessons: Vec<(&Block, std::collections::BTreeSet<String>, usize)> = page
+            .blocks
+            .iter()
+            .filter(|b| is_lesson(b))
+            .map(|b| {
+                let again = pr.lesson_repeats.get(&b.id).copied().unwrap_or(0) as usize;
+                (b, lesson_stems(&b.text), 1 + again)
+            })
+            .collect();
+        let n = lessons.len();
+        let mut alike = vec![vec![false; n]; n];
+        for i in 0..n {
+            alike[i][i] = true;
+            for j in i + 1..n {
+                let s = similar_lessons(&lessons[i].1, &lessons[j].1);
+                alike[i][j] = s;
+                alike[j][i] = s;
+            }
+        }
+        let mut used = vec![false; n];
+        let near = |i: usize, j: usize, used: &[bool]| !used[j] && alike[i][j];
+        let mut out = vec![];
+        loop {
+            // The lesson whose look-alikes not taken yet came from the most sessions; on a
+            // tie, the latest.
+            let mut best: Option<(usize, usize)> = None;
+            for i in (0..n).filter(|&i| !used[i]) {
+                let w: usize = (0..n)
+                    .filter(|&j| near(i, j, &used))
+                    .map(|j| lessons[j].2)
+                    .sum();
+                if best.is_none_or(|(_, bw)| w >= bw) {
+                    best = Some((i, w));
+                }
+            }
+            let Some((i, sessions)) = best.filter(|&(_, w)| w >= RECURRING_SESSIONS) else {
+                break;
+            };
+            let mut members: Vec<usize> = (0..n).filter(|&j| near(i, j, &used)).collect();
+            for &j in &members {
+                used[j] = true;
+            }
+            let blocks = members.iter().map(|&j| lessons[j].0.id.clone()).collect();
+            let latest = members.pop().unwrap_or(i);
+            out.push(RecurringLesson {
+                text: lessons[latest].0.text.clone(),
+                others: members.iter().map(|&j| lessons[j].0.text.clone()).collect(),
+                sessions,
+                blocks,
+            });
+        }
+        out
     }
 
     /// What the project's « Objectifs » page says (a page right under the project, written by
@@ -3035,25 +3152,52 @@ Cmd/Ctrl+P or K to search all pages.").into();
     }
 
     /// Add a session's lessons to the project's « Leçons » page, created when missing. Those
-    /// already written there are left out, and what the person wrote stays as it is. Returns
-    /// how many were added.
+    /// already written there are left out, and what the person wrote stays as it is; those
+    /// are counted as given again (`Project::lesson_repeats`), once per call: one call is one
+    /// session. Returns how many were added.
     pub fn keep_lessons(&mut self, project: &str, lessons: &[String]) -> usize {
         if self.page(project).is_none_or(|p| p.project.is_none()) {
             return 0;
         }
         let found = self.lessons_page(project);
-        let mut seen: Vec<String> = found
+        // The page's blocks: their key, and their id (None: added by this call).
+        let mut seen: Vec<(String, Option<String>)> = found
             .as_deref()
             .and_then(|id| self.page(id))
-            .map(|p| p.blocks.iter().map(|b| lesson_key(&b.text)).collect())
+            .map(|p| {
+                p.blocks
+                    .iter()
+                    .map(|b| (lesson_key(&b.text), Some(b.id.clone())))
+                    .collect()
+            })
             .unwrap_or_default();
         let mut new = vec![];
+        let mut again = vec![];
         for lesson in lessons {
             let key = lesson_key(lesson);
-            if !key.is_empty() && !seen.contains(&key) {
-                seen.push(key);
-                new.push(Block::new(BlockKind::Bullet, lesson.as_str()));
+            if key.is_empty() {
+                continue;
             }
+            match seen.iter().find(|(k, _)| *k == key) {
+                Some((_, Some(id))) if !again.contains(id) => again.push(id.clone()),
+                Some(_) => {}
+                None => {
+                    seen.push((key, None));
+                    new.push(Block::new(BlockKind::Bullet, lesson.as_str()));
+                }
+            }
+        }
+        if !again.is_empty()
+            && let Some(p) = self.page_mut(project)
+            && let Some(pr) = p.project.as_mut()
+        {
+            // Blocks no longer on the page are forgotten.
+            let on_page: Vec<&String> = seen.iter().filter_map(|(_, id)| id.as_ref()).collect();
+            pr.lesson_repeats.retain(|id, _| on_page.contains(&id));
+            for id in again {
+                *pr.lesson_repeats.entry(id).or_default() += 1;
+            }
+            p.touch();
         }
         let added = new.len();
         if added == 0 {
@@ -3349,6 +3493,92 @@ mod tests {
         let own = ws.create_page("Leçons", Some(id.clone()));
         assert_eq!(ws.lessons_page(&id), Some(own));
         assert_eq!(ws.keep_lessons(&private, &first), 0, "not a project");
+    }
+
+    /// A lesson given by three sessions, in the same words or in others, is recurring; two
+    /// sessions or lessons on other things are not.
+    #[test]
+    fn a_lesson_back_in_three_sessions_is_recurring() {
+        let mut ws = super::Workspace::default();
+        let id = ws.create_page("Appli", None);
+        ws.page_mut(&id).unwrap().project = Some(Default::default());
+        assert!(ws.recurring_lessons(&id).is_empty(), "no page");
+
+        // Word for word: counted at each session, once per session.
+        let same = "Compiler avec `cargo build`.".to_string();
+        ws.keep_lessons(&id, &[same.clone()]);
+        ws.keep_lessons(&id, &[same.clone(), "compiler avec cargo build".into()]);
+        assert!(ws.recurring_lessons(&id).is_empty(), "two sessions");
+        assert_eq!(
+            ws.keep_lessons(&id, &[same.clone()]),
+            0,
+            "not written again"
+        );
+        let r = ws.recurring_lessons(&id);
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].text.as_str(), r[0].sessions), (same.as_str(), 3));
+        assert!(r[0].others.is_empty());
+
+        // In other words (three sessions of this project said so), among unrelated lessons.
+        let calib = "`src/calib.rs` n'est pas rustfmt-propre de base : on peut lancer `rustfmt --edition 2024 src/calib.rs` sur ce seul fichier, mais pas sur toute la crate.";
+        let rich = "`src/app/rich.rs` n'est pas rustfmt-propre de base, dans ses tests. Ne lancez pas `rustfmt` dessus pour une petite modification, sinon le diff s'allonge.";
+        let settings = "`src/app/settings.rs` n'est pas rustfmt-propre à la base : remettez en forme vos lignes à la main au lieu de lancer `rustfmt` sur le fichier.";
+        let other = [
+            "Pour vérifier une config `curl -K` sans service extérieur, on peut lancer `nc -l 127.0.0.1` en arrière-plan et regarder la requête reçue.",
+            "`curl` passe par `--proto =https`, donc on ne peut pas vérifier les envois avec `nc`. Les requêtes se vérifient avec les tests de `read_config` et `send_config`.",
+            "Seuls trois gestes marquent un message comme lu : l'ouvrir, y répondre ou cliquer « Tout marquer comme lu » (`src/app/orch_ui/inbox.rs`).",
+        ];
+        ws.keep_lessons(&id, &[calib.into(), other[0].into()]);
+        ws.keep_lessons(&id, &[rich.into(), other[1].into()]);
+        assert_eq!(ws.recurring_lessons(&id).len(), 1, "rustfmt: two sessions");
+        ws.keep_lessons(&id, &[settings.into(), other[2].into()]);
+        let r = ws.recurring_lessons(&id);
+        assert_eq!(r.len(), 2, "{r:#?}");
+        assert_eq!(r[0].text, settings, "the latest wording");
+        assert_eq!(r[0].others, [calib, rich]);
+        assert_eq!(r[0].sessions, 3);
+        assert_eq!(r[1].text, same);
+
+        // A shared copy keeps the most sessions either computer counted.
+        let page = ws.lessons_page(&id).unwrap();
+        let block = ws.page(&page).unwrap().blocks[0].id.clone();
+        let ours = ws.page(&id).unwrap().project.clone().unwrap();
+        let mut theirs = ours.clone();
+        theirs.lesson_repeats.insert(block.clone(), 1);
+        theirs.keep_local(Some(&ours));
+        assert_eq!(theirs.lesson_repeats[&block], 2);
+
+        // « En faire un skill ? » refused: a new wording of the lesson keeps the answer.
+        let rustfmt = ws.recurring_lessons(&id)[0].blocks.clone();
+        assert_eq!(rustfmt.len(), 3);
+        let pr = ws.page_mut(&id).unwrap().project.as_mut().unwrap();
+        assert_eq!(pr.lesson_skill(&rustfmt), None);
+        pr.choose_lesson_skill(&rustfmt, Some(false));
+        ws.keep_lessons(
+            &id,
+            &["`src/model.rs` n'est pas rustfmt-propre de base : ne lancez pas `rustfmt` sur tout le fichier.".into()],
+        );
+        let r = ws.recurring_lessons(&id);
+        assert_eq!(r[0].blocks.len(), 4);
+        let pr = ws.page(&id).unwrap().project.clone().unwrap();
+        assert_eq!(pr.lesson_skill(&r[0].blocks), Some(false));
+        assert_eq!(pr.lesson_skill(&r[1].blocks), None, "another lesson");
+        // Between two copies, the latest answer wins.
+        let mut theirs = pr.clone();
+        for c in theirs.lesson_skills.values_mut() {
+            c.accepted = Some(true);
+            c.at += 1;
+        }
+        let mine = theirs.clone();
+        let mut old = pr.clone();
+        old.keep_local(Some(&mine));
+        assert_eq!(old.lesson_skill(&r[0].blocks), Some(true), "ours is newer");
+        theirs.keep_local(Some(&pr));
+        assert_eq!(
+            theirs.lesson_skill(&r[0].blocks),
+            Some(true),
+            "theirs is newer"
+        );
     }
 
     /// Beyond the most recent days kept, the oldest report days are found, and only days.

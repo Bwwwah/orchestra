@@ -57,6 +57,10 @@ pub(super) struct BotCheck {
     /// What the bot says back to the person (an answer saved, why one wasn't), sent before
     /// the inbox's messages.
     notices: Vec<String>,
+    /// The one-time code shown to link the person's account, while it waits to be sent.
+    link: Option<messaging::LinkCode>,
+    /// The bot already said that no account is linked (once until one is).
+    told_unlinked: bool,
 }
 
 impl NotesApp {
@@ -77,7 +81,7 @@ impl NotesApp {
             self.bot_check.reading = None;
             let m = &self.ws.settings.messaging;
             // Switched off or moved elsewhere meanwhile: what was read is for nothing.
-            if !m.on || m.service != service || m.chat != chat {
+            if !(m.on || self.bot_check.link.is_some()) || m.service != service || m.chat != chat {
                 return;
             }
             match got {
@@ -89,7 +93,15 @@ impl NotesApp {
                         self.dirty_since.get_or_insert_with(Instant::now);
                     }
                     for r in &replies {
-                        self.take_bot_reply(service, r);
+                        if self.bot_check.link.as_ref().is_some_and(|c| c.sent_in(r)) {
+                            self.link_bot_account(r);
+                        } else if self.ws.settings.messaging.on
+                            // Linking under way: the code first, nothing to say before it.
+                            && !(self.ws.settings.messaging.user.is_empty()
+                                && self.bot_check.link.is_some())
+                        {
+                            self.take_bot_reply(service, r);
+                        }
                     }
                 }
                 Err(e) => {
@@ -99,13 +111,20 @@ impl NotesApp {
             }
         }
         let settings = &self.ws.settings.messaging;
-        let waits = self
-            .ws
-            .inbox
-            .iter()
-            .any(|m| !m.bot_msg.is_empty() && m.waits_for_person());
-        if !settings.on
-            || !waits
+        let now = crate::model::now_ms();
+        let linking = self
+            .bot_check
+            .link
+            .as_ref()
+            .filter(|c| !c.expired(now))
+            .map(|c| c.made);
+        let waits = settings.on
+            && self
+                .ws
+                .inbox
+                .iter()
+                .any(|m| !m.bot_msg.is_empty() && m.waits_for_person());
+        if !(waits || linking.is_some())
             || self
                 .bot_check
                 .read_at
@@ -119,11 +138,17 @@ impl NotesApp {
         }
         self.bot_check.read_at = Some(Instant::now());
         // Only now the Keychain: not on every frame.
-        if !settings.active() {
+        if !settings.reachable() {
             return;
         }
         let (service, chat) = (settings.service, settings.chat.clone());
-        let (cursor, since) = (settings.cursor.clone(), settings.since);
+        // Switched off: only what was written since the code was shown.
+        let since = match linking {
+            Some(made) if !settings.on => made,
+            Some(made) => made.min(settings.since),
+            None => settings.since,
+        };
+        let cursor = settings.cursor.clone();
         let slot: ReadSlot = Default::default();
         let out = slot.clone();
         let ctx = self.ctx.clone();
@@ -136,9 +161,38 @@ impl NotesApp {
         self.bot_check.reading = Some((service, chat, slot));
     }
 
+    /// The link code came in `r`: its account is now the only one whose replies are taken.
+    fn link_bot_account(&mut self, r: &messaging::Incoming) {
+        self.bot_check.link = None;
+        self.bot_check.told_unlinked = false;
+        let m = &mut self.ws.settings.messaging;
+        m.user = r.from.clone();
+        m.user_name = r.name.trim().to_string();
+        let name = if m.user_name.is_empty() {
+            m.user.clone()
+        } else {
+            m.user_name.clone()
+        };
+        self.dirty_since.get_or_insert_with(Instant::now);
+        self.bot_check.notices.push(messaging::linked_text());
+        self.ack(crate::trf!(
+            "Compte {} relié : Orchestra ne prendra que ses réponses.",
+            "Account {} linked: Orchestra will only take its answers.",
+            name
+        ));
+    }
+
     /// The person wrote `r` to the bot: the answer to a question, or a notice back.
     fn take_bot_reply(&mut self, service: Service, r: &messaging::Incoming) {
-        match messaging::take(&self.ws.inbox, service, r) {
+        let user = self.ws.settings.messaging.user.clone();
+        // No account linked: the bot says how to link one once, not to every message.
+        if user.is_empty() {
+            if self.bot_check.told_unlinked {
+                return;
+            }
+            self.bot_check.told_unlinked = true;
+        }
+        match messaging::take(&self.ws.inbox, service, &user, r) {
             messaging::Taken::Answer { id, text } => {
                 let Some(m) = self.ws.inbox.iter_mut().find(|m| m.id == id) else {
                     return;
@@ -156,7 +210,12 @@ impl NotesApp {
                     title.trim()
                 ));
             }
-            messaging::Taken::Notice(text) => self.bot_check.notices.push(text),
+            // Once per round: a busy group gets one notice, not one per message.
+            messaging::Taken::Notice(text) => {
+                if !self.bot_check.notices.contains(&text) {
+                    self.bot_check.notices.push(text);
+                }
+            }
             messaging::Taken::Ignore => {}
         }
     }
@@ -189,7 +248,8 @@ impl NotesApp {
             }
         }
         let settings = &self.ws.settings.messaging;
-        if !settings.on
+        // Switched off, only what the bot says back while linking (asked for by the person).
+        if (!settings.on && self.bot_check.notices.is_empty())
             || self
                 .bot_check
                 .scanned
@@ -207,13 +267,14 @@ impl NotesApp {
             .map(|n| (String::new(), n.clone()));
         let inbox = messaging::to_send(&self.ws.inbox, settings.since)
             .into_iter()
+            .filter(|_| settings.on)
             .map(|m| {
                 let project = self.ws.page(&m.project).map_or("", |p| p.title.as_str());
                 (m.id.clone(), messaging::message_text(m, project))
             });
         let batch: Vec<(String, String)> = notices.chain(inbox).take(PER_ROUND).collect();
         // Only now the Keychain: not on every frame with nothing to send.
-        if batch.is_empty() || !settings.active() {
+        if batch.is_empty() || !settings.reachable() {
             return;
         }
         let (service, chat) = (settings.service, settings.chat.clone());
@@ -272,6 +333,11 @@ impl NotesApp {
                         m.on = false;
                         m.chat.clear();
                         m.cursor.clear();
+                        // An account of the other service: link it again.
+                        m.user.clear();
+                        m.user_name.clear();
+                        self.bot_check.link = None;
+                        self.bot_check.told_unlinked = false;
                         self.bot_check.typed.clear();
                         self.bot_check.chat_typed.clear();
                         self.bot_check.trial_last = None;
@@ -292,8 +358,8 @@ impl NotesApp {
         let can = kept && chat_ok;
         let desc = if can {
             crate::tr!(
-                "Désactivé par défaut. Une fois activé, le bot vous envoie les questions des IA qui vous attendent et les fins de session, dès leur arrivée dans la boîte de réception (pas celles déjà lues ni les plus anciennes). Répondez au message d'une question : votre réponse va à l'IA comme si vous l'aviez écrite dans Orchestra. Rien ne passe par le bot tant que c'est désactivé.",
-                "Off by default. Once on, the bot sends you the AIs' questions that wait for you and the ends of sessions, as they come to the inbox (not those already read nor older ones). Reply to a question's message: your answer goes to the AI as if you had written it in Orchestra. Nothing goes through the bot while it is off."
+                "Désactivé par défaut. Une fois activé, le bot vous envoie les questions des IA qui vous attendent et les fins de session, dès leur arrivée dans la boîte de réception (pas celles déjà lues ni les plus anciennes). Répondez au message d'une question depuis votre compte relié (ci-dessous) : votre réponse va à l'IA comme si vous l'aviez écrite dans Orchestra. Rien ne passe par le bot tant que c'est désactivé.",
+                "Off by default. Once on, the bot sends you the AIs' questions that wait for you and the ends of sessions, as they come to the inbox (not those already read nor older ones). Reply to a question's message from your linked account (below): your answer goes to the AI as if you had written it in Orchestra. Nothing goes through the bot while it is off."
             )
         } else if kept {
             crate::tr!(
@@ -330,12 +396,14 @@ impl NotesApp {
                             self.bot_check.retry_at = None;
                             self.bot_check.read_error = None;
                             self.bot_check.read_retry_at = None;
-                            self.bot_check.notices.clear();
+                            self.bot_check.told_unlinked = false;
                         }
+                        self.bot_check.notices.clear();
                     }
                 });
             },
         );
+        self.bot_account_row(ui, service, kept && chat_ok, t, l);
         let send = self.bot_check.send_error.clone().map(|e| {
             crate::trf!(
                 "Dernier envoi impossible, nouvel essai dans une minute : {}",
@@ -350,7 +418,8 @@ impl NotesApp {
                 e
             )
         });
-        for e in [send, read].into_iter().flatten().filter(|_| on) {
+        let linking = self.bot_check.link.is_some();
+        for e in [send, read].into_iter().flatten().filter(|_| on || linking) {
             ui.add(
                 egui::Label::new(
                     RichText::new(e)
@@ -359,6 +428,117 @@ impl NotesApp {
                 )
                 .wrap(),
             );
+        }
+    }
+
+    /// The person's own account, the only one whose replies are taken: linked by sending the
+    /// bot a one-time code shown here (`can`: the bot's token and chat are saved).
+    fn bot_account_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        service: Service,
+        can: bool,
+        t: &Tone,
+        l: &Look,
+    ) {
+        let now = crate::model::now_ms();
+        let m = &self.ws.settings.messaging;
+        let linked = (!m.user.is_empty()).then(|| {
+            if m.user_name.is_empty() {
+                m.user.clone()
+            } else {
+                m.user_name.clone()
+            }
+        });
+        let code = self.bot_check.link.clone();
+        let place = match service {
+            Service::Telegram => {
+                crate::tr!("votre conversation avec le bot", "your chat with the bot")
+            }
+            Service::Discord => crate::tr!("le salon du bot", "the bot's channel"),
+        };
+        let desc = match (&code, &linked) {
+            _ if !can => crate::tr!(
+                "Enregistrez d'abord le jeton du bot et où il vous écrit.",
+                "Save the bot's token and where it writes to you first."
+            )
+            .to_string(),
+            (Some(c), _) if c.expired(now) => crate::tr!(
+                "Le code a expiré sans être reçu : demandez-en un nouveau.",
+                "The code expired before it came: ask for a new one."
+            )
+            .to_string(),
+            (Some(_), _) => crate::trf!(
+                "Envoyez ce code au bot dans {}, depuis votre propre compte. Il ne sert qu'une fois, pendant 10 minutes.",
+                "Send this code to the bot in {}, from your own account. It works once, for 10 minutes.",
+                place
+            ),
+            (None, Some(name)) => crate::trf!(
+                "Orchestra ne prend que les réponses de {} : les messages des autres personnes du salon ou du groupe sont ignorés.",
+                "Orchestra only takes the answers of {}: messages from other people in the channel or group are ignored.",
+                name
+            ),
+            (None, None) => crate::tr!(
+                "Aucun compte relié : le bot ne prend encore aucune réponse. Orchestra vous donne un code à usage unique à envoyer au bot depuis votre compte ; seul ce compte pourra répondre.",
+                "No account linked: the bot takes no answer yet. Orchestra gives you a one-time code to send to the bot from your account; only that account will be able to answer."
+            )
+            .to_string(),
+        };
+        let (mut start, mut cancel, mut unlink) = (false, false, false);
+        let pending = code.as_ref().filter(|c| !c.expired(now));
+        row(
+            ui,
+            crate::tr!("Votre compte", "Your account"),
+            &desc,
+            t,
+            |ui| {
+                if !can {
+                    ui.disable();
+                }
+                if let Some(c) = pending {
+                    cancel = button(ui, crate::tr!("Annuler", "Cancel"), t, l).clicked();
+                    ui.add(
+                        egui::Label::new(RichText::new(&c.code).monospace().strong().color(t.text))
+                            .selectable(true),
+                    );
+                } else if linked.is_some() {
+                    unlink = button(ui, crate::tr!("Délier", "Unlink"), t, l).clicked();
+                    start = button(
+                        ui,
+                        crate::tr!("Relier un autre compte", "Link another account"),
+                        t,
+                        l,
+                    )
+                    .clicked();
+                } else {
+                    start = button(ui, crate::tr!("Relier mon compte", "Link my account"), t, l)
+                        .clicked();
+                }
+            },
+        );
+        if pending.is_some() {
+            // The code expires on screen, and its arrival shows without a move of the mouse.
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
+        if cancel {
+            self.bot_check.link = None;
+        }
+        if unlink {
+            let m = &mut self.ws.settings.messaging;
+            m.user.clear();
+            m.user_name.clear();
+            self.bot_check.told_unlinked = false;
+        }
+        if start {
+            match messaging::LinkCode::new(now) {
+                Ok(c) => {
+                    self.bot_check.link = Some(c);
+                    // Read at once, without waiting for the last round's pause.
+                    self.bot_check.read_at = None;
+                    self.bot_check.read_retry_at = None;
+                }
+                Err(e) => self.fail(e),
+            }
         }
     }
 
@@ -442,6 +622,8 @@ impl NotesApp {
                 }
                 m.chat = id;
                 m.cursor.clear();
+                // The code shown was for the old place.
+                self.bot_check.link = None;
                 self.bot_check.trial_last = None;
             }
             Some(Err(e)) => self.fail(e),

@@ -1948,6 +1948,59 @@ impl NotesApp {
         }
     }
 
+    /// « Créer le skill » under a recurring lesson of the project `page_id` (`on`): its skill
+    /// written into Orchestra, scanned as copied (`skills::lesson::write`), then switched on for
+    /// that project only, as « … › Skills » does: a danger found by the scan opens its
+    /// confirmation in Settings › Skills. « Annuler » (not `on`): the skill removed, from every
+    /// AI and from Orchestra.
+    pub(super) fn lesson_skill(
+        &mut self,
+        page_id: &str,
+        lesson: &crate::model::RecurringLesson,
+        on: bool,
+    ) {
+        use crate::skills::lesson;
+        let root = lesson::root();
+        let projects = self.project_folders();
+        self.read_added_skills(projects);
+        self.skill_add.for_project = None;
+        if !on {
+            let found = lesson::find(&self.skill_add.added, &root, lesson).map(|a| a.dir.clone());
+            if let Some(dir) = found {
+                self.remove_skill(&dir);
+                match self.skill_add.removed_note.take() {
+                    Some((true, sentence)) => self.ack(sentence),
+                    Some((false, sentence)) => {
+                        self.fail(sentence);
+                        return;
+                    }
+                    None => {}
+                }
+            }
+            lesson::forget(&root, lesson);
+            return;
+        }
+        let Some(title) = self.ws.page(page_id).map(|p| p.title.clone()) else {
+            return;
+        };
+        // It is switched on in the project's folder, which must be on this computer.
+        if !self.skill_add.projects.iter().any(|p| p.id == page_id) {
+            self.fail(crate::tr!(
+                "Le dossier de ce projet n'est pas sur cet ordinateur : le skill de cette leçon n'est pas écrit.",
+                "This project's folder isn't on this computer: this lesson's skill isn't written."
+            ));
+            return;
+        }
+        let store = crate::skills::github::store_dir();
+        match lesson::write(&root, &store, lesson, &title) {
+            Ok(added) => self.switch_project_skill(page_id, &added.dir, true),
+            Err(e) => self.fail(crate::trf!(
+                "Le skill de cette leçon n'est pas écrit : {e}",
+                "This lesson's skill isn't written: {e}"
+            )),
+        }
+    }
+
     /// Settings › Skills: « Vos skills », one list — those of Orchestra first, then those the
     /// AIs read from their own folders, for all projects then each project's — with « Ajouter
     /// un skill… » at its title, then the suggested packs. Read again every few seconds while

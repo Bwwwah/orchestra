@@ -174,6 +174,7 @@ impl SettingsTab {
                 (tr!("Jeton du bot", "Bot token"), "token"),
                 (tr!("Où le bot vous écrit", "Where the bot writes to you"), "conversation salon identifiant"),
                 (tr!("Activation", "Switching on"), "envoyer notifications"),
+                (tr!("Votre compte", "Your account"), "relier lier code liaison réponses"),
             ],
         }
     }

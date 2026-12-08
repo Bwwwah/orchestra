@@ -5,6 +5,7 @@
 //! only be switched on once a bot token is kept. The token goes to the Keychain (secret.rs),
 //! never to workspace.json. The calls go through `curl`, everything handed over on its
 //! standard input: the token (part of Telegram's address) never shows on a command line.
+//! Nothing the bot sends holds a secret, a full path or a file's content (`safe_text`).
 
 use crate::model::InboxMsg;
 use serde::{Deserialize, Serialize};
@@ -58,14 +59,90 @@ pub struct MessagingSettings {
     /// Discord message read (digits). Empty: from `since`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cursor: String,
+    /// The person's own account on `service` (its id), linked with a one-time code
+    /// (`LinkCode`): the only one whose replies are taken. Empty: none yet, no reply taken.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user: String,
+    /// That account's name, as the service gave it (« @dupont »), to show in Settings.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user_name: String,
 }
 
 impl MessagingSettings {
     /// Whether Orchestra may go through the bot: switched on, its token still kept, and
     /// somewhere to write.
     pub fn active(&self) -> bool {
-        self.on && has_token(self.service) && chat_shape(self.service, &self.chat).is_ok()
+        self.on && self.reachable()
     }
+
+    /// Whether the bot can be reached, switched on or not: its token kept, and somewhere
+    /// to write.
+    pub fn reachable(&self) -> bool {
+        has_token(self.service) && chat_shape(self.service, &self.chat).is_ok()
+    }
+}
+
+/// How long a link code (`LinkCode`) can be sent to the bot: 10 minutes.
+pub const LINK_FOR_MS: u64 = 10 * 60 * 1000;
+
+/// The letters of a link code: no 0/O, 1/I/L, nothing to mistake.
+const CODE_LETTERS: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+
+/// A one-time code the person sends to the bot from their own account, so that Orchestra
+/// knows whose replies to take (`MessagingSettings::user`). Kept in memory only: it is good
+/// once, for `LINK_FOR_MS`, and a new one replaces it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkCode {
+    /// « 4K7P-Q2M9 ».
+    pub code: String,
+    /// When it was made (ms).
+    pub made: u64,
+}
+
+impl LinkCode {
+    /// A new code made at `now` (ms), from the system's randomness.
+    pub fn new(now: u64) -> Result<LinkCode, String> {
+        let mut b = [0u8; 8];
+        getrandom::getrandom(&mut b).map_err(|e| e.to_string())?;
+        let mut code = String::new();
+        for (i, x) in b.iter().enumerate() {
+            if i == 4 {
+                code.push('-');
+            }
+            code.push(CODE_LETTERS[*x as usize % CODE_LETTERS.len()] as char);
+        }
+        Ok(LinkCode { code, made: now })
+    }
+
+    pub fn expired(&self, now: u64) -> bool {
+        now > self.made + LINK_FOR_MS
+    }
+
+    /// Whether `r` is this code, sent from an account while it was good. Case, spaces and
+    /// dashes don't count, nor a « /start » first (Telegram's button).
+    pub fn sent_in(&self, r: &Incoming) -> bool {
+        let plain = |s: &str| -> String {
+            s.chars()
+                .filter(|c| !c.is_whitespace() && *c != '-')
+                .collect::<String>()
+                .to_ascii_uppercase()
+        };
+        let text = r.text.trim();
+        let text = text.strip_prefix("/start").unwrap_or(text);
+        !r.from.is_empty()
+            && r.at >= self.made
+            && !self.expired(r.at)
+            && plain(text) == plain(&self.code)
+    }
+}
+
+/// What the bot writes once the person's account is linked.
+pub fn linked_text() -> String {
+    crate::tr!(
+        "✅ Compte relié : Orchestra prendra vos réponses aux questions des IA, et seulement les vôtres.",
+        "✅ Account linked: Orchestra will take your answers to the AIs' questions, and only yours."
+    )
+    .to_string()
 }
 
 /// The inbox messages to send through the bot: the AIs' questions that wait for the person
@@ -121,7 +198,7 @@ pub fn message_text(m: &InboxMsg, project: &str) -> String {
             )
         });
     }
-    cut(&out, MAX_CHARS)
+    cut(&safe_text(&out), MAX_CHARS)
 }
 
 /// A message the person wrote to the bot.
@@ -132,6 +209,10 @@ pub struct Incoming {
     pub text: String,
     /// When it was written (ms).
     pub at: u64,
+    /// The account that wrote it (its id on the service; "" if unknown).
+    pub from: String,
+    /// That account's name (« @dupont »).
+    pub name: String,
 }
 
 /// What a message to the bot does.
@@ -145,11 +226,22 @@ pub enum Taken {
     Ignore,
 }
 
-/// What `r` does: a reply to a question the bot sent answers it; a plain message answers
-/// the only question sent through the bot that waits for the person, if it came after it.
-pub fn take(inbox: &[InboxMsg], service: Service, r: &Incoming) -> Taken {
+/// What `r` does: only a message from the linked account `user` does anything. A reply to a
+/// question the bot sent answers it; a plain message answers the only question sent through
+/// the bot that waits for the person, if it came after it.
+pub fn take(inbox: &[InboxMsg], service: Service, user: &str, r: &Incoming) -> Taken {
     let text = r.text.trim();
     let notice = |s: &str| Taken::Notice(s.to_string());
+    if user.is_empty() {
+        return notice(crate::tr!(
+            "Orchestra ne prend encore aucune réponse : dans Paramètres › Messagerie, cliquez « Relier mon compte », puis envoyez ici le code affiché.",
+            "Orchestra takes no answer yet: in Settings › Messaging, click “Link my account”, then send the code shown here."
+        ));
+    }
+    // Someone else in the chat or channel: never an answer, and nothing said back.
+    if r.from != user {
+        return Taken::Ignore;
+    }
     let answer = |m: &InboxMsg| {
         if text.is_empty() {
             return notice(match service {
@@ -242,6 +334,231 @@ fn cut(text: &str, max: usize) -> String {
     }
     let mut out: String = text.chars().take(max - 1).collect();
     out.push('…');
+    out
+}
+
+/// What the bot of `token` really sends for `text`: `safe_text`, without the bot's own token
+/// even in a form not recognised as a key, cut to what both services take.
+fn outgoing(text: &str, token: &str) -> String {
+    cut(&safe_text(&without(text, token)), MAX_CHARS)
+}
+
+/// What stands, in a message of the bot, for a file's content left out.
+fn content_left_out() -> &'static str {
+    crate::tr!(
+        "[contenu de fichier non envoyé : à lire dans Orchestra]",
+        "[file content not sent: read it in Orchestra]"
+    )
+}
+
+/// `text` fit to leave the computer through a bot: no secret (masked « ••• »), no full path
+/// (only its last name, « …/main.rs »), no file content (a fenced block or a private key, left
+/// out). It errs on the side of hiding too much: the whole text stays in Orchestra's inbox.
+/// Masked before it is cut: half a key would no longer be recognised.
+pub fn safe_text(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    // The fence (« ``` », « ~~~ ») of the block being left out, or the end of a private key.
+    let mut inside: Option<&str> = None;
+    for line in text.lines() {
+        let t = line.trim_start();
+        if let Some(end) = inside {
+            if t.starts_with(end) {
+                inside = None;
+            }
+            continue;
+        }
+        if let Some(fence) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+            inside = Some(fence);
+            lines.push(content_left_out().to_string());
+            continue;
+        }
+        if let Some(at) = line.find("-----BEGIN") {
+            if !line[at..].contains("-----END") {
+                inside = Some("-----END");
+            }
+            lines.push(format!("{}{}", safe_line(&line[..at]), crate::risk::MASK));
+            continue;
+        }
+        lines.push(safe_line(line));
+    }
+    lines.join("\n")
+}
+
+/// One line of `safe_text`: its full paths shortened, its secrets masked.
+fn safe_line(line: &str) -> String {
+    let runs = runs(line);
+    let mut out = String::new();
+    // The word before was a secret's name followed by « : » (« token: », « mot de passe : »).
+    let mut named = false;
+    let mut last_name = false;
+    let mut i = 0;
+    while i < runs.len() {
+        let w = runs[i];
+        i += 1;
+        if w.starts_with(char::is_whitespace) {
+            out.push_str(w);
+            continue;
+        }
+        let (lead, core, mut trail) = punct(w);
+        if full_path(core) {
+            // A name with spaces (« Application Support/orchestra ») goes on in the next word.
+            let mut path = core.to_string();
+            while runs.get(i) == Some(&" ")
+                && let Some(next) = runs.get(i + 1)
+                && let ("", c, t) = punct(next)
+                && c.contains('/')
+                && !c.starts_with('/')
+                && !c.contains("://")
+            {
+                path.push(' ');
+                path.push_str(c);
+                trail = t;
+                i += 2;
+            }
+            out.push_str(lead);
+            out.push_str(&short_path(&path));
+            out.push_str(trail);
+            last_name = false;
+            named = false;
+            continue;
+        }
+        if named && value_like(core) {
+            out.push_str(lead);
+            out.push_str(crate::risk::MASK);
+            out.push_str(trail);
+            named = false;
+            continue;
+        }
+        let name = core.trim_end_matches(':');
+        named = (core.ends_with(':') && secret_word(name)) || (core == ":" && last_name);
+        last_name = secret_word(name);
+        out.push_str(&mask_keys(w));
+    }
+    out
+}
+
+/// A name whose value is a secret, in English (`risk::secret_name`) or in French
+/// (« mot de passe », « jeton », « clé »).
+fn secret_word(name: &str) -> bool {
+    let n = name.to_lowercase();
+    crate::risk::secret_name(&n)
+        || matches!(
+            n.as_str(),
+            "passe" | "jeton" | "clé" | "clef" | "cle" | "mdp"
+        )
+}
+
+/// `line` cut into its runs of spaces and of the rest, in order.
+fn runs(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut prev = None;
+    for (i, c) in line.char_indices() {
+        let space = c.is_whitespace();
+        if prev.is_some_and(|p| p != space) {
+            out.push(&line[start..i]);
+            start = i;
+        }
+        prev = Some(space);
+    }
+    if start < line.len() {
+        out.push(&line[start..]);
+    }
+    out
+}
+
+/// `word` as what opens it (« ( », « ` », « « »), its core, and what closes it (« ), », « . »).
+fn punct(word: &str) -> (&str, &str, &str) {
+    let lead = word.len()
+        - word
+            .trim_start_matches(['(', '[', '«', '"', '\'', '`', '<'])
+            .len();
+    let rest = &word[lead..];
+    let core = rest.trim_end_matches([')', ']', '»', '"', '\'', '`', '>', '.', ',', ';', '!', '?']);
+    (&word[..lead], core, &rest[core.len()..])
+}
+
+/// Whether `word` is a full path on this computer: from the root (`/Users/…`, two names at
+/// least), the home (`~/…`, `$HOME/…`), a drive (`C:\…`) or a `file://` address.
+fn full_path(word: &str) -> bool {
+    let word = word.strip_prefix("file://").unwrap_or(word);
+    let b = word.as_bytes();
+    let rooted = word.starts_with('/')
+        && b.get(1)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || b"._".contains(c))
+        && word[1..].contains('/');
+    let home = word.starts_with("~/") || word.starts_with("$HOME/") || word.starts_with("${HOME}/");
+    let drive = b.len() > 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'\\' || b[2] == b'/');
+    rooted || home || drive
+}
+
+/// A full path as its last name only: « …/main.rs ».
+fn short_path(path: &str) -> String {
+    match path.split(['/', '\\']).rfind(|p| !p.is_empty()) {
+        Some(name) => format!("…/{name}"),
+        None => "…".to_string(),
+    }
+}
+
+/// Whether `word`, given after a secret's name, is its value rather than a plain word
+/// (« token : l'ancien ou le nouveau ? »): it holds a digit or a sign.
+fn value_like(word: &str) -> bool {
+    word.chars()
+        .any(|c| c.is_ascii_digit() || "_-./+=@#$%!*&^~:".contains(c))
+}
+
+/// `word` with what is secret in it masked: the value given to a secret's name
+/// (`password=…`), the sign-in of an address (`https://user:pass@host`), the keys.
+fn mask_keys(word: &str) -> String {
+    let mask = crate::risk::MASK;
+    if let Some(eq) = word.find('=') {
+        let name = word[..eq].trim_start_matches(['(', '"', '\'', '`', '-', '$']);
+        let name = name.trim_end_matches(['"', '\'']);
+        if secret_word(name) && eq + 1 < word.len() {
+            return format!("{}{mask}", &word[..=eq]);
+        }
+    }
+    let mut word = word.to_string();
+    if let Some(s) = word.find("://") {
+        let host = s + 3;
+        let end = word[host..]
+            .find(['/', '?', '#'])
+            .map_or(word.len(), |e| host + e);
+        if let Some(at) = word[host..end].rfind('@') {
+            word.replace_range(host..host + at, mask);
+        }
+    }
+    let in_key = |x: char| x.is_ascii_alphanumeric() || "_-.+/=".contains(x);
+    let mut out = String::new();
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        let parts: Vec<&str> = run.split_inclusive(['/', '=']).collect();
+        for p in parts {
+            let sep = p.ends_with(['/', '=']);
+            let body = if sep { &p[..p.len() - 1] } else { p };
+            if crate::risk::keylike(body) {
+                out.push_str(mask);
+            } else {
+                out.push_str(body);
+            }
+            if sep {
+                out.push_str(&p[p.len() - 1..]);
+            }
+        }
+        run.clear();
+    };
+    for c in word.chars() {
+        if in_key(c) {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
     out
 }
 
@@ -496,12 +813,22 @@ fn incoming_in(
                 if at < since {
                     continue;
                 }
+                let from = &m["from"];
+                let name = match from["username"].as_str() {
+                    Some(u) => format!("@{u}"),
+                    None => from["first_name"].as_str().unwrap_or("").to_string(),
+                };
                 out.push(Incoming {
                     to: m["reply_to_message"]["message_id"]
                         .as_i64()
                         .map(|i| i.to_string()),
                     text: m["text"].as_str().unwrap_or("").to_string(),
                     at,
+                    from: from["id"]
+                        .as_i64()
+                        .map(|i| i.to_string())
+                        .unwrap_or_default(),
+                    name,
                 });
             }
         }
@@ -524,10 +851,17 @@ fn incoming_in(
                     .then(|| m["message_reference"]["message_id"].as_str())
                     .flatten()
                     .map(str::to_string);
+                let author = &m["author"];
                 out.push(Incoming {
                     to,
                     text: m["content"].as_str().unwrap_or("").to_string(),
                     at: (id >> 22) + DISCORD_EPOCH,
+                    from: author["id"].as_str().unwrap_or("").to_string(),
+                    name: author["global_name"]
+                        .as_str()
+                        .or(author["username"].as_str())
+                        .unwrap_or("")
+                        .to_string(),
                 });
             }
         }
@@ -606,6 +940,7 @@ fn accepted(service: Service, status: u16, body: &str) -> Result<serde_json::Val
 
 /// Have the bot of `service` write `text` in `chat`: the id of its message ("" if the
 /// service gave none). Runs `curl` and waits for it (up to 20 s): call it off the UI thread.
+/// Whatever `text` holds, no secret, full path or file content leaves (`outgoing`).
 pub fn send(service: Service, chat: &str, text: &str) -> Result<String, String> {
     let token = token(service);
     if token.is_empty() {
@@ -613,7 +948,8 @@ pub fn send(service: Service, chat: &str, text: &str) -> Result<String, String> 
     }
     token_shape(service, &token)?;
     let chat = chat_shape(service, chat)?;
-    let (status, body) = run_curl(service, &token, &send_config(service, &token, &chat, text))?;
+    let text = outgoing(text, &token);
+    let (status, body) = run_curl(service, &token, &send_config(service, &token, &chat, &text))?;
     sent(service, status, &body).map_err(|e| without(&e, &token))
 }
 
@@ -828,6 +1164,113 @@ mod tests {
     }
 
     #[test]
+    fn no_secret_leaves_through_the_bot() {
+        let key = "sk-ant-api03-AbCdEf0123456789GhIjKl";
+        let gh = "ghp_0123456789abcdefABCDEF0123456789abcd";
+        for (text, gone) in [
+            (format!("La clé {key} marche-t-elle ?"), key),
+            (format!("export GITHUB_TOKEN={gh}"), gh),
+            ("password=hunter2 est refusé".to_string(), "hunter2"),
+            ("API_KEY: x9Yq-77rT est-il bon ?".to_string(), "x9Yq-77rT"),
+            ("mot de passe : Az3!kq".to_string(), "Az3!kq"),
+            ("token : Az3-kq9".to_string(), "Az3-kq9"),
+            (
+                "Clone https://bob:s3cret@git.example.com/x".to_string(),
+                "s3cret",
+            ),
+            (format!("Bearer {gh}"), gh),
+        ] {
+            let safe = safe_text(&text);
+            assert!(!safe.contains(gone), "{text} → {safe}");
+            assert!(safe.contains(crate::risk::MASK), "{text} → {safe}");
+        }
+        // A plain word after a secret's name is no value: the question stays readable.
+        let q = "Quel token : l'ancien ou le nouveau ?";
+        assert_eq!(safe_text(q), q);
+        // The address itself stays.
+        assert!(safe_text("https://bob:pw@git.example.com/x").contains("git.example.com/x"));
+        // A private key: nothing of it.
+        let pem = "Voici :\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\nOK ?";
+        let safe = safe_text(pem);
+        assert!(!safe.contains("b3BlbnNzaC1rZXktdjEAAAAA"), "{safe}");
+        assert!(!safe.contains("PRIVATE KEY"), "{safe}");
+        assert!(
+            safe.starts_with("Voici :") && safe.ends_with("OK ?"),
+            "{safe}"
+        );
+    }
+
+    #[test]
+    fn no_full_path_leaves_through_the_bot() {
+        for (text, kept, gone) in [
+            (
+                "Voir /Users/dupont/Code/app/src/main.rs.",
+                "…/main.rs.",
+                "dupont",
+            ),
+            ("(~/Code/app/Cargo.toml)", "(…/Cargo.toml)", "Code/app"),
+            ("`/home/dupont/x/y.txt`", "`…/y.txt`", "dupont"),
+            ("C:\\Users\\dupont\\a.txt", "…/a.txt", "dupont"),
+            ("file:///Users/dupont/a.txt", "…/a.txt", "dupont"),
+            ("$HOME/.ssh/config", "…/config", ".ssh"),
+            (
+                "dans /Users/dupont/Library/Application Support/orchestra/worktrees ?",
+                "dans …/worktrees ?",
+                "dupont",
+            ),
+        ] {
+            let safe = safe_text(text);
+            assert!(safe.contains(kept), "{text} → {safe}");
+            assert!(!safe.contains(gone), "{text} → {safe}");
+        }
+        // Not full paths: a project's own path, a command, an address, a date.
+        for text in [
+            "src/app/main.rs et and/or",
+            "/start",
+            "https://github.com/x/y",
+            "le 08/12/2026",
+        ] {
+            assert_eq!(safe_text(text), text);
+        }
+    }
+
+    #[test]
+    fn no_file_content_leaves_through_the_bot() {
+        let text = "Je change ceci :\n```rust\nfn secret() {}\n```\nD'accord ?\n~~~\nTOKEN=1\n~~~";
+        let safe = safe_text(text);
+        assert!(!safe.contains("fn secret"), "{safe}");
+        assert!(!safe.contains("TOKEN"), "{safe}");
+        assert!(safe.contains("Je change ceci :"), "{safe}");
+        assert!(safe.contains("D'accord ?"), "{safe}");
+        assert_eq!(safe.matches(content_left_out()).count(), 2, "{safe}");
+        // A block left open goes to the end.
+        let safe = safe_text("Ceci :\n```\nlet a = 1;\nlet b = 2;");
+        assert_eq!(safe, format!("Ceci :\n{}", content_left_out()));
+    }
+
+    #[test]
+    fn what_the_bot_sends_is_safe_and_short() {
+        let mut q = msg("q", "question", 1);
+        q.title = "Le build casse".into();
+        q.text = format!(
+            "Dans /Users/dupont/app/build.rs :\n```\n{}\n```\nAvec la clé sk-ant-api03-AbCdEf0123456789GhIjKl ?",
+            "x".repeat(4000)
+        );
+        q.options = vec!["Ouvrir ~/app/build.rs".into()];
+        let t = message_text(&q, "App");
+        assert!(!t.contains("dupont") && !t.contains("~/app"), "{t}");
+        assert!(!t.contains("xxxx") && !t.contains("AbCdEf0123"), "{t}");
+        assert!(
+            t.contains("…/build.rs") && t.contains("1. Ouvrir …/build.rs"),
+            "{t}"
+        );
+        // The bot's own token, even in no key's form, and the length.
+        let out = outgoing(&format!("abc tokenpart {}", "é".repeat(3000)), "tokenpart");
+        assert!(!out.contains("tokenpart"), "{out}");
+        assert!(out.chars().count() <= MAX_CHARS);
+    }
+
+    #[test]
     fn only_a_chat_id_is_taken() {
         assert_eq!(
             chat_shape(Service::Telegram, " 123456789 ").unwrap(),
@@ -915,12 +1358,81 @@ mod tests {
         m
     }
 
+    /// The linked account in these tests.
+    const ME: &str = "42";
+
     fn reply(to: Option<&str>, text: &str, at: u64) -> Incoming {
         Incoming {
             to: to.map(str::to_string),
             text: text.into(),
             at,
+            from: ME.into(),
+            name: "@moi".into(),
         }
+    }
+
+    #[test]
+    fn only_the_linked_account_answers() {
+        let inbox = vec![sent_q("q", 100, "10")];
+        let t = Service::Telegram;
+        let mut other = reply(Some("10"), "Oui", 150);
+        other.from = "5".into();
+        // Someone else in the group: nothing taken, nothing said back.
+        assert_eq!(take(&inbox, t, ME, &other), Taken::Ignore);
+        other.from.clear();
+        assert_eq!(take(&inbox, t, ME, &other), Taken::Ignore);
+        // No account linked yet: no answer, the bot says how to link one.
+        let Taken::Notice(n) = take(&inbox, t, "", &reply(Some("10"), "Oui", 150)) else {
+            panic!()
+        };
+        assert!(n.contains("Relier mon compte"), "{n}");
+        assert_eq!(
+            take(&inbox, t, ME, &reply(Some("10"), "Oui", 150)),
+            answer("q", "Oui")
+        );
+    }
+
+    #[test]
+    fn a_link_code_is_good_once_for_ten_minutes() {
+        let a = LinkCode::new(1_000).unwrap();
+        let b = LinkCode::new(1_000).unwrap();
+        assert_ne!(a.code, b.code);
+        assert_eq!(a.code.len(), 9);
+        assert_eq!(&a.code[4..5], "-");
+        assert!(
+            a.code
+                .bytes()
+                .filter(|c| *c != b'-')
+                .all(|c| CODE_LETTERS.contains(&c))
+        );
+        let code = LinkCode {
+            code: "4K7P-Q2M9".into(),
+            made: 1_000,
+        };
+        for text in ["4K7P-Q2M9", " 4k7p q2m9 ", "4K7PQ2M9", "/start 4K7P-Q2M9"] {
+            assert!(code.sent_in(&reply(None, text, 2_000)), "{text:?}");
+        }
+        for text in ["4K7P-Q2M", "4K7P-Q2M9 merci", "", "code 4K7P-Q2M9"] {
+            assert!(!code.sent_in(&reply(None, text, 2_000)), "{text:?}");
+        }
+        // Before it was made, or once it expired.
+        assert!(!code.sent_in(&reply(None, "4K7P-Q2M9", 999)));
+        assert!(code.sent_in(&reply(None, "4K7P-Q2M9", 1_000 + LINK_FOR_MS)));
+        assert!(!code.sent_in(&reply(None, "4K7P-Q2M9", 1_001 + LINK_FOR_MS)));
+        assert!(code.expired(1_001 + LINK_FOR_MS));
+        // From no known account: nothing to link.
+        let mut anon = reply(None, "4K7P-Q2M9", 2_000);
+        anon.from.clear();
+        assert!(!code.sent_in(&anon));
+    }
+
+    #[test]
+    fn older_settings_have_no_linked_account() {
+        let s: MessagingSettings =
+            serde_json::from_str(r#"{"on":true,"chat":"42","cursor":"7"}"#).unwrap();
+        assert!(s.user.is_empty());
+        let json = serde_json::to_string(&MessagingSettings::default()).unwrap();
+        assert!(!json.contains("user"), "{json}");
     }
 
     fn answer(id: &str, text: &str) -> Taken {
@@ -939,33 +1451,34 @@ mod tests {
         let inbox = vec![sent_q("a", 100, "10"), sent_q("b", 200, "11"), done, end];
         let t = Service::Telegram;
         assert_eq!(
-            take(&inbox, t, &reply(Some("11"), " Oui ", 300)),
+            take(&inbox, t, ME, &reply(Some("11"), " Oui ", 300)),
             answer("b", "Oui")
         );
         assert_eq!(
-            take(&inbox, t, &reply(Some("10"), "Non", 300)),
+            take(&inbox, t, ME, &reply(Some("10"), "Non", 300)),
             answer("a", "Non")
         );
         // Two wait: a plain message can't tell which.
-        let Taken::Notice(n) = take(&inbox, t, &reply(None, "Oui", 300)) else {
+        let Taken::Notice(n) = take(&inbox, t, ME, &reply(None, "Oui", 300)) else {
             panic!()
         };
         assert!(n.starts_with('2'), "{n}");
         // A reply to a message unknown here is a plain message.
         assert!(matches!(
-            take(&inbox, t, &reply(Some("99"), "Oui", 300)),
+            take(&inbox, t, ME, &reply(Some("99"), "Oui", 300)),
             Taken::Notice(_)
         ));
         assert!(matches!(
-            take(&inbox, t, &reply(Some("9"), "Oui", 300)),
+            take(&inbox, t, ME, &reply(Some("9"), "Oui", 300)),
             Taken::Notice(_)
         ));
         assert!(matches!(
-            take(&inbox, t, &reply(Some("12"), "Oui", 300)),
+            take(&inbox, t, ME, &reply(Some("12"), "Oui", 300)),
             Taken::Notice(_)
         ));
         // No text: never an empty answer.
-        let Taken::Notice(n) = take(&inbox, Service::Discord, &reply(Some("11"), "  ", 300)) else {
+        let Taken::Notice(n) = take(&inbox, Service::Discord, ME, &reply(Some("11"), "  ", 300))
+        else {
             panic!()
         };
         assert!(n.contains("Message Content Intent"), "{n}");
@@ -978,14 +1491,17 @@ mod tests {
         let inbox = vec![never_sent, sent_q("q", 100, "10")];
         let t = Service::Telegram;
         assert_eq!(
-            take(&inbox, t, &reply(None, "Postgres", 150)),
+            take(&inbox, t, ME, &reply(None, "Postgres", 150)),
             answer("q", "Postgres")
         );
         // Written before the question: it can't be its answer.
-        assert_eq!(take(&inbox, t, &reply(None, "merci", 50)), Taken::Ignore);
+        assert_eq!(
+            take(&inbox, t, ME, &reply(None, "merci", 50)),
+            Taken::Ignore
+        );
         let none = vec![msg("never", "question", 10)];
         assert!(matches!(
-            take(&none, t, &reply(None, "Oui", 150)),
+            take(&none, t, ME, &reply(None, "Oui", 150)),
             Taken::Notice(_)
         ));
     }
@@ -998,16 +1514,16 @@ mod tests {
         let t = Service::Telegram;
         for n in ["2", "2.", " 2) "] {
             assert_eq!(
-                take(&inbox, t, &reply(Some("10"), n, 150)),
+                take(&inbox, t, ME, &reply(Some("10"), n, 150)),
                 answer("q", "Postgres")
             );
         }
         assert_eq!(
-            take(&inbox, t, &reply(Some("10"), "3", 150)),
+            take(&inbox, t, ME, &reply(Some("10"), "3", 150)),
             answer("q", "3")
         );
         assert_eq!(
-            take(&inbox, t, &reply(Some("10"), "0", 150)),
+            take(&inbox, t, ME, &reply(Some("10"), "0", 150)),
             answer("q", "0")
         );
         let text = message_text(&q, "");
@@ -1022,12 +1538,12 @@ mod tests {
     fn telegram_replies_come_from_the_chat_only() {
         let v: serde_json::Value = serde_json::from_str(
             r#"{"ok":true,"result":[
-                {"update_id":7,"message":{"message_id":20,"from":{"id":42,"is_bot":false},"chat":{"id":42},"date":1000,"text":"Oui","reply_to_message":{"message_id":11}}},
+                {"update_id":7,"message":{"message_id":20,"from":{"id":42,"is_bot":false,"username":"moi"},"chat":{"id":42},"date":1000,"text":"Oui","reply_to_message":{"message_id":11}}},
                 {"update_id":8,"message":{"message_id":21,"from":{"id":5,"is_bot":false},"chat":{"id":5},"date":1000,"text":"intrus"}},
                 {"update_id":9,"message":{"message_id":22,"from":{"id":6,"is_bot":true},"chat":{"id":42},"date":1000,"text":"bot"}},
                 {"update_id":10,"message":{"message_id":23,"from":{"id":42,"is_bot":false},"chat":{"id":42},"date":10,"text":"vieux"}},
                 {"update_id":11,"edited_message":{"message_id":20,"chat":{"id":42},"date":1000,"text":"Non"}},
-                {"update_id":12,"message":{"message_id":24,"from":{"id":42,"is_bot":false},"chat":{"id":42},"date":1001,"text":"Postgres"}}
+                {"update_id":12,"message":{"message_id":24,"from":{"id":7,"is_bot":false,"first_name":"Léa"},"chat":{"id":42},"date":1001,"text":"Postgres"}}
             ]}"#,
         )
         .unwrap();
@@ -1036,7 +1552,11 @@ mod tests {
             got,
             [
                 reply(Some("11"), "Oui", 1_000_999),
-                reply(None, "Postgres", 1_001_999)
+                Incoming {
+                    from: "7".into(),
+                    name: "Léa".into(),
+                    ..reply(None, "Postgres", 1_001_999)
+                }
             ]
         );
         assert_eq!(next.as_deref(), Some("13"));
@@ -1056,9 +1576,11 @@ mod tests {
             id(1_700_000_002_000),
         );
         let v = serde_json::json!([
-            { "id": c, "type": 0, "content": "Postgres", "author": { "bot": false } },
-            { "id": b, "type": 0, "content": "✅", "author": { "bot": true } },
-            { "id": a, "type": 19, "content": "Oui", "author": { "bot": false },
+            { "id": c, "type": 0, "content": "Postgres",
+              "author": { "id": "7", "username": "lea", "global_name": null, "bot": false } },
+            { "id": b, "type": 0, "content": "✅", "author": { "id": "1", "bot": true } },
+            { "id": a, "type": 19, "content": "Oui",
+              "author": { "id": "42", "username": "moi_42", "global_name": "@moi", "bot": false },
               "message_reference": { "message_id": "11" } }
         ]);
         let (got, next) = incoming_in(Service::Discord, &v, "1", 0);
@@ -1066,7 +1588,11 @@ mod tests {
             got,
             [
                 reply(Some("11"), "Oui", 1_700_000_000_000),
-                reply(None, "Postgres", 1_700_000_002_000)
+                Incoming {
+                    from: "7".into(),
+                    name: "lea".into(),
+                    ..reply(None, "Postgres", 1_700_000_002_000)
+                }
             ]
         );
         assert_eq!(next, Some(c));

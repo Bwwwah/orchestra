@@ -114,7 +114,7 @@ fn one_line(s: &str) -> String {
 // ------------------------------------------------------------------ secrets
 
 /// What stands for a masked secret.
-const MASK: &str = "•••";
+pub(crate) const MASK: &str = "•••";
 /// What is looked at in a very long command: far more than what is kept of it.
 const REDACT_MAX: usize = 4000;
 
@@ -242,7 +242,7 @@ fn redact(text: &str) -> String {
         let mut at = start;
         for part in c[start..i].split(|x| matches!(x, '/' | '=')) {
             let s: String = part.iter().collect();
-            if known_key(&s) || s.split(['.', '-', '_', '+']).any(random) {
+            if keylike(&s) {
                 hidden[at..at + part.len()].fill(true);
             }
             at += part.len() + 1;
@@ -367,7 +367,7 @@ fn hide_value(c: &[char], hidden: &mut [bool], mut from: usize) {
 }
 
 /// A name or an option whose value is a secret.
-fn secret_name(name: &str) -> bool {
+pub(crate) fn secret_name(name: &str) -> bool {
     let n = name.trim_start_matches('-').to_lowercase();
     let holds = [
         "token", "secret", "passw", "passphrase", "apikey", "api_key", "api-key", "privatekey",
@@ -377,6 +377,12 @@ fn secret_name(name: &str) -> bool {
     holds.iter().any(|h| n.contains(h))
         || matches!(n.as_str(), "key" | "pass" | "pwd" | "auth" | "sig" | "signature")
         || ["_key", "-key", "_pwd", "-pwd", "_pass", "-pass", "_auth", "-auth"].iter().any(|e| n.ends_with(e))
+}
+
+/// A word that looks like a key: known by how its maker starts it, or a long random string in
+/// one of its parts (`.`, `-`, `_`, `+` apart).
+pub(crate) fn keylike(s: &str) -> bool {
+    known_key(s) || s.split(['.', '-', '_', '+']).any(random)
 }
 
 /// A key recognised by how its maker starts it.

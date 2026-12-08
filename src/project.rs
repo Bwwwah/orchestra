@@ -579,6 +579,16 @@ pub struct Project {
     /// with `Workspace::lessons_page`, which checks it is still there); empty: none yet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lessons_page: String,
+    /// How many later sessions gave again, word for word, a lesson of the « Leçons » page
+    /// (by block id; absent: none). Lessons said differently are new blocks, found again as
+    /// similar (`Workspace::recurring_lessons`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lesson_repeats: std::collections::BTreeMap<String, u32>,
+    /// The person's answers to « En faire un skill du projet ? » on a recurring lesson, kept
+    /// on each of its blocks (by block id): a wording added later to the same lesson keeps
+    /// the answer. Read with `lesson_skill`, given with `choose_lesson_skill`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lesson_skills: std::collections::BTreeMap<String, LessonSkill>,
     #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub steps: Vec<Step>,
     /// Steps deleted, and when: a shared project's copies agree on them (a step deleted on
@@ -683,6 +693,40 @@ pub struct Decision {
     /// When it was noted (ms).
     #[serde(default)]
     pub at: u64,
+}
+
+/// The person's answer to « En faire un skill du projet ? » on a recurring lesson.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct LessonSkill {
+    /// true: accepted (the skill is to be written for this project), false: refused (no
+    /// longer proposed), None: asked again (an answer taken back).
+    #[serde(default)]
+    pub accepted: Option<bool>,
+    /// When it was given (ms): between two copies of a shared project, the latest wins.
+    #[serde(default)]
+    pub at: u64,
+}
+
+impl Project {
+    /// The person's answer on the recurring lesson made of `blocks` (its block ids): the
+    /// latest one given on any of them. None: not answered (or taken back), to propose.
+    pub fn lesson_skill(&self, blocks: &[String]) -> Option<bool> {
+        blocks
+            .iter()
+            .filter_map(|id| self.lesson_skills.get(id))
+            .max_by_key(|c| c.at)
+            .and_then(|c| c.accepted)
+    }
+
+    /// Keep the person's answer (None: taken back, to propose again) on every block of a
+    /// recurring lesson.
+    pub fn choose_lesson_skill(&mut self, blocks: &[String], accepted: Option<bool>) {
+        let at = now_ms();
+        for id in blocks {
+            self.lesson_skills
+                .insert(id.clone(), LessonSkill { accepted, at });
+        }
+    }
 }
 
 /// A part of the project view that a project may do without.
@@ -929,6 +973,20 @@ impl Project {
                 self.cve_watch = o.cve_watch;
                 self.cve_seen = o.cve_seen;
                 self.members = o.members.clone();
+                // Each copy counts its own sessions: the most either saw.
+                for (id, n) in &o.lesson_repeats {
+                    let e = self.lesson_repeats.entry(id.clone()).or_default();
+                    *e = (*e).max(*n);
+                }
+                // The latest answer on each lesson, whichever computer gave it.
+                for (id, c) in &o.lesson_skills {
+                    match self.lesson_skills.get(id) {
+                        Some(theirs) if theirs.at > c.at => {}
+                        _ => {
+                            self.lesson_skills.insert(id.clone(), *c);
+                        }
+                    }
+                }
                 // Append-only: ours and theirs are united, none lost nor doubled.
                 let theirs = std::mem::take(&mut self.decisions);
                 self.decisions = o.decisions.clone();
