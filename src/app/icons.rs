@@ -32,6 +32,9 @@ pub enum Icon {
     Close,
     Gear,
     Download,
+    /// An arrow up beside an arrow down: bring in and take out (import and export).
+    Transfer,
+    Keyboard,
     TextT,
     Heading(u8),
     TodoList,
@@ -362,6 +365,31 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 s,
             );
             p.line_segment([at(4.0, 16.5), at(16.0, 16.5)], s);
+        }
+        Icon::Transfer => {
+            p.line_segment([at(7.0, 15.5), at(7.0, 4.5)], s);
+            poly(p, vec![at(4.0, 7.5), at(7.0, 4.5), at(10.0, 7.5)], false, s);
+            p.line_segment([at(13.0, 4.5), at(13.0, 15.5)], s);
+            poly(
+                p,
+                vec![at(10.0, 12.5), at(13.0, 15.5), at(16.0, 12.5)],
+                false,
+                s,
+            );
+        }
+        Icon::Keyboard => {
+            p.rect_stroke(
+                Rect::from_min_max(at(2.5, 5.5), at(17.5, 14.5)),
+                2.0 * k,
+                s,
+                egui::StrokeKind::Middle,
+            );
+            for x in [5.5, 8.5, 11.5, 14.5] {
+                p.circle_filled(at(x, 8.5), 0.8 * k, color);
+            }
+            p.circle_filled(at(5.5, 11.5), 0.8 * k, color);
+            p.circle_filled(at(14.5, 11.5), 0.8 * k, color);
+            p.line_segment([at(8.0, 11.5), at(12.0, 11.5)], s);
         }
         Icon::TextT => {
             p.text(

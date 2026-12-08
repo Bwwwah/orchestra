@@ -717,7 +717,7 @@ impl NotesApp {
                         let rtk = self.rtk_line_of(agent);
                         let orch = &self.ws.settings.orch;
                         if other_usage_tile(ui, agent, usage.as_ref(), vibe, rtk, orch, t).clicked() {
-                            self.open_settings(SettingsTab::Ai);
+                            self.open_settings(SettingsTab::Sessions);
                         }
                     }
                 });
@@ -817,7 +817,7 @@ impl NotesApp {
             if usage.is_none() && !self.ais.tracking {
                 self.set_tracking(true);
             } else {
-                self.open_settings(SettingsTab::Ai);
+                self.open_settings(SettingsTab::Sessions);
             }
         }
     }
@@ -1008,7 +1008,9 @@ fn usage_tooltip(resp: &egui::Response, add: impl FnOnce(&mut egui::Ui)) {
     ];
     let open =
         resp.enabled() && (egui::Tooltip::should_show_tooltip(resp, true) || resp.has_focus());
-    let mut tip = egui::Tooltip::for_widget(resp).width(DETAIL_W).gap(10.0);
+    // The line sits about 15 points inside the sidebar's edge: 24 lands the details 10
+    // points past it, instead of over the edge.
+    let mut tip = egui::Tooltip::for_widget(resp).width(DETAIL_W).gap(24.0);
     tip.popup = tip
         .popup
         .open(open)
@@ -1120,7 +1122,7 @@ fn rtk_lines(ui: &mut egui::Ui, rtk: Option<&str>, t: &Tone) {
 fn click_hint(ui: &mut egui::Ui, t: &Tone) {
     ui.add_space(4.0);
     ui.label(
-        RichText::new(crate::tr!("Cliquer pour les réglages de l'IA", "Click for the AI's settings"))
+        RichText::new(crate::tr!("Cliquer pour régler ses limites", "Click to set its limits"))
             .size(11.5)
             .color(t.tertiary),
     );

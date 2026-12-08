@@ -117,8 +117,8 @@ pub fn ask_first<'p, P: Provider>(
     else {
         return Err(providers.iter().find_map(|p| refusal(p)).unwrap_or_else(|| {
             crate::tr!(
-                "Aucune IA (Claude Code, Codex, Mistral Vibe, GitHub Copilot) n'a été trouvée sur cette machine : installez-en une ou choisissez un modèle (Ollama…) dans Paramètres › IA.",
-                "No AI (Claude Code, Codex, Mistral Vibe, GitHub Copilot) was found on this computer: install one or choose a model (Ollama…) in Settings › AI."
+                "Aucune IA (Claude Code, Codex, Mistral Vibe, GitHub Copilot) n'a été trouvée sur cette machine : installez-en une (Paramètres › IA) ou choisissez un modèle (Ollama…) dans Paramètres › Assistants.",
+                "No AI (Claude Code, Codex, Mistral Vibe, GitHub Copilot) was found on this computer: install one (Settings › AI) or choose a model (Ollama…) in Settings › Assistants."
             )
             .into()
         }));

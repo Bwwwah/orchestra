@@ -18,10 +18,14 @@ const THIRD_PARTY_TEXTS: &[&str] = &[
 pub enum SettingsTab {
     Preferences,
     Shortcuts,
+    About,
     General,
     Sidebar,
     ImportExport,
     Ai,
+    Sessions,
+    Assistants,
+    Skills,
     Collab,
     Messaging,
 }
@@ -31,10 +35,14 @@ impl SettingsTab {
         match self {
             SettingsTab::Preferences => crate::tr!("Préférences", "Preferences"),
             SettingsTab::Shortcuts => crate::tr!("Raccourcis clavier", "Keyboard shortcuts"),
+            SettingsTab::About => crate::tr!("À propos", "About"),
             SettingsTab::General => crate::tr!("Général", "General"),
             SettingsTab::Sidebar => crate::tr!("Barre latérale", "Sidebar"),
             SettingsTab::ImportExport => crate::tr!("Importer et exporter", "Import and export"),
-            SettingsTab::Ai => crate::tr!("IA (MCP)", "AI (MCP)"),
+            SettingsTab::Ai => crate::tr!("IA", "AI"),
+            SettingsTab::Sessions => crate::tr!("Sessions autonomes", "Autonomous sessions"),
+            SettingsTab::Assistants => crate::tr!("Assistants", "Assistants"),
+            SettingsTab::Skills => crate::tr!("Skills", "Skills"),
             SettingsTab::Collab => crate::tr!("Collaboration", "Collaboration"),
             SettingsTab::Messaging => crate::tr!("Messagerie", "Messaging"),
         }
@@ -43,19 +51,130 @@ impl SettingsTab {
     fn words(self) -> &'static str {
         match self {
             SettingsTab::Messaging => "telegram discord bot",
+            SettingsTab::Skills => "skill compétence instructions catalogue pack github sécurité",
+            SettingsTab::Ai => "mcp claude codex vibe copilot gemini antigravity",
+            SettingsTab::Sessions => "autonome limite réserve quota",
             _ => "",
         }
     }
     fn icon(self) -> Icon {
         match self {
             SettingsTab::Preferences => Icon::Sliders,
-            SettingsTab::Shortcuts => Icon::Help,
+            SettingsTab::Shortcuts => Icon::Keyboard,
+            SettingsTab::About => Icon::Help,
             SettingsTab::General => Icon::Gear,
             SettingsTab::Sidebar => Icon::Sidebar,
-            SettingsTab::ImportExport => Icon::Download,
+            SettingsTab::ImportExport => Icon::Transfer,
             SettingsTab::Ai => Icon::Sparkle,
+            SettingsTab::Sessions => Icon::Board,
+            SettingsTab::Assistants => Icon::Compose,
+            SettingsTab::Skills => Icon::Library,
             SettingsTab::Collab => Icon::People,
             SettingsTab::Messaging => Icon::Callout,
+        }
+    }
+    /// The settings of the tab the search finds, each as its title on the page (the row or
+    /// section the search scrolls to) and other words it is found by. Kept next to the tabs:
+    /// a title changed on a page must change here too (see `index_titles_are_on_their_pages`).
+    fn index(self) -> Vec<(&'static str, &'static str)> {
+        match self {
+            SettingsTab::Preferences => vec![
+                (tr!("Thème", "Theme"), "sombre clair dark light apparence couleur"),
+                (tr!("Langue · Language", "Language · Langue"), "français anglais english"),
+                (tr!("Zoom", "Zoom"), "taille agrandir police texte"),
+                (
+                    tr!("Rouvrir les onglets de la dernière fois", "Reopen last time's tabs"),
+                    "démarrage lancement",
+                ),
+                (tr!("Tutoriel", "Tutorial"), "tuto visite guidée aide"),
+            ],
+            SettingsTab::Shortcuts => vec![
+                (tr!("Fenêtre et onglets", "Window and tabs"), "clavier touche cmd ctrl"),
+                (tr!("Pages", "Pages"), "recherche lien"),
+                (tr!("Blocs", "Blocks"), "markdown titre liste"),
+            ],
+            SettingsTab::About => vec![
+                (tr!("Mises à jour", "Updates"), "version nouvelle télécharger dépôt github"),
+                (tr!("Notes de version", "Release notes"), "nouveautés changements"),
+                (tr!("Licences tierces", "Third-party licences"), "rtk licence apache"),
+                (
+                    tr!("Avant de désinstaller", "Before uninstalling"),
+                    "désinstaller supprimer débrancher",
+                ),
+            ],
+            SettingsTab::General => vec![
+                (tr!("Nom", "Name"), "espace"),
+                (tr!("Dossier des données", "Data folder"), "chemin fichiers données"),
+                (tr!("Sauvegardes", "Backups"), "restaurer copie récupérer"),
+                (tr!("Changer de dossier", "Change folder"), "déplacer disque"),
+                (tr!("Zone de danger", "Danger zone"), "supprimer l'espace effacer"),
+            ],
+            SettingsTab::Sidebar => vec![
+                (tr!("Afficher la barre latérale", "Show the sidebar"), "masquer cacher"),
+                (
+                    tr!("Carte « Brancher la collaboration »", "« Set up collaboration » card"),
+                    "rappel",
+                ),
+                (tr!("Largeur", "Width"), "taille élargir"),
+            ],
+            SettingsTab::ImportExport => vec![
+                (tr!("Toutes les pages en Markdown", "All pages as Markdown"), "exporter sauvegarde md"),
+                (tr!("Un fichier Markdown", "A Markdown file"), "importer note md"),
+            ],
+            SettingsTab::Ai => vec![
+                (tr!("Vos IA", "Your AIs"), "brancher installer débrancher se connecter compte"),
+                (tr!("Au démarrage", "At startup"), "brancher automatiquement"),
+                (tr!("Chercher les IA installées", "Look for installed AIs"), "vérifier"),
+                (
+                    tr!("Abonnement ou clé API", "Subscription or API key"),
+                    "clé api facturation dollars",
+                ),
+                (tr!("Abonnement Claude", "Claude subscription"), "utilisation consommation quota"),
+                (tr!("Quota des autres IA", "Quota of the other AIs"), "utilisation consommation"),
+                (tr!("Apps Craft", "Crafting Apps"), "word excel powerpoint pdf document"),
+                (tr!("Autre client MCP", "Other MCP client"), "json configuration cursor claude desktop"),
+            ],
+            SettingsTab::Sessions => vec![
+                (
+                    tr!("Limites de chaque IA", "Each AI's limits"),
+                    "réserve semaine 5 heures quota limite",
+                ),
+                (tr!("Limite par défaut", "Default limit"), "pourcentage fenêtre"),
+                (
+                    tr!("Enregistrements autorisés", "Saving allowed"),
+                    "commit git branche github",
+                ),
+                (tr!("Pause quand l'IA attend", "Pause when the AI waits"), "question réponse"),
+                (tr!("Reprise automatique", "Automatic restart"), "relancer"),
+                (tr!("Bilan de la journée", "Daily summary"), "rapport heure"),
+                (
+                    tr!("Échanges au plus par session", "Exchanges at most per session"),
+                    "tours",
+                ),
+                (tr!("Commandes autorisées", "Allowed commands"), "permissions outils bash"),
+                (tr!("Calibration", "Calibration"), "calibrer exercices tests"),
+            ],
+            SettingsTab::Assistants => vec![
+                (tr!("Remplir avec l'IA", "Fill in with the AI"), "état des lieux statut"),
+                (tr!("Suggérer des tâches", "Suggest tasks"), "étapes"),
+                (tr!("Discussion", "Chat"), "conversation questions"),
+                (
+                    tr!("Modèle par API (facultatif)", "Model through an API (optional)"),
+                    "ollama mistral openai local clé api",
+                ),
+                (tr!("Petites tâches", "Small tasks"), "commit notes de version découpage"),
+            ],
+            SettingsTab::Skills => vec![],
+            SettingsTab::Collab => vec![
+                (tr!("Votre nom", "Your name"), "auteur"),
+                (tr!("Partage", "Sharing"), "inviter rejoindre lien"),
+                (tr!("Serveur d'espace d'équipe", "Team space server"), "port équipe membres"),
+            ],
+            SettingsTab::Messaging => vec![
+                (tr!("Jeton du bot", "Bot token"), "token"),
+                (tr!("Où le bot vous écrit", "Where the bot writes to you"), "conversation salon identifiant"),
+                (tr!("Activation", "Switching on"), "envoyer notifications"),
+            ],
         }
     }
 }
@@ -64,7 +183,11 @@ fn groups() -> [(&'static str, &'static [SettingsTab]); 3] {
     [
         (
             crate::tr!("Application", "Application"),
-            &[SettingsTab::Preferences, SettingsTab::Shortcuts],
+            &[
+                SettingsTab::Preferences,
+                SettingsTab::Shortcuts,
+                SettingsTab::About,
+            ],
         ),
         (
             crate::tr!("Espace de travail", "Workspace"),
@@ -76,9 +199,98 @@ fn groups() -> [(&'static str, &'static [SettingsTab]); 3] {
         ),
         (
             crate::tr!("Fonctionnalités", "Features"),
-            &[SettingsTab::Ai, SettingsTab::Collab, SettingsTab::Messaging],
+            &[
+                SettingsTab::Ai,
+                SettingsTab::Sessions,
+                SettingsTab::Assistants,
+                SettingsTab::Skills,
+                SettingsTab::Collab,
+                SettingsTab::Messaging,
+            ],
         ),
     ]
+}
+
+/// Lower case and without French accents, so that « theme » finds « Thème ».
+fn fold(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            '’' => '\'',
+            c => c,
+        })
+        .collect()
+}
+
+/// What the settings search finds for `q`: each tab whose name, group or words match, with
+/// the titles of its settings that match (none when only the tab itself does). Every word
+/// of `q` must be found.
+fn search_settings(q: &str) -> Vec<(SettingsTab, Vec<&'static str>)> {
+    let words: Vec<String> = fold(q).split_whitespace().map(str::to_string).collect();
+    let has = |hay: &str| {
+        let hay = fold(hay);
+        words.iter().all(|w| hay.contains(w.as_str()))
+    };
+    let mut out = vec![];
+    for (group, tabs) in groups() {
+        for &tab in tabs {
+            let entries: Vec<&'static str> = tab
+                .index()
+                .into_iter()
+                .filter(|(title, more)| has(&format!("{title} {more}")))
+                .map(|(title, _)| title)
+                .collect();
+            if !entries.is_empty() || has(&format!("{} {group} {}", tab.label(), tab.words())) {
+                out.push((tab, entries));
+            }
+        }
+    }
+    out
+}
+
+/// The setting the search asked to show: its row (or section) scrolls into view, once.
+fn focus_id() -> egui::Id {
+    egui::Id::unique("settings-focus")
+}
+
+/// Scrolls to `resp` and marks it if it is the setting `title` the search asked for.
+fn reveal_if_asked(ui: &egui::Ui, title: &str, rect: egui::Rect) {
+    let asked: Option<String> = ui.ctx().data(|d| d.get_temp(focus_id()));
+    if asked.as_deref() != Some(title) {
+        return;
+    }
+    // Forgotten at the end of the frame (`settings_window`).
+    ui.scroll_to_rect(rect, Some(egui::Align::TOP));
+    // A soft blue tint over what was found, fading after a moment.
+    let until = ui.ctx().input(|i| i.time) + 1.6;
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::unique(("settings-found", title)), until));
+}
+
+/// The blue tint over a setting the search just showed, fading after a moment.
+fn found_mark(ui: &egui::Ui, title: &str, rect: egui::Rect) {
+    let key = egui::Id::unique(("settings-found", title));
+    let Some(until) = ui.ctx().data(|d| d.get_temp::<f64>(key)) else {
+        return;
+    };
+    let left = until - ui.ctx().input(|i| i.time);
+    if left <= 0.0 {
+        ui.ctx().data_mut(|d| d.remove::<f64>(key));
+        return;
+    }
+    let a = (left / 0.6).min(1.0) as f32;
+    ui.painter().rect_filled(
+        rect.expand2(egui::vec2(10.0, 0.0)),
+        6.0,
+        super::style::BLUE.gamma_multiply(0.14 * a),
+    );
+    ui.ctx().request_repaint();
 }
 
 /// Colours of the settings window for the current theme.
@@ -139,11 +351,13 @@ pub(super) fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str, t: &Ton
 /// A section title with its line under it.
 pub(super) fn section(ui: &mut egui::Ui, title: &str, t: &Tone, l: &Look) {
     ui.add_space(32.0);
-    ui.label(
+    let head = ui.label(
         RichText::new(title)
             .font(semibold(super::style::HEADING))
             .color(t.text),
     );
+    reveal_if_asked(ui, title, head.rect);
+    found_mark(ui, title, head.rect);
     ui.add_space(10.0);
     let w = ui.available_width();
     let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
@@ -187,20 +401,43 @@ pub(super) fn row(
         }
         ui.add_space(8.0);
     };
+    // The name the row's switch or menu is announced with (see `switch`, `dropdown`).
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(row_name_id(), name.to_string()));
+    let top = ui.cursor().top();
     if w >= 460.0 {
-        ui.allocate_ui_with_layout(
-            egui::vec2(w, 0.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                control(ui);
-                ui.add_space(16.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    text,
-                );
-            },
+        // The control is centred on the text block, whose height is known once drawn: the
+        // last frame's is used, and a change is drawn again at once.
+        // Placed by hand: egui centres a box on the row from its first size, before it grows.
+        let key = ui.next_auto_id().with(("settings-row", name));
+        let h: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
+        let full = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(w, h.max(30.0)));
+        let mut c = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(key.with("control"))
+                .max_rect(full)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
+        control(&mut c);
+        let cw = c.min_rect().width();
+        let gap = if cw > 0.0 { cw + 16.0 } else { 0.0 };
+        let text_rect = egui::Rect::from_min_max(
+            full.min,
+            egui::pos2((full.right() - gap).max(full.left() + 120.0), full.bottom()),
+        );
+        let mut tx = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(key.with("text"))
+                .max_rect(text_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        text(&mut tx);
+        let text_h = tx.min_rect().height();
+        ui.advance_cursor_after_rect(full.union(c.min_rect()).union(tx.min_rect()));
+        if (text_h - h).abs() > 0.5 {
+            ui.ctx().data_mut(|d| d.insert_temp(key, text_h));
+            ui.ctx().request_discard("settings row height");
+        }
     } else {
         ui.allocate_ui_with_layout(
             egui::vec2(w, 0.0),
@@ -210,6 +447,143 @@ pub(super) fn row(
         ui.horizontal(control);
         ui.add_space(8.0);
     }
+    ui.ctx().data_mut(|d| d.remove::<String>(row_name_id()));
+    let rect = egui::Rect::from_x_y_ranges(
+        ui.max_rect().left()..=ui.max_rect().left() + w,
+        top..=ui.cursor().top(),
+    );
+    reveal_if_asked(ui, name, rect);
+    found_mark(ui, name, rect);
+}
+
+fn row_name_id() -> egui::Id {
+    egui::Id::unique("settings-row-name")
+}
+
+/// The title of the row being drawn, for a control that has no text of its own.
+fn row_name(ui: &egui::Ui) -> String {
+    ui.ctx()
+        .data(|d| d.get_temp::<String>(row_name_id()))
+        .unwrap_or_default()
+}
+
+/// The file or folder a row works on, under it in the secondary ink.
+fn chosen_path_line(ui: &mut egui::Ui, text: &str, t: &Tone) {
+    ui.add(egui::Label::new(RichText::new(text).size(super::style::SMALL).color(t.secondary)).wrap());
+    ui.add_space(8.0);
+}
+
+/// A short explanation that opens under « En savoir plus » (closed by default), for what a
+/// setting's one sentence leaves out.
+pub(super) fn more(ui: &mut egui::Ui, key: &str, text: &str, t: &Tone) {
+    let id = egui::Id::unique(("settings-more", key));
+    let open: bool = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(false);
+    let label = if open {
+        crate::tr!("Masquer les détails", "Hide the details")
+    } else {
+        crate::tr!("En savoir plus", "Learn more")
+    };
+    if super::projects::quiet_link(ui, label, t).clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(id, !open));
+    }
+    if open {
+        ui.add(
+            egui::Label::new(RichText::new(text).size(super::style::SMALL).color(t.secondary))
+                .wrap(),
+        );
+        ui.add_space(6.0);
+    }
+}
+
+/// A section that stays folded until clicked: its title with a chevron, then its content.
+/// `open_for`: titles inside it that the search may ask for, which unfold it.
+pub(super) fn folded_section(
+    ui: &mut egui::Ui,
+    title: &str,
+    open_for: &[&str],
+    t: &Tone,
+    l: &Look,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    let id = egui::Id::unique(("settings-fold", title));
+    let asked: Option<String> = ui.ctx().data(|d| d.get_temp(focus_id()));
+    if asked.is_some_and(|a| a == title || open_for.contains(&a.as_str())) {
+        ui.ctx().data_mut(|d| d.insert_temp(id, true));
+    }
+    let mut open: bool = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(false);
+    ui.add_space(32.0);
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, title));
+    if resp.hovered() {
+        ui.painter().rect_filled(rect.expand2(egui::vec2(6.0, 0.0)), 6.0, t.hover);
+    }
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 8.0, rect.center().y),
+            egui::vec2(14.0, 14.0),
+        ),
+        if open { Icon::ChevronDown } else { Icon::ChevronRight },
+        t.secondary,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 24.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        semibold(super::style::HEADING),
+        t.text,
+    );
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        open = !open;
+        ui.ctx().data_mut(|d| d.insert_temp(id, open));
+    }
+    reveal_if_asked(ui, title, rect);
+    ui.add_space(6.0);
+    let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
+    ui.painter()
+        .hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, l.border));
+    if open {
+        let inner = ui.available_width() - 24.0;
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: 24,
+                ..Default::default()
+            })
+            .show(ui, |ui| {
+                ui.set_width(inner);
+                content(ui);
+            });
+    }
+}
+
+/// A menu of numbers for a setting (`list`, with `current` added in its place when it
+/// isn't one of them, so that it always shows as it is). The new value once picked.
+pub(super) fn number_choice(
+    ui: &mut egui::Ui,
+    id: &str,
+    list: &[u32],
+    current: u32,
+    suffix: &str,
+    t: &Tone,
+    l: &Look,
+) -> Option<u32> {
+    let values = number_choices(list, current);
+    let labels: Vec<String> = values.iter().map(|v| format!("{v}{suffix}")).collect();
+    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let at = values.iter().position(|v| *v == current).unwrap_or(0);
+    dropdown(ui, id, &refs, at, t, l)
+        .filter(|i| *i != at)
+        .map(|i| values[i])
+}
+
+fn number_choices(list: &[u32], current: u32) -> Vec<u32> {
+    let mut values = list.to_vec();
+    if !values.contains(&current) {
+        values.push(current);
+        values.sort_unstable();
+    }
+    values
 }
 
 /// Drop-down list: the current choice with a chevron; a menu of choices. Returns the new index.
@@ -227,6 +601,13 @@ pub(super) fn dropdown(
         .layout_no_wrap(text.to_string(), FontId::proportional(14.0), t.text);
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(g.size().x + 38.0, 30.0), egui::Sense::click());
+    // Announced as the row's setting with its value: « Thème, Sombre ».
+    let name = row_name(ui);
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), &name);
+        info.current_text_value = Some(text.to_string());
+        info
+    });
     let p = ui.painter();
     if resp.hovered() {
         p.rect_filled(rect, 6.0, t.hover);
@@ -327,6 +708,12 @@ pub(super) fn switch(ui: &mut egui::Ui, on: &mut bool, l: &Look) -> egui::Respon
         *on = !*on;
         resp.mark_changed();
     }
+    // Announced with the row's title and whether it is on.
+    let name = row_name(ui);
+    let state = *on;
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), state, &name)
+    });
     let k = ui.ctx().animate_bool(resp.id, *on);
     let track = if *on {
         super::style::BLUE
@@ -384,6 +771,7 @@ pub(super) fn button(ui: &mut egui::Ui, text: &str, t: &Tone, l: &Look) -> egui:
         .layout_no_wrap(text.to_string(), FontId::proportional(14.0), t.text);
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(g.size().x + 24.0, 30.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
     if resp.hovered() {
         ui.painter().rect_filled(rect, 6.0, t.hover);
     }
@@ -402,7 +790,7 @@ pub(super) fn button(ui: &mut egui::Ui, text: &str, t: &Tone, l: &Look) -> egui:
 }
 
 /// The danger zone's button: the settings' button, written and framed in red.
-fn danger_button(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
+pub(super) fn danger_button(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
     danger_button_if(ui, text, true, t)
 }
 
@@ -656,8 +1044,40 @@ fn danger_zone(ui: &mut egui::Ui, t: &Tone, content: impl FnOnce(&mut egui::Ui))
         });
 }
 
-/// A key combination drawn as small key caps.
+/// A key combination as this computer writes it: « Cmd/Ctrl + Maj + T » is « ⌘ + ⇧ + T » on
+/// macOS (with ⌥ for Alt and ⌃ for Ctrl) and « Ctrl + Maj + T » elsewhere.
+pub(super) fn platform_keys(combo: &str, mac: bool) -> String {
+    combo
+        .split(" + ")
+        .map(|part| match (part, mac) {
+            ("Cmd/Ctrl", true) => "⌘",
+            ("Cmd/Ctrl", false) => "Ctrl",
+            ("Maj" | "Shift", true) => "⇧",
+            ("Alt", true) => "⌥",
+            ("Ctrl", true) => "⌃",
+            (other, _) => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// A key combination drawn as small key caps, right to left; « a | b » draws both, with
+/// « ou » between.
 fn keys(ui: &mut egui::Ui, combo: &str, t: &Tone, l: &Look) {
+    for (i, one) in combo.rsplit(" | ").enumerate() {
+        if i > 0 {
+            ui.label(
+                RichText::new(crate::tr!("ou", "or"))
+                    .size(13.0)
+                    .color(t.tertiary),
+            );
+        }
+        key_caps(ui, one, t, l);
+    }
+}
+
+fn key_caps(ui: &mut egui::Ui, combo: &str, t: &Tone, l: &Look) {
+    let combo = platform_keys(combo, cfg!(target_os = "macos"));
     for part in combo.split(" + ").collect::<Vec<_>>().into_iter().rev() {
         let g =
             ui.painter()
@@ -677,6 +1097,18 @@ fn keys(ui: &mut egui::Ui, combo: &str, t: &Tone, l: &Look) {
             t.secondary,
         );
     }
+}
+
+/// The zooms of the Zoom menu, and the index of `now` in it: a zoom reached with the keys
+/// that isn't in the list is added in its place, so the menu shows the real one.
+fn zoom_choices(now: f32) -> (Vec<f32>, usize) {
+    let mut zooms = vec![0.5f32, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+    if let Some(i) = zooms.iter().position(|v| (v - now).abs() < 0.03) {
+        return (zooms, i);
+    }
+    let i = zooms.iter().position(|v| *v > now).unwrap_or(zooms.len());
+    zooms.insert(i, now);
+    (zooms, i)
 }
 
 /// The choices of « AI for small tasks » as (`Settings::small_tasks_ai`, label), automatic
@@ -699,9 +1131,14 @@ impl NotesApp {
     }
 
     pub(super) fn settings_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        // Leaving the danger zone's page disarms what waited for a confirmation.
-        if self.settings_tab != Some(SettingsTab::General) {
+        // Leaving a danger zone's page disarms what waited for a confirmation.
+        if !matches!(
+            self.settings_tab,
+            Some(SettingsTab::General | SettingsTab::About)
+        ) {
             self.danger_armed = None;
+        }
+        if self.settings_tab != Some(SettingsTab::General) {
             self.saved_copies = None;
         }
         let Some(tab) = self.settings_tab else { return };
@@ -746,7 +1183,17 @@ impl NotesApp {
                 let full = ui.max_rect();
                 ui.set_clip_rect(full);
                 // Left column: 240 px, narrower on smaller windows, icons only when very narrow.
-                let nav_w = if compact {
+                // There, the search opens from a magnifier and takes the whole window, with
+                // the tabs' names, until a result is picked.
+                let search_id = egui::Id::unique("settings-compact-search");
+                let field_id = egui::Id::unique("settings-search-field");
+                let searching = compact
+                    && (!self.settings_search.is_empty()
+                        || ui.ctx().data(|d| d.get_temp::<bool>(search_id).unwrap_or(false)));
+                let icons_only = compact && !searching;
+                let nav_w = if searching {
+                    size.x
+                } else if compact {
                     56.0
                 } else {
                     (size.x * 0.26).clamp(200.0, 240.0)
@@ -754,25 +1201,54 @@ impl NotesApp {
                 let nav_rect = egui::Rect::from_min_size(full.min, egui::vec2(nav_w, size.y));
                 ui.painter().rect_filled(
                     nav_rect,
-                    egui::CornerRadius {
-                        nw: 12,
-                        sw: 12,
-                        ne: 0,
-                        se: 0,
+                    if searching {
+                        egui::CornerRadius::same(12)
+                    } else {
+                        egui::CornerRadius {
+                            nw: 12,
+                            sw: 12,
+                            ne: 0,
+                            se: 0,
+                        }
                     },
                     l.nav,
                 );
+                let mut nav_inner = nav_rect.shrink2(egui::vec2(8.0, 10.0));
+                if searching {
+                    // Clear of the close button, top right.
+                    nav_inner.set_right(nav_rect.right() - 48.0);
+                }
                 let mut nav = ui.new_child(
                     egui::UiBuilder::new()
-                        .max_rect(nav_rect.shrink2(egui::vec2(8.0, 10.0)))
+                        .max_rect(nav_inner)
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
                 nav.spacing_mut().item_spacing.y = 2.0;
-                if compact {
-                    self.settings_search.clear();
+                if icons_only {
+                    let name = crate::tr!("Chercher dans les paramètres", "Search the settings");
+                    let w = nav.available_width();
+                    let (rect, r) =
+                        nav.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, name)
+                    });
+                    if r.hovered() {
+                        nav.painter().rect_filled(rect, 6.0, t.hover);
+                    }
+                    icons::paint(
+                        nav.painter(),
+                        egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)),
+                        Icon::Search,
+                        t.secondary,
+                    );
+                    if r.on_hover_text(name).clicked() {
+                        nav.ctx().data_mut(|d| d.insert_temp(search_id, true));
+                        nav.ctx().memory_mut(|m| m.request_focus(field_id));
+                    }
                 } else {
-                    nav.add(
+                    let field = nav.add(
                         egui::TextEdit::singleline(&mut self.settings_search)
+                            .id(field_id)
                             .hint_text(
                                 RichText::new(crate::tr!(
                                     "Chercher dans les paramètres",
@@ -805,22 +1281,30 @@ impl NotesApp {
                         Icon::Search,
                         t.tertiary,
                     );
+                    // Left empty: back to the icons and the page.
+                    if searching && field.lost_focus() && self.settings_search.trim().is_empty() {
+                        self.settings_search.clear();
+                        nav.ctx().data_mut(|d| d.remove::<bool>(search_id));
+                    }
                 }
-                let q = self.settings_search.trim().to_lowercase();
+                // A result picked in the narrow window: the page comes back in place of the list.
+                let mut picked = false;
+                let q = self.settings_search.trim().to_string();
+                // What the search finds: tabs, with the settings found in each.
+                let hits = (!q.is_empty()).then(|| search_settings(&q));
+                // A setting asked for is shown by the next frame's page, then forgotten.
+                let mut asked_now = false;
                 egui::ScrollArea::vertical()
                     .id_salt("settings-nav")
                     .show(&mut nav, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let mut found = false;
                         for (group, tabs) in groups() {
-                            let shown: Vec<SettingsTab> = tabs
+                            let shown: Vec<(SettingsTab, Vec<&str>)> = tabs
                                 .iter()
-                                .copied()
-                                .filter(|x| {
-                                    q.is_empty()
-                                        || x.label().to_lowercase().contains(&q)
-                                        || group.to_lowercase().contains(&q)
-                                        || x.words().contains(&q)
+                                .filter_map(|x| match &hits {
+                                    None => Some((*x, vec![])),
+                                    Some(h) => h.iter().find(|(y, _)| y == x).cloned(),
                                 })
                                 .collect();
                             if shown.is_empty() {
@@ -828,7 +1312,7 @@ impl NotesApp {
                             }
                             found = true;
                             ui.add_space(12.0);
-                            if compact {
+                            if icons_only {
                                 let w = ui.available_width();
                                 let (r, _) = ui
                                     .allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
@@ -841,7 +1325,7 @@ impl NotesApp {
                                 ui.label(RichText::new(group).size(13.0).color(t.tertiary));
                             }
                             ui.add_space(2.0);
-                            for x in shown {
+                            for (x, entries) in shown {
                                 let w = ui.available_width();
                                 let (rect, r) = ui
                                     .allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
@@ -859,7 +1343,7 @@ impl NotesApp {
                                     x.icon(),
                                     t.secondary,
                                 );
-                                let r = if compact {
+                                let r = if icons_only {
                                     r.on_hover_text(x.label())
                                 } else {
                                     let font = if x == tab {
@@ -878,6 +1362,71 @@ impl NotesApp {
                                 };
                                 if r.clicked() {
                                     self.settings_tab = Some(x);
+                                    picked = true;
+                                }
+                                // The settings found in it: a click opens the tab on the one.
+                                for title in entries {
+                                    let w = ui.available_width();
+                                    let (rect, r) = ui.allocate_exact_size(
+                                        egui::vec2(w, 26.0),
+                                        egui::Sense::click(),
+                                    );
+                                    r.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Button,
+                                            true,
+                                            format!("{} › {title}", x.label()),
+                                        )
+                                    });
+                                    if r.hovered() {
+                                        ui.painter().rect_filled(rect, 6.0, t.hover);
+                                    }
+                                    let left = rect.left() + 36.0;
+                                    let g = ui.painter().layout_no_wrap(
+                                        title.to_string(),
+                                        FontId::proportional(13.0),
+                                        t.secondary,
+                                    );
+                                    // Cut to the column, with an ellipsis.
+                                    let room = rect.right() - 8.0 - left;
+                                    let shown = if g.size().x > room {
+                                        let mut s: String = title.to_string();
+                                        while !s.is_empty()
+                                            && ui
+                                                .painter()
+                                                .layout_no_wrap(
+                                                    format!("{s}…"),
+                                                    FontId::proportional(13.0),
+                                                    t.secondary,
+                                                )
+                                                .size()
+                                                .x
+                                                > room
+                                        {
+                                            s.pop();
+                                        }
+                                        format!("{}…", s.trim_end())
+                                    } else {
+                                        title.to_string()
+                                    };
+                                    ui.painter().text(
+                                        egui::pos2(left, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        shown,
+                                        FontId::proportional(13.0),
+                                        t.secondary,
+                                    );
+                                    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let r = if icons_only { r.on_hover_text(title) } else { r };
+                                    if r.clicked() {
+                                        self.settings_tab = Some(x);
+                                        asked_now = true;
+                                        picked = true;
+                                        let ctx = ui.ctx().clone();
+                                        ctx.data_mut(|d| {
+                                            d.insert_temp(focus_id(), title.to_string())
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -893,57 +1442,18 @@ impl NotesApp {
                             );
                         }
                     });
-                // Content.
-                let content_rect =
-                    egui::Rect::from_min_max(egui::pos2(nav_rect.right(), full.top()), full.max);
-                ui.painter().vline(
-                    nav_rect.right(),
-                    full.y_range(),
-                    egui::Stroke::new(1.0, l.border),
-                );
-                let mut content = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(content_rect)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                // 68 px of padding as on the reference, less on narrow windows; the text column
-                // never exceeds 800 px and always fits.
-                let cw = content_rect.width();
-                let pad: i8 = if cw > 940.0 {
-                    68
-                } else if cw > 560.0 {
-                    40
-                } else {
-                    20
-                };
-                let inner_w = (cw - 2.0 * pad as f32 - 12.0).clamp(120.0, 800.0);
-                egui::ScrollArea::vertical()
-                    .id_salt(("settings-content", tab as u8))
-                    .auto_shrink([false, false])
-                    .show(&mut content, |ui| {
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin {
-                                left: pad,
-                                right: pad,
-                                top: 0,
-                                bottom: 40,
-                            })
-                            .show(ui, |ui| {
-                                ui.set_width(inner_w);
-                                match tab {
-                                    SettingsTab::Preferences => self.tab_preferences(ui, &t, &l),
-                                    SettingsTab::Shortcuts => self.tab_shortcuts(ui, &t, &l),
-                                    SettingsTab::General => self.tab_general(ui, &t, &l),
-                                    SettingsTab::Sidebar => self.tab_sidebar(ui, &t, &l),
-                                    SettingsTab::ImportExport => {
-                                        self.tab_import_export(ui, &t, &l, actions)
-                                    }
-                                    SettingsTab::Ai => self.tab_ai(ui, &t, &l),
-                                    SettingsTab::Collab => self.tab_collab(ui, &t, &l),
-                                    SettingsTab::Messaging => self.tab_messaging(ui, &t, &l),
-                                }
-                            });
-                    });
+                if searching && picked {
+                    self.settings_search.clear();
+                    ui.ctx().data_mut(|d| d.remove::<bool>(search_id));
+                }
+                // Content (hidden while the narrow window's search covers it).
+                if !searching {
+                    self.settings_content(ui, full, nav_rect, tab, &t, &l, actions);
+                }
+                // Kept through a pass drawn again (`row`'s heights): its scroll would be lost.
+                if !asked_now && !ui.ctx().will_discard() {
+                    ui.ctx().data_mut(|d| d.remove::<String>(focus_id()));
+                }
                 // Close button, top right.
                 let cr = egui::Rect::from_center_size(
                     egui::pos2(full.right() - 26.0, full.top() + 26.0),
@@ -965,17 +1475,79 @@ impl NotesApp {
         }
     }
 
+    /// The right side of the settings window, beside the `nav` column: the open tab's page,
+    /// in a column that never exceeds 800 px and always fits.
+    #[allow(clippy::too_many_arguments)]
+    fn settings_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        full: egui::Rect,
+        nav: egui::Rect,
+        tab: SettingsTab,
+        t: &Tone,
+        l: &Look,
+        actions: &mut Vec<Action>,
+    ) {
+        let content_rect = egui::Rect::from_min_max(egui::pos2(nav.right(), full.top()), full.max);
+        ui.painter()
+            .vline(nav.right(), full.y_range(), egui::Stroke::new(1.0, l.border));
+        let mut content = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(content_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        // 68 px of padding as on the reference, less on narrow windows.
+        let cw = content_rect.width();
+        let pad: i8 = if cw > 940.0 {
+            68
+        } else if cw > 560.0 {
+            40
+        } else {
+            20
+        };
+        let inner_w = (cw - 2.0 * pad as f32 - 12.0).clamp(120.0, 800.0);
+        egui::ScrollArea::vertical()
+            .id_salt(("settings-content", tab as u8))
+            .auto_shrink([false, false])
+            .show(&mut content, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: pad,
+                        right: pad,
+                        top: 0,
+                        bottom: 40,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        match tab {
+                            SettingsTab::Preferences => self.tab_preferences(ui, t, l),
+                            SettingsTab::Shortcuts => self.tab_shortcuts(ui, t, l),
+                            SettingsTab::General => self.tab_general(ui, t, l),
+                            SettingsTab::Sidebar => self.tab_sidebar(ui, t, l),
+                            SettingsTab::ImportExport => self.tab_import_export(ui, t, l, actions),
+                            SettingsTab::About => self.tab_about(ui, t, l),
+                            SettingsTab::Ai => self.tab_ai(ui, t, l),
+                            SettingsTab::Sessions => self.tab_sessions(ui, t, l),
+                            SettingsTab::Assistants => self.tab_assistants(ui, t, l),
+                            SettingsTab::Skills => self.skills_settings(ui, t, l),
+                            SettingsTab::Collab => self.tab_collab(ui, t, l),
+                            SettingsTab::Messaging => self.tab_messaging(ui, t, l),
+                        }
+                    });
+            });
+    }
+
     fn tab_preferences(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         page_title(
             ui,
             crate::tr!("Préférences", "Preferences"),
             crate::tr!(
-                "Choisissez l'apparence et le comportement de Orchestra",
+                "Choisissez l'apparence et le comportement d'Orchestra",
                 "Choose how Orchestra looks and behaves"
             ),
             t,
         );
-        section(ui, crate::tr!("Préférences", "Preferences"), t, l);
+        section(ui, crate::tr!("Apparence", "Appearance"), t, l);
         let cur = match self.ws.settings.theme.as_str() {
             "light" => 1,
             "dark" => 2,
@@ -1043,24 +1615,25 @@ impl NotesApp {
                 }
             },
         );
-        let zooms = [0.5f32, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
-        let z = ui.ctx().zoom_factor();
-        let zi = zooms.iter().position(|v| (v - z).abs() < 0.03).unwrap_or(4);
+        let (zooms, zi) = zoom_choices(ui.ctx().zoom_factor());
         let labels: Vec<String> = zooms
             .iter()
             .map(|v| format!("{} %", (v * 100.0).round()))
             .collect();
         let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+        let cmd = platform_keys("Cmd/Ctrl", cfg!(target_os = "macos"));
         row(
             ui,
             crate::tr!("Zoom", "Zoom"),
-            crate::tr!(
-                "Taille de l'interface (Cmd/Ctrl + = / - / 0, de 50 % à 490 %)",
-                "Size of the interface (Cmd/Ctrl + = / - / 0, from 50 % to 490 %)"
+            &crate::trf!(
+                "Taille de l'interface, aussi avec {cmd} = et {cmd} - (de 50 % à 490 %), {cmd} 0 pour revenir à 100 %.",
+                "Size of the interface, also with {cmd} = and {cmd} - (from 50 % to 490 %), {cmd} 0 to go back to 100 %."
             ),
             t,
             |ui| {
-                if let Some(i) = dropdown(ui, "zoom", &label_refs, zi, t, l) {
+                if let Some(i) = dropdown(ui, "zoom", &label_refs, zi, t, l)
+                    && i != zi
+                {
                     let ctx = ui.ctx().clone();
                     self.set_zoom(&ctx, zooms[i]);
                 }
@@ -1096,7 +1669,7 @@ impl NotesApp {
             ),
             t,
             |ui| {
-                replay = button(ui, crate::tr!("Relancer le tuto", "Replay the tutorial"), t, l)
+                replay = button(ui, crate::tr!("Revoir le tutoriel", "Replay the tutorial"), t, l)
                     .clicked();
             },
         );
@@ -1104,16 +1677,18 @@ impl NotesApp {
             self.settings_tab = None;
             self.start_tour();
         }
-        section(ui, crate::tr!("Vos données", "Your data"), t, l);
-        row(
-            ui,
-            crate::tr!("Sans compte ni abonnement", "No account, no subscription"),
-            crate::tr!(
-                "Tout reste sur cet ordinateur, sans limite de pages, de blocs ou de fichiers.",
-                "Everything stays on this computer, with no limit on pages, blocks or files."
-            ),
-            t,
-            |_| {},
+        // Not a setting: a sentence at the foot of the page.
+        ui.add_space(32.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Sans compte ni abonnement : tout reste sur cet ordinateur, sans limite de pages, de blocs ou de fichiers.",
+                    "No account, no subscription: everything stays on this computer, with no limit on pages, blocks or files."
+                ))
+                .size(super::style::SMALL)
+                .color(t.secondary),
+            )
+            .wrap(),
         );
     }
 
@@ -1122,8 +1697,8 @@ impl NotesApp {
             ui,
             crate::tr!("Raccourcis clavier", "Keyboard shortcuts"),
             crate::tr!(
-                "Les raccourcis du menu de Notion, et ceux de l'éditeur",
-                "Notion's menu shortcuts, and the editor's"
+                "Les raccourcis des onglets, des pages et des blocs",
+                "The shortcuts of tabs, pages and blocks"
             ),
             t,
         );
@@ -1131,6 +1706,10 @@ impl NotesApp {
             (
                 crate::tr!("Fenêtre et onglets", "Window and tabs"),
                 vec![
+                    (
+                        "Cmd/Ctrl + ,",
+                        crate::tr!("Ouvrir les paramètres", "Open the settings"),
+                    ),
                     ("Cmd/Ctrl + T", crate::tr!("Nouvel onglet", "New tab")),
                     (
                         "Cmd/Ctrl + W",
@@ -1172,7 +1751,10 @@ impl NotesApp {
             (
                 crate::tr!("Pages", "Pages"),
                 vec![
-                    ("Cmd/Ctrl + P", crate::tr!("Rechercher", "Search")),
+                    (
+                        "Cmd/Ctrl + K | Cmd/Ctrl + P",
+                        crate::tr!("Rechercher", "Search"),
+                    ),
                     ("Cmd/Ctrl + N", crate::tr!("Nouvelle page", "New page")),
                     (
                         "Cmd/Ctrl + L",
@@ -1282,12 +1864,15 @@ impl NotesApp {
         section(ui, crate::tr!("Données", "Data"), t, l);
         let dir = store::data_dir();
         let path = dir.display().to_string();
+        // What it holds first; the path from the home folder (« ~/… »), without the
+        // account's name. « Copier le chemin » gives it whole.
+        let shown = super::projects::tilde(&path);
         row(
             ui,
             crate::tr!("Dossier des données", "Data folder"),
             &crate::trf!(
-                "{path}\nVos pages et réglages (workspace.json), les copies des sessions autonomes, le suivi de l'abonnement.",
-                "{path}\nYour pages and settings (workspace.json), the copies of autonomous sessions, the subscription tracking."
+                "Vos pages et réglages, les copies des sessions autonomes, le suivi de l'abonnement.\n{shown}",
+                "Your pages and settings, the copies of autonomous sessions, the subscription tracking.\n{shown}"
             ),
             t,
             |ui| {
@@ -1308,12 +1893,32 @@ impl NotesApp {
         );
         self.restore_rows(ui, t, l);
         self.data_folder_choice(ui, t, l);
+        // « Mon espace » can't be deleted: no danger zone there.
+        let here = store::space_id();
+        if crate::space::load()
+            .spaces
+            .iter()
+            .any(|s| !s.is_local() && s.id == here)
+        {
+            danger_zone(ui, t, |ui| self.delete_space_rows(ui, t, l));
+        }
+    }
+
+    /// « À propos »: Orchestra itself, for every space of this computer: its version and
+    /// updates, the software shipped with it, and what to do before uninstalling.
+    fn tab_about(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        page_title(
+            ui,
+            crate::tr!("À propos", "About"),
+            crate::tr!(
+                "La version d'Orchestra, ses mises à jour et ce qu'il contient",
+                "Orchestra's version, its updates and what it contains"
+            ),
+            t,
+        );
         self.update_settings(ui, t, l);
         self.third_party(ui, t, l);
-        danger_zone(ui, t, |ui| {
-            self.delete_space_rows(ui, t, l);
-            self.uninstall_row(ui, t, l);
-        });
+        danger_zone(ui, t, |ui| self.uninstall_row(ui, t, l));
     }
 
     /// « Sauvegardes »: puts a daily backup, or a copy set aside, in place of the space's
@@ -1330,8 +1935,8 @@ impl NotesApp {
             )
         } else {
             crate::tr!(
-                "Une copie par jour des 7 derniers jours d'utilisation, et celles mises de côté quand workspace.json était illisible ou avant une restauration.",
-                "One copy a day for the last 7 days of use, and those kept aside when workspace.json couldn't be read or before a restoration."
+                "Une copie par jour des 7 derniers jours d'utilisation, et celles mises de côté quand le fichier de vos pages était illisible ou avant une restauration.",
+                "One copy a day for the last 7 days of use, and those kept aside when the file of your pages couldn't be read or before a restoration."
             )
         };
         row(ui, crate::tr!("Sauvegardes", "Backups"), desc, t, |ui| {
@@ -1616,8 +2221,8 @@ impl NotesApp {
         let title = crate::tr!("Changer de dossier", "Change folder");
         if store::forced_data_dir().is_some() {
             let desc = crate::tr!(
-                "Ce dossier est imposé par la variable ORCHESTRA_DIR : lancez Orchestra sans elle pour le choisir ici.",
-                "This folder is imposed by the ORCHESTRA_DIR variable: launch Orchestra without it to choose it here."
+                "Ce dossier est imposé par la façon dont Orchestra a été lancé (variable ORCHESTRA_DIR) : lancez-le normalement pour le choisir ici.",
+                "This folder is imposed by the way Orchestra was started (ORCHESTRA_DIR variable): start it the usual way to choose it here."
             );
             row(ui, title, desc, t, |_| {});
             return;
@@ -1739,8 +2344,8 @@ impl NotesApp {
             ui,
             "RTK (rtk-oss) 0.49.0",
             crate::tr!(
-                "© 2026 RTK AI Labs · Apache License 2.0 · github.com/rtk-ai/rtk. Raccourcit la sortie des commandes dans les sessions autonomes ; livré sans son moteur sous licence BUSL-1.1.",
-                "© 2026 RTK AI Labs · Apache License 2.0 · github.com/rtk-ai/rtk. Shortens the output of commands in autonomous sessions; shipped without its BUSL-1.1 engine."
+                "© 2026 RTK AI Labs · Apache License 2.0 · github.com/rtk-ai/rtk. Raccourcit la sortie des commandes dans les sessions autonomes ; livré sans son moteur, qui a une licence restrictive.",
+                "© 2026 RTK AI Labs · Apache License 2.0 · github.com/rtk-ai/rtk. Shortens the output of commands in autonomous sessions; shipped without its engine, which has a restrictive licence."
             ),
             t,
             |ui| {
@@ -1839,7 +2444,16 @@ impl NotesApp {
             ),
             t,
         );
+        use super::projects::folder_picker;
+        if let Some(dir) = folder_picker::take("export-folder") {
+            self.export_dir = dir.display().to_string();
+        }
+        if let Some(file) = folder_picker::take("import-file") {
+            self.import_path = file.display().to_string();
+        }
+        let picking = folder_picker::busy();
         section(ui, crate::tr!("Exporter", "Export"), t, l);
+        let export_dir = self.export_dir.clone();
         row(
             ui,
             crate::tr!("Toutes les pages en Markdown", "All pages as Markdown"),
@@ -1852,16 +2466,32 @@ impl NotesApp {
                 if button(ui, crate::tr!("Exporter", "Export"), t, l).clicked() {
                     self.export_space();
                 }
+                let choose = ui
+                    .add_enabled_ui(!picking, |ui| {
+                        button(ui, crate::tr!("Choisir un dossier…", "Choose a folder…"), t, l)
+                    })
+                    .inner;
+                if choose.clicked() {
+                    let from = std::path::Path::new(&export_dir)
+                        .parent()
+                        .map(std::path::Path::to_path_buf)
+                        .or_else(dirs::document_dir);
+                    folder_picker::start(
+                        ui.ctx(),
+                        "export-folder",
+                        crate::tr!("Dossier de l'export", "Export folder"),
+                        from,
+                    );
+                }
             },
         );
-        ui.add(field(
-            &mut self.export_dir,
-            crate::tr!("/chemin/du/dossier", "/path/to/folder"),
-            f32::INFINITY,
+        chosen_path_line(
+            ui,
+            &crate::trf!("Dans : {export_dir}", "Into: {export_dir}"),
             t,
-            l,
-        ));
+        );
         section(ui, crate::tr!("Importer", "Import"), t, l);
+        let chosen = !self.import_path.trim().is_empty();
         row(
             ui,
             crate::tr!("Un fichier Markdown", "A Markdown file"),
@@ -1871,7 +2501,25 @@ impl NotesApp {
             ),
             t,
             |ui| {
-                if button(ui, crate::tr!("Importer", "Import"), t, l).clicked() {
+                let import = ui
+                    .add_enabled_ui(chosen, |ui| {
+                        button(ui, crate::tr!("Importer", "Import"), t, l)
+                    })
+                    .inner;
+                let choose = ui
+                    .add_enabled_ui(!picking, |ui| {
+                        button(ui, crate::tr!("Choisir un fichier…", "Choose a file…"), t, l)
+                    })
+                    .inner;
+                if choose.clicked() {
+                    folder_picker::start_markdown_file(
+                        ui.ctx(),
+                        "import-file",
+                        crate::tr!("Fichier Markdown à importer", "Markdown file to import"),
+                        dirs::document_dir(),
+                    );
+                }
+                if chosen && import.clicked() {
                     let path = std::path::PathBuf::from(self.import_path.trim());
                     match std::fs::read_to_string(&path) {
                         Ok(md) => {
@@ -1885,29 +2533,30 @@ impl NotesApp {
                             self.ws.pages.push(p);
                             actions.push(Action::Open(id));
                             self.settings_tab = None;
+                            self.import_path.clear();
                             self.ack(crate::tr!("Page importée.", "Page imported."));
                         }
                         Err(e) => self.fail(crate::trf!(
-                            "Lecture impossible : {e}",
-                            "Couldn't read it: {e}"
+                            "Impossible de lire ce fichier : {e}",
+                            "Couldn't read this file: {e}"
                         )),
                     }
                 }
             },
         );
-        ui.add(field(
-            &mut self.import_path,
-            "/chemin/vers/note.md",
-            f32::INFINITY,
-            t,
-            l,
-        ));
+        if chosen {
+            chosen_path_line(
+                ui,
+                &crate::trf!("Fichier : {}", "File: {}", self.import_path.trim()),
+                t,
+            );
+        }
     }
 
     fn tab_ai(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         page_title(
             ui,
-            crate::tr!("IA (MCP)", "AI (MCP)"),
+            crate::tr!("IA", "AI"),
             crate::tr!(
                 "Les IA branchées lisent et écrivent vos projets ; elles apparaissent sur les pages des projets",
                 "The AIs plugged in read and write your projects; they show up on the project pages"
@@ -1915,8 +2564,118 @@ impl NotesApp {
             t,
         );
         self.ai_list(ui, t, l);
-        self.skills_settings(ui, t, l);
-        self.craft_settings(ui, t, l);
+        let craft = crate::tr!("Apps Craft", "Crafting Apps");
+        let mcp = crate::tr!("Autre client MCP", "Other MCP client");
+        folded_section(ui, crate::tr!("Avancé", "Advanced"), &[craft, mcp], t, l, |ui| {
+            self.craft_settings(ui, t, l);
+            self.mcp_client_settings(ui, t, l);
+        });
+    }
+
+    /// « Assistants »: who fills projects in, suggests their steps and chats about them, the
+    /// model behind an API they may use, and the AI of the small tasks.
+    fn tab_assistants(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        page_title(
+            ui,
+            crate::tr!("Assistants", "Assistants"),
+            crate::tr!(
+                "Les IA qui remplissent vos projets, suggèrent leurs étapes et en discutent avec vous",
+                "The AIs that fill your projects in, suggest their steps and chat about them with you"
+            ),
+            t,
+        );
+        self.text_model_settings(ui, t, l);
+        self.small_tasks_settings(ui, t, l);
+    }
+
+    /// « Sessions autonomes »: the reserve kept for the person, each AI's limits, what every
+    /// session may do, and the calibration.
+    fn tab_sessions(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        page_title(
+            ui,
+            crate::tr!("Sessions autonomes", "Autonomous sessions"),
+            crate::tr!(
+                "Quand les IA qui travaillent seules s'arrêtent, et ce qu'elles ont le droit de faire",
+                "When the AIs that work alone stop, and what they are allowed to do"
+            ),
+            t,
+        );
+        // The reserve of the week, asked once, first.
+        if !self.ws.settings.orch.reserve_asked {
+            ui.add_space(8.0);
+            self.reserve_card(ui, t);
+        }
+        self.limits_of_each_ai(ui, t, l);
+        self.session_settings(ui, t, l);
+        self.calibration_settings(ui, t, l);
+    }
+
+    /// Each plugged AI that works alone: its windows as bars, with where its sessions stop.
+    fn limits_of_each_ai(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        use crate::setup::Ai;
+        section(ui, crate::tr!("Limites de chaque IA", "Each AI's limits"), t, l);
+        let states = self.ais.states.lock_or_recover().clone();
+        let Some(states) = states else {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(16.0));
+                ui.label(
+                    RichText::new(crate::tr!(
+                        "Recherche des IA installées…",
+                        "Checking for installed AIs…"
+                    ))
+                    .size(super::style::SMALL)
+                    .color(t.secondary),
+                );
+            });
+            return;
+        };
+        let agents: Vec<crate::auto::Agent> = Ai::ALL
+            .into_iter()
+            .filter(|ai| states.iter().any(|s| s.ai == *ai && s.plugged))
+            .filter_map(|ai| crate::auto::Agent::ALL.into_iter().find(|a| a.ai() == ai))
+            .collect();
+        if agents.is_empty() {
+            let mut go = false;
+            row(
+                ui,
+                crate::tr!("Aucune IA branchée", "No AI plugged in"),
+                crate::tr!(
+                    "Les limites d'une IA s'affichent ici une fois qu'elle est branchée.",
+                    "An AI's limits show here once it is plugged in."
+                ),
+                t,
+                |ui| go = button(ui, crate::tr!("Brancher une IA…", "Plug in an AI…"), t, l).clicked(),
+            );
+            if go {
+                self.settings_tab = Some(SettingsTab::Ai);
+            }
+            return;
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Glissez la poignée d'une barre pour changer où ses sessions s'arrêtent.",
+                    "Drag a bar's handle to change where its sessions stop."
+                ))
+                .size(super::style::SMALL)
+                .color(t.secondary),
+            )
+            .wrap(),
+        );
+        for agent in agents {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(agent.label())
+                    .font(semibold(super::style::BODY))
+                    .color(t.text),
+            );
+            ui.add_space(4.0);
+            ui.push_id(("ai-limits", agent.ai().key()), |ui| self.ai_limits(ui, agent, t));
+        }
+    }
+
+    /// « Autre client MCP »: what another app needs to start Orchestra's server itself.
+    fn mcp_client_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         let exe = std::env::current_exe()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "orchestra".into());
@@ -1976,47 +2735,17 @@ impl NotesApp {
                         .inner_margin(10.0),
                 ),
         );
-        section(
-            ui,
-            crate::tr!("Ce que l'assistant peut faire", "What the assistant can do"),
-            t,
-            l,
-        );
-        for (name, what) in [
-            (
-                crate::tr!("Trouver des pages", "Find pages"),
-                "list_pages, search_pages",
-            ),
-            (
-                crate::tr!("Lire une page en Markdown", "Read a page as Markdown"),
-                "read_page",
-            ),
-            (
-                crate::tr!(
-                    "Écrire, résumer, traduire, compléter",
-                    "Write, summarise, translate, complete"
-                ),
-                "create_page, append_to_page, replace_page_content",
-            ),
-            (
-                crate::tr!("Modifier, renommer, ranger", "Edit, rename, organise"),
-                "update_block, update_page, trash_page, restore_page",
-            ),
-            (
-                crate::tr!("Gérer les bases de données", "Manage databases"),
-                "create_database, query_database, add / update / delete_database_row",
-            ),
-        ] {
-            row(ui, name, what, t, |_| {});
-        }
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(crate::tr!(
-                "Les modifications de l'assistant apparaissent ici en une ou deux secondes.",
-                "The assistant's changes show up here within a second or two."
-            ))
-            .size(13.0)
-            .color(t.tertiary),
+        ui.add_space(10.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Branchée ainsi, une app peut trouver, lire, écrire, modifier et ranger vos pages et vos bases de données. Ses modifications apparaissent dans Orchestra en une ou deux secondes.",
+                    "Plugged in this way, an app can find, read, write, edit and organise your pages and databases. Its changes show up in Orchestra within a second or two."
+                ))
+                .size(super::style::SMALL)
+                .color(t.secondary),
+            )
+            .wrap(),
         );
     }
 
@@ -2027,10 +2756,7 @@ impl NotesApp {
         use crate::model::{AiTask, TaskAi};
         section(
             ui,
-            crate::tr!(
-                "Assistants : remplir, suggérer des étapes, discuter",
-                "Assistants: filling in, suggesting steps, chatting"
-            ),
+            crate::tr!("Qui fait quoi", "Who does what"),
             t,
             l,
         );
@@ -2060,10 +2786,10 @@ impl NotesApp {
                     ),
                 ),
                 AiTask::Chat => (
-                    crate::tr!("Conversation", "Conversation"),
+                    crate::tr!("Discussion", "Chat"),
                     crate::tr!(
-                        "La conversation précédente du volet des projets sans code : on lui pose des questions, il ne modifie rien. La conversation d'un projet choisit son IA dans son menu « IA ».",
-                        "The panel's former conversation of projects without code: you ask it questions, it changes nothing. A project's conversation chooses its AI in its « AI » menu."
+                        "Répond à vos questions sur un projet sans code, sans rien modifier. La discussion d'un projet choisit son IA dans son menu « IA ».",
+                        "Answers your questions about a project without code, changing nothing. A project's chat chooses its AI in its « AI » menu."
                     ),
                 ),
             };
@@ -2087,13 +2813,26 @@ impl NotesApp {
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
         }
-        ui.label(
-            RichText::new(crate::tr!(
-                "Claude Code, Codex, Mistral Vibe et GitHub Copilot passent par leur programme, sur votre abonnement : pas de clé API. Ils lisent le dossier du projet sans rien modifier (Mistral Vibe et Copilot en lecture seule stricte). Automatique : le modèle ci-dessous s'il y en a un, sinon une IA de cet ordinateur, celle qui a travaillé sur le projet d'abord. Une IA choisie mais absente : une autre répond.\n\nCes choix ne règlent pas les sessions autonomes : l'IA qui travaille seule se choisit sur chaque projet (« Réglages de lancement… » dans son menu « … ») et sur chaque étape (« Confiée à »).",
-                "Claude Code, Codex, Mistral Vibe and GitHub Copilot go through their own program, on your subscription: no API key. They read the project's folder without changing anything (Mistral Vibe and Copilot strictly read-only). Automatic: the model below if there is one, else an AI of this computer, the one that worked on the project first. An AI chosen but absent: another one answers.\n\nThese choices don't set the autonomous sessions: the AI that works alone is chosen on each project (« Launch settings… » in its « … » menu) and on each step (« Entrusted to »)."
-            ))
-            .size(12.5)
-            .color(t.tertiary),
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Les IA de cet ordinateur passent par votre abonnement et lisent le dossier du projet sans rien modifier.",
+                    "This computer's AIs go through your subscription and read the project's folder without changing anything."
+                ))
+                .size(super::style::SMALL)
+                .color(t.secondary),
+            )
+            .wrap(),
+        );
+        more(
+            ui,
+            "assistants",
+            crate::tr!(
+                "Claude Code, Codex, Mistral Vibe et GitHub Copilot passent par leur programme, sur votre abonnement : pas de clé API. Mistral Vibe et Copilot restent en lecture seule stricte. Automatique : le modèle ci-dessous s'il y en a un, sinon une IA de cet ordinateur, celle qui a travaillé sur le projet d'abord. Une IA choisie mais absente : une autre répond.\n\nCes choix ne règlent pas les sessions autonomes : l'IA qui travaille seule se choisit sur chaque projet (« Réglages de lancement… » dans son menu « … ») et sur chaque étape (« Confiée à »).",
+                "Claude Code, Codex, Mistral Vibe and GitHub Copilot go through their own program, on your subscription: no API key. Mistral Vibe and Copilot stay strictly read-only. Automatic: the model below if there is one, else an AI of this computer, the one that worked on the project first. An AI chosen but absent: another one answers.\n\nThese choices don't set the autonomous sessions: the AI that works alone is chosen on each project (« Launch settings… » in its « … » menu) and on each step (« Entrusted to »)."
+            ),
+            t,
         );
     }
 
@@ -2127,8 +2866,8 @@ impl NotesApp {
             ui,
             crate::tr!("Service", "Service"),
             crate::tr!(
-                "Pour les fonctions réglées sur « Le modèle ci-dessous » ou « Automatique ». Un tel modèle ne lit pas le dossier : Orchestra envoie à son serveur le titre et les étapes du projet, les noms des fichiers, l'état de git, le début du README et de quelques fichiers (jamais les fichiers cachés), ou le texte et les images que vous donnez. Pour la conversation, il reçoit aussi vos messages, l'état des lieux et le texte de la page du projet.",
-                "For the functions set to « The model below » or « Automatic ». Such a model doesn't read the folder: Orchestra sends its server the project's title and steps, the file names, the git state, the beginning of the README and of a few files (never hidden ones), or the text and images you give. For the conversation, it also gets your messages, the state of play and the text of the project's page."
+                "Pour les fonctions réglées sur « Le modèle ci-dessous » ou « Automatique ». Orchestra envoie à son serveur un résumé du projet.",
+                "For the functions set to « The model below » or « Automatic ». Orchestra sends its server a summary of the project."
             ),
             t,
             |ui| {
@@ -2145,6 +2884,15 @@ impl NotesApp {
                     };
                 }
             },
+        );
+        more(
+            ui,
+            "text-model",
+            crate::tr!(
+                "Un tel modèle ne lit pas le dossier : Orchestra envoie à son serveur le titre et les étapes du projet, les noms des fichiers, l'état de git, le début du README et de quelques fichiers (jamais les fichiers cachés), ou le texte et les images que vous donnez. Pour la discussion, il reçoit aussi vos messages, l'état des lieux et le texte de la page du projet.",
+                "Such a model doesn't read the folder: Orchestra sends its server the project's title and steps, the file names, the git state, the beginning of the README and of a few files (never hidden ones), or the text and images you give. For the chat, it also gets your messages, the state of play and the text of the project's page."
+            ),
+            t,
         );
         if let Some(service) = service.filter(|_| choice.service == before.service) {
             row(
@@ -2225,8 +2973,8 @@ impl NotesApp {
             ui,
             crate::tr!("IA pour les petites tâches", "AI for small tasks"),
             crate::tr!(
-                "Pour les messages de commit, les notes de version et le découpage d'un texte en tâches ; passe avant le modèle choisi plus haut pour ce découpage. Automatique : Orchestra choisit parmi les IA trouvées sur cet ordinateur. Une IA choisie mais absente : une autre répond.",
-                "For commit messages, release notes and splitting a text into tasks; for that splitting, it goes before the model chosen above. Automatic: Orchestra picks among the AIs found on this computer. A chosen AI that isn't there: another one answers."
+                "Pour décrire un enregistrement du code (commit), écrire les notes de version et découper un texte en tâches, avant le modèle par API. Automatique : Orchestra choisit parmi les IA de cet ordinateur ; une IA choisie mais absente est remplacée.",
+                "To describe a saving of the code (commit), write release notes and split a text into tasks, before the API model. Automatic: Orchestra picks among this computer's AIs; a chosen AI that isn't there is replaced."
             ),
             t,
             |ui| picked = dropdown(ui, "small-tasks-ai", &labels, current, t, l),
@@ -2378,7 +3126,6 @@ impl NotesApp {
                 )
                 .to_string(),
             };
-            let plugged_in = st.as_ref().is_some_and(|x| x.plugged);
             let mut desc = format!("{} · {state}", ai.what());
             if let Some(account) = st.as_ref().and_then(|x| x.account.as_ref()) {
                 desc.push_str(" · ");
@@ -2471,13 +3218,6 @@ impl NotesApp {
                     }
                 }
             });
-            // Its limits, right under it, for an agent that can work on its own.
-            if plugged_in
-                && let Some(agent) = crate::auto::Agent::ALL.into_iter().find(|a| a.ai() == ai)
-            {
-                ui.push_id(("ai-limits", ai.key()), |ui| self.ai_limits(ui, agent, t));
-                ui.add_space(8.0);
-            }
         }
         let mut auto = !self.ws.settings.no_auto_mcp;
         row(
@@ -2496,23 +3236,19 @@ impl NotesApp {
         );
         row(
             ui,
-            crate::tr!("Vérifier à nouveau", "Check again"),
+            crate::tr!("Chercher les IA installées", "Look for installed AIs"),
             crate::tr!(
                 "Après avoir installé une IA ou changé sa configuration.",
                 "After installing an AI or changing its configuration."
             ),
             t,
             |ui| {
-                if button(ui, crate::tr!("Vérifier", "Check"), t, l).clicked() {
+                if button(ui, crate::tr!("Chercher les IA", "Look for AIs"), t, l).clicked() {
                     *self.ais.states.lock_or_recover() = None;
                     self.refresh_ais(&ctx, false);
                 }
             },
         );
-        self.text_model_settings(ui, t, l);
-        self.small_tasks_settings(ui, t, l);
-        self.session_settings(ui, t, l);
-        self.calibration_settings(ui, t, l);
         // Subscription or API key, for each AI that bills by key.
         section(ui, crate::tr!("Abonnement ou clé API", "Subscription or API key"), t, l);
         for agent in crate::auto::Agent::ALL {
@@ -2695,26 +3431,77 @@ impl NotesApp {
             },
         );
         section(ui, crate::tr!("Partage", "Sharing"), t, l);
-        let how = if crate::space::current().server().is_some() {
+        let here = crate::space::current();
+        let team_admin = here.server().is_some()
+            && crate::team::Role::from_key(&here.role) == Some(crate::team::Role::Admin);
+        let (mut invite, mut join) = (false, false);
+        if here.server().is_none() || team_admin {
+            let (desc, label) = if team_admin {
+                (
+                    crate::tr!(
+                        "Dans cet espace d'équipe, une invitation se fait depuis la liste des membres : un lien qui ne sert qu'une fois.",
+                        "In this team space, an invitation is made from the list of members: a link that works once."
+                    ),
+                    crate::tr!("Gérer les membres…", "Manage members…"),
+                )
+            } else {
+                (
+                    crate::tr!(
+                        "Une invitation donne accès à un projet : ouvrez sa page, puis « Inviter » en haut à droite.",
+                        "An invitation gives access to a project: open its page, then « Invite » at the top right."
+                    ),
+                    crate::tr!("Choisir un projet…", "Choose a project…"),
+                )
+            };
+            row(ui, crate::tr!("Inviter quelqu'un", "Invite someone"), desc, t, |ui| {
+                invite = button(ui, label, t, l).clicked();
+            });
+        }
+        row(
+            ui,
+            crate::tr!("Rejoindre un espace", "Join a space"),
             crate::tr!(
-                "Cet espace est tenu par un serveur d'équipe : invitez avec le bouton « Inviter », en haut d'une page.",
-                "This space is held by a team server: invite with the “Invite” button, at the top of a page."
-            )
-        } else {
-            crate::tr!(
-                "Pour inviter : « Inviter », en haut d'une page du projet. Pour rejoindre quelqu'un : collez son lien dans « Rejoindre », dans le menu des espaces en bas de la barre latérale.",
-                "To invite: “Invite”, at the top of a page of the project. To join someone: paste their link in “Join”, in the spaces menu at the bottom of the sidebar."
-            )
-        };
-        ui.label(RichText::new(how).size(13.0).color(t.tertiary));
-        ui.label(
-            RichText::new(crate::tr!(
-                "Chaque bloc garde sa modification la plus récente ; ce qui est supprimé le reste chez tous.",
-                "Each block keeps its latest change; what is deleted stays deleted for everyone."
-            ))
-            .size(13.0)
-            .color(t.tertiary),
+                "Avec le lien d'invitation qu'on vous a envoyé.",
+                "With the invitation link you were sent."
+            ),
+            t,
+            |ui| {
+                join = button(ui, crate::tr!("Rejoindre un espace…", "Join a space…"), t, l)
+                    .clicked();
+            },
         );
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(if here.server().is_some() && !team_admin {
+                    crate::tr!(
+                        "Dans cet espace d'équipe, seul un administrateur peut inviter. Chaque bloc garde sa modification la plus récente ; ce qui est supprimé le reste chez tous.",
+                        "In this team space, only an administrator can invite. Each block keeps its latest change; what is deleted stays deleted for everyone."
+                    )
+                } else {
+                    crate::tr!(
+                        "Chaque bloc garde sa modification la plus récente ; ce qui est supprimé le reste chez tous.",
+                        "Each block keeps its latest change; what is deleted stays deleted for everyone."
+                    )
+                })
+                .size(super::style::SMALL)
+                .color(t.secondary),
+            )
+            .wrap(),
+        );
+        if invite {
+            self.settings_tab = None;
+            if team_admin {
+                self.admin_open = true;
+                self.send_admin(crate::team::AdminOp::List);
+            } else {
+                self.view = View::Projects;
+            }
+        }
+        if join {
+            self.settings_tab = None;
+            self.space_dialog = Some(super::spaces_ui::SpaceDialog::Join(String::new()));
+        }
         if crate::space::current().server().is_none()
             && self.ws.settings.collab.connector == ConnectorKind::Live
         {
@@ -2842,10 +3629,25 @@ impl NotesApp {
             }
         }
         ui.add_space(8.0);
-        ui.label(
-            RichText::new(crate::tr!("La connexion est chiffrée avec le code que contient le lien : sans lui, rien n'est lisible. N'envoyez le lien qu'aux personnes invitées. Dans « Inviter », choisissez « Sur le même réseau » (maison, bureau : cela marche tel quel) ou « À distance » (il faut alors une adresse qui mène à cet ordinateur : réseau privé comme Tailscale, ZeroTier ou WireGuard, port redirigé ou tunnel TCP). Vous pouvez aussi lancer « orchestra serveur » sur une machine à vous.", "The connection is encrypted with the code the link holds: without it, nothing can be read. Send the link only to the people you invite. In “Invite”, choose “On the same network” (home, office: it works as is) or “Away” (then you need an address that leads to this computer: a private network such as Tailscale, ZeroTier or WireGuard, a forwarded port or a TCP tunnel). You can also run « orchestra serveur » on a machine of yours."))
-                .size(13.0)
-                .color(t.tertiary),
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "La connexion est chiffrée avec le code que contient le lien : n'envoyez le lien qu'aux personnes invitées.",
+                    "The connection is encrypted with the code the link holds: send the link only to the people you invite."
+                ))
+                .size(super::style::SMALL)
+                .color(t.secondary),
+            )
+            .wrap(),
+        );
+        more(
+            ui,
+            "live-sharing",
+            crate::tr!(
+                "Sans le code du lien, rien n'est lisible. Dans « Inviter », choisissez « Sur le même réseau » (maison, bureau : cela marche tel quel) ou « À distance » (il faut alors une adresse qui mène à cet ordinateur : réseau privé comme Tailscale, ZeroTier ou WireGuard, port redirigé ou tunnel TCP). Vous pouvez aussi lancer « orchestra serveur » sur une machine à vous.",
+                "Without the link's code, nothing can be read. In “Invite”, choose “On the same network” (home, office: it works as is) or “Away” (then you need an address that leads to this computer: a private network such as Tailscale, ZeroTier or WireGuard, a forwarded port or a TCP tunnel). You can also run « orchestra serveur » on a machine of yours."
+            ),
+            t,
         );
     }
 }
@@ -2982,6 +3784,96 @@ mod danger_zone_tests {
         type_in(&mut h, "Projet X");
         press(&mut h, "Oui");
         assert_eq!((h.state().armed.clone(), h.state().done), (None, 1));
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    fn found(q: &str) -> Vec<(SettingsTab, Vec<&'static str>)> {
+        search_settings(q)
+    }
+
+    /// The search finds settings, not only tabs: « limite » leads to the sessions' limit,
+    /// with or without accents and capitals.
+    #[test]
+    fn the_search_finds_the_settings_inside_the_tabs() {
+        let in_tab = |q: &str, tab: SettingsTab| {
+            found(q)
+                .into_iter()
+                .find(|(t, _)| *t == tab)
+                .map(|(_, e)| e)
+                .unwrap_or_else(|| panic!("« {q} » doesn't find {tab:?}"))
+        };
+        assert!(in_tab("limite", SettingsTab::Sessions).contains(&SettingsTab::Sessions.index()[1].0));
+        assert!(in_tab("LANGUE", SettingsTab::Preferences).contains(&SettingsTab::Preferences.index()[1].0));
+        assert!(in_tab("theme", SettingsTab::Preferences).contains(&SettingsTab::Preferences.index()[0].0));
+        assert!(in_tab("sauvegarde", SettingsTab::General).contains(&SettingsTab::General.index()[2].0));
+        assert!(in_tab("commit", SettingsTab::Sessions).contains(&SettingsTab::Sessions.index()[2].0));
+        // Two words: both must be found in the same setting.
+        assert_eq!(
+            in_tab("clé api", SettingsTab::Ai),
+            vec![SettingsTab::Ai.index()[3].0]
+        );
+        // A tab's own name still finds it, without listing all its settings.
+        assert!(in_tab("messagerie", SettingsTab::Messaging).is_empty());
+        assert!(found("zzz introuvable").is_empty());
+    }
+
+    /// Each title of the index is a row or section of its page: the search scrolls to it.
+    /// Its text is written once in the index, and at least once more where it is drawn.
+    #[test]
+    fn index_titles_are_on_their_pages() {
+        let own = include_str!("settings.rs");
+        let (before, rest) = own.split_once("fn index(self)").unwrap();
+        let (_, after) = rest.split_once("fn groups()").unwrap();
+        let pages = [
+            before,
+            after,
+            include_str!("orch_ui/overview.rs"),
+            include_str!("orch_ui/calibrate.rs"),
+            include_str!("update_ui.rs"),
+            include_str!("craft_ui.rs"),
+            include_str!("host_ui.rs"),
+            include_str!("messaging_ui.rs"),
+        ]
+        .concat();
+        for (group, tabs) in groups() {
+            for tab in tabs {
+                for (title, _) in tab.index() {
+                    assert!(
+                        pages.contains(&format!("\"{title}\"")),
+                        "{group} › {} › « {title} » is drawn nowhere",
+                        tab.label()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_zoom_off_the_list_shows_as_it_is() {
+        let (list, i) = zoom_choices(1.0);
+        assert_eq!((list.len(), list[i]), (10, 1.0));
+        let (list, i) = zoom_choices(2.5);
+        assert_eq!((list.len(), list[i], i), (11, 2.5, 10));
+        let (list, i) = zoom_choices(0.6);
+        assert_eq!((list[i], list[i + 1]), (0.6, 0.67));
+    }
+
+    #[test]
+    fn a_number_off_the_list_is_added_in_its_place() {
+        assert_eq!(number_choices(&[20, 40, 60], 40), [20, 40, 60]);
+        assert_eq!(number_choices(&[20, 40, 60], 45), [20, 40, 45, 60]);
+    }
+
+    #[test]
+    fn shortcuts_are_written_as_the_computer_writes_them() {
+        assert_eq!(platform_keys("Cmd/Ctrl + Maj + T", true), "⌘ + ⇧ + T");
+        assert_eq!(platform_keys("Cmd/Ctrl + Alt + L", true), "⌘ + ⌥ + L");
+        assert_eq!(platform_keys("Ctrl + Tab", true), "⌃ + Tab");
+        assert_eq!(platform_keys("Cmd/Ctrl + Maj + T", false), "Ctrl + Maj + T");
     }
 }
 

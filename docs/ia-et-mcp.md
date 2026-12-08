@@ -12,7 +12,7 @@ Au démarrage (`src/setup.rs`), Orchestra s'ajoute aux IA trouvées sur la machi
   (une copie `.bak` est gardée la première fois ; rien d'autre n'est modifié).
 
 Une entrée qui pointe déjà vers ce programme est laissée telle quelle ; une qui pointe vers
-une ancienne copie est mise à jour. Une IA débranchée dans Réglages → IA (MCP) n'est plus
+une ancienne copie est mise à jour. Une IA débranchée dans Paramètres › IA n'est plus
 rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n'est branchée.
 
 ## Les outils
@@ -140,7 +140,7 @@ partagé, et sont supprimées quand la session sort de l'historique.
   « Suggérer des étapes », regard extérieur, `src/sync.rs`) sont **en lecture seule** :
   Claude Code n'a que `Read`, `Glob`, `Grep`, `git log`, `git status` et `ls` ; Codex tourne
   avec `--sandbox read-only`.
-- Dans Réglages → IA (MCP), « Remplir avec l'IA » et « Suggérer des étapes » peuvent être
+- Dans Paramètres › Assistants, « Remplir avec l'IA » et « Suggérer des étapes » peuvent être
   confiés à un modèle (Ollama, Mistral ou un autre serveur compatible OpenAI). Il n'a aucun
   outil : Orchestra met dans la demande un résumé du projet (`src/sync/brief.rs`) — titre et
   étapes, noms des fichiers, état de git, début du README, des manifestes, des documents

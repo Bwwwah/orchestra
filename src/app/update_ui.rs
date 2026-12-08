@@ -322,8 +322,13 @@ impl NotesApp {
             |ui| {
                 if self.upd.checking {
                     ui.add(egui::Spinner::new().size(16.0));
-                } else if super::settings::button(ui, crate::tr!("Vérifier", "Check"), t, l)
-                    .clicked()
+                } else if super::settings::button(
+                    ui,
+                    crate::tr!("Chercher une mise à jour", "Look for an update"),
+                    t,
+                    l,
+                )
+                .clicked()
                 {
                     self.check_updates(&ctx);
                 }
@@ -438,7 +443,7 @@ impl NotesApp {
                 });
         }
         let hint = if built.is_empty() {
-            "propriétaire/dépôt".to_string()
+            crate::tr!("compte/projet", "account/project").to_string()
         } else {
             built.to_string()
         };
@@ -446,18 +451,19 @@ impl NotesApp {
             ui,
             crate::tr!("Dépôt", "Repository"),
             crate::tr!(
-                "propriétaire/dépôt sur GitHub. Privé : chaque personne doit y avoir accès et être connectée avec « gh ».",
-                "owner/repository on GitHub. Private: each person needs access to it and to be signed in with « gh »."
+                "Le projet GitHub d'où viennent les versions (compte/projet). S'il est privé, chaque personne doit y avoir accès et être connectée à GitHub sur son ordinateur.",
+                "The GitHub project the versions come from (account/project). If it is private, each person needs access to it and to be signed in to GitHub on their computer."
             ),
             t,
             |ui| {
                 if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.ws.settings.update_repo)
-                            .hint_text(hint)
-                            .desired_width(220.0)
-                            .font(FontId::monospace(12.5)),
-                    )
+                    .add(super::settings::field(
+                        &mut self.ws.settings.update_repo,
+                        &hint,
+                        220.0,
+                        t,
+                        l,
+                    ))
                     .changed()
                 {
                     self.dirty_since.get_or_insert_with(Instant::now);

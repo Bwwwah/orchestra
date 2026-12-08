@@ -75,6 +75,14 @@ enum Action {
     WatchRun(String),
     /// Open a project's « Réglages de lancement ».
     LaunchSettings(String),
+    /// The « … › Skills » menu of a project's page is open: read the skills of Orchestra for
+    /// that project (again when old).
+    ReadSkills(String),
+    /// A skill of Orchestra (its folder) switched on (true) or off for that project only, from
+    /// its page's « … › Skills ».
+    SwitchSkill(String, std::path::PathBuf, bool),
+    /// « Gérer les skills… »: Settings › AI › Skills.
+    ShowSkills,
     /// « Versions de la page… » in the page's « … » menu.
     PageVersions(String),
     /// « Gérer les membres… » on a team project's page: the space's administration window.
@@ -444,16 +452,23 @@ impl NotesApp {
             app.first_run = Some(Default::default());
         }
         // Developer aid for screenshots:
-        // ORCHESTRA_DEMO=first-run | settings | ai | collab | slash[:text].
+        // ORCHESTRA_DEMO=first-run | settings | ai | skills | collab | slash[:text].
         if let Ok(demo) = std::env::var("ORCHESTRA_DEMO") {
             match demo.split(':').next().unwrap_or("") {
                 "first-run" => app.first_run = Some(Default::default()),
                 "settings" => app.settings_tab = Some(SettingsTab::Preferences),
                 "sidebar-settings" => app.settings_tab = Some(SettingsTab::Sidebar),
                 "ai" => app.settings_tab = Some(SettingsTab::Ai),
+                "sessions" => app.settings_tab = Some(SettingsTab::Sessions),
+                "assistants" => app.settings_tab = Some(SettingsTab::Assistants),
+                "about" => app.settings_tab = Some(SettingsTab::About),
+                "general" => app.settings_tab = Some(SettingsTab::General),
+                "import" => app.settings_tab = Some(SettingsTab::ImportExport),
+                "shortcuts" => app.settings_tab = Some(SettingsTab::Shortcuts),
+                "skills" => app.settings_tab = Some(SettingsTab::Skills),
                 // The confirmation of « Calibrer mes IA », with its estimated cost.
                 "calibrate" => {
-                    app.settings_tab = Some(SettingsTab::Ai);
+                    app.settings_tab = Some(SettingsTab::Sessions);
                     app.demo_calibration();
                 }
                 "collab" => app.settings_tab = Some(SettingsTab::Collab),
@@ -937,6 +952,7 @@ impl NotesApp {
             k(cmd, Key::P, "search");
             k(cmd, Key::K, "search");
             k(cmd, Key::N, "new_page");
+            k(cmd, Key::Comma, "settings");
             let names = [
                 "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8",
             ];
@@ -993,6 +1009,10 @@ impl NotesApp {
                     self.search_focus = true;
                 }
                 "new_page" => actions.push(Action::NewPage(None)),
+                // ⌘, as on macOS: the settings, on their first page.
+                "settings" if self.settings_tab.is_none() => {
+                    self.open_settings(SettingsTab::Preferences)
+                }
                 "last_tab" => self.select_tab(self.tabs.len() - 1),
                 t if t.starts_with("tab") => {
                     let n: usize = t[3..].parse().unwrap_or(1);
@@ -1178,6 +1198,11 @@ impl NotesApp {
                 Action::ShowOrchestra => self.view = View::Orchestra,
                 Action::WatchRun(run) => self.watch_run(run),
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
+                Action::ReadSkills(id) => {
+                    self.project_skills(&id);
+                }
+                Action::SwitchSkill(id, dir, on) => self.switch_project_skill(&id, &dir, on),
+                Action::ShowSkills => self.show_skills(),
                 Action::PageVersions(id) => self.page_versions = Some(page_versions::Open::of(&self.ws, &id)),
                 Action::ManageMembers => {
                     self.admin_open = true;
@@ -1390,6 +1415,7 @@ impl NotesApp {
                             .find(|r| r.report.as_deref() == Some(cur.as_str()))
                             .map(|r| r.id.clone());
                         let small_tasks = self.ws.settings.small_tasks_choice();
+                        let skills_seen = self.project_skills_seen(&cur);
                         let page = self.ws.page_mut(&cur).unwrap();
                         let header_key = egui::Id::unique(("page-header", &page.id));
                         let header_hovered = ui
@@ -1566,6 +1592,7 @@ impl NotesApp {
                                 reports: reports.clone(),
                                 chat: chat.clone(),
                                 lessons: lessons.clone(),
+                                skills: skills_seen.clone(),
                             }
                         });
                         if let Some(cx) = cx.as_mut() {

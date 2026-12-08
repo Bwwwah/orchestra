@@ -144,6 +144,86 @@ fn pick_folder_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
     ]))
 }
 
+/// The system's "choose a file" dialog for a Markdown file (.md, .markdown or .txt), opened
+/// on the folder `start`. Blocks until the person picks one or cancels (`None`): call it off
+/// the interface thread.
+pub fn pick_markdown_file(prompt: &str, start: Option<&Path>) -> Option<std::path::PathBuf> {
+    let start = start
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let out = pick_file_cmd(prompt, &start)?;
+    let s = String::from_utf8_lossy(&out)
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
+    let p = std::path::PathBuf::from(s);
+    (p.is_absolute() && p.is_file()).then_some(p)
+}
+
+#[cfg(target_os = "macos")]
+fn pick_file_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
+    // The prompt and the start folder go in as arguments, never inside the script.
+    let script = "on run argv\n\
+        set p to item 1 of argv\n\
+        set s to item 2 of argv\n\
+        set k to {\"md\", \"markdown\", \"txt\", \"public.plain-text\"}\n\
+        activate\n\
+        if s is \"\" then\n\
+        return POSIX path of (choose file with prompt p of type k)\n\
+        else\n\
+        return POSIX path of (choose file with prompt p of type k default location (POSIX file s))\n\
+        end if\n\
+        end run";
+    run_out(crate::proc::command("osascript").args(["-e", script, prompt, start]))
+}
+
+#[cfg(windows)]
+fn pick_file_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
+    let script = "Add-Type -AssemblyName System.Windows.Forms; \
+        $d = New-Object System.Windows.Forms.OpenFileDialog; \
+        $d.Title = $env:ORCHESTRA_PICK_PROMPT; \
+        $d.Filter = 'Markdown (*.md;*.markdown;*.txt)|*.md;*.markdown;*.txt'; \
+        if ($env:ORCHESTRA_PICK_START) { $d.InitialDirectory = $env:ORCHESTRA_PICK_START }; \
+        if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output $d.FileName }";
+    run_out(
+        crate::proc::command("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .env("ORCHESTRA_PICK_PROMPT", prompt)
+            .env("ORCHESTRA_PICK_START", start),
+    )
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn pick_file_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
+    let mut zen = crate::proc::command("zenity");
+    zen.args([
+        "--file-selection",
+        "--title",
+        prompt,
+        "--file-filter=Markdown | *.md *.markdown *.txt",
+    ]);
+    if !start.is_empty() {
+        zen.arg(format!("--filename={start}/"));
+    }
+    if let Ok(o) = zen
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    {
+        return (o.status.success() && !o.stdout.is_empty()).then_some(o.stdout);
+    }
+    let home = dirs::home_dir()
+        .map(|h| h.display().to_string())
+        .unwrap_or_else(|| "/".into());
+    run_out(crate::proc::command("kdialog").args([
+        "--getopenfilename",
+        if start.is_empty() { &home } else { start },
+        "*.md *.markdown *.txt",
+        "--title",
+        prompt,
+    ]))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

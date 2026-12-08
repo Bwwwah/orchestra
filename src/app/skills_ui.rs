@@ -3,38 +3,35 @@
 //! usable in autonomous sessions, updating and removing it. The rows and controls come from
 //! `settings`.
 
-use super::settings::{Look, button, cancel_button, field, row, section};
+use super::settings::{Look, button, cancel_button, field, row};
 use super::*;
 
-/// Settings › AI › Skills: how often the skill folders are read again while shown.
+/// Settings › Skills: how often the skill folders are read again while shown.
 const SKILLS_REFRESH_SECS: u64 = 10;
-/// Settings › AI › Skills: the skills shown per scope before « Show all ».
+/// Settings › Skills: the skills of the AIs shown before « Show all ».
 const SKILLS_SHOWN: usize = 8;
 
-/// The skills grouped by scope, as (key, title, skills): those of all projects first, then
-/// each project's, in the order `skills::scan` gives them.
-fn skill_groups(
-    skills: &[crate::skills::Skill],
-) -> Vec<(String, String, Vec<&crate::skills::Skill>)> {
-    use crate::skills::Scope;
-    let mut groups: Vec<(String, String, Vec<&crate::skills::Skill>)> = Vec::new();
-    for s in skills {
-        let (key, title) = match &s.scope {
-            Scope::Global => (
-                String::new(),
-                crate::tr!("Tous les projets", "All projects").to_string(),
-            ),
-            Scope::Project { id, title } => (
-                id.clone(),
-                format!("{} « {title} »", crate::tr!("Projet", "Project")),
-            ),
-        };
-        match groups.iter_mut().find(|g| g.0 == key) {
-            Some(g) => g.2.push(s),
-            None => groups.push((key, title, vec![s])),
+/// At the left of the greyed switch of a skill an AI reads from its own folder: who manages
+/// it, and the project it is in when it isn't for all projects.
+fn managed_by(s: &crate::skills::Skill) -> String {
+    let agents = s
+        .agents
+        .iter()
+        .map(|a| a.label())
+        .collect::<Vec<_>>()
+        .join(", ");
+    match &s.scope {
+        crate::skills::Scope::Global => {
+            crate::trf!("géré par {agents}", "managed by {agents}")
+        }
+        crate::skills::Scope::Project { title, .. } => {
+            let title = cut_chars(title, 24);
+            crate::trf!(
+                "géré par {agents} · projet « {title} »",
+                "managed by {agents} · project « {title} »"
+            )
         }
     }
-    groups
 }
 
 /// The AIs that read a skill, and who put it there when it's not the person.
@@ -81,8 +78,8 @@ fn skill_uses_label(ui: &mut egui::Ui, n: u32, project: bool, t: &Tone) {
             .color(t.tertiary),
     )
     .on_hover_text(crate::trf!(
-        "Compté par son nom dans {whose} de Claude Code et de Codex sur cet ordinateur, des {days} derniers jours : chaque fois que l'IA l'a chargé ou que vous l'avez demandé (/nom) dans Claude Code, chaque fois que Codex a ouvert son SKILL.md. Les sessions de Copilot et de Gemini ne sont pas comptées.",
-        "Counted by its name in {whose} of Claude Code and Codex on this computer, over the last {days} days: each time the AI loaded it or you asked for it (/name) in Claude Code, each time Codex opened its SKILL.md. Copilot and Gemini sessions are not counted."
+        "Compté par son nom dans {whose} de Claude Code et de Codex sur cet ordinateur, des {days} derniers jours : chaque fois que l'IA l'a chargé ou que vous l'avez demandé (/nom) dans Claude Code, chaque fois que Codex a ouvert ses instructions. Les sessions de Copilot et de Gemini ne sont pas comptées.",
+        "Counted by its name in {whose} of Claude Code and Codex on this computer, over the last {days} days: each time the AI loaded it or you asked for it (/name) in Claude Code, each time Codex opened its instructions. Copilot and Gemini sessions are not counted."
     ));
 }
 
@@ -101,8 +98,8 @@ pub(super) struct SkillAdd {
     /// The skills fetched or copied, shown with their files and what they can run until the
     /// person installs them or not. Dropping it removes the staged copies.
     pending: Option<crate::skills::github::Pending>,
-    /// The skills of `pending` whose files are listed, by index.
-    files_open: std::collections::HashSet<usize>,
+    /// The skills of `pending` whose detail (files, what they run, the scan) is open, by index.
+    details_open: std::collections::HashSet<usize>,
     /// All the skills of `pending` are shown, not only the first ones.
     pending_all: bool,
     /// The last result, as (it worked, sentence).
@@ -146,8 +143,11 @@ pub(super) struct SkillAdd {
     checking: bool,
     checked: UpdateSlot,
     checked_at: Option<Instant>,
-    /// The page scrolls down to the packs of skills once (asked from a project template).
+    /// The page scrolls down to the packs of skills once, unfolded (asked from a project
+    /// template).
     reveal_packs: bool,
+    /// The suggested packs of skills, under the lists, are unfolded (folded at first).
+    packs_open: bool,
     /// The skill of `added`, by folder, the person asked to make usable in autonomous
     /// sessions, with what it holds and can run: confirmed or not under its row.
     autonomous_ask: Option<(std::path::PathBuf, crate::skills::preview::Contents)>,
@@ -157,6 +157,34 @@ pub(super) struct SkillAdd {
     /// The window « Ajouter un skill » is open, on the tab `tab`.
     adding: bool,
     tab: AddTab,
+    /// The page scrolls once to the confirmation of `confirm` (a danger, asked from a
+    /// project's « … » menu).
+    reveal_confirm: bool,
+    /// The skills of Orchestra as one project's « … › Skills » menu shows them: (its page id,
+    /// when they were read, what was read).
+    for_project: Option<(String, Instant, ProjectSkills)>,
+}
+
+/// A skill of Orchestra as a project's « … › Skills » menu shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ProjectSkill {
+    /// Its folder in Orchestra's store.
+    pub dir: std::path::PathBuf,
+    pub name: String,
+    /// Switched on for this project only (links in the project's folder).
+    pub on: bool,
+    /// Switched on for all projects.
+    pub global: bool,
+    /// Its scan found a danger: switching it on asks a confirmation in Settings.
+    pub danger: bool,
+}
+
+/// What a project's « … › Skills » menu lists.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ProjectSkills {
+    /// The project has no folder on this computer: a skill can't be switched on in it.
+    NoFolder,
+    List(Vec<ProjectSkill>),
 }
 
 /// The tabs of the window « Ajouter un skill ».
@@ -260,6 +288,37 @@ fn any_on(spots: &[(crate::skills::link::Root, crate::skills::link::Spot)]) -> b
         .any(|(_, s)| *s == crate::skills::link::Spot::On)
 }
 
+/// The skills of Orchestra in `s`, as the « … › Skills » menu of the project `page_id` lists
+/// them, in their order.
+fn project_skill_list(s: &SkillAdd, page_id: &str) -> ProjectSkills {
+    if !s.projects.iter().any(|p| p.id == page_id) {
+        return ProjectSkills::NoFolder;
+    }
+    let list = s
+        .added
+        .iter()
+        .map(|a| {
+            let on = s
+                .project_spots
+                .get(&a.dir)
+                .and_then(|ps| ps.iter().find(|(id, _)| id == page_id))
+                .is_some_and(|(_, spots)| any_on(spots));
+            ProjectSkill {
+                dir: a.dir.clone(),
+                name: a.fetched.name.clone(),
+                on,
+                global: s.spots.get(&a.dir).is_some_and(|sp| any_on(sp)),
+                danger: a
+                    .fetched
+                    .scan
+                    .as_ref()
+                    .is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger),
+            }
+        })
+        .collect();
+    ProjectSkills::List(list)
+}
+
 /// A size in bytes, as people read it.
 fn size_label(bytes: u64) -> String {
     let (ko, mo) = (crate::tr!("Ko", "KB"), crate::tr!("Mo", "MB"));
@@ -296,7 +355,12 @@ fn staged_origin(f: &crate::skills::github::Fetched) -> String {
     if f.is_local() {
         return super::projects::tilde(&f.folder);
     }
-    let mut out = format!("{} @ {}", f.repo, f.short_commit());
+    let mut out = crate::trf!(
+        "{}, version {}",
+        "{}, version {}",
+        f.repo,
+        f.short_commit()
+    );
     if !f.path.is_empty() {
         out.push_str(" · ");
         out.push_str(&f.path);
@@ -337,31 +401,52 @@ fn replaces_line(
     Some(format!("{first}{}.", c.as_str()))
 }
 
+/// Above the skills of Orchestra, when the check for new versions failed for some of them:
+/// how many, and why (the first reason); None: every check worked.
+fn update_failure_line<'a>(
+    results: impl IntoIterator<Item = &'a Result<crate::skills::update::Status, String>>,
+) -> Option<String> {
+    let mut errors: Vec<&String> = results.into_iter().filter_map(|r| r.as_ref().err()).collect();
+    errors.sort();
+    // The reason as Git or GitHub gave it can be long: its start here, whole on hover.
+    let why = cut_chars(errors.first()?, 80);
+    Some(if errors.len() == 1 {
+        crate::trf!(
+            "Impossible de vérifier si un skill a une nouvelle version : {why}",
+            "Couldn't check whether a skill has a new version: {why}"
+        )
+    } else {
+        crate::trf!(
+            "Impossible de vérifier si {} skills ont une nouvelle version : {why}",
+            "Couldn't check whether {} skills have a new version: {why}",
+            errors.len()
+        )
+    })
+}
+
 /// Under a skill of Orchestra, where it stands against its origin: (a new version is there,
-/// the line, its hover); None: nothing to say (up to date, fixed at a commit).
+/// the line, its hover); None: nothing to say (up to date, fixed at a version, or the check
+/// failed: said once above the list, `update_failure_line`).
 fn update_label(
     r: &Result<crate::skills::update::Status, String>,
     f: &crate::skills::github::Fetched,
 ) -> Option<(bool, String, String)> {
     use crate::skills::update::Status;
     let review = crate::tr!(
-        "« Mettre à jour… » la récupère et la scanne, puis montre ce qui change avant de remplacer la copie d'Orchestra.",
-        "« Update… » fetches and scans it, then shows what changes before replacing Orchestra's copy."
+        "« Mettre à jour… » la récupère et la vérifie, puis montre ce qui change avant de remplacer la copie d'Orchestra.",
+        "« Update… » fetches and checks it, then shows what changes before replacing Orchestra's copy."
     );
     match r {
-        Ok(Status::UpToDate | Status::Pinned) => None,
+        Ok(Status::UpToDate | Status::Pinned) | Err(_) => None,
         Ok(Status::Commit(c)) => Some((
             true,
+            crate::tr!("nouvelle version disponible", "new version available").to_string(),
             crate::trf!(
-                "nouvelle version : {} → {}",
-                "new version: {} → {}",
+                "{} a une version plus récente que la copie d'Orchestra ({} → {}). {review}",
+                "{} has a newer version than Orchestra's copy ({} → {}). {review}",
+                f.repo,
                 f.short_commit(),
                 &c[..c.len().min(7)]
-            ),
-            crate::trf!(
-                "{} a un commit plus récent que celui de la copie d'Orchestra. {review}",
-                "{} has a newer commit than Orchestra's copy. {review}",
-                f.repo
             ),
         )),
         Ok(Status::Folder(n)) => Some((
@@ -375,15 +460,6 @@ fn update_label(
                 "The folder {} changed since its copy in Orchestra. {review}",
                 super::projects::tilde(&f.folder)
             ),
-        )),
-        Err(e) => Some((
-            false,
-            crate::tr!(
-                "nouvelle version : vérification impossible",
-                "new version: couldn't check"
-            )
-            .to_string(),
-            e.clone(),
         )),
     }
 }
@@ -437,8 +513,8 @@ fn update_scan_lines(
         out.push((
             false,
             crate::tr!(
-                "Le scan ne trouve rien de nouveau par rapport à sa copie.",
-                "The scan finds nothing new compared with its copy."
+                "La vérification de sécurité ne trouve rien de nouveau par rapport à sa copie.",
+                "The security check finds nothing new compared with its copy."
             )
             .to_string(),
         ));
@@ -446,8 +522,8 @@ fn update_scan_lines(
         out.push((
             added.iter().any(|f| f.level == Level::Danger),
             crate::trf!(
-                "Nouveau depuis sa copie, d'après le scan ({}) :",
-                "New since its copy, according to the scan ({}):",
+                "Nouveau depuis sa copie, d'après la vérification de sécurité ({}) :",
+                "New since its copy, according to the security check ({}):",
                 added.len()
             ),
         ));
@@ -556,10 +632,10 @@ fn skill_runs(c: &crate::skills::preview::Contents) -> Vec<(&'static str, String
     }
     if c.hooks {
         out.push((
-            crate::tr!("Hooks", "Hooks"),
+            crate::tr!("Déclencheurs", "Triggers"),
             crate::tr!(
-                "des commandes lancées à certains moments de la session de l'IA",
-                "commands run at some moments of the AI's session"
+                "des commandes lancées d'elles-mêmes à certains moments de la session de l'IA (hooks)",
+                "commands run by themselves at some moments of the AI's session (hooks)"
             )
             .to_string(),
         ));
@@ -575,6 +651,60 @@ fn scan_color(r: &crate::skills::scan::Report) -> Color32 {
         Verdict::Review => super::style::ORANGE,
         Verdict::Danger => super::style::RED,
     }
+}
+
+/// A scan's verdict in one word, for its badge, with its color: « sûr », « à vérifier », or
+/// « bloqué » for a danger (switched on only once the person confirms).
+fn scan_badge_label(r: &crate::skills::scan::Report) -> (&'static str, Color32) {
+    use crate::skills::scan::Verdict;
+    let word = match r.verdict() {
+        Verdict::Clean => crate::tr!("sûr", "safe"),
+        Verdict::Review => crate::tr!("à vérifier", "to check"),
+        Verdict::Danger => crate::tr!("bloqué", "blocked"),
+    };
+    (word, scan_color(r))
+}
+
+/// What a scan's badge says on hover: its verdict, what it means for switching the skill on,
+/// then what it found, one line each.
+fn scan_badge_hover(r: &crate::skills::scan::Report) -> String {
+    use crate::skills::scan::Verdict;
+    let meaning = match r.verdict() {
+        Verdict::Clean => crate::tr!(
+            "La vérification de sécurité n'a rien trouvé de suspect dans ses fichiers.",
+            "The security check found nothing suspicious in its files."
+        ),
+        Verdict::Review => crate::tr!(
+            "La vérification de sécurité a trouvé des points à vérifier : lisez-les avant de l'activer.",
+            "The security check found points to check: read them before switching it on."
+        ),
+        Verdict::Danger => crate::tr!(
+            "La vérification de sécurité a trouvé un danger : il ne peut être activé qu'après votre confirmation.",
+            "The security check found a danger: it can only be switched on once you confirm."
+        ),
+    };
+    let mut out = format!(
+        "{}\n{meaning}",
+        crate::trf!(
+            "Vérification de sécurité : {}",
+            "Security check: {}",
+            r.summary()
+        )
+    );
+    for (_, line) in scan_lines(r, 8) {
+        out.push('\n');
+        out.push_str(&line);
+    }
+    out
+}
+
+/// A scan's verdict as a badge (`scan_badge_label`), what it found on hover.
+fn scan_badge(ui: &mut egui::Ui, r: &crate::skills::scan::Report) -> egui::Response {
+    let (word, color) = scan_badge_label(r);
+    let resp = super::projects::chip(ui, word, color, egui::Sense::hover());
+    let name = crate::trf!("Vérification de sécurité : {word}", "Security check: {word}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+    resp.on_hover_text(scan_badge_hover(r))
 }
 
 /// What a scan found, one line each, the dangers first, cut after `max` with « et n autres »:
@@ -602,6 +732,118 @@ fn scan_lines(r: &crate::skills::scan::Report, max: usize) -> Vec<(bool, String)
         ));
     }
     out
+}
+
+/// A skill to check before it is added, on one line: its files and their size, and whether it
+/// can run anything (the scan's verdict is a badge by its name). Each part with its color
+/// (None: the secondary text), shown with « · » between them.
+fn preview_digest(c: &crate::skills::preview::Contents) -> Vec<(String, Option<Color32>)> {
+    let mut out = vec![(
+        crate::trf!(
+            "{} fichier(s) · {}",
+            "{} file(s) · {}",
+            c.files.len(),
+            size_label(c.bytes)
+        ),
+        None,
+    )];
+    out.push(if c.runs_nothing() {
+        (crate::tr!("ne lance rien", "runs nothing").to_string(), None)
+    } else {
+        (
+            crate::tr!("peut exécuter des commandes", "can run commands").to_string(),
+            Some(super::style::ORANGE),
+        )
+    });
+    out
+}
+
+/// The detail of a skill to check before it is added, opened on a click: its files, what it
+/// can run and what the scan found.
+fn preview_details(
+    ui: &mut egui::Ui,
+    c: &crate::skills::preview::Contents,
+    scan: Option<&crate::skills::scan::Report>,
+    t: &Tone,
+) {
+    let small = |text: String, color: Color32| {
+        egui::Label::new(RichText::new(text).size(super::style::SMALL).color(color)).wrap()
+    };
+    let head = |ui: &mut egui::Ui, text: String, color: Color32| {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(text)
+                .font(semibold(super::style::SMALL))
+                .color(color),
+        );
+    };
+    egui::Frame::new()
+        .fill(t.hover)
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // Rows as tall as their text: a skill may hold dozens of files.
+            ui.spacing_mut().interact_size.y = 0.0;
+            head(ui, crate::tr!("Fichiers", "Files").into(), t.secondary);
+            for f in &c.files {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&f.path)
+                            .font(FontId::monospace(super::style::SMALL))
+                            .color(t.text),
+                    );
+                    ui.label(
+                        RichText::new(size_label(f.bytes))
+                            .size(super::style::SMALL)
+                            .color(t.tertiary),
+                    );
+                    if let Some(tag) = file_tag(f) {
+                        ui.label(
+                            RichText::new(tag)
+                                .size(super::style::SMALL)
+                                .color(super::style::ORANGE),
+                        );
+                    }
+                });
+            }
+            if c.runs_nothing() {
+                ui.add_space(4.0);
+                ui.add(small(
+                    crate::tr!(
+                        "Ne lance rien : des instructions seulement, sans script ni commande.",
+                        "Runs nothing: instructions only, no script nor command."
+                    )
+                    .into(),
+                    t.secondary,
+                ));
+            } else {
+                head(
+                    ui,
+                    crate::tr!("Ce qu'il peut exécuter", "What it can run").into(),
+                    super::style::ORANGE,
+                );
+                for (title, what) in skill_runs(c) {
+                    ui.add(small(format!("• {title} : {what}"), t.secondary));
+                }
+            }
+            if let Some(r) = scan {
+                head(
+                    ui,
+                    crate::trf!(
+                        "Vérification de sécurité : {}",
+                        "Security check: {}",
+                        r.summary()
+                    ),
+                    scan_color(r),
+                );
+                for (danger, line) in scan_lines(r, 8) {
+                    let color = if danger { super::style::RED } else { t.secondary };
+                    ui.add(small(line, color));
+                }
+            }
+        });
 }
 
 /// At the right of a skill of Orchestra: for which AIs it is switched on, for all projects
@@ -700,14 +942,18 @@ fn added_skill_status(
         .collect::<Vec<_>>()
         .join("\n");
     ui.label(
-        RichText::new(crate::trf!("scan : {}", "scan: {}", r.summary()))
-            .size(super::style::SMALL)
-            .color(scan_color(r)),
+        RichText::new(crate::trf!(
+            "vérification de sécurité : {}",
+            "security check: {}",
+            r.summary()
+        ))
+        .size(super::style::SMALL)
+        .color(scan_color(r)),
     )
     .on_hover_text(if lines.is_empty() {
         crate::tr!(
-            "Le scan de sécurité n'a rien trouvé de suspect dans ses fichiers.",
-            "The security scan found nothing suspicious in its files."
+            "La vérification de sécurité n'a rien trouvé de suspect dans ses fichiers.",
+            "The security check found nothing suspicious in its files."
         )
         .to_string()
     } else {
@@ -784,13 +1030,13 @@ fn skills_added_note(added: &[crate::skills::github::Added]) -> String {
     let (repo, commit) = (&first.fetched.repo, first.fetched.short_commit());
     if added.len() == 1 {
         crate::trf!(
-            "{names} ajouté depuis {repo}, au commit {commit}. Il n'est encore lu par aucune IA.",
-            "{names} added from {repo}, at commit {commit}. No AI reads it yet."
+            "{names} ajouté depuis {repo}, version {commit}. Il n'est encore lu par aucune IA.",
+            "{names} added from {repo}, version {commit}. No AI reads it yet."
         )
     } else {
         crate::trf!(
-            "{n} skills ajoutés depuis {repo}, au commit {commit} : {names}. Ils ne sont encore lus par aucune IA.",
-            "{n} skills added from {repo}, at commit {commit}: {names}. No AI reads them yet.",
+            "{n} skills ajoutés depuis {repo}, version {commit} : {names}. Ils ne sont encore lus par aucune IA.",
+            "{n} skills added from {repo}, version {commit}: {names}. No AI reads them yet.",
             n = added.len()
         )
     }
@@ -822,8 +1068,8 @@ fn skills_added_carried_note(
                 " « {name} » replaces a switched-on copy: it stays switched on."
             )),
             (true, false) => note.push_str(&crate::trf!(
-                " « {name} » remplace une copie activée, mais l'activation n'a pas pu passer à la nouvelle copie (un danger trouvé par le scan, ou un autre skill de ce nom) : il est désactivé, activez-le de nouveau.",
-                " « {name} » replaces a switched-on copy, but the switch couldn't go to the new one (a danger found by the scan, or another skill of that name): it is switched off, switch it on again."
+                " « {name} » remplace une copie activée, mais l'activation n'a pas pu passer à la nouvelle copie (un danger trouvé par la vérification de sécurité, ou un autre skill de ce nom) : il est désactivé, activez-le de nouveau.",
+                " « {name} » replaces a switched-on copy, but the switch couldn't go to the new one (a danger found by the security check, or another skill of that name): it is switched off, switch it on again."
             )),
             _ => {}
         }
@@ -845,8 +1091,8 @@ fn skills_updated_note(
         let old = before.get(i).and_then(|o| o.as_ref());
         parts.push(match old {
             Some(o) if !f.is_local() && o.commit != f.commit => crate::trf!(
-                "« {name} » est mis à jour : commit {} → {}.",
-                "« {name} » is updated: commit {} → {}.",
+                "« {name} » est mis à jour : version {} → {}.",
+                "« {name} » is updated: version {} → {}.",
                 o.short_commit(),
                 f.short_commit()
             ),
@@ -867,8 +1113,8 @@ fn skills_updated_note(
             ),
             Some((true, false)) => parts.push(
                 crate::tr!(
-                    "Il était activé, mais l'activation n'a pas pu passer à la nouvelle version (un danger trouvé par le scan, ou un autre skill de ce nom) : il est désactivé, activez-le de nouveau après l'avoir vérifié.",
-                    "It was switched on, but the switch couldn't go to the new version (a danger found by the scan, or another skill of that name): it is switched off, switch it on again once checked."
+                    "Il était activé, mais l'activation n'a pas pu passer à la nouvelle version (un danger trouvé par la vérification de sécurité, ou un autre skill de ce nom) : il est désactivé, activez-le de nouveau après l'avoir vérifié.",
+                    "It was switched on, but the switch couldn't go to the new version (a danger found by the security check, or another skill of that name): it is switched off, switch it on again once checked."
                 )
                 .to_string(),
             ),
@@ -891,7 +1137,12 @@ fn skill_fetched_where(a: &crate::skills::github::Added) -> String {
         };
         return crate::trf!("copie de {path}", "copy of {path}");
     }
-    format!("{} @ {}", a.fetched.repo, a.fetched.short_commit())
+    crate::trf!(
+        "{}, version {}",
+        "{}, version {}",
+        a.fetched.repo,
+        a.fetched.short_commit()
+    )
 }
 
 /// Whether a skill of Orchestra is switched on, and for which AIs, from where it stands in
@@ -951,8 +1202,8 @@ fn danger_confirmation(
             ui.add(
                 egui::Label::new(
                     RichText::new(crate::trf!(
-                        "Le scan de sécurité a trouvé {} dans « {name} ». Une fois activé, Claude Code, Codex, Copilot et Gemini peuvent suivre ses instructions et lancer ce qu'il contient. Ne l'activez que si vous avez vérifié ces points :",
-                        "The security scan found {} in « {name} ». Once switched on, Claude Code, Codex, Copilot and Gemini can follow its instructions and run what it holds. Only switch it on if you checked these points:",
+                        "La vérification de sécurité a trouvé {} dans « {name} ». Une fois activé, Claude Code, Codex, Copilot et Gemini peuvent suivre ses instructions et lancer ce qu'il contient. Ne l'activez que si vous avez vérifié ces points :",
+                        "The security check found {} in « {name} ». Once switched on, Claude Code, Codex, Copilot and Gemini can follow its instructions and run what it holds. Only switch it on if you checked these points:",
                         r.summary()
                     ))
                     .size(super::style::SMALL)
@@ -971,28 +1222,77 @@ fn danger_confirmation(
                 );
             }
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                yes = button(
-                    ui,
-                    crate::tr!("Activer quand même", "Switch on anyway"),
-                    t,
-                    l,
-                )
-                .clicked();
-                no = cancel_button(ui, t, l);
-            });
+            (yes, no) = risky_buttons(ui, crate::tr!("Activer quand même", "Switch on anyway"), t, l);
         });
     (yes, no)
 }
 
-/// Under a skill of Orchestra: « Utilisable en session autonome », ticked once validated
-/// (`skills::autonomous`) or while its confirmation is open (`asking`), and where it stands.
-/// A skill whose scan found a danger can't be ticked. Gives the box's new state when clicked.
+/// A tool rule a skill allows (`allowed-tools`, as Claude Code writes it), in words:
+/// « Bash(python3 scripts/x.py:*) » → « lancer python3 scripts/x.py … »; None: a rule these
+/// words don't know, shown as it is.
+fn tool_rule_words(rule: &str) -> Option<String> {
+    let r = rule.trim();
+    let name = r.split('(').next().unwrap_or("").trim();
+    let inner = r
+        .strip_prefix(name)
+        .and_then(|x| x.trim_start().strip_prefix('('))
+        .and_then(|x| x.strip_suffix(')'))
+        .map(str::trim)
+        .filter(|i| !i.is_empty() && *i != "*" && *i != ":*");
+    let what = match (name, inner) {
+        ("Bash" | "PowerShell", None) => {
+            crate::tr!("lancer n'importe quelle commande", "run any command").to_string()
+        }
+        ("Bash" | "PowerShell", Some(i)) => match i.strip_suffix(":*").or(i.strip_suffix(" *")) {
+            Some(start) => crate::trf!(
+                "lancer « {} … »",
+                "run « {} … »",
+                start.trim()
+            ),
+            None => crate::trf!("lancer « {i} »", "run « {i} »"),
+        },
+        ("Read", None) => crate::tr!("lire des fichiers", "read files").to_string(),
+        ("Read", Some(i)) => crate::trf!("lire {i}", "read {i}"),
+        ("Write" | "Edit" | "MultiEdit", None) => {
+            crate::tr!("modifier des fichiers", "change files").to_string()
+        }
+        ("Write" | "Edit" | "MultiEdit", Some(i)) => crate::trf!("modifier {i}", "change {i}"),
+        ("Glob" | "Grep", _) => {
+            crate::tr!("chercher dans les fichiers", "search the files").to_string()
+        }
+        ("WebFetch", _) => crate::tr!("lire des pages web", "read web pages").to_string(),
+        ("WebSearch", _) => crate::tr!("chercher sur le web", "search the web").to_string(),
+        _ => return None,
+    };
+    Some(what)
+}
+
+/// Under a confirmation of what passes over a danger or can't be undone: « Annuler » first,
+/// focused for the keyboard when nothing else is, then `label` in red. Gives (confirmed,
+/// cancelled).
+fn risky_buttons(ui: &mut egui::Ui, label: &str, t: &Tone, l: &Look) -> (bool, bool) {
+    ui.horizontal(|ui| {
+        let cancel = crate::tr!("Annuler", "Cancel");
+        let r = button(ui, cancel, t, l);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, cancel));
+        if ui.memory(|m| m.focused().is_none()) {
+            r.request_focus();
+        }
+        let no = r.clicked();
+        let yes = super::settings::danger_button(ui, label, t).clicked();
+        (yes, no)
+    })
+    .inner
+}
+
+/// Under a skill of Orchestra: « Utilisable en session autonome », ticked only once validated
+/// (`skills::autonomous`) — not while its confirmation is open — and where it stands. A skill
+/// whose security check found a danger can't be ticked, and says so next to the box. Gives the
+/// box's new state when clicked.
 fn autonomous_toggle(
     ui: &mut egui::Ui,
     a: &crate::skills::github::Added,
     busy: bool,
-    asking: bool,
     t: &Tone,
 ) -> Option<bool> {
     use crate::skills::autonomous;
@@ -1002,7 +1302,7 @@ fn autonomous_toggle(
         .scan
         .as_ref()
         .is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger);
-    let mut ticked = validated || asking;
+    let mut ticked = validated;
     let mut out = None;
     ui.horizontal(|ui| {
         let label = RichText::new(crate::tr!(
@@ -1014,13 +1314,13 @@ fn autonomous_toggle(
         let r = ui.add_enabled(!busy && (!danger || validated), egui::Checkbox::new(&mut ticked, label));
         let r = if danger {
             r.on_disabled_hover_text(crate::tr!(
-                "Le scan de sécurité a trouvé un danger dans ce skill : il ne peut pas servir dans les sessions autonomes, où personne ne surveille.",
-                "The security scan found a danger in this skill: it can't be used in autonomous sessions, where nobody watches."
+                "La vérification de sécurité a trouvé un danger dans ce skill : il ne peut pas servir dans les sessions autonomes, où personne ne surveille.",
+                "The security check found a danger in this skill: it can't be used in autonomous sessions, where nobody watches."
             ))
         } else {
             r.on_hover_text(crate::tr!(
-                "Les sessions autonomes d'Orchestra ne chargent aucun skill, sauf ceux cochés ici, un par un. Avant de cocher, Orchestra montre ses outils et ce qu'il peut exécuter.",
-                "Orchestra's autonomous sessions load no skill, except those ticked here, one by one. Before ticking, Orchestra shows its tools and what it can run."
+                "Les sessions autonomes d'Orchestra ne chargent aucun skill, sauf ceux validés ici, un par un. Avant de valider, Orchestra montre ses outils et ce qu'il peut exécuter.",
+                "Orchestra's autonomous sessions load no skill, except those validated here, one by one. Before validating, Orchestra shows its tools and what it can run."
             ))
         };
         if r.changed() {
@@ -1028,9 +1328,18 @@ fn autonomous_toggle(
         }
         let small =
             |text: &str, color: Color32| RichText::new(text).size(super::style::SMALL).color(color);
-        if validated {
+        if danger && !validated {
+            // The box is greyed: why, in words, not only on hover.
             ui.label(small(
-                crate::tr!("chargé avec use_skill", "loaded with use_skill"),
+                crate::tr!(
+                    "bloqué : la vérification de sécurité a trouvé un danger",
+                    "blocked: the security check found a danger"
+                ),
+                t.secondary,
+            ));
+        } else if validated {
+            ui.label(small(
+                crate::tr!("proposé aux sessions autonomes", "offered to autonomous sessions"),
                 super::style::GREEN,
             ));
         } else if autonomous::lapsed_as_listed(&a.fetched) {
@@ -1071,8 +1380,8 @@ fn autonomous_confirmation(
             text(
                 ui,
                 crate::trf!(
-                    "Rendre « {name} » utilisable dans les sessions autonomes ? Elles tournent sans personne pour surveiller : une fois validé, ce skill leur est proposé (outil use_skill d'Orchestra) et elles peuvent suivre ses instructions. Seule cette version est validée.",
-                    "Make « {name} » usable in autonomous sessions? They run with nobody watching: once validated, this skill is offered to them (Orchestra's use_skill tool) and they can follow its instructions. Only this version is validated."
+                    "Rendre « {name} » utilisable dans les sessions autonomes ? Elles tournent sans personne pour surveiller : une fois validé, ce skill leur est proposé et elles peuvent suivre ses instructions. Seule cette version est validée.",
+                    "Make « {name} » usable in autonomous sessions? They run with nobody watching: once validated, this skill is offered to them and they can follow its instructions. Only this version is validated."
                 ),
                 t.text,
             );
@@ -1091,22 +1400,33 @@ fn autonomous_confirmation(
                 text(
                     ui,
                     crate::tr!(
-                        "Outils qu'il autorise sans demander, ajoutés aux sessions prudentes de Claude Code (les commandes qu'Orchestra refuse, comme git push, restent refusées) :",
-                        "Tools it allows without asking, added to Claude Code's prudent sessions (the commands Orchestra refuses, such as git push, stay refused):"
+                        "Ce qu'il permet de faire sans demander dans les sessions autonomes de Claude Code (les commandes qu'Orchestra refuse, comme git push, restent refusées) :",
+                        "What it lets Claude Code's autonomous sessions do without asking (the commands Orchestra refuses, such as git push, stay refused):"
                     )
                     .to_string(),
                     t.secondary,
                 );
                 for tool in c.allowed_tools.iter().take(20) {
-                    if crate::skills::autonomous::wide(tool) {
-                        text(
-                            ui,
-                            crate::trf!("• {tool} — n'importe quelle commande", "• {tool} — any command"),
-                            super::style::RED,
-                        );
-                    } else {
-                        text(ui, format!("• {tool}"), t.text);
-                    }
+                    // In words, the rule as the AI reads it after, fainter.
+                    ui.horizontal_wrapped(|ui| {
+                        // Rows as tall as their text, like the sentences around them.
+                        ui.spacing_mut().interact_size.y = 0.0;
+                        let wide = crate::skills::autonomous::wide(tool);
+                        let words = tool_rule_words(tool);
+                        let color = if wide { super::style::RED } else { t.text };
+                        let small = |s: String, c: Color32| {
+                            RichText::new(s).size(super::style::SMALL).color(c)
+                        };
+                        match words {
+                            Some(w) => {
+                                ui.label(small(format!("• {w}"), color));
+                                ui.label(small(tool.clone(), t.tertiary));
+                            }
+                            None => {
+                                ui.label(small(format!("• {tool}"), color));
+                            }
+                        }
+                    });
                 }
                 if c.allowed_tools.len() > 20 {
                     let n = c.allowed_tools.len() - 20;
@@ -1135,7 +1455,7 @@ fn autonomous_confirmation(
             }
             if c.hooks {
                 runs.push((
-                    crate::tr!("Hooks", "Hooks"),
+                    crate::tr!("Déclencheurs (hooks)", "Triggers (hooks)"),
                     crate::tr!(
                         "pas installés dans les sessions autonomes",
                         "not installed in autonomous sessions"
@@ -1174,7 +1494,7 @@ fn removal_confirmation(
     let (mut yes, mut no) = (false, false);
     ui.add_space(4.0);
     egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0, l.border))
+        .stroke(egui::Stroke::new(1.0, super::style::RED.gamma_multiply(0.45)))
         .corner_radius(8.0)
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
@@ -1188,16 +1508,12 @@ fn removal_confirmation(
                 .wrap(),
             );
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                yes = button(
-                    ui,
-                    &crate::trf!("Retirer « {name} »", "Remove « {name} »"),
-                    t,
-                    l,
-                )
-                .clicked();
-                no = cancel_button(ui, t, l);
-            });
+            (yes, no) = risky_buttons(
+                ui,
+                &crate::trf!("Retirer « {name} »", "Remove « {name} »"),
+                t,
+                l,
+            );
         });
     (yes, no)
 }
@@ -1235,9 +1551,10 @@ fn switch_menu(
         .show(|ui| {
             const W: f32 = 300.0;
             ui.set_width(W);
-            let all = crate::tr!("Tous les projets", "All projects");
+            // Each row says what a click does: a row already ticked switches off.
             let on = any_on(spots);
-            if menu_row(ui, all, "", all, on, W, t).clicked() {
+            let all = switch_menu_label(None, on);
+            if menu_row(ui, &all, "", &all, on, W, t).clicked() {
                 chosen = Some((None, !on));
                 ui.close();
             }
@@ -1262,8 +1579,13 @@ fn switch_menu(
                 .show(ui, |ui| {
                     for (id, title, s) in projects {
                         let on = any_on(s);
-                        let name = format!("{} « {title} »", crate::tr!("Projet", "Project"));
-                        if menu_row(ui, title, "", &name, on, W, t).clicked() {
+                        let name = switch_menu_label(Some(title), on);
+                        let detail = if on {
+                            crate::tr!("désactiver", "switch off")
+                        } else {
+                            crate::tr!("activer", "switch on")
+                        };
+                        if menu_row(ui, title, detail, &name, on, W, t).clicked() {
                             chosen = Some((Some(id.clone()), !on));
                             ui.close();
                         }
@@ -1271,6 +1593,25 @@ fn switch_menu(
                 });
         });
     chosen
+}
+
+/// What a row of the menu « Pour un projet ▾ » does for all projects (`project` None) or for
+/// the project titled `project`, the skill being switched on there (`on`) or not.
+fn switch_menu_label(project: Option<&str>, on: bool) -> String {
+    match (project, on) {
+        (None, false) => crate::tr!("Activer pour tous les projets", "Switch on for all projects").into(),
+        (None, true) => {
+            crate::tr!("Désactiver pour tous les projets", "Switch off for all projects").into()
+        }
+        (Some(title), false) => crate::trf!(
+            "Activer pour le projet « {title} »",
+            "Switch on for the project « {title} »"
+        ),
+        (Some(title), true) => crate::trf!(
+            "Désactiver pour le projet « {title} »",
+            "Switch off for the project « {title} »"
+        ),
+    }
 }
 
 /// Once a skill is switched off for all projects (`project` None) or for the project titled
@@ -1333,16 +1674,16 @@ fn refused_note(name: &str, why: &crate::skills::link::Refused) -> String {
     use crate::skills::link::Refused;
     match why {
         Refused::NotScanned => crate::trf!(
-            "« {name} » n'a pas encore été scanné avec les règles actuelles. Le scan est refait dans un instant : vérifiez-le, puis activez-le.",
-            "« {name} » hasn't been scanned with the current rules yet. The scan runs again in a moment: check it, then switch it on."
+            "« {name} » n'a pas encore passé la vérification de sécurité actuelle. Elle est refaite dans un instant : lisez son résultat, puis activez-le.",
+            "« {name} » hasn't gone through the current security check yet. It runs again in a moment: read its result, then switch it on."
         ),
         Refused::Changed => crate::trf!(
-            "Les fichiers de « {name} » ont changé depuis son scan. Le scan est refait dans un instant : vérifiez-le, puis activez-le.",
-            "The files of « {name} » changed since its scan. The scan runs again in a moment: check it, then switch it on."
+            "Les fichiers de « {name} » ont changé depuis sa vérification de sécurité. Elle est refaite dans un instant : lisez son résultat, puis activez-le.",
+            "The files of « {name} » changed since its security check. It runs again in a moment: read its result, then switch it on."
         ),
         Refused::Danger => crate::trf!(
-            "Le scan a trouvé un danger dans « {name} » : confirmez avant de l'activer.",
-            "The scan found a danger in « {name} »: confirm before switching it on."
+            "La vérification de sécurité a trouvé un danger dans « {name} » : confirmez avant de l'activer.",
+            "The security check found a danger in « {name} »: confirm before switching it on."
         ),
         Refused::Nowhere(e) if e.is_empty() => crate::trf!(
             "« {name} » n'est activé pour aucune IA : chacune a déjà un autre skill de ce nom.",
@@ -1508,70 +1849,168 @@ fn cut_chars(text: &str, max: usize) -> String {
 // ---------------------------------------------------------------- the section
 
 impl NotesApp {
-    /// Opens Settings › AI, scrolled down to the packs of skills.
+    /// Opens Settings › Skills, scrolled down to the packs of skills, unfolded.
     pub(super) fn show_skill_packs(&mut self) {
         self.skill_add.reveal_packs = true;
-        self.open_settings(SettingsTab::Ai);
+        self.open_settings(SettingsTab::Skills);
     }
 
-    /// Settings › AI › Skills: the skills of this computer, those of all projects first, then
-    /// each project's, with the AIs that read them. Read again every few seconds while shown.
+    /// Opens Settings › Skills.
+    pub(super) fn show_skills(&mut self) {
+        self.open_settings(SettingsTab::Skills);
+    }
+
+    /// The projects with a folder set (on this computer or not).
+    fn project_folders(&self) -> Vec<crate::skills::ProjectFolder> {
+        self.ws
+            .projects()
+            .into_iter()
+            .filter_map(|p| {
+                let folder = p.project.as_ref()?.folder.trim();
+                (!folder.is_empty()).then(|| crate::skills::ProjectFolder {
+                    id: p.id.clone(),
+                    title: p.title.clone(),
+                    folder: crate::data_folder::expand(folder),
+                })
+            })
+            .collect()
+    }
+
+    /// Reads again the skills of Orchestra and where each stands, for all projects and in
+    /// each of `projects` whose folder is on this computer.
+    fn read_added_skills(&mut self, projects: Vec<crate::skills::ProjectFolder>) {
+        // A skill is switched on only in a project whose folder is on this computer.
+        self.skill_add.projects = projects.into_iter().filter(|p| p.folder.is_dir()).collect();
+        let store = crate::skills::github::store_dir();
+        self.skill_add.added = crate::skills::github::added(&store);
+        self.skill_add.refresh_spots(&store);
+    }
+
+    /// The skills of Orchestra for the « … › Skills » menu of the project `page_id`, read again
+    /// when they are older than a few seconds or were read for another project.
+    pub(super) fn project_skills(&mut self, page_id: &str) -> ProjectSkills {
+        if let Some((id, at, got)) = &self.skill_add.for_project
+            && id == page_id
+            && at.elapsed() < Duration::from_secs(SKILLS_REFRESH_SECS)
+        {
+            return got.clone();
+        }
+        let projects = self.project_folders();
+        self.read_added_skills(projects);
+        let got = project_skill_list(&self.skill_add, page_id);
+        self.skill_add.for_project = Some((page_id.to_string(), Instant::now(), got.clone()));
+        got
+    }
+
+    /// The skills of Orchestra as last read for a project's menu, if they were for `page_id`.
+    pub(super) fn project_skills_seen(&self, page_id: &str) -> Option<ProjectSkills> {
+        self.skill_add
+            .for_project
+            .as_ref()
+            .filter(|(id, _, _)| id == page_id)
+            .map(|(_, _, got)| got.clone())
+    }
+
+    /// « … › Skills » on a project's page: switches the skill of Orchestra in `dir` on (`on`)
+    /// or off for the project `page_id` only, then says what it gave. A danger found by its
+    /// scan is confirmed in Settings › AI › Skills, opened on it.
+    pub(super) fn switch_project_skill(&mut self, page_id: &str, dir: &std::path::Path, on: bool) {
+        // Read now: the skill or the project's folder may have changed since the menu showed.
+        let projects = self.project_folders();
+        self.read_added_skills(projects);
+        self.skill_add.for_project = None;
+        let Some(i) = self.skill_add.added.iter().position(|a| a.dir == dir) else {
+            self.fail(crate::tr!(
+                "Ce skill n'est plus dans Orchestra.",
+                "This skill is no longer in Orchestra."
+            ));
+            return;
+        };
+        if !self.skill_add.projects.iter().any(|p| p.id == page_id) {
+            self.fail(crate::tr!(
+                "Le dossier de ce projet n'est pas sur cet ordinateur : un skill ne peut pas y être activé.",
+                "This project's folder isn't on this computer: a skill can't be switched on in it."
+            ));
+            return;
+        }
+        self.skill_add.switch_note = None;
+        self.switch_skill(i, Some(page_id.to_string()), on, false);
+        if self.skill_add.confirm.as_ref().is_some_and(|c| c.0 == dir) {
+            // Its confirmation shows under its line in the settings, scrolled to.
+            self.skill_add.reveal_confirm = true;
+            self.open_settings(SettingsTab::Skills);
+            return;
+        }
+        match self.skill_add.switch_note.take() {
+            Some((_, true, sentence)) => self.ack(sentence),
+            Some((_, false, sentence)) => self.fail(sentence),
+            None => {}
+        }
+    }
+
+    /// Settings › Skills: « Vos skills », one list — those of Orchestra first, then those the
+    /// AIs read from their own folders, for all projects then each project's — with « Ajouter
+    /// un skill… » at its title, then the suggested packs. Read again every few seconds while
+    /// shown.
     pub(super) fn skills_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        section(ui, "Skills", t, l);
+        super::settings::page_title(
+            ui,
+            "Skills",
+            crate::tr!(
+                "Des instructions, et parfois des scripts, qui apprennent à vos IA une tâche précise",
+                "Instructions, and sometimes scripts, that teach your AIs a precise task"
+            ),
+            t,
+        );
         let stale = self
             .skills_seen
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(SKILLS_REFRESH_SECS));
         if stale {
-            let projects: Vec<crate::skills::ProjectFolder> = self
-                .ws
-                .projects()
-                .into_iter()
-                .filter_map(|p| {
-                    let folder = p.project.as_ref()?.folder.trim();
-                    (!folder.is_empty()).then(|| crate::skills::ProjectFolder {
-                        id: p.id.clone(),
-                        title: p.title.clone(),
-                        folder: crate::data_folder::expand(folder),
-                    })
-                })
-                .collect();
+            let projects = self.project_folders();
             self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
-            // A skill is switched on only in a project whose folder is on this computer.
-            self.skill_add.projects = projects.into_iter().filter(|p| p.folder.is_dir()).collect();
-            let store = crate::skills::github::store_dir();
-            self.skill_add.added = crate::skills::github::added(&store);
-            self.skill_add.refresh_spots(&store);
+            self.read_added_skills(projects);
             ui.ctx()
                 .request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));
         }
-        ui.add(
-            egui::Label::new(
-                RichText::new(crate::tr!(
-                    "Un skill donne à une IA des instructions, et parfois des scripts, pour une tâche précise. Orchestra lit les dossiers de skills de Claude Code, Codex, Copilot et Gemini sur cet ordinateur, et ceux des dossiers de vos projets.",
-                    "A skill gives an AI instructions, and sometimes scripts, for a precise task. Orchestra reads the skill folders of Claude Code, Codex, Copilot and Gemini on this computer, and those in your projects' folders."
-                ))
-                .size(super::style::SMALL)
-                .color(t.secondary),
-            )
-            .wrap(),
-        );
         self.skill_received(ui.ctx());
-        ui.add_space(8.0);
+        let skills = self
+            .skills_seen
+            .as_ref()
+            .map(|(_, s)| s.clone())
+            .unwrap_or_default();
+        let total = self.skill_add.added.len() + skills.len();
+        // « Vos skills (n) », and at its right the one way to add one.
         let free = !self.skill_add.busy || self.skill_add.from.in_window();
-        let r = ui.add_enabled_ui(free, |ui| {
-            button(ui, crate::tr!("Ajouter un skill…", "Add a skill…"), t, l)
+        let mut add = false;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{} ({total})", crate::tr!("Vos skills", "Your skills")))
+                    .font(semibold(super::style::HEADING))
+                    .color(t.text),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = ui.add_enabled_ui(free, |ui| {
+                    button(ui, crate::tr!("Ajouter un skill…", "Add a skill…"), t, l)
+                });
+                add = r
+                    .inner
+                    .on_hover_text(crate::tr!(
+                        "Depuis le catalogue, une adresse GitHub ou un dossier de cet ordinateur.",
+                        "From the catalog, a GitHub address or a folder of this computer."
+                    ))
+                    .clicked()
+                    && free;
+            });
         });
-        if r.inner
-            .on_hover_text(crate::tr!(
-                "Depuis le catalogue, une adresse GitHub ou un dossier de cet ordinateur.",
-                "From the catalog, a GitHub address or a folder of this computer."
-            ))
-            .clicked()
-            && free
-        {
+        if add {
             self.skill_add.adding = true;
         }
+        ui.add_space(6.0);
+        let w = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
+        ui.painter()
+            .hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, l.border));
         // Once the window is closed: what the addition gave, or its skills to add.
         if !self.skill_add.adding && self.skill_add.from.in_window() {
             let from = self.skill_add.from.clone();
@@ -1582,12 +2021,7 @@ impl NotesApp {
         // uses; none when they aren't read (`ORCHESTRA_NO_SESSIONS`).
         let sessions = self.watcher.as_ref().map(|w| w.sessions());
         self.skills_of_orchestra(ui, t, l, sessions.as_deref().map(Vec::as_slice));
-        let skills = self
-            .skills_seen
-            .as_ref()
-            .map(|(_, s)| s.clone())
-            .unwrap_or_default();
-        if skills.is_empty() {
+        if total == 0 {
             ui.add_space(8.0);
             ui.label(
                 RichText::new(crate::tr!(
@@ -1597,18 +2031,20 @@ impl NotesApp {
                 .size(super::style::BODY)
                 .color(t.tertiary),
             );
+            self.skill_packs(ui, t, l);
             return;
         }
-        for (key, title, group) in skill_groups(&skills) {
-            ui.add_space(14.0);
-            ui.label(
-                RichText::new(format!("{title} ({})", group.len()))
-                    .font(semibold(super::style::SMALL))
-                    .color(t.secondary),
-            );
-            let all = self.skills_all.contains(&key);
-            let shown = if all { group.len() } else { group.len().min(SKILLS_SHOWN) };
-            for s in &group[..shown] {
+        // The skills the AIs read from their own folders, under Orchestra's, on the same
+        // lines: the switch greyed, and who manages them (and for which project) at its left.
+        let all_key = String::from("ai");
+        let all = self.skills_all.contains(&all_key);
+        let shown = if all {
+            skills.len()
+        } else {
+            skills.len().min(SKILLS_SHOWN)
+        };
+        {
+            for s in &skills[..shown] {
                 let desc = cut_chars(&s.description, 180);
                 // A project's skill: only that project's sessions.
                 let within = match &s.scope {
@@ -1653,7 +2089,7 @@ impl NotesApp {
                     );
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(crate::trf!("géré par {agents}", "managed by {agents}"))
+                        RichText::new(managed_by(s))
                             .size(super::style::SMALL)
                             .color(t.tertiary),
                     );
@@ -1689,22 +2125,22 @@ impl NotesApp {
                     });
                 }
             }
-            if group.len() > shown {
-                let more = format!(
-                    "{} ({})",
-                    crate::tr!("Afficher tout", "Show all"),
-                    group.len()
-                );
-                if super::projects::quiet_link(ui, &more, t).clicked() {
-                    self.skills_all.insert(key);
-                }
-            } else if all && group.len() > SKILLS_SHOWN {
-                if super::projects::quiet_link(ui, crate::tr!("Réduire", "Show less"), t).clicked()
-                {
-                    self.skills_all.remove(&key);
-                }
+        }
+        if skills.len() > shown {
+            let more = format!(
+                "{} ({})",
+                crate::tr!("Afficher tout", "Show all"),
+                total
+            );
+            if super::projects::quiet_link(ui, &more, t).clicked() {
+                self.skills_all.insert(all_key);
+            }
+        } else if all && skills.len() > SKILLS_SHOWN {
+            if super::projects::quiet_link(ui, crate::tr!("Réduire", "Show less"), t).clicked() {
+                self.skills_all.remove(&all_key);
             }
         }
+        self.skill_packs(ui, t, l);
     }
 
     /// What the addition running off the UI thread gave, if it is done; and the folder chosen
@@ -1712,16 +2148,10 @@ impl NotesApp {
     fn skill_received(&mut self, ctx: &egui::Context) {
         if let Some(result) = self.skill_add.done.lock_or_recover().take() {
             self.skill_add.busy = false;
-            self.skill_add.files_open.clear();
+            self.skill_add.details_open.clear();
             self.skill_add.pending_all = false;
             match result {
-                Ok(pending) => {
-                    // One skill: its files are listed at once.
-                    if pending.skills.len() == 1 {
-                        self.skill_add.files_open.insert(0);
-                    }
-                    self.skill_add.pending = Some(pending);
-                }
+                Ok(pending) => self.skill_add.pending = Some(pending),
                 Err(e) => self.skill_add.note = Some((false, e)),
             }
         }
@@ -1833,8 +2263,8 @@ impl NotesApp {
             ui,
             crate::tr!("Adresse GitHub", "GitHub address"),
             crate::tr!(
-                "L'adresse d'un dépôt, d'un dossier ou d'un SKILL.md. Sans commit dans l'adresse, Orchestra prend le dernier de la branche principale.",
-                "The address of a repository, a folder or a SKILL.md. Without a commit in the address, Orchestra takes the main branch's latest one."
+                "L'adresse d'un dépôt, d'un dossier ou du fichier d'un skill. Sans version précise dans l'adresse, Orchestra prend la plus récente.",
+                "The address of a repository, a folder or a skill's file. Without a precise version in the address, Orchestra takes the latest one."
             ),
             t,
             |ui| {
@@ -1888,8 +2318,8 @@ impl NotesApp {
             ui,
             crate::tr!("Dossier de cet ordinateur", "Folder of this computer"),
             crate::tr!(
-                "Le dossier d'un skill (avec son SKILL.md), ou un dossier qui en contient plusieurs. Vos modifications du dossier n'arrivent dans la copie d'Orchestra que si vous l'ajoutez de nouveau.",
-                "A skill's folder (with its SKILL.md), or a folder holding several. Your changes to the folder only reach Orchestra's copy if you add it again."
+                "Le dossier d'un skill, ou un dossier qui en contient plusieurs. Vos modifications du dossier n'arrivent dans la copie d'Orchestra que si vous l'ajoutez de nouveau.",
+                "A skill's folder, or a folder holding several. Your changes to the folder only reach Orchestra's copy if you add it again."
             ),
             t,
             |ui| {
@@ -1919,8 +2349,8 @@ impl NotesApp {
         self.skill_add_status(ui, t, l, &AddFrom::Folder);
     }
 
-    /// Settings › AI › Skills: the packs, what the last removal gave, then the skills already
-    /// in Orchestra's folder, each with its uses in `sessions` when they are read.
+    /// Settings › AI › Skills: what the last removal gave, then the skills already in
+    /// Orchestra's folder, each with its uses in `sessions` when they are read.
     fn skills_of_orchestra(
         &mut self,
         ui: &mut egui::Ui,
@@ -1928,7 +2358,6 @@ impl NotesApp {
         l: &Look,
         sessions: Option<&[crate::sessions::SessionInfo]>,
     ) {
-        self.skill_packs(ui, t, l);
         if let Some((ok, note)) = &self.skill_add.removed_note {
             ui.add_space(10.0);
             ui.add(
@@ -1953,18 +2382,10 @@ impl NotesApp {
             .checked_at
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(SKILL_UPDATE_SECS));
         let mut check = due && !self.skill_add.checking;
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} ({})",
-                    crate::tr!("Ajoutés à Orchestra", "Added to Orchestra"),
-                    self.skill_add.added.len()
-                ))
-                .font(semibold(super::style::SMALL))
-                .color(t.secondary),
-            );
-            ui.add_space(8.0);
+        // A check that failed is said once, above the list, rather than under each skill.
+        let failed = update_failure_line(self.skill_add.updates.values());
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
             if self.skill_add.checking {
                 ui.add(egui::Spinner::new().size(12.0));
                 ui.label(
@@ -1976,14 +2397,26 @@ impl NotesApp {
                     .color(t.tertiary),
                 );
             } else {
-                let r = super::projects::quiet_link(
-                    ui,
-                    crate::tr!("Rechercher des nouvelles versions", "Look for new versions"),
-                    t,
-                )
-                .on_hover_text(crate::tr!(
-                    "Demande à GitHub le dernier commit du dépôt de chaque skill (sans rien récupérer) et compare les skills copiés d'un dossier avec ce dossier. Fait aussi tout seul toutes les heures quand cette page est ouverte. Rien n'est remplacé sans vous.",
-                    "Asks GitHub for the latest commit of each skill's repository (fetching nothing) and compares the skills copied from a folder with that folder. Also done by itself every hour while this page is open. Nothing is replaced without you."
+                if let Some(failed) = &failed {
+                    let mut why: Vec<&String> =
+                        self.skill_add.updates.values().filter_map(|r| r.as_ref().err()).collect();
+                    why.sort();
+                    why.dedup();
+                    ui.label(
+                        RichText::new(failed)
+                            .size(super::style::SMALL)
+                            .color(super::style::ORANGE),
+                    )
+                    .on_hover_text(why.into_iter().cloned().collect::<Vec<_>>().join("\n"));
+                }
+                let label = if failed.is_some() {
+                    crate::tr!("Réessayer", "Try again")
+                } else {
+                    crate::tr!("Rechercher des nouvelles versions", "Look for new versions")
+                };
+                let r = super::projects::quiet_link(ui, label, t).on_hover_text(crate::tr!(
+                    "Demande à GitHub la dernière version de chaque skill (sans rien récupérer) et compare les skills copiés d'un dossier avec ce dossier. Fait aussi tout seul toutes les heures quand cette page est ouverte. Rien n'est remplacé sans vous.",
+                    "Asks GitHub for the latest version of each skill (fetching nothing) and compares the skills copied from a folder with that folder. Also done by itself every hour while this page is open. Nothing is replaced without you."
                 ));
                 check |= r.clicked();
             }
@@ -2066,6 +2499,10 @@ impl NotesApp {
                     .changed()
                 {
                     switch = Some((i, None, on));
+                }
+                if let Some(r) = &a.fetched.scan {
+                    ui.add_space(8.0);
+                    scan_badge(ui, r);
                 }
                 let small = |text: String, color: Color32| {
                     RichText::new(text).size(super::style::SMALL).color(color)
@@ -2159,14 +2596,9 @@ impl NotesApp {
                             remove_asked = Some(i);
                         }
                     });
-                    // « Utilisable en session autonome »: off by default, its tools shown before.
-                    if let Some(on) = autonomous_toggle(
-                        ui,
-                        a,
-                        busy,
-                        self.skill_add.autonomous_ask.as_ref().is_some_and(|x| x.0 == a.dir),
-                        t,
-                    ) {
+                    // « Utilisable en session autonome »: off by default, its tools shown before,
+                    // ticked only once validated.
+                    if let Some(on) = autonomous_toggle(ui, a, busy, t) {
                         autonomous = Some((i, on));
                     }
                 });
@@ -2181,6 +2613,9 @@ impl NotesApp {
             if self.skill_add.confirm.as_ref().map(|c| &c.0) == Some(&a.dir)
                 && let Some(r) = &a.fetched.scan
             {
+                if std::mem::take(&mut self.skill_add.reveal_confirm) {
+                    ui.scroll_to_cursor(Some(egui::Align::Center));
+                }
                 let (yes, no) = danger_confirmation(ui, &a.fetched.name, r, t, l);
                 confirmed |= yes;
                 cancel |= no;
@@ -2360,8 +2795,8 @@ impl NotesApp {
             Ok(()) if on => (
                 true,
                 crate::trf!(
-                    "« {name} » est utilisable dans les sessions autonomes : elles le chargeront avec use_skill à partir de leur prochain lancement. Une nouvelle version, ou un fichier modifié, devra être validé de nouveau.",
-                    "« {name} » is usable in autonomous sessions: they load it with use_skill from their next start. A new version, or a file changed, will have to be validated again."
+                    "« {name} » est utilisable dans les sessions autonomes : il leur est proposé à partir de leur prochain lancement. Une nouvelle version, ou un fichier modifié, devra être validé de nouveau.",
+                    "« {name} » is usable in autonomous sessions: it is offered to them from their next start. A new version, or a file changed, will have to be validated again."
                 ),
             ),
             Ok(()) => (
@@ -2374,15 +2809,15 @@ impl NotesApp {
             Err(Refused::Danger) => (
                 false,
                 crate::trf!(
-                    "« {name} » ne peut pas servir dans les sessions autonomes : le scan de sécurité y a trouvé un danger.",
-                    "« {name} » can't be used in autonomous sessions: the security scan found a danger in it."
+                    "« {name} » ne peut pas servir dans les sessions autonomes : la vérification de sécurité y a trouvé un danger.",
+                    "« {name} » can't be used in autonomous sessions: the security check found a danger in it."
                 ),
             ),
             Err(Refused::NotScanned | Refused::Changed) => (
                 false,
                 crate::trf!(
-                    "Les fichiers de « {name} » ont changé depuis son scan : il vient d'être scanné de nouveau, vérifiez-le puis cochez encore.",
-                    "The files of « {name} » changed since its scan: it was just scanned again, check it then tick again."
+                    "Les fichiers de « {name} » ont changé depuis sa vérification de sécurité : elle vient d'être refaite, lisez son résultat puis cochez encore.",
+                    "The files of « {name} » changed since its security check: it was just made again, read its result then tick again."
                 ),
             ),
             Err(Refused::Io(e)) => (false, e),
@@ -2486,20 +2921,20 @@ impl NotesApp {
                     crate::tr!("Copie du skill…", "Copying the skill…")
                 } else if matches!(self.skill_add.from, AddFrom::Update(_)) {
                     crate::tr!(
-                        "Récupération et scan de la nouvelle version…",
-                        "Fetching and scanning the new version…"
+                        "Récupération et vérification de la nouvelle version…",
+                        "Fetching and checking the new version…"
                     )
                 } else if let AddFrom::Pack(id) = self.skill_add.from
                     && crate::skills::packs::SELECTION.iter().any(|p| p.id == id)
                 {
                     crate::tr!(
-                        "Récupération et scan depuis GitHub…",
-                        "Fetching and scanning from GitHub…"
+                        "Récupération et vérification depuis GitHub…",
+                        "Fetching and checking from GitHub…"
                     )
                 } else if matches!(self.skill_add.from, AddFrom::Pack(_)) {
                     crate::tr!(
-                        "Récupération et scan des skills du pack…",
-                        "Fetching and scanning the pack's skills…"
+                        "Récupération et vérification des skills du pack…",
+                        "Fetching and checking the pack's skills…"
                     )
                 } else {
                     crate::tr!("Récupération du skill…", "Fetching the skill…")
@@ -2590,6 +3025,9 @@ impl NotesApp {
                                 .color(t.tertiary),
                         )
                         .on_hover_text(s.fetched.url());
+                        if let Some(r) = &s.fetched.scan {
+                            scan_badge(ui, r);
+                        }
                     });
                     if let Some(line) = replaces_line(&s.fetched, &s.replaces) {
                         ui.add(small(line, t.secondary));
@@ -2639,105 +3077,64 @@ impl NotesApp {
                         ui.add(small(s.description.clone(), t.secondary));
                     }
                     let c = &s.contents;
-                    let open = self.skill_add.files_open.contains(&i);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(crate::trf!(
-                                "{} fichier(s) · {}",
-                                "{} file(s) · {}",
-                                c.files.len(),
-                                size_label(c.bytes)
-                            ))
-                            .size(super::style::SMALL)
-                            .color(t.secondary),
-                        );
+                    let open = self.skill_add.details_open.contains(&i);
+                    // One line: its files and whether it runs anything; the files, the
+                    // commands and the findings only in its detail, on a click.
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let parts = preview_digest(c);
+                        for (k, (part, color)) in parts.into_iter().enumerate() {
+                            if k > 0 {
+                                ui.label(
+                                    RichText::new(" · ")
+                                        .size(super::style::SMALL)
+                                        .color(t.secondary),
+                                );
+                            }
+                            ui.label(
+                                RichText::new(part)
+                                    .size(super::style::SMALL)
+                                    .color(color.unwrap_or(t.secondary)),
+                            );
+                        }
+                        ui.add_space(10.0);
                         let link = if open {
-                            crate::tr!("Masquer les fichiers", "Hide the files")
+                            crate::tr!("Masquer le détail", "Hide the detail")
                         } else {
-                            crate::tr!("Voir les fichiers", "Show the files")
+                            crate::tr!("Voir le détail", "Show the detail")
                         };
-                        if super::projects::quiet_link(ui, link, t).clicked() {
+                        if super::projects::quiet_link(ui, link, t)
+                            .on_hover_text(crate::tr!(
+                                "Ses fichiers, ce qu'il peut exécuter et ce que la vérification de sécurité a trouvé.",
+                                "Its files, what it can run and what the security check found."
+                            ))
+                            .clicked()
+                        {
                             toggle = Some(i);
                         }
                     });
                     if open {
-                        for f in &c.files {
-                            ui.horizontal(|ui| {
-                                ui.add_space(12.0);
-                                ui.label(
-                                    RichText::new(&f.path)
-                                        .font(FontId::monospace(super::style::SMALL))
-                                        .color(t.text),
-                                );
-                                ui.label(
-                                    RichText::new(size_label(f.bytes))
-                                        .size(super::style::SMALL)
-                                        .color(t.tertiary),
-                                );
-                                if let Some(tag) = file_tag(f) {
-                                    ui.label(
-                                        RichText::new(tag)
-                                            .size(super::style::SMALL)
-                                            .color(super::style::ORANGE),
-                                    );
-                                }
-                            });
-                        }
+                        preview_details(ui, c, s.fetched.scan.as_ref(), t);
                     }
-                    let runs = skill_runs(c);
-                    if c.runs_nothing() {
+                    // A danger is said under the line, the detail open or not.
+                    if let Some(r) = &s.fetched.scan
+                        && r.verdict() == crate::skills::scan::Verdict::Danger
+                    {
                         ui.add(small(
-                            crate::tr!(
-                                "Ne lance rien : des instructions seulement, sans script ni commande.",
-                                "Runs nothing: instructions only, no script nor command."
-                            )
+                            if updating {
+                                crate::tr!(
+                                    "Vous pouvez le mettre à jour pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
+                                    "You can update it to look at it closely, but it can only be switched on once you confirm."
+                                )
+                            } else {
+                                crate::tr!(
+                                    "Vous pouvez l'ajouter pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
+                                    "You can add it to look at it closely, but it can only be switched on once you confirm."
+                                )
+                            }
                             .into(),
-                            t.secondary,
+                            super::style::RED,
                         ));
-                    } else {
-                        ui.label(
-                            RichText::new(crate::tr!(
-                                "Ce qu'il peut exécuter",
-                                "What it can run"
-                            ))
-                            .font(semibold(super::style::SMALL))
-                            .color(super::style::ORANGE),
-                        );
-                        for (title, what) in runs {
-                            ui.add(small(format!("• {title} : {what}"), t.secondary));
-                        }
-                    }
-                    if let Some(r) = &s.fetched.scan {
-                        ui.label(
-                            RichText::new(crate::trf!(
-                                "Scan de sécurité : {}",
-                                "Security scan: {}",
-                                r.summary()
-                            ))
-                            .font(semibold(super::style::SMALL))
-                            .color(scan_color(r)),
-                        );
-                        for (danger, line) in scan_lines(r, 8) {
-                            let color = if danger { super::style::RED } else { t.secondary };
-                            ui.add(small(line, color));
-                        }
-                        if r.verdict() == crate::skills::scan::Verdict::Danger {
-                            ui.add(small(
-                                if updating {
-                                    crate::tr!(
-                                        "Vous pouvez le mettre à jour pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
-                                        "You can update it to look at it closely, but it can only be switched on once you confirm."
-                                    )
-                                } else {
-                                    crate::tr!(
-                                        "Vous pouvez l'ajouter pour le regarder de près, mais il ne pourra être activé qu'après votre confirmation.",
-                                        "You can add it to look at it closely, but it can only be switched on once you confirm."
-                                    )
-                                }
-                                .into(),
-                                super::style::RED,
-                            ));
-                        }
                     }
                 }
                 if n > shown {
@@ -2749,13 +3146,13 @@ impl NotesApp {
                 ui.add(small(
                     if updating {
                         crate::tr!(
-                            "Le scan lit ses fichiers sans rien exécuter : il repère des signes connus, il ne prouve pas qu'un skill est sûr. La copie d'Orchestra n'est remplacée que si vous cliquez « Mettre à jour ». Si elle est activée, la nouvelle version le reste, sauf si le scan y trouve un danger : il faudra alors la réactiver.",
-                            "The scan reads its files without running anything: it spots known signs, it doesn't prove a skill is safe. Orchestra's copy is only replaced if you click « Update ». If it is switched on, the new version stays switched on, unless the scan finds a danger in it: you'll then have to switch it on again."
+                            "La vérification de sécurité lit ses fichiers sans rien exécuter : elle repère des signes connus, elle ne prouve pas qu'un skill est sûr. La copie d'Orchestra n'est remplacée que si vous cliquez « Mettre à jour ». Si elle est activée, la nouvelle version le reste, sauf si la vérification y trouve un danger : il faudra alors la réactiver.",
+                            "The security check reads its files without running anything: it spots known signs, it doesn't prove a skill is safe. Orchestra's copy is only replaced if you click « Update ». If it is switched on, the new version stays switched on, unless the check finds a danger in it: you'll then have to switch it on again."
                         )
                     } else {
                         crate::tr!(
-                            "Le scan lit ses fichiers sans rien exécuter : il repère des signes connus, il ne prouve pas qu'un skill est sûr. Rien n'est ajouté tant que vous ne cliquez pas « Ajouter ». Une fois ajouté, il n'est encore lu par aucune IA tant qu'il n'est pas activé.",
-                            "The scan reads its files without running anything: it spots known signs, it doesn't prove a skill is safe. Nothing is added until you click « Add ». Once added, no AI reads it until it is switched on."
+                            "La vérification de sécurité lit ses fichiers sans rien exécuter : elle repère des signes connus, elle ne prouve pas qu'un skill est sûr. Rien n'est ajouté tant que vous ne cliquez pas « Ajouter ». Une fois ajouté, il n'est encore lu par aucune IA tant qu'il n'est pas activé.",
+                            "The security check reads its files without running anything: it spots known signs, it doesn't prove a skill is safe. Nothing is added until you click « Add ». Once added, no AI reads it until it is switched on."
                         )
                     }
                     .into(),
@@ -2775,9 +3172,9 @@ impl NotesApp {
                 });
             });
         if let Some(i) = toggle
-            && !self.skill_add.files_open.remove(&i)
+            && !self.skill_add.details_open.remove(&i)
         {
-            self.skill_add.files_open.insert(i);
+            self.skill_add.details_open.insert(i);
         }
         if all {
             self.skill_add.pending_all = true;
@@ -2851,33 +3248,65 @@ impl NotesApp {
         }
     }
 
-    /// Settings › AI › Skills: the packs of skills (`skills::packs`), each with what it brings,
-    /// the template it comes with, its skills (✓: already in Orchestra) and « Voir et
-    /// ajouter… », which fetches those not in Orchestra yet, to be shown and scanned like any
-    /// addition before they are added together.
+    /// Settings › AI › Skills, under the lists: the suggested packs of skills
+    /// (`skills::packs`), folded on one line at first. Unfolded, each with what it brings, the
+    /// template it comes with, its skills (✓: already in Orchestra) and « Voir et ajouter… »,
+    /// which fetches those not in Orchestra yet, to be shown and scanned like any addition
+    /// before they are added together. Stays unfolded while a pack's addition runs or waits.
     fn skill_packs(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         use crate::skills::packs::PACKS;
-        ui.add_space(8.0);
-        let head = ui.label(
-            RichText::new(crate::tr!("Packs de skills", "Packs of skills"))
-                .font(semibold(super::style::BODY))
-                .color(t.text),
+        let reveal = std::mem::take(&mut self.skill_add.reveal_packs);
+        if reveal {
+            self.skill_add.packs_open = true;
+        }
+        let a_pack = matches!(self.skill_add.from, AddFrom::Pack(_))
+            && !self.skill_add.from.in_window()
+            && (self.skill_add.busy || self.skill_add.pending.is_some());
+        let open = self.skill_add.packs_open || a_pack;
+        ui.add_space(14.0);
+        let title = crate::trf!("Packs suggérés ({})", "Suggested packs ({})", PACKS.len());
+        let (head, _) = skill_line(
+            ui,
+            std::path::Path::new("skill-packs"),
+            &title,
+            crate::tr!(
+                "Quelques skills publics pour commencer, selon le genre de projet.",
+                "A few public skills to start with, by kind of project."
+            ),
+            open,
+            t,
+            |_| {},
         );
-        if std::mem::take(&mut self.skill_add.reveal_packs) {
+        if reveal {
             head.scroll_to_me(Some(egui::Align::TOP));
         }
-        ui.add(
-            egui::Label::new(
-                RichText::new(crate::tr!(
-                    "Quelques skills publics pour commencer, selon le genre de projet. Rien n'est récupéré avant votre clic : vous voyez ensuite leurs fichiers et leur scan avant de les ajouter, et chacun s'active à part.",
-                    "A few public skills to start with, by kind of project. Nothing is fetched before you click: you then see their files and their scan before adding them, and each one is switched on on its own."
-                ))
-                .size(super::style::SMALL)
-                .color(t.tertiary),
-            )
-            .wrap(),
-        );
-        self.skill_pack_rows(ui, t, l, &PACKS);
+        if head.clicked() && !a_pack {
+            self.skill_add.packs_open = !open;
+        }
+        if !open {
+            return;
+        }
+        // Indented to the header's name, so the packs read as its content.
+        egui::Frame::new()
+            .inner_margin(egui::Margin {
+                left: 22,
+                ..Default::default()
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::tr!(
+                            "Rien n'est récupéré avant votre clic : vous voyez ensuite leurs fichiers et leur vérification de sécurité avant de les ajouter, et chacun s'active à part.",
+                            "Nothing is fetched before you click: you then see their files and their security check before adding them, and each one is switched on on its own."
+                        ))
+                        .size(super::style::SMALL)
+                        .color(t.tertiary),
+                    )
+                    .wrap(),
+                );
+                self.skill_pack_rows(ui, t, l, &PACKS);
+            });
     }
 
     /// The tab « Catalogue » of « Ajouter un skill »: the catalog's selection
@@ -3243,6 +3672,34 @@ mod line_tests {
 }
 
 #[cfg(test)]
+mod wording_tests {
+    /// The tools a skill allows are said in words; a rule the words don't know stays as is.
+    #[test]
+    fn a_tool_rule_is_said_in_words() {
+        use super::tool_rule_words as words;
+        assert_eq!(words("Bash").unwrap(), "lancer n'importe quelle commande");
+        assert_eq!(words("Bash(*)").unwrap(), "lancer n'importe quelle commande");
+        assert_eq!(
+            words("Bash(python3 scripts/extract.py:*)").unwrap(),
+            "lancer « python3 scripts/extract.py … »"
+        );
+        assert_eq!(words("Bash(git status)").unwrap(), "lancer « git status »");
+        assert_eq!(words("Read").unwrap(), "lire des fichiers");
+        assert_eq!(words("WebFetch(domain:x.com)").unwrap(), "lire des pages web");
+        assert_eq!(words("mcp__x__y"), None);
+    }
+
+    /// Each row of « Pour un projet ▾ » says what a click does.
+    #[test]
+    fn the_switch_menu_says_on_or_off() {
+        use super::switch_menu_label as label;
+        assert_eq!(label(None, false), "Activer pour tous les projets");
+        assert_eq!(label(None, true), "Désactiver pour tous les projets");
+        assert_eq!(label(Some("Site"), true), "Désactiver pour le projet « Site »");
+    }
+}
+
+#[cfg(test)]
 mod removal_tests {
     use super::*;
 
@@ -3288,10 +3745,10 @@ mod skills_tests {
         }
     }
 
-    /// Settings › AI › Skills: one group for all projects, then one per project, each with
-    /// its skills; the AIs that read a skill are written next to it.
+    /// Settings › Skills: one list; a skill an AI reads from its own folder says who manages
+    /// it and, when it is a project's, which project; the AIs that read it are in its detail.
     #[test]
-    fn skills_are_grouped_by_scope() {
+    fn a_skill_of_an_ai_says_who_manages_it() {
         let p = Scope::Project {
             id: "p1".into(),
             title: "Orchestra".into(),
@@ -3301,13 +3758,11 @@ mod skills_tests {
             skill("imagegen", Scope::Global, Origin::BuiltIn),
             skill("release", p.clone(), Origin::Installed),
         ];
-        let groups = super::skill_groups(&skills);
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].0, "");
-        assert_eq!(groups[0].2.len(), 2);
-        assert_eq!(groups[1].0, "p1");
-        assert!(groups[1].1.contains("« Orchestra »"));
-        assert_eq!(groups[1].2[0].name, "release");
+        assert_eq!(super::managed_by(&skills[0]), "géré par Claude Code, Codex");
+        assert_eq!(
+            super::managed_by(&skills[2]),
+            "géré par Claude Code, Codex · projet « Orchestra »"
+        );
         assert_eq!(super::skill_where(&skills[0]), "Claude Code · Codex");
         assert!(super::skill_where(&skills[1]).starts_with("Claude Code · Codex · "));
     }
@@ -3337,7 +3792,10 @@ mod skills_tests {
         let two = super::skills_added_note(&[added("pdf"), added("notes")]);
         assert!(two.contains("2 ") && two.contains("« notes »"));
         assert!(super::skills_added_note(&[]).is_empty());
-        assert_eq!(super::skill_fetched_where(&added("pdf")), "acme/skills @ 0123456");
+        assert_eq!(
+            super::skill_fetched_where(&added("pdf")),
+            "acme/skills, version 0123456"
+        );
 
         // Copied from a folder of this computer: the folder chosen, and that it is a copy.
         let local = |folder: &str, name: &str| Added {
@@ -3488,6 +3946,75 @@ mod skills_tests {
         assert_eq!(super::size_label(3 * 1024 * 1024), "3.0 Mo");
     }
 
+    /// Before a skill is added, one line says what its detail holds: its files and whether it
+    /// runs anything; the scan's verdict is its badge.
+    #[test]
+    fn a_skill_to_add_is_summed_up_on_one_line() {
+        use crate::skills::preview::{Contents, File, Kind};
+        let text = |parts: Vec<(String, Option<super::Color32>)>| {
+            parts.into_iter().map(|(s, _)| s).collect::<Vec<_>>().join(" · ")
+        };
+        let mut c = Contents {
+            files: vec![File {
+                path: "SKILL.md".into(),
+                bytes: 800,
+                kind: Kind::Other,
+                executable: false,
+            }],
+            bytes: 800,
+            ..Default::default()
+        };
+        assert_eq!(
+            text(super::preview_digest(&c)),
+            "1 fichier(s) · 800 octets · ne lance rien"
+        );
+        c.commands = vec!["git status".into()];
+        let parts = super::preview_digest(&c);
+        assert_eq!(
+            parts[1],
+            (
+                "peut exécuter des commandes".into(),
+                Some(super::super::style::ORANGE)
+            )
+        );
+        assert_eq!(parts.len(), 2);
+    }
+
+    /// A scan's verdict is one word on the skill's line: sûr, à vérifier or bloqué, its color
+    /// and, on hover, what it means and what the scan found.
+    #[test]
+    fn the_scan_is_one_badge() {
+        use super::super::style::{GREEN, ORANGE, RED};
+        use crate::skills::scan::{Finding, Level, Report, Rule};
+        let finding = |level| Finding {
+            rule: Rule::Network,
+            level,
+            file: "scripts/a.sh".into(),
+            line: 5,
+            excerpt: "wget x".into(),
+        };
+        let mut r = Report {
+            rules: crate::skills::scan::RULES,
+            at: 0,
+            fingerprint: String::new(),
+            findings: vec![],
+            more: 0,
+        };
+        assert_eq!(super::scan_badge_label(&r), ("sûr", GREEN));
+        assert!(super::scan_badge_hover(&r).contains("rien trouvé de suspect"));
+        r.more = 1;
+        assert_eq!(super::scan_badge_label(&r), ("à vérifier", ORANGE));
+        r.more = 0;
+        r.findings = vec![finding(Level::Review)];
+        assert_eq!(super::scan_badge_label(&r), ("à vérifier", ORANGE));
+        r.findings.insert(0, finding(Level::Danger));
+        assert_eq!(super::scan_badge_label(&r), ("bloqué", RED));
+        let hover = super::scan_badge_hover(&r);
+        assert!(hover.starts_with("Vérification de sécurité : 1 danger, 1 point à vérifier\n"));
+        assert!(hover.contains("qu'après votre confirmation"));
+        assert!(hover.contains("scripts/a.sh:5"));
+    }
+
     /// The scan's findings, one line each with where they are, cut with « et n autres ».
     #[test]
     fn what_the_scan_found_is_written_out() {
@@ -3572,12 +4099,12 @@ mod skills_tests {
         assert_eq!(super::replaces_line(&new, &[]), None);
         assert_eq!(
             super::replaces_line(&new, &[("pdf-tools".into(), f("pdf-tools", "a"))]).unwrap(),
-            "Remplace sa copie déjà dans Orchestra (acme/skills @ aaaaaaa · skills/pdf)."
+            "Remplace sa copie déjà dans Orchestra (acme/skills, version aaaaaaa · skills/pdf)."
         );
         assert_eq!(
             super::replaces_line(&new, &[("pdf".into(), f("pdf", "a"))]).unwrap(),
             "Remplace « pdf », sa copie déjà dans Orchestra sous un autre nom \
-             (acme/skills @ aaaaaaa · skills/pdf)."
+             (acme/skills, version aaaaaaa · skills/pdf)."
         );
     }
 
@@ -3605,7 +4132,10 @@ mod skills_tests {
         let (new, line, _) =
             super::update_label(&Ok(Status::Commit("b".repeat(40))), &old).unwrap();
         assert!(new);
-        assert_eq!(line, "nouvelle version : aaaaaaa → bbbbbbb");
+        assert_eq!(line, "nouvelle version disponible");
+        let (_, _, hover) =
+            super::update_label(&Ok(Status::Commit("b".repeat(40))), &old).unwrap();
+        assert!(hover.contains("(aaaaaaa → bbbbbbb)"), "{hover}");
         let local = Fetched {
             folder: "/x/pdf".into(),
             ..old.clone()
@@ -3615,9 +4145,20 @@ mod skills_tests {
             line,
             "nouvelle version : 2 fichier(s) modifié(s) dans son dossier"
         );
-        let (new, _, hover) = super::update_label(&Err("hors ligne".into()), &old).unwrap();
-        assert!(!new);
-        assert_eq!(hover, "hors ligne");
+        // A failed check is said once above the list, not under the skill.
+        let failed: Result<Status, String> = Err("hors ligne".into());
+        assert_eq!(super::update_label(&failed, &old), None);
+        let up: Result<Status, String> = Ok(Status::UpToDate);
+        assert_eq!(super::update_failure_line([&up]), None);
+        assert_eq!(
+            super::update_failure_line([&up, &failed]).unwrap(),
+            "Impossible de vérifier si un skill a une nouvelle version : hors ligne"
+        );
+        let also: Result<Status, String> = Err("dépôt introuvable".into());
+        assert_eq!(
+            super::update_failure_line([&failed, &also]).unwrap(),
+            "Impossible de vérifier si 2 skills ont une nouvelle version : dépôt introuvable"
+        );
 
         let change = |path: &str, kind, before, after| Change {
             path: path.into(),
@@ -3662,7 +4203,8 @@ mod skills_tests {
             same,
             [(
                 false,
-                "Le scan ne trouve rien de nouveau par rapport à sa copie.".into()
+                "La vérification de sécurité ne trouve rien de nouveau par rapport à sa copie."
+                    .into()
             )]
         );
         let after = report(vec![finding(Rule::RemoteScript, Level::Danger, "b.sh")]);
@@ -3685,7 +4227,7 @@ mod skills_tests {
         };
         assert_eq!(
             super::skills_updated_note(&[added("pdf", "b")], &[Some(old.clone())], &[(true, true)]),
-            "« pdf » est mis à jour : commit aaaaaaa → bbbbbbb. Il reste activé là où il l'était."
+            "« pdf » est mis à jour : version aaaaaaa → bbbbbbb. Il reste activé là où il l'était."
         );
         let note = super::skills_updated_note(
             &[added("pdf", "b")],

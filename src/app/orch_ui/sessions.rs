@@ -274,7 +274,7 @@ impl NotesApp {
         }
         if !self.ais.plugged().contains(&agent.ai()) {
             return Err(crate::trf!(
-                "{} n'est pas branché (Réglages › IA)",
+                "{} n'est pas branché (Paramètres › IA)",
                 "{} isn't plugged in (Settings › AI)",
                 agent.label()
             ));

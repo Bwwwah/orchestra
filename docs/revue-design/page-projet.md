@@ -199,6 +199,10 @@ Total : 3 P1, 7 P2, 6 P3.
 Appliqués : les 3 P1 et les 7 premiers P2 (F1 à F10, option B de la question posée à la
 personne, faute de réponse). Les P3 (F11 à F16) restent pour la finition (`polish`).
 
+Captures « après » (08/12/2026, finition comprise, même fichier de test et même fenêtre que
+les captures « avant ») : [haut de la page](apres/projet-haut.png), [bas de la
+page](apres/projet-bas.png), [menu « … » du projet](apres/projet-menu.png).
+
 - **F1** : quand une IA attend, une bande « 1 question vous attend » (bord orange fin) se
   place sous la ligne du statut, avant la question rapide, avec la question et son champ de
   réponse. Les questions déjà répondues restent dans le bloc Activité.
@@ -218,6 +222,23 @@ personne, faute de réponse). Les P3 (F11 à F16) restent pour la finition (`pol
   d'écran et au survol.
 - **F10** : chaque session dit « en cours » (vert), « terminée » ou « notée par l'IA »
   (rond creux) devant sa date.
+
+## Finition (`polish`, 08/12/2026)
+
+Les P3 restants, vus dans une copie isolée (thème sombre, 1200 × 800) :
+
+- **F11** : « 1 sur 4 faites » à côté de « Tâches » (rien sans tâche) ; « 1 sur 4 tâches
+  faites » dans le menu « … » et sur les cartes de projet.
+- **F12** : « Écrire à l'équipe… » et « Ouvrir la discussion… » sont des boutons
+  secondaires, alignés sur la colonne.
+- **F13** : « Peut-être périmé… » : un point orange, le texte en encre seconde (même ligne
+  que la mise en garde du menu des espaces, `spaces_ui::dot_line`).
+- **F14** : le choix du modèle disparaît quand on ouvre un simple terminal.
+- **F15** : le « … » de la barre de page s'appelle « Options de la page » (infobulle et
+  lecteur d'écran) ; celui de l'en-tête reste « Actions du projet ».
+- **F16** : sous « Remplir avec l'IA » grisé, sa raison en une ligne.
+- Vu en plus : la question rapide s'arrêtait 12 points avant le bord droit des sections ;
+  elle prend toute la largeur.
 
 ## Notes de l'exécution
 

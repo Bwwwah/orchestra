@@ -277,12 +277,17 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     .color(t.secondary),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{done} / {total}"))
+                if total > 0 {
+                    ui.label(
+                        RichText::new(crate::trf!(
+                            "{done} sur {total} faites",
+                            "{done} of {total} done"
+                        ))
                         .size(crate::app::style::SMALL)
                         .color(t.tertiary),
-                );
-                ui.add_space(4.0);
+                    );
+                    ui.add_space(4.0);
+                }
                 toolbar(ui, page_id, &mut v, pr, &me, t);
             });
         });

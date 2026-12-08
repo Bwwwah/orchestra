@@ -11,11 +11,17 @@ type Slot<T> = std::sync::Arc<std::sync::Mutex<Option<T>>>;
 /// The result of « Vérifier » for one service.
 type CheckSlot = Slot<Result<String, String>>;
 
-/// The inbox messages the bot sent, and why it stopped before the others.
-type SendSlot = Slot<(Vec<String>, Option<String>)>;
+/// The inbox messages the bot sent (with the id of the bot's message), and why it stopped
+/// before the others.
+type SendSlot = Slot<(Vec<(String, String)>, Option<String>)>;
+
+/// What the person wrote to the bot, and where reading goes on from next time.
+type ReadSlot = Slot<Result<(Vec<messaging::Incoming>, String), String>>;
 
 /// How often the inbox is looked at for messages to send.
 const SEND_EVERY: Duration = Duration::from_secs(3);
+/// How often the bot is asked for replies, while a question it sent waits for the person.
+const READ_EVERY: Duration = Duration::from_secs(5);
 /// After a failed send, how long before trying again.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// At most this many messages per round, so that a burst reaches the person a few at a time.
@@ -42,25 +48,143 @@ pub(super) struct BotCheck {
     retry_at: Option<Instant>,
     /// Why the last send failed (cleared by the next one that works).
     send_error: Option<String>,
+    /// The replies being read off the UI thread (for this service and chat), when they were
+    /// last asked for, and when to try again after a failure, and why.
+    reading: Option<(Service, String, ReadSlot)>,
+    read_at: Option<Instant>,
+    read_retry_at: Option<Instant>,
+    read_error: Option<String>,
+    /// What the bot says back to the person (an answer saved, why one wasn't), sent before
+    /// the inbox's messages.
+    notices: Vec<String>,
 }
 
 impl NotesApp {
-    /// Send through the bot, off the UI thread, the inbox messages that wait for it
-    /// (`messaging::to_send`), and mark those it took as sent.
+    /// The bot's rounds: send what waits for it, and read the person's replies.
     pub(super) fn messaging_tick(&mut self) {
+        self.bot_send_tick();
+        self.bot_read_tick();
+    }
+
+    /// Read off the UI thread, while a question the bot sent waits for the person, what
+    /// they wrote to the bot, and take each reply as the answer it gives (`messaging::take`).
+    fn bot_read_tick(&mut self) {
+        if let Some((service, chat, slot)) = &self.bot_check.reading {
+            let Some(got) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                return;
+            };
+            let (service, chat) = (*service, chat.clone());
+            self.bot_check.reading = None;
+            let m = &self.ws.settings.messaging;
+            // Switched off or moved elsewhere meanwhile: what was read is for nothing.
+            if !m.on || m.service != service || m.chat != chat {
+                return;
+            }
+            match got {
+                Ok((replies, cursor)) => {
+                    self.bot_check.read_error = None;
+                    self.bot_check.read_retry_at = None;
+                    if self.ws.settings.messaging.cursor != cursor {
+                        self.ws.settings.messaging.cursor = cursor;
+                        self.dirty_since.get_or_insert_with(Instant::now);
+                    }
+                    for r in &replies {
+                        self.take_bot_reply(service, r);
+                    }
+                }
+                Err(e) => {
+                    self.bot_check.read_error = Some(e);
+                    self.bot_check.read_retry_at = Some(Instant::now() + RETRY_AFTER);
+                }
+            }
+        }
+        let settings = &self.ws.settings.messaging;
+        let waits = self
+            .ws
+            .inbox
+            .iter()
+            .any(|m| !m.bot_msg.is_empty() && m.waits_for_person());
+        if !settings.on
+            || !waits
+            || self
+                .bot_check
+                .read_at
+                .is_some_and(|t| t.elapsed() < READ_EVERY)
+            || self
+                .bot_check
+                .read_retry_at
+                .is_some_and(|t| Instant::now() < t)
+        {
+            return;
+        }
+        self.bot_check.read_at = Some(Instant::now());
+        // Only now the Keychain: not on every frame.
+        if !settings.active() {
+            return;
+        }
+        let (service, chat) = (settings.service, settings.chat.clone());
+        let (cursor, since) = (settings.cursor.clone(), settings.since);
+        let slot: ReadSlot = Default::default();
+        let out = slot.clone();
+        let ctx = self.ctx.clone();
+        let at = chat.clone();
+        std::thread::spawn(move || {
+            let got = messaging::incoming(service, &at, &cursor, since);
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(got);
+            ctx.request_repaint();
+        });
+        self.bot_check.reading = Some((service, chat, slot));
+    }
+
+    /// The person wrote `r` to the bot: the answer to a question, or a notice back.
+    fn take_bot_reply(&mut self, service: Service, r: &messaging::Incoming) {
+        match messaging::take(&self.ws.inbox, service, r) {
+            messaging::Taken::Answer { id, text } => {
+                let Some(m) = self.ws.inbox.iter_mut().find(|m| m.id == id) else {
+                    return;
+                };
+                m.answer = text;
+                m.answered_at = crate::model::now_ms();
+                m.read = true;
+                let title = m.title.clone();
+                self.dirty_since.get_or_insert_with(Instant::now);
+                self.bot_check.notices.push(messaging::answer_saved(&title));
+                self.ack(crate::trf!(
+                    "Réponse reçue par {} pour « {} » : l'IA la verra au prochain état des lieux du projet.",
+                    "Answer received through {} for “{}”: the AI will see it in the project's next state of play.",
+                    service.label(),
+                    title.trim()
+                ));
+            }
+            messaging::Taken::Notice(text) => self.bot_check.notices.push(text),
+            messaging::Taken::Ignore => {}
+        }
+    }
+
+    /// Send through the bot, off the UI thread, its notices and the inbox messages that wait
+    /// for it (`messaging::to_send`), and mark those it took as sent.
+    fn bot_send_tick(&mut self) {
         if let Some(slot) = &self.bot_check.sending {
-            let Some((ids, err)) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            let Some((done, err)) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
                 return;
             };
             self.bot_check.sending = None;
-            for m in self.ws.inbox.iter_mut().filter(|m| ids.contains(&m.id)) {
-                m.sent_to_bot = true;
+            // The notices went first, in order: those sent are done with.
+            let notices = done.iter().filter(|(id, _)| id.is_empty()).count();
+            self.bot_check
+                .notices
+                .drain(..notices.min(self.bot_check.notices.len()));
+            for (id, bot_msg) in done.iter().filter(|(id, _)| !id.is_empty()) {
+                if let Some(m) = self.ws.inbox.iter_mut().find(|m| &m.id == id) {
+                    m.sent_to_bot = true;
+                    m.bot_msg = bot_msg.clone();
+                }
             }
-            if !ids.is_empty() {
+            if done.iter().any(|(id, _)| !id.is_empty()) {
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
             self.bot_check.retry_at = err.as_ref().map(|_| Instant::now() + RETRY_AFTER);
-            if err.is_some() || !ids.is_empty() {
+            if err.is_some() || !done.is_empty() {
                 self.bot_check.send_error = err;
             }
         }
@@ -75,14 +199,19 @@ impl NotesApp {
             return;
         }
         self.bot_check.scanned = Some(Instant::now());
-        let batch: Vec<(String, String)> = messaging::to_send(&self.ws.inbox, settings.since)
+        // The notices first (no inbox id): the person is waiting for them.
+        let notices = self
+            .bot_check
+            .notices
+            .iter()
+            .map(|n| (String::new(), n.clone()));
+        let inbox = messaging::to_send(&self.ws.inbox, settings.since)
             .into_iter()
-            .take(PER_ROUND)
             .map(|m| {
                 let project = self.ws.page(&m.project).map_or("", |p| p.title.as_str());
                 (m.id.clone(), messaging::message_text(m, project))
-            })
-            .collect();
+            });
+        let batch: Vec<(String, String)> = notices.chain(inbox).take(PER_ROUND).collect();
         // Only now the Keychain: not on every frame with nothing to send.
         if batch.is_empty() || !settings.active() {
             return;
@@ -96,7 +225,7 @@ impl NotesApp {
             let mut err = None;
             for (id, text) in batch {
                 match messaging::send(service, &chat, &text) {
-                    Ok(()) => done.push(id),
+                    Ok(bot_msg) => done.push((id, bot_msg)),
                     Err(e) => {
                         err = Some(e);
                         break;
@@ -142,6 +271,7 @@ impl NotesApp {
                     if m.service != service {
                         m.on = false;
                         m.chat.clear();
+                        m.cursor.clear();
                         self.bot_check.typed.clear();
                         self.bot_check.chat_typed.clear();
                         self.bot_check.trial_last = None;
@@ -162,8 +292,8 @@ impl NotesApp {
         let can = kept && chat_ok;
         let desc = if can {
             crate::tr!(
-                "Désactivé par défaut. Une fois activé, le bot vous envoie les questions des IA qui vous attendent et les fins de session, dès leur arrivée dans la boîte de réception (pas celles déjà lues ni les plus anciennes). Rien ne passe par le bot tant que c'est désactivé.",
-                "Off by default. Once on, the bot sends you the AIs' questions that wait for you and the ends of sessions, as they come to the inbox (not those already read nor older ones). Nothing goes through the bot while it is off."
+                "Désactivé par défaut. Une fois activé, le bot vous envoie les questions des IA qui vous attendent et les fins de session, dès leur arrivée dans la boîte de réception (pas celles déjà lues ni les plus anciennes). Répondez au message d'une question : votre réponse va à l'IA comme si vous l'aviez écrite dans Orchestra. Rien ne passe par le bot tant que c'est désactivé.",
+                "Off by default. Once on, the bot sends you the AIs' questions that wait for you and the ends of sessions, as they come to the inbox (not those already read nor older ones). Reply to a question's message: your answer goes to the AI as if you had written it in Orchestra. Nothing goes through the bot while it is off."
             )
         } else if kept {
             crate::tr!(
@@ -192,25 +322,40 @@ impl NotesApp {
                         let m = &mut self.ws.settings.messaging;
                         m.on = on;
                         if on {
-                            // Only what comes from now on: never the inbox's history.
+                            // Only what comes from now on: never the inbox's history, nor
+                            // what was written to the bot before.
                             m.since = crate::model::now_ms();
+                            m.cursor.clear();
                             self.bot_check.send_error = None;
                             self.bot_check.retry_at = None;
+                            self.bot_check.read_error = None;
+                            self.bot_check.read_retry_at = None;
+                            self.bot_check.notices.clear();
                         }
                     }
                 });
             },
         );
-        if let Some(e) = self.bot_check.send_error.clone().filter(|_| on) {
+        let send = self.bot_check.send_error.clone().map(|e| {
+            crate::trf!(
+                "Dernier envoi impossible, nouvel essai dans une minute : {}",
+                "Last send failed, trying again in a minute: {}",
+                e
+            )
+        });
+        let read = self.bot_check.read_error.clone().map(|e| {
+            crate::trf!(
+                "Lecture de vos réponses impossible, nouvel essai dans une minute : {}",
+                "Couldn't read your replies, trying again in a minute: {}",
+                e
+            )
+        });
+        for e in [send, read].into_iter().flatten().filter(|_| on) {
             ui.add(
                 egui::Label::new(
-                    RichText::new(crate::trf!(
-                        "Dernier envoi impossible, nouvel essai dans une minute : {}",
-                        "Last send failed, trying again in a minute: {}",
-                        e
-                    ))
-                    .size(super::style::SMALL)
-                    .color(super::style::RED),
+                    RichText::new(e)
+                        .size(super::style::SMALL)
+                        .color(super::style::RED),
                 )
                 .wrap(),
             );
@@ -228,25 +373,37 @@ impl NotesApp {
     ) {
         self.poll_trial(ui.ctx());
         let chat = self.ws.settings.messaging.chat.clone();
-        let (label, desc) = match service {
-            Service::Telegram => (
-                crate::tr!("Conversation", "Chat"),
+        let label = crate::tr!("Où le bot vous écrit", "Where the bot writes to you");
+        let (desc, hint) = match service {
+            _ if !kept && chat.is_empty() => (
                 crate::tr!(
-                    "L'identifiant de la conversation où le bot vous écrit. Écrivez d'abord à votre bot, puis demandez votre identifiant à @userinfobot.",
-                    "The id of the chat where the bot writes to you. Write to your bot first, then ask @userinfobot for your id."
+                    "Enregistrez d'abord le jeton du bot.",
+                    "Save the bot's token first."
                 ),
+                "",
+            ),
+            Service::Telegram => (
+                crate::tr!(
+                    "L'identifiant de votre conversation avec le bot, en chiffres. Écrivez d'abord à votre bot, puis demandez votre identifiant à @userinfobot.",
+                    "The id of your chat with the bot, in digits. Write to your bot first, then ask @userinfobot for your id."
+                ),
+                "123456789",
             ),
             Service::Discord => (
-                crate::tr!("Salon", "Channel"),
                 crate::tr!(
                     "L'identifiant du salon où le bot écrit : activez le mode développeur de Discord, puis clic droit sur le salon › Copier l'identifiant. Le bot doit être invité sur ce serveur.",
                     "The id of the channel where the bot writes: turn on Discord's developer mode, then right-click the channel › Copy ID. The bot must be invited to that server."
                 ),
+                "123456789012345678",
             ),
         };
         let mut done: Option<Result<String, String>> = None;
         let typed = &mut self.bot_check.chat_typed;
         row(ui, label, desc, t, |ui| {
+            // Nothing to write to before the bot is known.
+            if !kept && chat.is_empty() {
+                ui.disable();
+            }
             if !chat.is_empty() {
                 if button(ui, crate::tr!("Changer", "Change"), t, l).clicked() {
                     done = Some(Ok(String::new()));
@@ -258,7 +415,7 @@ impl NotesApp {
                     button(ui, crate::tr!("Enregistrer", "Save"), t, l).clicked()
                 };
                 let input = |ui: &mut egui::Ui, typed: &mut String| {
-                    ui.add(field(typed, "", 200.0, t, l));
+                    ui.add(field(typed, hint, 200.0, t, l));
                 };
                 let clicked = if ui.layout().main_dir() == egui::Direction::RightToLeft {
                     let clicked = save(ui);
@@ -268,7 +425,7 @@ impl NotesApp {
                     input(ui, typed);
                     save(ui)
                 };
-                if clicked && !typed.trim().is_empty() {
+                if kept && clicked && !typed.trim().is_empty() {
                     done = Some(messaging::chat_shape(service, typed));
                 }
             }
@@ -284,6 +441,7 @@ impl NotesApp {
                     self.bot_check.chat_typed.clear();
                 }
                 m.chat = id;
+                m.cursor.clear();
                 self.bot_check.trial_last = None;
             }
             Some(Err(e)) => self.fail(e),
@@ -334,7 +492,8 @@ impl NotesApp {
                         "Orchestra est relié à ce bot : les questions des IA et les fins de session arriveront ici une fois l'envoi activé.",
                         "Orchestra is linked to this bot: the AIs' questions and the ends of sessions will come here once sending is on."
                     ),
-                );
+                )
+                .map(|_| ());
                 *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(got);
                 ctx.request_repaint();
             });
@@ -365,8 +524,8 @@ impl NotesApp {
                 "Make a bot with @BotFather in Telegram, then paste the token it gives you. Kept in the Keychain, never in your data."
             ),
             (Service::Discord, false) => crate::tr!(
-                "Créez une application sur discord.com/developers, puis collez le jeton de son onglet « Bot ». Gardé dans le trousseau, jamais dans vos données.",
-                "Make an application on discord.com/developers, then paste the token from its “Bot” tab. Kept in the Keychain, never in your data."
+                "Créez une application sur discord.com/developers, puis collez le jeton de son onglet « Bot ». Dans ce même onglet, activez « Message Content Intent » pour que le bot lise vos réponses. Gardé dans le trousseau, jamais dans vos données.",
+                "Make an application on discord.com/developers, then paste the token from its “Bot” tab. In that same tab, turn on “Message Content Intent” so that the bot reads your replies. Kept in the Keychain, never in your data."
             ),
             (Service::Telegram, true) => crate::tr!(
                 "Un jeton est enregistré. Il n'est envoyé qu'à Telegram.",
@@ -389,8 +548,13 @@ impl NotesApp {
                 let save = |ui: &mut egui::Ui| {
                     button(ui, crate::tr!("Enregistrer", "Save"), t, l).clicked()
                 };
+                // The shape of a token, as an example (Discord's are too long to show).
+                let hint = match service {
+                    Service::Telegram => "123456:ABC…",
+                    Service::Discord => "",
+                };
                 let input = |ui: &mut egui::Ui, typed: &mut String| {
-                    ui.add(field(typed, "", 200.0, t, l).password(true));
+                    ui.add(field(typed, hint, 200.0, t, l).password(true));
                 };
                 let clicked = if ui.layout().main_dir() == egui::Direction::RightToLeft {
                     let clicked = save(ui);

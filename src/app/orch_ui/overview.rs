@@ -214,8 +214,8 @@ impl NotesApp {
             ui.add(
                 egui::Label::new(
                     RichText::new(crate::tr!(
-                        "Une IA se lance depuis la page d'un projet (« Lancer une IA ») ou depuis une étape qui lui est confiée (« Lancer »). Ses réglages et ses limites sont dans Paramètres › IA.",
-                        "An AI starts from a project's page (« Start an AI ») or from a step entrusted to it (« Start »). Its settings and limits are in Settings › AI."
+                        "Une IA se lance depuis la page d'un projet (« Lancer une IA ») ou depuis une étape qui lui est confiée (« Lancer »). Ses réglages et ses limites sont dans Paramètres › Sessions autonomes.",
+                        "An AI starts from a project's page (« Start an AI ») or from a step entrusted to it (« Start »). Its settings and limits are in Settings › Autonomous sessions."
                     ))
                     .size(12.5)
                     .color(t.secondary),
@@ -225,40 +225,34 @@ impl NotesApp {
         });
     }
 
-    /// The settings common to every autonomous session, in Settings › AI.
+    /// The settings common to every autonomous session, in Settings › Autonomous sessions.
     pub(in crate::app) fn session_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &super::settings::Look) {
-        use super::settings::{row, section, switch};
-        section(ui, crate::tr!("Sessions autonomes", "Autonomous sessions"), t, l);
-        // The reserve of the week, asked once, with the other limits.
-        if !self.ws.settings.orch.reserve_asked {
-            self.reserve_card(ui, t);
-            ui.add_space(8.0);
-        }
+        use super::settings::{field, more, number_choice, row, section, switch};
+        section(ui, crate::tr!("Pour toutes les sessions", "For every session"), t, l);
         let before = self.ws.settings.orch.clone();
         let o = &mut self.ws.settings.orch;
         row(
             ui,
             crate::tr!("Limite par défaut", "Default limit"),
             crate::tr!(
-                "De la fenêtre de 5 h, votre propre usage compris, pour les IA sans limite à elles. Chaque session a en plus son propre plafond (« arrêt à », dans les réglages de lancement du projet).",
+                "De la fenêtre de 5 heures, votre propre usage compris, pour les IA sans limite à elles. Chaque session a en plus son propre plafond (« arrêt à », dans les réglages de lancement du projet).",
                 "Of the 5-hour window, your own use included, for the AIs without a limit of their own. Each session also has its own ceiling (« stops at », in the project's launch settings)."
             ),
             t,
             |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut o.global_limit)
-                        .range(5.0..=100.0)
-                        .speed(0.5)
-                        .suffix(" %"),
-                );
+                let now = o.global_limit.round().clamp(5.0, 100.0) as u32;
+                let list = [20, 30, 40, 50, 60, 70, 80, 90, 100];
+                if let Some(v) = number_choice(ui, "global-limit", &list, now, " %", t, l) {
+                    o.global_limit = v as f32;
+                }
             },
         );
         row(
             ui,
-            crate::tr!("Commits autorisés", "Commits allowed"),
+            crate::tr!("Enregistrements autorisés", "Saving allowed"),
             crate::tr!(
-                "Sur leur branche, envoyée sur GitHub par Orchestra.",
-                "On their branch, pushed to GitHub by Orchestra."
+                "L'IA enregistre son travail (commit) sur sa propre branche, qu'Orchestra envoie ensuite sur GitHub.",
+                "The AI saves its work (commit) on its own branch, which Orchestra then pushes to GitHub."
             ),
             t,
             |ui| {
@@ -295,10 +289,9 @@ impl NotesApp {
             crate::tr!("Dès qu'une session a travaillé.", "Once a session has worked."),
             t,
             |ui| {
-                let mut h = o.report_hour as u32;
-                if ui
-                    .add(egui::DragValue::new(&mut h).range(0..=23).suffix(" h"))
-                    .changed()
+                let hours: Vec<u32> = (0..24).collect();
+                if let Some(h) =
+                    number_choice(ui, "report-hour", &hours, o.report_hour.min(23) as u32, " h", t, l)
                 {
                     o.report_hour = h as u8;
                 }
@@ -306,37 +299,69 @@ impl NotesApp {
         );
         row(
             ui,
-            crate::tr!("Tours au plus", "Turns at most"),
-            crate::tr!("Par session.", "Per session."),
+            crate::tr!("Échanges au plus par session", "Exchanges at most per session"),
+            crate::tr!(
+                "Chaque réponse de l'IA compte pour un échange ; la session s'arrête une fois ce nombre atteint.",
+                "Each answer of the AI counts as one exchange; the session stops once this number is reached."
+            ),
             t,
             |ui| {
-                ui.add(egui::DragValue::new(&mut o.max_turns).range(1..=200));
+                let list = [10, 20, 30, 50, 75, 100, 150, 200];
+                let now = o.max_turns.clamp(1, 200);
+                if let Some(v) = number_choice(ui, "max-turns", &list, now, "", t, l) {
+                    o.max_turns = v;
+                }
             },
         );
-        ui.collapsing(RichText::new(crate::tr!("Commandes autorisées", "Allowed commands")).size(13.0).color(t.secondary), |ui| {
-            ui.label(
-                RichText::new(crate::tr!("Déjà permis : lire et modifier les fichiers de la copie, git status / diff / log, compiler et tester (cargo build / test, npm test, pytest, make test, go test…) et git add / commit si les commits sont autorisés. Pas python, node, npm, cargo ou make en entier : ils exécutent n'importe quel code. Toujours refusés : rm, sudo, curl, wget, shells, git push / reset / checkout… Une autre commande est refusée, l'IA continue sans.", "Already allowed: reading and editing the copy's files, git status / diff / log, building and testing (cargo build / test, npm test, pytest, make test, go test…) and git add / commit when commits are allowed. Not python, node, npm, cargo or make as a whole: they run any code. Always refused: rm, sudo, curl, wget, shells, git push / reset / checkout… Any other command is refused and the AI goes on without it."))
-                    .size(12.5)
-                    .color(t.tertiary),
+        row(
+            ui,
+            crate::tr!("Commandes autorisées", "Allowed commands"),
+            crate::tr!(
+                "Lire et modifier les fichiers, compiler et tester sont déjà permis. Ajoutez ici d'autres commandes, séparées par des virgules.",
+                "Reading and editing files, building and testing are already allowed. Add other commands here, separated by commas."
+            ),
+            t,
+            |_| {},
+        );
+        ui.add(
+            field(
+                &mut o.extra_tools,
+                crate::tr!(
+                    "ex. Bash(just:*), Bash(docker compose:*)",
+                    "e.g. Bash(just:*), Bash(docker compose:*)"
+                ),
+                f32::INFINITY,
+                t,
+                l,
+            )
+            .font(FontId::monospace(12.5)),
+        );
+        // The rules dropped, said rather than silently ignored.
+        let rejected = auto::rejected_extra(&o.extra_tools);
+        if !rejected.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(crate::trf!(
+                        "Ignorées, trop larges ou contraires aux commandes toujours refusées : {}. Donnez une commande précise, ex. Bash(git log:*) plutôt que Bash(git:*).",
+                        "Ignored, too wide or against the commands always refused: {}. Give a precise command, e.g. Bash(git log:*) rather than Bash(git:*).",
+                        rejected.join(", ")
+                    ))
+                    .size(12.0)
+                    .color(super::projects::ORANGE),
+                )
+                .wrap(),
             );
-            ui.add(egui::TextEdit::singleline(&mut o.extra_tools).hint_text(crate::tr!("En plus, ex. Bash(just:*), Bash(docker compose:*)", "More, e.g. Bash(just:*), Bash(docker compose:*)")).desired_width(f32::INFINITY).font(FontId::monospace(12.5)));
-            // The rules dropped, said rather than silently ignored.
-            let rejected = auto::rejected_extra(&o.extra_tools);
-            if !rejected.is_empty() {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(crate::trf!(
-                            "Ignorées, trop larges ou contraires aux commandes toujours refusées : {}. Donnez une commande précise, ex. Bash(git log:*) plutôt que Bash(git:*).",
-                            "Ignored, too wide or against the commands always refused: {}. Give a precise command, e.g. Bash(git log:*) rather than Bash(git:*).",
-                            rejected.join(", ")
-                        ))
-                        .size(12.0)
-                        .color(super::projects::ORANGE),
-                    )
-                    .wrap(),
-                );
-            }
-        });
+        }
+        ui.add_space(4.0);
+        more(
+            ui,
+            "allowed-commands",
+            crate::tr!(
+                "Déjà permis : lire et modifier les fichiers de la copie, git status / diff / log, compiler et tester (cargo build / test, npm test, pytest, make test, go test…) et git add / commit si les enregistrements sont autorisés. Pas python, node, npm, cargo ou make en entier : ils exécutent n'importe quel code. Toujours refusés : rm, sudo, curl, wget, shells, git push / reset / checkout… Une autre commande est refusée, l'IA continue sans.",
+                "Already allowed: reading and editing the copy's files, git status / diff / log, building and testing (cargo build / test, npm test, pytest, make test, go test…) and git add / commit when saving is allowed. Not python, node, npm, cargo or make as a whole: they run any code. Always refused: rm, sudo, curl, wget, shells, git push / reset / checkout… Any other command is refused and the AI goes on without it."
+            ),
+            t,
+        );
         if self.ws.settings.orch != before {
             self.dirty_since.get_or_insert_with(Instant::now);
         }
@@ -344,7 +369,7 @@ impl NotesApp {
 
     /// The question asked once, in Settings › AI: how much of the week to keep for the
     /// person. Its answer is the common reserve; each AI may then differ, under its name.
-    pub(super) fn reserve_card(&mut self, ui: &mut egui::Ui, t: &Tone) {
+    pub(in crate::app) fn reserve_card(&mut self, ui: &mut egui::Ui, t: &Tone) {
         let before = self.ws.settings.orch.clone();
         let o = &mut self.ws.settings.orch;
         super::projects::card(ui, t, 0.0, |ui| {
@@ -358,8 +383,8 @@ impl NotesApp {
             );
             ui.label(
                 RichText::new(crate::tr!(
-                    "Les IA s'arrêtent avant d'entamer cette réserve de la semaine, et reprennent quand elle repart à zéro. Réglable ensuite pour chaque IA, sous son nom plus haut.",
-                    "The AIs stop before touching this reserve of the week, and start again once it resets. Then adjustable for each AI, under its name above."
+                    "Les IA s'arrêtent avant d'entamer cette réserve de la semaine, et reprennent quand elle repart à zéro. Réglable ensuite pour chaque IA, juste en dessous.",
+                    "The AIs stop before touching this reserve of the week, and start again once it resets. Then adjustable for each AI, just below."
                 ))
                 .size(12.5)
                 .color(t.secondary),
@@ -2246,7 +2271,7 @@ pub(super) fn agent_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool,
                         agent_unavailable(a)
                     } else {
                         Some(crate::tr!(
-                            "Pas branchée à Orchestra sur cet ordinateur : branchez-la dans Réglages › IA.",
+                            "Pas branchée à Orchestra sur cet ordinateur : branchez-la dans Paramètres › IA.",
                             "Not plugged into Orchestra on this computer: plug it in under Settings › AI."
                         ))
                     };

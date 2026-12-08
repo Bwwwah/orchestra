@@ -45,12 +45,34 @@ pub(super) mod folder_picker {
         prompt: &'static str,
         from: Option<PathBuf>,
     ) {
+        run(ctx, form, move || {
+            crate::opener::pick_folder(prompt, from.as_deref())
+        });
+    }
+
+    /// The same for a Markdown file, picked up with `take` like a folder.
+    pub fn start_markdown_file(
+        ctx: &eframe::egui::Context,
+        form: &'static str,
+        prompt: &'static str,
+        from: Option<PathBuf>,
+    ) {
+        run(ctx, form, move || {
+            crate::opener::pick_markdown_file(prompt, from.as_deref())
+        });
+    }
+
+    fn run(
+        ctx: &eframe::egui::Context,
+        form: &'static str,
+        pick: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+    ) {
         if BUSY.swap(true, Ordering::SeqCst) {
             return;
         }
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let got = crate::opener::pick_folder(prompt, from.as_deref());
+            let got = pick();
             if let Some(p) = got {
                 *PICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((form, p));
             }
@@ -391,8 +413,8 @@ fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, t: &Tone) -
         );
         open = quiet_link(ui, crate::tr!("Voir le pack", "See the pack"), t)
             .on_hover_text(crate::tr!(
-                "Dans Paramètres › IA › Skills : vous voyez chaque skill, ses fichiers et son scan avant de l'ajouter.",
-                "In Settings › AI › Skills: you see each skill, its files and its scan before adding it."
+                "Dans Paramètres › Skills : vous voyez chaque skill, ses fichiers et sa vérification de sécurité avant de l'ajouter.",
+                "In Settings › Skills: you see each skill, its files and its security check before adding it."
             ))
             .clicked();
     });
@@ -615,7 +637,7 @@ impl NotesApp {
                             let w = bar.width() * done as f32 / total as f32;
                             ui2.painter().rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(w, bar.height())), 3.0, GREEN);
                         }
-                        ui2.label(RichText::new(crate::trf!("{done}/{total} tâches", "{done}/{total} tasks")).size(12.0).color(t.secondary));
+                        ui2.label(RichText::new(crate::trf!("{done} sur {total} tâches faites", "{done} of {total} tasks done")).size(12.0).color(t.secondary));
                         let next = pr.next_step().map(|s| format!("→ {}", s.title)).unwrap_or_else(|| crate::tr!("Aucune tâche en attente", "No task pending").into());
                         let mut job = egui::text::LayoutJob::single_section(next, egui::TextFormat::simple(FontId::proportional(13.0), t.text));
                         job.wrap = egui::text::TextWrapping::truncate_at_width(card_w - 34.0);
@@ -1551,6 +1573,9 @@ pub(super) struct Cx<'a> {
     /// The project's « Leçons » page (None: not made yet) and what it says, one text per
     /// block (`Workspace::lessons`), for the Lessons block.
     pub lessons: (Option<String>, Vec<String>),
+    /// The skills of Orchestra for the « … › Skills » menu, as last read for this project
+    /// (None: not read yet; the menu asks with `Action::ReadSkills`).
+    pub skills: Option<super::skills_ui::ProjectSkills>,
 }
 
 /// An autonomous session that is over, as a task's history lists it.
@@ -1862,6 +1887,16 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         cx.actions
             .push(Action::LaunchSettings(cx.page_id.to_string()));
     }
+    if asks.read_skills {
+        cx.actions.push(Action::ReadSkills(cx.page_id.to_string()));
+    }
+    if let Some((dir, on)) = asks.switch_skill {
+        cx.actions
+            .push(Action::SwitchSkill(cx.page_id.to_string(), dir, on));
+    }
+    if asks.show_skills {
+        cx.actions.push(Action::ShowSkills);
+    }
     // What waits for the person comes before everything else.
     if waiting_questions(cx.questions) > 0 {
         waiting_band(ui, cx);
@@ -1992,6 +2027,105 @@ struct HeadAsks {
     follow: bool,
     settings: bool,
     add_step: bool,
+    /// The « Skills » submenu is open: the skills of Orchestra are read (again if old).
+    read_skills: bool,
+    /// A skill of Orchestra (its folder) ticked (true) or unticked in « Skills ».
+    switch_skill: Option<(std::path::PathBuf, bool)>,
+    /// « Gérer les skills… »: Settings › AI › Skills.
+    show_skills: bool,
+}
+
+/// « Skills ▸ » in the « … » menu of a project's page: each skill of Orchestra, ticked when it
+/// is switched on for this project only; a click switches it on or off here. `skills` None:
+/// not read yet (asked through `asks`).
+fn skills_menu(
+    ui: &mut egui::Ui,
+    skills: Option<&super::skills_ui::ProjectSkills>,
+    t: &Tone,
+    asks: &mut HeadAsks,
+) {
+    use super::skills_ui::ProjectSkills;
+    let r = ui.menu_button("Skills", |ui| {
+        const W: f32 = 300.0;
+        ui.set_width(W);
+        asks.read_skills = true;
+        // Left-aligned: the menu's justified layout would stretch the words apart.
+        let note = |ui: &mut egui::Ui, text: &str| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(t.tertiary)).wrap());
+            });
+        };
+        match skills {
+            None => {
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.ctx().request_repaint();
+            }
+            Some(ProjectSkills::NoFolder) => note(
+                ui,
+                crate::tr!(
+                    "Le dossier du projet n'est pas sur cet ordinateur : un skill ne peut pas y être activé.",
+                    "The project's folder isn't on this computer: a skill can't be switched on in it."
+                ),
+            ),
+            Some(ProjectSkills::List(list)) if list.is_empty() => note(
+                ui,
+                crate::tr!(
+                    "Aucun skill dans Orchestra pour l'instant.",
+                    "No skill in Orchestra yet."
+                ),
+            ),
+            Some(ProjectSkills::List(list)) => {
+                note(
+                    ui,
+                    crate::tr!(
+                        "Coché : activé pour ce projet. Les IA le lisent à leur prochaine session.",
+                        "Ticked: switched on for this project. The AIs read it from their next session."
+                    ),
+                );
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for s in list {
+                        let detail = if s.danger && !s.on {
+                            crate::tr!("bloqué", "blocked")
+                        } else if s.global {
+                            crate::tr!("aussi tous les projets", "also all projects")
+                        } else {
+                            ""
+                        };
+                        let mut name = format!("Skill « {} »", s.name);
+                        if !detail.is_empty() {
+                            name = format!("{name} · {detail}");
+                        }
+                        let mut row = super::conversation::menu_row(ui, &s.name, detail, &name, s.on, W, t);
+                        if s.danger && !s.on {
+                            row = row.on_hover_text(crate::tr!(
+                                "La vérification de sécurité y a trouvé un danger : vous confirmerez dans Paramètres › Skills.",
+                                "The security check found a danger in it: you confirm in Settings › Skills."
+                            ));
+                        } else if s.global {
+                            row = row.on_hover_text(crate::tr!(
+                                "Déjà activé pour tous les projets : les IA le lisent aussi dans celui-ci.",
+                                "Already switched on for all projects: the AIs read it in this one too."
+                            ));
+                        }
+                        if row.clicked() {
+                            asks.switch_skill = Some((s.dir.clone(), !s.on));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        }
+        ui.separator();
+        if ui.button(crate::tr!("Gérer les skills…", "Manage skills…")).clicked() {
+            asks.show_skills = true;
+            ui.close();
+        }
+    });
+    r.response.on_hover_text(crate::tr!(
+        "Activer un skill de Paramètres › Skills pour ce projet seulement.",
+        "Switch on a skill of Settings › Skills for this project only."
+    ));
 }
 
 /// The head of a project's page, under its title: the folder's Git branch (click to work
@@ -2246,11 +2380,14 @@ fn head_menu(
         let ok = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();
         let fill = crate::tr!("Remplir avec l'IA", "Fill in with the AI");
         if filling || !ok {
-            ui.add_enabled(false, egui::Button::new(fill)).on_disabled_hover_text(if filling {
-                crate::tr!("L'IA remplit déjà le projet", "The AI is already filling in the project")
+            // Why it is greyed out: said under it, like « Lancer une IA » in the head.
+            let why = if filling {
+                crate::tr!("L'IA remplit déjà le projet.", "The AI is already filling in the project.")
             } else {
-                crate::tr!("Indiquez d'abord le dossier du projet", "Set the project's folder first")
-            });
+                crate::tr!("Indiquez d'abord le dossier du projet.", "Set the project's folder first.")
+            };
+            ui.add_enabled(false, egui::Button::new(fill));
+            ui.add(egui::Label::new(RichText::new(why).size(12.0).color(t.tertiary)).wrap());
         } else {
             ui.menu_button(fill, |ui| {
                 ui.set_max_width(300.0);
@@ -2272,7 +2409,7 @@ fn head_menu(
                 // A model chosen in the settings: say who gets the project's summary.
                 if let Some(service) = cx.ai.fill_via {
                     ui.add_space(2.0);
-                    ui.add(egui::Label::new(RichText::new(crate::trf!("Par {} : son serveur reçoit un résumé du dossier (Paramètres › IA).", "By {}: its server gets a summary of the folder (Settings › AI).", service)).size(12.5).color(t.secondary)).wrap());
+                    ui.add(egui::Label::new(RichText::new(crate::trf!("Par {} : son serveur reçoit un résumé du dossier (Paramètres › Assistants).", "By {}: its server gets a summary of the folder (Settings › Assistants).", service)).size(12.5).color(t.secondary)).wrap());
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -2290,6 +2427,7 @@ fn head_menu(
             *review = true;
             ui.close();
         }
+        skills_menu(ui, cx.skills.as_ref(), t, asks);
         // The folder's name only (the full path shows under the pointer).
         let name = if folder.is_empty() {
             crate::tr!("Pas de dossier", "No folder").to_string()
@@ -2316,7 +2454,7 @@ fn head_menu(
     }
     let (done, total) = pr.progress();
     let (last, _, tokens) = activity(pr, 0, live);
-    let mut stands = crate::trf!("{done}/{total} tâches · {}", "{done}/{total} tasks · {}", relative_time(last));
+    let mut stands = crate::trf!("{done} sur {total} tâches faites · {}", "{done} of {total} tasks done · {}", relative_time(last));
     if tokens > 0 && pr.has_module(Module::Budget) {
         stands.push_str(&crate::trf!(" · {} tokens", " · {} tokens", human_tokens(tokens)));
     }
@@ -2871,11 +3009,12 @@ fn discussion_section(ui: &mut egui::Ui, cx: &mut Cx) {
     }
     ui.add_space(2.0);
     let label = if n == 0 {
-        crate::tr!("Écrire à l'équipe", "Write to the team")
+        crate::tr!("Écrire à l'équipe…", "Write to the team…")
     } else {
-        crate::tr!("Ouvrir la discussion", "Open the discussion")
+        crate::tr!("Ouvrir la discussion…", "Open the discussion…")
     };
-    if link(ui, label) {
+    // A button, not a grey line that reads like a hint; its border lines up with the column.
+    if super::style::secondary(ui, label).clicked() {
         cx.actions.push(Action::OpenDiscussion);
     }
 }
@@ -4105,7 +4244,8 @@ fn summary_text(
         if !filling
             && let Some(note) = pr.stale_summary_note()
         {
-            ui.label(RichText::new(note).size(12.5).color(ORANGE));
+            // An orange dot says it; the sentence itself stays quiet.
+            super::spaces_ui::dot_line(ui, &note, t.secondary);
             ui.add_space(6.0);
         }
         let key = ("summary-open", page_id);
@@ -5058,19 +5198,74 @@ mod new_step_field_tests {
         for gone in ["Remplir avec l'IA", "Réglages de lancement…"] {
             assert!(h.query_by_label(gone).is_none(), "{gone}");
         }
-        assert!(h.query_by_label_contains("tâches ·").is_none());
+        assert!(h.query_by_label_contains("tâches faites ·").is_none());
         // (Its menu of branches marks the current one with « ✔ », a glyph the test fonts lack.)
         h.get_by_label("Actions du projet").click();
         h.run_steps(2);
         assert_eq!(h.query_all_by_label("Lancer une IA").count(), 1, "not in the menu too");
         h.get_by_label("Remplir avec l'IA");
-        h.get_by_label_contains("0/0 tâches ·");
+        h.get_by_label_contains("0 sur 0 tâches faites ·");
         let name = super::short_folder(&dir.to_string_lossy());
         h.get_by_label(&format!("Dossier : {name}…"));
         h.get_by_label("Réglages de lancement…").click();
         h.run_steps(2);
         assert!(h.state().actions.iter().any(|a| matches!(a, Action::LaunchSettings(id) if id == "p1")));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// « … › Skills » on a project's page: asks for the skills of Orchestra while open, lists
+    /// them ticked when switched on for this project, and a click switches one on or off here.
+    #[test]
+    fn the_project_menu_switches_a_skill_on_for_this_project() {
+        use super::super::skills_ui::{ProjectSkill, ProjectSkills};
+        use egui_kittest::kittest::NodeT;
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            project_panel(ui, cx);
+        });
+        h.state_mut().pr.folder = "/tmp/projet".into();
+        h.run();
+        h.get_by_label("Actions du projet").click();
+        h.run_steps(2);
+        h.get_by_label("Skills").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::ReadSkills(id) if id == "p1")));
+        let skill = |name: &str, on: bool, global: bool| ProjectSkill {
+            dir: format!("/store/{name}").into(),
+            name: name.into(),
+            on,
+            global,
+            danger: false,
+        };
+        h.state_mut().skills = Some(ProjectSkills::List(vec![
+            skill("tdd", false, false),
+            skill("revue", true, false),
+            skill("partout", false, true),
+        ]));
+        h.run_steps(2);
+        h.get_by_label_contains("Coché : activé pour ce projet");
+        let ticked = |h: &Harness<S>, name: &str| {
+            h.get_by_label(name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        };
+        assert!(!ticked(&h, "Skill « tdd »"));
+        assert!(ticked(&h, "Skill « revue »"));
+        h.get_by_label("Skill « partout » · aussi tous les projets");
+        h.get_by_label("Skill « tdd »").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(
+            a,
+            Action::SwitchSkill(id, dir, true) if id == "p1" && dir.ends_with("tdd")
+        )));
+        // Without the project's folder on this computer, it says so.
+        h.state_mut().skills = Some(ProjectSkills::NoFolder);
+        h.get_by_label("Actions du projet").click();
+        h.run_steps(2);
+        h.get_by_label("Skills").click();
+        h.run_steps(2);
+        h.get_by_label_contains("n'est pas sur cet ordinateur");
+        h.get_by_label("Gérer les skills…").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::ShowSkills)));
     }
 
     /// The Lessons block lists the latest lessons of the « Leçons » page and opens it; without
@@ -5922,6 +6117,7 @@ mod new_step_field_tests {
         reports: Option<(String, Vec<(String, String, String)>)>,
         chat: Vec<crate::model::ChatMsg>,
         lessons: (Option<String>, Vec<String>),
+        skills: Option<super::super::skills_ui::ProjectSkills>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
     }
@@ -5969,6 +6165,7 @@ mod new_step_field_tests {
                     reports: s.reports.clone(),
                     chat: s.chat.clone(),
                     lessons: s.lessons.clone(),
+                    skills: s.skills.clone(),
                 };
                 draw(ui, &mut cx);
             },
@@ -6581,7 +6778,7 @@ fn ai_steps(
             ui.add_enabled_ui(folder_ok, |ui| quiet_link(ui, suggest, t)).inner
         };
         let how = match ai.steps_via {
-            Some(service) => crate::trf!("{} reçoit un résumé du dossier (Paramètres › IA) et propose des tâches ; vous choisissez celles à garder.", "{} gets a summary of the folder (Settings › AI) and proposes tasks; you choose which to keep.", service),
+            Some(service) => crate::trf!("{} reçoit un résumé du dossier (Paramètres › Assistants) et propose des tâches ; vous choisissez celles à garder.", "{} gets a summary of the folder (Settings › Assistants) and proposes tasks; you choose which to keep.", service),
             None => crate::tr!("L'IA lit le code sans rien modifier et propose des tâches précises (fonctionnalité, technique, sécurité), faites pour être menées par une IA en autonomie ; vous choisissez celles à garder.", "The AI reads the code without changing anything and proposes precise tasks (feature, technical, security), made to be carried out by an AI on its own; you choose which to keep.").to_string(),
         };
         let r = r
@@ -6653,31 +6850,34 @@ fn new_session_line(
         let pick = new_session_pick(launchers, &ai, &model);
         // A model this AI doesn't offer (or no longer): back to « par défaut ».
         model = pick.model.clone();
-        // Its model: « par défaut » (the AI's own choice), then those it offers.
-        ui.add_enabled_ui(!pick.models.is_empty(), |ui| {
-            egui::ComboBox::from_id_salt(("session-model-list", page_id))
-                .selected_text(if model.is_empty() {
-                    crate::tr!("Modèle par défaut", "Default model")
-                } else {
-                    model.as_str()
-                })
-                .width(150.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut model, String::new(), crate::tr!("Par défaut", "Default"));
-                    for m in pick.models {
-                        ui.selectable_value(&mut model, m.to_string(), *m);
-                    }
-                })
-                .response
-                .on_hover_text(crate::tr!(
-                    "Le modèle de la session ; « par défaut » laisse l'IA choisir",
-                    "The session's model; « default » lets the AI choose"
-                ))
-                .on_disabled_hover_text(crate::tr!(
-                    "Cette IA choisit son modèle dans ses propres réglages",
-                    "This AI picks its model in its own settings"
-                ));
-        });
+        // Its model: « par défaut » (the AI's own choice), then those it offers. None for the
+        // plain terminal, which runs no AI.
+        if pick.cmd.is_some() {
+            ui.add_enabled_ui(!pick.models.is_empty(), |ui| {
+                egui::ComboBox::from_id_salt(("session-model-list", page_id))
+                    .selected_text(if model.is_empty() {
+                        crate::tr!("Modèle par défaut", "Default model")
+                    } else {
+                        model.as_str()
+                    })
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut model, String::new(), crate::tr!("Par défaut", "Default"));
+                        for m in pick.models {
+                            ui.selectable_value(&mut model, m.to_string(), *m);
+                        }
+                    })
+                    .response
+                    .on_hover_text(crate::tr!(
+                        "Le modèle de la session ; « par défaut » laisse l'IA choisir",
+                        "The session's model; « default » lets the AI choose"
+                    ))
+                    .on_disabled_hover_text(crate::tr!(
+                        "Cette IA choisit son modèle dans ses propres réglages",
+                        "This AI picks its model in its own settings"
+                    ));
+            });
+        }
         ui.ctx().data_mut(|d| {
             d.insert_temp(ai_key, ai.clone());
             d.insert_temp(model_key, model.clone());
@@ -7773,6 +7973,8 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
         .corner_radius(8.0)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
+            // Full width, so its right edge lines up with the band and the sections around it.
+            ui.set_width(ui.available_width());
             inline_row(ui, |ui| {
                 let (r, _) =
                     ui.allocate_exact_size(egui::vec2(18.0, INLINE_H), egui::Sense::hover());

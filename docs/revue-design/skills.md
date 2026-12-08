@@ -271,6 +271,42 @@ F18), badge du scan (F6), packs repliés en suggestions (F12), activation depuis
 (F11). L'étape « appliquer les recommandations » reste pour F1, F2, F5, F7 à F11, F13, F16 et
 F17.
 
+## Suite donnée (08/12/2026)
+
+Appliqués, selon la réponse de la personne (les 2 majeurs et tous les moyens restants, onglet
+compris ; les mineurs F16 et F17 restent) :
+
+Captures « après » (08/12/2026, mêmes skills fictifs, copiés directement dans le dossier de
+données de test car l'ajout par dossier passe maintenant par un sélecteur du système) :
+[l'onglet Skills](apres/skills-haut.png) (avec la phrase d'échec de la recherche de nouvelles
+versions, le dépôt fictif étant injoignable), [la fenêtre « Ajouter un
+skill »](apres/skills-ajout.png), [le détail d'un skill bloqué](apres/skills-detail.png), [la
+confirmation d'un danger](apres/skills-danger.png), [le menu « Pour un
+projet »](apres/skills-menu-projet.png), [la confirmation « session
+autonome »](apres/skills-autonome.png).
+
+- F1 : la section est un onglet ; « Vos skills (n) » vient juste sous le titre, avec « Ajouter
+  un skill… » à sa droite ; les packs suggérés restent repliés sous la liste.
+- F2 : une seule liste. Les skills d'Orchestra d'abord, puis ceux que les IA lisent dans leurs
+  propres dossiers, sur les mêmes lignes, avec l'interrupteur grisé et « géré par Claude Code »
+  (et « · projet « Site » » pour un skill de projet).
+- F5 : un échec de la recherche de nouvelles versions tient en une phrase au-dessus de la liste,
+  avec « Réessayer » (raison entière au survol) ; plus rien sur les lignes.
+- F7 : « Activer quand même » et « Retirer « nom » » sont des boutons rouges, après « Annuler »,
+  qui prend le focus clavier quand rien d'autre ne l'a.
+- F8 : la case « Utilisable en session autonome » ne se coche qu'une fois la validation faite.
+- F9 : la case grisée d'un skill bloqué dit à côté « bloqué : la vérification de sécurité a
+  trouvé un danger ».
+- F10 : « scan » devient « vérification de sécurité » ; « commit » et « @ » deviennent
+  « version » ; plus de « use_skill », de « sessions prudentes » ni de « SKILL.md » ; « Hooks »
+  devient « Déclencheurs » ; les règles d'outil sont dites en mots (« lancer « python3
+  scripts/extract.py … » »), la règle brute à côté en gris clair.
+- F11 : chaque ligne du menu « Pour un projet ▾ » dit ce qu'un clic fait (« Activer pour tous
+  les projets », « Désactiver pour tous les projets », « activer » ou « désactiver » à côté de
+  chaque projet).
+- F13 : onglet « Skills » dans Fonctionnalités (Paramètres › Skills), que la recherche des
+  paramètres trouve aussi par « skill », « catalogue », « github » ou « sécurité ».
+
 ## Notes de l'exécution
 
 - Cible : `src/app/skills_ui.rs` (section Skills de Paramètres › IA). Pas de liste

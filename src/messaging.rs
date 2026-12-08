@@ -54,6 +54,10 @@ pub struct MessagingSettings {
     /// inbox since are sent, never its history.
     #[serde(default, skip_serializing_if = "crate::model::is_zero")]
     pub since: u64,
+    /// Where reading the replies goes on from: Telegram's next update id, or the last
+    /// Discord message read (digits). Empty: from `since`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cursor: String,
 }
 
 impl MessagingSettings {
@@ -96,13 +100,137 @@ pub fn message_text(m: &InboxMsg, project: &str) -> String {
         }
     }
     if m.kind == "question" {
+        // The responder's options, numbered: a reply « 2 » picks the second (`take`).
+        if !m.options.is_empty() {
+            out.push_str("\n\n");
+            out.push_str(crate::tr!("Options :", "Options:"));
+            for (i, o) in m.options.iter().enumerate() {
+                out.push_str(&format!("\n{}. {}", i + 1, o.trim()));
+            }
+        }
         out.push_str("\n\n");
-        out.push_str(crate::tr!(
-            "Répondez dans la boîte de réception d'Orchestra.",
-            "Answer in Orchestra's inbox."
-        ));
+        out.push_str(if m.options.is_empty() {
+            crate::tr!(
+                "Pour répondre, répondez à ce message (ou dans la boîte de réception d'Orchestra).",
+                "To answer, reply to this message (or in Orchestra's inbox)."
+            )
+        } else {
+            crate::tr!(
+                "Pour répondre, répondez à ce message par un numéro ou par votre propre réponse (ou dans la boîte de réception d'Orchestra).",
+                "To answer, reply to this message with a number or your own answer (or in Orchestra's inbox)."
+            )
+        });
     }
     cut(&out, MAX_CHARS)
+}
+
+/// A message the person wrote to the bot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Incoming {
+    /// The bot's message it replies to (`InboxMsg::bot_msg`), if it is a reply.
+    pub to: Option<String>,
+    pub text: String,
+    /// When it was written (ms).
+    pub at: u64,
+}
+
+/// What a message to the bot does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Taken {
+    /// It answers the inbox question `id` with `text`.
+    Answer { id: String, text: String },
+    /// It answers nothing: the bot says why.
+    Notice(String),
+    /// Nothing to do (a message written before the question it could answer).
+    Ignore,
+}
+
+/// What `r` does: a reply to a question the bot sent answers it; a plain message answers
+/// the only question sent through the bot that waits for the person, if it came after it.
+pub fn take(inbox: &[InboxMsg], service: Service, r: &Incoming) -> Taken {
+    let text = r.text.trim();
+    let notice = |s: &str| Taken::Notice(s.to_string());
+    let answer = |m: &InboxMsg| {
+        if text.is_empty() {
+            return notice(match service {
+                Service::Telegram => crate::tr!(
+                    "Répondez par un message écrit : Orchestra ne lit que le texte.",
+                    "Reply with a written message: Orchestra only reads text."
+                ),
+                // Without the « Message Content Intent », Discord hands the bot no text.
+                Service::Discord => crate::tr!(
+                    "Orchestra ne peut pas lire ce message : sur discord.com/developers, activez « Message Content Intent » dans l'onglet « Bot » de votre application, puis répondez à nouveau.",
+                    "Orchestra can't read this message: on discord.com/developers, turn on “Message Content Intent” in the “Bot” tab of your application, then reply again."
+                ),
+            });
+        }
+        if !m.waits_for_person() {
+            return notice(crate::tr!(
+                "Cette question a déjà une réponse : changez-la dans la boîte de réception d'Orchestra.",
+                "This question already has an answer: change it in Orchestra's inbox."
+            ));
+        }
+        Taken::Answer {
+            id: m.id.clone(),
+            text: answer_from(m, text),
+        }
+    };
+    if let Some(to) = r.to.as_deref().filter(|t| !t.is_empty())
+        && let Some(m) = inbox.iter().find(|m| m.bot_msg == to)
+    {
+        if m.kind != "question" {
+            return notice(crate::tr!(
+                "Ce message n'attend pas de réponse : seules les questions des IA en attendent une.",
+                "This message waits for no answer: only the AIs' questions do."
+            ));
+        }
+        return answer(m);
+    }
+    let sent: Vec<&InboxMsg> = inbox
+        .iter()
+        .filter(|m| !m.bot_msg.is_empty() && m.waits_for_person())
+        .collect();
+    let after: Vec<&InboxMsg> = sent.iter().copied().filter(|m| m.at <= r.at).collect();
+    match after.as_slice() {
+        [m] => answer(m),
+        [] if sent.is_empty() => notice(crate::tr!(
+            "Aucune question n'attend votre réponse.",
+            "No question waits for your answer."
+        )),
+        [] => Taken::Ignore,
+        many => Taken::Notice(crate::trf!(
+            "{} questions attendent votre réponse : répondez directement au message de celle que vous voulez.",
+            "{} questions wait for your answer: reply directly to the message of the one you mean.",
+            many.len()
+        )),
+    }
+}
+
+/// The answer `text` gives to `m`: one of the responder's options when it is its number
+/// (« 2 », « 2. »), else the text itself.
+fn answer_from(m: &InboxMsg, text: &str) -> String {
+    let picked = text
+        .trim_end_matches(['.', ')'])
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|i| m.options.get(i));
+    match picked {
+        Some(o) => o.trim().to_string(),
+        None => crate::richtext::clean(text, 8000),
+    }
+}
+
+/// What the bot writes once it took an answer.
+pub fn answer_saved(title: &str) -> String {
+    cut(
+        &crate::trf!(
+            "✅ Réponse enregistrée pour « {} » : l'IA la verra au prochain état des lieux du projet.",
+            "✅ Answer saved for “{}”: the AI will see it in the project's next state of play.",
+            title.trim()
+        ),
+        MAX_CHARS,
+    )
 }
 
 /// Discord takes 2,000 characters in a message, Telegram 4,096.
@@ -279,28 +407,162 @@ fn send_config(service: Service, token: &str, chat: &str, text: &str) -> String 
             serde_json::json!({ "content": text, "allowed_mentions": { "parse": [] } }),
         ),
     };
-    let mut c = format!("url = {}\n", quoted(&url));
+    config(&url, auth.as_deref(), Some(&body))
+}
+
+/// A `curl` config for `url`, with the `auth` header and the JSON `body` (a POST) if any.
+fn config(url: &str, auth: Option<&str>, body: Option<&serde_json::Value>) -> String {
+    let mut c = format!("url = {}\n", quoted(url));
     if let Some(auth) = auth {
-        c.push_str(&format!("header = {}\n", quoted(&auth)));
+        c.push_str(&format!("header = {}\n", quoted(auth)));
     }
-    c.push_str(&format!(
-        "header = {}\n",
-        quoted("Content-Type: application/json")
-    ));
-    // serde_json writes no raw line break: the body stays on its line.
-    c.push_str(&format!("data-raw = {}\n", quoted(&body.to_string())));
+    if let Some(body) = body {
+        c.push_str(&format!(
+            "header = {}\n",
+            quoted("Content-Type: application/json")
+        ));
+        // serde_json writes no raw line break: the body stays on its line.
+        c.push_str(&format!("data-raw = {}\n", quoted(&body.to_string())));
+    }
     c
 }
 
-/// Whether `service` took the message (HTTP `status`, `body`), or why not.
-fn sent(service: Service, status: u16, body: &str) -> Result<(), String> {
+/// The `curl` config that reads what was written to the bot since `cursor` (see
+/// `MessagingSettings::cursor`; empty: since `since`), in `chat` (checked by `chat_shape`).
+fn read_config(service: Service, token: &str, chat: &str, cursor: &str, since: u64) -> String {
+    let digits =
+        !cursor.is_empty() && cursor.len() <= 20 && cursor.chars().all(|c| c.is_ascii_digit());
+    match service {
+        Service::Telegram => {
+            let mut body = serde_json::json!({ "timeout": 0, "allowed_updates": ["message"] });
+            if digits {
+                body["offset"] = cursor.parse::<u64>().unwrap_or(0).into();
+            }
+            config(
+                &format!("https://api.telegram.org/bot{token}/getUpdates"),
+                None,
+                Some(&body),
+            )
+        }
+        Service::Discord => {
+            let after = if digits {
+                cursor.to_string()
+            } else {
+                snowflake(since).to_string()
+            };
+            config(
+                &format!(
+                    "https://discord.com/api/v10/channels/{chat}/messages?after={after}&limit=50"
+                ),
+                Some(&format!("Authorization: Bot {token}")),
+                None,
+            )
+        }
+    }
+}
+
+/// Discord's ids tell when they were made: ms since 2015.
+const DISCORD_EPOCH: u64 = 1_420_070_400_000;
+
+/// The smallest Discord id made at `ms`.
+fn snowflake(ms: u64) -> u64 {
+    ms.saturating_sub(DISCORD_EPOCH) << 22
+}
+
+/// The messages the person wrote, read from `service`'s answer `v` (`chat`: where the bot
+/// writes; only messages since `since`), and where reading goes on from next time.
+fn incoming_in(
+    service: Service,
+    v: &serde_json::Value,
+    chat: &str,
+    since: u64,
+) -> (Vec<Incoming>, Option<String>) {
+    let mut out = vec![];
+    let mut next = None;
+    match service {
+        Service::Telegram => {
+            for u in v["result"].as_array().into_iter().flatten() {
+                if let Some(id) = u["update_id"].as_u64() {
+                    next = Some((id + 1).to_string());
+                }
+                let m = &u["message"];
+                let from_chat = m["chat"]["id"].as_i64().map(|i| i.to_string());
+                if m.is_null() || m["from"]["is_bot"] == true || from_chat.as_deref() != Some(chat)
+                {
+                    continue;
+                }
+                // Telegram dates to the second: the end of it.
+                let at = m["date"].as_u64().unwrap_or(0) * 1000 + 999;
+                if at < since {
+                    continue;
+                }
+                out.push(Incoming {
+                    to: m["reply_to_message"]["message_id"]
+                        .as_i64()
+                        .map(|i| i.to_string()),
+                    text: m["text"].as_str().unwrap_or("").to_string(),
+                    at,
+                });
+            }
+        }
+        Service::Discord => {
+            // Newest first: put back in order.
+            let mut ms: Vec<(u64, &serde_json::Value)> = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| Some((m["id"].as_str()?.parse().ok()?, m)))
+                .collect();
+            ms.sort_by_key(|(id, _)| *id);
+            for (id, m) in ms {
+                next = Some(id.to_string());
+                if m["author"]["bot"] == true {
+                    continue;
+                }
+                // Type 19: a reply (a message reference can also be a forward).
+                let to = (m["type"] == 19)
+                    .then(|| m["message_reference"]["message_id"].as_str())
+                    .flatten()
+                    .map(str::to_string);
+                out.push(Incoming {
+                    to,
+                    text: m["content"].as_str().unwrap_or("").to_string(),
+                    at: (id >> 22) + DISCORD_EPOCH,
+                });
+            }
+        }
+    }
+    (out, next)
+}
+
+/// The id `service` gave to the message it took (its answer `v`).
+fn sent_id(service: Service, v: &serde_json::Value) -> String {
+    let id = match service {
+        Service::Telegram => &v["result"]["message_id"],
+        Service::Discord => &v["id"],
+    };
+    match id {
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::String(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Whether `service` took the message (HTTP `status`, `body`): the id it gave it ("" if
+/// none), or why not.
+fn sent(service: Service, status: u16, body: &str) -> Result<String, String> {
+    accepted(service, status, body).map(|v| sent_id(service, &v))
+}
+
+/// `service`'s answer (HTTP `status`, `body`) when it did what was asked, or why not.
+fn accepted(service: Service, status: u16, body: &str) -> Result<serde_json::Value, String> {
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
     let ok = match service {
         Service::Telegram => v["ok"] == true,
         Service::Discord => (200..300).contains(&status),
     };
     if ok {
-        return Ok(());
+        return Ok(v);
     }
     if status == 401 {
         return Err(crate::trf!(
@@ -323,6 +585,11 @@ fn sent(service: Service, status: u16, body: &str) -> Result<(), String> {
             "Telegram can't write in this chat: write to your bot first, then check the id ({}).",
             said
         ),
+        (Service::Telegram, 409) => crate::trf!(
+            "Telegram : un autre programme lit déjà les messages de ce bot ; donnez à Orchestra un bot à lui ({}).",
+            "Telegram: another program already reads this bot's messages; give Orchestra a bot of its own ({}).",
+            said
+        ),
         (Service::Discord, 403 | 404) => crate::trf!(
             "Discord ne laisse pas le bot écrire dans ce salon : invitez-le sur le serveur avec le droit d'envoyer des messages, puis vérifiez l'identifiant ({}).",
             "Discord doesn't let the bot write in this channel: invite it to the server with the right to send messages, then check the id ({}).",
@@ -337,9 +604,9 @@ fn sent(service: Service, status: u16, body: &str) -> Result<(), String> {
     })
 }
 
-/// Have the bot of `service` write `text` in `chat`. Runs `curl` and waits for it (up to
-/// 20 s): call it off the UI thread.
-pub fn send(service: Service, chat: &str, text: &str) -> Result<(), String> {
+/// Have the bot of `service` write `text` in `chat`: the id of its message ("" if the
+/// service gave none). Runs `curl` and waits for it (up to 20 s): call it off the UI thread.
+pub fn send(service: Service, chat: &str, text: &str) -> Result<String, String> {
     let token = token(service);
     if token.is_empty() {
         return Err(crate::tr!("Aucun jeton enregistré.", "No token saved.").into());
@@ -348,6 +615,28 @@ pub fn send(service: Service, chat: &str, text: &str) -> Result<(), String> {
     let chat = chat_shape(service, chat)?;
     let (status, body) = run_curl(service, &token, &send_config(service, &token, &chat, text))?;
     sent(service, status, &body).map_err(|e| without(&e, &token))
+}
+
+/// What the person wrote to the bot of `service` in `chat` since `cursor` (or since
+/// `since`), and where to go on from next time (`cursor` itself when nothing came). Runs
+/// `curl` and waits for it (up to 20 s): call it off the UI thread.
+pub fn incoming(
+    service: Service,
+    chat: &str,
+    cursor: &str,
+    since: u64,
+) -> Result<(Vec<Incoming>, String), String> {
+    let token = token(service);
+    if token.is_empty() {
+        return Err(crate::tr!("Aucun jeton enregistré.", "No token saved.").into());
+    }
+    token_shape(service, &token)?;
+    let chat = chat_shape(service, chat)?;
+    let config = read_config(service, &token, &chat, cursor, since);
+    let (status, body) = run_curl(service, &token, &config)?;
+    let v = accepted(service, status, &body).map_err(|e| without(&e, &token))?;
+    let (got, next) = incoming_in(service, &v, &chat, since);
+    Ok((got, next.unwrap_or_else(|| cursor.to_string())))
 }
 
 /// Ask `service` who the bot of the kept token is: its name (« @orchestra_bot »), or why not.
@@ -617,6 +906,228 @@ mod tests {
                 .contains("Discord")
         );
         assert!(sent(Service::Telegram, 500, "<html>").is_err());
+    }
+
+    fn sent_q(id: &str, at: u64, bot_msg: &str) -> InboxMsg {
+        let mut m = msg(id, "question", at);
+        m.sent_to_bot = true;
+        m.bot_msg = bot_msg.into();
+        m
+    }
+
+    fn reply(to: Option<&str>, text: &str, at: u64) -> Incoming {
+        Incoming {
+            to: to.map(str::to_string),
+            text: text.into(),
+            at,
+        }
+    }
+
+    fn answer(id: &str, text: &str) -> Taken {
+        Taken::Answer {
+            id: id.into(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn a_reply_answers_the_question_it_replies_to() {
+        let mut done = sent_q("done", 50, "9");
+        done.answer = "déjà".into();
+        let mut end = msg("end", "fin", 60);
+        end.bot_msg = "12".into();
+        let inbox = vec![sent_q("a", 100, "10"), sent_q("b", 200, "11"), done, end];
+        let t = Service::Telegram;
+        assert_eq!(
+            take(&inbox, t, &reply(Some("11"), " Oui ", 300)),
+            answer("b", "Oui")
+        );
+        assert_eq!(
+            take(&inbox, t, &reply(Some("10"), "Non", 300)),
+            answer("a", "Non")
+        );
+        // Two wait: a plain message can't tell which.
+        let Taken::Notice(n) = take(&inbox, t, &reply(None, "Oui", 300)) else {
+            panic!()
+        };
+        assert!(n.starts_with('2'), "{n}");
+        // A reply to a message unknown here is a plain message.
+        assert!(matches!(
+            take(&inbox, t, &reply(Some("99"), "Oui", 300)),
+            Taken::Notice(_)
+        ));
+        assert!(matches!(
+            take(&inbox, t, &reply(Some("9"), "Oui", 300)),
+            Taken::Notice(_)
+        ));
+        assert!(matches!(
+            take(&inbox, t, &reply(Some("12"), "Oui", 300)),
+            Taken::Notice(_)
+        ));
+        // No text: never an empty answer.
+        let Taken::Notice(n) = take(&inbox, Service::Discord, &reply(Some("11"), "  ", 300)) else {
+            panic!()
+        };
+        assert!(n.contains("Message Content Intent"), "{n}");
+    }
+
+    #[test]
+    fn a_plain_message_answers_the_only_question_waiting() {
+        let mut never_sent = msg("never", "question", 10);
+        never_sent.sent_to_bot = false;
+        let inbox = vec![never_sent, sent_q("q", 100, "10")];
+        let t = Service::Telegram;
+        assert_eq!(
+            take(&inbox, t, &reply(None, "Postgres", 150)),
+            answer("q", "Postgres")
+        );
+        // Written before the question: it can't be its answer.
+        assert_eq!(take(&inbox, t, &reply(None, "merci", 50)), Taken::Ignore);
+        let none = vec![msg("never", "question", 10)];
+        assert!(matches!(
+            take(&none, t, &reply(None, "Oui", 150)),
+            Taken::Notice(_)
+        ));
+    }
+
+    #[test]
+    fn a_number_picks_the_responders_option() {
+        let mut q = sent_q("q", 100, "10");
+        q.options = vec!["SQLite, pour commencer.".into(), " Postgres ".into()];
+        let inbox = vec![q.clone()];
+        let t = Service::Telegram;
+        for n in ["2", "2.", " 2) "] {
+            assert_eq!(
+                take(&inbox, t, &reply(Some("10"), n, 150)),
+                answer("q", "Postgres")
+            );
+        }
+        assert_eq!(
+            take(&inbox, t, &reply(Some("10"), "3", 150)),
+            answer("q", "3")
+        );
+        assert_eq!(
+            take(&inbox, t, &reply(Some("10"), "0", 150)),
+            answer("q", "0")
+        );
+        let text = message_text(&q, "");
+        assert!(
+            text.contains("1. SQLite, pour commencer.\n2. Postgres"),
+            "{text}"
+        );
+        assert!(text.contains("répondez à ce message"), "{text}");
+    }
+
+    #[test]
+    fn telegram_replies_come_from_the_chat_only() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"ok":true,"result":[
+                {"update_id":7,"message":{"message_id":20,"from":{"id":42,"is_bot":false},"chat":{"id":42},"date":1000,"text":"Oui","reply_to_message":{"message_id":11}}},
+                {"update_id":8,"message":{"message_id":21,"from":{"id":5,"is_bot":false},"chat":{"id":5},"date":1000,"text":"intrus"}},
+                {"update_id":9,"message":{"message_id":22,"from":{"id":6,"is_bot":true},"chat":{"id":42},"date":1000,"text":"bot"}},
+                {"update_id":10,"message":{"message_id":23,"from":{"id":42,"is_bot":false},"chat":{"id":42},"date":10,"text":"vieux"}},
+                {"update_id":11,"edited_message":{"message_id":20,"chat":{"id":42},"date":1000,"text":"Non"}},
+                {"update_id":12,"message":{"message_id":24,"from":{"id":42,"is_bot":false},"chat":{"id":42},"date":1001,"text":"Postgres"}}
+            ]}"#,
+        )
+        .unwrap();
+        let (got, next) = incoming_in(Service::Telegram, &v, "42", 500_000);
+        assert_eq!(
+            got,
+            [
+                reply(Some("11"), "Oui", 1_000_999),
+                reply(None, "Postgres", 1_001_999)
+            ]
+        );
+        assert_eq!(next.as_deref(), Some("13"));
+        let empty = serde_json::json!({ "ok": true, "result": [] });
+        assert_eq!(
+            incoming_in(Service::Telegram, &empty, "42", 0),
+            (vec![], None)
+        );
+    }
+
+    #[test]
+    fn discord_replies_in_order_without_the_bots() {
+        let id = |ms: u64| (snowflake(ms) + 1).to_string();
+        let (a, b, c) = (
+            id(1_700_000_000_000),
+            id(1_700_000_001_000),
+            id(1_700_000_002_000),
+        );
+        let v = serde_json::json!([
+            { "id": c, "type": 0, "content": "Postgres", "author": { "bot": false } },
+            { "id": b, "type": 0, "content": "✅", "author": { "bot": true } },
+            { "id": a, "type": 19, "content": "Oui", "author": { "bot": false },
+              "message_reference": { "message_id": "11" } }
+        ]);
+        let (got, next) = incoming_in(Service::Discord, &v, "1", 0);
+        assert_eq!(
+            got,
+            [
+                reply(Some("11"), "Oui", 1_700_000_000_000),
+                reply(None, "Postgres", 1_700_000_002_000)
+            ]
+        );
+        assert_eq!(next, Some(c));
+    }
+
+    #[test]
+    fn replies_are_read_from_where_reading_stopped() {
+        let c = read_config(Service::Telegram, TELEGRAM, "42", "13", 0);
+        assert!(c.starts_with(&format!(
+            "url = \"https://api.telegram.org/bot{TELEGRAM}/getUpdates\"\n"
+        )));
+        assert!(c.contains(r#"\"offset\":13"#), "{c}");
+        assert_eq!(c.lines().count(), 3, "{c}");
+        let c = read_config(Service::Telegram, TELEGRAM, "42", "", 0);
+        assert!(!c.contains("offset"), "{c}");
+        let discord = discord_token();
+        let since = 1_700_000_000_000;
+        for cursor in ["", "12&limit=1", "abc"] {
+            let c = read_config(
+                Service::Discord,
+                &discord,
+                "1098765432109876543",
+                cursor,
+                since,
+            );
+            assert!(
+                c.starts_with(&format!(
+                    "url = \"https://discord.com/api/v10/channels/1098765432109876543/messages?after={}&limit=50\"\n",
+                    snowflake(since)
+                )),
+                "{c}"
+            );
+            // A GET: no body.
+            assert_eq!(c.lines().count(), 2, "{c}");
+        }
+        let c = read_config(
+            Service::Discord,
+            &discord,
+            "1098765432109876543",
+            "123",
+            since,
+        );
+        assert!(c.contains("after=123&"), "{c}");
+    }
+
+    #[test]
+    fn a_sent_message_keeps_its_id() {
+        let ok = r#"{"ok":true,"result":{"message_id":11}}"#;
+        assert_eq!(sent(Service::Telegram, 200, ok).unwrap(), "11");
+        let ok = r#"{"id":"1098765432109876543"}"#;
+        assert_eq!(
+            sent(Service::Discord, 200, ok).unwrap(),
+            "1098765432109876543"
+        );
+        let e = sent(
+            Service::Telegram,
+            409,
+            r#"{"ok":false,"description":"Conflict: terminated by other getUpdates request"}"#,
+        )
+        .unwrap_err();
+        assert!(e.contains("Conflict"), "{e}");
     }
 
     #[test]

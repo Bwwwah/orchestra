@@ -395,8 +395,8 @@ impl NotesApp {
                 if ai { t.text } else { t.secondary },
                 t.hover,
                 crate::tr!(
-                    "Brancher et régler les IA (MCP)",
-                    "Plug in and set up the AIs (MCP)"
+                    "Brancher et régler les IA",
+                    "Plug in and set up the AIs"
                 ),
             )
             .clicked()
@@ -1386,7 +1386,10 @@ impl NotesApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(8.0);
-                let more = icons::button(ui, Icon::More, 28.0, t.text, t.hover, "");
+                // Named, so it isn't mistaken for the « Actions du projet » of a project's head.
+                let name = crate::tr!("Options de la page", "Page options");
+                let more = icons::button(ui, Icon::More, 28.0, t.text, t.hover, name);
+                more.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
                 // Gone meanwhile (deleted from another window or by an AI): nothing to show.
                 let Some(page) = self.ws.page_mut(cur) else { return };
                 let words: usize = page.blocks.iter().map(|b| b.text.split_whitespace().count()).sum();
@@ -1717,7 +1720,7 @@ impl NotesApp {
                 }
                 icons::paint(p, rect.shrink(12.0), Icon::Sparkle, t.text);
                 if resp
-                    .on_hover_text(crate::tr!("IA par MCP", "AI through MCP"))
+                    .on_hover_text(crate::tr!("Brancher et régler les IA", "Plug in and set up the AIs"))
                     .clicked()
                 {
                     self.open_settings(SettingsTab::Ai);

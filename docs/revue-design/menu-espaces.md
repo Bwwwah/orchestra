@@ -235,6 +235,13 @@ tous les onglets ouverts sont fermés sans prévenir.
 
 Total : 2 P1, 10 P2, 7 P3.
 
+## Finition (`polish`, 08/12/2026)
+
+- Les derniers « Réglages › IA » (lancement d'une session, Orchestration, recherche ⌘K) et
+  le « Réglages… » du menu de partage en direct disent « Paramètres ».
+- Menu revu à l'écran (thème sombre) : rien d'autre à reprendre. **F18** (les espaces dans
+  ⌘K) est une fonction nouvelle, pas une finition : elle reste à décider.
+
 ## Notes de l'exécution
 
 - Cible : `src/app/spaces_ui.rs` (menu des espaces). Pas de liste d'exclusions

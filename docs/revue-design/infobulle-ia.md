@@ -234,6 +234,22 @@ ailleurs. Rien ne rassure au moment où ça compte (« vos sessions reprendront 
 
 Total : 1 P1, 10 P2, 6 P3.
 
+## Captures « après » (07/12/2026)
+
+Prises après F1 à F11, avant la finition (le détail s'ouvre depuis 10 points plus à droite) :
+[la ligne de Claude](apres/ia-bloc.png) (pause des sessions autonomes et chiffre à 78 %),
+[l'infobulle](apres/ia-infobulle-claude.png) (une ligne par fenêtre, « Sur 5 heures », trait
+de limite, « Sessions autonomes en pause jusqu'à 22:43 (limite de 60 %) »). Une seule
+infobulle sert maintenant à toutes les IA : les captures « avant » de Codex et de Copilot
+n'ont pas de pendant.
+
+## Finition (`polish`, 08/12/2026)
+
+- Le détail s'ouvrait 4 points sur le bord de la barre latérale : il s'ouvre maintenant
+  10 points après (écart de 24 points depuis la ligne).
+- Les P3 (F12 à F17) ne sont pas appliqués, comme la personne l'a demandé : ils restent
+  notés ci-dessus.
+
 ## Notes de l'exécution
 
 - Cible : `src/app/ai_ui.rs` (bloc de consommation et ses infobulles). Pas de liste

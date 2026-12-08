@@ -1110,6 +1110,10 @@ pub struct InboxMsg {
     /// Sent to the person through the messaging bot (messaging.rs): never sent twice.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sent_to_bot: bool,
+    /// The id of the bot's message on Telegram or Discord: a reply to it answers this
+    /// question (messaging.rs).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bot_msg: String,
 }
 
 pub const TRIAGE_RUNNING: &str = "en_cours";
@@ -2458,8 +2462,8 @@ impl Workspace {
             Block::new(
                 BlockKind::Numbered,
                 crate::tr!(
-                    "**Branchez une IA** : Réglages › IA (MCP). Orchestra s'ajoute de lui-même (par MCP) aux IA installées ; elles peuvent alors lire et écrire ici.",
-                    "**Plug in an AI**: Settings › AI (MCP). Orchestra adds itself (through MCP) to the installed AIs; they can then read and write here."
+                    "**Branchez une IA** : Paramètres › IA. Orchestra s'ajoute de lui-même (par MCP) aux IA installées ; elles peuvent alors lire et écrire ici.",
+                    "**Plug in an AI**: Settings › AI. Orchestra adds itself (through MCP) to the installed AIs; they can then read and write here."
                 ),
             ),
             Block::new(
