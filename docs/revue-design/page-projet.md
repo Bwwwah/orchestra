@@ -199,6 +199,10 @@ Total : 3 P1, 7 P2, 6 P3.
 Appliqués : les 3 P1 et les 7 premiers P2 (F1 à F10, option B de la question posée à la
 personne, faute de réponse). Les P3 (F11 à F16) restent pour la finition (`polish`).
 
+Captures « après » (08/12/2026, finition comprise, même fichier de test et même fenêtre que
+les captures « avant ») : [haut de la page](apres/projet-haut.png), [bas de la
+page](apres/projet-bas.png), [menu « … » du projet](apres/projet-menu.png).
+
 - **F1** : quand une IA attend, une bande « 1 question vous attend » (bord orange fin) se
   place sous la ligne du statut, avant la question rapide, avec la question et son champ de
   réponse. Les questions déjà répondues restent dans le bloc Activité.

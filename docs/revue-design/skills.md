@@ -276,6 +276,15 @@ F17.
 Appliqués, selon la réponse de la personne (les 2 majeurs et tous les moyens restants, onglet
 compris ; les mineurs F16 et F17 restent) :
 
+Captures « après » (08/12/2026, mêmes skills fictifs, copiés directement dans le dossier de
+données de test car l'ajout par dossier passe maintenant par un sélecteur du système) :
+[l'onglet Skills](apres/skills-haut.png) (avec la phrase d'échec de la recherche de nouvelles
+versions, le dépôt fictif étant injoignable), [la fenêtre « Ajouter un
+skill »](apres/skills-ajout.png), [le détail d'un skill bloqué](apres/skills-detail.png), [la
+confirmation d'un danger](apres/skills-danger.png), [le menu « Pour un
+projet »](apres/skills-menu-projet.png), [la confirmation « session
+autonome »](apres/skills-autonome.png).
+
 - F1 : la section est un onglet ; « Vos skills (n) » vient juste sous le titre, avec « Ajouter
   un skill… » à sa droite ; les packs suggérés restent repliés sous la liste.
 - F2 : une seule liste. Les skills d'Orchestra d'abord, puis ceux que les IA lisent dans leurs

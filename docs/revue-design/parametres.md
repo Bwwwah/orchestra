@@ -302,6 +302,18 @@ Total : 3 P1, 14 P2, 6 P3.
 Appliqué : les 3 P1 et les 14 P2 (option B, proposée à la personne et faute de réponse). Les P3
 (F18 à F23) restent pour l'étape de finition.
 
+Captures « après » (08/12/2026, finition comprise, même copie isolée, même fenêtre et même
+zoom que les captures « avant ») : [Préférences](apres/parametres-preferences.png),
+[Raccourcis clavier](apres/parametres-raccourcis.png), [À propos](apres/parametres-a-propos.png)
+(ce qui était en bas de « Général »), [Général](apres/parametres-general.png), [Importer et
+exporter](apres/parametres-importer.png), [IA](apres/parametres-ia.png), [IA, « Avancé »
+ouvert](apres/parametres-ia-avance.png) (apps Craft), [Sessions
+autonomes](apres/parametres-sessions.png), [Assistants](apres/parametres-assistants.png),
+[Collaboration](apres/parametres-collaboration.png), [Messagerie](apres/parametres-messagerie.png),
+[recherche « langue »](apres/parametres-recherche.png) et [après un clic sur le
+résultat](apres/parametres-recherche-clic.png). Les captures « avant » des Paramètres ont été
+ramenées à 1320 × 860 pixels, comme les autres (elles faisaient 17 Mo chacune).
+
 - **F1** : la recherche lit un index des réglages (`SettingsTab::index`), sans accents ni
   majuscules, tous les mots devant se trouver ; sous chaque onglet trouvé, les réglages trouvés ;
   un clic ouvre l'onglet, fait défiler jusqu'à la ligne et la teinte un instant. Un test vérifie
