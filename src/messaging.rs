@@ -58,14 +58,90 @@ pub struct MessagingSettings {
     /// Discord message read (digits). Empty: from `since`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cursor: String,
+    /// The person's own account on `service` (its id), linked with a one-time code
+    /// (`LinkCode`): the only one whose replies are taken. Empty: none yet, no reply taken.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user: String,
+    /// That account's name, as the service gave it (« @dupont »), to show in Settings.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user_name: String,
 }
 
 impl MessagingSettings {
     /// Whether Orchestra may go through the bot: switched on, its token still kept, and
     /// somewhere to write.
     pub fn active(&self) -> bool {
-        self.on && has_token(self.service) && chat_shape(self.service, &self.chat).is_ok()
+        self.on && self.reachable()
     }
+
+    /// Whether the bot can be reached, switched on or not: its token kept, and somewhere
+    /// to write.
+    pub fn reachable(&self) -> bool {
+        has_token(self.service) && chat_shape(self.service, &self.chat).is_ok()
+    }
+}
+
+/// How long a link code (`LinkCode`) can be sent to the bot: 10 minutes.
+pub const LINK_FOR_MS: u64 = 10 * 60 * 1000;
+
+/// The letters of a link code: no 0/O, 1/I/L, nothing to mistake.
+const CODE_LETTERS: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+
+/// A one-time code the person sends to the bot from their own account, so that Orchestra
+/// knows whose replies to take (`MessagingSettings::user`). Kept in memory only: it is good
+/// once, for `LINK_FOR_MS`, and a new one replaces it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkCode {
+    /// « 4K7P-Q2M9 ».
+    pub code: String,
+    /// When it was made (ms).
+    pub made: u64,
+}
+
+impl LinkCode {
+    /// A new code made at `now` (ms), from the system's randomness.
+    pub fn new(now: u64) -> Result<LinkCode, String> {
+        let mut b = [0u8; 8];
+        getrandom::getrandom(&mut b).map_err(|e| e.to_string())?;
+        let mut code = String::new();
+        for (i, x) in b.iter().enumerate() {
+            if i == 4 {
+                code.push('-');
+            }
+            code.push(CODE_LETTERS[*x as usize % CODE_LETTERS.len()] as char);
+        }
+        Ok(LinkCode { code, made: now })
+    }
+
+    pub fn expired(&self, now: u64) -> bool {
+        now > self.made + LINK_FOR_MS
+    }
+
+    /// Whether `r` is this code, sent from an account while it was good. Case, spaces and
+    /// dashes don't count, nor a « /start » first (Telegram's button).
+    pub fn sent_in(&self, r: &Incoming) -> bool {
+        let plain = |s: &str| -> String {
+            s.chars()
+                .filter(|c| !c.is_whitespace() && *c != '-')
+                .collect::<String>()
+                .to_ascii_uppercase()
+        };
+        let text = r.text.trim();
+        let text = text.strip_prefix("/start").unwrap_or(text);
+        !r.from.is_empty()
+            && r.at >= self.made
+            && !self.expired(r.at)
+            && plain(text) == plain(&self.code)
+    }
+}
+
+/// What the bot writes once the person's account is linked.
+pub fn linked_text() -> String {
+    crate::tr!(
+        "✅ Compte relié : Orchestra prendra vos réponses aux questions des IA, et seulement les vôtres.",
+        "✅ Account linked: Orchestra will take your answers to the AIs' questions, and only yours."
+    )
+    .to_string()
 }
 
 /// The inbox messages to send through the bot: the AIs' questions that wait for the person
@@ -132,6 +208,10 @@ pub struct Incoming {
     pub text: String,
     /// When it was written (ms).
     pub at: u64,
+    /// The account that wrote it (its id on the service; "" if unknown).
+    pub from: String,
+    /// That account's name (« @dupont »).
+    pub name: String,
 }
 
 /// What a message to the bot does.
@@ -145,11 +225,22 @@ pub enum Taken {
     Ignore,
 }
 
-/// What `r` does: a reply to a question the bot sent answers it; a plain message answers
-/// the only question sent through the bot that waits for the person, if it came after it.
-pub fn take(inbox: &[InboxMsg], service: Service, r: &Incoming) -> Taken {
+/// What `r` does: only a message from the linked account `user` does anything. A reply to a
+/// question the bot sent answers it; a plain message answers the only question sent through
+/// the bot that waits for the person, if it came after it.
+pub fn take(inbox: &[InboxMsg], service: Service, user: &str, r: &Incoming) -> Taken {
     let text = r.text.trim();
     let notice = |s: &str| Taken::Notice(s.to_string());
+    if user.is_empty() {
+        return notice(crate::tr!(
+            "Orchestra ne prend encore aucune réponse : dans Paramètres › Messagerie, cliquez « Relier mon compte », puis envoyez ici le code affiché.",
+            "Orchestra takes no answer yet: in Settings › Messaging, click “Link my account”, then send the code shown here."
+        ));
+    }
+    // Someone else in the chat or channel: never an answer, and nothing said back.
+    if r.from != user {
+        return Taken::Ignore;
+    }
     let answer = |m: &InboxMsg| {
         if text.is_empty() {
             return notice(match service {
@@ -496,12 +587,22 @@ fn incoming_in(
                 if at < since {
                     continue;
                 }
+                let from = &m["from"];
+                let name = match from["username"].as_str() {
+                    Some(u) => format!("@{u}"),
+                    None => from["first_name"].as_str().unwrap_or("").to_string(),
+                };
                 out.push(Incoming {
                     to: m["reply_to_message"]["message_id"]
                         .as_i64()
                         .map(|i| i.to_string()),
                     text: m["text"].as_str().unwrap_or("").to_string(),
                     at,
+                    from: from["id"]
+                        .as_i64()
+                        .map(|i| i.to_string())
+                        .unwrap_or_default(),
+                    name,
                 });
             }
         }
@@ -524,10 +625,17 @@ fn incoming_in(
                     .then(|| m["message_reference"]["message_id"].as_str())
                     .flatten()
                     .map(str::to_string);
+                let author = &m["author"];
                 out.push(Incoming {
                     to,
                     text: m["content"].as_str().unwrap_or("").to_string(),
                     at: (id >> 22) + DISCORD_EPOCH,
+                    from: author["id"].as_str().unwrap_or("").to_string(),
+                    name: author["global_name"]
+                        .as_str()
+                        .or(author["username"].as_str())
+                        .unwrap_or("")
+                        .to_string(),
                 });
             }
         }
@@ -915,12 +1023,81 @@ mod tests {
         m
     }
 
+    /// The linked account in these tests.
+    const ME: &str = "42";
+
     fn reply(to: Option<&str>, text: &str, at: u64) -> Incoming {
         Incoming {
             to: to.map(str::to_string),
             text: text.into(),
             at,
+            from: ME.into(),
+            name: "@moi".into(),
         }
+    }
+
+    #[test]
+    fn only_the_linked_account_answers() {
+        let inbox = vec![sent_q("q", 100, "10")];
+        let t = Service::Telegram;
+        let mut other = reply(Some("10"), "Oui", 150);
+        other.from = "5".into();
+        // Someone else in the group: nothing taken, nothing said back.
+        assert_eq!(take(&inbox, t, ME, &other), Taken::Ignore);
+        other.from.clear();
+        assert_eq!(take(&inbox, t, ME, &other), Taken::Ignore);
+        // No account linked yet: no answer, the bot says how to link one.
+        let Taken::Notice(n) = take(&inbox, t, "", &reply(Some("10"), "Oui", 150)) else {
+            panic!()
+        };
+        assert!(n.contains("Relier mon compte"), "{n}");
+        assert_eq!(
+            take(&inbox, t, ME, &reply(Some("10"), "Oui", 150)),
+            answer("q", "Oui")
+        );
+    }
+
+    #[test]
+    fn a_link_code_is_good_once_for_ten_minutes() {
+        let a = LinkCode::new(1_000).unwrap();
+        let b = LinkCode::new(1_000).unwrap();
+        assert_ne!(a.code, b.code);
+        assert_eq!(a.code.len(), 9);
+        assert_eq!(&a.code[4..5], "-");
+        assert!(
+            a.code
+                .bytes()
+                .filter(|c| *c != b'-')
+                .all(|c| CODE_LETTERS.contains(&c))
+        );
+        let code = LinkCode {
+            code: "4K7P-Q2M9".into(),
+            made: 1_000,
+        };
+        for text in ["4K7P-Q2M9", " 4k7p q2m9 ", "4K7PQ2M9", "/start 4K7P-Q2M9"] {
+            assert!(code.sent_in(&reply(None, text, 2_000)), "{text:?}");
+        }
+        for text in ["4K7P-Q2M", "4K7P-Q2M9 merci", "", "code 4K7P-Q2M9"] {
+            assert!(!code.sent_in(&reply(None, text, 2_000)), "{text:?}");
+        }
+        // Before it was made, or once it expired.
+        assert!(!code.sent_in(&reply(None, "4K7P-Q2M9", 999)));
+        assert!(code.sent_in(&reply(None, "4K7P-Q2M9", 1_000 + LINK_FOR_MS)));
+        assert!(!code.sent_in(&reply(None, "4K7P-Q2M9", 1_001 + LINK_FOR_MS)));
+        assert!(code.expired(1_001 + LINK_FOR_MS));
+        // From no known account: nothing to link.
+        let mut anon = reply(None, "4K7P-Q2M9", 2_000);
+        anon.from.clear();
+        assert!(!code.sent_in(&anon));
+    }
+
+    #[test]
+    fn older_settings_have_no_linked_account() {
+        let s: MessagingSettings =
+            serde_json::from_str(r#"{"on":true,"chat":"42","cursor":"7"}"#).unwrap();
+        assert!(s.user.is_empty());
+        let json = serde_json::to_string(&MessagingSettings::default()).unwrap();
+        assert!(!json.contains("user"), "{json}");
     }
 
     fn answer(id: &str, text: &str) -> Taken {
@@ -939,33 +1116,34 @@ mod tests {
         let inbox = vec![sent_q("a", 100, "10"), sent_q("b", 200, "11"), done, end];
         let t = Service::Telegram;
         assert_eq!(
-            take(&inbox, t, &reply(Some("11"), " Oui ", 300)),
+            take(&inbox, t, ME, &reply(Some("11"), " Oui ", 300)),
             answer("b", "Oui")
         );
         assert_eq!(
-            take(&inbox, t, &reply(Some("10"), "Non", 300)),
+            take(&inbox, t, ME, &reply(Some("10"), "Non", 300)),
             answer("a", "Non")
         );
         // Two wait: a plain message can't tell which.
-        let Taken::Notice(n) = take(&inbox, t, &reply(None, "Oui", 300)) else {
+        let Taken::Notice(n) = take(&inbox, t, ME, &reply(None, "Oui", 300)) else {
             panic!()
         };
         assert!(n.starts_with('2'), "{n}");
         // A reply to a message unknown here is a plain message.
         assert!(matches!(
-            take(&inbox, t, &reply(Some("99"), "Oui", 300)),
+            take(&inbox, t, ME, &reply(Some("99"), "Oui", 300)),
             Taken::Notice(_)
         ));
         assert!(matches!(
-            take(&inbox, t, &reply(Some("9"), "Oui", 300)),
+            take(&inbox, t, ME, &reply(Some("9"), "Oui", 300)),
             Taken::Notice(_)
         ));
         assert!(matches!(
-            take(&inbox, t, &reply(Some("12"), "Oui", 300)),
+            take(&inbox, t, ME, &reply(Some("12"), "Oui", 300)),
             Taken::Notice(_)
         ));
         // No text: never an empty answer.
-        let Taken::Notice(n) = take(&inbox, Service::Discord, &reply(Some("11"), "  ", 300)) else {
+        let Taken::Notice(n) = take(&inbox, Service::Discord, ME, &reply(Some("11"), "  ", 300))
+        else {
             panic!()
         };
         assert!(n.contains("Message Content Intent"), "{n}");
@@ -978,14 +1156,17 @@ mod tests {
         let inbox = vec![never_sent, sent_q("q", 100, "10")];
         let t = Service::Telegram;
         assert_eq!(
-            take(&inbox, t, &reply(None, "Postgres", 150)),
+            take(&inbox, t, ME, &reply(None, "Postgres", 150)),
             answer("q", "Postgres")
         );
         // Written before the question: it can't be its answer.
-        assert_eq!(take(&inbox, t, &reply(None, "merci", 50)), Taken::Ignore);
+        assert_eq!(
+            take(&inbox, t, ME, &reply(None, "merci", 50)),
+            Taken::Ignore
+        );
         let none = vec![msg("never", "question", 10)];
         assert!(matches!(
-            take(&none, t, &reply(None, "Oui", 150)),
+            take(&none, t, ME, &reply(None, "Oui", 150)),
             Taken::Notice(_)
         ));
     }
@@ -998,16 +1179,16 @@ mod tests {
         let t = Service::Telegram;
         for n in ["2", "2.", " 2) "] {
             assert_eq!(
-                take(&inbox, t, &reply(Some("10"), n, 150)),
+                take(&inbox, t, ME, &reply(Some("10"), n, 150)),
                 answer("q", "Postgres")
             );
         }
         assert_eq!(
-            take(&inbox, t, &reply(Some("10"), "3", 150)),
+            take(&inbox, t, ME, &reply(Some("10"), "3", 150)),
             answer("q", "3")
         );
         assert_eq!(
-            take(&inbox, t, &reply(Some("10"), "0", 150)),
+            take(&inbox, t, ME, &reply(Some("10"), "0", 150)),
             answer("q", "0")
         );
         let text = message_text(&q, "");
@@ -1022,12 +1203,12 @@ mod tests {
     fn telegram_replies_come_from_the_chat_only() {
         let v: serde_json::Value = serde_json::from_str(
             r#"{"ok":true,"result":[
-                {"update_id":7,"message":{"message_id":20,"from":{"id":42,"is_bot":false},"chat":{"id":42},"date":1000,"text":"Oui","reply_to_message":{"message_id":11}}},
+                {"update_id":7,"message":{"message_id":20,"from":{"id":42,"is_bot":false,"username":"moi"},"chat":{"id":42},"date":1000,"text":"Oui","reply_to_message":{"message_id":11}}},
                 {"update_id":8,"message":{"message_id":21,"from":{"id":5,"is_bot":false},"chat":{"id":5},"date":1000,"text":"intrus"}},
                 {"update_id":9,"message":{"message_id":22,"from":{"id":6,"is_bot":true},"chat":{"id":42},"date":1000,"text":"bot"}},
                 {"update_id":10,"message":{"message_id":23,"from":{"id":42,"is_bot":false},"chat":{"id":42},"date":10,"text":"vieux"}},
                 {"update_id":11,"edited_message":{"message_id":20,"chat":{"id":42},"date":1000,"text":"Non"}},
-                {"update_id":12,"message":{"message_id":24,"from":{"id":42,"is_bot":false},"chat":{"id":42},"date":1001,"text":"Postgres"}}
+                {"update_id":12,"message":{"message_id":24,"from":{"id":7,"is_bot":false,"first_name":"Léa"},"chat":{"id":42},"date":1001,"text":"Postgres"}}
             ]}"#,
         )
         .unwrap();
@@ -1036,7 +1217,11 @@ mod tests {
             got,
             [
                 reply(Some("11"), "Oui", 1_000_999),
-                reply(None, "Postgres", 1_001_999)
+                Incoming {
+                    from: "7".into(),
+                    name: "Léa".into(),
+                    ..reply(None, "Postgres", 1_001_999)
+                }
             ]
         );
         assert_eq!(next.as_deref(), Some("13"));
@@ -1056,9 +1241,11 @@ mod tests {
             id(1_700_000_002_000),
         );
         let v = serde_json::json!([
-            { "id": c, "type": 0, "content": "Postgres", "author": { "bot": false } },
-            { "id": b, "type": 0, "content": "✅", "author": { "bot": true } },
-            { "id": a, "type": 19, "content": "Oui", "author": { "bot": false },
+            { "id": c, "type": 0, "content": "Postgres",
+              "author": { "id": "7", "username": "lea", "global_name": null, "bot": false } },
+            { "id": b, "type": 0, "content": "✅", "author": { "id": "1", "bot": true } },
+            { "id": a, "type": 19, "content": "Oui",
+              "author": { "id": "42", "username": "moi_42", "global_name": "@moi", "bot": false },
               "message_reference": { "message_id": "11" } }
         ]);
         let (got, next) = incoming_in(Service::Discord, &v, "1", 0);
@@ -1066,7 +1253,11 @@ mod tests {
             got,
             [
                 reply(Some("11"), "Oui", 1_700_000_000_000),
-                reply(None, "Postgres", 1_700_000_002_000)
+                Incoming {
+                    from: "7".into(),
+                    name: "lea".into(),
+                    ..reply(None, "Postgres", 1_700_000_002_000)
+                }
             ]
         );
         assert_eq!(next, Some(c));
