@@ -21,6 +21,7 @@
 pub mod autonomous;
 pub mod catalog;
 pub mod github;
+pub mod lesson;
 pub mod link;
 pub mod local;
 pub mod packs;

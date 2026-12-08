@@ -2892,7 +2892,7 @@ fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
                         .size(super::style::SMALL)
                         .color(t.secondary),
                     );
-                    lesson_skill_offer(ui, cx.pr, r, t);
+                    lesson_skill_offer(ui, cx.pr, cx.actions, cx.page_id, r, t);
                 });
             });
             ui.add_space(4.0);
@@ -2931,10 +2931,13 @@ fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
 }
 
 /// Under a recurring lesson: the offer to make it a skill of the project, to accept or refuse,
-/// or the answer given, which can be taken back.
+/// or the answer given, which can be taken back. Accepted, the skill is written for this
+/// project (`Action::LessonSkill`); taken back, it is removed.
 fn lesson_skill_offer(
     ui: &mut egui::Ui,
     pr: &mut Project,
+    actions: &mut Vec<Action>,
+    page_id: &str,
     r: &crate::model::RecurringLesson,
     t: &Tone,
 ) {
@@ -2961,6 +2964,7 @@ fn lesson_skill_offer(
                     ));
                 if yes.clicked() {
                     pr.choose_lesson_skill(&r.blocks, Some(true));
+                    actions.push(Action::LessonSkill(page_id.to_string(), r.clone(), true));
                 }
                 if link(ui, crate::tr!("Non merci", "No thanks")) {
                     pr.choose_lesson_skill(&r.blocks, Some(false));
@@ -2987,6 +2991,9 @@ fn lesson_skill_offer(
                 };
                 if link(ui, undo) {
                     pr.choose_lesson_skill(&r.blocks, None);
+                    if accepted {
+                        actions.push(Action::LessonSkill(page_id.to_string(), r.clone(), false));
+                    }
                 }
             });
         }
@@ -5426,6 +5433,18 @@ mod new_step_field_tests {
         h.get_by_label("Pas de skill pour cette leçon.");
         h.get_by_label("Proposer de nouveau");
         assert!(h.query_by_label_contains("Créer le skill").is_none());
+        // Accepted, the skill is written; taken back, removed; a refusal writes nothing.
+        let sent: Vec<(&str, &[String], bool)> = h
+            .state()
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::LessonSkill(id, r, on) => Some((id.as_str(), r.blocks.as_slice(), *on)),
+                _ => None,
+            })
+            .collect();
+        let blocks = ["b4".to_string(), "b9".to_string()];
+        assert_eq!(sent, [("p1", &blocks[..], true), ("p1", &blocks[..], false)]);
     }
 
     /// The Objectif block is a field where the person writes what they want: what is typed

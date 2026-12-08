@@ -81,6 +81,9 @@ enum Action {
     /// A skill of Orchestra (its folder) switched on (true) or off for that project only, from
     /// its page's « … › Skills ».
     SwitchSkill(String, std::path::PathBuf, bool),
+    /// « Créer le skill » (true) under a recurring lesson of that project: its skill written,
+    /// scanned and switched on for the project only; « Annuler » (false): removed.
+    LessonSkill(String, crate::model::RecurringLesson, bool),
     /// « Gérer les skills… »: Settings › AI › Skills.
     ShowSkills,
     /// « Versions de la page… » in the page's « … » menu.
@@ -1202,6 +1205,7 @@ impl NotesApp {
                     self.project_skills(&id);
                 }
                 Action::SwitchSkill(id, dir, on) => self.switch_project_skill(&id, &dir, on),
+                Action::LessonSkill(id, lesson, on) => self.lesson_skill(&id, &lesson, on),
                 Action::ShowSkills => self.show_skills(),
                 Action::PageVersions(id) => self.page_versions = Some(page_versions::Open::of(&self.ws, &id)),
                 Action::ManageMembers => {
