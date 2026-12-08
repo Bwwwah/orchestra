@@ -1304,7 +1304,7 @@ fn join_form(ui: &mut egui::Ui, link: &mut String, t: &Tone, lk: &Look) -> Optio
 
 /// The line that warns about a choice: an orange dot, then `text` in the body's ink (not a
 /// grey footnote).
-fn warning_line(ui: &mut egui::Ui, text: &str, t: &Tone) {
+pub(super) fn warning_line(ui: &mut egui::Ui, text: &str, t: &Tone) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 18.0), egui::Sense::hover());

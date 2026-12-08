@@ -218,6 +218,16 @@ impl NotesApp {
             .to_string(),
         };
         let (mut start, mut stop, mut open) = (false, false, false);
+        // Said before the button that starts it, not as a footnote.
+        super::spaces_ui::warning_line(
+            ui,
+            crate::tr!(
+                "Ce serveur ne chiffre pas la connexion : gardez-le sur un réseau de confiance. Seuls les membres invités y entrent.",
+                "This server doesn't encrypt the connection: keep it on a network you trust. Only invited members get in."
+            ),
+            t,
+        );
+        ui.add_space(4.0);
         row(
             ui,
             if running.is_some() {
@@ -286,13 +296,16 @@ impl NotesApp {
             ui.data_mut(|d| d.insert_temp(key, text));
         }
         ui.add_space(8.0);
-        ui.label(
-            RichText::new(crate::tr!(
-                "Seuls les membres invités y entrent, mais ce serveur ne chiffre pas la connexion : gardez-le sur un réseau de confiance. Tant qu'il tourne, le réseau local voit le nom de l'espace et son port. À distance, passez par un réseau privé (Tailscale, ZeroTier, WireGuard).",
-                "Only invited members get in, but this server doesn't encrypt the connection: keep it on a network you trust. While it runs, the local network sees the space's name and port. From afar, go through a private network (Tailscale, ZeroTier, WireGuard)."
-            ))
-            .size(13.0)
-            .color(t.tertiary),
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::tr!(
+                    "Tant qu'il tourne, le réseau local voit le nom de l'espace et son port. À distance, passez par un réseau privé (Tailscale, ZeroTier, WireGuard).",
+                    "While it runs, the local network sees the space's name and port. From afar, go through a private network (Tailscale, ZeroTier, WireGuard)."
+                ))
+                .size(super::style::SMALL)
+                .color(t.secondary),
+            )
+            .wrap(),
         );
         if stop {
             self.stop_server();

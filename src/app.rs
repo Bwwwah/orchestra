@@ -459,10 +459,16 @@ impl NotesApp {
                 "settings" => app.settings_tab = Some(SettingsTab::Preferences),
                 "sidebar-settings" => app.settings_tab = Some(SettingsTab::Sidebar),
                 "ai" => app.settings_tab = Some(SettingsTab::Ai),
+                "sessions" => app.settings_tab = Some(SettingsTab::Sessions),
+                "assistants" => app.settings_tab = Some(SettingsTab::Assistants),
+                "about" => app.settings_tab = Some(SettingsTab::About),
+                "general" => app.settings_tab = Some(SettingsTab::General),
+                "import" => app.settings_tab = Some(SettingsTab::ImportExport),
+                "shortcuts" => app.settings_tab = Some(SettingsTab::Shortcuts),
                 "skills" => app.settings_tab = Some(SettingsTab::Skills),
                 // The confirmation of « Calibrer mes IA », with its estimated cost.
                 "calibrate" => {
-                    app.settings_tab = Some(SettingsTab::Ai);
+                    app.settings_tab = Some(SettingsTab::Sessions);
                     app.demo_calibration();
                 }
                 "collab" => app.settings_tab = Some(SettingsTab::Collab),
@@ -946,6 +952,7 @@ impl NotesApp {
             k(cmd, Key::P, "search");
             k(cmd, Key::K, "search");
             k(cmd, Key::N, "new_page");
+            k(cmd, Key::Comma, "settings");
             let names = [
                 "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8",
             ];
@@ -1002,6 +1009,10 @@ impl NotesApp {
                     self.search_focus = true;
                 }
                 "new_page" => actions.push(Action::NewPage(None)),
+                // ⌘, as on macOS: the settings, on their first page.
+                "settings" if self.settings_tab.is_none() => {
+                    self.open_settings(SettingsTab::Preferences)
+                }
                 "last_tab" => self.select_tab(self.tabs.len() - 1),
                 t if t.starts_with("tab") => {
                     let n: usize = t[3..].parse().unwrap_or(1);

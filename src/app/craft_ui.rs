@@ -115,8 +115,8 @@ impl NotesApp {
             ui,
             crate::tr!("Outils des apps Craft", "Crafting Apps tools"),
             crate::tr!(
-                "WordCraft, DeckCraft, GridCraft, PdfCraft… ont chacune un outil en ligne de commande dont le serveur MCP permet à une IA d'écrire des documents, des présentations, des tableurs ou des PDF. L'interrupteur d'une app vaut pour toutes les IA à la fois. Un outil manquant s'installe depuis les versions publiées de l'app sur GitHub ; il n'est gardé que si son empreinte SHA-256 est celle du fichier SHA256SUMS de la version.",
-                "WordCraft, DeckCraft, GridCraft, PdfCraft… each have a command-line tool whose MCP server lets an AI write documents, slides, spreadsheets or PDFs. An app's switch applies to all the AIs at once. A missing tool is installed from the app's releases on GitHub; it's only kept if its SHA-256 checksum is the one in the release's SHA256SUMS file."
+                "Elles permettent à une IA d'écrire des documents, des présentations, des tableurs ou des PDF. L'interrupteur d'une app vaut pour toutes les IA à la fois.",
+                "They let an AI write documents, slides, spreadsheets or PDFs. An app's switch applies to all the AIs at once."
             ),
             t,
             |ui| {
@@ -128,6 +128,15 @@ impl NotesApp {
                     self.craft_detect(&ctx);
                 }
             },
+        );
+        super::settings::more(
+            ui,
+            "craft",
+            crate::tr!(
+                "WordCraft, DeckCraft, GridCraft, PdfCraft… ont chacune un outil en ligne de commande que les IA utilisent (par MCP). Un outil manquant s'installe depuis les versions publiées de l'app sur GitHub ; il n'est gardé que si son empreinte (SHA-256) est celle publiée avec la version.",
+                "WordCraft, DeckCraft, GridCraft, PdfCraft… each have a command-line tool the AIs use (through MCP). A missing tool is installed from the app's releases on GitHub; it's only kept if its checksum (SHA-256) is the one published with the release."
+            ),
+            t,
         );
         let Some(found) = self.craft.found.clone() else {
             return;

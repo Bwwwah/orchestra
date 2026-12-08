@@ -395,8 +395,8 @@ impl NotesApp {
                 if ai { t.text } else { t.secondary },
                 t.hover,
                 crate::tr!(
-                    "Brancher et régler les IA (MCP)",
-                    "Plug in and set up the AIs (MCP)"
+                    "Brancher et régler les IA",
+                    "Plug in and set up the AIs"
                 ),
             )
             .clicked()
@@ -1717,7 +1717,7 @@ impl NotesApp {
                 }
                 icons::paint(p, rect.shrink(12.0), Icon::Sparkle, t.text);
                 if resp
-                    .on_hover_text(crate::tr!("IA par MCP", "AI through MCP"))
+                    .on_hover_text(crate::tr!("Brancher et régler les IA", "Plug in and set up the AIs"))
                     .clicked()
                 {
                     self.open_settings(SettingsTab::Ai);

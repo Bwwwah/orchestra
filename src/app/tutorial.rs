@@ -138,8 +138,8 @@ pub(super) fn tour_stops() -> Vec<Stop> {
             place: Place::View(View::Orchestra),
             title: crate::tr!("Orchestration", "Orchestration"),
             text: crate::tr!(
-                "La vue d'ensemble : les sessions en cours ou suspendues de tous les projets. Une IA se lance depuis la page d'un projet ou d'une étape ; réglages et limites sont dans Paramètres › IA.",
-                "The overview: every project's running or suspended sessions. An AI starts from a project's page or a step; settings and limits are in Settings › AI."
+                "La vue d'ensemble : les sessions en cours ou suspendues de tous les projets. Une IA se lance depuis la page d'un projet ou d'une étape ; réglages et limites sont dans Paramètres › Sessions autonomes.",
+                "The overview: every project's running or suspended sessions. An AI starts from a project's page or a step; settings and limits are in Settings › Autonomous sessions."
             ),
         },
         Stop {

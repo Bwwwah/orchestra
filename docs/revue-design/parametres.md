@@ -297,6 +297,49 @@ autonomes mériterait une phrase : « Les sessions s'arrêteront à 50 % de la f
 
 Total : 3 P1, 14 P2, 6 P3.
 
+## Suite donnée (08/12/2026)
+
+Appliqué : les 3 P1 et les 14 P2 (option B, proposée à la personne et faute de réponse). Les P3
+(F18 à F23) restent pour l'étape de finition.
+
+- **F1** : la recherche lit un index des réglages (`SettingsTab::index`), sans accents ni
+  majuscules, tous les mots devant se trouver ; sous chaque onglet trouvé, les réglages trouvés ;
+  un clic ouvre l'onglet, fait défiler jusqu'à la ligne et la teinte un instant. Un test vérifie
+  que chaque titre de l'index est bien dessiné sur sa page.
+- **F2, F17** : « IA » (vos IA, au démarrage, abonnement ou clé, quotas, « Avancé » replié avec
+  les apps Craft et « Autre client MCP »), « Sessions autonomes » (la carte de la réserve en
+  tête, « Limites de chaque IA », « Pour toutes les sessions », calibration), « Assistants »
+  (qui fait quoi, modèle par API, petites tâches).
+- **F3** : onglet « À propos » dans « Application » (mises à jour, licences, « Avant de
+  désinstaller » dans sa zone de danger) ; Général n'a de zone de danger que hors de « Mon
+  espace ».
+- **F4** : `row` place le texte et le contrôle dans des rectangles calculés ; le contrôle est
+  centré sur le bloc de texte.
+- **F5** : « Choisir un dossier… » pour l'export, « Choisir un fichier… » (.md, .markdown, .txt)
+  pour l'import, chemin choisi affiché dessous, « Importer » grisé sans fichier.
+- **F6, F7** : sous-titre sans Notion ; symboles ⌘ ⇧ ⌥ ⌃ sur macOS, ⌘K ou ⌘P pour rechercher,
+  ⌘, ouvre les paramètres.
+- **F8** : « IA », « Enregistrements autorisés », « Échanges au plus par session », plus de
+  workspace.json, propriétaire/dépôt, gh, SHA256SUMS ni BUSL-1.1 à l'écran ; la liste des
+  outils MCP devient une phrase dans « Avancé ».
+- **F9** : limite, heure du bilan et échanges sont des menus de valeurs (`number_choice`), la
+  valeur actuelle ajoutée si elle n'est pas dans la liste ; les commandes autorisées sont un
+  `field`.
+- **F10** : un zoom hors de la liste s'affiche tel quel dans le menu.
+- **F11** : boutons, interrupteurs (nom et état) et menus (nom et valeur) s'annoncent au
+  lecteur d'écran, avec le titre de leur ligne.
+- **F12** : une phrase, le reste sous « En savoir plus » (assistants, modèle par API, apps
+  Craft, commandes autorisées, partage en direct).
+- **F13** : « Discussion » pour l'assistant, « Où le bot vous écrit » en Messagerie,
+  « Chercher une mise à jour » et « Chercher les IA ».
+- **F14** : l'identifiant du bot est grisé tant qu'aucun jeton n'est enregistré, et les champs
+  ont un exemple.
+- **F15** : « Choisir un projet… » (ou « Gérer les membres… » pour l'administrateur d'un espace
+  d'équipe) et « Rejoindre un espace… » ; la mise en garde du serveur d'équipe, avec un point
+  orange, avant son bouton.
+- **F16** : « Apparence » au lieu de « Préférences » ; « Sans compte ni abonnement » devient une
+  phrase en bas de page ; les cinq lignes « Ce que l'assistant peut faire », une phrase.
+
 ## Notes de l'exécution
 
 - Cible : `src/app/settings.rs` et les sections des paramètres rangées ailleurs

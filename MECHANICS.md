@@ -187,9 +187,11 @@ Kinds: text, heading 1/2/3, to-do, bulleted, numbered, toggle, quote, callout, c
 * A large window over the app, which is darkened to 44 % black: 66 px margins, at most 1190 × 725.
   Colours: window #191919, 1 px border #383836, left column 240 px
   #202020, open item #2C2C2C.
-* Left column: a search box, then the groups Application (Préférences, Raccourcis clavier),
-  Espace de travail (Général, Barre latérale, Importer et exporter) and Fonctionnalités (IA (MCP),
-  Collaboration).
+* Left column: a search box, then the groups Application (Préférences, Raccourcis clavier,
+  À propos), Espace de travail (Général, Barre latérale, Importer et exporter) and
+  Fonctionnalités (IA, Sessions autonomes, Assistants, Skills, Collaboration, Messagerie). The
+  search finds the settings inside the tabs (`SettingsTab::index`): under each tab found, the
+  settings found; a click opens the tab and scrolls to the setting.
 * Right side: a 26 px bold title with a subtitle, sections with a line under them, and rows of
   name (semi-bold 14) / description (13, grey) / control. The controls are drop-down lists with a
   #30302E border and a chevron, switches (#4E4F4F off, accent blue on), fields and buttons.

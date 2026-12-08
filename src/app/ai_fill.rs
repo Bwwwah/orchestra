@@ -158,8 +158,8 @@ pub(super) fn task_who(s: &crate::model::Settings, task: AiTask) -> String {
         TaskAi::Agent(t) => t.label().to_string(),
         TaskAi::Model => model_via(s, task).map(str::to_string).unwrap_or_else(|| {
             crate::tr!(
-                "le modèle (à choisir dans Paramètres › IA)",
-                "the model (to choose in Settings › AI)"
+                "le modèle (à choisir dans Paramètres › Assistants)",
+                "the model (to choose in Settings › Assistants)"
             )
             .into()
         }),

@@ -2458,8 +2458,8 @@ impl Workspace {
             Block::new(
                 BlockKind::Numbered,
                 crate::tr!(
-                    "**Branchez une IA** : Réglages › IA (MCP). Orchestra s'ajoute de lui-même (par MCP) aux IA installées ; elles peuvent alors lire et écrire ici.",
-                    "**Plug in an AI**: Settings › AI (MCP). Orchestra adds itself (through MCP) to the installed AIs; they can then read and write here."
+                    "**Branchez une IA** : Paramètres › IA. Orchestra s'ajoute de lui-même (par MCP) aux IA installées ; elles peuvent alors lire et écrire ici.",
+                    "**Plug in an AI**: Settings › AI. Orchestra adds itself (through MCP) to the installed AIs; they can then read and write here."
                 ),
             ),
             Block::new(

@@ -228,25 +228,37 @@ impl NotesApp {
     ) {
         self.poll_trial(ui.ctx());
         let chat = self.ws.settings.messaging.chat.clone();
-        let (label, desc) = match service {
-            Service::Telegram => (
-                crate::tr!("Conversation", "Chat"),
+        let label = crate::tr!("Où le bot vous écrit", "Where the bot writes to you");
+        let (desc, hint) = match service {
+            _ if !kept && chat.is_empty() => (
                 crate::tr!(
-                    "L'identifiant de la conversation où le bot vous écrit. Écrivez d'abord à votre bot, puis demandez votre identifiant à @userinfobot.",
-                    "The id of the chat where the bot writes to you. Write to your bot first, then ask @userinfobot for your id."
+                    "Enregistrez d'abord le jeton du bot.",
+                    "Save the bot's token first."
                 ),
+                "",
+            ),
+            Service::Telegram => (
+                crate::tr!(
+                    "L'identifiant de votre conversation avec le bot, en chiffres. Écrivez d'abord à votre bot, puis demandez votre identifiant à @userinfobot.",
+                    "The id of your chat with the bot, in digits. Write to your bot first, then ask @userinfobot for your id."
+                ),
+                "123456789",
             ),
             Service::Discord => (
-                crate::tr!("Salon", "Channel"),
                 crate::tr!(
                     "L'identifiant du salon où le bot écrit : activez le mode développeur de Discord, puis clic droit sur le salon › Copier l'identifiant. Le bot doit être invité sur ce serveur.",
                     "The id of the channel where the bot writes: turn on Discord's developer mode, then right-click the channel › Copy ID. The bot must be invited to that server."
                 ),
+                "123456789012345678",
             ),
         };
         let mut done: Option<Result<String, String>> = None;
         let typed = &mut self.bot_check.chat_typed;
         row(ui, label, desc, t, |ui| {
+            // Nothing to write to before the bot is known.
+            if !kept && chat.is_empty() {
+                ui.disable();
+            }
             if !chat.is_empty() {
                 if button(ui, crate::tr!("Changer", "Change"), t, l).clicked() {
                     done = Some(Ok(String::new()));
@@ -258,7 +270,7 @@ impl NotesApp {
                     button(ui, crate::tr!("Enregistrer", "Save"), t, l).clicked()
                 };
                 let input = |ui: &mut egui::Ui, typed: &mut String| {
-                    ui.add(field(typed, "", 200.0, t, l));
+                    ui.add(field(typed, hint, 200.0, t, l));
                 };
                 let clicked = if ui.layout().main_dir() == egui::Direction::RightToLeft {
                     let clicked = save(ui);
@@ -268,7 +280,7 @@ impl NotesApp {
                     input(ui, typed);
                     save(ui)
                 };
-                if clicked && !typed.trim().is_empty() {
+                if kept && clicked && !typed.trim().is_empty() {
                     done = Some(messaging::chat_shape(service, typed));
                 }
             }
@@ -389,8 +401,13 @@ impl NotesApp {
                 let save = |ui: &mut egui::Ui| {
                     button(ui, crate::tr!("Enregistrer", "Save"), t, l).clicked()
                 };
+                // The shape of a token, as an example (Discord's are too long to show).
+                let hint = match service {
+                    Service::Telegram => "123456:ABC…",
+                    Service::Discord => "",
+                };
                 let input = |ui: &mut egui::Ui, typed: &mut String| {
-                    ui.add(field(typed, "", 200.0, t, l).password(true));
+                    ui.add(field(typed, hint, 200.0, t, l).password(true));
                 };
                 let clicked = if ui.layout().main_dir() == egui::Direction::RightToLeft {
                     let clicked = save(ui);

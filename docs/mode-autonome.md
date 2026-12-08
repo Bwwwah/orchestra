@@ -106,8 +106,8 @@ s'ouvrent pour demander confirmation.
 La page **Orchestration** ne montre que ce qui tourne : les sessions en cours ou suspendues de
 tous les projets et les alertes qui les empêchent de travailler. Sans session, elle dit
 « Aucune session en cours ». Les questions, les copies à traiter et les rapports sont dans la
-**boîte de réception**. Les limites de chaque IA sont dans **Paramètres › IA**, sous la ligne
-de l'IA ; les réglages communs des sessions, au même endroit, rubrique « Sessions autonomes ».
+**boîte de réception**. Les limites de chaque IA et les réglages communs des sessions sont dans
+**Paramètres › Sessions autonomes**.
 
 ## Les étapes : la matière première
 
@@ -127,17 +127,17 @@ ajouté sans votre clic. Le texte de la consigne est dans `sync::ask_tasks`.
 
 ## Les limites
 
-Chaque IA a les siennes, sur son propre abonnement : **Paramètres › IA**, sous la ligne de
-l'IA branchée. Ce qui n'y est pas réglé suit les valeurs communes, au même endroit
-(« Sessions autonomes »).
+Chaque IA a les siennes, sur son propre abonnement : **Paramètres › Sessions autonomes**,
+rubrique « Limites de chaque IA ». Ce qui n'y est pas réglé suit les valeurs communes, au même
+endroit (« Pour toutes les sessions »).
 
 | Réglage | Par défaut | Effet |
 |---|---|---|
 | Limite globale | 60 % | part de la fenêtre de 5 h de l'abonnement, tous projets confondus |
-| Réserve minimum | 5 % | part de la semaine gardée pour vous, demandée une fois dans Paramètres › IA › Sessions autonomes : les sessions s'arrêtent avant de l'entamer |
+| Réserve minimum | 5 % | part de la semaine gardée pour vous, demandée une fois en tête de Paramètres › Sessions autonomes : les sessions s'arrêtent avant de l'entamer |
 | Arrêt à | usage actuel + 20 % | plafond de la fenêtre de 5 h propre à chaque projet, dans ses réglages de lancement ; jamais au-delà de la limite globale |
-| Tours au plus | 50 | nombre de tours d'une session |
-| Commits | non | l'IA peut faire des commits sur sa branche ; Orchestra envoie la branche sur GitHub après chaque tour et en fin de session |
+| Échanges au plus par session | 50 | nombre de tours d'une session (`--max-turns`) |
+| Enregistrements autorisés (commits) | non | l'IA peut faire des commits sur sa branche ; Orchestra envoie la branche sur GitHub après chaque tour et en fin de session |
 | Rapport du jour | 19 h | heure du bilan de la journée, dès qu'une session a fini dans la journée (même un seul projet, même si d'autres sessions tournent encore) |
 
 L'utilisation est relevée par la ligne d'état de Claude Code (`orchestra statusline`, voir

@@ -45,12 +45,34 @@ pub(super) mod folder_picker {
         prompt: &'static str,
         from: Option<PathBuf>,
     ) {
+        run(ctx, form, move || {
+            crate::opener::pick_folder(prompt, from.as_deref())
+        });
+    }
+
+    /// The same for a Markdown file, picked up with `take` like a folder.
+    pub fn start_markdown_file(
+        ctx: &eframe::egui::Context,
+        form: &'static str,
+        prompt: &'static str,
+        from: Option<PathBuf>,
+    ) {
+        run(ctx, form, move || {
+            crate::opener::pick_markdown_file(prompt, from.as_deref())
+        });
+    }
+
+    fn run(
+        ctx: &eframe::egui::Context,
+        form: &'static str,
+        pick: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+    ) {
         if BUSY.swap(true, Ordering::SeqCst) {
             return;
         }
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let got = crate::opener::pick_folder(prompt, from.as_deref());
+            let got = pick();
             if let Some(p) = got {
                 *PICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((form, p));
             }
@@ -2384,7 +2406,7 @@ fn head_menu(
                 // A model chosen in the settings: say who gets the project's summary.
                 if let Some(service) = cx.ai.fill_via {
                     ui.add_space(2.0);
-                    ui.add(egui::Label::new(RichText::new(crate::trf!("Par {} : son serveur reçoit un résumé du dossier (Paramètres › IA).", "By {}: its server gets a summary of the folder (Settings › AI).", service)).size(12.5).color(t.secondary)).wrap());
+                    ui.add(egui::Label::new(RichText::new(crate::trf!("Par {} : son serveur reçoit un résumé du dossier (Paramètres › Assistants).", "By {}: its server gets a summary of the folder (Settings › Assistants).", service)).size(12.5).color(t.secondary)).wrap());
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -6751,7 +6773,7 @@ fn ai_steps(
             ui.add_enabled_ui(folder_ok, |ui| quiet_link(ui, suggest, t)).inner
         };
         let how = match ai.steps_via {
-            Some(service) => crate::trf!("{} reçoit un résumé du dossier (Paramètres › IA) et propose des tâches ; vous choisissez celles à garder.", "{} gets a summary of the folder (Settings › AI) and proposes tasks; you choose which to keep.", service),
+            Some(service) => crate::trf!("{} reçoit un résumé du dossier (Paramètres › Assistants) et propose des tâches ; vous choisissez celles à garder.", "{} gets a summary of the folder (Settings › Assistants) and proposes tasks; you choose which to keep.", service),
             None => crate::tr!("L'IA lit le code sans rien modifier et propose des tâches précises (fonctionnalité, technique, sécurité), faites pour être menées par une IA en autonomie ; vous choisissez celles à garder.", "The AI reads the code without changing anything and proposes precise tasks (feature, technical, security), made to be carried out by an AI on its own; you choose which to keep.").to_string(),
         };
         let r = r
