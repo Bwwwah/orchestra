@@ -2892,6 +2892,7 @@ fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
                         .size(super::style::SMALL)
                         .color(t.secondary),
                     );
+                    lesson_skill_offer(ui, cx.pr, r, t);
                 });
             });
             ui.add_space(4.0);
@@ -2927,6 +2928,69 @@ fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
             }
         }
     })
+}
+
+/// Under a recurring lesson: the offer to make it a skill of the project, to accept or refuse,
+/// or the answer given, which can be taken back.
+fn lesson_skill_offer(
+    ui: &mut egui::Ui,
+    pr: &mut Project,
+    r: &crate::model::RecurringLesson,
+    t: &Tone,
+) {
+    let small = |s: &str| {
+        RichText::new(s)
+            .size(super::style::SMALL)
+            .color(t.secondary)
+    };
+    match pr.lesson_skill(&r.blocks) {
+        None => {
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(small(crate::tr!(
+                    "En faire un skill du projet ? Les sessions le liront au lieu de le réapprendre.",
+                    "Make it a skill of the project? Sessions will read it instead of learning it again."
+                )))
+                .wrap(),
+            );
+            ui.horizontal(|ui| {
+                let yes = action_link(ui, crate::tr!("Créer le skill", "Create the skill"))
+                    .on_hover_text(crate::tr!(
+                        "Le skill sera écrit pour ce projet seulement, après la vérification de sécurité.",
+                        "The skill will be written for this project only, after the security check."
+                    ));
+                if yes.clicked() {
+                    pr.choose_lesson_skill(&r.blocks, Some(true));
+                }
+                if link(ui, crate::tr!("Non merci", "No thanks")) {
+                    pr.choose_lesson_skill(&r.blocks, Some(false));
+                }
+            });
+        }
+        Some(accepted) => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(small(if accepted {
+                    crate::tr!(
+                        "Skill accepté : il sera écrit pour ce projet.",
+                        "Skill accepted: it will be written for this project."
+                    )
+                } else {
+                    crate::tr!(
+                        "Pas de skill pour cette leçon.",
+                        "No skill for this lesson."
+                    )
+                }));
+                let undo = if accepted {
+                    crate::tr!("Annuler", "Undo")
+                } else {
+                    crate::tr!("Proposer de nouveau", "Offer again")
+                };
+                if link(ui, undo) {
+                    pr.choose_lesson_skill(&r.blocks, None);
+                }
+            });
+        }
+    }
 }
 
 /// The Activity live block: what happens on the project, in one card. The AIs' questions
@@ -5337,12 +5401,31 @@ mod new_step_field_tests {
             text: "Leçon 9".into(),
             others: vec!["Leçon 4".into()],
             sessions: 3,
+            blocks: vec!["b4".into(), "b9".into()],
         }];
         h.run_steps(5);
         assert_eq!(h.query_all_by_label("Leçon 9").count(), 1);
         h.get_by_label("Revient dans 3 sessions");
         let top = |h: &Harness<S>, l: &str| h.get_by_label(l).rect().min.y;
         assert!(top(&h, "Leçon 9") < top(&h, "Leçon 3"));
+
+        // It is offered as a skill of the project: accepted, taken back, refused.
+        h.get_by_label_contains("En faire un skill du projet ?");
+        h.get_by_label_contains("Créer le skill").click();
+        h.run_steps(3);
+        assert_eq!(h.state().pr.lesson_skill(&["b9".into()]), Some(true));
+        assert_eq!(h.state().pr.lesson_skills.len(), 2, "on each of its blocks");
+        h.get_by_label_contains("Skill accepté");
+        assert!(h.query_by_label_contains("En faire un skill").is_none());
+        h.get_by_label("Annuler").click();
+        h.run_steps(3);
+        assert_eq!(h.state().pr.lesson_skill(&["b4".into()]), None);
+        h.get_by_label("Non merci").click();
+        h.run_steps(3);
+        assert_eq!(h.state().pr.lesson_skill(&["b4".into()]), Some(false));
+        h.get_by_label("Pas de skill pour cette leçon.");
+        h.get_by_label("Proposer de nouveau");
+        assert!(h.query_by_label_contains("Créer le skill").is_none());
     }
 
     /// The Objectif block is a field where the person writes what they want: what is typed

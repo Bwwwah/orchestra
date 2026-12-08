@@ -1364,6 +1364,9 @@ pub struct RecurringLesson {
     pub others: Vec<String>,
     /// How many sessions gave it (a lesson the person wrote counts as one).
     pub sessions: usize,
+    /// The ids of its blocks on the page, its latest wording last: what the person's answer
+    /// to « En faire un skill ? » is kept by (`Project::lesson_skill`).
+    pub blocks: Vec<String>,
 }
 
 /// The steps a session report lists under « Étapes terminées » (« aucune » left out).
@@ -3117,11 +3120,13 @@ Cmd/Ctrl+P or K to search all pages.").into();
             for &j in &members {
                 used[j] = true;
             }
+            let blocks = members.iter().map(|&j| lessons[j].0.id.clone()).collect();
             let latest = members.pop().unwrap_or(i);
             out.push(RecurringLesson {
                 text: lessons[latest].0.text.clone(),
                 others: members.iter().map(|&j| lessons[j].0.text.clone()).collect(),
                 sessions,
+                blocks,
             });
         }
         out
@@ -3542,6 +3547,38 @@ mod tests {
         theirs.lesson_repeats.insert(block.clone(), 1);
         theirs.keep_local(Some(&ours));
         assert_eq!(theirs.lesson_repeats[&block], 2);
+
+        // « En faire un skill ? » refused: a new wording of the lesson keeps the answer.
+        let rustfmt = ws.recurring_lessons(&id)[0].blocks.clone();
+        assert_eq!(rustfmt.len(), 3);
+        let pr = ws.page_mut(&id).unwrap().project.as_mut().unwrap();
+        assert_eq!(pr.lesson_skill(&rustfmt), None);
+        pr.choose_lesson_skill(&rustfmt, Some(false));
+        ws.keep_lessons(
+            &id,
+            &["`src/model.rs` n'est pas rustfmt-propre de base : ne lancez pas `rustfmt` sur tout le fichier.".into()],
+        );
+        let r = ws.recurring_lessons(&id);
+        assert_eq!(r[0].blocks.len(), 4);
+        let pr = ws.page(&id).unwrap().project.clone().unwrap();
+        assert_eq!(pr.lesson_skill(&r[0].blocks), Some(false));
+        assert_eq!(pr.lesson_skill(&r[1].blocks), None, "another lesson");
+        // Between two copies, the latest answer wins.
+        let mut theirs = pr.clone();
+        for c in theirs.lesson_skills.values_mut() {
+            c.accepted = Some(true);
+            c.at += 1;
+        }
+        let mine = theirs.clone();
+        let mut old = pr.clone();
+        old.keep_local(Some(&mine));
+        assert_eq!(old.lesson_skill(&r[0].blocks), Some(true), "ours is newer");
+        theirs.keep_local(Some(&pr));
+        assert_eq!(
+            theirs.lesson_skill(&r[0].blocks),
+            Some(true),
+            "theirs is newer"
+        );
     }
 
     /// Beyond the most recent days kept, the oldest report days are found, and only days.
