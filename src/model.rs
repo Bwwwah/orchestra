@@ -1110,6 +1110,10 @@ pub struct InboxMsg {
     /// Sent to the person through the messaging bot (messaging.rs): never sent twice.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sent_to_bot: bool,
+    /// The id of the bot's message on Telegram or Discord: a reply to it answers this
+    /// question (messaging.rs).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bot_msg: String,
 }
 
 pub const TRIAGE_RUNNING: &str = "en_cours";
