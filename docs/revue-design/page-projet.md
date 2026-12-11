@@ -249,3 +249,22 @@ Les P3 restants, vus dans une copie isolée (thème sombre, 1200 × 800) :
   d'instantané dans `.impeccable/critique/`, pas de tendance. Ce fichier et la page « Revue
   design » d'Orchestra en tiennent lieu.
 - Copie de test arrêtée après les captures ; données de test dans un dossier temporaire.
+
+## Retour de la personne (11/12/2026)
+
+Après la première passe (F1 à F16), la page projet ne convient toujours pas :
+
+- **Peu différenciée** : elle ressemble encore à une page de blocs ordinaire ; on ne
+  reconnaît pas Orchestra au premier coup d'œil.
+- **Trop verticale et compacte** : tout est empilé sur une colonne, serré, alors que la
+  fenêtre a de la place en largeur.
+- **Sans relief** : les sections ont toutes le même aspect, sans carte, contraste ni niveau
+  visuel pour distinguer l'important.
+- **Verbeuse** : trop de texte visible (phrases d'aide, raisons, libellés longs).
+
+Décidé le 11/12/2026 : les composants personnalisés sont permis quand les blocs existants ne
+suffisent pas, à condition d'être réutilisables (un module, plusieurs écrans).
+
+Suite prévue : critique centrée sur la hiérarchie visuelle, la mise en page horizontale et le
+texte en trop ; trois pistes en captures (grille, colonnes, en-tête riche) ; la piste choisie
+appliquée avec au moins deux fois moins de texte visible ; captures avant et après.
