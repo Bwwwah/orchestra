@@ -240,14 +240,11 @@ impl NotesApp {
             ));
             // A new Claude Code has no account yet: sign in right away.
             if ai == Ai::ClaudeCode && self.ais.claude_account() == Some(Account::SignedOut) {
-                let home = dirs::home_dir()
-                    .map(|h| h.display().to_string())
-                    .unwrap_or_default();
-                super::term_ui::request(
+                super::term_ui::request_usual(
                     ctx,
                     crate::tr!("Connexion · Claude Code", "Sign in · Claude Code"),
-                    &home,
-                    Some(crate::claude_account::LOGIN_COMMAND.into()),
+                    crate::claude_account::LOGIN_COMMAND.into(),
+                    None,
                 );
                 self.watch_sign_in();
                 self.info(crate::tr!(

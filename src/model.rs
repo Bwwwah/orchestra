@@ -930,6 +930,9 @@ pub struct SavedTerm {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmd: Option<String>,
+    /// The added account `cmd` runs on (`accounts::Account::id`); empty: the usual one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
 }
 
 /// Values read from the original Notion 7.44.0 desktop code (app.asar, .webpack/main/index.js;

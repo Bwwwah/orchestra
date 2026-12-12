@@ -39,7 +39,7 @@ découpé par zone :
 | `app/projects.rs` | la vue d'un projet : cartes état des lieux, étapes, sessions, versions |
 | `app/ai_fill.rs` | « Remplir avec l'IA », « Suggérer des étapes », texte → étapes |
 | `app/ai_ui.rs` | les IA installées / branchées, l'utilisation de l'abonnement |
-| `app/accounts_ui.rs` | les comptes ajoutés à une IA, dans Paramètres › IA : ajout, connexion |
+| `app/accounts_ui.rs` | les comptes ajoutés à une IA, dans Paramètres › IA : ajout, connexion, compte par défaut ; le compte d'un projet, dans son menu « … » |
 | `app/orch_ui.rs` | la page Orchestration et la boîte de réception |
 | `app/versions.rs` | enregistrer, envoyer, publier, état des Actions GitHub |
 | `app/notices.rs` | messages de l'application : boîte de réception et fenêtres d'erreur |

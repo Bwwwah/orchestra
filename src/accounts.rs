@@ -37,10 +37,17 @@ pub struct Account {
 struct Accounts {
     #[serde(default)]
     accounts: Vec<Account>,
-    /// The account each AI (by `Ai::key`) works with; absent: the usual one.
+    /// The account each AI (by `Ai::key`) works with by default; absent: the usual one.
     #[serde(default)]
     chosen: BTreeMap<String, String>,
+    /// The projects (by page id) with a choice of their own: for each AI, an account's id or
+    /// `USUAL`. Here rather than in the project, which others may receive.
+    #[serde(default)]
+    projects: BTreeMap<String, BTreeMap<String, String>>,
 }
+
+/// The id standing for an AI's usual account, for a project that keeps it whatever the default.
+pub const USUAL: &str = "usual";
 
 /// The variable naming the AI's configuration folder; None: it can't have several accounts.
 pub fn home_var(agent: Agent) -> Option<&'static str> {
@@ -120,21 +127,64 @@ pub fn list() -> Vec<Account> {
     read(&file()).map(|a| a.accounts).unwrap_or_default()
 }
 
-/// The account the AI works with; None: its usual one. An error rather than another account
-/// when the one chosen can't be used: work never goes to an account the person didn't choose.
-pub fn chosen(agent: Agent) -> Result<Option<Account>, String> {
-    chosen_in(&read(&file())?, agent)
+/// The account the AI works with in `project` (a page's id): the project's own choice, else
+/// the AI's default; None: its usual one. An error rather than another account when the one
+/// chosen can't be used: work never goes to an account the person didn't choose.
+pub fn chosen(agent: Agent, project: Option<&str>) -> Result<Option<Account>, String> {
+    chosen_in(&read(&file())?, agent, project)
 }
 
-fn chosen_in(all: &Accounts, agent: Agent) -> Result<Option<Account>, String> {
-    let Some(id) = all.chosen.get(agent.ai().key()) else {
-        return Ok(None);
-    };
-    let Some(a) = all
-        .accounts
+/// `chosen` for work known only by its folder: the project's, or a session's copy of it.
+pub fn chosen_for_folder(agent: Agent, folder: &Path) -> Result<Option<Account>, String> {
+    let all = read(&file())?;
+    let key = agent.ai().key();
+    // The workspace is read only when a project's choice may change the answer.
+    if !all.projects.values().any(|p| p.contains_key(key)) {
+        return chosen_in(&all, agent, None);
+    }
+    let ws = crate::store::load();
+    if let Some(why) = crate::store::stand_in_problem(&ws) {
+        return Err(why);
+    }
+    chosen_in(&all, agent, project_of(&ws, folder))
+}
+
+/// The project `folder` is worked on for: the one a session's copy was made from, else the
+/// one whose folder holds it.
+pub fn project_of<'a>(ws: &'a crate::model::Workspace, folder: &Path) -> Option<&'a str> {
+    ws.runs
         .iter()
-        .find(|a| a.agent == agent && a.id == *id)
-    else {
+        .rev()
+        .find(|r| {
+            !r.worktree.is_empty() && r.worktree != r.root && folder.starts_with(&r.worktree)
+        })
+        .map(|r| r.project.as_str())
+        .or_else(|| ws.project_for_path(folder).map(|p| p.id.as_str()))
+}
+
+fn chosen_in(
+    all: &Accounts,
+    agent: Agent,
+    project: Option<&str>,
+) -> Result<Option<Account>, String> {
+    let key = agent.ai().key();
+    let own = project
+        .and_then(|p| all.projects.get(p))
+        .and_then(|p| p.get(key));
+    match own.or_else(|| all.chosen.get(key)) {
+        Some(id) if id != USUAL => usable(&all.accounts, agent, id).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// The added account `id` of the AI, to work on it again (a terminal reopened at the next
+/// start).
+pub fn added(agent: Agent, id: &str) -> Result<Account, String> {
+    usable(&read(&file())?.accounts, agent, id)
+}
+
+fn usable(accounts: &[Account], agent: Agent, id: &str) -> Result<Account, String> {
+    let Some(a) = accounts.iter().find(|a| a.agent == agent && a.id == id) else {
         return Err(crate::trf!(
             "le compte choisi pour {} n'existe plus",
             "the account chosen for {} no longer exists",
@@ -149,7 +199,104 @@ fn chosen_in(all: &Accounts, agent: Agent) -> Result<Option<Account>, String> {
             agent.label()
         ));
     }
-    Ok(Some(a.clone()))
+    Ok(a.clone())
+}
+
+/// The choice made for an AI that has several accounts, for the menus.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub agent: Agent,
+    /// The added ones.
+    pub accounts: Vec<Account>,
+    /// An account's id, or `USUAL`.
+    pub default: String,
+    /// The same for the project asked about; None: it follows the default.
+    pub project: Option<String>,
+}
+
+impl Choice {
+    /// What the account `id` is called.
+    pub fn name(&self, id: &str) -> &str {
+        match self.accounts.iter().find(|a| a.id == id) {
+            Some(a) => &a.name,
+            None if id == USUAL => crate::tr!("habituel", "usual"),
+            None => crate::tr!("introuvable", "not found"),
+        }
+    }
+}
+
+/// The choice made for each AI with added accounts, by default and in `project`.
+pub fn choices(project: Option<&str>) -> Vec<Choice> {
+    choices_in(&read(&file()).unwrap_or_default(), project)
+}
+
+fn choices_in(all: &Accounts, project: Option<&str>) -> Vec<Choice> {
+    let own = project.and_then(|p| all.projects.get(p));
+    let of = |agent: Agent| {
+        let key = agent.ai().key();
+        let accounts: Vec<Account> = all
+            .accounts
+            .iter()
+            .filter(|a| a.agent == agent)
+            .cloned()
+            .collect();
+        let default = all.chosen.get(key).cloned();
+        (!accounts.is_empty()).then(|| Choice {
+            agent,
+            accounts,
+            default: default.unwrap_or_else(|| USUAL.into()),
+            project: own.and_then(|p| p.get(key)).cloned(),
+        })
+    };
+    Agent::ALL.into_iter().filter_map(of).collect()
+}
+
+/// Make the AI work on account `id` (or `USUAL`) by default, or in `project` only; there,
+/// None goes back to the default.
+pub fn choose(agent: Agent, project: Option<&str>, id: Option<&str>) -> Result<(), String> {
+    choose_in(&file(), agent, project, id)
+}
+
+fn choose_in(
+    list: &Path,
+    agent: Agent,
+    project: Option<&str>,
+    id: Option<&str>,
+) -> Result<(), String> {
+    let mut all = read(list)?;
+    if let Some(id) = id.filter(|id| *id != USUAL) {
+        usable(&all.accounts, agent, id)?;
+    }
+    let choices = match project {
+        Some(p) => all.projects.entry(p.to_string()).or_default(),
+        None => &mut all.chosen,
+    };
+    let key = agent.ai().key().to_string();
+    match id {
+        Some(id) => choices.insert(key, id.to_string()),
+        None => choices.remove(&key),
+    };
+    all.projects.retain(|_, p| !p.is_empty());
+    write(list, &all)
+}
+
+fn write(list: &Path, all: &Accounts) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(all).map_err(|e| e.to_string())?;
+    crate::store::write_atomic(list, text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// The added account a file belongs to (a session's); None: the usual one.
+pub fn of_file(path: &Path) -> Option<Account> {
+    list().into_iter().find(|a| path.starts_with(&a.home))
+}
+
+/// The added account holding the AI's conversation `session`, which only that account can
+/// carry on; None: the usual one.
+pub fn of_session(agent: Agent, session: &str) -> Option<Account> {
+    list()
+        .into_iter()
+        .filter(|a| a.agent == agent)
+        .find(|a| crate::sessions::is_in(agent, &a.home, session))
 }
 
 /// Add an account for the AI, with an empty folder of its own (nothing of the usual account is
@@ -192,11 +339,10 @@ fn add_in(list: &Path, root: &Path, agent: Agent, name: &str) -> Result<Account,
         home,
     };
     all.accounts.push(account.clone());
-    let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
-    if let Err(e) = crate::store::write_atomic(list, text.as_bytes()) {
+    if let Err(e) = write(list, &all) {
         // Just made, and empty.
         let _ = std::fs::remove_dir(&account.home);
-        return Err(e.to_string());
+        return Err(e);
     }
     Ok(account)
 }
@@ -260,6 +406,22 @@ impl Account {
                 .collect(),
             path_first: None,
         }
+    }
+
+    /// `cmd` as a terminal runs it on this account, with the variables it needs besides
+    /// `session_env`. Vibe's key is given its real name on the command line, by reference: the
+    /// shell's profile, run before, may export the usual account's.
+    pub fn command(&self, cmd: &str) -> Result<(String, Vec<(String, String)>), String> {
+        let Some(key) = self.key()? else {
+            return Ok((cmd.to_string(), vec![]));
+        };
+        let var = crate::auto::VIBE_KEY_VAR;
+        let cmd = if cfg!(windows) {
+            format!("$env:MISTRAL_API_KEY = $env:{var}; {cmd}")
+        } else {
+            format!("export MISTRAL_API_KEY=\"${var}\"; {cmd}")
+        };
+        Ok((cmd, vec![(var.to_string(), key)]))
     }
 
     /// Where its sign-in stands (starts Claude Code: call it off the UI thread). None when
@@ -417,16 +579,80 @@ mod tests {
         let (list, root) = (d.join("accounts.json"), d.join("accounts"));
         let a = add_in(&list, &root, Agent::Codex, "travail").unwrap();
         let mut all = read(&list).unwrap();
-        assert_eq!(chosen_in(&all, Agent::Codex), Ok(None));
+        assert_eq!(chosen_in(&all, Agent::Codex, None), Ok(None));
         all.chosen.insert("codex".into(), a.id.clone());
-        assert_eq!(chosen_in(&all, Agent::Codex), Ok(Some(a.clone())));
+        assert_eq!(chosen_in(&all, Agent::Codex, None), Ok(Some(a.clone())));
         // The choice of one AI says nothing of another's.
-        assert_eq!(chosen_in(&all, Agent::ClaudeCode), Ok(None));
+        assert_eq!(chosen_in(&all, Agent::ClaudeCode, None), Ok(None));
         std::fs::remove_dir(&a.home).unwrap();
-        assert!(chosen_in(&all, Agent::Codex).is_err());
+        assert!(chosen_in(&all, Agent::Codex, None).is_err());
         all.accounts.clear();
-        assert!(chosen_in(&all, Agent::Codex).is_err());
+        assert!(chosen_in(&all, Agent::Codex, None).is_err());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A project's own choice goes before the AI's default, the usual account included.
+    #[test]
+    fn a_project_works_on_its_own_account_else_on_the_default() {
+        let d = scratch();
+        let (list, root) = (d.join("accounts.json"), d.join("accounts"));
+        let work = add_in(&list, &root, Agent::Codex, "travail").unwrap();
+        let client = add_in(&list, &root, Agent::Codex, "client").unwrap();
+        let on = |project| chosen_in(&read(&list).unwrap(), Agent::Codex, project);
+        let choose = |project, id| choose_in(&list, Agent::Codex, project, id);
+        choose(Some("a"), Some(&client.id)).unwrap();
+        assert_eq!(on(None), Ok(None));
+        assert_eq!(on(Some("a")), Ok(Some(client.clone())));
+        choose(None, Some(&work.id)).unwrap();
+        choose(Some("b"), Some(USUAL)).unwrap();
+        assert_eq!(on(None), Ok(Some(work.clone())));
+        assert_eq!(on(Some("a")), Ok(Some(client.clone())));
+        assert_eq!(on(Some("b")), Ok(None));
+        assert_eq!(on(Some("c")), Ok(Some(work.clone())));
+        // The menus show the same.
+        let shown = choices_in(&read(&list).unwrap(), Some("a"));
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].name(&shown[0].default), "travail");
+        assert_eq!(shown[0].project.as_ref(), Some(&client.id));
+        // Back to the default: nothing is left of the project.
+        choose(Some("a"), None).unwrap();
+        assert_eq!(on(Some("a")), Ok(Some(work.clone())));
+        assert!(!read(&list).unwrap().projects.contains_key("a"));
+        // Another AI's account, or one that is gone, is refused.
+        assert!(choose_in(&list, Agent::ClaudeCode, None, Some(&client.id)).is_err());
+        assert!(choose(None, Some("x")).is_err());
+        // A project whose account can't be used isn't moved to the default.
+        choose(Some("a"), Some(&client.id)).unwrap();
+        std::fs::remove_dir(&client.home).unwrap();
+        assert!(on(Some("a")).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A session's copy is outside its project's folder, and belongs to it all the same.
+    #[test]
+    fn a_folder_or_a_sessions_copy_gives_its_project() {
+        let mut ws = crate::model::Workspace::default();
+        let mut add = |folder: &str| {
+            let mut p = crate::model::Page::new(folder, None);
+            p.project = Some(crate::project::Project::new(folder));
+            let id = p.id.clone();
+            ws.pages.push(p);
+            id
+        };
+        let (a, b) = (add("/code/a"), add("/code/a/b"));
+        let run = |worktree: &str| crate::model::RunRecord {
+            project: a.clone(),
+            root: "/code/a".into(),
+            worktree: worktree.into(),
+            ..Default::default()
+        };
+        // The second was worked on in place: it says nothing of the folders inside.
+        ws.runs = vec![run("/copies/1"), run("/code/a")];
+        let of = |f: &str| project_of(&ws, Path::new(f));
+        assert_eq!(of("/copies/1/src"), Some(a.as_str()));
+        assert_eq!(of("/code/a/src"), Some(a.as_str()));
+        assert_eq!(of("/code/a/b"), Some(b.as_str()));
+        assert_eq!(of("/ailleurs"), None);
     }
 
     #[test]
@@ -522,6 +748,10 @@ mod tests {
         assert!(a.key().is_err());
         crate::secret::set_api_key(&a.key_name(), "cle").unwrap();
         assert_eq!(a.key(), Ok(Some("cle".into())));
+        // In a terminal, the key is never on the command line, which others can read.
+        let (cmd, env) = a.command("vibe").unwrap();
+        assert!(cmd.ends_with("; vibe") && !cmd.contains("cle"), "{cmd}");
+        assert_eq!(env, [(crate::auto::VIBE_KEY_VAR.to_string(), "cle".to_string())]);
         a.agent = Agent::Codex;
         assert_eq!(a.key(), Ok(None));
     }

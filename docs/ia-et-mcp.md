@@ -191,9 +191,20 @@ enregistré, et aucune variable pour le compte habituel. Après une mise à jour
 `cargo test -- --ignored claude_code_keeps_one_sign_in_per_folder` le vérifie à nouveau, avec
 de fausses connexions et sans toucher au trousseau.
 
-Les sessions autonomes et les questions sans fenêtre partent sur le compte choisi pour l'IA. S'il
-n'est plus utilisable (dossier disparu, clé absente), elles s'arrêtent avec la raison ; Orchestra
-ne se rabat jamais sur un autre compte. Les connexions de ces dossiers sont interdites de
+Chaque IA a un compte par défaut (Paramètres › IA, sous ses comptes ; l'habituel au départ), et
+chaque projet peut en choisir un autre dans le menu « … » de sa page : « Compte Claude Code : … ».
+Ces choix sont aussi dans `accounts.json` (`chosen` et `projects`), donc propres à l'ordinateur :
+ils ne partent pas avec un projet partagé. Les suivent : les sessions autonomes, les questions
+sans fenêtre et les IA ouvertes dans le terminal intégré. Le projet d'une question, d'une
+relecture ou d'un terminal se trouve par son dossier, ou par la copie de travail d'une session
+(`accounts::project_of`) ; hors d'un projet, c'est le compte par défaut. Deux exceptions :
+
+- une conversation reprise reste sur le compte qui la contient, même si le choix a changé depuis ;
+- un terminal simple (« Terminal », sans IA) garde le compte habituel.
+
+Si le compte choisi n'est plus utilisable (dossier disparu, clé Vibe absente), le travail
+s'arrête avec la raison ; Orchestra ne se rabat jamais sur un autre compte. Quand l'espace
+fournit sa propre IA, c'est elle qui sert et le choix n'est pas proposé. Les connexions de ces dossiers sont interdites de
 lecture aux sessions autonomes prudentes. Quand le dossier des données change, les dossiers des
 comptes restent où ils sont : la connexion de Claude Code est liée à leur chemin.
 
@@ -205,9 +216,10 @@ remplacée. Pour Mistral Vibe, la clé se colle sous le nom du compte. Orchestra
 ensuite l'adresse et l'abonnement que donne Claude Code, ou seulement « connecté » pour les
 deux autres : le contenu de `auth.json` n'est pas lu.
 
-À ce stade, le choix d'un compte n'est pas proposé dans la fenêtre et un compte ne peut pas
-être retiré ; les terminaux ouverts à la main gardent le compte habituel, et la consommation
-affichée est celle de ce compte.
+À ce stade, un compte ne peut être ni renommé ni retiré, et la consommation affichée, comme les
+plafonds des sessions, reste celle du compte habituel. Un compte ajouté part d'un dossier vide :
+le serveur MCP d'Orchestra n'y est pas branché, sauf pour les sessions autonomes, qui
+l'apportent elles-mêmes.
 
 ## GitHub Copilot CLI
 

@@ -3408,10 +3408,7 @@ impl NotesApp {
             self.watch_sign_in();
         }
         if let Some((title, cmd, input)) = term {
-            let home = dirs::home_dir()
-                .map(|h| h.display().to_string())
-                .unwrap_or_default();
-            super::term_ui::request_with_input(&ctx, &title, &home, Some(cmd), input);
+            super::term_ui::request_usual(&ctx, &title, cmd, input);
             self.settings_tab = None;
         }
     }

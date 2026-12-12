@@ -84,6 +84,8 @@ pub struct Term {
     pub cwd: String,
     /// What the shell was asked to run first (None: a plain shell).
     pub cmd: Option<String>,
+    /// The added account `cmd` runs on (`accounts::Account::id`); empty: the usual one.
+    pub account: String,
     /// Mouse selection, in screen cells: (row, col) where it started and where it ends.
     pub selection: Option<((u16, u16), (u16, u16))>,
     /// Text to type once the program had time to start (sent from the side panel).
@@ -208,7 +210,8 @@ impl SessionEnv {
 }
 
 impl Term {
-    /// A login shell in `cwd`; with `cmd`, the shell runs it first, then stays open.
+    /// `spawn_env` with nothing more in the environment: left to the tests.
+    #[cfg(test)]
     pub fn spawn(
         title: &str,
         cwd: &str,
@@ -218,8 +221,8 @@ impl Term {
         Self::spawn_with(title, cwd, cmd, true, &[], &SessionEnv::default(), on_output)
     }
 
-    /// `spawn` with environment variables (the key of a space's AI: never on the command
-    /// line), and those set again after the shell's profile (an added account's folder).
+    /// A login shell in `cwd`; with `cmd`, the shell runs it first, then stays open. With
+    /// environment variables (a key: never on the command line), and those set again after the shell's profile (an added account's folder).
     pub fn spawn_env(
         title: &str,
         cwd: &str,
@@ -376,6 +379,7 @@ impl Term {
             title: title.to_string(),
             cwd: cwd.to_string(),
             cmd: cmd.map(String::from),
+            account: String::new(),
             selection: None,
             pending: None,
             parser,

@@ -408,10 +408,7 @@ impl NotesApp {
             }
             Claude::Checking | Claude::Ready => return,
         };
-        let home = dirs::home_dir()
-            .map(|h| h.display().to_string())
-            .unwrap_or_default();
-        super::term_ui::request(ctx, title, &home, Some(cmd));
+        super::term_ui::request_usual(ctx, title, cmd, None);
         ctx.request_repaint();
     }
 

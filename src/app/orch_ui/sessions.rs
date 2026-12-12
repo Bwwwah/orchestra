@@ -392,11 +392,11 @@ impl NotesApp {
         // The space's own AI for this agent, if it provides one: its model, its gateway and
         // key (in the environment), its options after the program's name.
         let space_ai = crate::space::ai_run(agent.ai().key());
-        // Else the person's account chosen for this AI (None: the usual one). Looked at before
-        // a copy is made: one that can't be used stops here.
+        // Else the person's account chosen for this AI in this project (None: the usual one).
+        // Looked at before a copy is made: one that can't be used stops here.
         let account = match &space_ai {
             Some(_) => None,
-            None => crate::accounts::chosen(agent)?,
+            None => crate::accounts::chosen(agent, Some(project))?,
         };
         let account_key = account.as_ref().map_or(Ok(None), |a| a.key())?;
         // Sent on a step done on a branch of its own: the copy starts there, and its work
@@ -579,6 +579,15 @@ impl NotesApp {
             quota_reset: None,
             week_at_turn: None,
             week_turn: 0.0,
+            last_line: match &account {
+                Some(a) => crate::trf!(
+                    "Démarrage de {} sur le compte « {} »…",
+                    "Starting {} on the account “{}”…",
+                    agent.label(),
+                    a.name
+                ),
+                None => crate::trf!("Démarrage de {}…", "Starting {}…", agent.label()),
+            },
             reader: auto::Reader::on(account.map(|a| a.home)),
             since: std::time::SystemTime::now() - Duration::from_secs(2),
             verified_at: copy.base.clone(),
@@ -594,7 +603,6 @@ impl NotesApp {
             max_turns: o.max_turns.max(1),
             stop: None,
             summarizing: false,
-            last_line: crate::trf!("Démarrage de {}…", "Starting {}…", agent.label()),
             steps_at_start,
             screen_hash: 0,
             screen_changed: Instant::now(),

@@ -1,9 +1,10 @@
 //! The accounts added to an AI besides its usual one (`accounts`), under its row in
-//! Settings › AI: their names, who is signed in, the sign-in, and « Ajouter un compte ».
+//! Settings › AI: their names, who is signed in, the sign-in, the one used by default, and
+//! « Ajouter un compte ». In a project's « … » menu, the one its work goes to.
 
-use super::settings::{Look, button, cancel_button, field, row};
+use super::settings::{Look, button, cancel_button, dropdown, field, row};
 use super::*;
-use crate::accounts::{Account, SignIn};
+use crate::accounts::{Account, Choice, SignIn, USUAL};
 use crate::auto::Agent;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -35,6 +36,8 @@ enum Act {
     Cancel,
     Add(String),
     SignIn(Account),
+    /// Work on this account by default (its id, or `USUAL`).
+    Default(String),
 }
 
 impl Added {
@@ -139,6 +142,10 @@ impl NotesApp {
                 };
                 self.key_field(ui, &a.key_name(), kept, &a.name, desc, t, l);
             }
+            let choices = if list.is_empty() { vec![] } else { crate::accounts::choices(None) };
+            if let Some(c) = choices.iter().find(|c| c.agent == agent) {
+                act = default_row(ui, c, t, l).map(Act::Default).or(act.take());
+            }
             if offer {
                 let typed = self.ais.added.form.as_mut().filter(|(a, _)| *a == agent);
                 let browser = agent != Agent::Vibe;
@@ -164,7 +171,18 @@ impl NotesApp {
                 )),
             },
             Some(Act::SignIn(a)) => self.sign_in_to(ui.ctx(), &a),
+            Some(Act::Default(id)) => self.choose_account(agent, None, Some(&id)),
             None => {}
+        }
+    }
+
+    /// Keep the account chosen for an AI, by default or in `project` (None: as by default).
+    pub(super) fn choose_account(&mut self, agent: Agent, project: Option<&str>, id: Option<&str>) {
+        if let Err(e) = crate::accounts::choose(agent, project, id) {
+            self.fail(crate::trf!(
+                "Choix du compte non enregistré : {e}.",
+                "Choice of account not saved: {e}."
+            ));
         }
     }
 
@@ -268,6 +286,73 @@ fn account_row(
                 .clicked();
     });
     clicked
+}
+
+/// The ids an AI's accounts are chosen by: the usual one, then the added ones.
+fn ids(c: &Choice) -> Vec<&str> {
+    std::iter::once(USUAL)
+        .chain(c.accounts.iter().map(|a| a.id.as_str()))
+        .collect()
+}
+
+/// The account of an AI used by default; the id of another once picked.
+fn default_row(ui: &mut egui::Ui, c: &Choice, t: &Tone, l: &Look) -> Option<String> {
+    let ids = ids(c);
+    let names: Vec<&str> = ids.iter().map(|id| c.name(id)).collect();
+    let at = ids.iter().position(|id| *id == c.default);
+    let mut picked = None;
+    row(
+        ui,
+        crate::tr!("Compte par défaut", "Default account"),
+        crate::tr!(
+            "Un projet peut en choisir un autre dans son menu « … ».",
+            "A project can choose another in its “…” menu."
+        ),
+        t,
+        |ui| {
+            let id = format!("account-{}", c.agent.ai().key());
+            picked = dropdown(ui, &id, &names, at.unwrap_or(usize::MAX), t, l);
+        },
+    );
+    picked.filter(|i| Some(*i) != at).map(|i| ids[i].to_string())
+}
+
+/// In a project's « … » menu, one line for each AI with several accounts: the one its work
+/// goes to here. Another once picked; None as its id: the default again.
+pub(super) fn project_menu(ui: &mut egui::Ui, choices: &[Choice]) -> Option<(Agent, Option<String>)> {
+    let mut picked = None;
+    for c in choices {
+        let by_default = crate::trf!(
+            "Par défaut ({})",
+            "Default ({})",
+            c.name(&c.default)
+        );
+        let now = match &c.project {
+            Some(id) => c.name(id),
+            None => &by_default,
+        };
+        let label = crate::trf!(
+            "Compte {} : {now}",
+            "{} account: {now}",
+            c.agent.label()
+        );
+        ui.menu_button(label, |ui| {
+            ui.set_min_width(200.0);
+            let own = ids(c).into_iter().map(|id| (Some(id), c.name(id)));
+            for (id, name) in std::iter::once((None, by_default.as_str())).chain(own) {
+                if ui.selectable_label(c.project.as_deref() == id, name).clicked() {
+                    picked = Some((c.agent, id.map(String::from)));
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text(crate::tr!(
+            "Le compte des prochaines sessions, questions et ouvertures de cette IA dans ce projet, sur cet ordinateur. Une conversation déjà commencée reste sur le sien.",
+            "The account of this AI's next sessions, questions and terminals in this project, on this computer. A conversation already started stays on its own."
+        ));
+    }
+    picked
 }
 
 /// What to do in the browser, which is often still signed in to the usual account: said
@@ -426,5 +511,46 @@ mod tests {
         h.get_by_label(crate::tr!("Annuler", "Cancel")).click();
         h.run();
         assert_eq!(h.state().1, Some(Act::Cancel));
+    }
+
+    /// A project's menu says the account used, and gives another, the usual one or the default.
+    #[test]
+    fn a_projects_menu_chooses_its_account() {
+        let usual = crate::tr!("habituel", "usual");
+        let choice = Choice {
+            agent: Agent::ClaudeCode,
+            accounts: vec![account("a")],
+            default: USUAL.into(),
+            project: None,
+        };
+        let picked = |project: Option<&str>, click: &str| {
+            let c = Choice {
+                project: project.map(String::from),
+                ..choice.clone()
+            };
+            let mut h = Harness::builder().with_size([700.0, 400.0]).build_ui_state(
+                move |ui, got: &mut Option<(Agent, Option<String>)>| {
+                    let open = ui.button("…");
+                    egui::Popup::menu(&open).show(|ui| {
+                        if let Some(p) = project_menu(ui, std::slice::from_ref(&c)) {
+                            *got = Some(p);
+                        }
+                    });
+                },
+                None,
+            );
+            h.get_by_label("…").click();
+            h.run();
+            h.get_by_label_contains("Claude Code").click();
+            h.run();
+            h.get_by_label(click).click();
+            h.run();
+            h.state().clone()
+        };
+        let claude = |id: Option<&str>| Some((Agent::ClaudeCode, id.map(String::from)));
+        assert_eq!(picked(None, "travail"), claude(Some("a")));
+        assert_eq!(picked(None, usual), claude(Some(USUAL)));
+        let by_default = crate::trf!("Par défaut ({usual})", "Default ({usual})");
+        assert_eq!(picked(Some("a"), &by_default), claude(None));
     }
 }

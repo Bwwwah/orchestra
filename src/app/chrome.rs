@@ -1396,10 +1396,16 @@ impl NotesApp {
                 let mut reformatted = None;
                 let mut share = None;
                 let mut local_copy = false;
+                let mut account = None;
                 egui::Popup::menu(&more).show(|ui| {
                     ui.set_min_width(230.0);
                     if let Some(pr) = page.project.as_mut() {
                         super::projects::project_menu(ui, pr, &mut share, &mut local_copy);
+                        // Not for an AI the space provides: it runs on the space's account.
+                        let space = crate::space::current();
+                        let mut choices = crate::accounts::choices(Some(cur));
+                        choices.retain(|c| space.space_ai(c.agent.ai().key()).is_none());
+                        account = super::accounts_ui::project_menu(ui, &choices);
                         ui.separator();
                     }
                     ui.checkbox(&mut page.full_width, crate::tr!("Pleine largeur", "Full width"));
@@ -1450,6 +1456,9 @@ impl NotesApp {
                 }
                 if let Some(v) = share {
                     self.set_project_shared(cur, v);
+                }
+                if let Some((agent, id)) = account {
+                    self.choose_account(agent, Some(cur), id.as_deref());
                 }
                 if local_copy {
                     actions.push(Action::LocalCopy(cur.to_string()));

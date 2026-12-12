@@ -438,6 +438,7 @@ impl Provider for Agent {
         run_agent(
             self,
             request.folder,
+            request.resume,
             args,
             &shell_path(),
             cancel,
@@ -459,6 +460,7 @@ fn cannot_resume() -> &'static str {
 fn run_agent(
     agent: &Agent,
     folder: &str,
+    resume: Option<&str>,
     args: Vec<String>,
     path: &str,
     cancel: &AtomicBool,
@@ -473,11 +475,13 @@ fn run_agent(
         cmd.env_remove(k);
     }
     let space_ai = crate::space::ai_run(agent.tool.name());
-    // The account chosen for this AI, when the space doesn't provide its own.
+    // The account chosen for this AI in the folder's project, when the space doesn't provide
+    // its own. A conversation is carried on where it is, whatever was chosen since.
     let name = agent.tool.name();
     let who = crate::auto::Agent::ALL.into_iter().find(|a| a.ai().key() == name);
-    let account = match (&space_ai, who) {
-        (None, Some(a)) => crate::accounts::chosen(a)?,
+    let account = match (&space_ai, who, resume) {
+        (None, Some(a), Some(id)) => crate::accounts::of_session(a, id),
+        (None, Some(a), None) => crate::accounts::chosen_for_folder(a, &dir)?,
         _ => None,
     };
     if let Some(a) = &account {
@@ -672,6 +676,16 @@ pub fn resume_command(tool: Tool, session: &str) -> Option<String> {
         // reopen from a terminal.
         Tool::Vibe | Tool::Copilot => None,
     }
+}
+
+/// The conversation that a command made by `resume_command` reopens.
+pub fn resumed_session(cmd: &str) -> Option<&str> {
+    let mut words = cmd.split_whitespace();
+    let id = match (words.next()?, words.next()?) {
+        ("claude", "--resume") | ("codex", "resume") => words.next()?,
+        _ => return None,
+    };
+    is_session_id(id).then_some(id)
 }
 
 /// What the agent is asked for the "Regard extérieur" card. `code`: a code project
