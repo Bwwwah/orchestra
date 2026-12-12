@@ -1328,7 +1328,10 @@ impl NotesApp {
                 ceiling_choice(None, five, share, o.five_limit(agent))
             };
             let step = Some(rec.step.as_str()).filter(|s| !s.is_empty());
-            match self.launch_run(ctx, &rec.project, &rec.mission, ceiling, rec.commits_allowed, rec.endless.clone(), agent, rec.branch.contains("/auto-fix-"), &rec.model, step, rec.person_ships) {
+            let started = resumes_on_its_account(&rec).and_then(|()| {
+                self.launch_run(ctx, &rec.project, &rec.mission, ceiling, rec.commits_allowed, rec.endless.clone(), agent, rec.branch.contains("/auto-fix-"), &rec.model, step, rec.person_ships)
+            });
+            match started {
                 Ok(()) => self.ws.notify(
                     "info",
                     &rec.project,
@@ -2227,6 +2230,27 @@ pub(super) fn session_account(
         return Ok(None);
     }
     crate::accounts::chosen(agent, Some(project))
+}
+
+/// Whether the session `rec`, stopped by a quota, may start again by itself: only on the
+/// account it was on. One whose project has since been given another account waits for the
+/// person: a limit reached never moves work to another account.
+pub(super) fn resumes_on_its_account(rec: &crate::model::RunRecord) -> Result<(), String> {
+    let agent = agent_of(rec);
+    let next = session_account(agent, &rec.project)?;
+    same_account(rec, &meter_of(agent, next.as_ref()))
+}
+
+/// `resumes_on_its_account`, the project's next session being on `next`.
+pub(super) fn same_account(rec: &crate::model::RunRecord, next: &Meter) -> Result<(), String> {
+    if rec.account == next.1 {
+        return Ok(());
+    }
+    Err(crate::trf!(
+        "le projet est passé sur un autre compte {} ; relancez la session pour continuer dessus",
+        "the project was moved to another {} account; start the session again to go on with it",
+        next.0.label()
+    ))
 }
 
 impl LiveRun {

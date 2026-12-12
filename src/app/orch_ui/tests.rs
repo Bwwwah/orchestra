@@ -941,6 +941,26 @@ fn each_session_is_stopped_on_its_own_agents_subscription() {
     }
 }
 
+/// A limit reached never moves work to another account: only the account that was stopped
+/// starts again by itself.
+#[test]
+fn a_stopped_session_never_restarts_on_another_account() {
+    use super::{Agent, Meter, same_account};
+    let on = |account: &str| crate::model::RunRecord {
+        tool: Agent::ClaudeCode.label().into(),
+        account: account.into(),
+        ..Default::default()
+    };
+    let next = |account: &str| -> Meter { (Agent::ClaudeCode, account.into()) };
+    assert_eq!(same_account(&on(""), &next("")), Ok(()));
+    assert_eq!(same_account(&on("travail"), &next("travail")), Ok(()));
+    // From the usual account to an added one, back, and from one added to another.
+    for (was, now) in [("", "travail"), ("travail", ""), ("travail", "client")] {
+        let why = same_account(&on(was), &next(now)).unwrap_err();
+        assert!(why.contains("Claude Code"), "{why}");
+    }
+}
+
 /// A turn that ends with nothing to stop on: under every limit, measured, few turns.
 fn calm() -> super::TurnEnd {
     super::TurnEnd {

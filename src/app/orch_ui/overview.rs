@@ -842,16 +842,19 @@ impl NotesApp {
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(20.0);
-                        ui.label(
-                            RichText::new(crate::trf!(
+                        let when = match resumes_on_its_account(r) {
+                            Ok(()) => crate::trf!(
                                 "Reprend toute seule à {} (dans {}), quand le quota de l'abonnement revient.",
                                 "Starts again by itself at {} (in {}), when the subscription's quota is back.",
                                 auto::hm(r.resume_at),
                                 crate::usage::left_text(r.resume_at.saturating_sub(now))
-                            ))
-                            .size(12.5)
-                            .color(t.secondary),
-                        );
+                            ),
+                            Err(why) => crate::trf!(
+                                "Ne reprendra pas toute seule : {why}.",
+                                "Won't start again by itself: {why}."
+                            ),
+                        };
+                        ui.label(RichText::new(when).size(12.5).color(t.secondary));
                     });
                     if !r.outcome.is_empty() {
                         ui.horizontal_wrapped(|ui| {
