@@ -876,8 +876,8 @@ pub fn sync_craft_all(off: &[String], craft_on: &[String]) -> Report {
 // ------------------------------------------------------------------ Added accounts
 //
 // An entry named « orchestra » that Orchestra didn't write there is the person's: it is neither
-// replaced nor removed. Orchestra's are known by its record, or by the program they start (this
-// very one). The Craft servers stay with the usual accounts.
+// replaced nor removed. Orchestra's are known by its record alone: the person's can start this
+// very program too. The Craft servers stay with the usual accounts.
 
 /// The program of the entries Orchestra wrote in the added accounts' settings, by account id.
 type AccountRecord = std::collections::BTreeMap<String, String>;
@@ -1028,13 +1028,12 @@ fn plug_account_with(
 /// Take Orchestra's entry out of an added account's settings; the person's own stays.
 fn unplug_account_with(
     a: &Added,
-    exe: &Path,
     bin: Option<&Path>,
     path: &str,
     ours: &mut Option<String>,
 ) -> Result<(), String> {
     if let Some(c) = account_entry(a)?
-        && (same_program(&c, exe) || ours.as_ref() == Some(&c))
+        && ours.as_ref() == Some(&c)
     {
         remove_from_account(a, bin, path)?;
     }
@@ -1050,11 +1049,11 @@ pub fn plug_account(a: &Added, exe: &Path) -> Outcome {
     with_account_record(&a.id, |ours| plug_account_with(a, exe, bin, &path, ours))
 }
 
-fn unplug_account(a: &Added, exe: &Path) -> Result<(), String> {
+fn unplug_account(a: &Added) -> Result<(), String> {
     let path = shell_path();
     let cli = a.agent.ai().agent(&path);
     let bin = cli.as_ref().map(|c| c.bin.as_path());
-    with_account_record(&a.id, |ours| unplug_account_with(a, exe, bin, &path, ours))
+    with_account_record(&a.id, |ours| unplug_account_with(a, bin, &path, ours))
 }
 
 /// What an added account is called in the messages: « Claude Code · travail ».
@@ -1603,8 +1602,7 @@ pub fn unplug(ai: Ai) -> Result<(), String> {
             _ => None,
         });
     let usual = unplug_orchestra(ai, &path).err();
-    let exe = std::env::current_exe().unwrap_or_default();
-    let added = on_accounts(ai, |a| unplug_account(a, &exe));
+    let added = on_accounts(ai, unplug_account);
     let problems: Vec<String> = usual.or(craft).into_iter().chain(added).collect();
     if problems.is_empty() {
         Ok(())
@@ -2331,8 +2329,7 @@ esac
             assert_eq!(plug(new), Outcome::Updated, "{agent:?}");
             assert_eq!(account_entry(&a), Ok(Some("/new/orchestra".into())));
             assert_eq!(ours.as_deref(), Some("/new/orchestra"));
-            // Unplugged by a program that isn't the one written: known by the record.
-            unplug_account_with(&a, old, Some(&bin), path, &mut ours).unwrap();
+            unplug_account_with(&a, Some(&bin), path, &mut ours).unwrap();
             assert_eq!((account_entry(&a), ours), (Ok(None), None), "{agent:?}");
         }
         // Each was named by its own variable, with its folder as kept.
@@ -2366,7 +2363,7 @@ esac
             assert_eq!(plug_account(&a, old), Outcome::AlreadyThere, "{agent:?}");
             assert_eq!(plug_account(&a, new), Outcome::Updated, "{agent:?}");
             assert_eq!(account_entry(&a), Ok(Some("/new x/orchestra".into())));
-            unplug_account(&a, new).unwrap();
+            unplug_account(&a).unwrap();
             assert_eq!(account_entry(&a), Ok(None), "{agent:?}");
         }
         let _ = std::fs::remove_dir_all(d);
@@ -2384,6 +2381,10 @@ esac
             (Auto::ClaudeCode, r#"{"mcpServers":{"orchestra":{"type":"http","url":"http://x"}}}"#),
             (Auto::Codex, "[mcp_servers.orchestra]\ncommand = \"/mine/orchestra\"\n"),
             (Auto::Vibe, "[[mcp_servers]]\nname = \"orchestra\"\ncommand = \"/mine/orchestra\"\n"),
+            // Made by hand with this very program: still the person's.
+            (Auto::ClaudeCode, r#"{"mcpServers":{"orchestra":{"command":"/apps/orchestra"}}}"#),
+            (Auto::Codex, "[mcp_servers.orchestra]\ncommand = \"/apps/orchestra\"\n"),
+            (Auto::Vibe, "[[mcp_servers]]\nname = \"orchestra\"\ncommand = \"/apps/orchestra\"\n"),
         ] {
             let a = added(agent, d.join(crate::model::new_id()));
             let file = account_settings(&a);
@@ -2392,14 +2393,14 @@ esac
             let mut ours = None;
             let o = plug_account_with(&a, exe, None, "", &mut ours);
             assert_eq!((o, &ours), (Outcome::AlreadyThere, &None), "{agent:?}");
-            assert_eq!(unplug_account_with(&a, exe, None, "", &mut ours), Ok(()));
+            assert_eq!(unplug_account_with(&a, None, "", &mut ours), Ok(()));
             assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
         }
         let a = added(Auto::ClaudeCode, d.join("cassé"));
         std::fs::write(account_settings(&a), "{ broken").unwrap();
         let o = plug_account_with(&a, exe, None, "", &mut None);
         assert!(matches!(o, Outcome::Failed(_)));
-        assert!(unplug_account_with(&a, exe, None, "", &mut None).is_err());
+        assert!(unplug_account_with(&a, None, "", &mut None).is_err());
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -2425,7 +2426,7 @@ esac
         assert!(!gone.home.exists());
         assert_eq!(account_entry(&there), Ok(Some("/apps/orchestra".into())));
         // Nothing to take out of a folder that is gone.
-        assert_eq!(unplug_account_with(&gone, exe, None, "", &mut None), Ok(()));
+        assert_eq!(unplug_account_with(&gone, None, "", &mut None), Ok(()));
         let _ = std::fs::remove_dir_all(d);
     }
 

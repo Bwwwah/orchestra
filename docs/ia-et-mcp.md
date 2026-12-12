@@ -236,9 +236,9 @@ au démarrage (`setup::plug_account`), dans ses propres réglages : `.claude.jso
 `config.toml` pour Codex et Mistral Vibe. Débrancher l'IA dans Paramètres › IA, ou « Avant de
 désinstaller », le retire de tous ses comptes ; une IA débranchée le reste sur ses nouveaux
 comptes. Orchestra note dans `accounts-mcp.json` ce qu'il a écrit : une entrée « orchestra » posée
-par la personne n'est ni remplacée ni retirée. Un échec est signalé avec le nom du compte, sans
-arrêter les autres. Les serveurs des apps Craft ne sont inscrits que dans le compte habituel. Pour
-vérifier avec les IA installées, dans des dossiers temporaires :
+par la personne n'est ni remplacée ni retirée, même si elle lance ce même programme. Un échec est
+signalé avec le nom du compte, sans arrêter les autres. Les serveurs des apps Craft ne sont inscrits
+que dans le compte habituel. Pour vérifier avec les IA installées, dans des dossiers temporaires :
 `cargo test -- --ignored the_installed_ais_take_the_entry`.
 
 À ce stade, un compte ne peut être ni renommé ni retiré.
