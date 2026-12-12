@@ -216,8 +216,22 @@ remplacée. Pour Mistral Vibe, la clé se colle sous le nom du compte. Orchestra
 ensuite l'adresse et l'abonnement que donne Claude Code, ou seulement « connecté » pour les
 deux autres : le contenu de `auth.json` n'est pas lu.
 
-À ce stade, un compte ne peut être ni renommé ni retiré, et la consommation affichée, comme les
-plafonds des sessions, reste celle du compte habituel. Un compte ajouté part d'un dossier vide :
+La consommation est lue compte par compte (`src/usage.rs`), jamais mélangée :
+
+| IA | D'où viennent les chiffres d'un compte ajouté |
+|---|---|
+| Claude Code | la ligne d'état posée dans les réglages de ce compte (`claude-usage-<id>.json`), ou le cache de son `.claude.json` |
+| Codex | les fichiers de session de son dossier |
+| Mistral Vibe | le budget du mois demandé à Mistral avec la clé de ce compte (`vibe-budget-<id>.json`) |
+
+Chaque compte ajouté d'une IA branchée a sa ligne dans la barre latérale, sous son IA et à son
+nom, et ses chiffres sont aussi dans Paramètres › IA. Sans chiffres lus, la ligne dit « en
+attente… » : ceux d'un autre compte ne sont jamais montrés à la place. Activer ou retirer le suivi
+de Claude Code vaut pour tous ses comptes. L'historique sur 24 h et le rythme de la semaine ne
+portent que sur le compte habituel. Une session est mesurée et arrêtée sur les chiffres de son
+compte (voir [mode-autonome.md](mode-autonome.md#les-limites)).
+
+À ce stade, un compte ne peut être ni renommé ni retiré. Un compte ajouté part d'un dossier vide :
 le serveur MCP d'Orchestra n'y est pas branché, sauf pour les sessions autonomes, qui
 l'apportent elles-mêmes.
 

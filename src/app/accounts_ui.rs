@@ -119,6 +119,11 @@ impl NotesApp {
         let mut act = None;
         indented(ui, ai.key(), |ui| {
             for (a, sign_in) in &list {
+                let used = self.ais.on_accounts.iter().find(|(x, _)| x.id == a.id);
+                let used = used
+                    .and_then(|(_, u)| u.as_ref())
+                    .map(super::ai_ui::figures_text)
+                    .unwrap_or_default();
                 if a.login().is_some() {
                     let waiting = self
                         .ais
@@ -126,7 +131,7 @@ impl NotesApp {
                         .waiting
                         .as_ref()
                         .is_some_and(|w| w.id == a.id);
-                    if account_row(ui, a, sign_in.as_ref(), waiting, offer, t, l) {
+                    if account_row(ui, a, sign_in.as_ref(), &used, waiting, offer, t, l) {
                         act = Some(Act::SignIn(a.clone()));
                     }
                     continue;
@@ -140,7 +145,7 @@ impl NotesApp {
                         "Paste this account's Mistral key; it is kept in the Keychain."
                     )
                 };
-                self.key_field(ui, &a.key_name(), kept, &a.name, desc, t, l);
+                self.key_field(ui, &a.key_name(), kept, &a.name, &with_use(desc, &used), t, l);
             }
             let choices = if list.is_empty() { vec![] } else { crate::accounts::choices(None) };
             if let Some(c) = choices.iter().find(|c| c.agent == agent) {
@@ -254,12 +259,21 @@ fn indented(ui: &mut egui::Ui, key: &str, content: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(8.0);
 }
 
-/// An added account: its name, who is signed in, and the button that signs in (`can`: its AI
-/// is installed). True when clicked.
+/// What is said of an account, then what it has used of its own subscription (empty: not read).
+fn with_use(said: &str, used: &str) -> String {
+    let parts = [said, used];
+    let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    parts.join(" · ")
+}
+
+/// An added account: its name, who is signed in, what it has `used`, and the button that
+/// signs in (`can`: its AI is installed). True when clicked.
+#[allow(clippy::too_many_arguments)]
 fn account_row(
     ui: &mut egui::Ui,
     a: &Account,
     sign_in: Option<&SignIn>,
+    used: &str,
     waiting: bool,
     can: bool,
     t: &Tone,
@@ -279,7 +293,7 @@ fn account_row(
         crate::tr!("Se connecter", "Sign in")
     };
     let mut clicked = false;
-    row(ui, &a.name, desc, t, |ui| {
+    row(ui, &a.name, &with_use(desc, used), t, |ui| {
         clicked = can
             && button(ui, label, t, l)
                 .on_hover_text(browser_hint())

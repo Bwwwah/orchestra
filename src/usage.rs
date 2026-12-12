@@ -8,6 +8,8 @@
 //! - Claude Code also caches the figures in `~/.claude.json` (`cachedUsageUtilization`),
 //!   read as a fallback, whatever its exact shape.
 
+use crate::accounts::Account;
+use crate::auto::Agent;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,25 +30,43 @@ pub struct Usage {
     pub at: u64,
 }
 
-fn claude_dir() -> PathBuf {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".claude"))
-}
+// Every figure is an account's: the functions below take the added account they are about
+// (`accounts`), None for the AI's usual one. What is kept in the data folder has one file per
+// account, so that one's figures never pass for another's.
 
-pub(crate) fn claude_json() -> PathBuf {
-    match std::env::var_os("CLAUDE_CONFIG_DIR") {
-        Some(d) => PathBuf::from(d).join(".claude.json"),
-        None => dirs::home_dir().unwrap_or_default().join(".claude.json"),
+/// The AI's configuration folder for this account.
+fn home(agent: Agent, account: Option<&Account>) -> PathBuf {
+    match account {
+        Some(a) => a.home.clone(),
+        None => crate::accounts::usual_home(agent),
     }
 }
 
-fn captured_file() -> PathBuf {
-    crate::store::data_dir().join("claude-usage.json")
+/// The file of the data folder keeping `stem` for this account; the usual one's has the plain
+/// name.
+fn kept_file(stem: &str, ext: &str, account: Option<&Account>) -> PathBuf {
+    let name = match account {
+        Some(a) => format!("{stem}-{}.{ext}", a.id),
+        None => format!("{stem}.{ext}"),
+    };
+    crate::store::data_dir().join(name)
 }
 
-fn previous_file() -> PathBuf {
-    crate::store::data_dir().join("statusline-precedente.txt")
+pub(crate) fn claude_json(account: Option<&Account>) -> PathBuf {
+    let dir = home(Agent::ClaudeCode, account);
+    let user = dirs::home_dir().unwrap_or_default();
+    // Without the variable, Claude Code keeps this file next to its folder, not inside.
+    let own = account.is_some()
+        || std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|d| Path::new(&d) == dir);
+    if own { dir } else { user }.join(".claude.json")
+}
+
+fn captured_file(account: Option<&Account>) -> PathBuf {
+    kept_file("claude-usage", "json", account)
+}
+
+fn previous_file(account: Option<&Account>) -> PathBuf {
+    kept_file("statusline-precedente", "txt", account)
 }
 
 /// A window's label in the interface's language (labels are kept in French inside).
@@ -172,10 +192,10 @@ fn mtime_ms(p: &std::path::Path) -> u64 {
 
 /// The latest figures, from whichever source is freshest. Windows that already started
 /// again are dropped (their figure is stale).
-pub fn read() -> Option<Usage> {
+pub fn read(account: Option<&Account>) -> Option<Usage> {
     let now = crate::model::now_ms();
     let mut best: Option<Usage> = None;
-    if let Some(v) = std::fs::read_to_string(captured_file())
+    if let Some(v) = std::fs::read_to_string(captured_file(account))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
     {
@@ -187,7 +207,7 @@ pub fn read() -> Option<Usage> {
             });
         }
     }
-    let cj = claude_json();
+    let cj = claude_json(account);
     if let Some(v) = std::fs::read_to_string(&cj)
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -254,13 +274,12 @@ pub fn unreadable_reason(agent: crate::auto::Agent) -> Option<&'static str> {
     }
 }
 
-/// The latest figures of an agent; None for those that tell none (see above).
-pub fn read_for(agent: crate::auto::Agent) -> Option<Usage> {
-    use crate::auto::Agent;
+/// The latest figures of an agent on this account; None for those that tell none (see above).
+pub fn read_for(agent: Agent, account: Option<&Account>) -> Option<Usage> {
     match agent {
-        Agent::ClaudeCode => read(),
-        Agent::Codex => read_codex(),
-        Agent::Vibe => vibe_budget_state().0,
+        Agent::ClaudeCode => read(account),
+        Agent::Codex => read_codex(account),
+        Agent::Vibe => vibe_budget_state(account).0,
         Agent::Copilot => copilot_quota_state().0,
         Agent::Antigravity => None,
     }
@@ -280,12 +299,6 @@ pub struct VibeUse {
     pub at: u64,
     /// Why its monthly budget isn't shown, when Mistral couldn't be asked (`vibe_budget_problem`).
     pub budget_problem: Option<String>,
-}
-
-fn vibe_dir() -> PathBuf {
-    std::env::var_os("VIBE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".vibe"))
 }
 
 /// The plan named in one of Vibe's caches: `{"planType": "chat", "planName": "FREE"}` gives
@@ -345,9 +358,10 @@ fn vibe_totals(plan: Option<String>, sessions: &[(u64, u64)], now: u64) -> VibeU
     u
 }
 
-/// Mistral Vibe's use, read from `~/.vibe`; None when Vibe has never run here.
-pub fn read_vibe() -> Option<VibeUse> {
-    let dir = vibe_dir();
+/// Mistral Vibe's use, read from the account's folder (`~/.vibe`); None when Vibe has never
+/// run there.
+pub fn read_vibe(account: Option<&Account>) -> Option<VibeUse> {
+    let dir = home(Agent::Vibe, account);
     if !dir.is_dir() {
         return None;
     }
@@ -377,7 +391,7 @@ pub fn read_vibe() -> Option<VibeUse> {
         }
     }
     let mut u = vibe_totals(plan, &sessions, crate::model::now_ms());
-    u.budget_problem = vibe_budget_problem();
+    u.budget_problem = vibe_budget_problem(account);
     Some(u)
 }
 
@@ -401,8 +415,8 @@ const VIBE_BUDGET_EVERY_MS: u64 = 2 * 60 * 1000;
 /// An answer older than this no longer measures a session.
 const VIBE_BUDGET_STALE_MS: u64 = 30 * 60 * 1000;
 
-fn vibe_budget_file() -> PathBuf {
-    crate::store::data_dir().join("vibe-budget.json")
+fn vibe_budget_file(account: Option<&Account>) -> PathBuf {
+    kept_file("vibe-budget", "json", account)
 }
 
 /// Mistral's answer, as a monthly window; None when the account has no Vibe budget (Vibe
@@ -454,10 +468,14 @@ fn dotenv_key(text: &str) -> Option<String> {
     })
 }
 
-/// Vibe's sign-in, where Vibe looks for it, in its order (`vibe/utils/api_keys.py`): the
-/// environment, then the system keyring (service `ai.mistral.vibe`, formerly `vibe`), then
-/// its `.env`. Err with the reason when there is none.
-fn vibe_api_key() -> Result<String, String> {
+/// Vibe's sign-in: for an added account, the key Orchestra keeps; for the usual one, where
+/// Vibe looks for it, in its order (`vibe/utils/api_keys.py`): the environment, then the
+/// system keyring (service `ai.mistral.vibe`, formerly `vibe`), then its `.env`. Err with the
+/// reason when there is none.
+fn vibe_api_key(account: Option<&Account>) -> Result<String, String> {
+    if let Some(key) = account.map(Account::key).transpose()?.flatten() {
+        return Ok(key);
+    }
     if std::env::var("VIBE_CLI_OIDC_ENABLED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
         return Err(crate::tr!(
             "Vibe est connecté par OIDC : Orchestra ne sait pas encore lire son budget ainsi.",
@@ -465,8 +483,10 @@ fn vibe_api_key() -> Result<String, String> {
         )
         .into());
     }
+    // Started by a session of an added account, Orchestra inherits that account's key.
     if let Ok(k) = std::env::var("MISTRAL_API_KEY")
         && !k.trim().is_empty()
+        && matches!(crate::accounts::inherited(Agent::Vibe), Ok(None))
     {
         return Ok(k.trim().to_string());
     }
@@ -494,7 +514,7 @@ fn vibe_api_key() -> Result<String, String> {
             }
         }
     }
-    std::fs::read_to_string(vibe_dir().join(".env"))
+    std::fs::read_to_string(home(Agent::Vibe, None).join(".env"))
         .ok()
         .and_then(|t| dotenv_key(&t))
         .ok_or_else(|| {
@@ -508,11 +528,11 @@ fn vibe_api_key() -> Result<String, String> {
 
 /// Asks Mistral for the budget (a few seconds at most), as JSON to keep:
 /// `{"at", "budget"}` or `{"at", "error"}`.
-fn fetch_vibe_budget(now: u64) -> Value {
+fn fetch_vibe_budget(account: Option<&Account>, now: u64) -> Value {
     // `lasting`: a failure that won't pass by itself (see `vibe_budget_merge`).
     let fail = |e: String| json!({ "at": now, "error": e });
     let lasting = |e: String| json!({ "at": now, "error": e, "lasting": true });
-    let key = match vibe_api_key() {
+    let key = match vibe_api_key(account) {
         Ok(k) => k,
         Err(e) => return lasting(e),
     };
@@ -582,13 +602,24 @@ fn vibe_budget_kept(kept: &Value, now: u64) -> (Option<Usage>, Option<String>) {
     }
 }
 
-static VIBE_FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The budget files being asked for: one request at a time for each account.
+static VIBE_FETCHING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// True when `file` wasn't being asked for yet; it is from now on.
+fn vibe_fetch_starts(file: &Path) -> bool {
+    let mut fetching = VIBE_FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+    let new = !fetching.iter().any(|f| f == file);
+    if new {
+        fetching.push(file.to_path_buf());
+    }
+    new
+}
 
 /// The last answer kept; asks Mistral again in the background when it is old (never in tests).
-fn vibe_budget_state() -> (Option<Usage>, Option<String>) {
-    use std::sync::atomic::Ordering;
+fn vibe_budget_state(account: Option<&Account>) -> (Option<Usage>, Option<String>) {
     let now = crate::model::now_ms();
-    let kept: Value = std::fs::read_to_string(vibe_budget_file())
+    let file = vibe_budget_file(account);
+    let kept: Value = std::fs::read_to_string(&file)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
@@ -596,20 +627,23 @@ fn vibe_budget_state() -> (Option<Usage>, Option<String>) {
     let at = kept["at"].as_u64().unwrap_or(0).max(kept["tried"].as_u64().unwrap_or(0));
     if !cfg!(test)
         && (at + VIBE_BUDGET_EVERY_MS < now || at > now)
-        && vibe_dir().is_dir()
-        && !VIBE_FETCHING.swap(true, Ordering::SeqCst)
+        && home(Agent::Vibe, account).is_dir()
+        && vibe_fetch_starts(&file)
     {
+        let account = account.cloned();
         std::thread::spawn(move || {
-            let file = vibe_budget_file();
             let old: Value = std::fs::read_to_string(&file)
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or(Value::Null);
-            let v = vibe_budget_merge(&old, fetch_vibe_budget(now), now);
+            let v = vibe_budget_merge(&old, fetch_vibe_budget(account.as_ref(), now), now);
             // In one piece: the app reads it every 20 s (and the MCP server too), a half-written
             // file would read as « not asked yet » and hide the figure for a moment.
             let _ = crate::store::write_atomic(&file, v.to_string().as_bytes());
-            VIBE_FETCHING.store(false, Ordering::SeqCst);
+            VIBE_FETCHING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|f| *f != file);
         });
     }
     vibe_budget_state_of(&kept, now)
@@ -644,8 +678,8 @@ fn vibe_budget_state_of(kept: &Value, now: u64) -> (Option<Usage>, Option<String
 
 /// Why Mistral Vibe's budget isn't shown, when its last reading failed (None: read, or not
 /// asked yet).
-pub fn vibe_budget_problem() -> Option<String> {
-    vibe_budget_state().1
+pub fn vibe_budget_problem(account: Option<&Account>) -> Option<String> {
+    vibe_budget_state(account).1
 }
 
 // ------------------------------------------------------------------ GitHub Copilot's quota
@@ -927,14 +961,11 @@ pub fn tokens_short(n: u64) -> String {
 
 /// Codex's figures, from its most recent session files (whatever their folder: the limits are
 /// those of the account).
-fn read_codex() -> Option<Usage> {
+fn read_codex(account: Option<&Account>) -> Option<Usage> {
     let now = crate::model::now_ms();
     // A week back: the weekly window is still meaningful, older files are not.
     let since = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 24 * 3600);
-    let dir = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".codex"))
-        .join("sessions");
+    let dir = home(Agent::Codex, account).join("sessions");
     for f in crate::auto::session_files(&dir, 4, "jsonl", since).into_iter().take(5) {
         let Ok(mut file) = std::fs::File::open(&f) else { continue };
         // The last events are enough: the end of the file only (records may be long).
@@ -1064,8 +1095,9 @@ pub struct Sample {
     pub week_reset: Option<u64>,
 }
 
+/// Claude Code's usual account only: the 24-hour figures are shown for that one.
 fn history_file() -> PathBuf {
-    crate::store::data_dir().join("claude-usage-history.json")
+    kept_file("claude-usage-history", "json", None)
 }
 
 impl Usage {
@@ -1120,7 +1152,7 @@ pub fn history() -> Vec<Sample> {
         .unwrap_or_default()
 }
 
-/// Keep this reading in the history; returns the history with it.
+/// Keep this reading of the usual account in the history; returns the history with it.
 pub fn record(u: &Usage) -> Vec<Sample> {
     let mut h = history();
     if push_sample(&mut h, u.sample()) {
@@ -1276,8 +1308,8 @@ pub fn near_reserve(week: f32, limit: f32, turn: f32) -> bool {
 
 // ---------------------------------------------------------------- status line
 
-fn settings_file() -> PathBuf {
-    claude_dir().join("settings.json")
+fn settings_file(account: Option<&Account>) -> PathBuf {
+    home(Agent::ClaudeCode, account).join("settings.json")
 }
 
 /// The data folder given to this Orchestra, when it isn't the default one.
@@ -1465,10 +1497,10 @@ fn command_target(cmd: &str) -> Option<(PathBuf, Option<String>)> {
 /// updated or built in a copy since deleted leaves a command that fails, and then no figure
 /// ever comes: the sessions stop as unmeasured), and it keeps the figures in this Orchestra's
 /// data folder.
-pub fn tracking_works() -> bool {
+pub fn tracking_works(account: Option<&Account>) -> bool {
     // On Windows, the data folder is written with forward slashes.
     let here = given_data_dir().map(|d| if cfg!(windows) { d.replace('\\', "/") } else { d });
-    let command = status_command();
+    let command = status_command(account);
     !outdated_on_windows(&command, cfg!(windows))
         && command_target(&command).is_some_and(|(exe, dir)| exe.is_file() && dir == here)
 }
@@ -1476,8 +1508,8 @@ pub fn tracking_works() -> bool {
 /// Our status line is in place but its program is gone, or it is written the way Windows
 /// can't always run it: nothing is measured any more. Put right by itself (not when it is
 /// another Orchestra's that works: they would take turns).
-pub fn tracking_broken() -> bool {
-    let command = status_command();
+pub fn tracking_broken(account: Option<&Account>) -> bool {
+    let command = status_command(account);
     command_target(&command)
         .is_some_and(|(exe, _)| !exe.is_file() || outdated_on_windows(&command, cfg!(windows)))
 }
@@ -1488,8 +1520,8 @@ fn outdated_on_windows(cmd: &str, windows: bool) -> bool {
 }
 
 /// Claude Code's status line command, as its settings hold it.
-fn status_command() -> String {
-    std::fs::read_to_string(settings_file())
+fn status_command(account: Option<&Account>) -> String {
+    std::fs::read_to_string(settings_file(account))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v["statusLine"]["command"].as_str().map(String::from))
@@ -1497,18 +1529,14 @@ fn status_command() -> String {
 }
 
 /// Our status line is the one Claude Code runs.
-pub fn tracking_on() -> bool {
-    std::fs::read_to_string(settings_file())
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v["statusLine"]["command"].as_str().map(is_ours))
-        .unwrap_or(false)
+pub fn tracking_on(account: Option<&Account>) -> bool {
+    is_ours(&status_command(account))
 }
 
-/// Make `orchestra statusline` Claude Code's status line. The previous one keeps running
-/// (ours calls it), and comes back with `stop_tracking`.
-pub fn start_tracking(exe: &std::path::Path) -> Result<(), String> {
-    let f = settings_file();
+/// Make `orchestra statusline` Claude Code's status line on this account. The previous one
+/// keeps running (ours calls it), and comes back with `stop_tracking`.
+pub fn start_tracking(exe: &std::path::Path, account: Option<&Account>) -> Result<(), String> {
+    let f = settings_file(account);
     let text = std::fs::read_to_string(&f).unwrap_or_default();
     let mut v: Value = if text.trim().is_empty() {
         json!({})
@@ -1522,7 +1550,7 @@ pub fn start_tracking(exe: &std::path::Path) -> Result<(), String> {
         && !is_ours(prev)
     {
         std::fs::create_dir_all(crate::store::data_dir()).map_err(|e| e.to_string())?;
-        std::fs::write(previous_file(), prev).map_err(|e| e.to_string())?;
+        std::fs::write(previous_file(account), prev).map_err(|e| e.to_string())?;
     }
     obj.insert(
         "statusLine".into(),
@@ -1534,7 +1562,10 @@ pub fn start_tracking(exe: &std::path::Path) -> Result<(), String> {
             let _ = std::fs::write(&bak, &text);
         }
     }
-    std::fs::create_dir_all(claude_dir()).map_err(|e| e.to_string())?;
+    // An added account whose folder is gone stays gone: an empty one would pass for it.
+    if account.is_none() {
+        std::fs::create_dir_all(home(Agent::ClaudeCode, None)).map_err(|e| e.to_string())?;
+    }
     std::fs::write(
         &f,
         serde_json::to_string_pretty(&v).unwrap_or_default() + "\n",
@@ -1544,22 +1575,66 @@ pub fn start_tracking(exe: &std::path::Path) -> Result<(), String> {
 
 /// Put the person's own status line back (or none). Only while Claude Code's status line is
 /// still ours: one the person set since then stays.
-pub fn stop_tracking() -> Result<(), String> {
-    let f = settings_file();
+pub fn stop_tracking(account: Option<&Account>) -> Result<(), String> {
+    let f = settings_file(account);
     let Ok(text) = std::fs::read_to_string(&f) else {
         return Ok(());
     };
     let mut v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let prev = std::fs::read_to_string(previous_file()).ok();
+    let prev = std::fs::read_to_string(previous_file(account)).ok();
     if !restore_status_line(&mut v, prev.as_deref())? {
         return Ok(());
     }
-    let _ = std::fs::remove_file(previous_file());
+    let _ = std::fs::remove_file(previous_file(account));
     std::fs::write(
         &f,
         serde_json::to_string_pretty(&v).unwrap_or_default() + "\n",
     )
     .map_err(|e| e.to_string())
+}
+
+/// The accounts added to Claude Code whose folder is there.
+fn claude_accounts() -> Vec<Account> {
+    crate::accounts::list()
+        .into_iter()
+        .filter(|a| a.agent == Agent::ClaudeCode && a.home.is_dir())
+        .collect()
+}
+
+/// `start_tracking` on every account of Claude Code; the first problem met, once all were
+/// tried.
+pub fn start_tracking_all(exe: &Path) -> Result<(), String> {
+    let mut done = start_tracking(exe, None);
+    for a in claude_accounts() {
+        done = done.and(start_tracking(exe, Some(&a)));
+    }
+    done
+}
+
+/// `stop_tracking` on every account of Claude Code, the same way.
+pub fn stop_tracking_all() -> Result<(), String> {
+    let mut done = stop_tracking(None);
+    for a in claude_accounts() {
+        done = done.and(stop_tracking(Some(&a)));
+    }
+    done
+}
+
+/// While the tracking is on: our status line put right where it is broken (an Orchestra that
+/// is gone: moved, updated, or built in a deleted copy), and put on the added accounts that
+/// have none yet. One the person chose for an added account stays.
+pub fn keep_tracking(exe: &Path) -> Result<(), String> {
+    let mut done = if tracking_broken(None) {
+        start_tracking(exe, None)
+    } else {
+        Ok(())
+    };
+    for a in claude_accounts() {
+        if status_command(Some(&a)).is_empty() || tracking_broken(Some(&a)) {
+            done = done.and(start_tracking(exe, Some(&a)));
+        }
+    }
+    done
 }
 
 /// In Claude Code's settings `v`: ours replaced by the person's previous status line, or
@@ -1850,20 +1925,27 @@ pub fn statusline_main() {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
     let v: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
-    if v.get("rate_limits").is_some_and(|r| r.is_object()) {
+    // Claude Code hands down the folder it works in: its account's. When the list of accounts
+    // can't be read, nothing is kept rather than figures under the wrong account.
+    let account = crate::accounts::inherited(Agent::ClaudeCode);
+    if let Ok(account) = &account
+        && v.get("rate_limits").is_some_and(|r| r.is_object())
+    {
+        let account = account.as_ref();
         // The real time: a session's start is stamped on it too (`orch_ui::session_start`).
         let at = crate::model::wall_ms();
         let out = json!({ "rate_limits": v["rate_limits"], "at": at });
         let _ = std::fs::create_dir_all(crate::store::data_dir());
-        let _ = crate::store::write_atomic(&captured_file(), out.to_string().as_bytes());
+        let _ = crate::store::write_atomic(&captured_file(account), out.to_string().as_bytes());
         // The 24-hour figures need every reading, Orchestra open or not.
         let windows = from_rate_limits(&v["rate_limits"]);
-        if !windows.is_empty() {
+        if !windows.is_empty() && account.is_none() {
             record(&Usage { windows, at });
         }
     }
     // The person's own status line, unchanged.
-    if let Ok(prev) = std::fs::read_to_string(previous_file())
+    if let Ok(account) = &account
+        && let Ok(prev) = std::fs::read_to_string(previous_file(account.as_ref()))
         && !prev.trim().is_empty()
     {
         let (shell, args) = previous_shell(prev.trim());
@@ -2051,11 +2133,81 @@ mod tests {
         assert!(codex_usage(r#"{"payload":{"rate_limits":{"primary":{}}}}"#, 0).is_none());
         assert!(reports_usage(Agent::ClaudeCode) && reports_usage(Agent::Codex));
         assert!(reports_usage(Agent::Vibe) && !reports_usage(Agent::Antigravity));
-        assert!(read_for(Agent::Antigravity).is_none());
+        assert!(read_for(Agent::Antigravity, None).is_none());
         // Every agent either has its figures read or says why not, never both.
         for a in Agent::ALL {
             assert_eq!(unreadable_reason(a).is_none(), reports_usage(a), "{a:?}");
         }
+    }
+
+    /// Each account's figures come from its own files: one with none has no figure, never the
+    /// usual account's nor another's.
+    #[test]
+    fn each_account_has_its_own_figures() {
+        crate::store::test_data_dir();
+        let account = |agent| {
+            let id = crate::model::new_id();
+            let home = std::env::temp_dir().join(format!("orch-usage-{id}"));
+            std::fs::create_dir_all(&home).unwrap();
+            Account { id, agent, name: "travail".into(), home }
+        };
+        let five = |u: Option<Usage>| u.and_then(|u| u.measured().map(|w| w.pct));
+        let (a, b) = (account(Agent::ClaudeCode), account(Agent::ClaudeCode));
+        assert_ne!(captured_file(Some(&a)), captured_file(Some(&b)));
+        assert_ne!(captured_file(Some(&a)), captured_file(None));
+        let limits = json!({"at": 1, "rate_limits": {"five_hour": {"used_percentage": 12.0}}});
+        crate::store::write_atomic(&captured_file(Some(&a)), limits.to_string().as_bytes()).unwrap();
+        assert_eq!(five(read_for(Agent::ClaudeCode, Some(&a))), Some(12.0));
+        assert_eq!(read_for(Agent::ClaudeCode, Some(&b)), None);
+        // What Claude Code caches is in the account's folder too.
+        let cache = json!({"cachedUsageUtilization": {"five_hour": {"utilization": 34.0}}});
+        std::fs::write(b.home.join(".claude.json"), cache.to_string()).unwrap();
+        assert_eq!(five(read_for(Agent::ClaudeCode, Some(&b))), Some(34.0));
+
+        let (c, d) = (account(Agent::Codex), account(Agent::Codex));
+        let day = c.home.join("sessions/2026/12/12");
+        std::fs::create_dir_all(&day).unwrap();
+        let line = json!({"payload": {"rate_limits": {"primary": {"used_percent": 56.0, "window_minutes": 300}}}});
+        std::fs::write(day.join("rollout-x.jsonl"), line.to_string()).unwrap();
+        assert_eq!(five(read_for(Agent::Codex, Some(&c))), Some(56.0));
+        assert_eq!(read_for(Agent::Codex, Some(&d)), None);
+
+        let (e, f) = (account(Agent::Vibe), account(Agent::Vibe));
+        let budget = json!({"at": crate::model::now_ms(), "budget": {"vibe_budget": {
+            "usage_percentage": 78.0, "initial_budget": 5.0}}});
+        crate::store::write_atomic(&vibe_budget_file(Some(&e)), budget.to_string().as_bytes()).unwrap();
+        assert_eq!(five(read_for(Agent::Vibe, Some(&e))), Some(78.0));
+        assert_eq!(read_for(Agent::Vibe, Some(&f)), None);
+        // Without a key of its own, an account's budget is never asked with the usual one's.
+        assert!(vibe_api_key(Some(&f)).is_err());
+
+        let kept = [captured_file(Some(&a)), vibe_budget_file(Some(&e))];
+        for file in kept {
+            let _ = std::fs::remove_file(file);
+        }
+        for x in [a, b, c, d, e, f] {
+            let _ = std::fs::remove_dir_all(x.home);
+        }
+    }
+
+    /// The status line goes in the account's own settings, and gives them back as they were.
+    #[test]
+    fn an_account_is_followed_in_its_own_settings() {
+        crate::store::test_data_dir();
+        let id = crate::model::new_id();
+        let home = std::env::temp_dir().join(format!("orch-tracking-{id}"));
+        let a = Account { id, agent: Agent::ClaudeCode, name: "travail".into(), home };
+        let exe = std::env::current_exe().unwrap();
+        // Its folder is gone: it isn't made again, it would pass for the account.
+        assert!(start_tracking(&exe, Some(&a)).is_err() && !a.home.exists());
+        std::fs::create_dir_all(&a.home).unwrap();
+        let settings = a.home.join("settings.json");
+        std::fs::write(&settings, r#"{"statusLine": {"command": "~/ma-ligne.sh"}}"#).unwrap();
+        start_tracking(&exe, Some(&a)).unwrap();
+        assert!(tracking_on(Some(&a)) && !tracking_broken(Some(&a)));
+        stop_tracking(Some(&a)).unwrap();
+        assert_eq!(status_command(Some(&a)), "~/ma-ligne.sh");
+        let _ = std::fs::remove_dir_all(&a.home);
     }
 
     #[test]

@@ -189,14 +189,22 @@ fn a_session_starts_with_the_ai_chosen() {
 }
 
 /// A project's ceiling and share are worked out on the subscription of the AI chosen for
-/// it: its window, and the ceilings of the sessions running with that same AI only.
+/// it: its window, and the ceilings of the sessions running on that same subscription only.
 #[test]
 fn percentages_are_worked_out_on_the_ai_chosen() {
-    use super::{Agent, Draft, ceiling_choice, draft_ceiling, running_ceiling_of};
-    let runs = [(Agent::ClaudeCode, Some(50.0)), (Agent::Codex, Some(30.0)), (Agent::Codex, None)];
+    use super::{Agent, Draft, ceiling_choice, draft_ceiling, meter_of, running_ceiling_of};
+    let usual = |a| meter_of(a, None);
+    let runs = [
+        (usual(Agent::ClaudeCode), Some(50.0)),
+        (usual(Agent::Codex), Some(30.0)),
+        (usual(Agent::Codex), None),
+        ((Agent::Codex, "travail".into()), Some(70.0)),
+    ];
+    let running_ceiling_of = |runs: &[_], a| running_ceiling_of(runs, &usual(a));
     assert_eq!(running_ceiling_of(&runs, Agent::ClaudeCode), Some(50.0));
     assert_eq!(running_ceiling_of(&runs, Agent::Codex), Some(30.0));
     assert_eq!(running_ceiling_of(&runs, Agent::Antigravity), None);
+    assert_eq!(super::running_ceiling_of(&runs, &(Agent::Codex, "travail".into())), Some(70.0));
     // Claude's window at 45 %, Codex's at 10 %: a Codex project starts from Codex's own
     // running ceiling (30 %) and counts from Codex's window, not Claude's.
     let mut d = Draft::new(None, true);
@@ -887,14 +895,23 @@ fn an_unavailable_measure_is_told_clearly() {
 
 #[test]
 fn each_session_is_stopped_on_its_own_agents_subscription() {
-    use super::{Agent, Figures, Stop, agent_shares, stop_reason};
+    use super::{Agent, Figures, Meter, Stop, meter_of, meter_shares, stop_reason};
     // A rise of Codex's window goes to the Codex sessions only, by their tokens.
-    let sessions = [(Agent::ClaudeCode, 500), (Agent::Codex, 300), (Agent::Codex, 100)];
-    let s = agent_shares(&sessions, Agent::Codex, 8.0);
+    let usual = |a| meter_of(a, None);
+    let work: Meter = (Agent::Codex, "travail".into());
+    let sessions = [
+        (usual(Agent::ClaudeCode), 500),
+        (usual(Agent::Codex), 300),
+        (usual(Agent::Codex), 100),
+        (work.clone(), 900),
+    ];
+    let s = meter_shares(&sessions, &usual(Agent::Codex), 8.0);
     assert_eq!(s[0], None);
     assert!((s[1].unwrap() - 6.0).abs() < 0.01 && (s[2].unwrap() - 2.0).abs() < 0.01);
-    let s = agent_shares(&sessions, Agent::ClaudeCode, 4.0);
+    let s = meter_shares(&sessions, &usual(Agent::ClaudeCode), 4.0);
     assert!((s[0].unwrap() - 4.0).abs() < 0.01 && s[1].is_none() && s[2].is_none());
+    // The same AI on another account is another subscription.
+    assert_eq!(meter_shares(&sessions, &work, 5.0), [None, None, None, Some(5.0)]);
     // Claude Code's window full, Codex's not: the Codex session goes on.
     let claude = Figures { five: Some(80.0), ..Default::default() };
     let codex = Figures { five: Some(10.0), week: Some(5.0), ..Default::default() };

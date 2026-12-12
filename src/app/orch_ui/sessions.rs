@@ -123,7 +123,7 @@ impl NotesApp {
         let ceiling_kept = pr.session_ceiling;
         self.dirty_since.get_or_insert_with(Instant::now);
         let o = &self.ws.settings.orch;
-        let five = self.agent_figures(d.agent).five;
+        let five = self.project_figures(d.agent, &req.project).five;
         let ceiling = ceiling_choice(ceiling_kept, five, o.default_limit, o.five_limit(d.agent));
         let mission = super::watch::fix_mission(&req.findings);
         let n = match self.launch_run(ctx, &req.project, &mission, ceiling, true, None, d.agent, true, "", None, false) {
@@ -282,9 +282,13 @@ impl NotesApp {
         if let Some(why) = crate::space::refusal(agent.ai().key(), agent.label()) {
             return Err(why);
         }
-        // Every figure below is that of the AI chosen, on its own subscription: never another
-        // AI's (Claude Code's window full doesn't stop a Codex session, nor the reverse).
-        let fig = self.agent_figures(agent);
+        // The person's account chosen for this AI in this project (None: the usual one, or the
+        // space's own AI). Looked at before anything is made: one that can't be used stops here.
+        let account = session_account(agent, project)?;
+        // Every figure below is that of the AI chosen, on the account it works on: never another
+        // AI's (Claude Code's window full doesn't stop a Codex session, nor the reverse) nor
+        // another account's.
+        let fig = self.agent_figures(agent, account.as_ref());
         let global = self.ws.settings.orch.five_limit(agent);
         if let Some(f) = fig.five
             && f >= global
@@ -335,9 +339,13 @@ impl NotesApp {
         // The limits are checked with Claude Code's own figures: they come through the status line.
         // Not only in place: working (a status line left by an Orchestra since moved or
         // deleted measures nothing, and the session would stop as unmeasured).
-        if agent == Agent::ClaudeCode && !crate::usage::tracking_works() {
-            crate::usage::start_tracking(&std::env::current_exe().unwrap_or_default())?;
-            self.ais.tracking = true;
+        if agent == Agent::ClaudeCode && !crate::usage::tracking_works(account.as_ref()) {
+            let exe = std::env::current_exe().unwrap_or_default();
+            crate::usage::start_tracking(&exe, account.as_ref())?;
+            // What the sidebar says is the usual account's.
+            if account.is_none() {
+                self.ais.tracking = true;
+            }
         }
         // The session checks interfaces with take_screenshot, which macOS only allows once
         // Orchestra has the « Screen Recording » permission: ask for it now (once per launch).
@@ -392,12 +400,7 @@ impl NotesApp {
         // The space's own AI for this agent, if it provides one: its model, its gateway and
         // key (in the environment), its options after the program's name.
         let space_ai = crate::space::ai_run(agent.ai().key());
-        // Else the person's account chosen for this AI in this project (None: the usual one).
-        // Looked at before a copy is made: one that can't be used stops here.
-        let account = match &space_ai {
-            Some(_) => None,
-            None => crate::accounts::chosen(agent, Some(project))?,
-        };
+        // Else the person's account: without its key, it stops before a copy is made.
         let account_key = account.as_ref().map_or(Ok(None), |a| a.key())?;
         // Sent on a step done on a branch of its own: the copy starts there, and its work
         // goes back there.
@@ -570,6 +573,7 @@ impl NotesApp {
             project: project.to_string(),
             title,
             agent,
+            account: account.as_ref().map(|a| a.id.clone()).unwrap_or_default(),
             term,
             phase: Phase::Starting(Instant::now()),
             next: Some(first_prompt.clone()),
@@ -746,7 +750,8 @@ impl NotesApp {
             && !AUTO_RUN_DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
             let o = &self.ws.settings.orch;
-            let l = ceiling_choice(None, self.orch.five, o.default_limit, o.five_limit(Agent::ClaudeCode));
+            let five = self.project_figures(Agent::ClaudeCode, &pid).five;
+            let l = ceiling_choice(None, five, o.default_limit, o.five_limit(Agent::ClaudeCode));
             if let Err(e) = self.launch_run(ctx, &pid, "", l, true, None, Agent::ClaudeCode, false, "", None, false) {
                 eprintln!("auto-run : {e}");
             }
@@ -759,14 +764,14 @@ impl NotesApp {
         let pause = self.ws.settings.orch.pause_for_answer;
         let mut paused: Vec<(String, String, Wait)> = vec![];
         let mut finished: Vec<(usize, String, String)> = vec![];
-        let figures = self.figures_by_agent();
+        let figures = self.figures_by_meter();
         for (i, r) in self.orch.runs.iter_mut().enumerate() {
             // The limits of this session's own AI, on its own subscription.
             let global = limits.five_limit(r.agent);
             let week_limit = limits.week_limit_of(r.agent);
-            // The subscription of this session's own agent; none read (an agent that tells
+            // The subscription this session works on; none read (an agent that tells
             // nothing): no figures, and the session stops as unmeasured.
-            let fig = figures.get(&r.agent).copied().unwrap_or_default();
+            let fig = figures.get(&r.meter()).copied().unwrap_or_default();
             // How the screen moves (idle = nothing drawn for a while).
             let screen = r.term.text();
             let h = hash(&screen);
@@ -1314,7 +1319,7 @@ impl NotesApp {
             // one: the same share, from the window's figure now.
             // The same AI as before (named by its label in the record).
             let agent = agent_of(&rec);
-            let five = self.agent_figures(agent).five;
+            let five = self.project_figures(agent, &rec.project).five;
             let o = &self.ws.settings.orch;
             let ceiling = if rec.ceiling > 0.0 {
                 rec.ceiling
@@ -1345,8 +1350,8 @@ impl NotesApp {
         }
     }
 
-    /// Follow Claude Code's figures; share each rise of the 5-hour window between the
-    /// running sessions by the tokens each used since the last reading.
+    /// Follow the figures of Claude Code's usual account; share each rise of the 5-hour window
+    /// between its running sessions by the tokens each used since the last reading.
     pub(super) fn usage_tick(&mut self) {
         if self
             .orch
@@ -1356,11 +1361,11 @@ impl NotesApp {
             return;
         }
         self.orch.usage_polled = Some(Instant::now());
-        self.other_agents_tick();
+        self.other_meters_tick();
         // A window that has reset is dropped by read(): its old figure is forgotten too, so a
         // limit reached before the reset doesn't block what follows. A reading that fails
         // keeps the last figures until their reset (never taken for 0 %); tried again in 3 s.
-        let u = crate::usage::read();
+        let u = crate::usage::read(None);
         let now = crate::model::now_ms();
         let last = Figures {
             five: self.orch.five,
@@ -1391,63 +1396,100 @@ impl NotesApp {
         let Some(five) = u.five().cloned() else { return };
         apply_reading(
             &mut self.orch.runs,
-            Agent::ClaudeCode,
+            &usual_claude(),
             &mut self.orch.last_reading,
             u.at,
             &five,
         );
     }
 
-    /// The same for the other agents that have sessions running and tell their figures
-    /// (Codex, Vibe's monthly budget); those that tell none (Gemini) stay unmeasured, so their sessions stop
-    /// (`Stop::Unmeasured`) rather than run with no ceiling.
-    pub(super) fn other_agents_tick(&mut self) {
-        let mut agents: Vec<Agent> = vec![];
-        for a in self.orch.runs.iter().map(|r| r.agent) {
-            if a != Agent::ClaudeCode && crate::usage::reports_usage(a) && !agents.contains(&a) {
-                agents.push(a);
+    /// The same for the other subscriptions that have sessions running and tell their figures
+    /// (Codex, Vibe's monthly budget, an added account of Claude Code); those that tell none
+    /// (Gemini) stay unmeasured, so their sessions stop (`Stop::Unmeasured`) rather than run
+    /// with no ceiling.
+    pub(super) fn other_meters_tick(&mut self) {
+        let mut meters: Vec<Meter> = vec![];
+        for m in self.orch.runs.iter().map(LiveRun::meter) {
+            if m != usual_claude() && crate::usage::reports_usage(m.0) && !meters.contains(&m) {
+                meters.push(m);
             }
         }
-        self.orch.others.retain(|a, _| agents.contains(a));
+        self.orch.others.retain(|m, _| meters.contains(m));
         let now = crate::model::now_ms();
-        for a in agents {
-            // As for Claude Code: a failed reading keeps the last figures until their reset.
-            let u = crate::usage::read_for(a);
-            let last = self.orch.others.get(&a).copied().unwrap_or_default();
+        for m in meters {
+            // As for Claude Code: a failed reading keeps the last figures until their reset. An
+            // account that can't be found is one, never the usual account's figures.
+            let u = match m.1.as_str() {
+                "" => crate::usage::read_for(m.0, None),
+                id => crate::accounts::added(m.0, id)
+                    .ok()
+                    .and_then(|a| crate::usage::read_for(m.0, Some(&a))),
+            };
+            let last = self.orch.others.get(&m).copied().unwrap_or_default();
             let f = last.merged(u.as_ref().map(Figures::of), now);
             if f == Figures::default() {
-                self.orch.others.remove(&a);
+                self.orch.others.remove(&m);
             } else {
-                self.orch.others.insert(a, f);
+                self.orch.others.insert(m.clone(), f);
             }
             let Some(u) = u else { continue };
             // Its 5-hour window, or the month of its budget (Mistral Vibe).
             if let Some(five) = u.measured() {
-                let mut last = self.orch.others_reading.get(&a).copied();
-                apply_reading(&mut self.orch.runs, a, &mut last, u.at, five);
+                let mut last = self.orch.others_reading.get(&m).copied();
+                apply_reading(&mut self.orch.runs, &m, &mut last, u.at, five);
                 if let Some(l) = last {
-                    self.orch.others_reading.insert(a, l);
+                    self.orch.others_reading.insert(m, l);
                 }
             }
         }
     }
 
-    /// The figures of one agent's subscription: Claude Code's as followed, another's as last
-    /// read for its running sessions, else read now; none for an agent that tells none.
-    pub(super) fn agent_figures(&self, agent: Agent) -> Figures {
-        if let Some(f) = self.figures_by_agent().get(&agent) {
+    /// The figures of an agent's subscription on this account (None: its usual one): as
+    /// followed for its running sessions, else read now; none for an agent that tells none.
+    pub(super) fn agent_figures(
+        &self,
+        agent: Agent,
+        account: Option<&crate::accounts::Account>,
+    ) -> Figures {
+        if let Some(f) = self.figures_by_meter().get(&meter_of(agent, account)) {
             return *f;
         }
-        crate::usage::read_for(agent)
+        crate::usage::read_for(agent, account)
             .map(|u| Figures::of(&u))
             .unwrap_or_default()
     }
 
-    /// The figures each session is measured and stopped on: those of its own agent.
-    pub(super) fn figures_by_agent(&self) -> HashMap<Agent, Figures> {
+    /// `agent_figures` on the account `project`'s next session with this AI works on; none
+    /// when that account can't be used, which the start then says.
+    pub(super) fn project_figures(&self, agent: Agent, project: &str) -> Figures {
+        session_account(agent, project)
+            .map(|a| self.agent_figures(agent, a.as_ref()))
+            .unwrap_or_default()
+    }
+
+    /// The same without reading the AI's files (asked for at every frame): as followed for its
+    /// running sessions, else an added account's as last read for the sidebar.
+    pub(super) fn known_figures(&self, agent: Agent, project: &str) -> Figures {
+        let Ok(account) = session_account(agent, project) else {
+            return Figures::default();
+        };
+        let meter = meter_of(agent, account.as_ref());
+        if let Some(f) = self.figures_by_meter().get(&meter) {
+            return *f;
+        }
+        self.ais
+            .on_accounts
+            .iter()
+            .find(|(a, _)| a.agent == agent && a.id == meter.1)
+            .and_then(|(_, u)| u.as_ref().map(Figures::of))
+            .unwrap_or_default()
+    }
+
+    /// The figures each session is measured and stopped on: those of its own subscription.
+    pub(super) fn figures_by_meter(&self) -> HashMap<Meter, Figures> {
         let mut m = self.orch.others.clone();
         m.insert(
-            Agent::ClaudeCode,
+            usual_claude(),
             Figures {
                 five: self.orch.five,
                 week: self.orch.week,
@@ -2162,7 +2204,37 @@ fn refused_line() -> String {
     .into()
 }
 
+/// The subscription of an agent on this account (None: its usual one).
+pub(super) fn meter_of(agent: Agent, account: Option<&crate::accounts::Account>) -> Meter {
+    (agent, account.map(|a| a.id.clone()).unwrap_or_default())
+}
+
+/// Claude Code's usual account: the one the cards show and `Orch` follows apart.
+pub(super) fn usual_claude() -> Meter {
+    meter_of(Agent::ClaudeCode, None)
+}
+
+/// The added account a session of this AI on `project` works on; None: the usual one, or the
+/// AI the space provides. An error when the account chosen can't be used.
+pub(super) fn session_account(
+    agent: Agent,
+    project: &str,
+) -> Result<Option<crate::accounts::Account>, String> {
+    if crate::space::current()
+        .space_ai(agent.ai().key())
+        .is_some()
+    {
+        return Ok(None);
+    }
+    crate::accounts::chosen(agent, Some(project))
+}
+
 impl LiveRun {
+    /// The subscription it works on, and is measured on.
+    pub(super) fn meter(&self) -> Meter {
+        (self.agent, self.account.clone())
+    }
+
     /// Where the session stands, in a word or two.
     pub(super) fn state_text(&self) -> String {
         match self.phase {
@@ -3135,22 +3207,22 @@ pub(super) fn session_start() -> u64 {
     crate::model::wall_ms()
 }
 
-/// A new reading of `agent`'s 5-hour window (taken at `at`): its rise since `last` is shared
-/// between that agent's running sessions only, by the tokens each used since then; the
-/// sessions of other agents, on other subscriptions, get nothing of it.
+/// A new reading of the 5-hour window of `meter` (taken at `at`): its rise since `last` is
+/// shared between the sessions running on that subscription only, by the tokens each used
+/// since then; those of other agents or accounts get nothing of it.
 pub(super) fn apply_reading(
     runs: &mut [LiveRun],
-    agent: Agent,
+    meter: &Meter,
     last: &mut Option<(u64, f32, Option<u64>)>,
     at: u64,
     five: &crate::usage::Window,
 ) {
     let Some(rise) = next_rise(last, at, five) else { return };
-    let sessions: Vec<(Agent, u64)> = runs
+    let sessions: Vec<(Meter, u64)> = runs
         .iter()
-        .map(|r| (r.agent, r.reader.tokens.saturating_sub(r.tokens_counted)))
+        .map(|r| (r.meter(), r.reader.tokens.saturating_sub(r.tokens_counted)))
         .collect();
-    for (r, s) in runs.iter_mut().zip(agent_shares(&sessions, agent, rise)) {
+    for (r, s) in runs.iter_mut().zip(meter_shares(&sessions, meter, rise)) {
         let Some(s) = s else { continue };
         if at >= r.started_wall {
             r.measured = true;
@@ -3160,18 +3232,19 @@ pub(super) fn apply_reading(
     }
 }
 
-/// Each session's share of a rise of `agent`'s window (`sessions`: each one's agent and the
-/// tokens it used since the last reading): None for the sessions of other agents.
-pub(super) fn agent_shares(sessions: &[(Agent, u64)], agent: Agent, rise: f32) -> Vec<Option<f32>> {
+/// Each session's share of a rise of the window of `meter` (`sessions`: each one's
+/// subscription and the tokens it used since the last reading): None for the sessions on
+/// other subscriptions.
+pub(super) fn meter_shares(sessions: &[(Meter, u64)], meter: &Meter, rise: f32) -> Vec<Option<f32>> {
     let deltas: Vec<u64> = sessions
         .iter()
-        .filter(|(a, _)| *a == agent)
+        .filter(|(m, _)| m == meter)
         .map(|(_, d)| *d)
         .collect();
     let mut shares = split_rise(rise, &deltas).into_iter();
     sessions
         .iter()
-        .map(|(a, _)| if *a == agent { shares.next() } else { None })
+        .map(|(m, _)| if m == meter { shares.next() } else { None })
         .collect()
 }
 
