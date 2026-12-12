@@ -311,6 +311,17 @@ fn bar_button(
     resp
 }
 
+/// The side panel, `open` on `tab`, shows the team discussion (not the AI conversation).
+fn discussion_shown(open: bool, tab: u8) -> bool {
+    open && tab == 0
+}
+
+/// The side panel (open, tab) after a click on the « people » icon: the discussion closes if
+/// it was shown, else it opens, in place of the AI conversation if the panel had it.
+fn toggle_discussion(open: bool, tab: u8) -> (bool, u8) {
+    (!discussion_shown(open, tab), 0)
+}
+
 /// The dot on the « Conversation » button: blue while the AI answers (unless the conversation,
 /// which says it, is `on` screen), else red while an answer hasn't been read.
 fn conversation_dot(on: bool, busy: bool, unread: bool) -> Option<Color32> {
@@ -1541,12 +1552,12 @@ impl NotesApp {
                 }
                 let resp = bar_button(ui, Icon::Plus, crate::tr!("Inviter", "Invite"), narrow, false, &t).on_hover_text(crate::tr!("Inviter quelqu'un à travailler avec vous", "Invite someone to work with you"));
                 super::invite_ui::popup(&resp).show(|ui| self.invite_menu(ui, cur, actions));
-                // The project's side panel (team discussion, AI conversation).
+                // The team discussion, in the side panel. The AI has its own button, just after.
                 if in_project.is_some() {
-                    let on = self.side_open;
-                    let btn = icons::button(ui, Icon::People, 28.0, if on { super::style::BLUE } else { t.text }, t.hover, crate::tr!("Discussion et conversation IA du projet", "Project discussion and AI conversation"));
+                    let on = discussion_shown(self.side_open, self.side_tab);
+                    let btn = icons::button(ui, Icon::People, 28.0, if on { super::style::BLUE } else { t.text }, t.hover, crate::tr!("Discussion du projet", "Project discussion"));
                     if btn.clicked() {
-                        self.side_open = !on;
+                        (self.side_open, self.side_tab) = toggle_discussion(self.side_open, self.side_tab);
                     }
                 }
                 // The project's conversation with the AI, in full page, from any of its pages.
@@ -2316,6 +2327,18 @@ mod bar_tests {
             h.get_by_label("Conversation").accesskit_node().toggled(),
             Some(egui::accesskit::Toggled::True)
         );
+    }
+
+    /// The « people » icon only ever opens the discussion, and is lit only while it shows.
+    #[test]
+    fn the_people_icon_opens_only_the_discussion() {
+        assert_eq!(toggle_discussion(false, 0), (true, 0));
+        assert_eq!(toggle_discussion(true, 0), (false, 0));
+        // The panel last showed the AI conversation, or shows it now.
+        assert_eq!(toggle_discussion(false, 1), (true, 0));
+        assert_eq!(toggle_discussion(true, 1), (true, 0));
+        assert!(discussion_shown(true, 0));
+        assert!(!discussion_shown(true, 1) && !discussion_shown(false, 0));
     }
 
     /// Blue while the AI answers, red once an answer waits to be read, nothing otherwise.
