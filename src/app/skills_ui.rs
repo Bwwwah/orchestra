@@ -1846,6 +1846,16 @@ fn project_only_line(global: bool, projects: &[String]) -> Option<String> {
     }
 }
 
+/// Above a group of skills in the list: a category, or those of the AIs' own folders.
+fn group_heading(ui: &mut egui::Ui, label: &str, t: &Tone) {
+    ui.add_space(10.0);
+    ui.label(
+        RichText::new(label)
+            .font(semibold(super::style::SMALL))
+            .color(t.secondary),
+    );
+}
+
 /// The details of a skill, under its line: indented to its name.
 fn skill_details(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
@@ -2223,9 +2233,15 @@ impl NotesApp {
         } else {
             skills.len().min(SKILLS_SHOWN)
         };
+        // Not under the last category of Orchestra's.
+        if shown > 0 && !self.skill_add.added.is_empty() {
+            let label = crate::tr!("Dans les dossiers de vos IA", "In your AIs' folders");
+            group_heading(ui, label, t);
+        }
         {
             for s in &skills[..shown] {
                 let desc = cut_chars(&s.description, 180);
+                let category = crate::skills::category::of(&s.name, &s.description);
                 // A project's skill: only that project's sessions.
                 let within = match &s.scope {
                     crate::skills::Scope::Global => None,
@@ -2268,8 +2284,13 @@ impl NotesApp {
                         ),
                     );
                     ui.add_space(8.0);
+                    let by = managed_by(s);
+                    let by = match category {
+                        crate::skills::category::Category::Other => by,
+                        c => format!("{} · {by}", c.label()),
+                    };
                     ui.label(
-                        RichText::new(managed_by(s))
+                        RichText::new(by)
                             .size(super::style::SMALL)
                             .color(t.tertiary),
                     );
@@ -2845,7 +2866,20 @@ impl NotesApp {
         let mut autonomous: Option<(usize, bool)> = None;
         let (mut autonomous_yes, mut autonomous_no) = (false, false);
         let no_spots = Vec::new();
-        for i in 0..self.skill_add.added.len() {
+        // Filed by category, a heading above each; in their usual order within it.
+        let mut order: Vec<(crate::skills::category::Category, usize)> = self
+            .skill_add
+            .added
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (crate::skills::category::of(&a.fetched.name, &a.description), i))
+            .collect();
+        order.sort();
+        let mut above = None;
+        for (category, i) in order {
+            if above.replace(category) != Some(category) {
+                group_heading(ui, category.label(), t);
+            }
             let a = &self.skill_add.added[i];
             let new_version = matches!(
                 self.skill_add.updates.get(&a.dir),
