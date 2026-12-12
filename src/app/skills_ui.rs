@@ -172,6 +172,13 @@ pub(super) struct SkillAdd {
     signals: Option<SignalsRead>,
     signals_busy: bool,
     signals_done: std::sync::Arc<std::sync::Mutex<Option<SignalsRead>>>,
+    /// What was read about skills that aren't in Orchestra, to rank them (`trust::load`).
+    known: Vec<crate::skills::github::Fetched>,
+    /// Reading it (`trust::check`) runs off the UI thread; what it gave, then why some
+    /// couldn't be read.
+    ranking: bool,
+    ranked: std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>,
+    rank_error: Option<String>,
 }
 
 /// What a project is made of (`skills::signals`), as read from its folder and its template.
@@ -1866,7 +1873,7 @@ fn recommendation_row(
     t: &Tone,
     l: &Look,
 ) -> bool {
-    let desc = format!("{} · {}", r.what, r.why);
+    let desc = format!("{} · {}\n{}", r.what, r.why, trust_line(r));
     let repo = r.skill.repo;
     let (label, hover) = if r.have.is_some() {
         (
@@ -1893,8 +1900,35 @@ fn recommendation_row(
             let b = ui.add_enabled_ui(free, |ui| button(ui, label, t, l)).inner;
             clicked = b.on_hover_text(hover).clicked() && free;
         }
+        if let Some(scan) = r.record.as_ref().and_then(|f| f.scan.as_ref()) {
+            scan_badge(ui, scan);
+        }
     });
     clicked
+}
+
+/// What ranks a recommended skill, next to its security badge: who publishes it, its licence
+/// and its repository's date, as far as they are known.
+fn trust_line(r: &crate::skills::recommend::Recommendation) -> String {
+    use crate::skills::trust::Licence;
+    let mut out = vec![r.skill.author().to_string()];
+    if let Some(f) = r.record.as_ref().map(|f| &f.facts) {
+        match &f.licence {
+            Licence::Open(name) => out.push(crate::trf!("licence {name}", "{name} licence")),
+            Licence::Limited => {
+                out.push(crate::tr!("licence restreinte", "restricted licence").into())
+            }
+            Licence::Unknown => {}
+        }
+        if f.updated_at > 0 {
+            let day = super::ai_ui::date_label((f.updated_at / 86_400) as i64);
+            out.push(crate::trf!(
+                "dépôt mis à jour le {day}",
+                "repository updated on {day}"
+            ));
+        }
+    }
+    out.join(" · ")
 }
 
 /// The names, in lower case, of the skills the AIs read in the project `id`: Orchestra's
@@ -2114,6 +2148,7 @@ impl NotesApp {
             let projects = self.project_folders();
             self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
             self.read_added_skills(projects);
+            self.skill_add.known = crate::skills::trust::load();
             ui.ctx()
                 .request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));
         }
@@ -2293,7 +2328,7 @@ impl NotesApp {
     /// Nothing is fetched, added or switched on without a click on it. Nothing shown without a
     /// project whose folder is on this computer.
     fn skill_recommendations(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        use crate::skills::recommend::recommend;
+        use crate::skills::recommend::{recommend, to_check};
         let projects = self.skill_add.projects.clone();
         let open = self
             .current
@@ -2316,7 +2351,41 @@ impl NotesApp {
         let title = crate::tr!("Recommandés pour le projet", "Recommended for the project");
         let titles: Vec<String> = projects.iter().map(|p| cut_chars(&p.title, 28)).collect();
         let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
-        let mut picked = None;
+        let template = self
+            .ws
+            .page(&project.id)
+            .and_then(|p| p.project.as_ref()?.template);
+        self.read_signals(ui.ctx(), &project.folder, template);
+        if let Some(result) = self.skill_add.ranked.lock_or_recover().take() {
+            self.skill_add.ranking = false;
+            self.skill_add.rank_error = result.err();
+            self.skill_add.known = crate::skills::trust::load();
+        }
+        // The skills recommended, whether there would be some if none was active yet, and what
+        // to check them with when some weren't.
+        let advice = self
+            .skill_add
+            .signals
+            .as_ref()
+            .filter(|s| s.folder == project.folder && s.template == template)
+            .map(|s| {
+                let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, s)| s);
+                let active = active_names(&self.skill_add, installed, &project.id);
+                let (added, known) = (&self.skill_add.added, &self.skill_add.known);
+                let list = recommend(&s.signals, added, known, &active);
+                let covered = !recommend(&s.signals, added, known, &Default::default()).is_empty();
+                let unchecked = !to_check(&s.signals, added, known, &active).is_empty();
+                (list, covered, unchecked.then(|| (s.signals.clone(), active)))
+            });
+        // Not while one is being added: a new order would move it, or take it off the list.
+        let adding = self.skill_add.busy || self.skill_add.pending.is_some();
+        let (advice, unchecked) = match advice {
+            Some((list, covered, unchecked)) => {
+                (Some((list, covered)), unchecked.filter(|_| !adding))
+            }
+            None => (None, None),
+        };
+        let (mut picked, mut check) = (None, false);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(title)
@@ -2327,8 +2396,29 @@ impl NotesApp {
                 picked = named(ui, title, |ui| {
                     dropdown(ui, "skills-advised", &titles, at, t, l)
                 });
+                if self.skill_add.ranking {
+                    ui.add(egui::Spinner::new().size(16.0));
+                } else if unchecked.is_some() {
+                    check = button(ui, crate::tr!("Vérifier", "Check"), t, l)
+                        .on_hover_text(crate::tr!(
+                            "Lit ces skills sur GitHub, sans les ajouter, puis les classe : sécurité, date, auteur, licence.",
+                            "Reads these skills on GitHub, without adding them, then ranks them: security, date, author, licence."
+                        ))
+                        .clicked();
+                }
             });
         });
+        if let Some((signals, active)) = unchecked.filter(|_| check) {
+            self.skill_add.ranking = true;
+            self.skill_add.rank_error = None;
+            let (added, done) = (self.skill_add.added.clone(), self.skill_add.ranked.clone());
+            let c = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let checked = crate::skills::recommend::check(&signals, &added, &active);
+                *done.lock_or_recover() = Some(checked);
+                c.request_repaint();
+            });
+        }
         ui.add_space(6.0);
         let w = ui.available_width();
         let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
@@ -2342,24 +2432,14 @@ impl NotesApp {
                     .color(t.tertiary),
             );
         };
-        let template = self
-            .ws
-            .page(&project.id)
-            .and_then(|p| p.project.as_ref()?.template);
-        self.read_signals(ui.ctx(), &project.folder, template);
-        let signals = self
-            .skill_add
-            .signals
-            .as_ref()
-            .filter(|s| s.folder == project.folder && s.template == template)
-            .map(|s| s.signals.clone());
-        if let Some(signals) = signals {
-            let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, s)| s);
-            let active = active_names(&self.skill_add, installed, &project.id);
-            let added = &self.skill_add.added;
-            let list = recommend(&signals, added, &active);
+        if let Some(e) = &self.skill_add.rank_error {
+            line(
+                ui,
+                &crate::trf!("Vérification incomplète : {e}", "Incomplete check: {e}"),
+            );
+        }
+        if let Some((list, covered)) = advice {
             if list.is_empty() {
-                let covered = !recommend(&signals, added, &Default::default()).is_empty();
                 line(
                     ui,
                     if covered {
@@ -2379,7 +2459,8 @@ impl NotesApp {
                 let from = AddFrom::Recommended(r.skill.name());
                 let busy = self.skill_add.busy;
                 let installing = busy && self.skill_add.from == from;
-                if recommendation_row(ui, r, installing, !busy, t, l) {
+                let free = !busy && !self.skill_add.ranking;
+                if recommendation_row(ui, r, installing, free, t, l) {
                     match &r.have {
                         Some(dir) => self.switch_project_skill(&project.id, dir, true),
                         None => self.fetch_pack_skills(ui.ctx(), from.clone(), vec![r.skill]),
@@ -3998,6 +4079,7 @@ mod recommendation_tests {
                         what: "Lit des PDF",
                         why: "modèle".into(),
                         have: s.have.clone(),
+                        record: None,
                     };
                     s.clicks += recommendation_row(ui, &r, false, s.free, &t, &l) as usize;
                 },
@@ -4008,7 +4090,7 @@ mod recommendation_tests {
         h.run();
         h.state_mut().draw = true;
         h.run();
-        h.get_by_label("Lit des PDF · modèle");
+        h.get_by_label("Lit des PDF · modèle\nAnthropic");
         let add = crate::tr!("Voir et ajouter…", "See and add…");
         h.get_by_label(add).click();
         h.run();
@@ -4181,6 +4263,7 @@ mod skills_tests {
                 folder: String::new(),
                 scan: None,
                 autonomous: None,
+                facts: Default::default(),
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
@@ -4208,6 +4291,7 @@ mod skills_tests {
                 folder: folder.into(),
                 scan: None,
                 autonomous: None,
+                facts: Default::default(),
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
@@ -4288,6 +4372,7 @@ mod skills_tests {
                 folder: String::new(),
                 scan: None,
                 autonomous: None,
+                facts: Default::default(),
             },
             description: String::new(),
             dir: std::path::PathBuf::new(),
@@ -4493,6 +4578,7 @@ mod skills_tests {
             folder: String::new(),
             scan: None,
             autonomous: None,
+            facts: Default::default(),
         };
         let new = f("pdf-tools", "b");
         assert_eq!(super::replaces_line(&new, &[]), None);
@@ -4524,6 +4610,7 @@ mod skills_tests {
             folder: String::new(),
             scan: None,
             autonomous: None,
+            facts: Default::default(),
         };
         let old = f("pdf", "a");
         assert_eq!(super::update_label(&Ok(Status::UpToDate), &old), None);

@@ -23,6 +23,24 @@ impl PackSkill {
         self.path.rsplit('/').next().unwrap_or(self.path)
     }
 
+    /// Who publishes it.
+    pub fn author(&self) -> &'static str {
+        match self.repo {
+            ANTHROPIC => "Anthropic",
+            SUPERPOWERS => "Jesse Vincent",
+            MATT_POCOCK => "Matt Pocock",
+            "cloudflare/security-audit-skill" => "Cloudflare",
+            "DietrichGebert/ponytail" => "Dietrich Gebert",
+            "pbakaus/impeccable" => "Paul Bakaus",
+            repo => repo.split('/').next().unwrap_or(repo),
+        }
+    }
+
+    /// Whether an organisation answers for it, rather than one person.
+    pub fn by_organisation(&self) -> bool {
+        matches!(self.author(), "Anthropic" | "Cloudflare")
+    }
+
     /// Whether it is already among Orchestra's skills, fetched from its repository.
     pub fn is_in(&self, added: &[Added]) -> bool {
         super::catalog::Found {
@@ -269,6 +287,7 @@ mod tests {
                 folder: String::new(),
                 scan: None,
                 autonomous: None,
+                facts: Default::default(),
             },
             description: String::new(),
             dir: std::path::PathBuf::from("/store").join(folder),
