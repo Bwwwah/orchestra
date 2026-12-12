@@ -1161,30 +1161,7 @@ pub(super) fn answer_box(
                 .data(|d| d.get_temp::<Option<usize>>(pick_id))
                 .flatten()
                 .filter(|i| *i < m.options.len());
-            if !m.options.is_empty() {
-                for (i, o) in m.options.iter().enumerate() {
-                    let mut label = egui::text::LayoutJob::default();
-                    label.append(
-                        o,
-                        0.0,
-                        egui::TextFormat::simple(FontId::proportional(13.5), t.text),
-                    );
-                    if i == 0 {
-                        label.append(
-                            crate::tr!("  recommandé", "  recommended"),
-                            0.0,
-                            egui::TextFormat::simple(
-                                FontId::proportional(11.5),
-                                super::projects::GREEN,
-                            ),
-                        );
-                    }
-                    if ui.radio(pick == Some(i), label).clicked() {
-                        pick = if pick == Some(i) { None } else { Some(i) };
-                    }
-                }
-                ui.add_space(4.0);
-            }
+            option_rows(ui, &m.options, &mut pick, t);
             let hint = match (m.options.is_empty(), pick.is_some()) {
                 (true, _) => crate::tr!("Répondre à l'IA…", "Answer the AI…"),
                 (false, true) => crate::tr!(
@@ -1237,6 +1214,136 @@ pub(super) fn answer_box(
             });
         });
     });
+    out
+}
+
+/// The responder's options for a question, the first one recommended; a click on the one
+/// picked gives it up.
+fn option_rows(ui: &mut egui::Ui, options: &[String], pick: &mut Option<usize>, t: &Tone) {
+    for (i, o) in options.iter().enumerate() {
+        let mut label = egui::text::LayoutJob::default();
+        label.append(
+            o,
+            0.0,
+            egui::TextFormat::simple(FontId::proportional(13.5), t.text),
+        );
+        if i == 0 {
+            label.append(
+                crate::tr!("  recommandé", "  recommended"),
+                0.0,
+                egui::TextFormat::simple(FontId::proportional(11.5), super::projects::GREEN),
+            );
+        }
+        if ui.radio(*pick == Some(i), label).clicked() {
+            *pick = if *pick == Some(i) { None } else { Some(i) };
+        }
+    }
+    if !options.is_empty() {
+        ui.add_space(4.0);
+    }
+}
+
+/// The questions waiting for the person, at the top of a project's page: a line each, one
+/// of them open with its analysis, its options and a one-line field. The drafts are those
+/// of the inbox (`answer_box`), where a long answer has more room.
+/// Returns (message id, answer) when one is sent.
+pub(in crate::app) fn waiting_list(
+    ui: &mut egui::Ui,
+    msgs: &[&crate::model::InboxMsg],
+    t: &Tone,
+) -> Option<(String, String)> {
+    let open_key = egui::Id::unique("waiting-question");
+    let asked: Option<String> = ui.data(|d| d.get_temp(open_key));
+    // The one last clicked, else the first.
+    let open = asked
+        .filter(|id| msgs.iter().any(|m| m.id == *id))
+        .or_else(|| msgs.first().map(|m| m.id.clone()))?;
+    let mut out = None;
+    for (k, m) in msgs.iter().enumerate() {
+        if k > 0 {
+            ui.add_space(8.0);
+        }
+        let (question, analysis) = split_analysis(&m.text);
+        let q = plain_text(question);
+        let q = if q.is_empty() { m.title.clone() } else { q };
+        if m.id != open {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    super::parts::age(ui, m.at, t);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let job = egui::text::LayoutJob::single_section(
+                            crate::richtext::one_line(&q, usize::MAX),
+                            egui::TextFormat::simple(FontId::proportional(14.0), t.secondary),
+                        );
+                        let w = ui.available_width();
+                        if super::projects::step_line(ui, job, w).clicked() {
+                            ui.data_mut(|d| d.insert_temp(open_key, m.id.clone()));
+                        }
+                    });
+                });
+            });
+            continue;
+        }
+        ui.horizontal_top(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                // An AI may be waiting for this answer: a second click confirms.
+                if delete_question_button(ui, &m.id, t) {
+                    ui.data_mut(|d| d.insert_temp(removed_question_id(), m.id.clone()));
+                }
+                super::parts::age(ui, m.at, t);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    let mut job = egui::text::LayoutJob::single_section(
+                        q.clone(),
+                        egui::TextFormat::simple(FontId::proportional(14.0), t.text),
+                    );
+                    job.wrap.max_width = ui.available_width();
+                    job.wrap.max_rows = 4;
+                    // Selectable, to copy it (the app's other labels are not).
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let cut = galley.elided;
+                    let r = ui.add(egui::Label::new(galley).selectable(true));
+                    if cut {
+                        r.on_hover_text(&q);
+                    }
+                });
+            });
+        });
+        ui.add_space(8.0);
+        if let Some(a) = analysis.filter(|a| !a.is_empty()) {
+            analysis_box(ui, &m.id, a, true, super::style::PURPLE, t);
+            ui.add_space(8.0);
+        }
+        let draft_id = egui::Id::unique(("inbox-draft", &m.id));
+        let pick_id = egui::Id::unique(("inbox-pick", &m.id));
+        let mut draft: String = ui.data(|d| d.get_temp(draft_id)).unwrap_or_default();
+        let mut pick = ui
+            .data(|d| d.get_temp::<Option<usize>>(pick_id))
+            .flatten()
+            .filter(|i| *i < m.options.len());
+        option_rows(ui, &m.options, &mut pick, t);
+        let ask = super::parts::Ask {
+            hint: if pick.is_some() {
+                crate::tr!("Préciser (facultatif)…", "Add a detail (optional)…")
+            } else if m.options.is_empty() {
+                crate::tr!("Répondre…", "Answer…")
+            } else {
+                crate::tr!("Ou répondre autrement…", "Or answer otherwise…")
+            },
+            send: crate::tr!("Répondre", "Answer"),
+            max: 4000,
+            ready: pick.is_some(),
+        };
+        if super::parts::ask_field(ui, draft_id.with("line"), &mut draft, &ask, t) {
+            let text = picked_answer(pick.and_then(|i| m.options.get(i)), &draft);
+            out = Some((m.id.clone(), crate::richtext::clean(&text, 4000)));
+            draft.clear();
+            pick = None;
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(draft_id, draft);
+            d.insert_temp(pick_id, pick);
+        });
+    }
     out
 }
 

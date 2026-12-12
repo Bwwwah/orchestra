@@ -265,37 +265,35 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         v.selected = None;
     }
     v.checked.retain(|id| pr.steps.iter().any(|s| s.id == *id));
-    let (done, total) = pr.progress();
     let (start, width) = (ui.cursor().min, ui.available_width());
     let mut changes: Vec<Change> = vec![];
     let h = card(ui, t, extra, |ui| {
-        // The title, and on its right the count and the one « Filtrer » button.
+        // The title and, at its right end, « + », the filter and the other ways to add
+        // tasks. How many are done is said by the bars at the top of the page.
         ui.horizontal(|ui| {
+            ui.set_min_height(26.0);
             ui.label(
                 RichText::new(crate::tr!("Tâches", "Tasks"))
-                    .font(semibold(crate::app::style::SMALL))
-                    .color(t.secondary),
+                    .font(semibold(crate::app::style::HEADING))
+                    .color(t.text),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if total > 0 {
-                    ui.label(
-                        RichText::new(crate::trf!(
-                            "{done} sur {total} faites",
-                            "{done} of {total} done"
-                        ))
-                        .size(crate::app::style::SMALL)
-                        .color(t.tertiary),
-                    );
-                    ui.add_space(4.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if !ro {
+                    if !pr.steps.is_empty() {
+                        more_tasks_menu(ui, page_id, pr, ai, prefer, t);
+                    }
+                    add_button(ui, page_id, t);
                 }
-                toolbar(ui, page_id, &mut v, pr, &me, t);
+                if !pr.steps.is_empty() {
+                    toolbar(ui, page_id, &mut v, pr, &me, t);
+                }
             });
         });
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         if !ro {
             add_row(ui, page_id, pr, new_step, t);
             ai_steps(ui, page_id, pr, ai, prefer, t);
-            ui.add_space(4.0);
         }
         if !v.checked.is_empty() && !ro {
             bulk_bar(ui, &mut v, pr, &folder, vers, &mut changes, t);
@@ -474,18 +472,15 @@ fn toolbar(ui: &mut egui::Ui, page_id: &str, v: &mut View, pr: &Project, me: &st
         });
 }
 
-/// « Filtrer »: a funnel and the word in grey, like the status pill, with a background
-/// under the pointer; away from the default view, followed by `summary` in the text's
-/// colour on a light background.
+/// « Filtrer »: a funnel alone, with a background under the pointer; away from the default
+/// view, followed by `summary` in the text's colour on a light background.
 fn filter_button(ui: &mut egui::Ui, summary: &str, t: &Tone) -> egui::Response {
     let name = crate::tr!("Filtrer", "Filter");
-    let font = FontId::proportional(12.5);
-    let g = ui.painter().layout_no_wrap(name.to_string(), font.clone(), t.secondary);
+    let font = FontId::proportional(crate::app::style::SMALL);
     let s = (!summary.is_empty())
-        .then(|| ui.painter().layout_no_wrap(format!("· {summary}"), font, t.text));
-    let icon = 12.0;
-    let text_w = g.size().x + s.as_ref().map_or(0.0, |s| s.size().x + 4.0);
-    let size = egui::vec2(icon + text_w + 22.0, g.size().y.max(15.0) + 8.0);
+        .then(|| ui.painter().layout_no_wrap(summary.to_string(), font, t.text));
+    let text_w = s.as_ref().map_or(0.0, |s| s.size().x + 8.0);
+    let size = egui::vec2(24.0 + text_w, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let a = ui
         .ctx()
@@ -497,7 +492,7 @@ fn filter_button(ui: &mut egui::Ui, summary: &str, t: &Tone) -> egui::Response {
         p.rect_filled(rect, 7.0, t.hover.gamma_multiply(a));
     }
     // The funnel: three lines, shorter downwards.
-    let x = rect.left() + 8.0 + icon / 2.0;
+    let x = rect.left() + 12.0;
     let y = rect.center().y;
     let stroke = egui::Stroke::new(1.4, t.secondary);
     for (dy, half) in [(-3.5, 5.5), (0.0, 3.5), (3.5, 1.5)] {
@@ -506,12 +501,9 @@ fn filter_button(ui: &mut egui::Ui, summary: &str, t: &Tone) -> egui::Response {
             stroke,
         );
     }
-    let mut tx = rect.left() + 12.0 + icon;
-    let gw = g.size().x;
-    p.galley(egui::pos2(tx, y - g.size().y / 2.0), g, t.secondary);
     if let Some(s) = s {
-        tx += gw + 4.0;
-        p.galley(egui::pos2(tx, y - s.size().y / 2.0), s, t.text);
+        let at = egui::pos2(rect.left() + 24.0, y - s.size().y / 2.0);
+        p.galley(at, s, t.text);
     }
     let enabled = ui.is_enabled();
     let value = summary.to_string();
@@ -527,6 +519,16 @@ fn filter_button(ui: &mut egui::Ui, summary: &str, t: &Tone) -> egui::Response {
             "Chercher et filtrer les tâches",
             "Search and filter the tasks"
         ))
+}
+
+/// « + » in the title's row: opens the field of a new task (left empty, it closes).
+fn add_button(ui: &mut egui::Ui, page_id: &str, t: &Tone) {
+    let name = crate::tr!("Nouvelle tâche", "New task");
+    let r = icons::button(ui, icons::Icon::Plus, 24.0, t.text, t.hover, name);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if r.clicked() && !flag(ui, ("adding-step", page_id)) {
+        toggle_flag(ui, ("adding-step", page_id));
+    }
 }
 
 /// One filter in the menu: a check for the one chosen, its name and, on the right, how
@@ -563,7 +565,7 @@ fn filter_row(ui: &mut egui::Ui, label: &str, n: usize, on: bool, w: f32, t: &To
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// « + Nouvelle tâche »: a quiet line; click to type, Enter adds and keeps the field open.
+/// The field of a new task, open with « + » (`add_button`): Enter adds and keeps it open.
 fn add_row(ui: &mut egui::Ui, page_id: &str, pr: &mut Project, new_step: &mut String, t: &Tone) {
     let adding_key = ("adding-step", page_id);
     // Arriving from « Ajouter des tâches »: the field is open, with a word on what to do.
@@ -588,75 +590,84 @@ fn add_row(ui: &mut egui::Ui, page_id: &str, pr: &mut Project, new_step: &mut St
         });
         ui.add_space(2.0);
     }
-    // A row exactly as tall as the « + »: the text typed (or the label) is centred on it.
+    if !adding {
+        return;
+    }
+    // A row exactly as tall as the « + »: the text typed is centred on it.
     inline_row(ui, |ui| {
-        let (r, plus) = ui.allocate_exact_size(egui::vec2(18.0, INLINE_H), egui::Sense::click());
-        let hover_row = ui.rect_contains_pointer(egui::Rect::from_min_size(
-            r.min,
-            egui::vec2(ui.available_width() + 18.0, 22.0),
-        ));
-        let col = if adding || hover_row {
-            t.secondary
-        } else {
-            t.tertiary
-        };
-        let c = r.center();
-        ui.painter().line_segment(
-            [c - egui::vec2(5.0, 0.0), c + egui::vec2(5.0, 0.0)],
-            egui::Stroke::new(1.5, col),
+        let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, INLINE_H), egui::Sense::hover());
+        icons::paint(
+            ui.painter(),
+            egui::Rect::from_center_size(r.center(), egui::vec2(16.0, 16.0)),
+            icons::Icon::Plus,
+            t.secondary,
         );
-        ui.painter().line_segment(
-            [c - egui::vec2(0.0, 5.0), c + egui::vec2(0.0, 5.0)],
-            egui::Stroke::new(1.5, col),
+        // A fixed id: an automatic one follows the widgets drawn above, so a task added
+        // (by Enter, or by an AI) or the arrival hint fading would give the field a new
+        // id and take its focus away while typing.
+        let edit = ui.add(
+            inline_edit(egui::TextEdit::singleline(new_step))
+                .id(new_step_edit_id(page_id))
+                .hint_text(crate::tr!(
+                    "Nouvelle tâche, puis Entrée (« Thème : action » pour la ranger)",
+                    "New task, then Enter (« Theme: action » to file it)"
+                ))
+                .desired_width(f32::INFINITY),
         );
-        if adding {
-            // A fixed id: an automatic one follows the widgets drawn above, so a task added
-            // (by Enter, or by an AI) or the arrival hint fading would give the field a new
-            // id and take its focus away while typing.
-            let edit = ui.add(
-                inline_edit(egui::TextEdit::singleline(new_step))
-                    .id(new_step_edit_id(page_id))
-                    .hint_text(crate::tr!(
-                        "Nouvelle tâche, puis Entrée (« Thème : action » pour la ranger)",
-                        "New task, then Enter (« Theme: action » to file it)"
-                    ))
-                    .desired_width(f32::INFINITY),
-            );
-            if !edit.has_focus()
-                && !edit.lost_focus()
-                && new_step.is_empty()
-                && !ui.ctx().memory(|m| m.has_focus(edit.id))
-            {
-                edit.request_focus();
-            }
-            let enter = ui.input(|i| i.key_pressed(Key::Enter));
-            let esc = ui.input(|i| i.key_pressed(Key::Escape));
-            if edit.lost_focus() && enter && !new_step.trim().is_empty() {
-                pr.add_step(new_step, crate::project::SOURCE_PERSON);
-                new_step.clear();
-                edit.request_focus();
-            } else if esc || (edit.lost_focus() && new_step.trim().is_empty()) {
-                new_step.clear();
-                toggle_flag(ui, adding_key);
-            }
-        } else {
-            let lbl = ui.add(
-                egui::Label::new(
-                    RichText::new(crate::tr!("Nouvelle tâche", "New task"))
-                        .size(TEXT)
-                        .color(col),
-                )
-                .sense(egui::Sense::click()),
-            );
-            if lbl.clicked() || plus.clicked() {
-                toggle_flag(ui, adding_key);
-            }
+        if !edit.has_focus()
+            && !edit.lost_focus()
+            && new_step.is_empty()
+            && !ui.ctx().memory(|m| m.has_focus(edit.id))
+        {
+            edit.request_focus();
+        }
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let esc = ui.input(|i| i.key_pressed(Key::Escape));
+        if edit.lost_focus() && enter && !new_step.trim().is_empty() {
+            pr.add_step(new_step, crate::project::SOURCE_PERSON);
+            new_step.clear();
+            edit.request_focus();
+        } else if esc || (edit.lost_focus() && new_step.trim().is_empty()) {
+            new_step.clear();
+            toggle_flag(ui, adding_key);
         }
     });
+    ui.add_space(6.0);
 }
 
-/// The list: each theme's tasks under its heading, those of the filter and the search
-/// only. `inline`: the details of the task picked open under its row.
+/// Room for a task's box, then its handle, in the gutter left of the list.
+const BOX_W: f32 = 20.0;
+const ROW_GUTTER: f32 = BOX_W + 14.0;
+/// What a task's title keeps of its row at least before its theme is written at the end.
+const THEME_END_ROOM: f32 = 180.0;
+
+/// The gutter left of the row starting at the cursor, `height` tall: the page keeps that
+/// space free for its blocks' handles (`BLOCK_GUTTER`).
+fn row_gutter(ui: &mut egui::Ui, height: f32) -> egui::Ui {
+    let at = ui.cursor().min;
+    let mut side = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(
+                at - egui::vec2(ROW_GUTTER, 0.0),
+                at + egui::vec2(0.0, height),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    side.spacing_mut().item_spacing.x = 0.0;
+    side
+}
+
+/// Where the pointer is over the row starting at the cursor, its gutter included.
+fn row_zone(ui: &egui::Ui, height: f32) -> egui::Rect {
+    let at = ui.cursor().min;
+    egui::Rect::from_min_max(
+        at - egui::vec2(ROW_GUTTER, 0.0),
+        at + egui::vec2(ui.available_width(), height),
+    )
+}
+
+/// The list: each theme's tasks under its heading (at the end of the row when it has a
+/// single one), those of the filter and the search only. `inline`: the details of the task picked open under its row.
 #[allow(clippy::too_many_arguments)]
 fn task_list(
     ui: &mut egui::Ui,
@@ -712,26 +723,36 @@ fn task_list(
     let mut dragging: Option<(bool, String)> = ui.ctx().data(|d| d.get_temp(drag_key));
     let mut open_rows: Vec<(usize, String, egui::Rect)> = vec![];
     let mut blocks: Vec<(usize, egui::Rect)> = vec![];
-    let mut last_group = None;
+    // The group of the last row, and whether it has a heading.
+    let mut last_group: Option<(usize, bool)> = None;
     let ticking = !v.checked.is_empty();
-    for (g, i) in rows {
+    for (k, &(g, i)) in rows.iter().enumerate() {
         let group = &groups[g];
-        if headed && last_group != Some(g) {
+        let whole_held = dragging
+            .as_ref()
+            .is_some_and(|(whole, k)| *whole && *k == group.key());
+        let theme_movable = movable_view && !group.open.is_empty() && open_groups > 1;
+        // A theme with a single task here needs no heading: its name ends the task's row.
+        let first = headed && last_group.map(|l| l.0) != Some(g);
+        let alone = headed && first && rows.get(k + 1).is_none_or(|next| next.0 != g);
+        if first && alone {
+            // Apart from the theme above, whose tasks it doesn't belong to.
+            if last_group.is_some_and(|l| l.1) {
+                ui.add_space(2.0);
+                card_rule(ui, t);
+            }
+        } else if first {
             if last_group.is_some() {
                 ui.add_space(8.0);
             }
-            let held = dragging
-                .as_ref()
-                .is_some_and(|(whole, k)| *whole && *k == group.key());
-            let hot = ui.rect_contains_pointer(egui::Rect::from_min_size(
-                ui.cursor().min,
-                egui::vec2(ui.available_width(), 20.0),
-            ));
+            let hot = ui.rect_contains_pointer(row_zone(ui, 20.0));
             let heading = ui.horizontal(|ui| {
                 if !ro {
-                    let movable = movable_view && !group.open.is_empty() && open_groups > 1;
-                    let h = drag_handle(ui, 18.0, movable && (hot || held), held, t);
-                    if movable {
+                    let mut side = row_gutter(ui, 18.0);
+                    side.add_space(BOX_W);
+                    let shown = theme_movable && (hot || whole_held);
+                    let h = drag_handle(&mut side, 18.0, shown, whole_held, t);
+                    if theme_movable {
                         if h.drag_started() {
                             dragging = Some((true, group.key()));
                         }
@@ -748,17 +769,19 @@ fn task_list(
                             .as_deref()
                             .unwrap_or(crate::tr!("Sans thème", "No theme")),
                     )
-                    .size(12.5)
-                    .strong()
+                    .size(crate::app::style::SMALL)
                     .color(t.secondary),
                 );
             });
             if !group.open.is_empty() {
                 blocks.push((g, heading.response.rect));
             }
-            ui.add_space(2.0);
+            ui.add_space(4.0);
         }
-        last_group = Some(g);
+        if first {
+            last_group = Some((g, !alone));
+        }
+        let end_theme = group.theme.as_deref().filter(|_| alone);
         let s = &pr.steps[i];
         let picked = v.selected.as_deref() == Some(s.id.as_str());
         let held = dragging
@@ -766,21 +789,17 @@ fn task_list(
             .is_some_and(|(whole, id)| !*whole && *id == s.id);
         let bg = hover_begin(ui);
         // The pointer over this row: its handle shows only then (or while it is dragged).
-        let hot = ui.rect_contains_pointer(egui::Rect::from_min_size(
-            ui.cursor().min,
-            egui::vec2(ui.available_width(), 22.0),
-        ));
+        let hot = ui.rect_contains_pointer(row_zone(ui, 22.0));
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if !ro {
+                // In the gutter left of the text, so that the tasks line up with the titles.
                 // Ticked for a change of several at once: shown on hover, or once one is.
+                let mut side = row_gutter(ui, 20.0);
                 let mut on = v.checked.contains(&s.id);
-                let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 20.0), egui::Sense::hover());
-                let near = ui.rect_contains_pointer(r.expand2(egui::vec2(0.0, 2.0)).union(
-                    egui::Rect::from_min_size(r.min, egui::vec2(ui.available_width() + 18.0, 20.0)),
-                ));
-                if ticking || near || on {
-                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                let (r, _) = side.allocate_exact_size(egui::vec2(BOX_W, 20.0), egui::Sense::hover());
+                if ticking || hot || on {
+                    let mut child = side.new_child(egui::UiBuilder::new().max_rect(r));
                     if child
                         .checkbox(&mut on, "")
                         .on_hover_text(crate::tr!(
@@ -796,11 +815,19 @@ fn task_list(
                         }
                     }
                 }
-                let movable = movable_view && s.status != StepStatus::Done && group.open.len() > 1;
-                let h = drag_handle(ui, 20.0, movable && (hot || held), held, t);
+                // Alone in its theme, a task moves with it, between the other themes.
+                let whole = group.open.len() == 1;
+                let movable = s.status != StepStatus::Done
+                    && if whole { theme_movable } else { movable_view };
+                let held = if whole { whole_held } else { held };
+                let h = drag_handle(&mut side, 20.0, movable && (hot || held), held, t);
                 if movable {
                     if h.drag_started() {
-                        dragging = Some((false, s.id.clone()));
+                        dragging = Some(if whole {
+                            (true, group.key())
+                        } else {
+                            (false, s.id.clone())
+                        });
                     }
                     h.on_hover_text(crate::tr!(
                         "Glisser pour changer l'ordre",
@@ -827,7 +854,19 @@ fn task_list(
                 Some(false) => STEP_LAUNCH_W,
                 None => 0.0,
             };
-            let room = (ui.available_width() - tags_w - launch_w - 8.0).max(60.0);
+            let theme = end_theme.map(|name| {
+                ui.painter().layout_no_wrap(
+                    name.to_string(),
+                    FontId::proportional(crate::app::style::SMALL),
+                    t.secondary,
+                )
+            });
+            // Only where the title keeps enough room to be read.
+            let theme = theme.filter(|g| {
+                ui.available_width() - tags_w - launch_w - g.size().x > THEME_END_ROOM
+            });
+            let theme_w = theme.as_ref().map_or(0.0, |g| g.size().x + 8.0);
+            let room = (ui.available_width() - tags_w - launch_w - theme_w - 8.0).max(60.0);
             let color = if s.status == StepStatus::Done {
                 t.tertiary
             } else {
@@ -846,6 +885,9 @@ fn task_list(
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                if let Some(g) = theme {
+                    ui.label(g);
+                }
                 if let Some(mine) = launch {
                     launch_button(ui, c, s, mine, folder, actions);
                 }
@@ -856,7 +898,7 @@ fn task_list(
         // The sessions at work on this task, right under it: part of its row.
         let mut row_rect = row.response.rect;
         for live in c.sessions.iter().filter(|x| x.step == s.id) {
-            let indent = if ro { 4.0 } else { 54.0 };
+            let indent = 20.0;
             let line = ui.scope(|ui| step_session_line(ui, live, indent, t));
             row_rect = row_rect.union(line.response.rect);
             if line.inner {
@@ -887,11 +929,13 @@ fn task_list(
         }
         if s.status != StepStatus::Done {
             open_rows.push((g, s.id.clone(), row_rect));
-            if let Some((_, block)) = blocks.last_mut().filter(|b| b.0 == g) {
-                *block = block.union(row_rect);
+            match blocks.last_mut().filter(|b| b.0 == g) {
+                Some((_, block)) => *block = block.union(row_rect),
+                // Without a heading, the row stands for its theme.
+                None => blocks.push((g, row_rect)),
             }
         }
-        ui.add_space(3.0);
+        ui.add_space(6.0);
         if inline && picked {
             let id = s.id.clone();
             ui.add_space(2.0);
@@ -1042,7 +1086,7 @@ fn row_tags(ui: &mut egui::Ui, s: &Step, pr: &Project, c: &Ctx) {
                 quiet_tag(ui, &text, ORANGE, t).on_hover_text(&s.blocked);
             }
             RowTag::Due(late) => {
-                let color = if late { RED } else { t.tertiary };
+                let color = if late { RED } else { t.secondary };
                 quiet_tag(ui, &text, color, t).on_hover_text(if late {
                     crate::trf!("En retard : prévue pour le {}", "Late: due {}", s.due)
                 } else {
@@ -1146,7 +1190,7 @@ fn short_branch(b: &str) -> String {
 }
 
 /// « 2026-12-24 » as « 24/12 » (with the year when it isn't this one).
-fn day_short(day: &str) -> String {
+pub(super) fn day_short(day: &str) -> String {
     let this_year = crate::auto::local_day(crate::model::now_ms());
     match (day.get(0..4), day.get(5..7), day.get(8..10)) {
         (Some(y), Some(m), Some(d)) if this_year.starts_with(y) => format!("{d}/{m}"),

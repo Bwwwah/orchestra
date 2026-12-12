@@ -10,8 +10,9 @@ use crate::templates::Template;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub(super) mod proto;
+pub(super) mod panel;
 mod tasks;
+use panel::{activity_card, digest_lines, section_title, sessions_card};
 pub(super) use tasks::select_task;
 use tasks::steps_card;
 
@@ -303,28 +304,6 @@ pub(super) fn chip(
     ui.painter()
         .galley(rect.min + egui::vec2(7.0, 3.0), g, color);
     resp
-}
-
-/// The tool of a session ("Claude Code", "Codex"…) as a chip in a fixed-width column, so
-/// the titles of the rows below each other start at the same place.
-fn tool_chip(ui: &mut egui::Ui, label: &str, t: &Tone) {
-    let col = ui
-        .painter()
-        .layout_no_wrap(
-            "Claude Code".into(),
-            FontId::proportional(12.0),
-            t.secondary,
-        )
-        .size()
-        .x
-        + 14.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(col, 20.0), egui::Sense::hover());
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    chip(&mut child, label, t.secondary, egui::Sense::hover());
 }
 
 /// "claude-code" → "Claude Code": the tool names written by the AIs, as shown elsewhere.
@@ -630,15 +609,14 @@ impl NotesApp {
                         if !pr.folder.trim().is_empty() {
                             r.on_hover_text(tilde(&pr.folder));
                         }
-                        // Progress bar.
-                        let (done, total) = pr.progress();
-                        let (bar, _) = ui2.allocate_exact_size(egui::vec2(card_w - 32.0, 6.0), egui::Sense::hover());
-                        ui2.painter().rect_filled(bar, 3.0, t.fill);
-                        if total > 0 {
-                            let w = bar.width() * done as f32 / total as f32;
-                            ui2.painter().rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(w, bar.height())), 3.0, GREEN);
+                        // One bar per task, as at the top of the project's page.
+                        ui2.add_space(6.0);
+                        if pr.steps.is_empty() {
+                            ui2.add_space(14.0);
+                        } else {
+                            super::parts::score(&mut ui2, &pr.steps, super::parts::ScoreSize::Card, &t);
                         }
-                        ui2.label(RichText::new(crate::trf!("{done} sur {total} tâches faites", "{done} of {total} tasks done")).size(12.0).color(t.secondary));
+                        ui2.add_space(6.0);
                         let next = pr.next_step().map(|s| format!("→ {}", s.title)).unwrap_or_else(|| crate::tr!("Aucune tâche en attente", "No task pending").into());
                         let mut job = egui::text::LayoutJob::single_section(next, egui::TextFormat::simple(FontId::proportional(13.0), t.text));
                         job.wrap = egui::text::TextWrapping::truncate_at_width(card_w - 34.0);
@@ -726,11 +704,12 @@ impl NotesApp {
 
 // ---------------------------------------------------------------- project page panel
 //
-// Layout, top to bottom, each part a section without a frame, apart by space alone:
-//   head     status · the folder's Git branch · « … » (the project's actions, where it stands)
-//   summary  the state of play, folded to a few lines with a fade and "Afficher tout"
-//   steps    open steps one line each (click to unfold), done steps folded away
-//   sessions one compact line each, details and resume buttons on unfold
+// Two columns on a wide window, one on a narrow one; each part is a section without a frame,
+// apart by space alone:
+//   left     head (status, branch, « Lancer une IA », « … »), one bar per task, the questions
+//            waiting, the tasks, then the page's other blocks and its text
+//   right    (panel.rs) the state of play folded to a few lines, the sessions, the question
+//            to the AI
 
 const TEXT: f32 = 14.0;
 
@@ -866,27 +845,6 @@ fn the_project_page_sections_have_no_frame() {
     assert!(!SECTIONS.with(|s| s.get()));
 }
 
-/// A card (`card`), or with `bare` its content alone, as a section of a larger card (the
-/// Activity block's): returns its natural height either way.
-fn card_or_bare(
-    ui: &mut egui::Ui,
-    t: &Tone,
-    extra: f32,
-    bare: bool,
-    add: impl FnOnce(&mut egui::Ui),
-) -> f32 {
-    if !bare {
-        return card(ui, t, extra, add);
-    }
-    ui.vertical(|ui| {
-        ui.set_width(ui.available_width());
-        add(ui);
-    })
-    .response
-    .rect
-    .height()
-}
-
 /// A row's background that fades in under the pointer: call `hover_begin` before drawing
 /// the row, `hover_end` with its rect after.
 pub(super) fn hover_begin(ui: &egui::Ui) -> egui::layers::ShapeIdx {
@@ -1019,16 +977,19 @@ pub(super) fn card_rule(ui: &mut egui::Ui, t: &Tone) {
 /// A secondary action (delete, clear…): grey text that darkens under the pointer, quieter
 /// than the blue pills of the main actions.
 pub(super) fn quiet_link(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
+    quiet_link_in(ui, text, t.tertiary, t.secondary)
+}
+
+/// `quiet_link` in the ink `rest`, `lit` under the pointer.
+fn quiet_link_in(ui: &mut egui::Ui, text: &str, rest: Color32, lit: Color32) -> egui::Response {
     let font = FontId::proportional(12.5);
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), font, t.tertiary);
+    let g = ui.painter().layout_no_wrap(text.to_string(), font, rest);
     let (rect, resp) =
         ui.allocate_exact_size(g.size() + egui::vec2(4.0, 8.0), egui::Sense::click());
     let a = ui
         .ctx()
         .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.14);
-    let color = t.tertiary.lerp_to_gamma(t.secondary, a);
+    let color = rest.lerp_to_gamma(lit, a);
     let pos = egui::pos2(rect.left() + 2.0, rect.center().y - g.size().y / 2.0);
     ui.painter()
         .galley_with_override_text_color(pos, g.clone(), color);
@@ -1057,10 +1018,11 @@ fn toggle_flag(ui: &egui::Ui, key: (&str, &str)) {
 }
 
 /// A secondary action of the project page (see all, open a page, fold, new page…): grey
-/// text, like `quiet_link`, so that the blue stays with the actions that move the project.
+/// text, like `quiet_link` but in an ink easy to read, so that the blue stays with the
+/// actions that move the project.
 fn link(ui: &mut egui::Ui, text: &str) -> bool {
     let t = super::tone(ui.visuals().dark_mode);
-    quiet_link(ui, text, &t).clicked()
+    quiet_link_in(ui, text, t.secondary, t.text).clicked()
 }
 
 /// A small action: a soft blue pill that brightens under the pointer, an arrow that slides
@@ -1140,7 +1102,7 @@ fn t_text_fallback() -> Color32 {
 /// "Backend : implémenter X" → ("Backend", "implémenter X"): the theme AIs put before a
 /// step (see `AI_STEP_FORMAT`); the Steps card groups the steps under it. A colon with
 /// nothing after it but more text (« https://… », « 10:30 ») starts no theme.
-fn split_theme(title: &str) -> (Option<&str>, &str) {
+pub(super) fn split_theme(title: &str) -> (Option<&str>, &str) {
     if let Some((a, rest)) = title.split_once(':') {
         let a = a.trim();
         if !a.is_empty()
@@ -1157,11 +1119,11 @@ fn split_theme(title: &str) -> (Option<&str>, &str) {
 }
 
 /// The steps of one theme (indexes into the project's steps).
-struct StepGroup {
+pub(super) struct StepGroup {
     /// None: the steps without a theme.
-    theme: Option<String>,
-    open: Vec<usize>,
-    done: Vec<usize>,
+    pub theme: Option<String>,
+    pub open: Vec<usize>,
+    pub done: Vec<usize>,
 }
 
 impl StepGroup {
@@ -1177,7 +1139,7 @@ fn theme_key(theme: Option<&str>) -> String {
 
 /// The steps by theme, each theme once. Themes come in the order of their first open
 /// step; those with only finished steps come after.
-fn step_groups(steps: &[crate::project::Step]) -> Vec<StepGroup> {
+pub(super) fn step_groups(steps: &[crate::project::Step]) -> Vec<StepGroup> {
     let mut groups: Vec<StepGroup> = vec![];
     let mut at = std::collections::HashMap::new();
     for finished in [false, true] {
@@ -1336,46 +1298,17 @@ fn session_row(
     let open_key = ("session-open", s.id.as_str());
     let open = flag(ui, open_key);
     let w = ui.available_width();
-    let bg = hover_begin(ui);
-    let row = ui.horizontal(|ui| {
-        let live = s.is_live(now());
-        let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 20.0), egui::Sense::hover());
-        if live {
-            pulse_dot(ui, r.center(), GREEN);
-        } else {
-            ui.painter().circle_filled(r.center(), 4.0, t.border);
-        }
-        tool_chip(ui, s.tool.label(), t);
-        // The dot's meaning in words, before the date.
-        let (word, color) = if live {
-            (crate::tr!("en cours", "running"), GREEN)
-        } else {
-            (crate::tr!("terminée", "finished"), t.tertiary)
-        };
-        let when = format!("{word} · {}", relative_time(s.last_activity));
-        let when_w = ui
-            .painter()
-            .layout_no_wrap(when.clone(), FontId::proportional(12.5), color)
-            .size()
-            .x;
-        let room = ui.available_width() - when_w - 16.0;
-        let job = egui::text::LayoutJob::single_section(
-            s.display_title(),
-            egui::TextFormat::simple(FontId::proportional(TEXT), t.text),
-        );
-        let r = line(ui, job, room);
-        ui.label(RichText::new(when).size(12.5).color(color));
-        r
-    });
-    hover_end(
-        ui,
-        bg,
-        row.response.rect,
-        egui::Id::unique(("session-row", &s.id)),
-        t,
-    );
-    let resp = row.inner;
-    if resp.clicked() {
+    let title = s.display_title();
+    let row = super::parts::SessionLine {
+        ai: s.tool.label(),
+        title: &title,
+        at: s.last_activity,
+        live: s.is_live(now()),
+        opens: true,
+        more: &title,
+    };
+    let id = egui::Id::unique(("session-row", &s.id));
+    if super::parts::session_line(ui, id, &row, t).clicked() {
         toggle_flag(ui, open_key);
     }
     let _ = page_id;
@@ -1566,6 +1499,11 @@ pub(super) struct Cx<'a> {
     /// whose text (and so its live blocks) can't be clicked in. Elsewhere every card is a
     /// live block of the page, and there are no tabs.
     pub tabs: bool,
+    /// The state of play and the activity are in the panel beside the page (`panel`): the
+    /// question to the AI goes there too, and their « … » offers what a block's handle does.
+    pub side: bool,
+    /// What was asked in the « … » of a section of that panel, done by the caller.
+    pub side_ask: Option<(crate::model::LiveKind, panel::SideAsk)>,
     /// The project's folder in "Rapports des IA" and its latest reports (page id, title,
     /// day), newest first, for the Activity block (`Workspace::project_reports`).
     pub reports: Option<(String, Vec<(String, String, String)>)>,
@@ -1754,11 +1692,11 @@ fn draw_card(ui: &mut egui::Ui, cx: &mut Cx, k: CardKind, extra: f32) -> f32 {
     match k {
         CardKind::Summary(h) => summary_card(ui, cx, h, extra),
         CardKind::Steps => steps_card(ui, cx, extra),
-        CardKind::NewSession => new_session_card(ui, cx, extra, false),
-        CardKind::Sessions => sessions_card(ui, cx, extra, false),
+        CardKind::NewSession => new_session_card(ui, cx, extra),
+        CardKind::Sessions => sessions_card(ui, cx, extra),
         CardKind::Activity => activity_card(ui, cx, extra),
         CardKind::Pages => pages_card(ui, cx, extra),
-        CardKind::Questions => questions_card(ui, cx, extra, false),
+        CardKind::Questions => questions_card(ui, cx, extra),
         CardKind::Members => {
             let (h, manage) =
                 super::members_ui::members_card(ui, &cx.pr.members, &cx.team, cx.t, extra);
@@ -1900,12 +1838,27 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     if asks.show_skills {
         cx.actions.push(Action::ShowSkills);
     }
-    // What waits for the person comes before everything else.
+    if asks.plug_ai {
+        cx.actions.push(Action::ShowAiSettings);
+    }
+    // Where the project stands, one bar per task: a click on an open one shows it.
+    if !cx.pr.steps.is_empty() {
+        let page = super::parts::ScoreSize::Page;
+        if let Some(step) = super::parts::score(ui, &cx.pr.steps, page, cx.t) {
+            select_task(ui.ctx(), cx.page_id, &step);
+            show_steps(ui.ctx(), cx.page_id);
+        }
+        ui.add_space(14.0);
+    }
+    // Then what waits for the person, before everything else.
     if waiting_questions(cx.questions) > 0 {
         waiting_band(ui, cx);
-        ui.add_space(12.0);
+        ui.add_space(if cx.side { 2.0 } else { 12.0 });
     }
-    quick_question(ui, cx);
+    // In the panel beside the page when there is one.
+    if !cx.side {
+        quick_question(ui, cx);
+    }
     // Every card is a live block of the page's text (put there by itself or with « / »):
     // no tabs. « Ajouter une tâche » opens the new step's field of the Steps block. The
     // page's text follows after the app's space and the block's own (`SECTION_PAD`).
@@ -2036,6 +1989,8 @@ struct HeadAsks {
     switch_skill: Option<(std::path::PathBuf, bool)>,
     /// « Gérer les skills… »: Settings › AI › Skills.
     show_skills: bool,
+    /// « Brancher une IA »: Settings › AI.
+    plug_ai: bool,
 }
 
 /// « Skills ▸ » in the « … » menu of a project's page: each skill of Orchestra, ticked when it
@@ -2139,15 +2094,14 @@ fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     let (page_id, t) = (cx.page_id, cx.t);
     let filling = cx.ai.filling(page_id);
     let launch = head_launch(cx);
-    // One main button per screen: the answer to a waiting question takes it.
-    let kind = if waiting_questions(cx.questions) > 0 {
-        super::style::Kind::Secondary
-    } else {
-        super::style::Kind::Primary
-    };
+    // The page's one main button: a question is answered in its field, with an arrow.
+    let kind = super::style::Kind::Primary;
     let more = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
+            // The pills' padding only shows under the pointer: their content lines up with
+            // the page's text.
+            ui.add_space(-6.0);
             let pr = &mut *cx.pr;
             if pr.has_module(Module::Git) {
                 let folder = pr.folder.clone();
@@ -2176,10 +2130,12 @@ fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
             .inner
         })
         .inner;
-    // Why « Lancer une IA » is greyed out: said under it, not only on hover.
+    // Why « Lancer une IA » is greyed out: said under it, not only on hover. With no AI
+    // plugged in, the button is « Brancher une IA » and says it by itself.
     if let HeadLaunch::Launch {
         blocked: Some(why), ..
     } = launch
+        && why != LaunchBlock::NoAi
         && launch_block_line(ui, why, t)
     {
         asks.add_step = true;
@@ -2227,8 +2183,8 @@ fn answered_questions(
     questions.iter().filter(|m| !m.answer.trim().is_empty())
 }
 
-/// Under the head, when AIs wait for the person: « 1 question vous attend » and the
-/// questions, answerable right here, before anything else of the page. Nothing otherwise.
+/// Under the head, when AIs wait for the person: « 2 questions », a line each, one of them
+/// open to answer right here, before anything else of the page. Nothing otherwise.
 fn waiting_band(ui: &mut egui::Ui, cx: &mut Cx) {
     let n = waiting_questions(cx.questions);
     if n == 0 {
@@ -2248,14 +2204,11 @@ fn waiting_band(ui: &mut egui::Ui, cx: &mut Cx) {
         .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let title = if n == 1 {
-                crate::tr!("1 question vous attend", "1 question is waiting for you").to_string()
-            } else {
-                crate::trf!("{n} questions vous attendent", "{n} questions are waiting for you")
-            };
+            let p = crate::i18n::plural(n);
+            let title = crate::trf!("{n} question{p}", "{n} question{p}");
             ui.label(RichText::new(title).font(semibold(super::style::HEADING)).color(t.text));
-            ui.add_space(4.0);
-            sent = super::orch_ui::question_list(ui, &msgs, |_| None, t);
+            ui.add_space(6.0);
+            sent = super::orch_ui::waiting_list(ui, &msgs, t);
         });
     if sent.is_some() {
         *cx.answered = sent;
@@ -2313,6 +2266,16 @@ fn launch_button(
             if r.clicked() {
                 asks.follow = true;
             }
+            Some(r)
+        }
+        // No AI to start yet: the way to plug one in, rather than a greyed-out button.
+        HeadLaunch::Launch {
+            blocked: Some(LaunchBlock::NoAi),
+            ..
+        } => {
+            let r = super::style::button(ui, kind, crate::tr!("Brancher une IA", "Plug in an AI"))
+                .on_hover_text(LaunchBlock::NoAi.why());
+            asks.plug_ai |= r.clicked();
             Some(r)
         }
         HeadLaunch::Launch { blocked, split } => {
@@ -2998,126 +2961,6 @@ fn lesson_skill_offer(
                 }
             });
         }
-    }
-}
-
-/// The Activity live block: what happens on the project, in one card. The AIs' questions
-/// first when some wait, then starting a session, the sessions, the latest reports and the
-/// team's discussion.
-fn activity_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
-    let t = cx.t;
-    card(ui, t, extra, |ui| {
-        if answered_questions(cx.questions).next().is_some() {
-            questions_card(ui, cx, 0.0, true);
-            card_rule(ui, t);
-            ui.add_space(4.0);
-        }
-        // Starting a new session is an action of the sessions' title (`sessions_card`).
-        // The tour presents the sessions here when they are in this block.
-        let top = ui.cursor().min;
-        sessions_card(ui, cx, 0.0, true);
-        let w = ui.available_width();
-        super::tutorial::mark(
-            ui,
-            "card:sessions",
-            egui::Rect::from_min_max(top, egui::pos2(top.x + w, ui.cursor().min.y)),
-        );
-        card_rule(ui, t);
-        ui.add_space(4.0);
-        reports_section(ui, cx);
-        card_rule(ui, t);
-        ui.add_space(4.0);
-        discussion_section(ui, cx);
-    })
-}
-
-/// The project's latest reports (« Rapports des IA › <project> »), each opening its page.
-fn reports_section(ui: &mut egui::Ui, cx: &mut Cx) {
-    let t = cx.t;
-    let (shelf, reports) = match &cx.reports {
-        Some((shelf, r)) => (Some(shelf.clone()), r.clone()),
-        None => (None, vec![]),
-    };
-    card_title(ui, crate::tr!("Rapports", "Reports"), "", t);
-    if reports.is_empty() {
-        ui.label(
-            RichText::new(crate::tr!(
-                "Pas encore de rapport : chaque session autonome en écrit un à la fin.",
-                "No report yet: each autonomous session writes one when it ends."
-            ))
-            .color(t.tertiary)
-            .italics(),
-        );
-    }
-    for (id, title, day) in &reports {
-        ui.horizontal(|ui| {
-            let w = (ui.available_width() - 90.0).max(80.0);
-            let r = ui
-                .scope(|ui| {
-                    ui.set_max_width(w);
-                    ui.add(
-                        egui::Label::new(RichText::new(title).size(TEXT).color(t.text))
-                            .truncate()
-                            .sense(egui::Sense::click()),
-                    )
-                })
-                .inner
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if r.clicked() {
-                cx.actions.push(Action::Open(id.clone()));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(day).size(12.0).color(t.tertiary));
-            });
-        });
-        ui.add_space(2.0);
-    }
-    if let Some(shelf) = shelf
-        && !reports.is_empty()
-    {
-        ui.add_space(4.0);
-        if link(ui, crate::tr!("Tous les rapports", "All the reports")) {
-            cx.actions.push(Action::Open(shelf));
-        }
-    }
-}
-
-/// The team's latest messages on the project, and a link to the side panel to write.
-fn discussion_section(ui: &mut egui::Ui, cx: &mut Cx) {
-    let t = cx.t;
-    let n = cx.chat.len();
-    card_title(
-        ui,
-        crate::tr!("Discussion", "Discussion"),
-        &if n > 0 { n.to_string() } else { String::new() },
-        t,
-    );
-    if n == 0 {
-        ui.label(
-            RichText::new(crate::tr!("Pas encore de message.", "No message yet."))
-                .color(t.tertiary)
-                .italics(),
-        );
-    }
-    for m in cx.chat.iter().skip(n.saturating_sub(3)) {
-        let name = m.author_name(&cx.pr.members);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(name).font(semibold(13.0)).color(t.text));
-            ui.label(RichText::new(relative_time(m.at)).size(11.5).color(t.tertiary));
-        });
-        let first = m.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        ui.add(egui::Label::new(RichText::new(first).size(13.5).color(t.secondary)).truncate());
-        ui.add_space(4.0);
-    }
-    ui.add_space(2.0);
-    let label = if n == 0 {
-        crate::tr!("Écrire à l'équipe…", "Write to the team…")
-    } else {
-        crate::tr!("Ouvrir la discussion…", "Open the discussion…")
-    };
-    // A button, not a grey line that reads like a hint; its border lines up with the column.
-    if super::style::secondary(ui, label).clicked() {
-        cx.actions.push(Action::OpenDiscussion);
     }
 }
 
@@ -4233,13 +4076,12 @@ fn tab_bar(
 
 /// The questions the AIs asked about this project (ask_human) and the person's answers:
 /// those waiting first, answerable right here, as on the Orchestration page.
-/// `bare`: without its card, as a section of the Activity block.
 /// Those waiting are at the top of the page (`waiting_band`): only the answered ones here.
-fn questions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 {
+fn questions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     let t = cx.t;
     let msgs: Vec<&crate::model::InboxMsg> = answered_questions(cx.questions).collect();
     let mut sent = None;
-    let h = card_or_bare(ui, t, extra, bare, |ui| {
+    let h = card(ui, t, extra, |ui| {
         card_title(
             ui,
             crate::tr!("Questions des IA", "The AIs' questions"),
@@ -4258,13 +4100,23 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
     let (page_id, pr, t) = (cx.page_id, &*cx.pr, cx.t);
     // ---- State of play: folded to ~8 lines unless unfolded.
     card(ui, t, extra, |ui| {
-        let by = if pr.summary_by.is_empty() {
-            String::new()
-        } else {
-            // « Claude Code », not the « claude-code » an AI signs with.
-            format!("{} · {}", tool_label(&pr.summary_by), relative_time(pr.summary_updated))
-        };
-        card_title(ui, crate::tr!("État des lieux", "Current state"), &by, t);
+        let written = !pr.summary_by.is_empty();
+        section_title(ui, crate::tr!("État des lieux", "Current state"), t, |ui| {
+            if cx.side {
+                let name = crate::tr!("Actions de l'état des lieux", "Current state actions");
+                panel::section_menu(ui, name, t, |ui| {
+                    panel::block_items(ui, crate::model::LiveKind::Summary, &mut cx.side_ask);
+                });
+            }
+            if written {
+                // Who wrote it, on hover: « Claude Code », not the « claude-code » it signs with.
+                super::parts::age(ui, pr.summary_updated, t).on_hover_text(crate::trf!(
+                    "Écrit par {}",
+                    "Written by {}",
+                    tool_label(&pr.summary_by)
+                ));
+            }
+        });
         if cx.ai.filling(page_id) {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(12.0));
@@ -4281,7 +4133,8 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
         }
         if pr.summary.trim().is_empty() {
             if !cx.ai.filling(page_id) {
-                ui.label(RichText::new(crate::tr!("Pas encore écrit. Choisissez « Remplir avec l'IA » dans le menu « … » en haut, ou demandez à votre IA : « fais l'état des lieux de ce projet dans le tableau de bord ».", "Not written yet. Pick « Fill in with the AI » in the « … » menu at the top, or ask your AI: « write the current state of this project in the dashboard ».")).color(t.tertiary).italics());
+                let none = crate::tr!("Pas encore écrit. « Remplir avec l'IA » est dans le menu « … » en haut.", "Not written yet. « Fill in with the AI » is in the « … » menu at the top.");
+                ui.add(egui::Label::new(RichText::new(none).size(TEXT).color(t.secondary)).wrap());
             }
         } else {
             summary_text(ui, page_id, pr, folded_h, cx.ai.filling(page_id), t);
@@ -4296,7 +4149,7 @@ fn decisions_section(ui: &mut egui::Ui, page_id: &str, all: &[crate::project::De
     if all.is_empty() {
         return;
     }
-    card_rule(ui, t);
+    ui.add_space(8.0);
     let key = ("decisions-open", page_id);
     let open = flag(ui, key);
     let label = format!(
@@ -4352,24 +4205,21 @@ fn summary_text(
         }
         let key = ("summary-open", page_id);
         let open = flag(ui, key);
-        // Written with the sections Fait / En cours / Bloquants: three lines and « Voir
-        // plus », the whole text once unfolded.
+        // Written with the sections Fait / En cours / Bloquants: the first item of each, the
+        // whole text once clicked.
         if let Some(d) = crate::project::summary_digest(&pr.summary) {
-            let label = if open {
+            let turn = if open {
                 ui.scope(|ui| {
                     ui.set_max_width(760.0f32.min(ui.available_width()));
                     super::rich::markdown(ui, &pr.summary, TEXT, t);
                 });
-                Some(crate::tr!("Réduire ▴", "Show less ▴"))
-            } else {
-                let cut = summary_digest_lines(ui, &d, t);
-                (d.more || cut).then_some(crate::tr!("Voir plus ▾", "See more ▾"))
-            };
-            if let Some(label) = label {
                 ui.add_space(2.0);
-                if link(ui, label) {
-                    toggle_flag(ui, key);
-                }
+                link(ui, crate::tr!("Réduire ▴", "Show less ▴"))
+            } else {
+                digest_lines(ui, &d, t)
+            };
+            if turn {
+                toggle_flag(ui, key);
             }
             return;
         }
@@ -4442,59 +4292,6 @@ fn summary_text(
             toggle_flag(ui, key);
         }
     }
-}
-
-/// The folded state of play: one line each for done, in progress and blocking — the
-/// section's first item cut to the line, and « +n » for the items that follow. True when
-/// an item was cut.
-fn summary_digest_lines(ui: &mut egui::Ui, d: &crate::project::SummaryDigest, t: &Tone) -> bool {
-    let names = [
-        crate::tr!("Fait", "Done"),
-        crate::tr!("En cours", "In progress"),
-        crate::tr!("Bloquant", "Blocking"),
-    ];
-    let w = 760.0f32.min(ui.available_width());
-    let col = 84.0;
-    let mut cut = false;
-    for (name, line) in names.into_iter().zip(&d.lines) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let r = ui.label(RichText::new(name).size(13.0).color(t.secondary));
-            ui.add_space((col - r.rect.width()).max(8.0));
-            let Some((first, n)) = line else {
-                ui.label(RichText::new("—").size(TEXT).color(t.tertiary));
-                return;
-            };
-            let count = (*n > 0).then(|| format!("  +{n}"));
-            let count_w = count.as_ref().map_or(0.0, |c| {
-                ui.painter()
-                    .layout_no_wrap(c.clone(), FontId::proportional(12.5), t.tertiary)
-                    .size()
-                    .x
-            });
-            let mut job = egui::text::LayoutJob::single_section(
-                first.clone(),
-                egui::TextFormat::simple(FontId::proportional(TEXT), t.text),
-            );
-            job.wrap = egui::text::TextWrapping {
-                max_width: (w - col - count_w - 4.0).max(40.0),
-                max_rows: 1,
-                break_anywhere: false,
-                overflow_character: Some('…'),
-            };
-            let g = ui.fonts_mut(|f| f.layout_job(job));
-            let elided = g.elided;
-            cut |= elided;
-            let resp = ui.label(g);
-            if elided {
-                resp.on_hover_text(first.as_str());
-            }
-            if let Some(c) = count {
-                ui.label(RichText::new(c).size(12.5).color(t.tertiary));
-            }
-        });
-    }
-    cut
 }
 
 /// A drag (button `down`, begun at `origin`) in a folded text shown in `shown`, whose pointer
@@ -5006,8 +4803,7 @@ mod new_step_field_tests {
             h.get_by_label("Modules").rect(),
             h.get_by_label("Membres").rect(),
         );
-        let gap = h.ctx.global_style().spacing.item_spacing.x;
-        drag_by_handle(&mut h, from, gap + 5.0, to, -4.0);
+        drag_by_handle(&mut h, from, 9.0, to, -4.0);
         let titles: Vec<&str> = h
             .state()
             .pr
@@ -5027,6 +4823,27 @@ mod new_step_field_tests {
         assert!(h.get_by_label("Modules").rect().top() < h.get_by_label("Membres").rect().top());
     }
 
+    /// A theme with a single task has no heading: its name ends the row, whose handle moves
+    /// the theme.
+    #[test]
+    fn a_theme_of_one_task_is_moved_by_its_row() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        for title in ["Membres : lister", "Membres : inviter", "Export : écrire"] {
+            h.state_mut().pr.add_step(title, "moi");
+        }
+        h.run();
+        let (row, theme) = (h.get_by_label("écrire").rect(), h.get_by_label("Export").rect());
+        assert!(theme.left() > row.right() - 1.0, "{row:?} {theme:?}");
+        assert!((theme.center().y - row.center().y).abs() < 3.0, "{row:?} {theme:?}");
+        let to = h.get_by_label("Membres").rect();
+        // Its handle is left of its round icon (18 points, then 6).
+        drag_by_handle(&mut h, row, 33.0, to, -4.0);
+        let titles: Vec<&str> = h.state().pr.steps.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Export : écrire", "Membres : lister", "Membres : inviter"]);
+    }
+
     /// The theme is a heading over its steps, said once, not repeated on each row.
     #[test]
     fn the_steps_card_heads_each_theme_once() {
@@ -5040,9 +4857,12 @@ mod new_step_field_tests {
         // `get_by_label` fails when two widgets carry the same text.
         h.get_by_label("Membres");
         h.get_by_label("Modules");
-        assert!(h.query_by_label("Sans thème").is_none());
-        // A step without a theme, beside themed ones, gets its own heading.
+        // Steps without a theme, beside themed ones, get their own heading; a single one,
+        // nothing at all.
         h.state_mut().pr.add_step("Relire", "moi");
+        h.run();
+        assert!(h.query_by_label("Sans thème").is_none());
+        h.state_mut().pr.add_step("Publier", "moi");
         h.run();
         h.get_by_label("Sans thème");
     }
@@ -5117,7 +4937,7 @@ mod new_step_field_tests {
             at: crate::model::now_ms(),
         }];
         h.run_steps(5);
-        assert_eq!(h.query_all_by_label("Sessions IA").count(), 1);
+        assert_eq!(h.query_all_by_label("Sessions").count(), 1);
         h.get_by_label("Rapports");
         h.get_by_label("Discussion");
         h.get_by_label("On livre vendredi ?");
@@ -5125,11 +4945,24 @@ mod new_step_field_tests {
         // (run_steps: the panel's header has a list without a name for the check of `run`.)
         h.get_by_label("Projet · 14:05").click();
         h.run_steps(2);
-        h.get_by_label_contains("Ouvrir la discussion").click();
+        h.get_by_label("Ouvrir").click();
         h.run_steps(2);
         let acts = &h.state().actions;
         assert!(acts.iter().any(|a| matches!(a, Action::Open(id) if id == "r1")));
         assert!(acts.iter().any(|a| matches!(a, Action::OpenDiscussion)));
+        // Empty, the reports and the discussion aren't there; writing to the team is in the
+        // « … » of the sessions.
+        let s = h.state_mut();
+        (s.reports, s.actions) = (None, vec![]);
+        s.chat.clear();
+        h.run_steps(2);
+        assert!(h.query_by_label("Rapports").is_none());
+        assert!(h.query_by_label("Discussion").is_none());
+        h.get_by_label("Actions des sessions").click();
+        h.run_steps(2);
+        h.get_by_label("Écrire à l'équipe…").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::OpenDiscussion)));
         // The activity alone in the page: the overview stays, for the state of play, but
         // without the sessions.
         let mut h = harness(|ui, cx| {
@@ -5139,7 +4972,7 @@ mod new_step_field_tests {
         h.run_steps(5);
         h.get_by_label("Vue d'ensemble");
         h.get_by_label("État des lieux");
-        assert!(h.query_by_label("Sessions IA").is_none());
+        assert!(h.query_by_label("Sessions").is_none());
     }
 
     /// The Versions block draws the Versions card; the Versions tab goes while it is in the
@@ -5677,8 +5510,8 @@ mod new_step_field_tests {
         h.get_by_label(&meta);
     }
 
-    /// A state of play written in sections reads in three lines, the rest behind « Voir
-    /// plus »; unfolded, the whole text, and « Réduire » folds it back.
+    /// A state of play written in sections reads in three lines, what is empty left out; a
+    /// click shows the whole text, and « Réduire » folds it back.
     #[test]
     fn the_state_of_play_reads_in_three_lines_then_see_more() {
         let mut h = harness(|ui, cx| {
@@ -5695,23 +5528,79 @@ mod new_step_field_tests {
         h.get_by_label("Modèle prêt");
         h.get_by_label_contains("+1");
         h.get_by_label("Calibrage");
-        h.get_by_label("Bloquant");
+        assert!(h.query_by_label("Bloquant").is_none(), "nothing blocks");
         assert!(
             h.query_by_label("Tests écrits").is_none(),
             "folded: first item only"
         );
-        h.get_by_label_contains("Voir plus").click();
+        h.get_by_label("Lire tout l'état des lieux").click();
         h.run();
         h.get_by_label("Tests écrits");
         h.get_by_label_contains("Réduire").click();
         h.run();
         assert!(h.query_by_label("Tests écrits").is_none());
-        // Everything in the three lines: no « Voir plus ».
+        // Everything in the three lines: nothing to unfold.
         h.state_mut().pr.summary =
             "### Fait\n- A\n\n### En cours\n- B\n\n### Bloquants\n- Aucun.".into();
         h.run();
         h.get_by_label("Aucun.");
-        assert!(h.query_by_label_contains("Voir plus").is_none());
+        assert!(h.query_by_label("Lire tout l'état des lieux").is_none());
+    }
+
+    /// With no AI plugged in, the head's button leads to the settings that plug one in,
+    /// instead of a greyed-out one and a sentence.
+    #[test]
+    fn without_an_ai_the_head_offers_to_plug_one_in() {
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            cx.can_launch = false;
+            project_panel(ui, cx);
+        });
+        h.state_mut().pr.add_step("Relire", "moi");
+        h.run_steps(3);
+        assert!(h.query_by_label("Lancer une IA").is_none());
+        assert!(h.query_by_label(super::LaunchBlock::NoAi.why()).is_none());
+        h.get_by_label("Brancher une IA").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::ShowAiSettings)));
+    }
+
+    /// With the panel beside the page, the question to the AI leaves the column and comes at
+    /// the panel's end; the « … » of its sections comments or removes their block.
+    #[test]
+    fn the_side_panel_holds_the_state_of_play_the_sessions_and_the_question() {
+        use crate::model::LiveKind;
+        use panel::SideAsk;
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            cx.side = true;
+            let side = egui::Rect::from_min_max(egui::pos2(380.0, 0.0), egui::pos2(690.0, 700.0));
+            ui.scope(|ui| {
+                ui.set_max_width(300.0);
+                project_panel(ui, cx);
+            });
+            let (end, drawn) =
+                panel::side_panel(ui, side, cx, &[LiveKind::Summary, LiveKind::Activity]);
+            assert_eq!(drawn.len(), 2);
+            assert!(drawn[0].1.bottom() <= drawn[1].1.top() && drawn[1].1.bottom() < end);
+        });
+        h.state_mut().pr.summary = "### Fait\n- Modèle prêt".into();
+        h.run_steps(5);
+        // Once on the page, in the panel.
+        let field = h.get_by_label("Demander").rect();
+        let sessions = h.get_by_label("Sessions").rect();
+        assert!(field.left() > 380.0 && field.top() > sessions.bottom(), "{field:?}");
+        assert!(h.get_by_label("Modèle prêt").rect().left() > 380.0);
+        h.get_by_label("Actions des sessions").click();
+        h.run_steps(2);
+        h.get_by_label("Retirer de la page").click();
+        h.run_steps(2);
+        assert_eq!(h.state().side_ask, Some((LiveKind::Activity, SideAsk::Remove)));
+        h.get_by_label("Actions de l'état des lieux").click();
+        h.run_steps(2);
+        h.get_by_label("Commenter").click();
+        h.run_steps(2);
+        assert_eq!(h.state().side_ask, Some((LiveKind::Summary, SideAsk::Comment)));
     }
 
     /// A task too long for its line: hovering shows all of it, a click opens its details,
@@ -6263,6 +6152,7 @@ mod new_step_field_tests {
         lessons: (Option<String>, Vec<String>),
         recurring: Vec<crate::model::RecurringLesson>,
         skills: Option<super::super::skills_ui::ProjectSkills>,
+        side_ask: Option<(crate::model::LiveKind, panel::SideAsk)>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
     }
@@ -6307,13 +6197,19 @@ mod new_step_field_tests {
                     // The tabs, as on a page in « Lecture seule »: most tests below look
                     // for a card in its tab.
                     tabs: true,
+                    side: false,
+                    side_ask: None,
                     reports: s.reports.clone(),
                     chat: s.chat.clone(),
                     lessons: s.lessons.clone(),
                     recurring: s.recurring.clone(),
                     skills: s.skills.clone(),
                 };
-                draw(ui, &mut cx);
+                // The gutter a page keeps left of its blocks, where the tasks' handles are.
+                egui::Frame::new()
+                    .inner_margin(egui::Margin { left: BLOCK_GUTTER as i8, ..Default::default() })
+                    .show(ui, |ui| draw(ui, &mut cx));
+                s.side_ask = cx.side_ask.or(s.side_ask);
             },
             S::default(),
         );
@@ -6324,8 +6220,8 @@ mod new_step_field_tests {
     }
 
     /// A question waiting for the person comes right under the head, before the quick
-    /// question, answerable there with « Répondre » as the one main button; the launch
-    /// button steps back. Answered questions stay in the Activity block.
+    /// question, answerable there in one line; of several, one is open at a time. Answered
+    /// questions are folded in the Activity block.
     #[test]
     fn a_waiting_question_comes_first_on_the_page() {
         use crate::model::{InboxMsg, LiveKind};
@@ -6349,30 +6245,42 @@ mod new_step_field_tests {
         s.questions = vec![
             q("q1", "Garder l'export CSV ?", ""),
             q("q2", "Quelle licence ?", "MIT"),
+            q("q3", "Garder la corbeille ?", ""),
         ];
         h.run_steps(5);
-        let band = h.get_by_label("1 question vous attend").rect();
+        let band = h.get_by_label("2 questions").rect();
         let asked = h.get_by_label("Garder l'export CSV ?").rect();
-        // The quick question's field (one line; the answer's box has several).
-        let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
-        assert!(band.max.y <= asked.min.y && asked.max.y < field.min.y, "{band:?} {asked:?} {field:?}");
-        // Answered: below, in the Activity block, under its title.
-        let answered = h.get_by_label("Quelle licence ?").rect();
-        assert!(h.get_by_label("Questions des IA").rect().max.y <= answered.min.y);
-        assert!(answered.min.y > field.max.y);
-        // The waiting one is answered from the band.
-        let answer = h.get_by_role(egui::accesskit::Role::MultilineTextInput);
-        assert!(answer.rect().max.y < field.min.y, "its answer box too");
-        answer.focus();
-        h.run();
-        type_text(&mut h, "Oui");
+        // Its answer's arrow, then the quick question's.
+        let answer = h.get_by_label("Répondre").rect();
+        let quick = h.get_by_label("Demander").rect();
+        assert!(band.max.y <= asked.min.y && asked.max.y < answer.min.y, "{band:?} {asked:?}");
+        assert!(answer.max.y < quick.min.y, "{answer:?} {quick:?}");
+        // Answered: below, in the Activity block, folded.
+        assert!(h.query_by_label("Quelle licence ?").is_none());
+        h.get_by_label_contains("Réponses (1)").click();
+        h.run_steps(2);
+        assert!(h.get_by_label("Quelle licence ?").rect().min.y > quick.max.y);
+        // A click on the other question opens it instead: still one field to answer.
+        h.get_by_label("Garder la corbeille ?").click();
+        h.run_steps(2);
+        assert!(h.get_by_label("Répondre").rect().min.y > answer.min.y);
+        h.get_by_label("Garder l'export CSV ?").click();
+        h.run_steps(2);
+        let edit = egui::Id::unique(("inbox-draft", &"q1".to_string())).with("line");
+        h.ctx.memory_mut(|m| m.request_focus(edit));
+        h.run_steps(2);
+        h.event(egui::Event::Text("Oui".into()));
+        h.run_steps(2);
         h.get_by_label("Répondre").click();
         h.run_steps(2);
         assert_eq!(h.state().answered, Some(("q1".into(), "Oui".into())));
-        // No question waits: no band, and « Lancer une IA » is the main button again.
-        h.state_mut().questions[0].answer = "Oui".into();
+        // No question waits: no band.
+        for m in h.state_mut().questions.iter_mut() {
+            m.answer = "Oui".into();
+        }
         h.run_steps(2);
-        assert!(h.query_by_label("1 question vous attend").is_none());
+        assert!(h.query_by_label("2 questions").is_none());
+        assert!(h.query_by_label("Répondre").is_none());
         h.get_by_label("Lancer une IA");
     }
 
@@ -6389,10 +6297,12 @@ mod new_step_field_tests {
         };
         h.run();
         // Nothing asked yet: just the field.
-        assert!(h.query_by_label("Ouvrir la conversation").is_none());
+        assert!(h.query_by_label_contains("Dernière question").is_none());
+        assert!(h.query_by_label("Avis d'abord").is_none());
         h.get_by_role(egui::accesskit::Role::TextInput).focus();
         h.run();
         type_text(&mut h, "Faut-il un mode hors ligne ?");
+        h.get_by_label("Avis d'abord");
         h.key_press(egui::Key::Enter);
         h.run();
         let asked = h
@@ -6430,8 +6340,7 @@ mod new_step_field_tests {
         h.run();
         assert!(h.query_by_label_contains("Oui, petit changement").is_none());
         assert!(h.query_by_label("Répondre dans le volet").is_none());
-        assert!(h.query_by_label_contains("Dernière question").is_some());
-        h.get_by_label("Ouvrir la conversation").click();
+        h.get_by_label_contains("Dernière question").click();
         h.run();
         assert_eq!(open_req(&mut h).as_deref(), Some("p1"));
     }
@@ -6475,29 +6384,6 @@ mod new_step_field_tests {
 #[cfg(test)]
 mod card_layout_tests {
     use super::{Module, ProjectTab, project_tabs, tab_of_mark};
-
-    /// The sessions are grouped by AI provider, in the order each first comes (the live
-    /// ones first), so each gets a box of its own.
-    #[test]
-    fn sessions_are_grouped_by_provider() {
-        use super::provider_groups;
-        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let g = provider_groups(
-            &s(&["Claude Code", "Codex", "Claude Code"]),
-            &s(&["Gemini", "Codex"]),
-        );
-        let labels: Vec<&str> = g.iter().map(|x| x.0.as_str()).collect();
-        assert_eq!(labels, ["Claude Code", "Codex", "Gemini"]);
-        assert_eq!((g[0].1.clone(), g[0].2.clone()), (vec![0, 2], vec![]));
-        assert_eq!((g[1].1.clone(), g[1].2.clone()), (vec![1], vec![1]));
-        assert_eq!((g[2].1.clone(), g[2].2.clone()), (vec![], vec![0]));
-        // One provider only: one group (its rows go straight in the card).
-        assert_eq!(
-            provider_groups(&s(&["Claude Code"]), &s(&["Claude Code"])).len(),
-            1
-        );
-        assert!(provider_groups(&[], &[]).is_empty());
-    }
 
     /// An open session offers « Reprendre ici »; the macOS Terminal and the command to copy
     /// wait in its « … » menu. Without the terminal module, only the command to copy shows.
@@ -6913,29 +6799,77 @@ fn ai_steps(
         });
         return;
     }
+    // Once the project has tasks, both ways wait in the « … » of the tasks' title
+    // (`more_tasks_menu`): here, they are how a project starts.
+    if !pr.steps.is_empty() {
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        // Blue only while the project has no task: then it is how a project starts. Once
-        // it has some, the blue stays with the project's main actions.
-        let suggest = crate::tr!("Suggérer des tâches", "Suggest tasks");
-        let r = if pr.steps.is_empty() {
-            ui.add_enabled_ui(folder_ok, |ui| action_link(ui, suggest)).inner
-        } else {
-            ui.add_enabled_ui(folder_ok, |ui| quiet_link(ui, suggest, t)).inner
-        };
-        let how = match ai.steps_via {
-            Some(service) => crate::trf!("{} reçoit un résumé du dossier (Paramètres › Assistants) et propose des tâches ; vous choisissez celles à garder.", "{} gets a summary of the folder (Settings › Assistants) and proposes tasks; you choose which to keep.", service),
-            None => crate::tr!("L'IA lit le code sans rien modifier et propose des tâches précises (fonctionnalité, technique, sécurité), faites pour être menées par une IA en autonomie ; vous choisissez celles à garder.", "The AI reads the code without changing anything and proposes precise tasks (feature, technical, security), made to be carried out by an AI on its own; you choose which to keep.").to_string(),
-        };
-        let r = r
-            .on_hover_text(how)
+        let r = ui
+            .add_enabled_ui(folder_ok, |ui| action_link(ui, suggest_label()))
+            .inner
+            .on_hover_text(suggest_how(ai))
             .on_disabled_hover_text(crate::tr!("Indiquez d'abord le dossier du projet", "Set the project's folder first"));
         if r.clicked() && folder_ok {
             super::ai_fill::request(ui.ctx(), super::ai_fill::AiReq::Tasks { page_id: page_id.to_string(), folder: folder.clone(), existing: existing.clone(), prefer, text: None, images: vec![] });
         }
-        // Grey: « Suggérer des tâches » is the row's main action.
-        if quiet_link(ui, crate::tr!("Depuis un texte", "From a text"), t).on_hover_text(crate::tr!("Collez un texte, joignez des images : l'IA en fait des tâches", "Paste a text, join images: the AI turns them into tasks")).clicked() {
+        if quiet_link(ui, from_text_label(), t).on_hover_text(from_text_how()).clicked() {
             toggle_flag(ui, paste_key);
+        }
+    });
+}
+
+fn suggest_label() -> &'static str {
+    crate::tr!("Suggérer des tâches", "Suggest tasks")
+}
+
+fn suggest_how(ai: &super::ai_fill::AiJobs) -> String {
+    match ai.steps_via {
+        Some(service) => crate::trf!("{} reçoit un résumé du dossier (Paramètres › Assistants) et propose des tâches ; vous choisissez celles à garder.", "{} gets a summary of the folder (Settings › Assistants) and proposes tasks; you choose which to keep.", service),
+        None => crate::tr!("L'IA lit le code sans rien modifier et propose des tâches précises (fonctionnalité, technique, sécurité), faites pour être menées par une IA en autonomie ; vous choisissez celles à garder.", "The AI reads the code without changing anything and proposes precise tasks (feature, technical, security), made to be carried out by an AI on its own; you choose which to keep.").to_string(),
+    }
+}
+
+fn from_text_label() -> &'static str {
+    crate::tr!("Depuis un texte", "From a text")
+}
+
+fn from_text_how() -> &'static str {
+    crate::tr!("Collez un texte, joignez des images : l'IA en fait des tâches", "Paste a text, join images: the AI turns them into tasks")
+}
+
+/// The « … » of the tasks' title, once the project has some: the AI suggests tasks, or makes
+/// them out of a text (`ai_steps` goes on under the title).
+fn more_tasks_menu(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    pr: &Project,
+    ai: &super::ai_fill::AiJobs,
+    prefer: Option<crate::sessions::Tool>,
+    t: &Tone,
+) {
+    let folder = pr.folder.trim().to_string();
+    let folder_ok = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();
+    let name = crate::tr!("Autres façons d'ajouter des tâches", "Other ways to add tasks");
+    panel::section_menu(ui, name, t, |ui| {
+        let r = ui
+            .add_enabled(folder_ok, egui::Button::new(suggest_label()))
+            .on_hover_text(suggest_how(ai))
+            .on_disabled_hover_text(crate::tr!("Indiquez d'abord le dossier du projet", "Set the project's folder first"));
+        if r.clicked() {
+            let existing = pr
+                .steps
+                .iter()
+                .filter(|s| s.status != StepStatus::Done)
+                .map(|s| s.title.clone())
+                .collect();
+            super::ai_fill::request(ui.ctx(), super::ai_fill::AiReq::Tasks { page_id: page_id.to_string(), folder, existing, prefer, text: None, images: vec![] });
+            ui.close();
+        }
+        if ui.button(from_text_label()).on_hover_text(from_text_how()).clicked() {
+            toggle_flag(ui, ("paste-open", page_id));
+            ui.close();
         }
     });
 }
@@ -6943,10 +6877,9 @@ fn ai_steps(
 /// Start a new AI session in the project's folder, in the built-in terminal: its AI and
 /// model, then « Ouvrir ». A card of its own, apart from the sessions' list (`sessions_card`);
 /// shown only once the project has a folder.
-/// `bare`: without its card, as a section of the Activity block.
-fn new_session_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 {
+fn new_session_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     let (page_id, pr, t) = (cx.page_id, &*cx.pr, cx.t);
-    card_or_bare(ui, t, extra, bare, |ui| {
+    card(ui, t, extra, |ui| {
         card_title(ui, crate::tr!("Nouvelle session", "New session"), "", t);
         new_session_line(ui, page_id, pr.folder.trim(), &cx.launchers, t);
     })
@@ -7051,260 +6984,6 @@ fn new_session_line(
             super::term_ui::request(ui.ctx(), &title, folder, pick.command());
         }
     });
-}
-
-/// The sessions grouped by AI provider, in the order they first come (the live ones first):
-/// each provider's label, then the indices of its live sessions (`live`) and of its other
-/// sessions (`others`), both given as their providers' labels.
-fn provider_groups(live: &[String], others: &[String]) -> Vec<(String, Vec<usize>, Vec<usize>)> {
-    let mut groups: Vec<(String, Vec<usize>, Vec<usize>)> = vec![];
-    fn slot<'a>(
-        g: &'a mut Vec<(String, Vec<usize>, Vec<usize>)>,
-        l: &str,
-    ) -> &'a mut (String, Vec<usize>, Vec<usize>) {
-        let i = match g.iter().position(|x| x.0 == l) {
-            Some(i) => i,
-            None => {
-                g.push((l.to_string(), vec![], vec![]));
-                g.len() - 1
-            }
-        };
-        &mut g[i]
-    }
-    for (i, l) in live.iter().enumerate() {
-        slot(&mut groups, l).1.push(i);
-    }
-    for (i, l) in others.iter().enumerate() {
-        slot(&mut groups, l).2.push(i);
-    }
-    groups
-}
-
-/// A session an AI linked itself (not read from disk): same columns as `session_row`, a
-/// hollow dot, the tool, the title, the time.
-fn other_session_row(ui: &mut egui::Ui, s: &crate::project::SessionRef, t: &Tone) {
-    let bg = hover_begin(ui);
-    let row = ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 20.0), egui::Sense::hover());
-        ui.painter()
-            .circle_stroke(r.center(), 3.5, egui::Stroke::new(1.2, t.border));
-        tool_chip(ui, &tool_label(&s.tool), t);
-        // The hollow dot in words: noted by an AI (link_session), not read on this computer.
-        let when = crate::trf!(
-            "notée par l'IA · {}",
-            "noted by the AI · {}",
-            relative_time(s.last_activity)
-        );
-        let room = ui.available_width()
-            - ui.painter()
-                .layout_no_wrap(when.clone(), FontId::proportional(12.5), t.tertiary)
-                .size()
-                .x
-            - 16.0;
-        let title = if s.title.is_empty() {
-            s.id.clone()
-        } else {
-            s.title.clone()
-        };
-        let job = egui::text::LayoutJob::single_section(
-            title,
-            egui::TextFormat::simple(FontId::proportional(TEXT), t.text),
-        );
-        line(ui, job, room).on_hover_text(if s.location.is_empty() {
-            &s.id
-        } else {
-            &s.location
-        });
-        ui.label(RichText::new(when).size(12.5).color(t.tertiary))
-            .on_hover_text(crate::tr!(
-                "Une IA a noté cette session dans le projet ; elle n'est pas parmi les sessions lues sur cet ordinateur.",
-                "An AI noted this session in the project; it isn't among the sessions read on this computer."
-            ));
-    });
-    hover_end(
-        ui,
-        bg,
-        row.response.rect,
-        egui::Id::unique(("session-other", &s.id)),
-        t,
-    );
-    ui.add_space(4.0);
-}
-
-/// `bare`: without its card, as a section of the Activity block; there, its title also
-/// offers « + Nouvelle session », which unfolds `new_session_line` under it.
-fn sessions_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32, bare: bool) -> f32 {
-    let (page_id, pr, t, live) = (cx.page_id, &*cx.pr, cx.t, cx.live);
-    let modules = pr.modules();
-    let offer_new = bare && !pr.folder.trim().is_empty() && pr.has_module(Module::Terminal);
-    // ---- Sessions: live ones read from disk, plus those an AI linked itself.
-    let mut msg = None;
-    let mut clear = false;
-    let h = card_or_bare(ui, t, extra, bare, |ui| {
-        let others: Vec<&crate::project::SessionRef> = pr
-            .sessions
-            .iter()
-            .filter(|x| !live.iter().any(|l| l.id == x.id))
-            .collect();
-        let n = live.len() + others.len();
-        let count = if n > 0 { n.to_string() } else { String::new() };
-        if offer_new {
-            let key = ("new-session-open", page_id);
-            let open = flag(ui, key);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(crate::tr!("Sessions IA", "AI sessions"))
-                        .font(semibold(super::style::SMALL))
-                        .color(t.secondary),
-                );
-                ui.label(RichText::new(&count).size(super::style::SMALL).color(t.tertiary));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if open {
-                        crate::tr!("Fermer", "Close")
-                    } else {
-                        crate::tr!("+ Nouvelle session", "+ New session")
-                    };
-                    if quiet_link(ui, label, t)
-                        .on_hover_text(crate::tr!(
-                            "Ouvrir une IA ou un terminal dans le dossier du projet, dans le terminal intégré",
-                            "Open an AI or a terminal in the project's folder, in the built-in terminal"
-                        ))
-                        .clicked()
-                    {
-                        toggle_flag(ui, key);
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            if open {
-                new_session_line(ui, page_id, pr.folder.trim(), &cx.launchers, t);
-                ui.add_space(8.0);
-            }
-        } else {
-            card_title(ui, crate::tr!("Sessions IA", "AI sessions"), &count, t);
-        }
-        if n == 0 {
-            let hint = if pr.folder.trim().is_empty() {
-                crate::tr!(
-                    "Indiquez le dossier du projet : ses sessions Claude Code et Codex apparaîtront ici toutes seules.",
-                    "Set the project's folder: its Claude Code and Codex sessions will show up here by themselves."
-                )
-            } else {
-                crate::tr!(
-                    "Aucune session Claude Code ou Codex trouvée dans ce dossier pour l'instant.",
-                    "No Claude Code or Codex session found in this folder yet."
-                )
-            };
-            ui.label(RichText::new(hint).color(t.tertiary).italics());
-        }
-        let all = flag(ui, ("all-sessions", page_id));
-        // One box per AI provider (Claude Code, Codex…) when there are several, each with its
-        // own sessions; with a single provider, its rows straight in the card.
-        let live_labels: Vec<String> = live.iter().map(|s| s.tool.label().to_string()).collect();
-        let other_labels: Vec<String> = others.iter().map(|s| tool_label(&s.tool)).collect();
-        let groups = provider_groups(&live_labels, &other_labels);
-        let boxed = groups.len() > 1;
-        for (label, live_i, other_i) in &groups {
-            let mut rows = |ui: &mut egui::Ui| {
-                for &i in live_i.iter().take(if all { usize::MAX } else { 4 }) {
-                    if let Some(m) = session_row(ui, page_id, &live[i], &modules, t) {
-                        msg = Some(m);
-                    }
-                }
-                for &i in other_i.iter().take(if all { usize::MAX } else { 3 }) {
-                    other_session_row(ui, others[i], t);
-                }
-            };
-            if boxed {
-                let accent = t.secondary;
-                egui::Frame::new()
-                    .stroke(egui::Stroke::new(1.0, t.border))
-                    .corner_radius(10.0)
-                    .inner_margin(egui::Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(label)
-                                    .font(FontId::proportional(13.0))
-                                    .strong()
-                                    .color(accent),
-                            );
-                            let k = live_i.len() + other_i.len();
-                            ui.label(RichText::new(k.to_string()).size(12.0).color(t.tertiary));
-                        });
-                        ui.add_space(4.0);
-                        rows(ui);
-                    });
-                ui.add_space(8.0);
-            } else {
-                rows(ui);
-            }
-        }
-        if n > 0 {
-            card_rule(ui, t);
-        }
-        // Footer: see all (or a hint), then "Effacer l'historique", quieter, on the same line.
-        let key = ("clear-sessions", page_id);
-        let confirming = n > 0 && !pr.read_only && flag(ui, key);
-        if n > 0 && !confirming {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                if live.len() > 4 || others.len() > 3 {
-                    if link(ui, &if all { crate::tr!("Voir moins", "Show less").to_string() } else { crate::trf!("Voir les {n} sessions", "Show the {n} sessions") }) {
-                        toggle_flag(ui, ("all-sessions", page_id));
-                    }
-                } else {
-                    ui.label(RichText::new(crate::tr!("Cliquer sur une session pour la reprendre.", "Click a session to resume it.")).size(12.0).color(t.tertiary));
-                }
-                if !pr.read_only {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if quiet_link(ui, crate::tr!("Effacer l'historique", "Clear the history"), t)
-                            .on_hover_text(crate::tr!("Retire les sessions passées de ce projet, sans supprimer leurs fichiers", "Removes the past sessions from this project, without deleting their files"))
-                            .clicked()
-                        {
-                            toggle_flag(ui, key);
-                        }
-                    });
-                }
-            });
-        }
-        // "Effacer l'historique": a second click confirms. The sessions' files stay on disk.
-        if confirming {
-            {
-                ui.horizontal_wrapped(|ui| {
-                    let sure = crate::tr!(
-                        "Confirmer : effacer l'historique",
-                        "Confirm: clear the history"
-                    );
-                    if ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(sure).size(13.0).color(super::style::RED),
-                            )
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        clear = true;
-                        toggle_flag(ui, key);
-                    }
-                    if quiet_link(ui, crate::tr!("Annuler", "Cancel"), t).clicked() {
-                        toggle_flag(ui, key);
-                    }
-                });
-                ui.label(RichText::new(crate::tr!("Les sessions disparaissent de ce projet ; leurs fichiers restent sur le disque et une session reprise réapparaît.", "The sessions leave this project; their files stay on disk and a resumed session shows up again.")).size(12.0).color(t.tertiary));
-            }
-        }
-    });
-    if msg.is_some() {
-        cx.msg = msg;
-    }
-    if clear {
-        cx.pr.clear_sessions();
-    }
-    h
 }
 
 // ---------------------------------------------------------------- synchronisation with the AIs
@@ -8091,8 +7770,8 @@ pub(super) fn resume_title(question: &str) -> String {
     }
 }
 
-/// "Question rapide": one compact line to ask the AI something about the project (« would
-/// this feature be worth it? »), with no card around it. Sending opens the project's
+/// « Demander à l'IA… »: one line to ask the AI something about the project (« would this
+/// feature be worth it? »). Sending opens the project's
 /// conversation in full page (`conversation`), where the answer comes and the thread goes
 /// on; under the field, one line leads back to it while the AI answers or after.
 fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
@@ -8102,120 +7781,62 @@ fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
     let text_key = egui::Id::unique(("quick-question", page_id));
     let mut text: String = ui.ctx().data(|d| d.get_temp(text_key)).unwrap_or_default();
     let asking = cx.ai.asking(page_id).map(String::from);
-    let hint = if cx.pr.is_code() {
-        crate::tr!(
-            "Question rapide à l'IA, ex. « telle fonctionnalité serait-elle intéressante ? »",
-            "Quick question to the AI, e.g. « would this feature be worth it? »"
-        )
-    } else {
-        crate::tr!(
-            "Question rapide à l'IA, ex. « que me reste-t-il à rendre ? », « quel document manque ? »",
-            "Quick question to the AI, e.g. « what do I still have to hand in? », « which document is missing? »"
-        )
+    let ask = super::parts::Ask {
+        hint: crate::tr!("Demander à l'IA…", "Ask the AI…"),
+        send: crate::tr!("Demander", "Ask"),
+        max: crate::sync::QUESTION_MAX,
+        ready: false,
     };
-    // A field with a thin border, one line high: the page's text goes on right under it.
-    egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0, t.border))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(8, 4))
-        .show(ui, |ui| {
-            // Full width, so its right edge lines up with the band and the sections around it.
-            ui.set_width(ui.available_width());
-            inline_row(ui, |ui| {
-                let (r, _) =
-                    ui.allocate_exact_size(egui::vec2(18.0, INLINE_H), egui::Sense::hover());
-                ui.painter().text(
-                    r.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "?",
-                    semibold(15.0),
-                    super::style::PURPLE,
-                );
-                let send_w = 180.0;
-                let edit = ui.add_enabled(
-                    asking.is_none(),
-                    inline_edit(egui::TextEdit::singleline(&mut text))
-                        .hint_text(hint)
-                        .char_limit(crate::sync::QUESTION_MAX)
-                        .desired_width((ui.available_width() - send_w).max(80.0)),
-                );
-                let ready = asking.is_none() && !text.trim().is_empty();
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                let sent = ui
-                    .add_enabled_ui(ready, |ui| action_link(ui, crate::tr!("Demander", "Ask")))
-                    .inner
-                    .clicked();
-                // « Avis d'abord »: the AI gives its opinion on the idea and asks its questions
-                // first. Grey: « Demander » is the field's main action, the one blue.
-                let framed = ui
-                    .add_enabled_ui(ready, |ui| {
-                        quiet_link(ui, crate::tr!("Avis d'abord", "Opinion first"), t).on_hover_text(crate::tr!(
-                            "L'IA donne son avis sur l'idée et pose ses questions avant toute étape.",
-                            "The AI gives its opinion on the idea and asks its questions before any step."
-                        ))
-                    })
-                    .inner
-                    .clicked();
-                if ready && (sent || enter || framed) {
-                    super::ai_fill::request(
-                        ui.ctx(),
-                        super::ai_fill::AiReq::Question {
-                            page_id: page_id.to_string(),
-                            folder: folder.clone(),
-                            question: text.trim().to_string(),
-                            prefer,
-                            framing: framed,
-                        },
-                    );
-                    text.clear();
-                    // The answer comes in the conversation, in full page.
-                    super::conversation::open(ui.ctx(), page_id);
-                }
-            });
-        });
+    let sent = ui
+        .add_enabled_ui(asking.is_none(), |ui| {
+            super::parts::ask_field(ui, text_key.with("edit"), &mut text, &ask, t)
+        })
+        .inner;
+    // « Avis d'abord »: the AI gives its opinion on the idea and asks its questions first.
+    // Only once something is typed: before, there is nothing to have an opinion on.
+    let framed = asking.is_none()
+        && !text.trim().is_empty()
+        && quiet_link(ui, crate::tr!("Avis d'abord", "Opinion first"), t)
+            .on_hover_text(crate::tr!(
+                "L'IA donne son avis sur l'idée et pose ses questions avant toute étape.",
+                "The AI gives its opinion on the idea and asks its questions before any step."
+            ))
+            .clicked();
+    if sent || framed {
+        super::ai_fill::request(
+            ui.ctx(),
+            super::ai_fill::AiReq::Question {
+                page_id: page_id.to_string(),
+                folder: folder.clone(),
+                question: text.trim().to_string(),
+                prefer,
+                framing: framed,
+            },
+        );
+        text.clear();
+        // The answer comes in the conversation, in full page.
+        super::conversation::open(ui.ctx(), page_id);
+    }
     // The conversation going on, or the last one: one line to go back to it.
-    let last = asking
-        .clone()
-        .or_else(|| cx.ai.answers.get(page_id).map(|a| a.question.clone()));
+    let busy = asking.is_some();
+    let last = asking.or_else(|| cx.ai.answers.get(page_id).map(|a| a.question.clone()));
     if let Some(q) = last {
-        ui.add_space(2.0);
+        ui.add_space(4.0);
         inline_row(ui, |ui| {
-            ui.add_space(8.0);
-            let busy = asking.is_some();
             if busy {
                 ui.add(egui::Spinner::new().size(12.0));
             }
-            let open_w = 150.0;
             let line = if busy {
-                crate::trf!(
-                    "L'IA répond à « {} »",
-                    "The AI is answering « {} »",
-                    crate::richtext::one_line(&q, 60)
-                )
+                crate::trf!("L'IA répond à « {q} »", "The AI is answering « {q} »")
             } else {
-                crate::trf!(
-                    "Dernière question : « {} »",
-                    "Last question: « {} »",
-                    crate::richtext::one_line(&q, 60)
-                )
+                crate::trf!("Dernière question : « {q} »", "Last question: « {q} »")
             };
-            ui.allocate_ui(egui::vec2((ui.available_width() - open_w).max(60.0), INLINE_H), |ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(line).size(12.5).color(t.tertiary)).truncate(),
-                );
-            });
-            // Grey: « Demander », just above, is the field's one blue action.
-            if quiet_link(
-                ui,
-                crate::tr!("Ouvrir la conversation", "Open the conversation"),
-                t,
-            )
-            .on_hover_text(crate::tr!(
-                "La question, la réponse de l'IA et la suite de l'échange, en pleine page",
-                "The question, the AI's answer and the rest of the exchange, in full page"
-            ))
-            .clicked()
-            {
+            let job = egui::text::LayoutJob::single_section(
+                line,
+                egui::TextFormat::simple(FontId::proportional(super::style::SMALL), t.secondary),
+            );
+            let w = ui.available_width();
+            if step_line(ui, job, w).clicked() {
                 super::conversation::open(ui.ctx(), page_id);
             }
         });

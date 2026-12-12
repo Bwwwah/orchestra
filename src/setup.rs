@@ -800,7 +800,7 @@ fn craft_sync(ai: Ai, want: &[crate::catalog::CraftLaunch], path: &str) -> Craft
     let before = ours.clone();
     let report = if let Some(a) = ai.agent(path) {
         let present = match a.tool {
-            Tool::ClaudeCode => claude_present(&read(crate::usage::claude_json())),
+            Tool::ClaudeCode => claude_present(&read(crate::usage::claude_json(None))),
             Tool::Codex => codex_present(&read(codex_config())),
             Tool::Vibe | Tool::Copilot => {
                 unreachable!("Ai::agent never gives Mistral Vibe nor Copilot")
@@ -1211,7 +1211,7 @@ fn entry_command(ai: Ai, text: &str) -> Option<String> {
 /// started). None when it can't be read there.
 pub fn registered_command(ai: Ai) -> Option<String> {
     let file = match ai {
-        Ai::ClaudeCode => crate::usage::claude_json(),
+        Ai::ClaudeCode => crate::usage::claude_json(None),
         Ai::Codex => codex_config(),
         _ => ai.toml_file().or_else(|| ai.json_file())?,
     };
@@ -1407,7 +1407,7 @@ pub fn unplug_all() -> Vec<(String, Result<(), String>)> {
 /// the Windows uninstaller, and the « Avant de désinstaller » button. Returns what was done.
 pub fn clean_up_for_uninstall() -> Vec<String> {
     let mut out = vec![];
-    match crate::usage::stop_tracking() {
+    match crate::usage::stop_tracking_all() {
         Ok(()) => out.push(
             crate::tr!(
                 "Ligne d'état de Claude Code : remise comme avant.",

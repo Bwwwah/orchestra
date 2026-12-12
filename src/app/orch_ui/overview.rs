@@ -27,7 +27,7 @@ impl NotesApp {
     /// again every few seconds while the page is open (a cheap call, no dialog).
     /// An alert while the subscription's use can't be read (see `measure_alert`).
     pub(super) fn measure_card(&self, ui: &mut egui::Ui, t: &Tone) {
-        let running = self.orch.runs.iter().any(|r| r.agent == Agent::ClaudeCode);
+        let running = self.orch.runs.iter().any(|r| r.meter() == usual_claude());
         let now = crate::model::now_ms();
         let Some((title, text)) =
             measure_alert(self.orch.unmeasured_since, self.orch.five, running, now)
@@ -414,10 +414,11 @@ impl NotesApp {
     /// the bar (or a number to type).
     pub(in crate::app) fn ai_limits(&mut self, ui: &mut egui::Ui, a: Agent, t: &Tone) {
         let before = self.ws.settings.orch.clone();
-        // The figures its running sessions are measured on; else the last ones the app read.
+        // Its usual account's: the figures its running sessions are measured on; else the last
+        // ones the app read.
         let fig = self
-            .figures_by_agent()
-            .get(&a)
+            .figures_by_meter()
+            .get(&meter_of(a, None))
             .copied()
             .or_else(|| {
                 self.ais
@@ -463,8 +464,8 @@ impl NotesApp {
         let mut open_terminal: Option<String> = None;
         let n = self.orch.runs.len();
         let awake = self.orch.awake.held();
-        // Each session's bar on the 5-hour window of its own AI's subscription.
-        let figs = self.figures_by_agent();
+        // Each session's bar on the 5-hour window of the subscription it works on.
+        let figs = self.figures_by_meter();
         let limits = self.ws.settings.orch.clone();
         // The step each session is on (« doing », reserved by this computer).
         let me = crate::store::computer_id();
@@ -674,7 +675,7 @@ impl NotesApp {
                                 links(ui, r);
                             });
                         }
-                        let five = figs.get(&r.agent).and_then(|f| f.five);
+                        let five = figs.get(&r.meter()).and_then(|f| f.five);
                         share_row(ui, &r.id, r.pct, r.limit, r.ceiling, five, limits.five_limit(r.agent), t);
                         // The task in hand, as a short sentence.
                         if let Some(step) = working_on.get(&r.id) {
@@ -909,7 +910,6 @@ impl NotesApp {
         if !d.auto {
             return (d.agent, None);
         }
-        let figs = self.figures_by_agent();
         let o = &self.ws.settings.orch;
         let plugged = self.ais.plugged();
         let space = crate::space::current();
@@ -921,7 +921,7 @@ impl NotesApp {
                     && space.may_run(a.ai().key())
             })
             .map(|a| {
-                let f = figs.get(&a).copied().unwrap_or_default();
+                let f = self.known_figures(a, id);
                 AutoCandidate {
                     agent: a,
                     room: o.five_limit(a) - f.five.unwrap_or(0.0),
@@ -1088,8 +1088,7 @@ impl NotesApp {
             ..d
         };
         let global = self.ws.settings.orch.five_limit(d.agent);
-        let figs = self.figures_by_agent();
-        let five = figs.get(&d.agent).and_then(|f| f.five);
+        let five = self.known_figures(d.agent, id).five;
         if !room_left(five, global) {
             return Some(super::notices::Notice::Error(crate::trf!(
                 "La fenêtre de 5 h de {} a atteint sa limite ({global:.0} %) : attendez qu'elle reparte à zéro.",
@@ -1097,9 +1096,7 @@ impl NotesApp {
                 d.agent.label()
             )));
         }
-        let ceilings_run: Vec<(Agent, Option<f32>)> =
-            self.orch.runs.iter().map(|r| (r.agent, r.ceiling)).collect();
-        let want = draft_ceiling(&d, running_ceiling_of(&ceilings_run, d.agent));
+        let want = draft_ceiling(&d, self.running_ceiling_beside(d.agent, id));
         let ceiling = ceiling_choice(want, five, self.ws.settings.orch.default_limit, global);
         let endless = if d.endless { Some(d.end.clone()) } else { None };
         Some(
@@ -1117,6 +1114,19 @@ impl NotesApp {
                 Err(e) => super::notices::Notice::Error(format!("{title} : {e}.")),
             },
         )
+    }
+
+    /// The ceiling of the sessions running on the subscription `project`'s next session with
+    /// this AI works on (see `running_ceiling_of`).
+    fn running_ceiling_beside(&self, agent: Agent, project: &str) -> Option<f32> {
+        let account = session_account(agent, project).ok()?;
+        let runs: Vec<(Meter, Option<f32>)> = self
+            .orch
+            .runs
+            .iter()
+            .map(|r| (r.meter(), r.ceiling))
+            .collect();
+        running_ceiling_of(&runs, &meter_of(agent, account.as_ref()))
     }
 
     /// « Réglages de lancement » of one project, in a window: the AI, its model and economy,
@@ -1157,11 +1167,8 @@ impl NotesApp {
             .filter(|a| space.may_run(a.key()))
             .filter_map(Agent::from_ai)
             .collect();
-        let figs = self.figures_by_agent();
         let limits = self.ws.settings.orch.clone();
         let default_share = self.ws.settings.orch.default_limit;
-        let ceilings_run: Vec<(Agent, Option<f32>)> =
-            self.orch.runs.iter().map(|r| (r.agent, r.ceiling)).collect();
         let dc = self.ws.settings.orch.allow_commits;
         // Only a project with the Craft module gets them: no warning elsewhere.
         let craft_open = if self
@@ -1178,6 +1185,15 @@ impl NotesApp {
             let d = Draft::new(self.ws.page(&id).and_then(|p| p.project.as_ref()), dc);
             self.orch.drafts.insert(id.clone(), d);
         }
+        // Where the subscription of each AI stands here, and the ceiling of the sessions
+        // already running on it (the AI can be changed in the window).
+        let stands: HashMap<Agent, (Option<f32>, Option<f32>)> = Agent::ALL
+            .into_iter()
+            .map(|a| {
+                let five = self.known_figures(a, &id).five;
+                (a, (five, self.running_ceiling_beside(a, &id)))
+            })
+            .collect();
         let d = self.orch.drafts.get_mut(&id).unwrap();
         let mut to_main: HashMap<String, bool> = HashMap::new();
         if code {
@@ -1272,9 +1288,8 @@ impl NotesApp {
                     });
                     auto_warning(ui, &id, d, &craft_open);
                     // The ceiling, on the subscription of the AI chosen.
-                    let five = figs.get(&d.agent).and_then(|f| f.five);
+                    let (five, running_at) = stands.get(&d.agent).copied().unwrap_or_default();
                     let global = limits.five_limit(d.agent);
-                    let running_at = running_ceiling_of(&ceilings_run, d.agent);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(crate::tr!("Arrêt à", "Stops at")).size(12.5).color(t.secondary));
                         let floor = ceiling_floor(five, global);
@@ -1424,10 +1439,10 @@ pub(super) fn running_ceiling(ceilings: impl IntoIterator<Item = Option<f32>>) -
     ceilings.into_iter().flatten().reduce(f32::max)
 }
 
-/// `running_ceiling` among the sessions of one AI only (`runs`: each one's AI and ceiling):
-/// the ceilings of another AI are on another subscription and never count.
-pub(super) fn running_ceiling_of(runs: &[(Agent, Option<f32>)], agent: Agent) -> Option<f32> {
-    running_ceiling(runs.iter().filter(|(a, _)| *a == agent).map(|(_, c)| *c))
+/// `running_ceiling` among the sessions on one subscription only (`runs`: each one's
+/// subscription and ceiling): the ceilings of another AI or account never count.
+pub(super) fn running_ceiling_of(runs: &[(Meter, Option<f32>)], meter: &Meter) -> Option<f32> {
+    running_ceiling(runs.iter().filter(|(m, _)| m == meter).map(|(_, c)| *c))
 }
 
 /// The ceiling a project's next session is offered (before `ceiling_choice` puts it in

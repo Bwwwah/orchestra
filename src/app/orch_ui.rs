@@ -24,7 +24,9 @@ mod tests;
 use inbox::*;
 use overview::*;
 use sessions::*;
-pub(super) use inbox::{orch_questions, question_list, questions_count, take_removed_question};
+pub(super) use inbox::{
+    orch_questions, question_list, questions_count, take_removed_question, waiting_list,
+};
 
 enum Phase {
     /// Claude Code is starting.
@@ -101,6 +103,9 @@ pub struct LiveRun {
     pub project: String,
     pub title: String,
     agent: Agent,
+    /// The added account it works on (its id), whose figures it is measured on; empty: the
+    /// AI's usual one.
+    account: String,
     term: Term,
     phase: Phase,
     /// Text to type next (sent on Starting → ready, or after a refusal).
@@ -297,7 +302,11 @@ struct CopyJob {
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// The figures of one agent's subscription, as last read.
+/// A subscription: an AI, and the id of its added account (empty: its usual one). Each has
+/// its own windows; nothing read on one counts for another.
+type Meter = (Agent, String);
+
+/// The figures of one subscription, as last read.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Figures {
     pub five: Option<f32>,
@@ -311,11 +320,11 @@ pub struct Orch {
     pub runs: Vec<LiveRun>,
     drafts: HashMap<String, Draft>,
     watching: Option<String>,
-    /// The figures of the agents other than Claude Code (whose own are the fields below,
-    /// shown on the cards), and their last reading: each session is measured and stopped on
-    /// the subscription of its own agent, never on another's.
-    others: HashMap<Agent, Figures>,
-    others_reading: HashMap<Agent, (u64, f32, Option<u64>)>,
+    /// The figures of the subscriptions other than Claude Code's usual account (whose own are
+    /// the fields below, shown on the cards), and their last reading: each session is
+    /// measured and stopped on the subscription it works on, never on another's.
+    others: HashMap<Meter, Figures>,
+    others_reading: HashMap<Meter, (u64, f32, Option<u64>)>,
     /// (time of the reading, 5-hour %, its reset time).
     last_reading: Option<(u64, f32, Option<u64>)>,
     pub five: Option<f32>,

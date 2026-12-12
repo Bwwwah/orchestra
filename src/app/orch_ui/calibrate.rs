@@ -361,7 +361,7 @@ impl NotesApp {
             let o = &self.ws.settings.orch;
             let ceiling = ceiling_choice(
                 None,
-                self.agent_figures(agent).five,
+                self.project_figures(agent, &page).five,
                 o.default_limit,
                 o.five_limit(agent),
             );

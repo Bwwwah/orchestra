@@ -129,7 +129,9 @@ ajouté sans votre clic. Le texte de la consigne est dans `sync::ask_tasks`.
 
 Chaque IA a les siennes, sur son propre abonnement : **Paramètres › Sessions autonomes**,
 rubrique « Limites de chaque IA ». Ce qui n'y est pas réglé suit les valeurs communes, au même
-endroit (« Pour toutes les sessions »).
+endroit (« Pour toutes les sessions »). Avec plusieurs comptes d'une même IA, ces limites
+s'appliquent à chaque compte séparément : une session est comparée aux chiffres du compte sur
+lequel elle tourne, et un compte arrivé à sa limite n'arrête pas les sessions d'un autre.
 
 | Réglage | Par défaut | Effet |
 |---|---|---|

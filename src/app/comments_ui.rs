@@ -481,7 +481,9 @@ pub(super) fn show(
         start(&ctx, &page.id, block);
     }
     let composing = composing(&ctx, page, who);
-    let spots = spots(page, &rows, composing.as_deref(), shows_resolved(&ctx, &page.id));
+    let mut spots = spots(page, &rows, composing.as_deref(), shows_resolved(&ctx, &page.id));
+    // Down the page: the blocks in a project page's panel come among the others.
+    spots.sort_by(|a, b| a.row.top().total_cmp(&b.row.top()));
     let mut ops = vec![];
     // Right of the column, but never off screen.
     let bubble_x = (column.max + 4.0).min(ui.clip_rect().right() - 38.0);
@@ -565,6 +567,8 @@ pub(super) fn show(
         && ctx.layer_id_at(p).is_none_or(|l| l == ui.layer_id())
         && let Some((block, row)) = rows
             .iter()
+            // Not a block of the panel beside a project's page: its « … » comments it.
+            .filter(|(_, r)| r.left() < column.max && r.height() > 0.0)
             .find(|(_, r)| p.y >= r.top() - 1.0 && p.y <= r.bottom() + 1.0)
         && (margin || !spots.iter().any(|s| &s.block == block))
     {
@@ -664,6 +668,7 @@ mod tests {
                             &mut new_col,
                             &mut actions,
                             None,
+                            &[],
                             &[],
                         );
                         let column = ui.max_rect().x_range();

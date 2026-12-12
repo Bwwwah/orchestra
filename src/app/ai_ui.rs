@@ -20,6 +20,9 @@ pub struct Ais {
     /// them (Codex, Vibe's monthly budget); None for those that tell none (Gemini) or before
     /// a first reading. Read with `usage`.
     pub others: Vec<(crate::auto::Agent, Option<crate::usage::Usage>)>,
+    /// The accounts added to the plugged AIs, each with its own figures, read with `usage`:
+    /// the figures above are the usual accounts'.
+    pub on_accounts: Vec<(crate::accounts::Account, Option<crate::usage::Usage>)>,
     /// Mistral Vibe's plan and tokens, when it is among `others`.
     pub vibe: Option<crate::usage::VibeUse>,
     pub tracking: bool,
@@ -386,26 +389,34 @@ impl NotesApp {
             .is_none_or(|t| t.elapsed().as_secs() >= 20)
         {
             self.ais.usage_read = Some(Instant::now());
-            self.ais.usage = crate::usage::read();
-            self.ais.others = other_quota_agents(&self.ais.plugged())
+            self.ais.usage = crate::usage::read(None);
+            let plugged = self.ais.plugged();
+            self.ais.others = other_quota_agents(&plugged)
                 .into_iter()
-                .map(|a| (a, crate::usage::read_for(a)))
+                .map(|a| (a, crate::usage::read_for(a, None)))
+                .collect();
+            self.ais.on_accounts = crate::accounts::list()
+                .into_iter()
+                .filter(|a| plugged.contains(&a.agent.ai()))
+                .map(|a| {
+                    let usage = crate::usage::read_for(a.agent, Some(&a));
+                    (a, usage)
+                })
                 .collect();
             self.ais.vibe = self
                 .ais
                 .others
                 .iter()
                 .any(|(a, _)| *a == crate::auto::Agent::Vibe)
-                .then(crate::usage::read_vibe)
+                .then(|| crate::usage::read_vibe(None))
                 .flatten();
-            self.ais.tracking = crate::usage::tracking_on();
+            self.ais.tracking = crate::usage::tracking_on(None);
             // Our status line left pointing to an Orchestra that is gone (moved, updated, or
-            // built in a deleted copy): it measures nothing, so the sessions would stop as
-            // unmeasured. Put this one back in its place.
+            // built in a deleted copy) measures nothing, so the sessions would stop as
+            // unmeasured; an account just added has none.
             if self.ais.tracking
-                && crate::usage::tracking_broken()
                 && let Err(e) =
-                    crate::usage::start_tracking(&std::env::current_exe().unwrap_or_default())
+                    crate::usage::keep_tracking(&std::env::current_exe().unwrap_or_default())
             {
                 eprintln!("orchestra: status line not repaired: {e}");
             }
@@ -414,9 +425,9 @@ impl NotesApp {
 
     pub(super) fn set_tracking(&mut self, on: bool) {
         let r = if on {
-            crate::usage::start_tracking(&std::env::current_exe().unwrap_or_default())
+            crate::usage::start_tracking_all(&std::env::current_exe().unwrap_or_default())
         } else {
-            crate::usage::stop_tracking()
+            crate::usage::stop_tracking_all()
         };
         let n = match r {
             Ok(()) if on => super::notices::Notice::Info(crate::tr!("Suivi activé : les chiffres arrivent dès que Claude Code répond (dans le terminal intégré ou ailleurs).", "Tracking on: the figures arrive as soon as Claude Code answers (in the built-in terminal or elsewhere).").into()),
@@ -471,6 +482,17 @@ fn window_short(label: &str) -> String {
     } else {
         crate::usage::shown(label)
     }
+}
+
+/// An account's figures in a few words: « 5 h 34 % · 7 j 12 % ».
+pub(super) fn figures_text(u: &crate::usage::Usage) -> String {
+    let windows = [u.measured(), u.week()];
+    let shown: Vec<String> = windows
+        .into_iter()
+        .flatten()
+        .map(|w| format!("{} {:.0} %", window_short(&w.label), w.pct))
+        .collect();
+    shown.join(" · ")
 }
 
 /// When a window starts again, in one line: « repart à zéro dans 1 h 57, à 22:34 » within a
@@ -697,7 +719,13 @@ impl NotesApp {
         // The sidebar's bottom is laid out bottom-up: the block gets its exact height (one
         // row per AI), so its rows read top-down without the block growing up the sidebar.
         ui.add_space(6.0);
-        let rows = usize::from(claude) + self.ais.others.len();
+        // An added account of Claude Code shows nothing while its figures aren't followed.
+        let tracking = self.ais.tracking;
+        let mut accounts = self.ais.on_accounts.clone();
+        accounts.retain(|(a, u)| {
+            tracking || u.is_some() || a.agent != crate::auto::Agent::ClaudeCode
+        });
+        let rows = usize::from(claude) + self.ais.others.len() + accounts.len();
         let h = USAGE_ROW * rows as f32 + 10.0;
         let w = ui.available_width();
         ui.allocate_ui_with_layout(egui::vec2(w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -711,14 +739,28 @@ impl NotesApp {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.set_width(w - 8.0);
+                    // Each AI's added accounts come right under its usual one.
+                    let mut clicked = false;
+                    let orch = self.ws.settings.orch.clone();
+                    let mut added = |ui: &mut egui::Ui, agent: crate::auto::Agent| {
+                        for (a, usage) in accounts.iter().filter(|(a, _)| a.agent == agent) {
+                            clicked |= other_usage_tile(ui, agent, Some(a), usage.as_ref(), None, None, &orch, t)
+                                .clicked();
+                        }
+                    };
                     self.claude_usage_tile(ui, t);
+                    added(ui, crate::auto::Agent::ClaudeCode);
                     for (agent, usage) in self.ais.others.clone() {
                         let vibe = self.ais.vibe.as_ref().filter(|_| agent == crate::auto::Agent::Vibe);
                         let rtk = self.rtk_line_of(agent);
-                        let orch = &self.ws.settings.orch;
-                        if other_usage_tile(ui, agent, usage.as_ref(), vibe, rtk, orch, t).clicked() {
+                        let resp = other_usage_tile(ui, agent, None, usage.as_ref(), vibe, rtk, &orch, t);
+                        added(ui, agent);
+                        if resp.clicked() {
                             self.open_settings(SettingsTab::Sessions);
                         }
+                    }
+                    if clicked {
+                        self.open_settings(SettingsTab::Sessions);
                     }
                 });
             });
@@ -786,14 +828,14 @@ impl NotesApp {
                 Some(text)
             }
         };
-        name_row(&resp, agent, usage.as_ref(), paused, waiting);
+        name_row(&resp, agent.short_name(), usage.as_ref(), paused, waiting);
         let plan = match self.ais.claude_account() {
             Some(Account::SignedIn { plan: Some(p), .. }) => Some(p),
             _ => None,
         };
         let tracking = self.ais.tracking;
         usage_tooltip(&resp, |ui| {
-            detail_title(ui, agent, plan.as_deref());
+            detail_title(ui, agent, None, plan.as_deref());
             match &usage {
                 None if tracking => {
                     ui.label(RichText::new(crate::tr!("Les chiffres arrivent à la prochaine réponse de Claude Code.", "The figures arrive with Claude Code's next answer.")).size(12.5).color(t.secondary));
@@ -893,9 +935,12 @@ pub(super) fn vibe_budget_note(ui: &mut egui::Ui, v: &crate::usage::VibeUse, t: 
 
 /// A plugged AI other than Claude Code, in the sidebar: its windows (5 h, week) when Orchestra
 /// reads them, "en attente…" until a first reading, or "non lisible" with the reason on hover.
+/// Also an `account` added to any AI, under the name the person gave it.
+#[allow(clippy::too_many_arguments)]
 fn other_usage_tile(
     ui: &mut egui::Ui,
     agent: crate::auto::Agent,
+    account: Option<&crate::accounts::Account>,
     usage: Option<&crate::usage::Usage>,
     vibe: Option<&crate::usage::VibeUse>,
     rtk: Option<String>,
@@ -908,7 +953,8 @@ fn other_usage_tile(
     let shown = usage.filter(|u| !u.windows.is_empty());
     let auto = shown.and_then(|u| autonomy(agent, u, orch, now));
     let paused = auto.as_ref().is_some_and(|a| a.0);
-    let (rect, resp) = usage_row(ui, accent, agent.short_name(), t);
+    let account = account.map(|a| (a, a.name.as_str()));
+    let (rect, resp) = usage_row(ui, accent, account.map_or(agent.short_name(), |(_, n)| n), t);
     let waiting = match (shown, vibe) {
         (Some(u), _) => {
             row_figure(ui, rect, resp.id, u, paused, t);
@@ -942,10 +988,14 @@ fn other_usage_tile(
             Some(text)
         }
     };
-    name_row(&resp, agent, shown, paused, waiting.as_deref());
+    let name = match account {
+        Some((_, n)) => format!("{} · {n}", agent.short_name()),
+        None => agent.short_name().to_string(),
+    };
+    name_row(&resp, &name, shown, paused, waiting.as_deref());
     let plan = vibe.and_then(|v| v.plan.clone());
     usage_tooltip(&resp, |ui| {
-        detail_title(ui, agent, plan.as_deref());
+        detail_title(ui, agent, account.map(|(_, n)| n), plan.as_deref());
         match (usage, crate::usage::unreadable_reason(agent)) {
             (_, Some(why)) => {
                 if let Some(v) = vibe {
@@ -969,6 +1019,15 @@ fn other_usage_tile(
                     .into()
                 });
                 ui.label(RichText::new(why).size(12.5).color(t.secondary));
+            }
+            // An added account's monthly budget: why it isn't there.
+            (None, None) if agent == crate::auto::Agent::Vibe => {
+                let budget_problem = crate::usage::vibe_budget_problem(account.map(|(a, _)| a));
+                let v = crate::usage::VibeUse { budget_problem, ..Default::default() };
+                vibe_budget_note(ui, &v, t);
+            }
+            (None, None) if agent == crate::auto::Agent::ClaudeCode => {
+                ui.label(RichText::new(crate::tr!("Les chiffres arrivent à la prochaine réponse de Claude Code.", "The figures arrive with Claude Code's next answer.")).size(12.5).color(t.secondary));
             }
             (None, None) => {
                 ui.label(RichText::new(crate::trf!(
@@ -1022,9 +1081,16 @@ fn usage_tooltip(resp: &egui::Response, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-/// The details' title: the AI's name, then its plan when known (« Mistral Vibe · Le Chat Free »).
-fn detail_title(ui: &mut egui::Ui, agent: crate::auto::Agent, plan: Option<&str>) {
+/// The details' title: the AI's name, then the added account's as the person wrote it, or the
+/// plan when known (« Mistral Vibe · Le Chat Free »).
+fn detail_title(
+    ui: &mut egui::Ui,
+    agent: crate::auto::Agent,
+    account: Option<&str>,
+    plan: Option<&str>,
+) {
     let title = match plan.map(str::trim).filter(|p| !p.is_empty()) {
+        _ if account.is_some() => format!("{} · {}", agent.label(), account.unwrap_or_default()),
         Some(p) => {
             let mut c = p.chars();
             let p: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
@@ -1131,12 +1197,12 @@ fn click_hint(ui: &mut egui::Ui, t: &Tone) {
 /// What a screen reader says of a line: « Claude, 78 % sur 5 heures, 41 % sur 7 jours,
 /// sessions autonomes en pause », or the line's word when there is no figure.
 fn row_label(
-    agent: crate::auto::Agent,
+    name: &str,
     usage: Option<&crate::usage::Usage>,
     paused: bool,
     waiting: Option<&str>,
 ) -> String {
-    let mut s = agent.short_name().to_string();
+    let mut s = name.to_string();
     for win in usage.map(|u| u.windows.as_slice()).unwrap_or_default() {
         s += &format!(", {:.0} % {}", win.pct, window_name(&win.label).to_lowercase());
     }
@@ -1152,12 +1218,12 @@ fn row_label(
 /// Names a line for screen readers (see `row_label`).
 fn name_row(
     resp: &egui::Response,
-    agent: crate::auto::Agent,
+    name: &str,
     usage: Option<&crate::usage::Usage>,
     paused: bool,
     waiting: Option<&str>,
 ) {
-    let label = row_label(agent, usage, paused, waiting);
+    let label = row_label(name, usage, paused, waiting);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
 }
 
@@ -1166,15 +1232,48 @@ mod row_label_tests {
     use crate::auto::Agent;
     use crate::usage::{Usage, Window};
 
+    /// An added account has its own line, under its own name and with its own figures.
+    #[test]
+    fn an_added_account_has_a_line_of_its_own() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let account = crate::accounts::Account {
+            id: "a".into(),
+            agent: Agent::ClaudeCode,
+            name: "un nom de compte vraiment très long".into(),
+            home: "/x".into(),
+        };
+        let win = Window { label: "Session (5 h)".into(), pct: 34.0, resets_at: None };
+        let u = Usage { windows: vec![win], at: 0 };
+        let mut ready = false;
+        let mut h = Harness::builder().with_size([200.0, 60.0]).build_ui(move |ui| {
+            if !std::mem::replace(&mut ready, true) {
+                super::super::setup_fonts(ui.ctx());
+                return;
+            }
+            let t = super::tone(false);
+            let orch = crate::model::OrchSettings::default();
+            super::other_usage_tile(ui, account.agent, Some(&account), Some(&u), None, None, &orch, &t);
+        });
+        h.run();
+        h.get_by_label_contains("Claude · un nom de compte vraiment très long, 34 %");
+        assert_eq!(super::figures_text(&Usage {
+            windows: vec![
+                Window { label: "Session (5 h)".into(), pct: 34.0, resets_at: None },
+                Window { label: "Semaine (Opus)".into(), pct: 90.0, resets_at: None },
+            ],
+            at: 0,
+        }), "5 h 34 %");
+    }
+
     #[test]
     fn a_line_is_named_with_its_figures() {
         let win = |label: &str, pct| Window { label: label.into(), pct, resets_at: None };
         let u = Usage { windows: vec![win("Session (5 h)", 78.0), win("Semaine", 41.0)], at: 0 };
-        let s = super::row_label(Agent::ClaudeCode, Some(&u), true, None);
+        let s = super::row_label(Agent::ClaudeCode.short_name(), Some(&u), true, None);
         assert!(s.starts_with("Claude, 78 % "), "{s}");
         assert!(s.contains("41 %"), "{s}");
         assert_eq!(s.matches(", ").count(), 3, "{s}");
-        assert_eq!(super::row_label(Agent::Codex, None, false, Some("non lu")), "Codex, non lu");
+        assert_eq!(super::row_label("Codex", None, false, Some("non lu")), "Codex, non lu");
     }
 }
 
@@ -1192,13 +1291,16 @@ fn usage_row(ui: &mut egui::Ui, accent: Color32, name: &str, t: &Tone) -> (egui:
     }
     let cy = rect.center().y;
     p.circle_filled(egui::pos2(rect.left() + 12.0, cy), 3.5, accent);
-    p.text(
-        egui::pos2(rect.left() + 22.0, cy),
-        egui::Align2::LEFT_CENTER,
-        name,
-        FontId::proportional(12.5),
-        t.text,
+    // Cut before the figure on the right: an account's name may be long.
+    const FIGURE_W: f32 = 112.0;
+    let mut job = egui::text::LayoutJob::single_section(
+        name.to_string(),
+        egui::TextFormat::simple(FontId::proportional(12.5), t.text),
     );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((w - 22.0 - FIGURE_W).max(40.0));
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let at = egui::pos2(rect.left() + 22.0, cy - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, t.text);
     (rect, resp.on_hover_cursor(egui::CursorIcon::PointingHand))
 }
 

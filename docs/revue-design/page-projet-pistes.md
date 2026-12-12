@@ -79,9 +79,17 @@ B : une forme propre à Orchestra. Cela ajouterait une soixantaine de points, so
   (G13). C'est un défaut de la barre, à corriger avec la piste choisie.
 - Seul le haut de la petite fenêtre est en capture ; le thème clair n'y a pas été essayé.
 
-## Essayer le prototype
+## La piste choisie
 
-`ORCHESTRA_PROTO=grille`, `colonnes` ou `entete` avant de lancer l'app. La barre rose en bas et les
-flèches gauche et droite changent de piste ; `grille:nu` cache la barre. Sans cette variable,
-l'app ne change pas. Le code est dans `src/app/projects/proto.rs`, appelé par `page_view`
-(`src/app.rs`) : **à supprimer en appliquant la piste choisie**, qui se réécrit proprement.
+La recommandation : B, avec la partition de C. Elle est appliquée le 12/12/2026 et le prototype est
+supprimé. Les sections de droite sont dans `src/app/projects/panel.rs`, les composants réutilisables
+dans `src/app/parts.rs`. Mesures sur le même projet de test, dans la fenêtre par défaut :
+
+| Consigne | Avant | Après |
+|---|---|---|
+| Hauteur en écrans (1,3 au plus) | 2,6 | environ 1,1 |
+| Mots d'interface (80 au plus) | 166 | 57 |
+| Tâches visibles sans défiler (3 au moins) | 0 | 5 |
+| Avancement, première question et dernière session sans défiler | question seule | oui |
+
+Les mots sont comptés à la main sur la capture, comme plus haut.

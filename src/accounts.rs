@@ -82,6 +82,24 @@ fn usual_home_from(agent: Agent, set: Option<PathBuf>, added: &[Account]) -> Pat
         })
 }
 
+/// The added account this process was started on (by one of its sessions: the MCP server, the
+/// status line); None: the usual one. An error when the list can't tell.
+pub fn inherited(agent: Agent) -> Result<Option<Account>, String> {
+    let set = home_var(agent)
+        .and_then(std::env::var_os)
+        .map(PathBuf::from);
+    match set {
+        Some(dir) => Ok(named_by(agent, &dir, try_list()?)),
+        None => Ok(None),
+    }
+}
+
+fn named_by(agent: Agent, dir: &Path, added: Vec<Account>) -> Option<Account> {
+    added
+        .into_iter()
+        .find(|a| a.agent == agent && a.home == dir)
+}
+
 /// Every configuration folder of the AI: its usual account's, then the added ones'.
 pub fn homes(agent: Agent) -> Vec<PathBuf> {
     let mut all = vec![usual_home(agent)];
@@ -683,6 +701,14 @@ mod tests {
         assert_eq!(usual(None), default);
         assert_eq!(usual(Some("/la/mienne")), Path::new("/la/mienne"));
         assert_eq!(usual(Some("/data/accounts/claude-a")), default);
+        // A process started on it knows whose figures it is given.
+        let named = |agent, dir: &str| named_by(agent, Path::new(dir), vec![added.clone()]);
+        assert_eq!(
+            named(Agent::ClaudeCode, "/data/accounts/claude-a"),
+            Some(added.clone())
+        );
+        assert_eq!(named(Agent::ClaudeCode, "/la/mienne"), None);
+        assert_eq!(named(Agent::Codex, "/data/accounts/claude-a"), None);
     }
 
     #[test]

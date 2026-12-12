@@ -3978,7 +3978,7 @@ pub fn strip_markers(text: &str) -> String {
 /// (accepting turns on its hooks, MCP servers and settings). Said on any of their accounts:
 /// they are the same person, and the same repository.
 pub fn folder_trusted(root: &str) -> bool {
-    let mut files = vec![crate::usage::claude_json()];
+    let mut files = vec![crate::usage::claude_json(None)];
     files.extend(
         crate::accounts::list()
             .into_iter()
