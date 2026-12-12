@@ -179,7 +179,19 @@ pub(super) struct SkillAdd {
     ranking: bool,
     ranked: std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>,
     rank_error: Option<String>,
+    /// What the AI said of the skills active together in a project, by its page id, with the
+    /// skills it compared: not shown once they changed.
+    compared: std::collections::HashMap<String, Compared>,
+    /// The project whose skills are being compared, off the UI thread, and what it gave.
+    comparing: Option<String>,
+    compare_done: std::sync::Arc<std::sync::Mutex<Option<Compared>>>,
 }
+
+/// Skills compared by an AI (`skills::overlap::compare`), and what it found.
+type Compared = (
+    Vec<crate::skills::overlap::Active>,
+    Result<Vec<crate::skills::overlap::Clash>, String>,
+);
 
 /// What a project is made of (`skills::signals`), as read from its folder and its template.
 struct SignalsRead {
@@ -1941,34 +1953,155 @@ fn trust_line(r: &crate::skills::recommend::Recommendation) -> String {
     out.join(" · ")
 }
 
-/// The names, in lower case, of the skills the AIs read in the project `id`: Orchestra's
-/// switched on for it or for all projects, and those of the AIs' own folders (`installed`).
-fn active_names(
+/// The skills the AIs read in the project `id`: Orchestra's switched on for it or for all
+/// projects, and those of the AIs' own folders (`installed`); the copies of a name are one.
+fn active_skills(
     s: &SkillAdd,
     installed: &[crate::skills::Skill],
     id: &str,
-) -> std::collections::HashSet<String> {
-    use crate::skills::Scope;
-    let folder = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
-    let mut out = std::collections::HashSet::new();
-    for a in &s.added {
-        let here = s.project_spots.get(&a.dir).is_some_and(|ps| {
-            ps.iter()
-                .any(|(project, spots)| project == id && any_on(spots))
+) -> Vec<crate::skills::overlap::Active> {
+    use crate::skills::{Scope, link::Spot, overlap::Active};
+    let ours = s.added.iter().filter_map(|a| {
+        let here = s.project_spots.get(&a.dir).into_iter().flatten();
+        let here = here.filter(|(project, _)| project == id).map(|(_, sp)| sp);
+        let agents: Vec<_> = here
+            .chain(s.spots.get(&a.dir))
+            .flatten()
+            .filter(|(_, spot)| *spot == Spot::On)
+            .flat_map(|(root, _)| root.agents.clone())
+            .collect();
+        let scan = a.fetched.scan.as_ref();
+        (!agents.is_empty()).then(|| Active {
+            name: a.fetched.name.clone(),
+            description: a.description.clone(),
+            agents,
+            paths: vec![a.dir.clone()],
+            fingerprint: scan.map(|r| r.fingerprint.clone()).unwrap_or_default(),
+        })
+    });
+    let theirs = installed
+        .iter()
+        .filter(|k| !matches!(&k.scope, Scope::Project { id: other, .. } if other != id))
+        .map(|k| Active {
+            name: k.name.clone(),
+            description: k.description.clone(),
+            agents: k.agents.clone(),
+            paths: k.paths.clone(),
+            fingerprint: String::new(),
         });
-        if here || s.spots.get(&a.dir).is_some_and(|sp| any_on(sp)) {
-            out.insert(a.fetched.name.to_lowercase());
-            out.extend(folder(&a.dir));
+    let mut out: Vec<Active> = Vec::new();
+    for mut skill in ours.chain(theirs) {
+        let name = skill.name.to_lowercase();
+        match out.iter_mut().find(|o| o.name.to_lowercase() == name) {
+            Some(same) => {
+                same.agents.append(&mut skill.agents);
+                same.paths.append(&mut skill.paths);
+            }
+            None => out.push(skill),
         }
     }
-    for k in installed {
-        if matches!(&k.scope, Scope::Project { id: other, .. } if other != id) {
-            continue;
-        }
-        out.insert(k.name.to_lowercase());
-        out.extend(k.paths.iter().filter_map(|p| folder(p)));
+    for skill in &mut out {
+        skill.agents.sort();
+        skill.agents.dedup();
     }
     out
+}
+
+/// The names of `skills` and of their folders, in lower case.
+fn active_names(skills: &[crate::skills::overlap::Active]) -> std::collections::HashSet<String> {
+    let folder = |p: &std::path::PathBuf| Some(p.file_name()?.to_string_lossy().to_lowercase());
+    skills
+        .iter()
+        .flat_map(|s| {
+            let folders = s.paths.iter().filter_map(folder);
+            folders.chain([s.name.to_lowercase()])
+        })
+        .collect()
+}
+
+/// The skills active together in a project: those of a same category, which may do the same
+/// work, then, once the AI compared them (`found`), the pairs it says get in each other's way.
+/// Nothing when no AI reads two of them. Gives whether « Comparer » was clicked (`busy`: a
+/// comparison runs, for this project or another).
+fn overlap_row(
+    ui: &mut egui::Ui,
+    skills: &[crate::skills::overlap::Active],
+    found: Option<&Result<Vec<crate::skills::overlap::Clash>, String>>,
+    busy: bool,
+    t: &Tone,
+    l: &Look,
+) -> bool {
+    use crate::skills::overlap;
+    if !overlap::comparable(skills) {
+        return false;
+    }
+    let desc = match found {
+        Some(Ok(list)) if list.is_empty() => crate::tr!(
+            "L'IA n'a trouvé ni doublon ni contradiction.",
+            "The AI found no duplicate and no contradiction."
+        )
+        .to_string(),
+        Some(Ok(_)) => crate::tr!(
+            "D'après l'IA, ces skills se gênent. À vous de voir lequel garder.",
+            "According to the AI, these skills get in each other's way. Which one to keep is up to you."
+        )
+        .to_string(),
+        _ => {
+            let same: Vec<String> = overlap::same_category(skills)
+                .into_iter()
+                .map(|(c, names)| format!("{} : {}", c.label(), joined(&names, 4)))
+                .collect();
+            if same.is_empty() {
+                crate::tr!(
+                    "Aucun n'est dans la même catégorie qu'un autre.",
+                    "None is in the same category as another."
+                )
+                .to_string()
+            } else {
+                crate::trf!(
+                    "Dans la même catégorie, ils font peut-être double emploi.\n{}",
+                    "In the same category, they may do the same work.\n{}",
+                    same.join("\n")
+                )
+            }
+        }
+    };
+    let mut clicked = false;
+    let title = crate::tr!("Skills actifs ensemble", "Skills active together");
+    row(ui, title, &desc, t, |ui| {
+        if busy {
+            ui.add(egui::Spinner::new().size(16.0));
+        } else {
+            clicked = button(ui, crate::tr!("Comparer", "Compare"), t, l)
+                .on_hover_text(crate::tr!(
+                    "L'IA des petites tâches lit les consignes de ces skills et signale les doublons et les contradictions. Elle ne change rien.",
+                    "The AI for small tasks reads these skills' instructions and reports duplicates and contradictions. It changes nothing."
+                ))
+                .clicked();
+        }
+    });
+    let mut line = |text: String, color: Color32| {
+        let text = RichText::new(text).size(super::style::SMALL).color(color);
+        ui.add(egui::Label::new(text).wrap());
+    };
+    match found {
+        Some(Ok(list)) => {
+            for c in list {
+                let (kind, a, b) = (c.kind.label(), &c.a, &c.b);
+                line(
+                    crate::trf!("{kind} : {a} et {b}", "{kind}: {a} and {b}"),
+                    super::style::ORANGE,
+                );
+                line(c.why.clone(), t.secondary);
+            }
+        }
+        Some(Err(e)) => line(
+            crate::trf!("Comparaison impossible : {e}", "Couldn't compare: {e}"),
+            super::style::RED,
+        ),
+        None => {}
+    }
+    clicked
 }
 
 /// `text` on one line, cut after `max` characters with « … ».
@@ -2382,6 +2515,8 @@ impl NotesApp {
             self.skill_add.rank_error = result.err();
             self.skill_add.known = crate::skills::trust::load();
         }
+        let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, s)| s);
+        let active_here = active_skills(&self.skill_add, installed, &project.id);
         // The skills recommended, whether there would be some if none was active yet, and what
         // to check them with when some weren't.
         let advice = self
@@ -2390,8 +2525,7 @@ impl NotesApp {
             .as_ref()
             .filter(|s| s.folder == project.folder && s.template == template)
             .map(|s| {
-                let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, s)| s);
-                let active = active_names(&self.skill_add, installed, &project.id);
+                let active = active_names(&active_here);
                 let (added, known) = (&self.skill_add.added, &self.skill_add.known);
                 let list = recommend(&s.signals, added, known, &active);
                 let covered = !recommend(&s.signals, added, known, &Default::default()).is_empty();
@@ -2498,10 +2632,42 @@ impl NotesApp {
                 ),
             );
         }
+        self.skill_overlaps(ui, project, active_here, t, l);
         if let Some(p) = picked.and_then(|i| projects.get(i)) {
             self.skill_add.advised = Some((open, p.id.clone()));
         }
         ui.add_space(28.0);
+    }
+
+    /// Under the recommendations: the skills `active` together in `project` (`overlap_row`),
+    /// compared by the AI of the small tasks on a click.
+    fn skill_overlaps(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &crate::skills::ProjectFolder,
+        active: Vec<crate::skills::overlap::Active>,
+        t: &Tone,
+        l: &Look,
+    ) {
+        let s = &mut self.skill_add;
+        if let Some(got) = s.compare_done.lock_or_recover().take()
+            && let Some(id) = s.comparing.take()
+        {
+            s.compared.insert(id, got);
+        }
+        let found = s.compared.get(&project.id);
+        let found = found.filter(|(of, _)| *of == active).map(|(_, r)| r);
+        if !overlap_row(ui, &active, found, s.comparing.is_some(), t, l) {
+            return;
+        }
+        s.comparing = Some(project.id.clone());
+        let (folder, done) = (project.folder.clone(), s.compare_done.clone());
+        let (prefer, c) = (self.ws.settings.small_tasks_agent(None), ui.ctx().clone());
+        std::thread::spawn(move || {
+            let found = crate::skills::overlap::compare(&folder, &active, prefer);
+            *done.lock_or_recover() = Some((active, found));
+            c.request_repaint();
+        });
     }
 
     /// Takes what the last reading of a project's folder gave, and reads `folder` off the UI
@@ -4163,10 +4329,78 @@ mod recommendation_tests {
             skill("tdd", "tdd", of("here")),
             skill("ponytail", "ponytail", of("there")),
         ];
-        let got = active_names(&SkillAdd::default(), &installed, "here");
+        let got = active_names(&active_skills(&SkillAdd::default(), &installed, "here"));
         let mut got: Vec<&str> = got.iter().map(String::as_str).collect();
         got.sort_unstable();
         assert_eq!(got, ["pdf", "pdf-tools", "tdd"]);
+    }
+
+    /// Skills of a same category are pointed at before any AI is asked; what it finds takes
+    /// their place, and nothing shows when no AI reads two skills.
+    #[test]
+    fn skills_that_may_clash_are_said_then_compared_on_a_click() {
+        use crate::skills::Agent;
+        use crate::skills::overlap::{Active, Clash, Kind};
+        struct S {
+            draw: bool,
+            agents: [Agent; 2],
+            found: Option<Result<Vec<Clash>, String>>,
+            clicks: usize,
+        }
+        let state = S {
+            draw: false,
+            agents: [Agent::ClaudeCode, Agent::Codex],
+            found: None,
+            clicks: 0,
+        };
+        let mut h = Harness::builder()
+            .with_size([700.0, 300.0])
+            .build_ui_state(
+                |ui, s: &mut S| {
+                    if !s.draw {
+                        return;
+                    }
+                    let dark = ui.visuals().dark_mode;
+                    let (t, l) = (tone(dark), super::super::settings::look(dark));
+                    let skill = |name: &str, agent| Active {
+                        name: name.into(),
+                        description: String::new(),
+                        agents: vec![agent],
+                        paths: vec![],
+                        fingerprint: String::new(),
+                    };
+                    let skills = [
+                        skill("tdd", s.agents[0]),
+                        skill("webapp-testing", s.agents[1]),
+                    ];
+                    let found = s.found.as_ref();
+                    s.clicks += overlap_row(ui, &skills, found, false, &t, &l) as usize;
+                },
+                state,
+            );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        h.state_mut().draw = true;
+        h.run();
+        let compare = crate::tr!("Comparer", "Compare");
+        assert!(h.query_by_label(compare).is_none(), "no AI reads both");
+        h.state_mut().agents[1] = Agent::ClaudeCode;
+        h.run();
+        h.get_by_label_contains("Tests : tdd, webapp-testing");
+        assert_eq!(h.state().clicks, 0, "no AI is asked without a click");
+        h.get_by_label(compare).click();
+        h.run();
+        assert_eq!(h.state().clicks, 1);
+        h.state_mut().found = Some(Ok(vec![Clash {
+            kind: Kind::Duplicate,
+            a: "tdd".into(),
+            b: "webapp-testing".into(),
+            why: "Les deux testent.".into(),
+        }]));
+        h.run();
+        h.get_by_label("Les deux testent.");
+        assert!(h.query_by_label_contains("Tests : tdd").is_none());
     }
 }
 
