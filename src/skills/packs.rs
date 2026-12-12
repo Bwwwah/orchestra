@@ -167,6 +167,16 @@ pub const SELECTION: [Pack; 4] = [
     },
 ];
 
+/// The skill named `name` among those of the packs and of the selection.
+pub fn find(name: &str) -> Option<PackSkill> {
+    PACKS
+        .iter()
+        .chain(&SELECTION)
+        .flat_map(|p| p.skills)
+        .find(|s| s.name() == name)
+        .copied()
+}
+
 impl Pack {
     pub fn label(&self) -> &'static str {
         match self.id {

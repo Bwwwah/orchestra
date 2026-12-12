@@ -457,6 +457,15 @@ pub(super) fn row(
     found_mark(ui, name, rect);
 }
 
+/// A control outside a row (next to a heading), announced with `name` as a row's is.
+pub(super) fn named<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(row_name_id(), name.to_string()));
+    let out = add(ui);
+    ui.ctx().data_mut(|d| d.remove::<String>(row_name_id()));
+    out
+}
+
 fn row_name_id() -> egui::Id {
     egui::Id::unique("settings-row-name")
 }
