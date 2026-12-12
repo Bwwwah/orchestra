@@ -1977,6 +1977,7 @@ fn active_skills(
             agents,
             paths: vec![a.dir.clone()],
             fingerprint: scan.map(|r| r.fingerprint.clone()).unwrap_or_default(),
+            chosen: true,
         })
     });
     let theirs = installed
@@ -1988,6 +1989,7 @@ fn active_skills(
             agents: k.agents.clone(),
             paths: k.paths.clone(),
             fingerprint: String::new(),
+            chosen: k.origin == crate::skills::Origin::Installed,
         });
     let mut out: Vec<Active> = Vec::new();
     for mut skill in ours.chain(theirs) {
@@ -1996,6 +1998,7 @@ fn active_skills(
             Some(same) => {
                 same.agents.append(&mut skill.agents);
                 same.paths.append(&mut skill.paths);
+                same.chosen |= skill.chosen;
             }
             None => out.push(skill),
         }
@@ -2021,8 +2024,9 @@ fn active_names(skills: &[crate::skills::overlap::Active]) -> std::collections::
 
 /// The skills active together in a project: those of a same category, which may do the same
 /// work, then, once the AI compared them (`found`), the pairs it says get in each other's way.
-/// Nothing when no AI reads two of them. Gives whether « Comparer » was clicked (`busy`: a
-/// comparison runs, for this project or another).
+/// Between them, a warning when an AI reads too many (`overlap::crowded`). Nothing when no AI
+/// reads two of them. Gives whether « Comparer » was clicked (`busy`: a comparison runs, for
+/// this project or another).
 fn overlap_row(
     ui: &mut egui::Ui,
     skills: &[crate::skills::overlap::Active],
@@ -2084,6 +2088,21 @@ fn overlap_row(
         let text = RichText::new(text).size(super::style::SMALL).color(color);
         ui.add(egui::Label::new(text).wrap());
     };
+    let crowded: Vec<String> = overlap::crowded(skills)
+        .into_iter()
+        .map(|(a, n)| format!("{} {n}", a.label()))
+        .collect();
+    if !crowded.is_empty() {
+        line(
+            crate::trf!(
+                "Trop de skills actifs : {}. Au-delà de {}, une IA choisit moins bien lequel suivre : désactivez ceux qui ne servent pas à ce projet.",
+                "Too many active skills: {}. Beyond {}, an AI is worse at choosing which one to follow: switch off those this project doesn't need.",
+                crowded.join(", "),
+                overlap::CROWD
+            ),
+            super::style::ORANGE,
+        );
+    }
     match found {
         Some(Ok(list)) => {
             for c in list {
@@ -4344,12 +4363,14 @@ mod recommendation_tests {
         struct S {
             draw: bool,
             agents: [Agent; 2],
+            more: usize,
             found: Option<Result<Vec<Clash>, String>>,
             clicks: usize,
         }
         let state = S {
             draw: false,
             agents: [Agent::ClaudeCode, Agent::Codex],
+            more: 0,
             found: None,
             clicks: 0,
         };
@@ -4368,11 +4389,13 @@ mod recommendation_tests {
                         agents: vec![agent],
                         paths: vec![],
                         fingerprint: String::new(),
+                        chosen: true,
                     };
-                    let skills = [
+                    let mut skills = vec![
                         skill("tdd", s.agents[0]),
                         skill("webapp-testing", s.agents[1]),
                     ];
+                    skills.extend((0..s.more).map(|i| skill(&format!("s{i}"), s.agents[0])));
                     let found = s.found.as_ref();
                     s.clicks += overlap_row(ui, &skills, found, false, &t, &l) as usize;
                 },
@@ -4401,6 +4424,12 @@ mod recommendation_tests {
         h.run();
         h.get_by_label("Les deux testent.");
         assert!(h.query_by_label_contains("Tests : tdd").is_none());
+        h.state_mut().more = 4;
+        h.run();
+        assert!(h.query_by_label_contains("Claude Code 6").is_none());
+        h.state_mut().more = 5;
+        h.run();
+        h.get_by_label_contains("Claude Code 7");
     }
 }
 

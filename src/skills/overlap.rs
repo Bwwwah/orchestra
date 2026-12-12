@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 /// The instructions sent, all skills together: the question goes on a command line, which
 /// Windows cuts at 32,000 characters.
 const TEXT_BYTES: usize = 24_000;
+/// The most skills an AI reads in a project before the person is warned.
+pub const CROWD: usize = 6;
 /// The longest reason shown.
 const WHY_CHARS: usize = 200;
 
@@ -29,6 +31,8 @@ pub struct Active {
     pub paths: Vec<PathBuf>,
     /// The fingerprint of its files at its last scan; empty for a skill that isn't Orchestra's.
     pub fingerprint: String,
+    /// Put there by the person: not shipped with an AI, nor brought by their Claude account.
+    pub chosen: bool,
 }
 
 impl Active {
@@ -44,6 +48,18 @@ pub fn comparable(skills: &[Active]) -> bool {
         .iter()
         .enumerate()
         .any(|(i, s)| skills[i + 1..].iter().any(|o| s.meets(o)))
+}
+
+/// The AIs that read more than `CROWD` skills put there by the person, and how many each reads.
+pub fn crowded(skills: &[Active]) -> Vec<(Agent, usize)> {
+    Agent::ALL
+        .into_iter()
+        .map(|a| {
+            let read = skills.iter().filter(|s| s.chosen && s.agents.contains(&a));
+            (a, read.count())
+        })
+        .filter(|(_, n)| *n > CROWD)
+        .collect()
 }
 
 /// The skills that share a category and an AI with another one, by category. Not « Autres »:
@@ -231,6 +247,7 @@ mod tests {
             agents: agents.to_vec(),
             paths: Vec::new(),
             fingerprint: String::new(),
+            chosen: true,
         }
     }
 
@@ -259,6 +276,19 @@ mod tests {
         assert!(comparable(&skills));
         assert!(!comparable(&[skill("tdd", CLAUDE), skill("pdf", CODEX)]));
         assert!(!comparable(&skills[..1]));
+    }
+
+    #[test]
+    fn more_than_six_skills_of_the_person_for_one_ai_are_too_many() {
+        let mut skills: Vec<Active> = (0..CROWD).map(|i| skill(&i.to_string(), CLAUDE)).collect();
+        skills.push(skill("codex", CODEX));
+        skills.push(Active {
+            chosen: false,
+            ..skill("shipped", CLAUDE)
+        });
+        assert_eq!(crowded(&skills), [], "six for Claude Code, one for Codex");
+        skills.push(skill("both", &[Agent::ClaudeCode, Agent::Codex]));
+        assert_eq!(crowded(&skills), [(Agent::ClaudeCode, 7)]);
     }
 
     #[test]
