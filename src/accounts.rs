@@ -124,7 +124,12 @@ fn read(path: &Path) -> Result<Accounts, String> {
 
 /// The accounts added on this computer, the usual ones left out.
 pub fn list() -> Vec<Account> {
-    read(&file()).map(|a| a.accounts).unwrap_or_default()
+    try_list().unwrap_or_default()
+}
+
+/// `list`, or why it can't be read.
+pub fn try_list() -> Result<Vec<Account>, String> {
+    read(&file()).map(|a| a.accounts)
 }
 
 /// The account the AI works with in `project` (a page's id): the project's own choice, else
