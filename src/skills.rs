@@ -27,6 +27,8 @@ pub mod local;
 pub mod packs;
 pub mod preview;
 pub mod scan;
+#[allow(dead_code)] // read by the recommendations, to come
+pub mod signals;
 pub mod update;
 
 use std::collections::BTreeMap;
