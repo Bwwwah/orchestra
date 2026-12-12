@@ -10,6 +10,7 @@ use crate::templates::Template;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub(super) mod proto;
 mod tasks;
 pub(super) use tasks::select_task;
 use tasks::steps_card;

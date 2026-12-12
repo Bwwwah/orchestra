@@ -1368,6 +1368,13 @@ impl NotesApp {
         } else {
             (None, vec![], (None, vec![]), vec![])
         };
+        // PROTOTYPE (`ORCHESTRA_PROTO`): three ways to lay out this page, see proto.rs.
+        if project_page && projects::proto::on() {
+            if let Some(p) = self.ws.page(&cur) {
+                projects::proto::show(ui, p, &questions);
+            }
+            return;
+        }
         let mut answered: Option<(String, String)> = None;
         let who = self.comment_author(ui.ctx(), &cur);
         let focus = self.focus.take();
