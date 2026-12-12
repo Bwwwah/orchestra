@@ -311,6 +311,18 @@ fn bar_button(
     resp
 }
 
+/// The dot on the « Conversation » button: blue while the AI answers (unless the conversation,
+/// which says it, is `on` screen), else red while an answer hasn't been read.
+fn conversation_dot(on: bool, busy: bool, unread: bool) -> Option<Color32> {
+    if busy && !on {
+        Some(super::style::BLUE)
+    } else if unread {
+        Some(super::style::RED)
+    } else {
+        None
+    }
+}
+
 /// The name of a view that isn't a page, for the open tab's title.
 fn view_label(v: View) -> Option<&'static str> {
     match v {
@@ -1536,17 +1548,13 @@ impl NotesApp {
                     if btn.clicked() {
                         self.side_open = !on;
                     }
-                    // A small red dot while an AI answer hasn't been read yet.
-                    if self.ws.project_of(cur).is_some_and(|p| self.talks.has_unread(&p.id)) {
-                        let c = btn.rect.right_top() + egui::vec2(-6.0, 6.0);
-                        ui.painter().circle_filled(c, 4.0, egui::Color32::from_rgb(229, 62, 62));
-                    }
                 }
                 // The project's conversation with the AI, in full page, from any of its pages.
                 if let Some(pid) = self.ws.project_of(cur).map(|p| p.id.clone()) {
                     let on = self.shows_conversation(cur);
                     let busy = self.ai.asking(&pid).is_some();
-                    let resp = bar_button(ui, Icon::Sparkle, crate::tr!("Conversation", "Conversation"), narrow, on, &t)
+                    let unread = self.talks.has_unread(&pid);
+                    let mut resp = bar_button(ui, Icon::Sparkle, crate::tr!("Conversation", "Conversation"), narrow, on, &t)
                         .on_hover_text(if on {
                             crate::tr!("Revenir à la page du projet", "Back to the project's page")
                         } else if busy {
@@ -1554,9 +1562,16 @@ impl NotesApp {
                         } else {
                             crate::tr!("Parler du projet avec l'IA, en pleine page", "Talk about the project with the AI, in full page")
                         });
-                    if busy && !on {
+                    if unread {
+                        // Only the panel's former conversation knows unread answers: say where.
+                        resp = resp.on_hover_text(crate::tr!(
+                            "Réponse de l'IA pas encore lue : « Dans le volet », puis « Conversation précédente du volet »",
+                            "AI answer not read yet: “In the panel”, then “The panel's former conversation”"
+                        ));
+                    }
+                    if let Some(color) = conversation_dot(on, busy, unread) {
                         let c = resp.rect.right_top() + egui::vec2(-6.0, 6.0);
-                        ui.painter().circle_filled(c, 3.5, super::style::BLUE);
+                        ui.painter().circle_filled(c, 3.5, color);
                     }
                     if resp.clicked() {
                         if on {
@@ -2301,6 +2316,19 @@ mod bar_tests {
             h.get_by_label("Conversation").accesskit_node().toggled(),
             Some(egui::accesskit::Toggled::True)
         );
+    }
+
+    /// Blue while the AI answers, red once an answer waits to be read, nothing otherwise.
+    #[test]
+    fn the_conversation_dot_is_blue_then_red() {
+        use crate::app::style::{BLUE, RED};
+        assert_eq!(conversation_dot(false, false, false), None);
+        assert_eq!(conversation_dot(false, true, false), Some(BLUE));
+        assert_eq!(conversation_dot(false, true, true), Some(BLUE));
+        assert_eq!(conversation_dot(false, false, true), Some(RED));
+        // In full page the thread says the AI is answering; what is unread is elsewhere.
+        assert_eq!(conversation_dot(true, true, false), None);
+        assert_eq!(conversation_dot(true, false, true), Some(RED));
     }
 
     /// The names of the page bar never take more than the room left by the buttons.
