@@ -89,7 +89,8 @@ pub(super) fn section_title(
 ) {
     ui.horizontal(|ui| {
         ui.set_min_height(24.0);
-        ui.label(RichText::new(title).font(semibold(13.5)).color(t.text));
+        let name = ui.label(RichText::new(title).font(semibold(13.5)).color(t.text));
+        crate::app::note_first_line(ui, name.rect.center().y);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), end);
     });
     ui.add_space(4.0);

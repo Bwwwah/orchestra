@@ -943,11 +943,12 @@ pub(super) fn smooth(
 pub(super) fn card_title(ui: &mut egui::Ui, title: &str, extra: &str, t: &Tone) {
     // A plain title: colour is kept for meaning (running, waiting, error), not decoration.
     ui.horizontal(|ui| {
-        ui.label(
+        let name = ui.label(
             RichText::new(title)
                 .font(semibold(super::style::SMALL))
                 .color(t.secondary),
         );
+        super::note_first_line(ui, name.rect.center().y);
         if !extra.is_empty() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
@@ -4889,6 +4890,71 @@ mod new_step_field_tests {
         assert!(h.query_by_role_and_label(Role::Tab, "Tâches").is_none());
         h.get_by_role_and_label(Role::Label, "Tâches");
         h.get_by_label("Relire");
+    }
+
+    /// On hover, the « + » and the handle of every live block are centred on its title, and
+    /// the handle is taken where it is drawn.
+    #[test]
+    fn the_handle_of_a_live_block_lines_up_with_its_title() {
+        use crate::model::{Block, LiveKind};
+        use egui::accesskit::Role;
+        let kind_id = || egui::Id::unique("kind-drawn");
+        let mut h = harness(|ui, cx| {
+            let kind_id = egui::Id::unique("kind-drawn");
+            let Some(kind) = ui.data(|d| d.get_temp::<LiveKind>(kind_id)) else {
+                return;
+            };
+            cx.tabs = false;
+            let mut page = crate::model::Page::new("Projet", None);
+            page.id = "p1".into();
+            let mut block = Block::new_live(kind);
+            block.id = format!("{kind:?}");
+            page.blocks = vec![block];
+            let mut new_col = (String::new(), crate::model::ColumnKind::Text);
+            super::super::blocks_view(
+                ui,
+                &mut page,
+                &Default::default(),
+                &Default::default(),
+                None,
+                &mut new_col,
+                &mut vec![],
+                Some(&mut |ui: &mut egui::Ui, k: LiveKind| live_card(ui, cx, k)),
+                &[],
+                &[],
+            );
+        });
+        for kind in LiveKind::ALL {
+            let title = match kind {
+                LiveKind::Goal => "Objectif",
+                LiveKind::Summary => "État des lieux",
+                LiveKind::Steps => "Tâches",
+                LiveKind::Activity => "Sessions",
+                LiveKind::Versions => "Versions",
+                LiveKind::Watch => "Veille · CVE",
+                LiveKind::Pages => "Pages",
+                LiveKind::Members => "Membres",
+                LiveKind::Review => "Regard extérieur",
+                LiveKind::Lessons => "Leçons",
+            };
+            h.event(egui::Event::PointerGone);
+            h.ctx.data_mut(|d| d.insert_temp(kind_id(), kind));
+            h.run_steps(4);
+            let name = h.get_by_role_and_label(Role::Label, title).rect();
+            // The handle: 18 points wide, 2 before the block's text.
+            let handle = egui::pos2(name.left() - 2.0 - 9.0, name.center().y);
+            let grabs = |h: &mut Harness<S>, dy: f32| {
+                h.hover_at(handle + egui::vec2(0.0, dy));
+                h.run_steps(3);
+                h.output().platform_output.cursor_icon == egui::CursorIcon::Grab
+            };
+            assert!(grabs(&mut h, 0.0), "{kind:?}");
+            let drawn = super::super::handle_middle(h.output()).expect("the handle shows");
+            assert!((drawn - handle.y).abs() < 0.5, "{kind:?}: {drawn} for {}", handle.y);
+            assert!(grabs(&mut h, 10.0) && grabs(&mut h, -10.0), "{kind:?}");
+            // (egui also takes a click a few points beside a control.)
+            assert!(!grabs(&mut h, 19.0) && !grabs(&mut h, -19.0), "{kind:?}");
+        }
     }
 
     /// The state of play shown in a live block of the page: drawn there, with its text, and

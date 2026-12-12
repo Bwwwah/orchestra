@@ -273,11 +273,12 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         // tasks. How many are done is said by the bars at the top of the page.
         ui.horizontal(|ui| {
             ui.set_min_height(26.0);
-            ui.label(
+            let name = ui.label(
                 RichText::new(crate::tr!("Tâches", "Tasks"))
                     .font(semibold(crate::app::style::HEADING))
                     .color(t.text),
             );
+            crate::app::note_first_line(ui, name.rect.center().y);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if !ro {

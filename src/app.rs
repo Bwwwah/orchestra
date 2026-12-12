@@ -2750,18 +2750,41 @@ pub fn tone(dark: bool) -> Tone {
     }
 }
 
+/// Where the block being drawn has the middle of its first line (`note_first_line`).
+fn first_line_key() -> egui::Id {
+    egui::Id::unique("block-first-line")
+}
+
+/// Says where the middle of a block's first line is (its title, its first cell…): the block's
+/// "+" and handle line up with it. The first one said counts.
+fn note_first_line(ui: &egui::Ui, y: f32) {
+    ui.data_mut(|d| *d.get_temp_mut_or_insert_with(first_line_key(), || y));
+}
+
+/// How far the middle of a block's first line is under its top, as last drawn (an `f32`):
+/// what shows on hover beside the block is centred there.
+fn middle_key(block: &str) -> egui::Id {
+    egui::Id::unique(("block", block)).with("middle")
+}
+
 /// The two controls left of a block, shown on hover: "+" (add a block below) and the
-/// six-dot handle (drag to move, click for the block menu).
+/// six-dot handle (drag to move, click for the block menu). `middle`: how far under the
+/// block's top they are centred; the room they take in the row doesn't depend on it.
 fn block_gutter(
     ui: &mut egui::Ui,
     visible: bool,
     t: &Tone,
     line: f32,
+    middle: f32,
 ) -> (egui::Response, egui::Response) {
-    let size = egui::vec2(22.0, line);
-    let (r_plus, plus) = ui.allocate_exact_size(size, egui::Sense::click());
-    let (r_handle, handle) =
-        ui.allocate_exact_size(egui::vec2(18.0, line), egui::Sense::click_and_drag());
+    let down = egui::vec2(0.0, middle - line / 2.0);
+    let mut control = |width: f32, sense: egui::Sense| {
+        let (id, rect) = ui.allocate_space(egui::vec2(width, line));
+        let rect = rect.translate(down);
+        (rect, ui.interact(rect, id, sense))
+    };
+    let (r_plus, plus) = control(22.0, egui::Sense::click());
+    let (r_handle, handle) = control(18.0, egui::Sense::click_and_drag());
     if visible {
         let p = ui.painter();
         for (r, resp) in [(r_plus, &plus), (r_handle, &handle)] {
@@ -2792,6 +2815,21 @@ fn block_gutter(
         "Drag to move\nClick to open the menu"
     ));
     (plus, handle)
+}
+
+/// The height at which a block's handle is drawn: the middle of its six dots.
+#[cfg(test)]
+fn handle_middle(out: &egui::FullOutput) -> Option<f32> {
+    fn dots(s: &egui::Shape, ys: &mut Vec<f32>) {
+        match s {
+            egui::Shape::Circle(c) if c.radius == 1.5 => ys.push(c.center.y),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| dots(s, ys)),
+            _ => {}
+        }
+    }
+    let mut ys = vec![];
+    out.shapes.iter().for_each(|c| dots(&c.shape, &mut ys));
+    (ys.len() == 6).then(|| ys.iter().sum::<f32>() / 6.0)
 }
 
 /// Notion-style check box: rounded square, blue with a white tick when done.
@@ -2927,11 +2965,14 @@ fn blocks_view(
             ui.add_space(above);
         }
         let line = block_line_height(b.kind);
+        let middle_key = middle_key(&b.id);
+        let middle: f32 = ui.data(|d| d.get_temp(middle_key)).unwrap_or(line / 2.0);
+        ui.data_mut(|d| d.remove::<f32>(first_line_key()));
         let row = ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_space(b.indent as f32 * 26.0);
-            let (plus, handle) =
-                block_gutter(ui, (hovered && dragging.is_none()) || is_dragged, &t, line);
+            let shown = (hovered && dragging.is_none()) || is_dragged;
+            let (plus, handle) = block_gutter(ui, shown, &t, line, middle);
             if plus.clicked() {
                 let nb = Block::new(BlockKind::Paragraph, "/");
                 new_focus = Some((nb.id.clone(), Some(1)));
@@ -3045,7 +3086,7 @@ fn blocks_view(
                                 .show(ui, |ui| {
                                     for (row_index, row) in b.table.iter_mut().enumerate() {
                                         for cell in row {
-                                            ui.add(
+                                            let r = ui.add(
                                                 egui::TextEdit::singleline(cell)
                                                     .font(if row_index == 0 {
                                                         semibold(14.0)
@@ -3054,6 +3095,7 @@ fn blocks_view(
                                                     })
                                                     .desired_width(cell_width),
                                             );
+                                            note_first_line(ui, r.rect.center().y);
                                         }
                                         ui.end_row();
                                     }
@@ -3088,6 +3130,7 @@ fn blocks_view(
                             .sense(egui::Sense::click()),
                     );
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    note_first_line(ui, resp.rect.center().y);
                     if resp.hovered() {
                         ui.painter()
                             .rect_filled(resp.rect.expand(2.0), 3.0, t.hover);
@@ -3328,6 +3371,7 @@ fn blocks_view(
                 }
                 _ => te.show(ui),
             };
+            note_first_line(ui, out.galley_pos.y + line / 2.0);
             if slash_open {
                 let r = egui::Rect::from_min_size(out.galley_pos, out.galley.size())
                     .expand2(egui::vec2(5.0, 2.0));
@@ -3472,7 +3516,14 @@ fn blocks_view(
             ui.painter()
                 .rect_filled(rect, 3.0, ui.visuals().panel_fill.gamma_multiply(0.6));
         }
-        ui.data_mut(|d| d.insert_temp(row_key, rect));
+        ui.data_mut(|d| {
+            d.insert_temp(row_key, rect);
+            let middle = match d.remove_temp::<f32>(first_line_key()) {
+                Some(y) => y - rect.top(),
+                None => line / 2.0,
+            };
+            d.insert_temp(middle_key, middle);
+        });
         rows.push(rect);
         let b = &mut page.blocks[i];
         // Toggle content.
@@ -3872,7 +3923,8 @@ fn live_block(ui: &mut egui::Ui, b: &Block, note: Option<&str>, t: &Tone) {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
                 icons::paint(ui.painter(), r, icons::Icon::Sparkle, t.secondary);
-                ui.label(RichText::new(title).font(semibold(14.0)).color(t.text));
+                let name = ui.label(RichText::new(title).font(semibold(14.0)).color(t.text));
+                note_first_line(ui, name.rect.center().y);
             });
             if let Some(note) = note {
                 ui.add(egui::Label::new(RichText::new(note).size(12.5).color(t.secondary)).wrap());
@@ -4715,6 +4767,59 @@ mod tests {
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.run_steps(2);
         assert_eq!(copied(&mut h), ["Alpha\n\nBeta\n\nGamma"]);
+    }
+
+    /// On hover, the handle is centred on the first line of its block, whatever blank space
+    /// or frame the block has above it: text stays as it was, code, callouts, tables,
+    /// databases and a live block without its content follow theirs.
+    #[test]
+    fn the_handle_lines_up_with_the_first_line_of_its_block() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = harness();
+        setup_fonts(&h.ctx);
+        // The callout's emoji comes from the system's fonts, which the tests don't load.
+        h.ctx
+            .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+        h.run_steps(1);
+        let mut table = Block::new_table();
+        table.table[0][0] = "Premier".into();
+        let mut db = Block::new(BlockKind::Database, "");
+        db.database = Some(Database::new_default());
+        for (block, first, line) in [
+            (Block::new(BlockKind::Paragraph, "Premier"), "Premier", Some(24.0)),
+            (Block::new(BlockKind::Heading1, "Premier"), "Premier", Some(39.0)),
+            (Block::new(BlockKind::Bullet, "Premier"), "Premier", Some(24.0)),
+            (Block::new(BlockKind::Code, "Premier\nSecond"), "Premier", Some(21.0)),
+            (Block::new(BlockKind::Callout, "Premier"), "Premier", Some(24.0)),
+            (table, "Premier", None),
+            (db, "▦  Tableau", None),
+            (Block::new_live(LiveKind::Watch), LiveKind::Watch.label(), None),
+        ] {
+            let (kind, id) = (block.kind, block.id.clone());
+            h.state_mut().blocks = vec![block];
+            h.run_steps(3);
+            let row = row_rect(&h, &id);
+            h.hover_at(row.center());
+            h.run_steps(3);
+            let shown = h
+                .query_all_by(|n| {
+                    n.value().is_some_and(|v| v.starts_with(first))
+                        || n.label().is_some_and(|l| l == first)
+                })
+                .next()
+                .unwrap_or_else(|| panic!("{kind:?}: its first line"))
+                .rect();
+            // A text field is as tall as its lines: the middle of the first one.
+            let want = line.map_or(shown.center().y, |l| shown.top() + l / 2.0);
+            let got = handle_middle(h.output()).unwrap_or_else(|| panic!("{kind:?}: no handle"));
+            assert!((got - want).abs() < 1.0, "{kind:?}: {got} for {want}");
+            if matches!(kind, BlockKind::Paragraph | BlockKind::Heading1 | BlockKind::Bullet) {
+                let line = block_line_height(kind);
+                assert!((got - row.top() - line / 2.0).abs() < 0.5, "{kind:?}: it moved");
+            }
+            h.event(egui::Event::PointerGone);
+            h.run_steps(2);
+        }
     }
 
     #[test]

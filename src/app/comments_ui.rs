@@ -487,6 +487,17 @@ pub(super) fn show(
     let mut ops = vec![];
     // Right of the column, but never off screen.
     let bubble_x = (column.max + 4.0).min(ui.clip_rect().right() - 38.0);
+    // A bubble, 22 high, is centred on its block's first line, as the block's handle is.
+    // Over the text for want of room beside it, it stays at the block's top: on a section's
+    // title, it would hide the buttons at its right end.
+    let beside = bubble_x >= column.max;
+    let bubble_at = |block: &str, row: egui::Rect| {
+        let middle: f32 = ctx
+            .data(|d| d.get_temp(super::middle_key(block)))
+            .filter(|_| beside)
+            .unwrap_or(12.0);
+        egui::pos2(bubble_x, row.top() + middle - 11.0)
+    };
 
     if margin {
         let x = column.max + GAP;
@@ -513,7 +524,7 @@ pub(super) fn show(
         let mut open: Option<String> = ctx.data(|d| d.get_temp(key));
         for spot in &spots {
             let count = spot.threads.iter().map(|th| 1 + th.1.len()).sum();
-            let at = egui::pos2(bubble_x, spot.row.top() + 1.0);
+            let at = bubble_at(&spot.block, spot.row);
             let id = egui::Id::unique(("comment-bubble", &page.id, &spot.block));
             let tip = crate::tr!("Voir les commentaires", "See the comments");
             let clicked = bubble(ui, at, id, count, t, tip).clicked();
@@ -572,7 +583,7 @@ pub(super) fn show(
             .find(|(_, r)| p.y >= r.top() - 1.0 && p.y <= r.bottom() + 1.0)
         && (margin || !spots.iter().any(|s| &s.block == block))
     {
-        let at = egui::pos2(bubble_x, row.top() + 1.0);
+        let at = bubble_at(block, *row);
         let id = egui::Id::unique(("comment-add", &page.id));
         let tip = crate::tr!("Commenter (⌘⇧M)", "Comment (⌘⇧M)");
         if bubble(ui, at, id, 0, t, tip).clicked() {
@@ -788,6 +799,28 @@ mod tests {
         h.get_by_label("✓ Résoudre").click();
         h.run_steps(3);
         assert!(h.state().page.threads()[0].first.resolved);
+    }
+
+    /// The bubble shown on hover is centred on the block's first line, as its handle is;
+    /// without room beside the text, it stays at the block's top, off what is on that line.
+    #[test]
+    fn the_hover_bubble_lines_up_with_the_first_line_unless_it_is_over_the_text() {
+        let mut p = page();
+        p.blocks[0].kind = crate::model::BlockKind::Code;
+        let block = p.blocks[0].id.clone();
+        let mut h = harness(p, false, true);
+        // The code's first line: 20 points of blank space, then half of its 21.
+        for (width, middle) in [(900.0, 30.5), (480.0, 12.0)] {
+            h.set_size(egui::vec2(width, 600.0));
+            h.run_steps(2);
+            let rows = rows(&h.ctx, &h.state().page);
+            let row = rows.iter().find(|r| r.0 == block).unwrap().1;
+            h.hover_at(egui::pos2(row.left() + 100.0, row.center().y));
+            h.run_steps(3);
+            let bubble = h.get_by_label("Commenter (⌘⇧M)").rect();
+            let got = bubble.center().y - row.top();
+            assert!((got - middle).abs() < 1.0, "{width}: {got} for {middle}");
+        }
     }
 
     #[test]
