@@ -140,6 +140,15 @@ impl Chats {
         self.chats.iter().find(|c| c.id == id)
     }
 
+    /// Whether the command `cmd` reopens one of these conversations in a terminal, with the
+    /// options of the space's AI or without.
+    pub fn reopened_by(&self, cmd: &str) -> bool {
+        self.chats
+            .iter()
+            .filter_map(|c| c.resume.as_ref())
+            .any(|r| cmd.split_whitespace().any(|word| word == r.session))
+    }
+
     /// Write project `project`'s thread `a` in its conversation (`a.chat`), or in a new one
     /// when it has none yet; the conversation's id. A project keeps its `KEEP` latest.
     pub fn record(&mut self, project: &str, a: &QuickAnswer, now: u64) -> String {
@@ -296,6 +305,18 @@ mod tests {
         let id = p1[0].id.clone();
         c.remove(&id);
         assert!(c.get(&id).is_none());
+    }
+
+    #[test]
+    fn only_the_commands_of_these_conversations_are_recognised() {
+        let mut c = Chats::default();
+        assert!(!c.reopened_by("claude --resume s1"));
+        c.record("p1", &answer("q", "r", vec![], ""), 1);
+        assert!(c.reopened_by("claude --resume s1"));
+        assert!(c.reopened_by("claude --model opus --resume s1"));
+        for other in ["claude", "claude --resume s10", "codex resume s2", ""] {
+            assert!(!c.reopened_by(other), "{other:?}");
+        }
     }
 
     #[test]

@@ -13,6 +13,7 @@
 //! `openai` for a model behind an OpenAI-compatible address.
 
 mod brief;
+pub mod handover;
 pub mod openai;
 pub mod provider;
 pub mod talk;
@@ -1773,6 +1774,7 @@ pub fn ask_followup(
             "The AI of this conversation is no longer installed."
         ))?;
     let text: String = reply.trim().chars().take(QUESTION_MAX).collect();
+    let text = handover::app_reply(tool, &text);
     let request = Request {
         model,
         ..followup_request(&resume.cwd, &resume.session, &text)

@@ -202,8 +202,13 @@ impl NotesApp {
             }
             _ => r.cmd.clone(),
         };
+        // Only what runs holds the rule on the steps: the terminal remembers the plain command.
+        let told = match cmd.as_deref() {
+            Some(c) if self.chats().reopened_by(c) => Some(crate::sync::handover::in_terminal(c)),
+            _ => cmd.clone(),
+        };
         // One that can't be used stops here: never on another account in its place.
-        let ready = account.and_then(|a| Ok((on_account(cmd.clone(), a.as_ref())?, a)));
+        let ready = account.and_then(|a| Ok((on_account(told, a.as_ref())?, a)));
         let ((run, key, session), account) = match ready {
             Ok(x) => x,
             Err(why) => {
@@ -270,8 +275,14 @@ impl NotesApp {
                 }
                 _ => Ok(None),
             };
+            let told = match cmd {
+                Some(c) if self.chats().reopened_by(&c) => {
+                    Some(crate::sync::handover::in_terminal_again(&c))
+                }
+                c => c,
+            };
             let (run, envs, session) = account
-                .and_then(|a| on_account(cmd, a.as_ref()))
+                .and_then(|a| on_account(told, a.as_ref()))
                 .unwrap_or_default();
             let repaint = move || c2.request_repaint();
             if let Ok(mut t) = Term::spawn_env(
