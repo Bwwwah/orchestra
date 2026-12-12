@@ -164,6 +164,63 @@ partagé, et sont supprimées quand la session sort de l'historique.
 - En mode autonome, l'IA travaille dans une copie du dépôt et ne pousse jamais (voir
   [mode-autonome.md](mode-autonome.md)).
 
+## Plusieurs comptes par IA
+
+En plus du compte habituel (celui que l'IA utilise sans Orchestra, jamais touché), un compte
+ajouté a son propre dossier de configuration, dans `accounts/` du dossier des données
+(`src/accounts.rs`) : connexion, réglages et sessions y restent à part. La liste est dans
+`accounts.json`, propre à l'ordinateur, sans mot de passe ni jeton.
+
+| IA | Variable | Connexion du compte ajouté |
+|---|---|---|
+| Claude Code | `CLAUDE_CONFIG_DIR` | gérée par Claude Code pour ce dossier (sur Mac : une entrée du trousseau par dossier) |
+| Codex | `CODEX_HOME` | `auth.json` de ce dossier |
+| Mistral Vibe | `VIBE_HOME` | clé gardée par Orchestra (trousseau), donnée dans l'environnement |
+| GitHub Copilot CLI, Antigravity | aucune | un seul compte |
+
+Vibe range sa clé dans le trousseau sous un nom fixe, quel que soit son dossier : deux dossiers
+partageraient la même connexion, d'où la clé gardée par Orchestra.
+
+Sur Mac, Claude Code (vérifié avec la version 2.1.346) cherche la connexion du compte habituel
+dans le trousseau sous « Claude Code-credentials », et celle d'un dossier donné par
+`CLAUDE_CONFIG_DIR` sous « Claude Code-credentials-xxxxxxxx », où xxxxxxxx est le début du
+SHA-256 du chemin. Deux dossiers ont donc deux connexions, et se déconnecter de l'un ne touche
+pas l'autre. Le nom suit le texte exact du chemin : une barre finale en plus, ou `~/.claude`
+donné par la variable, désigne une autre connexion. Orchestra donne donc toujours le chemin
+enregistré, et aucune variable pour le compte habituel. Après une mise à jour de Claude Code,
+`cargo test -- --ignored claude_code_keeps_one_sign_in_per_folder` le vérifie à nouveau, avec
+de fausses connexions et sans toucher au trousseau.
+
+Chaque IA a un compte par défaut (Paramètres › IA, sous ses comptes ; l'habituel au départ), et
+chaque projet peut en choisir un autre dans le menu « … » de sa page : « Compte Claude Code : … ».
+Ces choix sont aussi dans `accounts.json` (`chosen` et `projects`), donc propres à l'ordinateur :
+ils ne partent pas avec un projet partagé. Les suivent : les sessions autonomes, les questions
+sans fenêtre et les IA ouvertes dans le terminal intégré. Le projet d'une question, d'une
+relecture ou d'un terminal se trouve par son dossier, ou par la copie de travail d'une session
+(`accounts::project_of`) ; hors d'un projet, c'est le compte par défaut. Deux exceptions :
+
+- une conversation reprise reste sur le compte qui la contient, même si le choix a changé depuis ;
+- un terminal simple (« Terminal », sans IA) garde le compte habituel.
+
+Si le compte choisi n'est plus utilisable (dossier disparu, clé Vibe absente), le travail
+s'arrête avec la raison ; Orchestra ne se rabat jamais sur un autre compte. Quand l'espace
+fournit sa propre IA, c'est elle qui sert et le choix n'est pas proposé. Les connexions de ces dossiers sont interdites de
+lecture aux sessions autonomes prudentes. Quand le dossier des données change, les dossiers des
+comptes restent où ils sont : la connexion de Claude Code est liée à leur chemin.
+
+Un compte s'ajoute dans Paramètres › IA, sous son IA : « Ajouter un compte », un nom, puis la
+connexion (`src/app/accounts_ui.rs`). Pour Claude Code et Codex, `claude auth login` ou
+`codex login` est lancé dans le terminal intégré, avec la variable du tableau donnée après le
+profil du shell : si celui-ci nomme un autre dossier, la connexion d'un autre compte serait
+remplacée. Pour Mistral Vibe, la clé se colle sous le nom du compte. Orchestra affiche
+ensuite l'adresse et l'abonnement que donne Claude Code, ou seulement « connecté » pour les
+deux autres : le contenu de `auth.json` n'est pas lu.
+
+À ce stade, un compte ne peut être ni renommé ni retiré, et la consommation affichée, comme les
+plafonds des sessions, reste celle du compte habituel. Un compte ajouté part d'un dossier vide :
+le serveur MCP d'Orchestra n'y est pas branché, sauf pour les sessions autonomes, qui
+l'apportent elles-mêmes.
+
 ## GitHub Copilot CLI
 
 Copilot travaille seul comme Mistral Vibe : un tour par consigne, en mode sans tête

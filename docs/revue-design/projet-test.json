@@ -1,0 +1,74 @@
+{
+  "pages": [
+    {
+      "id": "e2c6612da49e",
+      "title": "Suivi des dépenses",
+      "icon": "🚀",
+      "parent": null,
+      "blocks": [
+        { "id": "81483b4653ba", "kind": "paragraph", "text": "", "checked": false, "extra": "", "indent": 0, "updated": 1796900000000 }
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1796500984058,
+      "updated": 1796900000000,
+      "project": {
+        "folder": "/Users/exemple/Code/suivi-depenses",
+        "status": "active",
+        "summary": "### Fait\n- L'import des relevés bancaires marche pour trois banques, avec un test par banque.\n- L'écran de la liste est en place, trié par date et filtrable par catégorie.\n- Les catégories se corrigent à la main et la correction est retenue pour la suite.\n\n### En cours\n- Le graphique des dépenses par mois : le calcul est fait, l'affichage reste à relier.\n- La reprise d'un import interrompu au milieu du fichier.\n\n### Bloquants\n- Aucun relevé réel de la quatrième banque : il faut un fichier d'exemple.\n- Le choix du format d'export attend une réponse.",
+        "summary_updated": 1796990000000,
+        "summary_by": "claude-code",
+        "steps": [
+          { "id": "s01", "title": "Base : créer le schéma des dépenses", "status": "done", "source": "claude-code", "created": 1796500984062, "updated": 1796500984073 },
+          { "id": "s02", "title": "Import : lire les relevés de trois banques", "status": "done", "source": "claude-code", "created": 1796500984062, "updated": 1796600984073 },
+          { "id": "s03", "title": "Interface : afficher la liste des dépenses", "status": "done", "source": "claude-code", "created": 1796500984062, "updated": 1796700984073 },
+          { "id": "s04", "title": "Interface : afficher le graphique des dépenses par mois avec la moyenne des douze derniers mois", "status": "doing", "source": "claude-code", "created": 1796500984064, "updated": 1796990000000, "priority": "high", "due": "2026-12-31", "description": "Barres par mois, moyenne en trait." },
+          { "id": "s05", "title": "Interface : choisir la période affichée", "status": "todo", "source": "claude-code", "created": 1796500984066, "updated": 1796500984066 },
+          { "id": "s06", "title": "Interface : adapter la liste aux petites fenêtres", "status": "todo", "source": "claude-code", "created": 1796500984066, "updated": 1796500984066 },
+          { "id": "s07", "title": "Import : reprendre un import interrompu au milieu du fichier", "status": "todo", "source": "claude-code", "created": 1796500984066, "updated": 1796500984066, "priority": "high" },
+          { "id": "s08", "title": "Import : repérer les doublons entre deux relevés", "status": "todo", "source": "codex", "created": 1796500984066, "updated": 1796500984066 },
+          { "id": "s09", "title": "Export : écrire le fichier pour le comptable", "status": "todo", "source": "claude-code", "created": 1796500984066, "updated": 1796500984066 },
+          { "id": "s10", "title": "Tests : couvrir la correction des catégories", "status": "todo", "source": "codex", "created": 1796500984066, "updated": 1796500984066 },
+          { "id": "s11", "title": "Docs : écrire le guide de premier lancement", "status": "todo", "source": "codex", "created": 1796500984069, "updated": 1796500984087, "priority": "low" }
+        ],
+        "sessions": [
+          { "tool": "claude-code", "id": "sess-a", "title": "Relier le graphique au calcul des dépenses par mois", "location": "/Users/exemple/Code/suivi-depenses", "started": 1796985000000, "last_activity": 1796990000000 },
+          { "tool": "codex", "id": "sess-b", "title": "Tests de l'import des relevés", "location": "/Users/exemple/Code/suivi-depenses", "started": 1796800000000, "last_activity": 1796805000000 },
+          { "tool": "claude-code", "id": "sess-c", "title": "Première version de la liste", "location": "/Users/exemple/Code/suivi-depenses", "started": 1796700000000, "last_activity": 1796705000000 }
+        ],
+        "last_activity": 1796990000000,
+        "read_only": false,
+        "shared": false,
+        "commit_to_main": false,
+        "decisions": [
+          { "id": "d1", "text": "SQLite plutôt qu'un serveur : rien à installer.", "author": "exemple", "ai": "claude-code", "at": 1796500984094 },
+          { "id": "d2", "text": "Une catégorie corrigée à la main l'emporte toujours sur la règle automatique.", "author": "exemple", "ai": "claude-code", "at": 1796700984094 }
+        ]
+      }
+    }
+  ],
+  "deleted": {},
+  "settings": {
+    "dark": true,
+    "workspace_name": "Mon espace",
+    "open_tabs": ["e2c6612da49e"],
+    "active_tab": 0,
+    "zoom": 1.1,
+    "sidebar_hidden": false,
+    "theme": "",
+    "hide_connect_card": true,
+    "tutorial_seen": true,
+    "no_auto_mcp": true,
+    "no_update_check": true,
+    "language": "fr"
+  },
+  "order_version": 0,
+  "inbox": [
+    { "id": "q1", "at": 1796990000000, "kind": "question", "project": "e2c6612da49e", "title": "Question sur Suivi des dépenses", "text": "Quel format pour l'export du comptable : CSV, ou un classeur avec une feuille par mois ?", "read": false },
+    { "id": "q2", "at": 1796900000000, "kind": "question", "project": "e2c6612da49e", "title": "Question sur Suivi des dépenses", "text": "Faut-il garder les dépenses supprimées dans une corbeille pendant trente jours ?", "read": false }
+  ],
+  "runs": [],
+  "step_results": []
+}

@@ -930,6 +930,9 @@ pub struct SavedTerm {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmd: Option<String>,
+    /// The added account `cmd` runs on (`accounts::Account::id`); empty: the usual one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
 }
 
 /// Values read from the original Notion 7.44.0 desktop code (app.asar, .webpack/main/index.js;
@@ -1167,6 +1170,9 @@ pub struct RunRecord {
     pub project: String,
     pub title: String,
     pub tool: String,
+    /// The account it worked on (`accounts::Account::id`); empty: the AI's usual one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
     /// The repository of the project, the copy (git worktree) and its branch.
     pub root: String,
     pub worktree: String,

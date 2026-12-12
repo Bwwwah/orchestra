@@ -62,6 +62,34 @@ impl Account {
     }
 }
 
+/// Who an added account (`accounts`) is, next to its own name: « ada@exemple.fr · Max ».
+pub fn who(a: &Account) -> String {
+    let Account::SignedIn {
+        method,
+        email,
+        plan,
+    } = a
+    else {
+        return crate::tr!("pas connecté", "not signed in").into();
+    };
+    if method.as_deref().is_some_and(|m| m != "claude.ai") {
+        return crate::tr!(
+            "connecté sans compte Claude",
+            "signed in without a Claude account"
+        )
+        .into();
+    }
+    let known: Vec<String> = email
+        .clone()
+        .into_iter()
+        .chain(plan.as_deref().map(capitalized))
+        .collect();
+    if known.is_empty() {
+        return crate::tr!("connecté", "signed in").into();
+    }
+    known.join(" · ")
+}
+
 fn capitalized(s: &str) -> String {
     let mut c = s.chars();
     c.next()
@@ -91,12 +119,13 @@ pub fn parse_status(output: &str) -> Option<Account> {
 }
 
 /// Ask this Claude Code which account it is signed in with (starts it: call it off the UI
-/// thread). None when it can't tell (too old, broken, too slow).
-pub fn read(bin: &Path, path: &str) -> Option<Account> {
-    read_within(bin, path, STATUS_LIMIT)
+/// thread). None when it can't tell (too old, broken, too slow). `home`: the configuration
+/// folder of an added account (`accounts`); None: the usual account.
+pub fn read(bin: &Path, path: &str, home: Option<&Path>) -> Option<Account> {
+    read_within(bin, path, home, STATUS_LIMIT)
 }
 
-fn read_within(bin: &Path, path: &str, limit: Duration) -> Option<Account> {
+fn read_within(bin: &Path, path: &str, home: Option<&Path>, limit: Duration) -> Option<Account> {
     let mut cmd = crate::proc::command(bin);
     cmd.args(["auth", "status"])
         .env("PATH", path)
@@ -110,8 +139,11 @@ fn read_within(bin: &Path, path: &str, limit: Duration) -> Option<Account> {
     {
         cmd.env_remove(k);
     }
-    if let Some(home) = dirs::home_dir() {
-        cmd.current_dir(home);
+    if let Some(home) = home {
+        cmd.env("CLAUDE_CONFIG_DIR", home);
+    }
+    if let Some(user) = dirs::home_dir() {
+        cmd.current_dir(user);
     }
     let mut child = cmd.spawn().ok()?;
     let mut pipe = child.stdout.take()?;
@@ -198,8 +230,29 @@ mod tests {
         let (dir, bin) = fake(
             "[ \"$1 $2\" = 'auth status' ] || exit 2\necho '{\"loggedIn\":false}'\nexit 1",
         );
-        assert_eq!(read(&bin, "/usr/bin:/bin"), Some(Account::SignedOut));
+        assert_eq!(read(&bin, "/usr/bin:/bin", None), Some(Account::SignedOut));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Each added account is asked about in its own folder, named by its exact path.
+    #[cfg(unix)]
+    #[test]
+    fn an_added_account_is_read_in_its_own_folder() {
+        let (dir, bin) =
+            fake(r#"printf '{"loggedIn": true, "email": "%s"}' "$CLAUDE_CONFIG_DIR""#);
+        let a = read(&bin, "/usr/bin:/bin", Some(Path::new("/x/avec espace"))).unwrap();
+        assert_eq!(who(&a), "/x/avec espace");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_added_account_says_who_it_is_in_a_few_words() {
+        let a = signed_in("claude.ai", Some("ada@exemple.fr"), Some("max"));
+        assert_eq!(who(&a), "ada@exemple.fr · Max");
+        // A key isn't presented as the person's account.
+        assert!(!who(&signed_in("api_key", Some("ada@exemple.fr"), None)).contains("ada"));
+        let unnamed = who(&signed_in("claude.ai", None, None));
+        assert!(!unnamed.is_empty() && unnamed != who(&Account::SignedOut));
     }
 
     #[cfg(unix)]
@@ -208,7 +261,7 @@ mod tests {
         let (dir, bin) = fake("exec sleep 30");
         let start = Instant::now();
         assert_eq!(
-            read_within(&bin, "/usr/bin:/bin", Duration::from_millis(300)),
+            read_within(&bin, "/usr/bin:/bin", None, Duration::from_millis(300)),
             None
         );
         assert!(start.elapsed() < Duration::from_secs(10));

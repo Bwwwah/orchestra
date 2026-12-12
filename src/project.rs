@@ -643,6 +643,13 @@ pub struct Project {
     /// `shows_git_card`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<bool>,
+    /// The template it was made from (None: none, or made before this was kept).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub template: Option<crate::templates::Template>,
     /// « Veille automatique » (Veille · CVE card): the dependencies are checked once a day
     /// while Orchestra is open, and an important vulnerability not handled yet starts a fix
     /// session by itself. Decided on this computer only.
@@ -973,6 +980,8 @@ impl Project {
                 self.cve_watch = o.cve_watch;
                 self.cve_seen = o.cve_seen;
                 self.members = o.members.clone();
+                // Never changes; theirs lacks it when it went through an older version.
+                self.template = o.template.or(self.template);
                 // Each copy counts its own sessions: the most either saw.
                 for (id, n) in &o.lesson_repeats {
                     let e = self.lesson_repeats.entry(id.clone()).or_default();
@@ -1738,7 +1747,7 @@ pub fn detected_code(folder: &str) -> bool {
 /// Whether `dir` is in a git repository: a `.git` in it or above, up to the home folder
 /// (left out: a repository of settings files there doesn't make every folder code). Only
 /// looks for the files, without running git.
-fn in_git_repo(dir: &Path, home: Option<&Path>) -> bool {
+pub(crate) fn in_git_repo(dir: &Path, home: Option<&Path>) -> bool {
     dir.ancestors()
         .take_while(|d| Some(*d) != home)
         .any(|d| d.join(".git").exists())

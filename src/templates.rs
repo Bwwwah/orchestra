@@ -1,13 +1,14 @@
 //! Project templates: what a new project starts with (its modules and its first pages).
-//! A template is only applied at creation: nothing remembers it afterwards, and everything
-//! it sets can be changed like on any project.
+//! A template is only applied at creation, and everything it sets can be changed like on any
+//! project. The project remembers which one it was (`Project::template`), only to recommend
+//! skills that suit it (`skills::signals`).
 
 use crate::model::{
     Block, BlockKind, Column, ColumnKind, Database, DbView, LiveKind, Page, Workspace, new_id,
 };
 use crate::project::Module;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Template {
     Code,
     Student,
@@ -328,6 +329,7 @@ impl Workspace {
             blocks.push(Block::new(BlockKind::Paragraph, ""));
             p.blocks = blocks;
             if let Some(x) = p.project.as_mut() {
+                x.template = Some(template);
                 x.code = Some(template.is_code());
                 for module in template.modules_off() {
                     x.set_module(*module, Some(false));
@@ -430,6 +432,30 @@ mod tests {
         // Without a template, the page is left to Orchestra's own blocks.
         let bare = ws.create_project("P", "");
         assert!(ws.page(&bare).unwrap().blocks.iter().all(|b| b.live().is_none()));
+    }
+
+    /// The template is kept with the project, saved and merged: a copy that went through a
+    /// version that doesn't know it, or knows another one, leaves ours in place.
+    #[test]
+    fn the_project_remembers_its_template() {
+        use crate::project::Project;
+        let mut ws = Workspace::default();
+        for template in Template::ALL {
+            let id = ws.create_project_from(template, "P", "");
+            let ours = ws.page(&id).unwrap().project.clone().unwrap();
+            assert_eq!(ours.template, Some(template));
+            let mut json = serde_json::to_value(&ours).unwrap();
+            let back: Project = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(back.template, Some(template));
+            json["template"] = "Garden".into();
+            let mut theirs: Project = serde_json::from_value(json).unwrap();
+            assert_eq!(theirs.template, None, "a newer version's");
+            theirs.keep_local(Some(&ours));
+            assert_eq!(theirs.template, Some(template));
+        }
+        let bare = ws.create_project("P", "");
+        let bare = ws.page(&bare).unwrap().project.clone().unwrap();
+        assert!(!serde_json::to_string(&bare).unwrap().contains("\"template\""));
     }
 
     /// `fix_icons` replaces some icons each time the workspace is read: a template must not

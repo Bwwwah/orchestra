@@ -2,7 +2,9 @@
 //! cell by cell, keys sent to the program while the terminal has focus.
 
 use super::*;
-use crate::terminal::{Term, key_bytes, palette};
+use crate::accounts::Account;
+use crate::auto::Agent;
+use crate::terminal::{SessionEnv, Term, key_bytes, palette};
 
 /// "Open a terminal" asked from anywhere in the window (a button deep in a panel stores it,
 /// the app picks it up at the end of the frame).
@@ -15,6 +17,19 @@ pub struct TermRequest {
     pub input: Option<String>,
     /// Environment variables handed to the program (a test version's `ORCHESTRA_DIR`).
     pub env: Vec<(String, String)>,
+    pub on: On,
+}
+
+/// The account of the AI that a terminal's command starts.
+#[derive(Clone, Default)]
+pub enum On {
+    /// The one chosen for the project of the folder; a conversation reopened, its own.
+    #[default]
+    Project,
+    /// The usual one, whatever was chosen: signing in to it, installing the AI.
+    Usual,
+    /// The added account it signs in to (`request_login`).
+    SignIn(Account),
 }
 
 fn request_key() -> egui::Id {
@@ -39,7 +54,7 @@ pub fn request_with_input(
             cwd: cwd.into(),
             cmd,
             input,
-            env: Vec::new(),
+            ..Default::default()
         },
     );
 }
@@ -58,10 +73,62 @@ pub fn request_with_env(
             title: title.into(),
             cwd: cwd.into(),
             cmd,
-            input: None,
             env,
+            ..Default::default()
         },
     );
+}
+
+/// Install an AI or sign in to its usual account, in the person's home folder.
+pub fn request_usual(ctx: &egui::Context, title: &str, cmd: String, input: Option<String>) {
+    let home = dirs::home_dir().unwrap_or_default();
+    send(
+        ctx,
+        TermRequest {
+            title: title.into(),
+            cwd: home.display().to_string(),
+            cmd: Some(cmd),
+            input,
+            on: On::Usual,
+            ..Default::default()
+        },
+    );
+}
+
+/// Sign in to an added account, in its own folder. False for an AI without such a command.
+pub fn request_login(ctx: &egui::Context, account: &Account) -> bool {
+    let Some(cmd) = account.login() else {
+        return false;
+    };
+    let home = dirs::home_dir().unwrap_or_default();
+    send(
+        ctx,
+        TermRequest {
+            title: crate::trf!(
+                "Connexion · {} · {}",
+                "Sign in · {} · {}",
+                account.agent.label(),
+                account.name
+            ),
+            cwd: home.display().to_string(),
+            cmd: Some(cmd.into()),
+            on: On::SignIn(account.clone()),
+            ..Default::default()
+        },
+    );
+    true
+}
+
+/// `cmd` as the shell runs it on `account` (None: the usual one), the variables handed to the
+/// shell, and those set again after its profile.
+type OnAccount = (Option<String>, Vec<(String, String)>, SessionEnv);
+
+fn on_account(cmd: Option<String>, account: Option<&Account>) -> Result<OnAccount, String> {
+    let (Some(a), Some(c)) = (account, &cmd) else {
+        return Ok((cmd, vec![], SessionEnv::default()));
+    };
+    let (c, envs) = a.command(c)?;
+    Ok((Some(c), envs, a.session_env()))
 }
 
 fn send(ctx: &egui::Context, r: TermRequest) {
@@ -112,9 +179,16 @@ impl NotesApp {
         let space_ai = r
             .cmd
             .as_deref()
-            .filter(|c| *c != crate::claude_account::LOGIN_COMMAND)
+            .filter(|c| {
+                *c != crate::claude_account::LOGIN_COMMAND && !matches!(r.on, On::SignIn(_))
+            })
             .and_then(super::ai_ui::ai_of_command)
             .and_then(|ai| crate::space::ai_run(ai.key()));
+        let account = match (&r.on, r.cmd.as_deref()) {
+            (On::SignIn(a), _) => Ok(Some(a.clone())),
+            (On::Project, Some(c)) if space_ai.is_none() => self.account_for(c, &r.cwd),
+            _ => Ok(None),
+        };
         let cmd = match (&space_ai, r.cmd.as_deref()) {
             (Some(run), Some(c)) if !run.args.is_empty() || !run.late_args.is_empty() => {
                 let (prog, rest) = c.split_once(' ').unwrap_or((c, ""));
@@ -128,13 +202,29 @@ impl NotesApp {
             }
             _ => r.cmd.clone(),
         };
+        // One that can't be used stops here: never on another account in its place.
+        let ready = account.and_then(|a| Ok((on_account(cmd.clone(), a.as_ref())?, a)));
+        let ((run, key, session), account) = match ready {
+            Ok(x) => x,
+            Err(why) => {
+                self.fail(crate::trf!("Terminal non ouvert : {why}.", "Terminal not opened: {why}."));
+                return;
+            }
+        };
         let mut envs = space_ai.map(|r| r.env).unwrap_or_default();
         envs.extend(r.env.iter().cloned());
+        envs.extend(key);
+        let title = match (&r.on, &account) {
+            (On::Project, Some(a)) => format!("{} · {}", r.title, a.name),
+            _ => r.title.clone(),
+        };
         let c2 = ctx.clone();
-        match Term::spawn_env(&r.title, &r.cwd, cmd.as_deref(), &envs, move || {
+        match Term::spawn_env(&title, &r.cwd, run.as_deref(), &envs, &session, move || {
             c2.request_repaint()
         }) {
             Ok(mut t) => {
+                t.cmd = cmd;
+                t.account = account.map(|a| a.id).unwrap_or_default();
                 if let Some(text) = r.input.clone() {
                     t.pending = Some((std::time::Instant::now(), text));
                     ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -151,16 +241,50 @@ impl NotesApp {
         }
     }
 
+    /// The added account the AI started by `cmd` in `cwd` works on; None: the usual one, or no
+    /// AI. A conversation is reopened where it is, whatever the project's choice now.
+    fn account_for(&self, cmd: &str, cwd: &str) -> Result<Option<Account>, String> {
+        let ai = super::ai_ui::ai_of_command(cmd);
+        let Some(agent) = Agent::ALL.into_iter().find(|a| Some(a.ai()) == ai) else {
+            return Ok(None);
+        };
+        if let Some(id) = crate::sync::resumed_session(cmd) {
+            return Ok(crate::accounts::of_session(agent, id));
+        }
+        let folder = crate::project::normalize_folder(cwd);
+        let project = crate::accounts::project_of(&self.ws, &folder);
+        crate::accounts::chosen(agent, project)
+    }
+
     /// Reopen the terminals that were open when the app was last closed.
     pub(super) fn restore_terminals(&mut self, ctx: &egui::Context) {
         for saved in self.ws.settings.open_terms.clone() {
             let c2 = ctx.clone();
             let cmd = crate::terminal::restore_cmd(saved.cmd.as_deref());
-            if let Ok(mut t) = Term::spawn(&saved.title, &saved.cwd, cmd.as_deref(), move || {
-                c2.request_repaint()
-            }) {
+            // On the account it was opened on; one that can't be used leaves a plain shell.
+            let ai = cmd.as_deref().and_then(super::ai_ui::ai_of_command);
+            let agent = Agent::ALL.into_iter().find(|a| Some(a.ai()) == ai);
+            let account = match agent {
+                Some(a) if !saved.account.is_empty() => {
+                    crate::accounts::added(a, &saved.account).map(Some)
+                }
+                _ => Ok(None),
+            };
+            let (run, envs, session) = account
+                .and_then(|a| on_account(cmd, a.as_ref()))
+                .unwrap_or_default();
+            let repaint = move || c2.request_repaint();
+            if let Ok(mut t) = Term::spawn_env(
+                &saved.title,
+                &saved.cwd,
+                run.as_deref(),
+                &envs,
+                &session,
+                repaint,
+            ) {
                 // Remember what it was first started with, not the resume command.
                 t.cmd = saved.cmd.clone();
+                t.account = saved.account.clone();
                 self.terms.push(t);
             }
         }
@@ -175,6 +299,7 @@ impl NotesApp {
                 title: t.title.clone(),
                 cwd: t.cwd.clone(),
                 cmd: t.cmd.clone(),
+                account: t.account.clone(),
             })
             .collect();
         if now != self.ws.settings.open_terms {

@@ -438,6 +438,7 @@ impl Provider for Agent {
         run_agent(
             self,
             request.folder,
+            request.resume,
             args,
             &shell_path(),
             cancel,
@@ -459,6 +460,7 @@ fn cannot_resume() -> &'static str {
 fn run_agent(
     agent: &Agent,
     folder: &str,
+    resume: Option<&str>,
     args: Vec<String>,
     path: &str,
     cancel: &AtomicBool,
@@ -472,16 +474,34 @@ fn run_agent(
     for k in API_KEY_VARS.iter().chain(&HOST_SESSION_VARS) {
         cmd.env_remove(k);
     }
+    let space_ai = crate::space::ai_run(agent.tool.name());
+    // The account chosen for this AI in the folder's project, when the space doesn't provide
+    // its own. A conversation is carried on where it is, whatever was chosen since.
+    let name = agent.tool.name();
+    let who = crate::auto::Agent::ALL.into_iter().find(|a| a.ai().key() == name);
+    let account = match (&space_ai, who, resume) {
+        (None, Some(a), Some(id)) => crate::accounts::of_session(a, id),
+        (None, Some(a), None) => crate::accounts::chosen_for_folder(a, &dir)?,
+        _ => None,
+    };
+    if let Some(a) = &account {
+        if let Some(var) = crate::accounts::home_var(a.agent) {
+            cmd.env(var, &a.home);
+        }
+        if let Some(key) = a.key()? {
+            cmd.env("MISTRAL_API_KEY", key);
+        }
+    }
     // Never the person's own Vibe home: see `vibe_question_home`.
     if agent.tool == Tool::Vibe {
-        cmd.env("VIBE_HOME", crate::auto::vibe_question_home()?);
+        cmd.env("VIBE_HOME", crate::auto::vibe_question_home(account.as_ref())?);
     }
     // Nor the person's own Copilot folder (its MCP servers, hooks, permissions).
     if agent.tool == Tool::Copilot {
         cmd.env("COPILOT_HOME", crate::auto::copilot_question_home()?);
     }
     // The space's own AI for this agent, if it provides one: its gateway, its key, its model.
-    let args = match crate::space::ai_run(agent.tool.name()) {
+    let args = match space_ai {
         Some(r) => {
             cmd.envs(r.env.iter().map(|(k, v)| (k, v)));
             let mut a = r.args;
@@ -656,6 +676,16 @@ pub fn resume_command(tool: Tool, session: &str) -> Option<String> {
         // reopen from a terminal.
         Tool::Vibe | Tool::Copilot => None,
     }
+}
+
+/// The conversation that a command made by `resume_command` reopens.
+pub fn resumed_session(cmd: &str) -> Option<&str> {
+    let mut words = cmd.split_whitespace();
+    let id = match (words.next()?, words.next()?) {
+        ("claude", "--resume") | ("codex", "resume") => words.next()?,
+        _ => return None,
+    };
+    is_session_id(id).then_some(id)
 }
 
 /// What the agent is asked for the "Regard extérieur" card. `code`: a code project

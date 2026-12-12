@@ -265,6 +265,8 @@ Après la première passe (F1 à F16), la page projet ne convient toujours pas :
 Décidé le 11/12/2026 : les composants personnalisés sont permis quand les blocs existants ne
 suffisent pas, à condition d'être réutilisables (un module, plusieurs écrans).
 
+Critique faite le 12/12/2026 : [page-projet-2.md](page-projet-2.md).
+
 Suite prévue : critique centrée sur la hiérarchie visuelle, la mise en page horizontale et le
 texte en trop ; trois pistes en captures (grille, colonnes, en-tête riche) ; la piste choisie
 appliquée avec au moins deux fois moins de texte visible ; captures avant et après.

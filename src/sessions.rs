@@ -203,7 +203,12 @@ impl SessionInfo {
         } else {
             enter_folder(&self.cwd, cfg!(windows))
         };
-        self.resume_args().map(|a| format!("{cd}{a}"))
+        // The conversation is only known to the account it was held on.
+        let account = crate::accounts::of_file(&self.path)
+            .and_then(|a| Some((crate::accounts::home_var(a.agent)?, a.home)))
+            .map(|(var, home)| on_account(var, &home.display().to_string(), cfg!(windows)))
+            .unwrap_or_default();
+        self.resume_args().map(|a| format!("{cd}{account}{a}"))
     }
 
     pub fn display_title(&self) -> String {
@@ -223,6 +228,28 @@ fn enter_folder(dir: &str, powershell: bool) -> String {
     } else {
         format!("cd {} && ", shell_quote(dir))
     }
+}
+
+/// The start of a command run with an AI's configuration folder `home`, named by `var`.
+fn on_account(var: &str, home: &str, powershell: bool) -> String {
+    if powershell {
+        format!("$env:{var} = {}; ", powershell_literal(home))
+    } else {
+        format!("{var}={} ", shell_quote(home))
+    }
+}
+
+/// Whether the configuration folder `home` holds the agent's conversation `id`.
+pub fn is_in(agent: crate::auto::Agent, home: &Path, id: &str) -> bool {
+    use crate::auto::Agent;
+    let (tool, root) = match agent {
+        Agent::ClaudeCode => (Tool::ClaudeCode, home.join("projects")),
+        Agent::Codex => (Tool::Codex, home.join("sessions")),
+        _ => return false,
+    };
+    list_session_files(tool, &root)
+        .iter()
+        .any(|(path, ..)| SessionInfo::new(tool, path).id == id)
 }
 
 /// A word of a POSIX shell command (see `launch_quote` for Orchestra's terminals).
@@ -296,19 +323,17 @@ pub fn launch_quote(s: &str) -> String {
     if cfg!(windows) { powershell_arg(s) } else { shell_quote(s) }
 }
 
-/// Where each agent keeps its sessions on this machine.
+/// Where each agent keeps its sessions on this machine: a folder for each of its accounts.
 pub fn default_roots() -> Vec<(Tool, PathBuf)> {
-    let home = dirs::home_dir().unwrap_or_default();
-    let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".claude"));
-    let codex = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"));
-    vec![
-        (Tool::ClaudeCode, claude.join("projects")),
-        (Tool::Codex, codex.join("sessions")),
-    ]
+    use crate::accounts::homes;
+    use crate::auto::Agent;
+    let claude = homes(Agent::ClaudeCode)
+        .into_iter()
+        .map(|h| (Tool::ClaudeCode, h.join("projects")));
+    let codex = homes(Agent::Codex)
+        .into_iter()
+        .map(|h| (Tool::Codex, h.join("sessions")));
+    claude.chain(codex).collect()
 }
 
 struct FileState {
@@ -1054,6 +1079,8 @@ impl Watcher {
             .spawn(move || {
                 let mut sc = Scanner::new(default_roots());
                 loop {
+                    // An account added meanwhile brings its own folder.
+                    sc.roots = default_roots();
                     if sc.scan() {
                         *out.lock_or_recover() = Arc::new(sc.sessions());
                         on_change();
@@ -1249,6 +1276,36 @@ mod tests {
         internal.sort();
         assert_eq!(internal, ["after-instructions", "review"]);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A conversation is found in the folder of the account it was held on, from the command
+    /// that reopens it, and that folder is named to the AI.
+    #[test]
+    fn a_conversation_is_found_in_its_accounts_folder() {
+        use crate::auto::Agent;
+        let home = tmp("account");
+        let id = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+        let (claude, codex) = (home.join("projects/-x"), home.join("sessions/2026/12/12"));
+        for (dir, file) in [
+            (&claude, "abcdef12-3456.jsonl".to_string()),
+            (&codex, format!("rollout-2026-12-12T08-00-00-{id}.jsonl")),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        let holds = |agent, cmd: &str| {
+            crate::sync::resumed_session(cmd).is_some_and(|id| is_in(agent, &home, id))
+        };
+        assert!(holds(Agent::ClaudeCode, "claude --resume abcdef12-3456"));
+        assert!(holds(Agent::Codex, &format!("codex resume {id}")));
+        assert!(!holds(Agent::Codex, "codex resume abcdef12-3456"));
+        // A new conversation, or one named by no id.
+        for cmd in ["claude", "claude --continue", "codex resume --last"] {
+            assert_eq!(crate::sync::resumed_session(cmd), None, "{cmd}");
+        }
+        assert_eq!(on_account("CODEX_HOME", "/a b", false), "CODEX_HOME='/a b' ");
+        assert_eq!(on_account("CODEX_HOME", "/a b", true), "$env:CODEX_HOME = '/a b'; ");
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

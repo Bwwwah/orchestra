@@ -20,13 +20,18 @@
 
 pub mod autonomous;
 pub mod catalog;
+pub mod category;
 pub mod github;
 pub mod lesson;
 pub mod link;
 pub mod local;
+pub mod overlap;
 pub mod packs;
 pub mod preview;
+pub mod recommend;
 pub mod scan;
+pub mod signals;
+pub mod trust;
 pub mod update;
 
 use std::collections::BTreeMap;
@@ -284,31 +289,33 @@ fn origin(root: &Path, dir: &Path) -> Origin {
 /// The `name` and `description` of a `SKILL.md`'s front matter (between its first two `---`
 /// lines), quotes removed; a folded (`>`) or literal (`|`) value is joined on one line.
 pub fn front_matter(text: &str) -> (Option<String>, Option<String>) {
+    (front_value(text, "name"), front_value(text, "description"))
+}
+
+/// The value of `key` in a `SKILL.md`'s front matter, read as `front_matter` does.
+fn front_value(text: &str, key: &str) -> Option<String> {
     let mut lines = text.trim_start_matches('\u{feff}').lines();
     if lines.next().map(str::trim) != Some("---") {
-        return (None, None);
+        return None;
     }
     let body: Vec<&str> = lines.take_while(|l| l.trim() != "---").collect();
-    let value = |key: &str| -> Option<String> {
-        let i = body.iter().position(|l| {
-            l.strip_prefix(key)
-                .is_some_and(|rest| rest.trim_start().starts_with(':'))
-        })?;
-        let raw = body[i][key.len()..].trim_start()[1..].trim();
-        let v = if raw.is_empty() || raw.starts_with('>') || raw.starts_with('|') {
-            body[i + 1..]
-                .iter()
-                .take_while(|l| l.is_empty() || l.starts_with(' ') || l.starts_with('\t'))
-                .map(|l| l.trim())
-                .filter(|l| !l.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else {
-            unquote(raw)
-        };
-        (!v.is_empty()).then_some(v)
+    let i = body.iter().position(|l| {
+        l.strip_prefix(key)
+            .is_some_and(|rest| rest.trim_start().starts_with(':'))
+    })?;
+    let raw = body[i][key.len()..].trim_start()[1..].trim();
+    let v = if raw.is_empty() || raw.starts_with('>') || raw.starts_with('|') {
+        body[i + 1..]
+            .iter()
+            .take_while(|l| l.is_empty() || l.starts_with(' ') || l.starts_with('\t'))
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        unquote(raw)
     };
-    (value("name"), value("description"))
+    (!v.is_empty()).then_some(v)
 }
 
 fn unquote(s: &str) -> String {

@@ -288,6 +288,7 @@ mod tests {
             folder: String::new(),
             scan: Some(scan::scan(&dir)),
             autonomous: None,
+            facts: Default::default(),
         };
         fs::write(store.join("demo.json"), serde_json::to_string(&f).unwrap()).unwrap();
         (tmp, dir)

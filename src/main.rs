@@ -8,6 +8,7 @@
 
 #[macro_use]
 mod i18n;
+mod accounts;
 mod app;
 mod assignments;
 mod audit;

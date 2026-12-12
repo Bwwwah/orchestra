@@ -73,6 +73,9 @@ pub struct Fetched {
     /// new version, or files changed since, no longer match it: validated again first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomous: Option<String>,
+    /// Its licence and its repository's date, read when it was fetched (`trust.rs`).
+    #[serde(default)]
+    pub facts: super::trust::Facts,
 }
 
 impl Fetched {
@@ -559,6 +562,8 @@ struct Checkout {
     dir: PathBuf,
     /// The full commit.
     commit: String,
+    /// The commit's date, in seconds since 1970, never later than now; 0: not known.
+    date: u64,
     /// « owner/repo » or « owner/repo (ref) », for messages.
     what: String,
 }
@@ -593,6 +598,10 @@ impl Checkout {
                 folder: String::new(),
                 scan: None,
                 autonomous: None,
+                facts: super::trust::Facts {
+                    licence: super::trust::licence(dir, &self.dir),
+                    updated_at: self.date,
+                },
             }
         })
     }
@@ -635,9 +644,15 @@ fn checkout(src: &Source, remote: &str, work: &Path) -> Result<Checkout, String>
         ));
     }
     git(&checkout, &["checkout", "-q", "--detach", &commit])?;
+    let date = git(&checkout, &["show", "-s", "--format=%ct", &commit])
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(now_secs());
     Ok(Checkout {
         dir: checkout,
         commit,
+        date,
         what,
     })
 }
@@ -1374,6 +1389,7 @@ mod tests {
             folder: String::new(),
             scan: None,
             autonomous: None,
+            facts: Default::default(),
         };
         fs::write(
             store.join("pdf.json"),

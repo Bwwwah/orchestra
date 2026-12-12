@@ -122,7 +122,7 @@ impl SettingsTab {
                 (tr!("Un fichier Markdown", "A Markdown file"), "importer note md"),
             ],
             SettingsTab::Ai => vec![
-                (tr!("Vos IA", "Your AIs"), "brancher installer débrancher se connecter compte"),
+                (tr!("Vos IA", "Your AIs"), "brancher installer débrancher se connecter ajouter plusieurs comptes perso travail client"),
                 (tr!("Au démarrage", "At startup"), "brancher automatiquement"),
                 (tr!("Chercher les IA installées", "Look for installed AIs"), "vérifier"),
                 (
@@ -455,6 +455,15 @@ pub(super) fn row(
     );
     reveal_if_asked(ui, name, rect);
     found_mark(ui, name, rect);
+}
+
+/// A control outside a row (next to a heading), announced with `name` as a row's is.
+pub(super) fn named<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(row_name_id(), name.to_string()));
+    let out = add(ui);
+    ui.ctx().data_mut(|d| d.remove::<String>(row_name_id()));
+    out
 }
 
 fn row_name_id() -> egui::Id {
@@ -2974,8 +2983,8 @@ impl NotesApp {
             ui,
             crate::tr!("IA pour les petites tâches", "AI for small tasks"),
             crate::tr!(
-                "Pour décrire un enregistrement du code (commit), écrire les notes de version et découper un texte en tâches, avant le modèle par API. Automatique : Orchestra choisit parmi les IA de cet ordinateur ; une IA choisie mais absente est remplacée.",
-                "To describe a saving of the code (commit), write release notes and split a text into tasks, before the API model. Automatic: Orchestra picks among this computer's AIs; a chosen AI that isn't there is replaced."
+                "Pour décrire un enregistrement du code (commit), écrire les notes de version, comparer des skills et découper un texte en tâches, avant le modèle par API. Automatique : Orchestra choisit parmi les IA de cet ordinateur ; une IA choisie mais absente est remplacée.",
+                "To describe a saving of the code (commit), write release notes, compare skills and split a text into tasks, before the API model. Automatic: Orchestra picks among this computer's AIs; a chosen AI that isn't there is replaced."
             ),
             t,
             |ui| picked = dropdown(ui, "small-tasks-ai", &labels, current, t, l),
@@ -3020,7 +3029,7 @@ impl NotesApp {
 
     /// The field that types the API key `var` into the Keychain, or removes the one kept there.
     #[allow(clippy::too_many_arguments)]
-    fn key_field(
+    pub(super) fn key_field(
         &mut self,
         ui: &mut egui::Ui,
         var: &str,
@@ -3139,6 +3148,10 @@ impl NotesApp {
                     desc.push_str(&account.describe());
                 }
             }
+            // An older Claude Code can't tell its account, nor sign in to one by a command.
+            let more_accounts = st
+                .as_ref()
+                .is_some_and(|x| x.installed && (ai != Ai::ClaudeCode || x.account.is_some()));
             row(ui, ai.label(), &desc, t, |ui| {
                 if busy.as_deref() == Some(ai.key()) {
                     ui.add(egui::Spinner::new().size(16.0));
@@ -3219,8 +3232,9 @@ impl NotesApp {
                     }
                 }
             });
+            self.added_accounts(ui, ai, more_accounts, t, l);
         }
-        let mut auto = !self.ws.settings.no_auto_mcp;
+        let mut auto =!self.ws.settings.no_auto_mcp;
         row(
             ui,
             crate::tr!("Au démarrage", "At startup"),
@@ -3394,10 +3408,7 @@ impl NotesApp {
             self.watch_sign_in();
         }
         if let Some((title, cmd, input)) = term {
-            let home = dirs::home_dir()
-                .map(|h| h.display().to_string())
-                .unwrap_or_default();
-            super::term_ui::request_with_input(&ctx, &title, &home, Some(cmd), input);
+            super::term_ui::request_usual(&ctx, &title, cmd, input);
             self.settings_tab = None;
         }
     }
