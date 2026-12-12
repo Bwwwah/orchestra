@@ -173,13 +173,23 @@ ajouté a son propre dossier de configuration, dans `accounts/` du dossier des d
 
 | IA | Variable | Connexion du compte ajouté |
 |---|---|---|
-| Claude Code | `CLAUDE_CONFIG_DIR` | gérée par Claude Code pour ce dossier |
+| Claude Code | `CLAUDE_CONFIG_DIR` | gérée par Claude Code pour ce dossier (sur Mac : une entrée du trousseau par dossier) |
 | Codex | `CODEX_HOME` | `auth.json` de ce dossier |
 | Mistral Vibe | `VIBE_HOME` | clé gardée par Orchestra (trousseau), donnée dans l'environnement |
 | GitHub Copilot CLI, Antigravity | aucune | un seul compte |
 
 Vibe range sa clé dans le trousseau sous un nom fixe, quel que soit son dossier : deux dossiers
 partageraient la même connexion, d'où la clé gardée par Orchestra.
+
+Sur Mac, Claude Code (vérifié avec la version 2.1.346) cherche la connexion du compte habituel
+dans le trousseau sous « Claude Code-credentials », et celle d'un dossier donné par
+`CLAUDE_CONFIG_DIR` sous « Claude Code-credentials-xxxxxxxx », où xxxxxxxx est le début du
+SHA-256 du chemin. Deux dossiers ont donc deux connexions, et se déconnecter de l'un ne touche
+pas l'autre. Le nom suit le texte exact du chemin : une barre finale en plus, ou `~/.claude`
+donné par la variable, désigne une autre connexion. Orchestra donne donc toujours le chemin
+enregistré, et aucune variable pour le compte habituel. Après une mise à jour de Claude Code,
+`cargo test -- --ignored claude_code_keeps_one_sign_in_per_folder` le vérifie à nouveau, avec
+de fausses connexions et sans toucher au trousseau.
 
 Les sessions autonomes et les questions sans fenêtre partent sur le compte choisi pour l'IA. S'il
 n'est plus utilisable (dossier disparu, clé absente), elles s'arrêtent avec la raison ; Orchestra

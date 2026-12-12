@@ -26,8 +26,9 @@ pub struct Account {
     pub agent: Agent,
     /// What the person calls it: « perso », « travail »…
     pub name: String,
-    /// Its configuration folder. Written whole, as made: Claude Code ties the sign-in kept in
-    /// the keychain to this path, so it stays where it is when the data folder moves.
+    /// Its configuration folder. Written whole, as made: Claude Code names the sign-in kept in
+    /// the keychain after the very text of this path (one more `/` at the end is another
+    /// account), so it stays where it is when the data folder moves.
     pub home: PathBuf,
 }
 
@@ -408,5 +409,86 @@ mod tests {
         assert_eq!(a.key(), Ok(Some("cle".into())));
         a.agent = Agent::Codex;
         assert_eq!(a.key(), Ok(None));
+    }
+
+    /// On a Mac, the Claude Code installed here keeps one sign-in per configuration folder. To
+    /// run by hand after one of its updates. The keychain is never touched: a stand-in for the
+    /// `security` command, first on the PATH, keeps the (made-up) sign-ins in files.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "runs the Claude Code installed on this Mac"]
+    fn claude_code_keeps_one_sign_in_per_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        // A space, as in « Application Support ».
+        let d = scratch().join("avec espace");
+        let (bin, items, user) = (d.join("bin"), d.join("items"), d.join("home"));
+        for dir in [&bin, &items, &user] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let security = r#"#!/bin/zsh
+cmd=$1; item=""
+while (( $# )); do [[ $1 == -s ]] && item="$ITEMS/$2"; shift; done
+case $cmd in
+  find-generic-password) [[ -f $item ]] && cat "$item" || exit 44 ;;
+  delete-generic-password) rm -f "$item" ;;
+esac
+"#;
+        let tool = bin.join("security");
+        std::fs::write(&tool, security).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let claude = dirs::home_dir().unwrap().join(".local/bin/claude");
+        let run = |home: Option<&Path>, what: &str| {
+            let mut c = std::process::Command::new(&claude);
+            c.env_clear()
+                .env("HOME", &user)
+                .env("USER", "test")
+                .env("ITEMS", &items)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .args(["auth", what]);
+            if let Some(h) = home {
+                c.env("CLAUDE_CONFIG_DIR", h);
+            }
+            String::from_utf8(c.output().unwrap().stdout).unwrap()
+        };
+        // The plan of the account signed in to; None: signed out.
+        let plan = |home: Option<&Path>| {
+            let v: serde_json::Value = serde_json::from_str(&run(home, "status")).unwrap();
+            let signed_in = v["loggedIn"].as_bool().unwrap();
+            signed_in.then(|| v["subscriptionType"].as_str().unwrap_or("").to_string())
+        };
+        let sign_in = |item: &str, plan: &str| {
+            let text = serde_json::json!({"claudeAiOauth": {
+                "accessToken": "x",
+                "refreshToken": "x",
+                "expiresAt": 4102444800000u64,
+                "scopes": ["user:inference", "user:profile"],
+                "subscriptionType": plan,
+            }});
+            std::fs::write(items.join(item), text.to_string()).unwrap();
+        };
+        let named = |home: &Path| {
+            use sha2::{Digest, Sha256};
+            let sum = Sha256::digest(home.display().to_string().as_bytes());
+            let hex: String = sum.iter().take(4).map(|b| format!("{b:02x}")).collect();
+            format!("Claude Code-credentials-{hex}")
+        };
+
+        let (list, root) = (d.join("accounts.json"), d.join("accounts"));
+        let a = add_in(&list, &root, Agent::ClaudeCode, "perso").unwrap();
+        let b = add_in(&list, &root, Agent::ClaudeCode, "travail").unwrap();
+        // The usual account's sign-in is not lent to an added one.
+        sign_in("Claude Code-credentials", "team");
+        assert_eq!(plan(None).as_deref(), Some("team"));
+        assert_eq!((plan(Some(&a.home)), plan(Some(&b.home))), (None, None));
+        sign_in(&named(&a.home), "pro");
+        sign_in(&named(&b.home), "max");
+        assert_eq!(plan(Some(&a.home)).as_deref(), Some("pro"));
+        assert_eq!(plan(Some(&b.home)).as_deref(), Some("max"));
+        // Signing out of one leaves the others.
+        run(Some(&a.home), "logout");
+        assert_eq!(plan(Some(&a.home)), None);
+        assert_eq!(plan(Some(&b.home)).as_deref(), Some("max"));
+        assert_eq!(plan(None).as_deref(), Some("team"));
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 }
