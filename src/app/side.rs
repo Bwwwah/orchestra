@@ -1,8 +1,9 @@
-//! The right-hand panel of a project: the team discussion (first tab) and the AI
-//! conversation (second tab). The second tab shows the project's conversation, the same as in
-//! full page (`conversation`, « Agrandir » to open it there); one click away, the AI's own
-//! sessions read live from Claude Code / Codex and, for a project without code, the panel's
-//! former conversation (`side_chat`).
+//! The right-hand panel of a project: the team discussion (opened by the page bar's « people »
+//! icon) or the AI conversation (brought by « Dans le volet » or a session carried on), one at
+//! a time under its title. The AI conversation is the project's, the same as in full page
+//! (`conversation`, « Agrandir » to open it there); one click away, the AI's own sessions read
+//! live from Claude Code / Codex and, for a project without code, the panel's former
+//! conversation (`side_chat`).
 
 use super::chrome::relative_time;
 use super::*;
@@ -221,7 +222,7 @@ pub fn open_conversation(
     });
 }
 
-/// What the « Conversation IA » tab does about a conversation asked for and not yet listed
+/// What the panel's AI conversation does about a conversation asked for and not yet listed
 /// among the project's sessions (`listed`): show it, wait for it, or give up on the panel.
 #[derive(Debug, PartialEq)]
 enum Waiting {
@@ -282,31 +283,31 @@ pub(super) fn face(ui: &mut egui::Ui, name: &str) {
     );
 }
 
-fn tab(ui: &mut egui::Ui, label: &str, on: bool, t: &Tone) -> bool {
-    let g = ui.painter().layout_no_wrap(
-        label.to_string(),
-        semibold(13.0),
-        if on { t.text } else { t.tertiary },
-    );
-    let (r, resp) =
-        ui.allocate_exact_size(egui::vec2(g.size().x + 20.0, 30.0), egui::Sense::click());
-    if resp.hovered() && !on {
-        ui.painter()
-            .rect_filled(r.shrink2(egui::vec2(0.0, 3.0)), 6.0, t.hover);
-    }
-    ui.painter().galley(
-        egui::pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0),
-        g,
-        if on { t.text } else { t.tertiary },
-    );
-    if on {
-        ui.painter().hline(
-            r.x_range().shrink(8.0),
-            r.bottom() - 1.0,
-            egui::Stroke::new(2.0, t.text),
-        );
-    }
-    resp.clicked()
+/// The panel's top line: the title of what it shows (`tab`: 0 the team discussion, 1 the AI
+/// conversation) and the cross. True when the cross is clicked.
+fn panel_head(ui: &mut egui::Ui, tab: u8, t: &Tone) -> bool {
+    let title = if tab == 0 {
+        crate::tr!("Discussion du projet", "Project discussion")
+    } else {
+        crate::tr!("Conversation IA", "AI conversation")
+    };
+    ui.horizontal(|ui| {
+        ui.set_min_height(30.0);
+        ui.label(RichText::new(title).font(semibold(15.0)).color(t.text));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            icons::button(
+                ui,
+                icons::Icon::Close,
+                24.0,
+                t.secondary,
+                t.hover,
+                crate::tr!("Fermer le volet", "Close the panel"),
+            )
+            .clicked()
+        })
+        .inner
+    })
+    .inner
 }
 
 /// A text box that sends on Enter (Maj+Entrée: new line). Returns the text to send.
@@ -413,38 +414,9 @@ impl NotesApp {
                     .inner_margin(egui::Margin::symmetric(14, 10)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if tab(
-                        ui,
-                        crate::tr!("Discussion", "Discussion"),
-                        self.side_tab == 0,
-                        &t,
-                    ) {
-                        self.side_tab = 0;
-                    }
-                    if tab(
-                        ui,
-                        crate::tr!("Conversation IA", "AI conversation"),
-                        self.side_tab == 1,
-                        &t,
-                    ) {
-                        self.side_tab = 1;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icons::button(
-                            ui,
-                            icons::Icon::Close,
-                            24.0,
-                            t.secondary,
-                            t.hover,
-                            crate::tr!("Fermer le volet", "Close the panel"),
-                        )
-                        .clicked()
-                        {
-                            self.side_open = false;
-                        }
-                    });
-                });
+                if panel_head(ui, self.side_tab, &t) {
+                    self.side_open = false;
+                }
                 let w = ui.available_width();
                 let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
                 ui.painter()
@@ -762,7 +734,7 @@ impl NotesApp {
         true
     }
 
-    /// The « Conversation IA » tab: the project's conversation, as in full page, or, when
+    /// The panel's AI conversation: the project's conversation, as in full page, or, when
     /// asked, the AI's own sessions.
     fn ai_conversation(
         &mut self,
@@ -1128,8 +1100,41 @@ impl NotesApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONVERSATION_WAIT_S as W, ChatMsg, Waiting, waiting};
+    use super::{CONVERSATION_WAIT_S as W, ChatMsg, Waiting, panel_head, waiting};
     use crate::project::ProjectMember;
+    use egui_kittest::kittest::Queryable;
+
+    /// One title, the name of what is shown: the other view is neither named nor one click away.
+    #[test]
+    fn the_panel_names_only_what_it_shows() {
+        let names = [
+            crate::tr!("Discussion du projet", "Project discussion"),
+            crate::tr!("Conversation IA", "AI conversation"),
+        ];
+        for tab in [0u8, 1] {
+            let t = super::tone(false);
+            let mut fonts = false;
+            let mut h = egui_kittest::Harness::builder()
+                .with_size([280.0, 60.0])
+                .build_ui_state(
+                    move |ui, closed: &mut bool| {
+                        if !fonts {
+                            fonts = true;
+                            super::setup_fonts(ui.ctx());
+                            return;
+                        }
+                        *closed |= panel_head(ui, tab, &t);
+                    },
+                    false,
+                );
+            h.run();
+            let shown = tab as usize;
+            assert!(h.query_by_label(names[1 - shown]).is_none());
+            h.get_by_label(names[shown]).click();
+            h.run();
+            assert!(!*h.state());
+        }
+    }
 
     #[test]
     fn a_message_follows_its_member_and_falls_back_on_its_name() {

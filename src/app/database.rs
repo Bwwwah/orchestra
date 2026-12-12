@@ -95,6 +95,7 @@ pub(super) fn database_view(
                 egui::Button::new(RichText::new(label).font(font).color(color))
                     .frame_when_inactive(false),
             );
+            note_first_line(ui, r.rect.center().y);
             if active {
                 ui.painter().hline(
                     r.rect.x_range(),

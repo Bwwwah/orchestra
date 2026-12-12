@@ -3,7 +3,7 @@
 //! draw what the screens used to write, and keep the whole sentence for screen readers.
 
 use super::chrome::relative_time;
-use super::projects::{BLUE, GREEN, chip, pulse_dot, split_theme, step_groups};
+use super::projects::{BLUE, GREEN, StepGroup, chip, pulse_dot, split_theme, step_groups};
 use super::style::{BODY, HEADING, SMALL};
 use super::*;
 use crate::project::{Step, StepStatus};
@@ -54,6 +54,26 @@ fn bar_spans(sizes: &[usize], w: f32) -> Option<Vec<(f32, f32)>> {
     Some(spans)
 }
 
+/// The themes whose tasks get a bar each, and where those bars stand in a room `w` wide:
+/// every task, or only those left to do when they don't all fit. None for the bars when even
+/// those are too many, or when nothing is left.
+fn score_bars(steps: &[Step], w: f32) -> (Vec<StepGroup>, Option<Vec<(f32, f32)>>) {
+    let place = |groups: &[StepGroup]| {
+        let sizes: Vec<usize> = groups.iter().map(|g| g.done.len() + g.open.len()).collect();
+        bar_spans(&sizes, w)
+    };
+    let mut groups = step_groups(steps);
+    if let Some(spans) = place(&groups) {
+        return (groups, Some(spans));
+    }
+    groups.retain_mut(|g| {
+        g.done.clear();
+        !g.open.is_empty()
+    });
+    let spans = place(&groups).filter(|s| !s.is_empty());
+    (groups, spans)
+}
+
 /// How high a task's bar stands, of the score's height: the state shows without the colour.
 fn bar_part(s: StepStatus) -> f32 {
     match s {
@@ -87,7 +107,9 @@ fn score_words(steps: &[Step]) -> String {
 }
 
 /// The project as a score: one bar per task, by theme, then « 3/11 ». Tall and green: done;
-/// half and blue: in progress; low and grey: to do. Returns the open task clicked, if any.
+/// half and blue: in progress; low and grey: to do. When they don't all fit, only the tasks
+/// left are drawn; the count and the words still cover them all. Returns the open task
+/// clicked, if any.
 pub(super) fn score(
     ui: &mut egui::Ui,
     steps: &[Step],
@@ -100,7 +122,6 @@ pub(super) fn score(
     } else {
         (14.0, 0.0, semibold(SMALL))
     };
-    let groups = step_groups(steps);
     let done = steps
         .iter()
         .filter(|s| s.status == StepStatus::Done)
@@ -120,14 +141,14 @@ pub(super) fn score(
     });
     let base = r.top() + tall;
     let room = (r.width() - count.size().x - 14.0).max(20.0);
-    let sizes: Vec<usize> = groups.iter().map(|g| g.done.len() + g.open.len()).collect();
+    let (groups, spans) = score_bars(steps, room);
     let order: Vec<usize> = groups
         .iter()
         .flat_map(|g| g.done.iter().chain(&g.open).copied())
         .collect();
     let mut picked = None;
     let mut end = r.left();
-    if let Some(spans) = bar_spans(&sizes, room) {
+    if let Some(spans) = spans {
         // The whole height answers the pointer, not only the low bars.
         let at = resp.hover_pos().and_then(|p| {
             let x = p.x - r.left();
@@ -165,7 +186,7 @@ pub(super) fn score(
             }
         }
     } else {
-        // Too many tasks for a bar each: their three states, as long as their share.
+        // Too many tasks left for a bar each, or none left: the states, as long as their share.
         for st in [StepStatus::Done, StepStatus::Doing, StepStatus::Todo] {
             let n = steps.iter().filter(|s| s.status == st).count();
             if n == 0 {
@@ -191,7 +212,7 @@ pub(super) fn score(
 /// Under the bars, the name of each theme that fits in full; the list below says the others.
 fn theme_names(
     ui: &egui::Ui,
-    groups: &[super::projects::StepGroup],
+    groups: &[StepGroup],
     spans: &[(f32, f32)],
     r: egui::Rect,
     base: f32,
@@ -433,6 +454,41 @@ mod tests {
         assert!(bar_spans(&[], 500.0).unwrap().is_empty());
     }
 
+    /// `done` finished tasks, then `todo` open ones of which the first is in progress.
+    fn many(done: usize, todo: usize) -> crate::project::Project {
+        let mut pr = crate::project::Project::default();
+        for i in 0..done {
+            let id = pr.add_step(&format!("Fini {} : tâche {i}", i % 5), "moi");
+            pr.set_step_status(&id, StepStatus::Done);
+        }
+        for i in 0..todo {
+            let id = pr.add_step(&format!("Reste {} : tâche {i}", i % 2), "moi");
+            if i == 0 {
+                pr.set_step_status(&id, StepStatus::Doing);
+            }
+        }
+        pr
+    }
+
+    /// With too many tasks, only those left get a bar; with none left, or too many of them
+    /// too, the states are drawn as blocks.
+    #[test]
+    fn too_many_tasks_leave_only_the_open_ones() {
+        let drawn = |done, todo| {
+            let pr = many(done, todo);
+            let (groups, spans) = score_bars(&pr.steps, 500.0);
+            let finished: usize = groups.iter().map(|g| g.done.len()).sum();
+            (spans.map(|s| s.len()), finished)
+        };
+        assert_eq!(drawn(3, 2), (Some(5), 3), "all fit: nothing changes");
+        assert_eq!(drawn(600, 7), (Some(7), 0));
+        assert_eq!(drawn(600, 0).0, None, "all done: one full green bar");
+        assert_eq!(drawn(600, 600).0, None, "too many left");
+        // What is said aloud still counts every task.
+        let words = score_words(&many(600, 7).steps);
+        assert!(words.contains("600") && words.contains("607"), "{words}");
+    }
+
     #[test]
     fn an_age_drops_what_goes_without_saying() {
         assert_eq!(short_age("il y a 18 h"), "18 h");
@@ -485,6 +541,48 @@ mod tests {
         assert_eq!(*h.state(), None);
         click(&mut h, WIDEST + 10.0);
         assert_eq!(*h.state(), Some(open));
+    }
+
+    /// With too many tasks, a click on the first bar opens the first task left; a card stays
+    /// without clicks.
+    #[test]
+    fn a_crowded_score_opens_the_tasks_left() {
+        for (size, opens) in [(ScoreSize::Page, true), (ScoreSize::Card, false)] {
+            let pr = many(600, 7);
+            let first = pr.steps[600].id.clone();
+            let mut h = Harness::builder().with_size([400.0, 80.0]).build_ui_state(
+                move |ui, (ready, picked): &mut (bool, Option<String>)| {
+                    ui.ctx()
+                        .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+                    if !*ready {
+                        setup_fonts(ui.ctx());
+                        *ready = true;
+                        return;
+                    }
+                    if let Some(id) = score(ui, &pr.steps, size, &tone(false)) {
+                        *picked = Some(id);
+                    }
+                },
+                (false, None),
+            );
+            h.run();
+            let r = h
+                .get_by_label("Avancement : 600 tâches faites sur 607, 1 en cours")
+                .rect();
+            let pos = egui::pos2(r.left() + 10.0, r.top() + 5.0);
+            h.event(egui::Event::PointerMoved(pos));
+            h.step();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                h.step();
+            }
+            assert_eq!(h.state().1, opens.then_some(first));
+        }
     }
 
     /// The arrow sends only once there is something to send.

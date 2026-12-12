@@ -231,9 +231,17 @@ de Claude Code vaut pour tous ses comptes. L'historique sur 24 h et le rythme de
 portent que sur le compte habituel. Une session est mesurée et arrêtée sur les chiffres de son
 compte (voir [mode-autonome.md](mode-autonome.md#les-limites)).
 
-À ce stade, un compte ne peut être ni renommé ni retiré. Un compte ajouté part d'un dossier vide :
-le serveur MCP d'Orchestra n'y est pas branché, sauf pour les sessions autonomes, qui
-l'apportent elles-mêmes.
+Un compte ajouté part d'un dossier vide. Le serveur MCP d'Orchestra y est branché à sa création et
+au démarrage (`setup::plug_account`), dans ses propres réglages : `.claude.json` pour Claude Code,
+`config.toml` pour Codex et Mistral Vibe. Débrancher l'IA dans Paramètres › IA, ou « Avant de
+désinstaller », le retire de tous ses comptes ; une IA débranchée le reste sur ses nouveaux
+comptes. Orchestra note dans `accounts-mcp.json` ce qu'il a écrit : une entrée « orchestra » posée
+par la personne n'est ni remplacée ni retirée. Un échec est signalé avec le nom du compte, sans
+arrêter les autres. Les serveurs des apps Craft ne sont inscrits que dans le compte habituel. Pour
+vérifier avec les IA installées, dans des dossiers temporaires :
+`cargo test -- --ignored the_installed_ais_take_the_entry`.
+
+À ce stade, un compte ne peut être ni renommé ni retiré.
 
 ## GitHub Copilot CLI
 

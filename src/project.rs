@@ -1099,6 +1099,65 @@ impl Project {
         changed | (before != self.steps.len())
     }
 
+    /// Bring in what was written on this computer's own disk meanwhile (an AI through MCP,
+    /// another window). Unlike `keep_local` + `merge_steps`, made for copies coming from other
+    /// people, nothing is cleaned, shortened or marked `received`, and it counts whether the
+    /// project is shared or not. `self` is the copy edited last; `ours` is the window's.
+    /// Steps: the most recent edit of each wins, new ones come in, deleted ones stay deleted.
+    /// Decisions and sessions are united; the state of play is the latest written.
+    pub fn merge_disk(&mut self, ours: Option<&Project>, disk: &Project) {
+        if let Some(o) = ours {
+            self.keep_local(Some(o));
+            if o.summary_updated > self.summary_updated {
+                self.summary = o.summary.clone();
+                self.summary_updated = o.summary_updated;
+                self.summary_by = o.summary_by.clone();
+            }
+        }
+        if disk.summary_updated > self.summary_updated {
+            self.summary = disk.summary.clone();
+            self.summary_updated = disk.summary_updated;
+            self.summary_by = disk.summary_by.clone();
+        }
+        for (id, t) in &disk.deleted_steps {
+            let e = self.deleted_steps.entry(id.clone()).or_insert(*t);
+            *e = (*e).max(*t);
+        }
+        for ds in &disk.steps {
+            if ds.id.trim().is_empty() {
+                continue;
+            }
+            match self.steps.iter_mut().find(|s| s.id == ds.id) {
+                Some(s) => {
+                    if takes_theirs(s, ds) {
+                        *s = ds.clone();
+                    }
+                }
+                None => self.steps.push(ds.clone()),
+            }
+        }
+        let tombs = &self.deleted_steps;
+        self.steps
+            .retain(|s| tombs.get(&s.id).is_none_or(|t| s.updated > *t));
+        self.merge_decisions(&disk.decisions);
+        for d in &disk.sessions {
+            match self
+                .sessions
+                .iter_mut()
+                .find(|s| s.tool == d.tool && s.id == d.id)
+            {
+                Some(s) => {
+                    if d.last_activity > s.last_activity {
+                        *s = d.clone();
+                    }
+                }
+                None => self.sessions.push(d.clone()),
+            }
+        }
+        self.sessions_cleared = self.sessions_cleared.max(disk.sessions_cleared);
+        self.last_activity = self.last_activity.max(disk.last_activity);
+    }
+
     /// Delete one step, remembered so that a shared copy doesn't bring it back.
     pub fn remove_step(&mut self, id: &str) -> bool {
         let before = self.steps.len();
