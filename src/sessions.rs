@@ -296,19 +296,17 @@ pub fn launch_quote(s: &str) -> String {
     if cfg!(windows) { powershell_arg(s) } else { shell_quote(s) }
 }
 
-/// Where each agent keeps its sessions on this machine.
+/// Where each agent keeps its sessions on this machine: a folder for each of its accounts.
 pub fn default_roots() -> Vec<(Tool, PathBuf)> {
-    let home = dirs::home_dir().unwrap_or_default();
-    let claude = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".claude"));
-    let codex = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"));
-    vec![
-        (Tool::ClaudeCode, claude.join("projects")),
-        (Tool::Codex, codex.join("sessions")),
-    ]
+    use crate::accounts::homes;
+    use crate::auto::Agent;
+    let claude = homes(Agent::ClaudeCode)
+        .into_iter()
+        .map(|h| (Tool::ClaudeCode, h.join("projects")));
+    let codex = homes(Agent::Codex)
+        .into_iter()
+        .map(|h| (Tool::Codex, h.join("sessions")));
+    claude.chain(codex).collect()
 }
 
 struct FileState {
@@ -1054,6 +1052,8 @@ impl Watcher {
             .spawn(move || {
                 let mut sc = Scanner::new(default_roots());
                 loop {
+                    // An account added meanwhile brings its own folder.
+                    sc.roots = default_roots();
                     if sc.scan() {
                         *out.lock_or_recover() = Arc::new(sc.sessions());
                         on_change();

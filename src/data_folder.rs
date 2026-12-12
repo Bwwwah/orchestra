@@ -17,8 +17,9 @@ const WANTED: &str = "orchestra-dossier.demande";
 const PARTIAL: &str = ".orchestra-copie-en-cours";
 
 /// What stays behind: copies of autonomous sessions are tied to their path by git (two folders
-/// would share one index), and RTK's folder is made again when needed.
-const LEFT_BEHIND: [&str; 2] = ["worktrees", "rtk-home"];
+/// would share one index), RTK's folder is made again when needed, and the AIs' accounts are
+/// signed in by their path (`accounts::Account::home`): moved, they would be signed out.
+const LEFT_BEHIND: [&str; 3] = ["worktrees", "rtk-home", "accounts"];
 
 /// What moving to a folder does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,7 +260,7 @@ mod tests {
     fn setup() -> (PathBuf, PathBuf) {
         let base = std::env::temp_dir().join(format!("orchestra-data-{}", crate::model::new_id()));
         let usual = base.join("orchestra");
-        for d in ["espaces/a", "backups", "worktrees/copie", "rtk-home"] {
+        for d in ["espaces/a", "backups", "worktrees/copie", "rtk-home", "accounts/codex-a"] {
             fs::create_dir_all(usual.join(d)).unwrap();
         }
         for f in [
@@ -305,7 +306,7 @@ mod tests {
             assert_eq!(fs::read_to_string(target.join(f)).unwrap(), f);
             assert!(usual.join(f).exists(), "{f} stays");
         }
-        for f in ["workspace.json.lock", "worktrees", "rtk-home", PARTIAL] {
+        for f in ["workspace.json.lock", "worktrees", "rtk-home", "accounts", PARTIAL] {
             assert!(!target.join(f).exists(), "{f} isn't copied");
         }
         assert!(wanted_in(&base).is_none());

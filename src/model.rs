@@ -1167,6 +1167,9 @@ pub struct RunRecord {
     pub project: String,
     pub title: String,
     pub tool: String,
+    /// The account it worked on (`accounts::Account::id`); empty: the AI's usual one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
     /// The repository of the project, the copy (git worktree) and its branch.
     pub root: String,
     pub worktree: String,

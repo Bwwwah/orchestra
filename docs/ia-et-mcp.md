@@ -164,6 +164,33 @@ partagé, et sont supprimées quand la session sort de l'historique.
 - En mode autonome, l'IA travaille dans une copie du dépôt et ne pousse jamais (voir
   [mode-autonome.md](mode-autonome.md)).
 
+## Plusieurs comptes par IA
+
+En plus du compte habituel (celui que l'IA utilise sans Orchestra, jamais touché), un compte
+ajouté a son propre dossier de configuration, dans `accounts/` du dossier des données
+(`src/accounts.rs`) : connexion, réglages et sessions y restent à part. La liste est dans
+`accounts.json`, propre à l'ordinateur, sans mot de passe ni jeton.
+
+| IA | Variable | Connexion du compte ajouté |
+|---|---|---|
+| Claude Code | `CLAUDE_CONFIG_DIR` | gérée par Claude Code pour ce dossier |
+| Codex | `CODEX_HOME` | `auth.json` de ce dossier |
+| Mistral Vibe | `VIBE_HOME` | clé gardée par Orchestra (trousseau), donnée dans l'environnement |
+| GitHub Copilot CLI, Antigravity | aucune | un seul compte |
+
+Vibe range sa clé dans le trousseau sous un nom fixe, quel que soit son dossier : deux dossiers
+partageraient la même connexion, d'où la clé gardée par Orchestra.
+
+Les sessions autonomes et les questions sans fenêtre partent sur le compte choisi pour l'IA. S'il
+n'est plus utilisable (dossier disparu, clé absente), elles s'arrêtent avec la raison ; Orchestra
+ne se rabat jamais sur un autre compte. Les connexions de ces dossiers sont interdites de
+lecture aux sessions autonomes prudentes. Quand le dossier des données change, les dossiers des
+comptes restent où ils sont : la connexion de Claude Code est liée à leur chemin.
+
+À ce stade, ni l'ajout d'un compte ni son choix ne sont proposés dans la fenêtre, les terminaux
+ouverts à la main gardent le compte habituel, et la consommation affichée est celle de ce
+compte.
+
 ## GitHub Copilot CLI
 
 Copilot travaille seul comme Mistral Vibe : un tour par consigne, en mode sans tête

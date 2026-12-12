@@ -58,6 +58,7 @@ relève le résultat à chaque image dans une fonction `…_tick`.
 |---|---|
 | `mcp.rs` | le serveur MCP : outils pages, bases, projets, étapes, `ask_human` |
 | `setup.rs` | branchement automatique aux IA trouvées sur la machine |
+| `accounts.rs` | plusieurs comptes par IA, un dossier de configuration chacun (voir [ia-et-mcp.md](ia-et-mcp.md#plusieurs-comptes-par-ia)) |
 | `sync.rs` | appels « sans tête » à Claude Code / Codex, en lecture seule : état des lieux, étapes proposées, regard extérieur |
 | `sync/openai.rs`, `sync/brief.rs` | un modèle compatible OpenAI (Ollama, Mistral…) et le résumé du projet qu'il reçoit, faute d'outils |
 | `auto.rs` | le mode autonome (voir [mode-autonome.md](mode-autonome.md)) |

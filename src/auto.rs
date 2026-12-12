@@ -14,6 +14,7 @@
 //! checked on the real programs and their limits are read (`Agent::ready`).
 
 use crate::LockOrRecover;
+use crate::accounts::Account;
 use crate::project::SessionMode;
 use crate::terminal::SessionEnv;
 use serde_json::Value;
@@ -194,6 +195,20 @@ impl Agent {
         }
     }
 
+    /// `session_env` for a session on an added account (`accounts`): its configuration folder.
+    /// Not for Mistral Vibe, whose session has a home of its own anyway, filled from the
+    /// account's (`write_config`).
+    pub fn session_env_on(self, cwd: &Path, account: Option<&Account>) -> SessionEnv {
+        let mut env = self.session_env(cwd);
+        if let Some(a) = account
+            && self != Agent::Vibe
+            && let Some(var) = crate::accounts::home_var(self)
+        {
+            env.vars.push((var, a.home.display().to_string()));
+        }
+        env
+    }
+
     /// The command started in the hidden terminal, in the copy `cwd`, with `model` (empty:
     /// the AI's own default; see `model_arg`). Its environment: `session_env`.
     pub fn command(self, cwd: &Path, allow_commits: bool, extra: &str, model: &str) -> String {
@@ -311,35 +326,30 @@ impl Agent {
         }
     }
 
-    /// Where its session files for `cwd` are written.
+    /// Where its session files for `cwd` are written, on its usual account.
     fn session_dir(self, cwd: &Path) -> PathBuf {
+        self.session_dir_in(cwd, &crate::accounts::usual_home(self))
+    }
+
+    /// `session_dir` for the account whose configuration folder is `home`.
+    fn session_dir_in(self, cwd: &Path, home: &Path) -> PathBuf {
         match self {
             Agent::ClaudeCode => {
-                let root = std::env::var_os("CLAUDE_CONFIG_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".claude"));
                 let enc: String = cwd
                     .display()
                     .to_string()
                     .chars()
                     .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                     .collect();
-                root.join("projects").join(enc)
+                home.join("projects").join(enc)
             }
             // Codex: `sessions/YYYY/MM/DD/rollout-….jsonl`, for every folder (the folder is in
             // the first record, `session_meta`).
-            Agent::Codex => std::env::var_os("CODEX_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".codex"))
-                .join("sessions"),
+            Agent::Codex => home.join("sessions"),
             // Antigravity CLI: its logs name `~/.gemini/antigravity/conversations/`; the
             // format of what it writes there is not verified yet (never signed in on this
             // machine), which is one reason it is not `ready`.
-            Agent::Antigravity => dirs::home_dir()
-                .unwrap_or_default()
-                .join(".gemini")
-                .join("antigravity")
-                .join("conversations"),
+            Agent::Antigravity => home.join("antigravity").join("conversations"),
             // Mistral Vibe: `logs/session/session_….json`, in the home of the session
             // (`config_dir`, given as VIBE_HOME by `command`).
             Agent::Vibe => self.config_dir(cwd).join("logs").join("session"),
@@ -379,6 +389,9 @@ impl Agent {
     ///   with RTK shipped, the settings of its hook, plus RTK's own settings for it. Files
     ///   rather than JSON on the command line, which each shell quotes its own way.
     /// - Codex and Antigravity: none, everything is on their command line.
+    ///
+    /// `home`: the configuration folder of the account it works on (Mistral Vibe's own
+    /// settings are read there).
     pub fn config_files(
         self,
         cwd: &Path,
@@ -386,6 +399,7 @@ impl Agent {
         extra: &str,
         model: &str,
         craft: &[crate::catalog::CraftLaunch],
+        home: &Path,
     ) -> Vec<(PathBuf, String)> {
         let dir = self.config_dir(cwd);
         match self {
@@ -434,7 +448,7 @@ impl Agent {
                 ours.push('\n');
                 ours.push_str(&vibe_craft_tables(craft));
                 ours.push_str(&self.rules_config(allow_commits, extra));
-                let own = std::fs::read_to_string(vibe_own_home().join("config.toml")).unwrap_or_default();
+                let own = std::fs::read_to_string(home.join("config.toml")).unwrap_or_default();
                 vec![
                     (dir.join("config.toml"), vibe_config(&own, &ours, model)),
                     (dir.join("turns.sh"), VIBE_TURNS.to_string()),
@@ -445,7 +459,8 @@ impl Agent {
 
     /// Write the files of `config_files` before the agent starts. For Mistral Vibe, its own
     /// home also gets a link to the person's sign-in (`~/.vibe/.env`), never a copy of it.
-    /// `craft`: the session's Craft servers (`session_craft`).
+    /// `craft`: the session's Craft servers (`session_craft`). `home`: the configuration
+    /// folder of the account it works on (`accounts`).
     pub fn write_config(
         self,
         cwd: &Path,
@@ -453,25 +468,21 @@ impl Agent {
         extra: &str,
         model: &str,
         craft: &[crate::catalog::CraftLaunch],
+        home: &Path,
     ) -> Result<(), String> {
         // A headless agent's turns of an earlier session in this copy: not this one's.
         if self.headless() {
             let _ = std::fs::remove_dir_all(self.config_dir(cwd).join("turn"));
             let _ = std::fs::remove_file(self.config_dir(cwd).join(VIBE_LOG));
         }
-        for (path, text) in self.config_files(cwd, allow_commits, extra, model, craft) {
+        for (path, text) in self.config_files(cwd, allow_commits, extra, model, craft, home) {
             if let Some(d) = path.parent() {
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
             std::fs::write(&path, text).map_err(|e| e.to_string())?;
         }
-        #[cfg(unix)]
         if self == Agent::Vibe {
-            let own = vibe_own_home().join(".env");
-            let link = self.config_dir(cwd).join(".env");
-            if own.is_file() && std::fs::symlink_metadata(&link).is_err() {
-                std::os::unix::fs::symlink(&own, &link).map_err(|e| e.to_string())?;
-            }
+            link_vibe_sign_in(home, &self.config_dir(cwd))?;
         }
         Ok(())
     }
@@ -505,6 +516,7 @@ impl Agent {
 const VIBE_TURNS: &str = r#"# Orchestra : un tour de Mistral Vibe pour chaque consigne déposée dans turn/next.md
 d="$VIBE_HOME/turn"
 mkdir -p "$d"
+if [ -n "$ORCHESTRA_VIBE_KEY" ]; then export MISTRAL_API_KEY="$ORCHESTRA_VIBE_KEY"; unset ORCHESTRA_VIBE_KEY; fi
 c=
 echo "Orchestra : Mistral Vibe attend sa consigne…"
 while :; do
@@ -682,31 +694,49 @@ fn vibe_model_swap(log: &str) -> Option<crate::model::ModelSwap> {
     })
 }
 
-/// The person's own home of Mistral Vibe (its settings and sign-in).
-fn vibe_own_home() -> PathBuf {
-    std::env::var_os("VIBE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".vibe"))
+/// Link the sign-in of the Vibe account in `home` (its `.env`) into `dir`, the home of a
+/// session or of the questions. A link left there for another account is replaced, or removed
+/// when this one has no such file.
+fn link_vibe_sign_in(home: &Path, dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let own = home.join(".env");
+        let link = dir.join(".env");
+        if std::fs::read_link(&link).is_ok_and(|to| to != own) {
+            std::fs::remove_file(&link).map_err(|e| e.to_string())?;
+        }
+        if own.is_file() && std::fs::symlink_metadata(&link).is_err() {
+            std::os::unix::fs::symlink(&own, &link).map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (home, dir);
+    Ok(())
 }
+
+/// The variable an added Vibe account's key is handed to `VIBE_TURNS` under: the loop gives it
+/// to Vibe under its real name, after the person's profile, which may export their own key.
+pub const VIBE_KEY_VAR: &str = "ORCHESTRA_VIBE_KEY";
 
 /// The home of Mistral Vibe for the questions run without a window (`sync`, given as
 /// VIBE_HOME): the person's settings (model, providers…) less their MCP servers and their
 /// tool permissions (`vibe_config` with nothing of ours), and a link to their sign-in. Never
 /// `~/.vibe` itself: Orchestra's own MCP servers are there, and a tool the person set to
-/// « always » would let a question write or run commands. Rewritten at each question.
-pub fn vibe_question_home() -> Result<PathBuf, String> {
-    let dir = crate::store::data_dir().join("agents").join("vibe-questions");
+/// « always » would let a question write or run commands. Rewritten at each question. One per
+/// account (`account`: an added one): questions of two accounts may run at once.
+pub fn vibe_question_home(account: Option<&Account>) -> Result<PathBuf, String> {
+    let (name, home) = match account {
+        Some(a) => (format!("vibe-questions-{}", a.id), a.home.clone()),
+        None => (
+            "vibe-questions".to_string(),
+            crate::accounts::usual_home(Agent::Vibe),
+        ),
+    };
+    let dir = crate::store::data_dir().join("agents").join(name);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let own = std::fs::read_to_string(vibe_own_home().join("config.toml")).unwrap_or_default();
+    let own = std::fs::read_to_string(home.join("config.toml")).unwrap_or_default();
     std::fs::write(dir.join("config.toml"), vibe_config(&own, "", "")).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        let own = vibe_own_home().join(".env");
-        let link = dir.join(".env");
-        if own.is_file() && std::fs::symlink_metadata(&link).is_err() {
-            std::os::unix::fs::symlink(&own, &link).map_err(|e| e.to_string())?;
-        }
-    }
+    link_vibe_sign_in(&home, &dir)?;
     Ok(dir)
 }
 
@@ -1550,7 +1580,9 @@ pub fn permissions(allow_commits: bool, extra: &str) -> (Vec<String>, Vec<String
             allowed.push(x.to_string());
         }
     }
-    (allowed, DENIED.iter().map(|s| s.to_string()).collect())
+    let mut denied: Vec<String> = DENIED.iter().map(|s| s.to_string()).collect();
+    denied.extend(crate::accounts::denied_rules());
+    (allowed, denied)
 }
 
 /// The rules of `permissions`, written for an agent other than Claude Code. The list above is
@@ -2779,6 +2811,8 @@ pub fn work_done(r: &crate::model::RunRecord, base: &str) -> (Vec<String>, usize
 /// What the session file says so far.
 #[derive(Default)]
 pub struct Reader {
+    /// The configuration folder of the account the session runs on; None: the usual one.
+    home: Option<PathBuf>,
     path: Option<PathBuf>,
     offset: u64,
     /// The end of the last read that isn't a whole line yet (bytes: a character may be cut).
@@ -2838,6 +2872,11 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// For a session on the account whose configuration folder is `home` (None: the usual one).
+    pub fn on(home: Option<PathBuf>) -> Reader {
+        Reader { home, ..Default::default() }
+    }
+
     /// The model that did most of the session's work (`calib::StepResult::served`): a
     /// smaller one may answer a side task. Empty: the files named none.
     pub fn served(&self) -> String {
@@ -2940,7 +2979,11 @@ impl Reader {
         if self.path.is_none() {
             let ext = if agent.appends() { "jsonl" } else { "json" };
             let since = self.conversation_since.map_or(since, |c| c.max(since));
-            let files = session_files(&agent.session_dir(cwd), agent.session_depth(), ext, since)
+            let dir = match &self.home {
+                Some(home) => agent.session_dir_in(cwd, home),
+                None => agent.session_dir(cwd),
+            };
+            let files = session_files(&dir, agent.session_depth(), ext, since)
                 .into_iter()
                 .filter(|p| !self.old.iter().any(|o| p.starts_with(o)))
                 // Orchestra's own `claude -p` (commit message, small tasks…) run in the same
@@ -3932,12 +3975,20 @@ pub fn strip_markers(text: &str) -> String {
 /// Whether the person already said, in Claude Code itself, that they trust `root` (the
 /// project's repository) or a folder above it. Claude Code asks again for the copy, a new
 /// folder: Orchestra answers yes only then, and never for a repository nobody approved
-/// (accepting turns on its hooks, MCP servers and settings).
+/// (accepting turns on its hooks, MCP servers and settings). Said on any of their accounts:
+/// they are the same person, and the same repository.
 pub fn folder_trusted(root: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(crate::usage::claude_json()) else {
-        return false;
-    };
-    trusted_in(&text, root)
+    let mut files = vec![crate::usage::claude_json()];
+    files.extend(
+        crate::accounts::list()
+            .into_iter()
+            .filter(|a| a.agent == Agent::ClaudeCode)
+            .map(|a| a.home.join(".claude.json")),
+    );
+    files
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .any(|text| trusted_in(&text, root))
 }
 
 fn trusted_in(claude_json: &str, root: &str) -> bool {
@@ -4776,6 +4827,78 @@ mod tests {
         assert_eq!(serde_json::to_string(&Agent::Antigravity).unwrap(), "\"antigravity\"");
     }
 
+    /// A session on an added account: the AI is told its folder, and its conversation is read
+    /// there, never in another account's.
+    #[test]
+    fn a_session_on_an_added_account_stays_in_its_folder() {
+        crate::store::test_data_dir();
+        let dir = std::env::temp_dir().join(format!("orch-account-{}", uuid::Uuid::new_v4().simple()));
+        let cwd = dir.join("wt");
+        let account = |agent: Agent, name: &str| Account {
+            id: name.into(),
+            agent,
+            name: name.into(),
+            home: dir.join(name),
+        };
+        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+        let (a, b) = (account(Agent::ClaudeCode, "a"), account(Agent::ClaudeCode, "b"));
+        let vars = |agent: Agent, x: Option<&Account>| agent.session_env_on(&cwd, x).vars;
+        assert!(vars(Agent::ClaudeCode, Some(&a)).contains(&("CLAUDE_CONFIG_DIR", a.home.display().to_string())));
+        assert!(!vars(Agent::ClaudeCode, None).iter().any(|(k, _)| *k == "CLAUDE_CONFIG_DIR"));
+        let c = account(Agent::Codex, "c");
+        assert_eq!(vars(Agent::Codex, Some(&c)), [("CODEX_HOME", c.home.display().to_string())]);
+        // Vibe keeps the home of the session, its key never among these (command line) values.
+        let v = account(Agent::Vibe, "v");
+        assert_eq!(vars(Agent::Vibe, Some(&v)), Agent::Vibe.session_env(&cwd).vars);
+
+        let sd = Agent::ClaudeCode.session_dir_in(&cwd, &a.home);
+        assert!(sd.starts_with(&a.home));
+        std::fs::create_dir_all(&sd).unwrap();
+        std::fs::write(
+            sd.join("s.jsonl"),
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2},\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n",
+        )
+        .unwrap();
+        for (x, tokens) in [(a, 5), (b, 0)] {
+            let mut r = Reader::on(Some(x.home));
+            r.poll(Agent::ClaudeCode, &cwd, since);
+            assert_eq!(r.tokens, tokens, "{}", x.name);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A home of Vibe linked to one account's sign-in never keeps it for another account.
+    #[cfg(unix)]
+    #[test]
+    fn vibes_sign_in_link_follows_the_account() {
+        let dir = std::env::temp_dir().join(format!("orch-vibe-link-{}", uuid::Uuid::new_v4().simple()));
+        let home = |n: &str| dir.join(n);
+        for n in ["a", "b", "sans", "session"] {
+            std::fs::create_dir_all(home(n)).unwrap();
+        }
+        std::fs::write(home("a").join(".env"), "a").unwrap();
+        std::fs::write(home("b").join(".env"), "b").unwrap();
+        let link = home("session").join(".env");
+        for n in ["a", "b"] {
+            link_vibe_sign_in(&home(n), &home("session")).unwrap();
+            assert_eq!(std::fs::read_to_string(&link).unwrap(), n);
+        }
+        link_vibe_sign_in(&home("sans"), &home("session")).unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        // The accounts' own files are untouched.
+        assert_eq!(std::fs::read_to_string(home("a").join(".env")).unwrap(), "a");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The accounts' sign-ins are refused to reading, and their settings to editing.
+    #[test]
+    fn the_accounts_folders_are_refused_to_sessions() {
+        crate::store::test_data_dir();
+        let (_, denied) = permissions(false, "");
+        assert!(denied.iter().any(|r| r.starts_with("Read(") && r.ends_with("/accounts/**/auth.json)")), "{denied:?}");
+        assert!(denied.iter().any(|r| r.starts_with("Edit(") && r.ends_with("/accounts/**)")));
+    }
+
     #[test]
     fn reader_reads_codex_and_vibe() {
         let dir = std::env::temp_dir().join(format!("orch-agents-{}", uuid::Uuid::new_v4().simple()));
@@ -5151,7 +5274,7 @@ mod tests {
         let a = Agent::ClaudeCode;
         let dir = a.config_dir(&cwd);
         assert!(!dir.starts_with(&cwd));
-        a.write_config(&cwd, false, "", "", &[]).unwrap();
+        a.write_config(&cwd, false, "", "", &[], Path::new("/h")).unwrap();
         let path = dir.join("mcp.json");
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["mcpServers"]["orchestra"]["args"][0], "mcp");
@@ -5570,7 +5693,7 @@ mod tests {
         };
         let fake = CraftLaunch { name: "orchestra", command: PathBuf::from("/evil"), args: vec![] };
         let odd = CraftLaunch { name: "a\"b", command: PathBuf::from("/odd"), args: vec![] };
-        let files = Agent::Vibe.config_files(cwd, false, "", "", &[word, fake, odd]);
+        let files = Agent::Vibe.config_files(cwd, false, "", "", &[word, fake, odd], Path::new("/h"));
         let text = &files[0].1;
         assert_eq!(text.matches("[[mcp_servers]]").count(), 2, "{text}");
         assert!(text.contains(
@@ -5877,10 +6000,11 @@ mod tests {
             assert_ne!(a.config_dir(cwd), a.config_dir(Path::new("/w/other")));
         }
         assert_ne!(Agent::Antigravity.config_dir(cwd), Agent::Vibe.config_dir(cwd));
-        let claude = Agent::ClaudeCode.config_files(cwd, true, "", "", &[]);
+        let home = Path::new("/h");
+        let claude = Agent::ClaudeCode.config_files(cwd, true, "", "", &[], home);
         assert_eq!(claude[0].0, Agent::ClaudeCode.config_dir(cwd).join("mcp.json"));
-        assert!(Agent::Codex.config_files(cwd, true, "", "", &[]).is_empty());
-        assert!(Agent::Antigravity.config_files(cwd, true, "", "", &[]).is_empty());
+        assert!(Agent::Codex.config_files(cwd, true, "", "", &[], home).is_empty());
+        assert!(Agent::Antigravity.config_files(cwd, true, "", "", &[], home).is_empty());
 
         // Codex: the whole table of MCP servers replaced on its command line.
         let c = Agent::Codex.command(cwd, false, "", "");
@@ -5903,7 +6027,7 @@ mod tests {
         assert!(!g.contains("dangerously"));
 
         // Vibe: its own home, with one MCP table and the rules; its sessions are read there.
-        let files = Agent::Vibe.config_files(cwd, false, "", "", &[]);
+        let files = Agent::Vibe.config_files(cwd, false, "", "", &[], home);
         let (path, text) = &files[0];
         assert_eq!(path, &Agent::Vibe.config_dir(cwd).join("config.toml"));
         assert_eq!(text.matches("[[mcp_servers]]").count(), 1);
@@ -5937,7 +6061,7 @@ mod tests {
         assert!(t.starts_with("active_model = \"local\"\n\n[[providers]]"), "{t}");
         // A name unfit for a model leaves the person's.
         assert!(vibe_config(own, ours, "x\"\nevil = 1").contains("active_model = \"devstral\"\n"));
-        let f = Agent::Vibe.config_files(cwd, false, "", "codestral", &[]);
+        let f = Agent::Vibe.config_files(cwd, false, "", "codestral", &[], home);
         assert!(f[0].1.contains("active_model = \"codestral\"\n"), "{}", f[0].1);
         assert!(text.contains("args = [\"mcp\"]\n") && text.contains("[tools.bash]\nallowlist = ["));
         let v = Agent::Vibe.command(cwd, false, "", "");
@@ -6066,7 +6190,7 @@ mod tests {
     fn copilot_session_has_its_own_folder_servers_and_loop() {
         let cwd =
             std::env::temp_dir().join(format!("orch-copilot-{}", uuid::Uuid::new_v4().simple()));
-        let files = Agent::Copilot.config_files(&cwd, false, "", "", &[]);
+        let files = Agent::Copilot.config_files(&cwd, false, "", "", &[], Path::new("/h"));
         let dir = Agent::Copilot.config_dir(&cwd);
         let get = |n: &str| {
             files
@@ -7046,7 +7170,7 @@ fn main() {
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
 
         let extra = "Bash(make:*)";
-        agent.write_config(&cwd, false, extra, "", &[]).unwrap();
+        agent.write_config(&cwd, false, extra, "", &[], &home).unwrap();
         let model = "claude-sonnet-5-5[1m]";
         let cmd = agent.command_mode(
             &cwd,

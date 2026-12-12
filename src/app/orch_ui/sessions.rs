@@ -389,6 +389,16 @@ impl NotesApp {
             (None, auto::restart_model_reason().to_string())
         };
         let model = picked.as_deref().unwrap_or(model);
+        // The space's own AI for this agent, if it provides one: its model, its gateway and
+        // key (in the environment), its options after the program's name.
+        let space_ai = crate::space::ai_run(agent.ai().key());
+        // Else the person's account chosen for this AI (None: the usual one). Looked at before
+        // a copy is made: one that can't be used stops here.
+        let account = match &space_ai {
+            Some(_) => None,
+            None => crate::accounts::chosen(agent)?,
+        };
+        let account_key = account.as_ref().map_or(Ok(None), |a| a.key())?;
         // Sent on a step done on a branch of its own: the copy starts there, and its work
         // goes back there.
         let into = step
@@ -409,7 +419,11 @@ impl NotesApp {
         let cwd = std::path::Path::new(&copy.worktree);
         // None unless the project's Craft module is on.
         let craft = agent.session_craft(cwd, &pr);
-        agent.write_config(cwd, commits, &o.extra_tools, model, &craft)?;
+        let home = match &account {
+            Some(a) => a.home.clone(),
+            None => crate::accounts::usual_home(agent),
+        };
+        agent.write_config(cwd, commits, &o.extra_tools, model, &craft, &home)?;
         // A model the person imposed wins over the economy slider: it picks neither the model
         // (above) nor a thinking level, which stays the AI's own.
         let saving = if imposed.is_some() {
@@ -417,9 +431,6 @@ impl NotesApp {
         } else {
             pr.launch.as_ref().map(|l| l.saving).unwrap_or_default()
         };
-        // The space's own AI for this agent, if it provides one: its model, its gateway and
-        // key (in the environment), its options after the program's name.
-        let space_ai = crate::space::ai_run(agent.ai().key());
         let model = if space_ai.is_some() { "" } else { model };
         // In a project in auto mode, Claude Code decides by itself what it runs.
         let mode = pr.session_mode();
@@ -452,8 +463,12 @@ impl NotesApp {
         if space != crate::space::LOCAL {
             envs.push(("ORCHESTRA_SPACE".into(), space));
         }
+        // Never in `session_env`, whose values are on the command line.
+        if let Some(key) = account_key {
+            envs.push((auto::VIBE_KEY_VAR.into(), key));
+        }
         // A Rust project's copies share one build folder (`cargo_share`).
-        let mut session_env = agent.session_env(cwd);
+        let mut session_env = agent.session_env_on(cwd, account.as_ref());
         session_env
             .vars
             .extend(crate::cargo_share::vars(agent, &copy.root, &copy.worktree));
@@ -519,6 +534,7 @@ impl NotesApp {
             project: project.to_string(),
             title: title.clone(),
             tool: agent.label().into(),
+            account: account.as_ref().map(|a| a.id.clone()).unwrap_or_default(),
             root: copy.root.clone(),
             worktree: copy.worktree.clone(),
             branch: copy.branch.clone(),
@@ -563,7 +579,7 @@ impl NotesApp {
             quota_reset: None,
             week_at_turn: None,
             week_turn: 0.0,
-            reader: auto::Reader::default(),
+            reader: auto::Reader::on(account.map(|a| a.home)),
             since: std::time::SystemTime::now() - Duration::from_secs(2),
             verified_at: copy.base.clone(),
             base: copy.base,
