@@ -324,8 +324,8 @@ impl NotesApp {
         !talk.messages.is_empty() || talk.unreadable.is_some() || talk.job.is_some()
     }
 
-    /// The former conversation of a project without code, one click away from the « AI
-    /// conversation » tab of the panel.
+    /// The former conversation of a project without code, one click away from the panel's AI
+    /// conversation.
     pub(super) fn project_talk(
         &mut self,
         ui: &mut egui::Ui,

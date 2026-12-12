@@ -220,15 +220,15 @@ pub struct NotesApp {
     ai: ai_fill::AiJobs,
     /// Discussion messages already sent to the others (real time).
     chat_sent: HashSet<String>,
-    /// Right-hand panel (discussion / AI conversation) open, and which tab.
+    /// Right-hand panel open, and what it shows: 0 the team discussion, 1 the AI conversation.
     side_open: bool,
     side_tab: u8,
     chat_draft: String,
     ai_draft: String,
     /// The reply being typed under a project's conversation with the AI.
     thread_draft: String,
-    /// The project whose « Conversation IA » tab shows, instead of its conversation, the AI's
-    /// own sessions (or, for a project without code, the panel's former conversation). Kept
+    /// The project for which the panel shows, instead of its AI conversation, the AI's own
+    /// sessions (or, for a project without code, the panel's former conversation). Kept
     /// when the panel is closed.
     panel_sessions: Option<String>,
     /// The project page shown as its conversation with the AI, in full page (`conversation`).
