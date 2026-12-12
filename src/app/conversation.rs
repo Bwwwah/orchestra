@@ -130,6 +130,8 @@ impl NotesApp {
         t: &Tone,
         place: Place,
     ) {
+        // On screen, in one place or the other: its last answer is read.
+        self.ai.mark_read(pid);
         self.conversation_head(ui, pid, pr, t, place);
         ui.add_space(if place == Place::Page { 10.0 } else { 6.0 });
         // The thread fills the room down to its reply field, and what follows it (« Proposer

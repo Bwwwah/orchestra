@@ -1564,23 +1564,28 @@ impl NotesApp {
                 if let Some(pid) = self.ws.project_of(cur).map(|p| p.id.clone()) {
                     let on = self.shows_conversation(cur);
                     let busy = self.ai.asking(&pid).is_some();
-                    let unread = self.talks.has_unread(&pid);
+                    // In full page the conversation is drawn just after this bar, and read.
+                    let answered = !on && self.ai.has_unread(&pid);
+                    // The panel's former conversation, for a project without code.
+                    let former = self.talks.has_unread(&pid);
                     let mut resp = bar_button(ui, Icon::Sparkle, crate::tr!("Conversation", "Conversation"), narrow, on, &t)
                         .on_hover_text(if on {
                             crate::tr!("Revenir à la page du projet", "Back to the project's page")
                         } else if busy {
                             crate::tr!("L'IA répond : ouvrir la conversation du projet", "The AI is answering: open the project's conversation")
+                        } else if answered {
+                            crate::tr!("L'IA a répondu : ouvrir la conversation du projet pour lire sa réponse", "The AI has answered: open the project's conversation to read it")
                         } else {
                             crate::tr!("Parler du projet avec l'IA, en pleine page", "Talk about the project with the AI, in full page")
                         });
-                    if unread {
-                        // Only the panel's former conversation knows unread answers: say where.
+                    if former {
+                        // Not in the conversation this button opens: say where.
                         resp = resp.on_hover_text(crate::tr!(
                             "Réponse de l'IA pas encore lue : « Dans le volet », puis « Conversation précédente du volet »",
                             "AI answer not read yet: “In the panel”, then “The panel's former conversation”"
                         ));
                     }
-                    if let Some(color) = conversation_dot(on, busy, unread) {
+                    if let Some(color) = conversation_dot(on, busy, answered || former) {
                         let c = resp.rect.right_top() + egui::vec2(-6.0, 6.0);
                         ui.painter().circle_filled(c, 3.5, color);
                     }
