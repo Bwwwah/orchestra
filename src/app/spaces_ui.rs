@@ -536,7 +536,7 @@ impl NotesApp {
         self.panel_sessions = None;
         self.ai_session = None;
         self.ai.proposals.clear();
-        self.ai.answers.clear();
+        self.ai.forget_answers();
         // The new space's conversations are read at the next tick.
         self.ai.chats = None;
         self.chat_page = None;

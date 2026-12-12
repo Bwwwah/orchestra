@@ -121,6 +121,9 @@ pub struct AiJobs {
     questions: HashMap<String, (String, AnswerSlot)>,
     /// The last answer per project, shown in the question box until closed.
     pub answers: HashMap<String, QuickAnswer>,
+    /// Projects whose last answer came while their conversation wasn't on screen, until it is.
+    /// Kept while Orchestra runs: the conversations read back from the disk count as read.
+    unread: std::collections::HashSet<String>,
     /// The AI and model chosen for each project's next conversation; none: automatic. Kept
     /// while Orchestra runs (a conversation keeps its own, `QuickAnswer::model`).
     pub chat_ai: HashMap<String, ChatAi>,
@@ -173,6 +176,27 @@ impl AiJobs {
     /// The question being answered for this project, if any.
     pub fn asking(&self, page_id: &str) -> Option<&str> {
         self.questions.get(page_id).map(|(q, _)| q.as_str())
+    }
+    /// An answer of this project's conversation hasn't been on screen yet.
+    pub fn has_unread(&self, page_id: &str) -> bool {
+        self.unread.contains(page_id)
+    }
+    /// This project's conversation is on screen: nothing is unread any more.
+    pub fn mark_read(&mut self, page_id: &str) {
+        self.unread.remove(page_id);
+    }
+    /// What the AI answered (or why it didn't) becomes the project's thread. An answer is
+    /// unread until the conversation is drawn; a failure isn't.
+    fn receive(&mut self, page_id: String, a: QuickAnswer) {
+        if a.answer.is_ok() {
+            self.unread.insert(page_id.clone());
+        }
+        self.answers.insert(page_id, a);
+    }
+    /// Another space: no thread open, nothing unread.
+    pub fn forget_answers(&mut self) {
+        self.answers.clear();
+        self.unread.clear();
     }
     pub fn filling(&self, page_id: &str) -> bool {
         self.fills.contains_key(page_id)
@@ -689,7 +713,7 @@ impl NotesApp {
                 model,
             };
             a.chat = self.keep_chat(&id, &a);
-            self.ai.answers.insert(id, a);
+            self.ai.receive(id, a);
         }
         // Just-created projects: their page appears a frame later.
         let pending = std::mem::take(&mut self.ai.pending);
@@ -888,6 +912,34 @@ mod tests {
         *slot.lock().unwrap() = Some(Ok(vec!["A task".into()]));
         assert!(!jobs.tasking("project"));
         assert!(!jobs.proposals.contains_key("project"));
+    }
+
+    #[test]
+    fn an_answer_is_unread_until_shown_and_a_failure_is_not() {
+        let answer = |failed: bool| {
+            let exchange = super::super::chat_history::SavedExchange {
+                question: "Et ensuite ?".into(),
+                failed,
+                ..Default::default()
+            };
+            super::super::chat_history::SavedChat {
+                exchanges: vec![exchange],
+                ..Default::default()
+            }
+            .to_answer()
+            .unwrap()
+        };
+        let mut jobs = super::AiJobs::default();
+        jobs.receive("p".into(), answer(true));
+        assert!(jobs.answers.contains_key("p") && !jobs.has_unread("p"));
+        jobs.receive("p".into(), answer(false));
+        assert!(jobs.has_unread("p") && !jobs.has_unread("autre"));
+        jobs.mark_read("p");
+        assert!(jobs.answers.contains_key("p") && !jobs.has_unread("p"));
+        // Another space starts with nothing unread.
+        jobs.receive("p".into(), answer(false));
+        jobs.forget_answers();
+        assert!(jobs.answers.is_empty() && !jobs.has_unread("p"));
     }
 
     #[test]

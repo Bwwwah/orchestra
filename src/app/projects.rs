@@ -10,6 +10,7 @@ use crate::templates::Template;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod folded;
 pub(super) mod panel;
 mod tasks;
 use panel::{activity_card, digest_lines, section_title, sessions_card};
@@ -943,11 +944,12 @@ pub(super) fn smooth(
 pub(super) fn card_title(ui: &mut egui::Ui, title: &str, extra: &str, t: &Tone) {
     // A plain title: colour is kept for meaning (running, waiting, error), not decoration.
     ui.horizontal(|ui| {
-        ui.label(
+        let name = ui.label(
             RichText::new(title)
                 .font(semibold(super::style::SMALL))
                 .color(t.secondary),
         );
+        super::note_first_line(ui, name.rect.center().y);
         if !extra.is_empty() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
@@ -4101,7 +4103,11 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
     // ---- State of play: folded to ~8 lines unless unfolded.
     card(ui, t, extra, |ui| {
         let written = !pr.summary_by.is_empty();
+        let folded = folded::is_folded(ui.ctx(), page_id);
+        let mut turned = false;
+        let left = ui.cursor().left();
         section_title(ui, crate::tr!("État des lieux", "Current state"), t, |ui| {
+            turned = fold_arrow(ui, left, page_id, folded, t);
             if cx.side {
                 let name = crate::tr!("Actions de l'état des lieux", "Current state actions");
                 panel::section_menu(ui, name, t, |ui| {
@@ -4117,6 +4123,16 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
                 ));
             }
         });
+        if turned {
+            folded::set_folded(ui.ctx(), page_id, !folded);
+            // Opened again, it is the short text that shows.
+            let whole = egui::Id::unique(("summary-open", page_id));
+            ui.ctx().data_mut(|d| d.insert_temp(whole, false));
+            ui.ctx().request_repaint();
+        }
+        if folded {
+            return;
+        }
         if cx.ai.filling(page_id) {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(12.0));
@@ -4141,6 +4157,40 @@ fn summary_card(ui: &mut egui::Ui, cx: &mut Cx, folded_h: f32, extra: f32) -> f3
         }
         decisions_section(ui, page_id, &pr.decisions, t);
     })
+}
+
+/// The arrow after the title « État des lieux », in the room `ui` left at its right. The whole
+/// title, from `left`, folds or opens the section; true when clicked.
+fn fold_arrow(ui: &mut egui::Ui, left: f32, page_id: &str, folded: bool, t: &Tone) -> bool {
+    let room = ui.max_rect();
+    let arrow = egui::Rect::from_center_size(
+        egui::pos2(room.left() + 6.0, room.center().y),
+        egui::vec2(12.0, 12.0),
+    );
+    let hit = egui::Rect::from_x_y_ranges(
+        left..=arrow.right() + 4.0,
+        arrow.center().y - 12.0..=arrow.center().y + 12.0,
+    );
+    let id = ui.scope_id().with(("summary-fold", page_id));
+    let r = ui
+        .interact(hit, id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    r.widget_info(|| {
+        let name = if folded {
+            crate::tr!("Déplier l'état des lieux", "Unfold the current state")
+        } else {
+            crate::tr!("Replier l'état des lieux", "Fold the current state")
+        };
+        egui::WidgetInfo::labeled(egui::Role::Button, true, name)
+    });
+    let icon = if folded {
+        icons::Icon::ChevronRight
+    } else {
+        icons::Icon::ChevronDown
+    };
+    let lit = r.hovered() || r.has_focus();
+    icons::paint(ui.painter(), arrow, icon, if lit { t.text } else { t.tertiary });
+    r.clicked()
 }
 
 /// The decisions noted by the AIs (`add_decision`), under the state of play: a folded
@@ -4891,6 +4941,71 @@ mod new_step_field_tests {
         h.get_by_label("Relire");
     }
 
+    /// On hover, the « + » and the handle of every live block are centred on its title, and
+    /// the handle is taken where it is drawn.
+    #[test]
+    fn the_handle_of_a_live_block_lines_up_with_its_title() {
+        use crate::model::{Block, LiveKind};
+        use egui::accesskit::Role;
+        let kind_id = || egui::Id::unique("kind-drawn");
+        let mut h = harness(|ui, cx| {
+            let kind_id = egui::Id::unique("kind-drawn");
+            let Some(kind) = ui.data(|d| d.get_temp::<LiveKind>(kind_id)) else {
+                return;
+            };
+            cx.tabs = false;
+            let mut page = crate::model::Page::new("Projet", None);
+            page.id = "p1".into();
+            let mut block = Block::new_live(kind);
+            block.id = format!("{kind:?}");
+            page.blocks = vec![block];
+            let mut new_col = (String::new(), crate::model::ColumnKind::Text);
+            super::super::blocks_view(
+                ui,
+                &mut page,
+                &Default::default(),
+                &Default::default(),
+                None,
+                &mut new_col,
+                &mut vec![],
+                Some(&mut |ui: &mut egui::Ui, k: LiveKind| live_card(ui, cx, k)),
+                &[],
+                &[],
+            );
+        });
+        for kind in LiveKind::ALL {
+            let title = match kind {
+                LiveKind::Goal => "Objectif",
+                LiveKind::Summary => "État des lieux",
+                LiveKind::Steps => "Tâches",
+                LiveKind::Activity => "Sessions",
+                LiveKind::Versions => "Versions",
+                LiveKind::Watch => "Veille · CVE",
+                LiveKind::Pages => "Pages",
+                LiveKind::Members => "Membres",
+                LiveKind::Review => "Regard extérieur",
+                LiveKind::Lessons => "Leçons",
+            };
+            h.event(egui::Event::PointerGone);
+            h.ctx.data_mut(|d| d.insert_temp(kind_id(), kind));
+            h.run_steps(4);
+            let name = h.get_by_role_and_label(Role::Label, title).rect();
+            // The handle: 18 points wide, 2 before the block's text.
+            let handle = egui::pos2(name.left() - 2.0 - 9.0, name.center().y);
+            let grabs = |h: &mut Harness<S>, dy: f32| {
+                h.hover_at(handle + egui::vec2(0.0, dy));
+                h.run_steps(3);
+                h.output().platform_output.cursor_icon == egui::CursorIcon::Grab
+            };
+            assert!(grabs(&mut h, 0.0), "{kind:?}");
+            let drawn = super::super::handle_middle(h.output()).expect("the handle shows");
+            assert!((drawn - handle.y).abs() < 0.5, "{kind:?}: {drawn} for {}", handle.y);
+            assert!(grabs(&mut h, 10.0) && grabs(&mut h, -10.0), "{kind:?}");
+            // (egui also takes a click a few points beside a control.)
+            assert!(!grabs(&mut h, 19.0) && !grabs(&mut h, -19.0), "{kind:?}");
+        }
+    }
+
     /// The state of play shown in a live block of the page: drawn there, with its text, and
     /// no longer in the overview above (drawn once).
     #[test]
@@ -5545,6 +5660,66 @@ mod new_step_field_tests {
         h.run();
         h.get_by_label("Aucun.");
         assert!(h.query_by_label("Lire tout l'état des lieux").is_none());
+    }
+
+    /// A click on the title folds the state of play to its title line, for this project only;
+    /// another one brings back the short text, even if it was read whole before.
+    #[test]
+    fn the_state_of_play_folds_to_its_title() {
+        fn check(mut h: Harness<S>, side: bool) {
+            h.state_mut().pr.summary = crate::project::summary_from_parts(
+                &["Modèle prêt".into(), "Tests écrits".into()],
+                &[],
+                &[],
+                "",
+            );
+            h.run_steps(5);
+            h.get_by_label("Lire tout l'état des lieux").click();
+            h.run_steps(3);
+            h.get_by_label("Tests écrits");
+            let title = h.get_by_label("État des lieux").rect();
+            let click = |h: &mut Harness<S>| {
+                h.hover_at(title.center());
+                h.run_steps(2);
+                for pressed in [true, false] {
+                    h.event(egui::Event::PointerButton {
+                        pos: title.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                }
+                h.run_steps(3);
+            };
+            click(&mut h);
+            assert!(h.query_by_label("Modèle prêt").is_none());
+            assert_eq!(h.get_by_label("État des lieux").rect(), title);
+            h.get_by_label("Déplier l'état des lieux");
+            assert_eq!(h.query_by_label("Actions de l'état des lieux").is_some(), side);
+            assert!(folded::is_folded(&h.ctx, "p1") && !folded::is_folded(&h.ctx, "p2"));
+            click(&mut h);
+            h.get_by_label("Modèle prêt");
+            assert!(h.query_by_label("Tests écrits").is_none(), "the short text");
+            h.get_by_label("Replier l'état des lieux");
+        }
+        // One column, then the panel of a wide page.
+        check(
+            harness(|ui, cx| {
+                cx.tabs = false;
+                live_card(ui, cx, crate::model::LiveKind::Summary);
+            }),
+            false,
+        );
+        check(
+            harness(|ui, cx| {
+                cx.tabs = false;
+                cx.side = true;
+                let side =
+                    egui::Rect::from_min_max(egui::pos2(380.0, 0.0), egui::pos2(690.0, 700.0));
+                panel::side_panel(ui, side, cx, &[crate::model::LiveKind::Summary]);
+            }),
+            true,
+        );
     }
 
     /// With no AI plugged in, the head's button leads to the settings that plug one in,

@@ -92,12 +92,55 @@ pub fn merge(ours: &mut Workspace, theirs: &Workspace) -> usize {
     changed
 }
 
+/// Merge the workspace file as it is on this computer's disk (written meanwhile by an AI
+/// through MCP, or another window) into ours, before the window saves. Unlike `merge`, which
+/// filters what other people send, all of it is ours: private projects and pages too, and
+/// nothing is marked as received or shortened. What was deleted on either side stays
+/// deleted. Returns how many pages changed here.
+pub fn merge_disk(ours: &mut Workspace, disk: &Workspace) -> usize {
+    let mut changed = 0;
+    for (id, t) in &disk.deleted {
+        let e = ours.deleted.entry(id.clone()).or_insert(*t);
+        *e = (*e).max(*t);
+    }
+    let deleted = ours.deleted.clone();
+    let before = ours.pages.len();
+    ours.pages
+        .retain(|p| deleted.get(&p.id).is_none_or(|t| p.updated > *t));
+    changed += before - ours.pages.len();
+    for dp in &disk.pages {
+        if deleted.get(&dp.id).is_some_and(|t| dp.updated <= *t) {
+            continue;
+        }
+        match ours.pages.iter_mut().find(|p| p.id == dp.id) {
+            Some(op) => {
+                if merge_page_from(op, dp, true) {
+                    changed += 1;
+                }
+            }
+            None => {
+                ours.pages.push(dp.clone());
+                changed += 1;
+            }
+        }
+    }
+    changed += ours.accept_chat(disk.chat.values().cloned());
+    changed
+}
+
 /// Merge another copy of a page into ours, block by block. The page's own settings (title, icon,
 /// place, database…) come from the copy edited last; each block keeps its most recent edit; blocks
 /// deleted on either side stay deleted; blocks added on either side are kept, in the order of the
 /// copy edited last, with the other side's new blocks after the block they followed. The
 /// comments of both copies are joined (`Page::merge_comments`). Returns true when ours changed.
 pub fn merge_page(ours: &mut Page, theirs: &Page) -> bool {
+    merge_page_from(ours, theirs, false)
+}
+
+/// `merge_page`; `disk` when the other copy was written on this computer (`merge_disk`)
+/// rather than received from someone: its project is merged without the filter made for
+/// other people's copies.
+fn merge_page_from(ours: &mut Page, theirs: &Page, disk: bool) -> bool {
     use std::collections::{BTreeMap, HashMap};
     let before = serde_json::to_string(&ours).unwrap_or_default();
     let mut tomb: BTreeMap<String, u64> = ours.deleted_blocks.clone();
@@ -157,10 +200,15 @@ pub fn merge_page(ours: &mut Page, theirs: &Page) -> bool {
     }
     let mut merged = newer;
     if let Some(p) = merged.project.as_mut() {
-        p.keep_local(ours.project.as_ref());
-        // The steps are shared: theirs merged into ours, step by step.
-        if let Some(tp) = theirs.project.as_ref() {
-            p.merge_steps(&tp.steps, &tp.deleted_steps);
+        match theirs.project.as_ref() {
+            Some(tp) if disk => p.merge_disk(ours.project.as_ref(), tp),
+            tp => {
+                p.keep_local(ours.project.as_ref());
+                // The steps are shared: theirs merged into ours, step by step.
+                if let Some(tp) = tp {
+                    p.merge_steps(&tp.steps, &tp.deleted_steps);
+                }
+            }
         }
     }
     merged.blocks = blocks;
@@ -452,5 +500,84 @@ mod tests {
         assert!(ours.page(&stray).is_none() && ours.page(&private).is_none());
         assert_eq!(ours.page(&mine).unwrap().title, "Notes perso");
         assert!(ours.chat.contains_key("ok") && !ours.chat.contains_key("non"));
+    }
+
+    /// What an AI wrote on the disk (MCP) while the window had an edit waiting, in a project
+    /// that isn't shared, is kept when the window saves: steps (long ones whole, none marked
+    /// received), decisions, sessions, state of play, blocks and new pages.
+    #[test]
+    fn disk_writes_of_a_private_project_survive_the_window_save() {
+        let mut win = Workspace::default();
+        let id = win.create_project("Privé", "/code/x");
+        let kept = win.page_mut(&id).unwrap().project.as_mut().unwrap().add_step("Déjà là", "moi");
+        let gone = win.page_mut(&id).unwrap().project.as_mut().unwrap().add_step("À retirer", "moi");
+        let mut disk = win.clone();
+        // The window has an edit waiting: a step of its own, and its page is newer.
+        let mine = {
+            let p = win.page_mut(&id).unwrap();
+            p.updated += 5;
+            p.project.as_mut().unwrap().add_step("Depuis la fenêtre", "moi")
+        };
+        // The AI wrote on the disk.
+        let long = "t".repeat(crate::project::RECEIVED_STEP_MAX + 50);
+        let added = {
+            let p = disk.page_mut(&id).unwrap();
+            let x = p.project.as_mut().unwrap();
+            x.add_decision("Un choix", "Moi", "claude-code", 5);
+            x.link_session(crate::project::SessionRef {
+                tool: "claude-code".into(),
+                id: "s1".into(),
+                title: String::new(),
+                location: String::new(),
+                started: 1,
+                last_activity: 2,
+            });
+            x.summary = "Où on en est".into();
+            x.summary_updated = crate::model::now_ms() + 10;
+            x.add_step(&long, "claude-code")
+        };
+        let note = Block::new(crate::model::BlockKind::Paragraph, "écrit par l'IA");
+        disk.page_mut(&id).unwrap().blocks.push(note);
+        let fresh = disk.create_page("Page de l'IA", Some(id.clone()));
+        disk.page_mut(&id).unwrap().updated += 1;
+        // The window deleted a step the disk file still has: it stays deleted.
+        win.page_mut(&id).unwrap().project.as_mut().unwrap().remove_step(&gone);
+
+        assert!(merge_disk(&mut win, &disk) > 0);
+
+        let p = win.page(&id).unwrap();
+        let x = p.project.as_ref().unwrap();
+        assert!(x.steps.iter().any(|s| s.id == kept));
+        assert!(x.steps.iter().any(|s| s.id == mine));
+        let got = x.steps.iter().find(|s| s.id == added).expect("step written by the AI");
+        assert_eq!(got.title.chars().count(), long.chars().count());
+        assert!(!got.received);
+        assert!(!x.steps.iter().any(|s| s.id == gone));
+        assert_eq!(x.decisions.len(), 1);
+        assert_eq!(x.sessions.len(), 1);
+        assert_eq!(x.summary, "Où on en est");
+        assert!(p.blocks.iter().any(|b| b.text == "écrit par l'IA"));
+        assert!(win.page(&fresh).is_some());
+        // The same through the filter for other people's copies: lost, which is why the
+        // window's own file doesn't go through it.
+        let mut again = win.clone();
+        again.pages.retain(|q| q.id != fresh);
+        merge(&mut again, &disk);
+        assert!(again.page(&fresh).is_none());
+    }
+
+    /// A deletion made in the window isn't undone by the older file on the disk, and one
+    /// made on the disk (an AI emptying the trash) isn't undone by the window.
+    #[test]
+    fn disk_merge_keeps_deletions_of_both_sides() {
+        let mut win = Workspace::default();
+        let a = win.create_page("A", None);
+        let b = win.create_page("B", None);
+        let mut disk = win.clone();
+        win.delete_forever(&a);
+        disk.delete_forever(&b);
+        merge_disk(&mut win, &disk);
+        assert!(win.page(&a).is_none() && win.page(&b).is_none());
+        assert!(win.deleted.contains_key(&a) && win.deleted.contains_key(&b));
     }
 }

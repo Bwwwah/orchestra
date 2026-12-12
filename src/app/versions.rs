@@ -75,7 +75,7 @@ pub struct Versions {
     gh_checked: Option<Instant>,
     /// New GitHub repository per project: (name, private).
     new_repo: HashMap<String, (String, bool)>,
-    /// The branches of each repository (by its root), read while the Branches part is open.
+    /// The branches of each repository (by its root), read in the background each time the Branches part is drawn.
     branch_lists: HashMap<String, BranchList>,
     /// The AI's word on a branch, by (root, branch): None while it reads.
     verdicts: HashMap<(String, String), Slot<Word>>,
@@ -1054,8 +1054,8 @@ pub(super) fn versions_card(
 }
 
 /// « Branches »: each branch here or on GitHub, whether all its work is in main, and the
-/// ways to delete it (here, on GitHub) or to ask an AI when git can't tell. Folded at first;
-/// read only while open.
+/// ways to delete it (here, on GitHub) or to ask an AI when git can't tell. Always
+/// shown under a plain title; read in the background each time the card is drawn.
 #[allow(clippy::too_many_arguments)]
 fn branches_part(
     ui: &mut egui::Ui,
@@ -1070,30 +1070,12 @@ fn branches_part(
 ) {
     use crate::git::Verdict;
     let ctx = ui.ctx().clone();
-    let open_key = egui::Id::unique(("branches-open", page_id));
-    let mut open: bool = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(open_key, false));
-    let head = format!(
-        "{} {}  {}",
-        if open { "▾" } else { "▸" },
-        crate::tr!("Branches", "Branches"),
-        count
-    );
-    let r = ui
-        .add(
-            egui::Label::new(RichText::new(head).font(semibold(11.0)).color(t.tertiary))
-                .sense(egui::Sense::click()),
-        )
+    let head = format!("{}  {}", crate::tr!("Branches", "Branches"), count);
+    ui.add(egui::Label::new(RichText::new(head).font(semibold(11.0)).color(t.tertiary)))
         .on_hover_text(crate::tr!(
             "Chaque branche, ici et sur GitHub : ce qui n'est pas dans main, et de quoi la supprimer",
             "Each branch, here and on GitHub: what isn't in main, and how to delete it"
         ));
-    if r.clicked() {
-        open = !open;
-        ui.ctx().data_mut(|d| d.insert_persisted(open_key, open));
-    }
-    if !open {
-        return;
-    }
     ui.add_space(4.0);
     let list = match v.branch_list(&s.root, &ctx) {
         None => {

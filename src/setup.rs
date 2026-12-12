@@ -10,7 +10,12 @@
 //!
 //! The Crafting Apps switched on join Orchestra's entry in Claude Code, Codex, Mistral Vibe and
 //! GitHub Copilot CLI, for the terminals the person opens (see « Crafting Apps » below).
+//!
+//! The accounts added to an AI (`accounts`) have settings of their own: Orchestra's entry is put
+//! in each, and taken out with the AI's (see « Added accounts » below).
 
+use crate::LockOrRecover;
+use crate::accounts::Account as Added;
 use crate::claude_account::Account;
 use crate::sessions::Tool;
 use crate::sync::{Agent, detect, shell_path};
@@ -40,8 +45,24 @@ impl Outcome {
 pub type Report = Vec<(String, Outcome)>;
 
 fn cli(bin: &Path, args: &[&str], path: &str) -> Result<String, String> {
+    cli_on(bin, args, path, None)
+}
+
+/// `cli` on an added account: its folder is named exactly as kept (`accounts::Account::home`).
+/// None: the usual account, for which no folder is ever named.
+fn cli_on(
+    bin: &Path,
+    args: &[&str],
+    path: &str,
+    account: Option<&Added>,
+) -> Result<String, String> {
     let mut c = crate::proc::command(bin);
     c.args(args).env("PATH", path).stdin(Stdio::null());
+    if let Some(a) = account
+        && let Some(var) = crate::accounts::home_var(a.agent)
+    {
+        c.env(var, &a.home);
+    }
     for k in crate::sync::API_KEY_VARS {
         c.env_remove(k);
     }
@@ -852,6 +873,224 @@ pub fn sync_craft_all(off: &[String], craft_on: &[String]) -> Report {
     out
 }
 
+// ------------------------------------------------------------------ Added accounts
+//
+// An entry named « orchestra » that Orchestra didn't write there is the person's: it is neither
+// replaced nor removed. Orchestra's are known by its record, or by the program they start (this
+// very one). The Craft servers stay with the usual accounts.
+
+/// The program of the entries Orchestra wrote in the added accounts' settings, by account id.
+type AccountRecord = std::collections::BTreeMap<String, String>;
+
+fn account_record_file() -> PathBuf {
+    crate::store::data_dir().join("accounts-mcp.json")
+}
+
+/// Run `f` with the program Orchestra wrote in this account's settings (None: nothing), and
+/// keep what it makes of it. One account at a time: the start and an account just added both
+/// come here, from their own threads.
+fn with_account_record<T>(id: &str, f: impl FnOnce(&mut Option<String>) -> T) -> T {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock_or_recover();
+    let file = account_record_file();
+    let mut all: AccountRecord = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let before = all.get(id).cloned();
+    let mut ours = before.clone();
+    let out = f(&mut ours);
+    if ours != before {
+        match ours {
+            Some(c) => all.insert(id.to_string(), c),
+            None => all.remove(id),
+        };
+        let _ = std::fs::create_dir_all(crate::store::data_dir());
+        if let Ok(t) = serde_json::to_string_pretty(&all)
+            && let Err(e) = crate::store::write_atomic(&file, t.as_bytes())
+        {
+            eprintln!("orchestra: {} not written: {e}", file.display());
+        }
+    }
+    out
+}
+
+fn account_settings(a: &Added) -> PathBuf {
+    match a.agent {
+        crate::auto::Agent::ClaudeCode => crate::usage::claude_json(Some(a)),
+        _ => a.home.join("config.toml"),
+    }
+}
+
+/// The program started by the account's « orchestra » entry (empty when it starts none: a
+/// server reached by its address); None: no such entry. An error when its settings can't be
+/// read: the AI's own command could start them afresh.
+fn account_entry(a: &Added) -> Result<Option<String>, String> {
+    let file = account_settings(a);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let present = match a.agent {
+        crate::auto::Agent::ClaudeCode => {
+            if !text.trim().is_empty()
+                && let Err(e) = serde_json::from_str::<Value>(&text)
+            {
+                return Err(crate::trf!(
+                    "{} illisible ({e}), laissé tel quel",
+                    "{} unreadable ({e}), left as is",
+                    file.display()
+                ));
+            }
+            claude_present(&text)
+        }
+        crate::auto::Agent::Codex => codex_present(&text),
+        _ => vibe_present(&text),
+    };
+    Ok(present.into_iter().find(|(n, _)| n == NAME).map(|(_, c)| c))
+}
+
+/// Run the AI's program (`bin`) on the account.
+fn account_cli(a: &Added, bin: Option<&Path>, args: &[&str], path: &str) -> Result<(), String> {
+    let bin = bin.ok_or_else(|| not_installed(a.agent.ai()))?;
+    cli_on(bin, args, path, Some(a)).map(|_| ())
+}
+
+fn remove_from_account(a: &Added, bin: Option<&Path>, path: &str) -> Result<(), String> {
+    match a.agent {
+        crate::auto::Agent::ClaudeCode => {
+            account_cli(a, bin, &["mcp", "remove", NAME, "-s", "user"], path)
+        }
+        crate::auto::Agent::Codex => account_cli(a, bin, &["mcp", "remove", NAME], path),
+        _ => unplug_toml(&account_settings(a)),
+    }
+}
+
+/// Put Orchestra's entry in an added account's settings, or put right the one it wrote (`ours`,
+/// kept up to date). An entry of the person's own stays, and counts as already there.
+fn plug_account_with(
+    a: &Added,
+    exe: &Path,
+    bin: Option<&Path>,
+    path: &str,
+    ours: &mut Option<String>,
+) -> Outcome {
+    if !a.home.is_dir() {
+        // Never made again: its sign-in went with it.
+        return Outcome::Failed(crate::trf!(
+            "dossier introuvable : {}",
+            "folder not found: {}",
+            a.home.display()
+        ));
+    }
+    let there = match account_entry(a) {
+        Ok(c) => c,
+        Err(e) => return Outcome::Failed(e),
+    };
+    if let Some(c) = &there
+        && (same_program(c, exe) || ours.as_ref() != Some(c))
+    {
+        return Outcome::AlreadyThere;
+    }
+    let program = exe.display().to_string();
+    let done = match a.agent {
+        crate::auto::Agent::Vibe => match plug_toml(&account_settings(a), exe) {
+            Outcome::Failed(e) => Err(e),
+            _ => Ok(()),
+        },
+        agent => {
+            let mut args = vec!["mcp", "add"];
+            if agent == crate::auto::Agent::ClaudeCode {
+                args.extend(["--scope", "user"]);
+            }
+            args.extend([NAME, "--", &program, "mcp"]);
+            let gone = match there {
+                Some(_) => remove_from_account(a, bin, path),
+                None => Ok(()),
+            };
+            gone.and_then(|()| account_cli(a, bin, &args, path))
+        }
+    };
+    match done {
+        Ok(()) => {
+            *ours = Some(program);
+            if there.is_some() {
+                Outcome::Updated
+            } else {
+                Outcome::Added
+            }
+        }
+        Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// Take Orchestra's entry out of an added account's settings; the person's own stays.
+fn unplug_account_with(
+    a: &Added,
+    exe: &Path,
+    bin: Option<&Path>,
+    path: &str,
+    ours: &mut Option<String>,
+) -> Result<(), String> {
+    if let Some(c) = account_entry(a)?
+        && (same_program(&c, exe) || ours.as_ref() == Some(&c))
+    {
+        remove_from_account(a, bin, path)?;
+    }
+    *ours = None;
+    Ok(())
+}
+
+/// Plug an added account into the dashboard (runs its AI's program: call it off the UI thread).
+pub fn plug_account(a: &Added, exe: &Path) -> Outcome {
+    let path = shell_path();
+    let cli = a.agent.ai().agent(&path);
+    let bin = cli.as_ref().map(|c| c.bin.as_path());
+    with_account_record(&a.id, |ours| plug_account_with(a, exe, bin, &path, ours))
+}
+
+fn unplug_account(a: &Added, exe: &Path) -> Result<(), String> {
+    let path = shell_path();
+    let cli = a.agent.ai().agent(&path);
+    let bin = cli.as_ref().map(|c| c.bin.as_path());
+    with_account_record(&a.id, |ours| unplug_account_with(a, exe, bin, &path, ours))
+}
+
+/// What an added account is called in the messages: « Claude Code · travail ».
+pub fn account_label(a: &Added) -> String {
+    format!("{} · {}", a.agent.label(), a.name)
+}
+
+/// Do `f` on every account added to `ai`: the problems met, each with its account's name.
+fn on_accounts(ai: Ai, f: impl Fn(&Added) -> Result<(), String>) -> Vec<String> {
+    match crate::accounts::try_list() {
+        Ok(all) => account_problems(all.iter().filter(|a| a.agent.ai() == ai), f),
+        Err(e) => vec![e],
+    }
+}
+
+/// `on_accounts` for these ones; a failure on one leaves the others.
+fn account_problems<'a>(
+    accounts: impl Iterator<Item = &'a Added>,
+    f: impl Fn(&Added) -> Result<(), String>,
+) -> Vec<String> {
+    accounts
+        .filter_map(|a| {
+            let e = f(a).err()?;
+            Some(crate::trf!(
+                "compte « {} » : {e}",
+                "account “{}”: {e}",
+                a.name
+            ))
+        })
+        .collect()
+}
+
+fn not_installed(ai: Ai) -> String {
+    crate::trf!("{} n'est pas installé", "{} isn't installed", ai.label())
+}
+
 fn cursor_settings() -> PathBuf {
     dirs::home_dir()
         .unwrap_or_default()
@@ -1288,16 +1527,29 @@ pub fn claude_account_in(home: &Path) -> Option<Account> {
     crate::claude_account::read(&Ai::ClaudeCode.agent(&path)?.bin, &path, Some(home))
 }
 
-/// Plug one AI into the dashboard, with the Craft servers switched on (`craft_on`) when it
-/// takes them. Their failures are left to the next start's report: Orchestra's own entry is
-/// what this outcome tells.
+/// Plug one AI into the dashboard, on all its accounts, with the Craft servers switched on
+/// (`craft_on`) when it takes them. Their failures are left to the next start's report:
+/// Orchestra's own entries are what this outcome tells.
 pub fn plug(ai: Ai, exe: &Path, craft_on: &[String]) -> Outcome {
+    let path = shell_path();
+    if !installed(ai, &path) {
+        return Outcome::Failed(not_installed(ai));
+    }
     let o = plug_orchestra(ai, exe);
     if !matches!(o, Outcome::Failed(_)) {
-        let path = shell_path();
         craft_sync(ai, &crate::catalog::manual_craft(craft_on), &path);
     }
-    o
+    let mut problems = on_accounts(ai, |a| match plug_account(a, exe) {
+        Outcome::Failed(e) => Err(e),
+        _ => Ok(()),
+    });
+    if problems.is_empty() {
+        return o;
+    }
+    if let Outcome::Failed(e) = o {
+        problems.insert(0, e);
+    }
+    Outcome::Failed(problems.join(" ; "))
 }
 
 fn plug_orchestra(ai: Ai, exe: &Path) -> Outcome {
@@ -1339,8 +1591,8 @@ fn plug_json_for(ai: Ai, file: &Path, exe: &Path) -> Outcome {
     }
 }
 
-/// Unplug one AI: remove the dashboard's entry and the Craft servers Orchestra wrote, nothing
-/// else.
+/// Unplug one AI: remove the dashboard's entry, on all its accounts, and the Craft servers
+/// Orchestra wrote, nothing else.
 pub fn unplug(ai: Ai) -> Result<(), String> {
     let path = shell_path();
     // A Craft entry that won't go doesn't keep Orchestra's in place: its error is told after.
@@ -1350,8 +1602,15 @@ pub fn unplug(ai: Ai) -> Result<(), String> {
             Outcome::Failed(e) => Some(e),
             _ => None,
         });
-    unplug_orchestra(ai, &path)?;
-    craft.map_or(Ok(()), Err)
+    let usual = unplug_orchestra(ai, &path).err();
+    let exe = std::env::current_exe().unwrap_or_default();
+    let added = on_accounts(ai, |a| unplug_account(a, &exe));
+    let problems: Vec<String> = usual.or(craft).into_iter().chain(added).collect();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(" ; "))
+    }
 }
 
 fn unplug_orchestra(ai: Ai, path: &str) -> Result<(), String> {
@@ -1463,12 +1722,17 @@ fn unlink_skills() -> Option<String> {
 }
 
 /// Plug every AI found, except those the person unplugged (`off`, by key), with the Craft
-/// servers switched on (`craft_on`) for those that take them.
+/// servers switched on (`craft_on`) for those that take them, and the accounts added to them.
 /// Slow-ish (runs the CLIs): call it off the UI thread.
 pub fn plug_all(exe: &Path, off: &[String], craft_on: &[String]) -> Report {
     let path = shell_path();
     let want = crate::catalog::manual_craft(craft_on);
     let mut out: Report = vec![];
+    let added = crate::accounts::try_list().unwrap_or_else(|e| {
+        let what = crate::tr!("comptes ajoutés", "added accounts");
+        out.push((what.into(), Outcome::Failed(e)));
+        vec![]
+    });
     for ai in Ai::ALL {
         if off.iter().any(|k| k == ai.key()) || !installed(ai, &path) {
             continue;
@@ -1485,6 +1749,9 @@ pub fn plug_all(exe: &Path, off: &[String], craft_on: &[String]) -> Report {
         out.push((ai.label().to_string(), o));
         if plugged {
             out.extend(craft_lines(ai, craft_sync(ai, &want, &path)));
+        }
+        for a in added.iter().filter(|a| a.agent.ai() == ai) {
+            out.push((account_label(a), plug_account(a, exe)));
         }
     }
     out
@@ -2007,6 +2274,169 @@ mod tests {
             "mcp add wordcraft -- /bin/wordcraft-cli mcp\nmcp remove deckcraft\nmcp remove pdfcraft\n"
         );
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    fn added(agent: crate::auto::Agent, home: PathBuf) -> Added {
+        std::fs::create_dir_all(&home).unwrap();
+        Added {
+            id: crate::model::new_id(),
+            agent,
+            name: "travail".into(),
+            home,
+        }
+    }
+
+    /// A stand-in for `claude` and `codex`: it writes in the folder its account's variable
+    /// names, as they do, and notes that folder and what it was asked.
+    #[cfg(unix)]
+    fn fake_ai(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("ai");
+        let script = r#"#!/bin/sh
+echo "${CLAUDE_CONFIG_DIR-none}|${CODEX_HOME-none}|$*" >> "$(dirname "$0")/log"
+for last; do prev=$exe; exe=$last; done
+case "$*" in
+  "mcp add --scope user orchestra -- "*)
+    printf '{"theme":"dark","mcpServers":{"orchestra":{"command":"%s"}}}' "$prev" > "$CLAUDE_CONFIG_DIR/.claude.json" ;;
+  "mcp add orchestra -- "*)
+    printf 'model = "x"\n\n[mcp_servers.orchestra]\ncommand = "%s"\n' "$prev" > "$CODEX_HOME/config.toml" ;;
+  "mcp remove orchestra -s user") echo '{"theme":"dark"}' > "$CLAUDE_CONFIG_DIR/.claude.json" ;;
+  "mcp remove orchestra") echo 'model = "x"' > "$CODEX_HOME/config.toml" ;;
+  *) exit 1 ;;
+esac
+"#;
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    /// Each AI's added account gets the entry in its own folder, has it put right when the
+    /// program moved, and loses it once unplugged.
+    #[cfg(unix)]
+    #[test]
+    fn an_added_account_is_plugged_then_unplugged_in_its_own_folder() {
+        use crate::auto::Agent as Auto;
+        let d = std::env::temp_dir().join(format!("orch-added-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&d).unwrap();
+        let bin = fake_ai(&d);
+        let path = "/usr/bin:/bin";
+        let (old, new) = (Path::new("/old/orchestra"), Path::new("/new/orchestra"));
+        for agent in [Auto::ClaudeCode, Auto::Codex, Auto::Vibe] {
+            // A space, as in « Application Support ».
+            let a = added(agent, d.join(format!("un compte {}", agent.bin())));
+            let mut ours = None;
+            let mut plug = |exe| plug_account_with(&a, exe, Some(&bin), path, &mut ours);
+            assert_eq!(plug(old), Outcome::Added, "{agent:?}");
+            assert_eq!(plug(old), Outcome::AlreadyThere, "{agent:?}");
+            assert_eq!(plug(new), Outcome::Updated, "{agent:?}");
+            assert_eq!(account_entry(&a), Ok(Some("/new/orchestra".into())));
+            assert_eq!(ours.as_deref(), Some("/new/orchestra"));
+            // Unplugged by a program that isn't the one written: known by the record.
+            unplug_account_with(&a, old, Some(&bin), path, &mut ours).unwrap();
+            assert_eq!((account_entry(&a), ours), (Ok(None), None), "{agent:?}");
+        }
+        // Each was named by its own variable, with its folder as kept.
+        let calls = std::fs::read_to_string(d.join("log")).unwrap();
+        assert_eq!(calls.lines().count(), 8, "{calls}");
+        for l in calls.lines() {
+            let claude = format!("{}|none|", d.join("un compte claude").display());
+            let codex = format!("none|{}|", d.join("un compte codex").display());
+            assert!(l.starts_with(&claude) || l.starts_with(&codex), "{l}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The same with the AIs installed here, in temporary folders: to run by hand after one of
+    /// their updates. The usual accounts are never touched.
+    #[test]
+    #[ignore = "runs the AIs installed on this computer"]
+    fn the_installed_ais_take_the_entry_on_an_added_account() {
+        use crate::auto::Agent as Auto;
+        crate::store::test_data_dir();
+        let d = std::env::temp_dir().join(format!("orch-real-{}", uuid::Uuid::new_v4().simple()));
+        let path = shell_path();
+        for agent in [Auto::ClaudeCode, Auto::Codex, Auto::Vibe] {
+            if !installed(agent.ai(), &path) {
+                eprintln!("{} isn't installed", agent.label());
+                continue;
+            }
+            let a = added(agent, d.join(format!("un compte {}", agent.bin())));
+            let (old, new) = (Path::new("/old x/orchestra"), Path::new("/new x/orchestra"));
+            assert_eq!(plug_account(&a, old), Outcome::Added, "{agent:?}");
+            assert_eq!(plug_account(&a, old), Outcome::AlreadyThere, "{agent:?}");
+            assert_eq!(plug_account(&a, new), Outcome::Updated, "{agent:?}");
+            assert_eq!(account_entry(&a), Ok(Some("/new x/orchestra".into())));
+            unplug_account(&a, new).unwrap();
+            assert_eq!(account_entry(&a), Ok(None), "{agent:?}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// An entry the person made in an added account is neither replaced nor removed, even one
+    /// that starts no program; settings that can't be read are left alone.
+    #[test]
+    fn an_added_account_keeps_the_persons_own_entry() {
+        use crate::auto::Agent as Auto;
+        let d = std::env::temp_dir().join(format!("orch-own-{}", uuid::Uuid::new_v4().simple()));
+        let exe = Path::new("/apps/orchestra");
+        for (agent, mine) in [
+            (Auto::ClaudeCode, r#"{"mcpServers":{"orchestra":{"command":"/mine/orchestra"}}}"#),
+            (Auto::ClaudeCode, r#"{"mcpServers":{"orchestra":{"type":"http","url":"http://x"}}}"#),
+            (Auto::Codex, "[mcp_servers.orchestra]\ncommand = \"/mine/orchestra\"\n"),
+            (Auto::Vibe, "[[mcp_servers]]\nname = \"orchestra\"\ncommand = \"/mine/orchestra\"\n"),
+        ] {
+            let a = added(agent, d.join(crate::model::new_id()));
+            let file = account_settings(&a);
+            std::fs::write(&file, mine).unwrap();
+            // No program to run: anything but leaving it would fail.
+            let mut ours = None;
+            let o = plug_account_with(&a, exe, None, "", &mut ours);
+            assert_eq!((o, &ours), (Outcome::AlreadyThere, &None), "{agent:?}");
+            assert_eq!(unplug_account_with(&a, exe, None, "", &mut ours), Ok(()));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
+        }
+        let a = added(Auto::ClaudeCode, d.join("cassé"));
+        std::fs::write(account_settings(&a), "{ broken").unwrap();
+        let o = plug_account_with(&a, exe, None, "", &mut None);
+        assert!(matches!(o, Outcome::Failed(_)));
+        assert!(unplug_account_with(&a, exe, None, "", &mut None).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// An account whose folder is gone is told by its name, its folder isn't made again, and
+    /// the next one is plugged all the same.
+    #[test]
+    fn a_failure_on_one_account_is_named_and_leaves_the_others() {
+        use crate::auto::Agent as Auto;
+        let d = std::env::temp_dir().join(format!("orch-gone-{}", uuid::Uuid::new_v4().simple()));
+        let gone = added(Auto::Vibe, d.join("parti"));
+        std::fs::remove_dir(&gone.home).unwrap();
+        let mut there = added(Auto::Vibe, d.join("là"));
+        there.name = "client".into();
+        let exe = Path::new("/apps/orchestra");
+        let problems = account_problems([&gone, &there].into_iter(), |a| {
+            match plug_account_with(a, exe, None, "", &mut None) {
+                Outcome::Failed(e) => Err(e),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("travail"), "{problems:?}");
+        assert!(!gone.home.exists());
+        assert_eq!(account_entry(&there), Ok(Some("/apps/orchestra".into())));
+        // Nothing to take out of a folder that is gone.
+        assert_eq!(unplug_account_with(&gone, exe, None, "", &mut None), Ok(()));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn what_was_written_in_an_account_is_remembered() {
+        crate::store::test_data_dir();
+        let (a, b) = (crate::model::new_id(), crate::model::new_id());
+        with_account_record(&a, |ours| *ours = Some("/x/orchestra".into()));
+        with_account_record(&b, |ours| assert_eq!(*ours, None));
+        with_account_record(&a, |ours| assert_eq!(ours.take().as_deref(), Some("/x/orchestra")));
+        with_account_record(&a, |ours| assert_eq!(*ours, None));
     }
 
     #[test]

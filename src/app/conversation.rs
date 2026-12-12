@@ -2,7 +2,7 @@
 //! project page (« Question rapide »), the AI's answer and the rest of the exchange, with the
 //! field to reply under it. One view, drawn in two places: in full page, where it takes the
 //! place of the page's content (the page bar stays) until « ‹ project » is clicked or another
-//! page is opened, and in the « Conversation IA » tab of the right-hand panel (`side`).
+//! page is opened, and in the right-hand panel (`side`).
 //! « Agrandir » takes it from the panel to the full page, « Dans le volet » brings it back.
 
 use super::*;
@@ -23,7 +23,7 @@ pub fn open(ctx: &egui::Context, project: &str) {
 pub(super) enum Place {
     /// In full page, in the page's centred column.
     Page,
-    /// In the « Conversation IA » tab of the right-hand panel.
+    /// In the right-hand panel.
     Panel,
 }
 
@@ -130,6 +130,8 @@ impl NotesApp {
         t: &Tone,
         place: Place,
     ) {
+        // On screen, in one place or the other: its last answer is read.
+        self.ai.mark_read(pid);
         self.conversation_head(ui, pid, pr, t, place);
         ui.add_space(if place == Place::Page { 10.0 } else { 6.0 });
         // The thread fills the room down to its reply field, and what follows it (« Proposer
