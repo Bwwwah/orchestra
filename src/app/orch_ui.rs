@@ -24,7 +24,9 @@ mod tests;
 use inbox::*;
 use overview::*;
 use sessions::*;
-pub(super) use inbox::{orch_questions, question_list, questions_count, take_removed_question};
+pub(super) use inbox::{
+    orch_questions, question_list, questions_count, take_removed_question, waiting_list,
+};
 
 enum Phase {
     /// Claude Code is starting.

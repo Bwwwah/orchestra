@@ -1,0 +1,525 @@
+//! Orchestra's own components, shared by several screens: the score of a project (one bar
+//! per task), the one-line field with its send arrow, a session's line and a short age. They
+//! draw what the screens used to write, and keep the whole sentence for screen readers.
+
+use super::chrome::relative_time;
+use super::projects::{BLUE, GREEN, chip, pulse_dot, split_theme, step_groups};
+use super::style::{BODY, HEADING, SMALL};
+use super::*;
+use crate::project::{Step, StepStatus};
+
+/// Where the score is drawn: the head of a project's page, with the themes' names and a
+/// click on an open task, or small, on a project's card.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScoreSize {
+    Page,
+    Card,
+}
+
+/// A bar no thinner than this; with more tasks than that, they are drawn together.
+const THINNEST: f32 = 2.0;
+/// A bar no wider than this: with two or three tasks, they stay bars.
+const WIDEST: f32 = 72.0;
+
+/// The left and right of each bar, for themes of `sizes` tasks in a room `w` wide. None when
+/// the bars would be too thin to tell apart.
+fn bar_spans(sizes: &[usize], w: f32) -> Option<Vec<(f32, f32)>> {
+    let n: usize = sizes.iter().sum();
+    if n == 0 {
+        return Some(vec![]);
+    }
+    let gaps = sizes.len().saturating_sub(1) as f32;
+    // The themes stand apart, but never at the price of a quarter of the room.
+    let between = if gaps > 0.0 {
+        (w * 0.25 / gaps).min(16.0)
+    } else {
+        0.0
+    };
+    let step = ((w - between * gaps) / n as f32).min(WIDEST);
+    let gap = (step * 0.3).min(4.0);
+    if step - gap < THINNEST {
+        return None;
+    }
+    let mut x = 0.0;
+    let mut spans = Vec::with_capacity(n);
+    for (k, size) in sizes.iter().enumerate() {
+        if k > 0 {
+            x += between;
+        }
+        for _ in 0..*size {
+            spans.push((x, x + step - gap));
+            x += step;
+        }
+    }
+    Some(spans)
+}
+
+/// How high a task's bar stands, of the score's height: the state shows without the colour.
+fn bar_part(s: StepStatus) -> f32 {
+    match s {
+        StepStatus::Done => 1.0,
+        StepStatus::Doing => 0.65,
+        StepStatus::Todo => 0.32,
+    }
+}
+
+fn paint_bar(p: &egui::Painter, r: egui::Rect, s: StepStatus, t: &Tone) {
+    let round = (r.width() * 0.3).min(4.0);
+    match s {
+        StepStatus::Done => p.rect_filled(r, round, GREEN),
+        StepStatus::Doing => p.rect_filled(r, round, BLUE),
+        StepStatus::Todo => p.rect_filled(r, round, t.tertiary.gamma_multiply(0.55)),
+    };
+}
+
+/// What the score says in words, for a screen reader.
+fn score_words(steps: &[Step]) -> String {
+    let count = |st: StepStatus| steps.iter().filter(|s| s.status == st).count();
+    let (done, doing, n) = (
+        count(StepStatus::Done),
+        count(StepStatus::Doing),
+        steps.len(),
+    );
+    crate::trf!(
+        "Avancement : {done} tâches faites sur {n}, {doing} en cours",
+        "Progress: {done} tasks done out of {n}, {doing} in progress"
+    )
+}
+
+/// The project as a score: one bar per task, by theme, then « 3/11 ». Tall and green: done;
+/// half and blue: in progress; low and grey: to do. Returns the open task clicked, if any.
+pub(super) fn score(
+    ui: &mut egui::Ui,
+    steps: &[Step],
+    size: ScoreSize,
+    t: &Tone,
+) -> Option<String> {
+    let page = size == ScoreSize::Page;
+    let (tall, label_h, font) = if page {
+        (30.0, 20.0, semibold(HEADING))
+    } else {
+        (14.0, 0.0, semibold(SMALL))
+    };
+    let groups = step_groups(steps);
+    let done = steps
+        .iter()
+        .filter(|s| s.status == StepStatus::Done)
+        .count();
+    let count = ui
+        .painter()
+        .layout_no_wrap(format!("{done}/{}", steps.len()), font, t.text);
+    let sense = if page {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), tall + label_h), sense);
+    let words = score_words(steps);
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::ProgressIndicator, true, &words)
+    });
+    let base = r.top() + tall;
+    let room = (r.width() - count.size().x - 14.0).max(20.0);
+    let sizes: Vec<usize> = groups.iter().map(|g| g.done.len() + g.open.len()).collect();
+    let order: Vec<usize> = groups
+        .iter()
+        .flat_map(|g| g.done.iter().chain(&g.open).copied())
+        .collect();
+    let mut picked = None;
+    let mut end = r.left();
+    if let Some(spans) = bar_spans(&sizes, room) {
+        // The whole height answers the pointer, not only the low bars.
+        let at = resp.hover_pos().and_then(|p| {
+            let x = p.x - r.left();
+            spans.iter().position(|s| x >= s.0 - 2.0 && x <= s.1 + 2.0)
+        });
+        for (k, (&i, span)) in order.iter().zip(&spans).enumerate() {
+            let s = &steps[i];
+            let h = tall * bar_part(s.status);
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(r.left() + span.0, base - h),
+                egui::pos2(r.left() + span.1, base),
+            );
+            if at == Some(k) {
+                let whole = egui::Rect::from_min_max(
+                    egui::pos2(bar.left() - 2.0, r.top() - 2.0),
+                    egui::pos2(bar.right() + 2.0, base + 2.0),
+                );
+                ui.painter().rect_filled(whole, 5.0, t.hover);
+            }
+            paint_bar(ui.painter(), bar, s.status, t);
+            end = end.max(bar.right());
+        }
+        if page {
+            theme_names(ui, &groups, &spans, r, base, t);
+        }
+        if let Some(s) = at.map(|k| &steps[order[k]]) {
+            let open = s.status != StepStatus::Done;
+            let tip = format!("{} · {}", split_theme(&s.title).1, s.status.label());
+            let resp = resp.on_hover_text_at_pointer(tip);
+            if open && page {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                if resp.clicked() {
+                    picked = Some(s.id.clone());
+                }
+            }
+        }
+    } else {
+        // Too many tasks for a bar each: their three states, as long as their share.
+        for st in [StepStatus::Done, StepStatus::Doing, StepStatus::Todo] {
+            let n = steps.iter().filter(|s| s.status == st).count();
+            if n == 0 {
+                continue;
+            }
+            let w = (room * n as f32 / steps.len() as f32).max(3.0);
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(end, base - tall * bar_part(st)),
+                egui::pos2(end + w - 2.0, base),
+            );
+            paint_bar(ui.painter(), bar, st, t);
+            end += w;
+        }
+    }
+    let at = egui::pos2(
+        end + 14.0,
+        base - count.size().y + if page { 3.0 } else { 2.0 },
+    );
+    ui.painter().galley(at, count, t.text);
+    picked
+}
+
+/// Under the bars, the name of each theme that fits in full; the list below says the others.
+fn theme_names(
+    ui: &egui::Ui,
+    groups: &[super::projects::StepGroup],
+    spans: &[(f32, f32)],
+    r: egui::Rect,
+    base: f32,
+    t: &Tone,
+) {
+    let mut first = 0;
+    for g in groups {
+        let n = g.done.len() + g.open.len();
+        let next = spans.get(first + n).map_or(r.width(), |s| s.0 - 10.0);
+        let left = spans[first].0;
+        first += n;
+        let Some(name) = g.theme.as_deref() else {
+            continue;
+        };
+        let name =
+            ui.painter()
+                .layout_no_wrap(name.to_string(), FontId::proportional(SMALL), t.secondary);
+        if name.size().x <= next - left {
+            ui.painter()
+                .galley(egui::pos2(r.left() + left, base + 4.0), name, t.secondary);
+        }
+    }
+}
+
+/// Height of the one-line field (`ask_field`).
+const FIELD_H: f32 = 34.0;
+
+/// What a one-line field says: its hint, the name of its arrow, the longest text it takes.
+pub(super) struct Ask<'a> {
+    pub hint: &'a str,
+    pub send: &'a str,
+    pub max: usize,
+    /// Something else is ready to go (an option ticked): the arrow works without any text.
+    pub ready: bool,
+}
+
+/// A one-line field with its send arrow inside, blue once there is something to send. True
+/// when it is sent, with the arrow or Enter.
+pub(super) fn ask_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    text: &mut String,
+    ask: &Ask,
+    t: &Tone,
+) -> bool {
+    let enabled = ui.is_enabled();
+    let (r, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), FIELD_H),
+        egui::Sense::hover(),
+    );
+    let focused = ui.memory(|m| m.has_focus(id));
+    let line = if focused { BLUE } else { t.border };
+    ui.painter().rect(
+        r,
+        8.0,
+        ui.visuals().panel_fill,
+        egui::Stroke::new(1.0, line),
+        egui::StrokeKind::Inside,
+    );
+    let inner =
+        egui::Rect::from_min_max(r.min + egui::vec2(12.0, 1.0), r.max - egui::vec2(38.0, 1.0));
+    let edit = ui.put(
+        inner,
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .font(FontId::proportional(BODY))
+            .hint_text(RichText::new(ask.hint).color(t.secondary))
+            .char_limit(ask.max)
+            .min_size(inner.size())
+            .align(egui::Align2::LEFT_CENTER)
+            .desired_width(inner.width()),
+    );
+    let ready = enabled && (ask.ready || !text.trim().is_empty());
+    let b = egui::Rect::from_center_size(
+        egui::pos2(r.right() - 18.0, r.center().y),
+        egui::vec2(24.0, 24.0),
+    );
+    let sense = if ready {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let arrow = ui.interact(b, id.with("send"), sense);
+    let (fill, ink) = if ready {
+        let lit = if arrow.hovered() { 0.12 } else { 0.0 };
+        (BLUE.lerp_to_gamma(Color32::WHITE, lit), Color32::WHITE)
+    } else {
+        (t.fill, t.secondary)
+    };
+    ui.painter().rect_filled(b, 6.0, fill);
+    let (c, s) = (b.center(), egui::Stroke::new(1.6, ink));
+    for (from, to) in [
+        ((0.0, 5.0), (0.0, -5.0)),
+        ((0.0, -5.0), (-4.0, -1.0)),
+        ((0.0, -5.0), (4.0, -1.0)),
+    ] {
+        ui.painter().line_segment(
+            [c + egui::vec2(from.0, from.1), c + egui::vec2(to.0, to.1)],
+            s,
+        );
+    }
+    arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, ask.send));
+    let arrow = arrow.on_hover_text(crate::trf!("{} (Entrée)", "{} (Enter)", ask.send));
+    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    ready && (enter || arrow.clicked())
+}
+
+/// « 18 h »: how old, the « il y a » (or « ago ») left to the tooltip.
+pub(super) fn age(ui: &mut egui::Ui, at: u64, t: &Tone) -> egui::Response {
+    let long = relative_time(at);
+    let r = ui.label(
+        RichText::new(short_age(&long))
+            .size(SMALL)
+            .color(t.secondary),
+    );
+    r.on_hover_text(long)
+}
+
+fn short_age(long: &str) -> &str {
+    long.trim_start_matches("il y a ").trim_end_matches(" ago")
+}
+
+/// What a session's line shows.
+pub(super) struct SessionLine<'a> {
+    /// The AI, « Claude Code ».
+    pub ai: &'a str,
+    pub title: &'a str,
+    pub at: u64,
+    /// It works right now: a green dot that breathes.
+    pub live: bool,
+    /// A click does something: without it, the line is only read.
+    pub opens: bool,
+    /// More about it, on hover.
+    pub more: &'a str,
+}
+
+/// Under this width, a session's title goes under its AI.
+const STACKED: f32 = 460.0;
+
+/// A session: its AI, its title and how old it is, on one line, or on two in a narrow
+/// column. The whole of it is one button.
+pub(super) fn session_line(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    s: &SessionLine,
+    t: &Tone,
+) -> egui::Response {
+    let stacked = ui.available_width() < STACKED;
+    let back = ui.painter().add(egui::Shape::Noop);
+    let title = |ui: &mut egui::Ui| {
+        let mut job = egui::text::LayoutJob::single_section(
+            s.title.to_string(),
+            egui::TextFormat::simple(FontId::proportional(BODY), t.text),
+        );
+        job.wrap =
+            egui::text::TextWrapping::truncate_at_width((ui.available_width() - 4.0).max(30.0));
+        super::projects::cut_label(ui, job);
+    };
+    let body = ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 3.0);
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            if s.live {
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 20.0), egui::Sense::hover());
+                pulse_dot(ui, dot.center(), GREEN);
+            }
+            chip(ui, s.ai, t.secondary, egui::Sense::hover());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                age(ui, s.at, t);
+                if !stacked {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), title);
+                }
+            });
+        });
+        if stacked {
+            title(ui);
+        }
+    });
+    let rect = body.response.rect;
+    let (sense, role) = if s.opens {
+        (egui::Sense::click(), egui::Role::Button)
+    } else {
+        (egui::Sense::hover(), egui::Role::Label)
+    };
+    let resp = ui.interact(rect, id, sense);
+    let lit = s.opens && (resp.hovered() || resp.has_focus());
+    let a = ui.ctx().animate_bool_with_time(id.with("hov"), lit, 0.14);
+    if a > 0.0 {
+        ui.painter().set(
+            back,
+            egui::Shape::rect_filled(
+                rect.expand2(egui::vec2(6.0, 4.0)),
+                7.0,
+                t.hover.gamma_multiply(a),
+            ),
+        );
+    }
+    let state = if s.live {
+        crate::tr!("en cours", "running")
+    } else {
+        crate::tr!("terminée", "finished")
+    };
+    let said = format!("{} · {} · {state}", s.title, s.ai);
+    resp.widget_info(|| egui::WidgetInfo::labeled(role, true, &said));
+    let resp = if s.opens {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    if s.more.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(s.more)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// Every task has its bar inside the room, the themes apart; too many of them aren't
+    /// drawn one by one.
+    #[test]
+    fn each_task_has_its_bar_while_there_is_room() {
+        let spans = bar_spans(&[3, 1, 2], 500.0).unwrap();
+        assert_eq!(spans.len(), 6);
+        assert!(spans.windows(2).all(|p| p[0].1 < p[1].0), "{spans:?}");
+        assert!(spans.last().unwrap().1 <= 500.0);
+        let (within, across) = (spans[1].0 - spans[0].1, spans[3].0 - spans[2].1);
+        assert!(across > within * 2.0, "{within} {across}");
+        // A single task stays a bar, not a full line.
+        assert!(bar_spans(&[1], 500.0).unwrap()[0].1 <= WIDEST);
+        assert!(bar_spans(&[60; 10], 500.0).is_none());
+        assert!(bar_spans(&[1; 130], 560.0).is_some(), "a hundred still fit");
+        assert!(bar_spans(&[], 500.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_age_drops_what_goes_without_saying() {
+        assert_eq!(short_age("il y a 18 h"), "18 h");
+        assert_eq!(short_age("18 h ago"), "18 h");
+        assert_eq!(short_age("à l'instant"), "à l'instant");
+    }
+
+    /// The score says itself in words, and a click on an open task's bar picks it; one that
+    /// is done has nothing to open.
+    #[test]
+    fn the_score_reads_aloud_and_opens_a_task() {
+        let mut pr = crate::project::Project::default();
+        let done = pr.add_step("A : fini", "moi");
+        pr.set_step_status(&done, StepStatus::Done);
+        let open = pr.add_step("A : ouvert", "moi");
+        let mut h = Harness::builder().with_size([400.0, 80.0]).build_ui_state(
+            move |ui, picked: &mut Option<String>| {
+                ui.ctx()
+                    .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+                if picked.as_deref() == Some("") {
+                    setup_fonts(ui.ctx());
+                    *picked = None;
+                    return;
+                }
+                if let Some(id) = score(ui, &pr.steps, ScoreSize::Page, &tone(false)) {
+                    *picked = Some(id);
+                }
+            },
+            Some(String::new()),
+        );
+        h.run();
+        let r = h
+            .get_by_label("Avancement : 1 tâches faites sur 2, 0 en cours")
+            .rect();
+        let click = |h: &mut Harness<Option<String>>, x: f32| {
+            let pos = egui::pos2(r.left() + x, r.top() + 5.0);
+            h.event(egui::Event::PointerMoved(pos));
+            h.step();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                h.step();
+            }
+        };
+        click(&mut h, 10.0);
+        assert_eq!(*h.state(), None);
+        click(&mut h, WIDEST + 10.0);
+        assert_eq!(*h.state(), Some(open));
+    }
+
+    /// The arrow sends only once there is something to send.
+    #[test]
+    fn the_field_sends_with_enter_or_its_arrow() {
+        let id = egui::Id::unique("field-test");
+        let mut h = Harness::builder().with_size([300.0, 60.0]).build_ui_state(
+            move |ui, s: &mut (String, usize)| {
+                let ask = Ask {
+                    hint: "Demander",
+                    send: "Envoyer",
+                    max: 100,
+                    ready: false,
+                };
+                if ask_field(ui, id, &mut s.0, &ask, &tone(true)) {
+                    s.1 += 1;
+                }
+            },
+            (String::new(), 0),
+        );
+        h.run();
+        h.get_by_label("Envoyer").click();
+        h.run();
+        assert_eq!(h.state().1, 0, "nothing to send");
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        h.run();
+        h.event(egui::Event::Text("Oui".into()));
+        h.run();
+        h.get_by_label("Envoyer").click();
+        h.run();
+        assert_eq!(h.state().1, 1);
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        assert_eq!(h.state().1, 2);
+    }
+}

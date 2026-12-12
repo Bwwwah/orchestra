@@ -86,6 +86,8 @@ enum Action {
     LessonSkill(String, crate::model::RecurringLesson, bool),
     /// « Gérer les skills… »: Settings › AI › Skills.
     ShowSkills,
+    /// « Brancher une IA » on a project's page, while none can work alone: Settings › AI.
+    ShowAiSettings,
     /// « Versions de la page… » in the page's « … » menu.
     PageVersions(String),
     /// « Gérer les membres… » on a team project's page: the space's administration window.
@@ -1207,6 +1209,7 @@ impl NotesApp {
                 Action::SwitchSkill(id, dir, on) => self.switch_project_skill(&id, &dir, on),
                 Action::LessonSkill(id, lesson, on) => self.lesson_skill(&id, &lesson, on),
                 Action::ShowSkills => self.show_skills(),
+                Action::ShowAiSettings => self.open_settings(SettingsTab::Ai),
                 Action::PageVersions(id) => self.page_versions = Some(page_versions::Open::of(&self.ws, &id)),
                 Action::ManageMembers => {
                     self.admin_open = true;
@@ -1368,23 +1371,45 @@ impl NotesApp {
         } else {
             (None, vec![], (None, vec![]), vec![])
         };
-        // PROTOTYPE (`ORCHESTRA_PROTO`): three ways to lay out this page, see proto.rs.
-        if project_page && projects::proto::on() {
-            if let Some(p) = self.ws.page(&cur) {
-                projects::proto::show(ui, p, &questions);
+        // The live blocks a project page's side panel takes, when it has room for one. Not
+        // in « Lecture seule », whose cards are in tabs.
+        let side: Vec<LiveKind> = match self.ws.page_mut(&cur) {
+            Some(page) if project_page && !locked => {
+                // Before the layout is chosen: a new project opens as it stays.
+                page.seed_live_blocks();
+                projects::panel::side_kinds(page)
             }
-            return;
-        }
+            _ => vec![],
+        };
         let mut answered: Option<(String, String)> = None;
         let who = self.comment_author(ui.ctx(), &cur);
         let focus = self.focus.take();
         let mut new_focus: Option<(String, Option<usize>)> = None;
         let mut focus_used = false;
+        let edge = ui.available_rect_before_wrap().right();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt(("page", &cur))
             .show(ui, |ui| {
-                let avail = ui.available_width();
+                // On a wide window, a project's page keeps a panel on its right: where it
+                // stands and its sessions. The column is then laid out in what is left.
+                let whole = ui.available_rect_before_wrap();
+                let side_w = projects::panel::side_width(whole.width())
+                    .filter(|_| !side.is_empty())
+                    .unwrap_or_default();
+                let side_rect = (side_w > 0.0).then(|| {
+                    egui::Rect::from_min_max(
+                        egui::pos2(whole.right() - side_w, whole.top()),
+                        whole.max,
+                    )
+                });
+                let side: &[LiveKind] = if side_rect.is_some() { &side } else { &[] };
+                if let Some(r) = side_rect {
+                    projects::panel::side_back(ui, r, edge);
+                }
+                // Between the column and the panel, room for a block's comment bubble.
+                let apart = if side_w > 0.0 { 22.0 } else { 0.0 };
+                let avail = whole.width() - side_w - apart;
                 // One centred column of `PAGE_COLUMN` px, project pages included, plus the
                 // 44 px block gutter on the left. Full width keeps 96 px padding.
                 let gutter = BLOCK_GUTTER;
@@ -1405,6 +1430,7 @@ impl NotesApp {
                 } else {
                     (margin, width, false)
                 };
+                let mut side_bottom = whole.top();
                 ui.horizontal_top(|ui| {
                     ui.add_space(margin);
                     ui.vertical(|ui| {
@@ -1435,57 +1461,26 @@ impl NotesApp {
                             .map(|r| ui.rect_contains_pointer(r))
                             .unwrap_or(false);
                         let header_top = ui.cursor().top();
-                        let head = header_sizes(page.project.is_some());
+                        let mut head = header_sizes(page.project.is_some());
+                        // In a small window, a project's name is smaller rather than cut.
+                        if page.project.is_some() && width < PROJECT_TITLE_FROM {
+                            head.icon = 20.0;
+                            head.title = 22.0;
+                        }
                         // A short gap from the page bar to the icon (the glyph already has room above it).
                         ui.add_space(if page.icon.is_empty() { head.top_bare } else { head.top_icon });
-                        // Icon, or "Ajouter une icône" shown on hover.
-                        ui.horizontal(|ui| {
-                            ui.add_space(gutter);
-                            let has_icon = !page.icon.is_empty();
-                            let label = if has_icon {
-                                RichText::new(page.icon.clone()).size(head.icon)
-                            } else {
-                                RichText::new(crate::tr!("☺  Ajouter une icône", "☺  Add an icon"))
-                                    .size(14.0)
-                                    .color(if header_hovered {
-                                        t.tertiary
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                            };
-                            let btn = ui.add(egui::Button::new(label).frame(false));
-                            if locked {
-                                return;
-                            }
-                            egui::Popup::menu(&btn).show(|ui| {
-                                egui::Grid::new("icons").show(ui, |ui| {
-                                    for (i, ic) in ICONS.iter().enumerate() {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(RichText::new(*ic).size(22.0))
-                                                    .frame(false),
-                                            )
-                                            .clicked()
-                                        {
-                                            page.icon = ic.to_string();
-                                            ui.close();
-                                        }
-                                        if i % 5 == 4 {
-                                            ui.end_row();
-                                        }
-                                    }
-                                });
-                                if ui
-                                    .button(crate::tr!("Retirer l'icône", "Remove icon"))
-                                    .clicked()
-                                {
-                                    page.icon.clear();
-                                    ui.close();
-                                }
+                        // Icon, or "Ajouter une icône" shown on hover. A project's stands
+                        // beside its title: the page starts with the work, not with its name.
+                        let beside = page.project.is_some() && !page.icon.is_empty();
+                        let add_icon = if header_hovered { t.tertiary } else { Color32::TRANSPARENT };
+                        if !beside {
+                            ui.horizontal(|ui| {
+                                ui.add_space(gutter);
+                                page_icon_button(ui, page, head.icon, add_icon, locked);
                             });
-                        });
-                        if !page.icon.is_empty() {
-                            ui.add_space(head.below_icon);
+                            if !page.icon.is_empty() {
+                                ui.add_space(head.below_icon);
+                            }
                         }
                         // Title, in bold.
                         let title_key = format!("title-{}", page.id);
@@ -1493,6 +1488,9 @@ impl NotesApp {
                         let tr = ui
                             .horizontal(|ui| {
                                 ui.add_space(gutter);
+                                if beside {
+                                    page_icon_button(ui, page, head.icon, add_icon, locked);
+                                }
                                 ui.add(
                                     egui::TextEdit::singleline(&mut page.title)
                                         .id(title_id)
@@ -1601,6 +1599,8 @@ impl NotesApp {
                                 answered: &mut answered,
                                 in_page,
                                 tabs: locked,
+                                side: side_rect.is_some(),
+                                side_ask: None,
                                 reports: reports.clone(),
                                 chat: chat.clone(),
                                 lessons: lessons.clone(),
@@ -1703,13 +1703,44 @@ impl NotesApp {
                                     actions,
                                     Some(&mut draw_live),
                                     live_menu,
+                                    side,
                                 )
                             })
                             .inner;
+                        let mut side_ask = None;
+                        if let Some(cx) = cx.as_mut()
+                            && let Some(r) = side_rect
+                        {
+                            let _p = Section::start("volet du projet");
+                            let (bottom, drawn) = projects::panel::side_panel(ui, r, cx, side);
+                            side_bottom = bottom;
+                            side_ask = cx.side_ask.take();
+                            // Where its sections are, for the comments on their blocks.
+                            for b in page.blocks.iter() {
+                                let here = b.live().and_then(|k| drawn.iter().find(|d| d.0 == k));
+                                if let Some((_, rect)) = here {
+                                    let key = egui::Id::unique(("block", &b.id)).with("row");
+                                    ui.data_mut(|d| d.insert_temp(key, *rect));
+                                }
+                            }
+                        }
                         if let Some(cx) = cx {
                             actions.append(cx.actions);
                         }
                         page.project = project;
+                        if let Some((kind, ask)) = side_ask {
+                            use projects::panel::SideAsk;
+                            match ask {
+                                SideAsk::Remove => page.blocks.retain(|b| b.live() != Some(kind)),
+                                SideAsk::Comment => {
+                                    if let Some(b) =
+                                        page.blocks.iter().find(|b| b.live() == Some(kind))
+                                    {
+                                        comments_ui::start(ui.ctx(), &page_id, &b.id);
+                                    }
+                                }
+                            }
+                        }
                         focus_used |= used;
                         if nf.is_some() {
                             new_focus = nf;
@@ -1741,6 +1772,10 @@ impl NotesApp {
                         comments_ui::show(ui, page, &who, column, comment_margin, &t);
                     });
                 });
+                // The page scrolls to the end of the panel when it is the longer one.
+                if let Some(r) = side_rect {
+                    ui.expand_to_include_rect(r.with_max_y(side_bottom.max(r.top())));
+                }
             });
         if let Some((id, text)) = answered {
             self.save_answer_to(&id, text);
@@ -2428,6 +2463,42 @@ pub const BLOCK_GUTTER: f32 = 44.0;
 /// too, reads as one centred column of about 760 px.
 pub const PAGE_COLUMN: f32 = 760.0;
 
+/// The page's icon, `size` high, or « Ajouter une icône » in `hint`; a click picks another.
+fn page_icon_button(ui: &mut egui::Ui, page: &mut Page, size: f32, hint: Color32, locked: bool) {
+    let label = if page.icon.is_empty() {
+        RichText::new(crate::tr!("☺  Ajouter une icône", "☺  Add an icon"))
+            .size(14.0)
+            .color(hint)
+    } else {
+        RichText::new(page.icon.clone()).size(size)
+    };
+    let btn = ui.add(egui::Button::new(label).frame(false));
+    if locked {
+        return;
+    }
+    egui::Popup::menu(&btn).show(|ui| {
+        egui::Grid::new("icons").show(ui, |ui| {
+            for (i, ic) in ICONS.iter().enumerate() {
+                let choice = egui::Button::new(RichText::new(*ic).size(22.0)).frame(false);
+                if ui.add(choice).clicked() {
+                    page.icon = ic.to_string();
+                    ui.close();
+                }
+                if i % 5 == 4 {
+                    ui.end_row();
+                }
+            }
+        });
+        if ui
+            .button(crate::tr!("Retirer l'icône", "Remove icon"))
+            .clicked()
+        {
+            page.icon.clear();
+            ui.close();
+        }
+    });
+}
+
 /// The page's column, gutter included, in `avail` px: `PAGE_COLUMN` at most, a little
 /// margin kept on a narrow window; a full-width page keeps 96 px on each side.
 fn page_column_width(avail: f32, full: bool, gutter: f32) -> f32 {
@@ -2758,6 +2829,7 @@ type LiveDraw<'a> = &'a mut dyn FnMut(&mut egui::Ui, LiveKind) -> bool;
 /// Draw the blocks of a page. Returns a block to focus next frame and whether the asked focus was used.
 /// `live` draws the live blocks' content; without it, they show their name only.
 /// `live_menu`: the live blocks the "/" menu may add (a project page's, empty elsewhere).
+/// `aside`: the live blocks drawn beside the text, in the page's side panel: left out here.
 #[allow(clippy::too_many_arguments)]
 fn blocks_view(
     ui: &mut egui::Ui,
@@ -2769,6 +2841,7 @@ fn blocks_view(
     actions: &mut Vec<Action>,
     mut live: Option<LiveDraw>,
     live_menu: &[LiveKind],
+    aside: &[LiveKind],
 ) -> (Option<(String, Option<usize>)>, bool) {
     // Each kind of live block is drawn once per page: a second one would draw the same
     // card twice (the same widgets, the same ids).
@@ -2821,6 +2894,14 @@ fn blocks_view(
             0
         };
         if b.kind == BlockKind::PageLink && trashed_pages.contains(&b.extra) {
+            continue;
+        }
+        if b.live().is_some_and(|k| aside.contains(&k)) {
+            // `rows` goes by the blocks' places: an empty row, where the block would be.
+            rows.push(egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(ui.available_width(), 0.0),
+            ));
             continue;
         }
         let edit_id = egui::Id::unique(("block", &b.id));
@@ -3824,6 +3905,7 @@ mod my_tasks;
 mod notices;
 mod orch_ui;
 mod page_versions;
+mod parts;
 mod previews_ui;
 mod projects;
 mod rich;
@@ -4043,6 +4125,9 @@ struct HeaderSizes {
     below_title: f32,
 }
 
+/// Under this column width, gutter included, a project's title takes its small size.
+const PROJECT_TITLE_FROM: f32 = 420.0;
+
 /// Notion's large header for a document; a compact one for a project page,
 /// whose cards should show without scrolling.
 fn header_sizes(project: bool) -> HeaderSizes {
@@ -4050,7 +4135,8 @@ fn header_sizes(project: bool) -> HeaderSizes {
         HeaderSizes {
             top_bare: 20.0,
             top_icon: 16.0,
-            icon: 40.0,
+            // Beside the title.
+            icon: 26.0,
             below_icon: 8.0,
             title: 28.0,
             below_title: 12.0,
@@ -4447,6 +4533,7 @@ mod tests {
                     &mut actions,
                     None,
                     &[],
+                    &[],
                 );
             },
             page_abc(),
@@ -4475,6 +4562,7 @@ mod tests {
                     &mut new_col,
                     &mut actions,
                     None,
+                    &[],
                     &[],
                 );
             },

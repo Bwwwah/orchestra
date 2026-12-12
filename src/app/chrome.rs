@@ -245,15 +245,45 @@ pub fn test_banner(ui: &mut egui::Ui, m: &crate::test_copy::Marker, lights: bool
     });
 }
 
+/// Under this width, the page bar's buttons are icons alone.
+const BAR_NARROW: f32 = 560.0;
+
+/// The widths of the names in the page bar, whose natural ones are `natural`, in `room`: the
+/// open page's, the last one, is cut after those that lead to it.
+fn crumb_widths(natural: &[f32], room: f32) -> Vec<f32> {
+    let total: f32 = natural.iter().sum();
+    let Some((last, parents)) = natural.split_last() else {
+        return vec![];
+    };
+    if total <= room {
+        return natural.to_vec();
+    }
+    // Half the room at most for the parents, shared equally, never less than their icon.
+    let spare = (room - last).max(room / 2.0);
+    let each = (spare / parents.len().max(1) as f32).max(24.0);
+    let mut out: Vec<f32> = parents.iter().map(|w| w.min(each)).collect();
+    let used: f32 = out.iter().sum();
+    out.push(last.min((room - used).max(48.0)));
+    out
+}
+
 /// A button of the page bar made of an icon and a word (« Conversation »), in blue while what
-/// it opens is shown.
-fn bar_button(ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, t: &Tone) -> egui::Response {
+/// it opens is shown. `narrow`: the icon alone, the word left to screen readers.
+fn bar_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    narrow: bool,
+    on: bool,
+    t: &Tone,
+) -> egui::Response {
     let color = if on { super::style::BLUE } else { t.text };
+    let shown = if narrow { "" } else { label };
     let g = ui
         .painter()
-        .layout_no_wrap(label.into(), FontId::proportional(14.0), color);
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(g.size().x + 36.0, 28.0), egui::Sense::click());
+        .layout_no_wrap(shown.into(), FontId::proportional(14.0), color);
+    let w = if narrow { 28.0 } else { g.size().x + 36.0 };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), egui::Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect, 6.0, t.hover);
     }
@@ -1349,16 +1379,46 @@ impl NotesApp {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.set_height(32.0);
+            // A narrow bar keeps its buttons' icons only; the names are cut to what is left.
+            let bar = ui.available_width();
+            let narrow = bar < BAR_NARROW;
             ui.add_space(12.0);
-            for (i, pid) in path.iter().enumerate() {
+            let mut taken = 4.0 * 32.0 + 12.0 + here.len().min(4) as f32 * 24.0;
+            if in_project.is_some() {
+                taken += if narrow { 64.0 } else { 160.0 };
+            }
+            if !narrow {
+                taken += 60.0;
+            }
+            if shared || live_on {
+                taken += 112.0;
+            }
+            if self.ws.is_locked(cur) {
+                taken += 100.0;
+            }
+            let labels: Vec<(String, String)> = path
+                .iter()
+                .filter_map(|pid| self.ws.page(pid).map(|p| (pid.clone(), format!("{}  {}", page_icon(p), p.display_title()))))
+                .collect();
+            let natural: Vec<f32> = labels
+                .iter()
+                .map(|(_, l)| ui.painter().layout_no_wrap(l.clone(), FontId::proportional(14.0), t.text).size().x)
+                .collect();
+            // Each name's button has its padding, and a « / » before the next.
+            let room = bar - 16.0 - taken - labels.len() as f32 * 30.0;
+            let widths = crumb_widths(&natural, room);
+            for (i, (pid, label)) in labels.into_iter().enumerate() {
                 if i > 0 {
                     ui.label(RichText::new("/").size(14.0).color(t.tertiary));
                 }
-                if let Some(p) = self.ws.page(pid) {
-                    let label = format!("{}  {}", page_icon(p), p.display_title());
-                    if ui.add(egui::Button::new(RichText::new(label).size(14.0).color(t.text)).frame_when_inactive(false)).clicked() {
-                        actions.push(Action::Open(pid.clone()));
-                    }
+                let mut job = egui::text::LayoutJob::single_section(label.clone(), egui::TextFormat::simple(FontId::proportional(14.0), t.text));
+                job.wrap = egui::text::TextWrapping::truncate_at_width(widths[i] + 0.5);
+                let g = ui.fonts_mut(|f| f.layout_job(job));
+                let cut = g.elided;
+                let r = ui.add(egui::Button::new(g).frame_when_inactive(false));
+                let r = if cut { r.on_hover_text(label) } else { r };
+                if r.clicked() {
+                    actions.push(Action::Open(pid));
                 }
             }
             ui.add_space(4.0);
@@ -1467,16 +1527,7 @@ impl NotesApp {
                     ui.ctx().copy_text(format!("orchestra://page/{cur}"));
                     self.ack(crate::tr!("Lien copié.", "Link copied."));
                 }
-                let g = ui.painter().layout_no_wrap(crate::tr!("Inviter", "Invite").into(), FontId::proportional(14.0), t.text);
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 36.0, 28.0), egui::Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(rect, 6.0, t.hover);
-                }
-                icons::paint(ui.painter(), egui::Rect::from_center_size(rect.left_center() + egui::vec2(14.0, 0.0), egui::vec2(14.0, 14.0)), Icon::Plus, t.text);
-                ui.painter().galley(egui::pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, t.text);
-                // For a screen reader and the tests: a painted button says nothing by itself.
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, crate::tr!("Inviter", "Invite")));
-                let resp = resp.on_hover_text(crate::tr!("Inviter quelqu'un à travailler avec vous", "Invite someone to work with you"));
+                let resp = bar_button(ui, Icon::Plus, crate::tr!("Inviter", "Invite"), narrow, false, &t).on_hover_text(crate::tr!("Inviter quelqu'un à travailler avec vous", "Invite someone to work with you"));
                 super::invite_ui::popup(&resp).show(|ui| self.invite_menu(ui, cur, actions));
                 // The project's side panel (team discussion, AI conversation).
                 if in_project.is_some() {
@@ -1495,7 +1546,7 @@ impl NotesApp {
                 if let Some(pid) = self.ws.project_of(cur).map(|p| p.id.clone()) {
                     let on = self.shows_conversation(cur);
                     let busy = self.ai.asking(&pid).is_some();
-                    let resp = bar_button(ui, Icon::Sparkle, crate::tr!("Conversation", "Conversation"), on, &t)
+                    let resp = bar_button(ui, Icon::Sparkle, crate::tr!("Conversation", "Conversation"), narrow, on, &t)
                         .on_hover_text(if on {
                             crate::tr!("Revenir à la page du projet", "Back to the project's page")
                         } else if busy {
@@ -2228,13 +2279,16 @@ mod bar_tests {
         let t = tone(false);
         let mut h = Harness::builder().with_size([300.0, 60.0]).build_ui_state(
             move |ui, s: &mut (bool, usize)| {
-                if bar_button(ui, Icon::Sparkle, "Conversation", s.0, &t).clicked() {
+                if bar_button(ui, Icon::Sparkle, "Conversation", false, s.0, &t).clicked() {
                     s.1 += 1;
                 }
+                // The icon alone on a narrow bar keeps its name.
+                bar_button(ui, Icon::Plus, "Inviter", true, false, &t);
             },
             (false, 0),
         );
         h.run();
+        assert_eq!(h.get_by_label("Inviter").rect().width(), 28.0);
         let node = h.get_by_label("Conversation");
         assert_eq!(node.accesskit_node().role(), egui::accesskit::Role::Button);
         assert_eq!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
@@ -2247,5 +2301,17 @@ mod bar_tests {
             h.get_by_label("Conversation").accesskit_node().toggled(),
             Some(egui::accesskit::Toggled::True)
         );
+    }
+
+    /// The names of the page bar never take more than the room left by the buttons.
+    #[test]
+    fn the_page_bar_cuts_its_names_to_the_room_left() {
+        assert_eq!(crumb_widths(&[80.0, 120.0], 300.0), [80.0, 120.0]);
+        let w = crumb_widths(&[80.0, 200.0], 160.0);
+        assert!(w.iter().sum::<f32>() <= 160.0 && w[1] >= 80.0, "{w:?}");
+        assert_eq!(crumb_widths(&[300.0], 120.0), [120.0]);
+        // Short parents leave their room to the open page.
+        assert_eq!(crumb_widths(&[30.0, 300.0], 200.0), [30.0, 170.0]);
+        assert!(crumb_widths(&[], 100.0).is_empty());
     }
 }

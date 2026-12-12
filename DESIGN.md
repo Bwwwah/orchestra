@@ -252,6 +252,12 @@ latérale à 30 px, contrôles de 28 à 30 px de haut. Les cartes ont 16 × 18 p
 intérieure ; les sections de la page projet 12 px au-dessus et au-dessous, alignées sur le
 texte de la page.
 
+La page d'un projet a deux zones dès que la page fait 860 px de large. À gauche, le travail :
+l'icône et le nom sur une ligne, la partition, les questions, les tâches, puis le texte de la
+personne. À droite, un panneau sur toute la hauteur, au fond de la barre latérale neutre et
+séparé par un trait : l'état des lieux, les sessions et la question à l'IA. En dessous de
+860 px, tout revient dans une seule colonne. Une section vide ne s'affiche pas.
+
 Tout doit tenir dans la fenêtre minimale de 640 × 480 et au zoom de 0,5 à 4,9. La fenêtre des
 paramètres (au plus 1190 × 725) réduit ses marges sous 1000 et 600 px de large, et sa colonne
 de gauche passe en icônes seules sous 720 px ; une ligne de réglage met son contrôle sous le
@@ -318,8 +324,19 @@ Trois poids, dessinés par `style::button` ; jamais le bouton egui par défaut.
 - **Internal Padding:** 16 px en haut et en bas, 18 px sur les côtés.
 - **Title:** titre de carte gris demi-gras à gauche, un compteur ou une date en encre tertiaire
   à droite ; un trait fin sépare la liste de ses actions en bas.
-- Sur la page d'un projet, les sections ne sont plus des cartes : leur contenu s'aligne sur le
-  texte de la page, sans cadre.
+- Sur la page d'un projet, les sections ne sont pas des cartes : leur contenu s'aligne sur le
+  texte de la page ou du panneau de droite, sans cadre. Seules les questions des IA en ont un,
+  orange, parce qu'elles attendent la personne.
+
+### Composants d'Orchestra
+Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en dessiner un autre.
+- **Partition** (`score`) : une barre par tâche, rangée par thème. Haute et verte, elle est
+  faite ; moyenne et bleue, en cours ; basse et grise, à faire. La hauteur dit l'état sans la
+  couleur, et « 3/11 » le résume. Grande en tête de la page projet, petite sur les cartes de
+  Projets.
+- **Champ d'une ligne** (`ask_field`) : une phrase à envoyer, avec sa flèche au bout.
+- **Ligne de session** (`session_line`) : l'IA, le titre et l'âge.
+- **Âge** (`age`) : « 1 j », en encre seconde ; « il y a 1 j » au survol.
 
 ### Inputs / Fields
 - **Style:** coins de 6 px, trait de 1 px de ligne, fond de la page ; 28 px de haut.
@@ -333,7 +350,9 @@ Trois poids, dessinés par `style::button` ; jamais le bouton egui par défaut.
   tertiaire. En bas : la carte de l'IA, Corbeille, Paramètres et le sélecteur d'espace.
 - **Onglets:** 36 px de haut, 36 à 200 px de large, traits fins entre eux ; l'onglet ouvert se
   fond dans la page.
-- **Barre de page:** fil d'Ariane à gauche ; à droite, partage, lien, favori et « ••• ».
+- **Barre de page:** fil d'Ariane à gauche ; à droite, partage, lien, favori et « ••• ». Sous
+  560 px, « Conversation » et « Inviter » n'ont plus que leur icône, et les noms du fil
+  d'Ariane sont coupés par « … » à la place qui reste.
 
 ### Menus
 - **Style:** fenêtre flottante en 10 px de coin, 6 px de marge, lignes de 28 à 32 px avec une
