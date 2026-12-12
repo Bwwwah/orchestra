@@ -155,6 +155,11 @@ cochée dans les réglages. L'heure de remise à zéro est lue dans le message d
 (`auto::limit_reset`), sinon dans les chiffres de la ligne d'état ; inconnue, Orchestra
 réessaie dans une heure.
 
+Avec plusieurs comptes d'une même IA, elle repart **sur le compte qui a été arrêté, jamais sur
+un autre** (`resumes_on_its_account`). Si vous avez choisi un autre compte pour le projet
+entre-temps, elle ne repart pas seule : sa carte et la boîte de réception le disent, et c'est à
+vous de la relancer.
+
 ## La veille des failles (CVE)
 
 La veille se règle **projet par projet**, sur la page du projet :

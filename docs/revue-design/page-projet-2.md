@@ -234,3 +234,38 @@ suivante, où la personne compare les trois pistes en captures.
   PRODUCT.md et DESIGN.md, pas d'instantané dans `.impeccable/critique/`, pas de tendance.
 - Hauteurs et largeurs relevées sur les captures, à quelques points près.
 - Les quatre copies de test ont été arrêtées ; leurs données étaient dans un dossier temporaire.
+
+## Suite donnée (12/12/2026)
+
+La piste choisie ([page-projet-pistes.md](page-projet-pistes.md)) est appliquée. Les captures
+« après » sont dans [apres-2/](apres-2/) : même projet de test, mêmes fenêtres, même zoom et même
+taille d'image que les « avant ». Les âges affichés diffèrent (« 18 h », « 1 j ») parce que les
+captures n'ont pas été prises le même jour.
+
+| Fenêtre (en points) | Avant | Après |
+|---|---|---|
+| 1200 × 782, sombre, haut | [avant](avant-2/projet-haut.png) | [après](apres-2/projet-haut.png) |
+| 1200 × 782, sombre, bas | [tâches](avant-2/projet-taches.png), [bas](avant-2/projet-bas.png) | [après](apres-2/projet-bas.png) : un seul défilement suffit |
+| 1200 × 782, clair | [avant](avant-2/projet-clair.png) | [après](apres-2/projet-clair.png) |
+| 1555 × 909, sombre | [avant](avant-2/projet-large.png) | [après](apres-2/projet-large.png) : toutes les tâches et les sessions se voient sans défiler |
+| 582 × 436, sombre, haut | [avant](avant-2/projet-petite.png) | [après](apres-2/projet-petite.png) |
+| 582 × 436, sombre, question à l'IA | [avant](avant-2/projet-petite-question.png) | [après](apres-2/projet-petite-question.png) |
+
+Ce que les captures montrent :
+
+- **G1, G2, G3, G5** : deux zones, l'avancement en une barre par tâche avec « 3/11 », « Tâches » en
+  grand titre, et un fond propre au panneau de droite. Les tâches restent à plat, sans cadre.
+- **G4, G10, G12, G14** : une puce d'IA par session et plus de cadre autour, aucune section vide,
+  le thème au bout de la ligne quand il n'a qu'une tâche.
+- **G6, G7, G8** : une seule question ouverte, une flèche pour envoyer, « Brancher une IA » actif.
+- **G9** : l'icône et le nom sur une ligne ; le statut et le bouton restent sur la ligne d'après.
+- **G13** : le nom est coupé par « … », « Conversation » et « Inviter » sont en icônes, et le champ
+  de question tient dans la fenêtre.
+
+Ce qui reste visible :
+
+- Dans la fenêtre par défaut, le titre de tâche le plus long et un titre de session sont coupés.
+- Dans la petite fenêtre, aucune tâche n'est sur le premier écran, la deuxième question est coupée
+  jusqu'au clic et trois thèmes n'ont pas leur nom sous leur barre.
+- Le contraste (G11) n'a pas été mesuré sur ces captures. Ni une session en cours ni un projet Git
+  n'ont été vus.

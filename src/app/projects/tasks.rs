@@ -76,6 +76,7 @@ pub(super) fn search_id(page_id: &str) -> egui::Id {
 }
 
 /// The field of task `step`'s description.
+#[cfg(test)]
 pub(super) fn description_id(step: &str) -> egui::Id {
     egui::Id::unique(("task-description", step)).with("field")
 }
