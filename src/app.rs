@@ -712,7 +712,8 @@ impl NotesApp {
         // Unreadable (a copy was kept aside): the welcome pages put in its place aren't the
         // person's and aren't merged; the pages open here replace the file.
         if let Some(disk) = disk.filter(|d| !d.stand_in) {
-            crate::collab::merge(&mut self.ws, &disk);
+            // The file is this computer's own (not another person's copy): all of it counts.
+            crate::collab::merge_disk(&mut self.ws, &disk);
             // Written meanwhile by a newer Orchestra: say so, and keep saying it.
             if disk.newer_format() && !self.ws.newer_format() {
                 self.ws.data_format = disk.data_format;
