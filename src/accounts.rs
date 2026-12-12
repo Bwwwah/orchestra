@@ -506,11 +506,15 @@ fn denied_under(root: &Path, added: &[Account]) -> Vec<String> {
             // `//`: from the root of the disk.
             _ => format!("/{}", root.display()),
         };
-        let path = path.replace('\\', "/");
-        // The rules go on one line, separated by commas: such a path would cut them.
-        if path.contains([',', '(', ')']) {
-            continue;
-        }
+        let path = if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path
+        };
+        // The rules go on one line, separated by commas, and are patterns: a character that
+        // would cut the line or mean something else is written `?`, any character but `/`. A
+        // rule a little too wide, never a folder left without one.
+        let path = path.replace([',', '(', ')', '[', ']', '{', '}', '*', '!', '\\'], "?");
         for f in [".credentials.json", "auth.json", ".env"] {
             rules.push(format!("Read({path}/**/{f})"));
         }
@@ -694,8 +698,21 @@ mod tests {
         assert_eq!(rules.len(), 8, "{rules:?}");
         assert!(rules.contains(&"Read(~/données/accounts/**/auth.json)".to_string()));
         assert!(rules.contains(&"Edit(//ancien/accounts/**)".to_string()));
-        // A path that would cut the line of rules gives none.
-        assert!(denied_under(Path::new("/a,b"), &[]).is_empty());
+    }
+
+    /// A folder whose name holds a character of the rules' own writing is refused all the same.
+    #[test]
+    fn a_folder_with_commas_or_brackets_is_refused_too() {
+        let rules = denied_under(Path::new("/a,b (c) [d]/accounts"), &[]);
+        assert_eq!(
+            rules,
+            [
+                "Read(//a?b ?c? ?d?/accounts/**/.credentials.json)",
+                "Read(//a?b ?c? ?d?/accounts/**/auth.json)",
+                "Read(//a?b ?c? ?d?/accounts/**/.env)",
+                "Edit(//a?b ?c? ?d?/accounts/**)",
+            ]
+        );
     }
 
     /// Codex's sign-in is told by its file, and signing in again by the file's date; a folder
