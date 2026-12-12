@@ -90,7 +90,18 @@ fn put(list: &Mutex<Vec<Known>>, accounts: Vec<Account>, read: &[Known]) {
     *shown = next;
 }
 
-/// Whether a sign-in just ended: signed in, and not as it was before.
+/// Whether a new account of `ai` is plugged into the dashboard: never when the person unplugged
+/// the AI (`off`), and when nothing is plugged by itself (`by_hand`), only if the AI is.
+fn follows_its_ai(
+    ai: crate::setup::Ai,
+    off: &[String],
+    by_hand: bool,
+    plugged: &[crate::setup::Ai],
+) -> bool {
+    !off.iter().any(|k| k == ai.key()) && (!by_hand || plugged.contains(&ai))
+}
+
+/// Whether a sign-in just ended:signed in, and not as it was before.
 fn ended(before: Option<&SignIn>, now: Option<&SignIn>) -> bool {
     now.is_some_and(|s| s.done && Some(s) != before)
 }
@@ -168,6 +179,7 @@ impl NotesApp {
                         .list
                         .lock_or_recover()
                         .push((a.clone(), None));
+                    self.plug_added(ui.ctx(), &a);
                     self.sign_in_to(ui.ctx(), &a);
                 }
                 Err(e) => self.fail(crate::trf!(
@@ -179,6 +191,28 @@ impl NotesApp {
             Some(Act::Default(id)) => self.choose_account(agent, None, Some(&id)),
             None => {}
         }
+    }
+
+    /// Plug an account just added into the dashboard, in the background, as its AI is. Only a
+    /// failure is told.
+    fn plug_added(&self, ctx: &egui::Context, a: &Account) {
+        let ai = a.agent.ai();
+        let s = &self.ws.settings;
+        if !follows_its_ai(ai, &s.ai_off, s.no_auto_mcp, &self.ais.plugged()) {
+            return;
+        }
+        let (a, msg, ctx) = (a.clone(), self.ais.done_msg.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let exe = std::env::current_exe().unwrap_or_default();
+            if let crate::setup::Outcome::Failed(e) = crate::setup::plug_account(&a, &exe) {
+                *msg.lock_or_recover() = Some(Err(crate::trf!(
+                    "{} : branchement impossible ({e}).",
+                    "{}: couldn't plug it in ({e}).",
+                    crate::setup::account_label(&a)
+                )));
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// Keep the account chosen for an AI, by default or in `project` (None: as by default).
@@ -460,6 +494,18 @@ mod tests {
         assert!(!ended(Some(&ada), Some(&out)));
         assert!(!ended(Some(&ada), Some(&ada)));
         assert!(!ended(Some(&out), None));
+    }
+
+    #[test]
+    fn a_new_account_is_plugged_only_when_its_ai_may_be() {
+        use crate::setup::Ai;
+        let ai = Ai::Codex;
+        let off = [ai.key().to_string()];
+        assert!(follows_its_ai(ai, &[], false, &[]));
+        assert!(follows_its_ai(ai, &[], true, &[ai]));
+        assert!(!follows_its_ai(ai, &[], true, &[Ai::Vibe]));
+        // Unplugged by the person: on all its accounts, even before the next check.
+        assert!(!follows_its_ai(ai, &off, false, &[ai]));
     }
 
     /// An account added while the others were being read stays, and one whose AI gives no
