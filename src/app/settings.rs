@@ -122,7 +122,7 @@ impl SettingsTab {
                 (tr!("Un fichier Markdown", "A Markdown file"), "importer note md"),
             ],
             SettingsTab::Ai => vec![
-                (tr!("Vos IA", "Your AIs"), "brancher installer débrancher se connecter compte"),
+                (tr!("Vos IA", "Your AIs"), "brancher installer débrancher se connecter ajouter plusieurs comptes perso travail client"),
                 (tr!("Au démarrage", "At startup"), "brancher automatiquement"),
                 (tr!("Chercher les IA installées", "Look for installed AIs"), "vérifier"),
                 (
@@ -3029,7 +3029,7 @@ impl NotesApp {
 
     /// The field that types the API key `var` into the Keychain, or removes the one kept there.
     #[allow(clippy::too_many_arguments)]
-    fn key_field(
+    pub(super) fn key_field(
         &mut self,
         ui: &mut egui::Ui,
         var: &str,
@@ -3148,6 +3148,10 @@ impl NotesApp {
                     desc.push_str(&account.describe());
                 }
             }
+            // An older Claude Code can't tell its account, nor sign in to one by a command.
+            let more_accounts = st
+                .as_ref()
+                .is_some_and(|x| x.installed && (ai != Ai::ClaudeCode || x.account.is_some()));
             row(ui, ai.label(), &desc, t, |ui| {
                 if busy.as_deref() == Some(ai.key()) {
                     ui.add(egui::Spinner::new().size(16.0));
@@ -3228,8 +3232,9 @@ impl NotesApp {
                     }
                 }
             });
+            self.added_accounts(ui, ai, more_accounts, t, l);
         }
-        let mut auto = !self.ws.settings.no_auto_mcp;
+        let mut auto =!self.ws.settings.no_auto_mcp;
         row(
             ui,
             crate::tr!("Au démarrage", "At startup"),

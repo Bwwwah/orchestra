@@ -15,6 +15,8 @@ pub struct TermRequest {
     pub input: Option<String>,
     /// Environment variables handed to the program (a test version's `ORCHESTRA_DIR`).
     pub env: Vec<(String, String)>,
+    /// The added account `cmd` signs in to (`request_login`).
+    pub account: Option<crate::accounts::Account>,
 }
 
 fn request_key() -> egui::Id {
@@ -39,7 +41,7 @@ pub fn request_with_input(
             cwd: cwd.into(),
             cmd,
             input,
-            env: Vec::new(),
+            ..Default::default()
         },
     );
 }
@@ -58,10 +60,34 @@ pub fn request_with_env(
             title: title.into(),
             cwd: cwd.into(),
             cmd,
-            input: None,
             env,
+            ..Default::default()
         },
     );
+}
+
+/// Sign in to an added account, in its own folder. False for an AI without such a command.
+pub fn request_login(ctx: &egui::Context, account: &crate::accounts::Account) -> bool {
+    let Some(cmd) = account.login() else {
+        return false;
+    };
+    let home = dirs::home_dir().unwrap_or_default();
+    send(
+        ctx,
+        TermRequest {
+            title: crate::trf!(
+                "Connexion · {} · {}",
+                "Sign in · {} · {}",
+                account.agent.label(),
+                account.name
+            ),
+            cwd: home.display().to_string(),
+            cmd: Some(cmd.into()),
+            account: Some(account.clone()),
+            ..Default::default()
+        },
+    );
+    true
 }
 
 fn send(ctx: &egui::Context, r: TermRequest) {
@@ -112,7 +138,7 @@ impl NotesApp {
         let space_ai = r
             .cmd
             .as_deref()
-            .filter(|c| *c != crate::claude_account::LOGIN_COMMAND)
+            .filter(|c| *c != crate::claude_account::LOGIN_COMMAND && r.account.is_none())
             .and_then(super::ai_ui::ai_of_command)
             .and_then(|ai| crate::space::ai_run(ai.key()));
         let cmd = match (&space_ai, r.cmd.as_deref()) {
@@ -130,8 +156,9 @@ impl NotesApp {
         };
         let mut envs = space_ai.map(|r| r.env).unwrap_or_default();
         envs.extend(r.env.iter().cloned());
+        let session = r.account.as_ref().map(|a| a.session_env()).unwrap_or_default();
         let c2 = ctx.clone();
-        match Term::spawn_env(&r.title, &r.cwd, cmd.as_deref(), &envs, move || {
+        match Term::spawn_env(&r.title, &r.cwd, cmd.as_deref(), &envs, &session, move || {
             c2.request_repaint()
         }) {
             Ok(mut t) => {

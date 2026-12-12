@@ -218,15 +218,17 @@ impl Term {
         Self::spawn_with(title, cwd, cmd, true, &[], &SessionEnv::default(), on_output)
     }
 
-    /// `spawn` with environment variables (the key of a space's AI: never on the command line).
+    /// `spawn` with environment variables (the key of a space's AI: never on the command
+    /// line), and those set again after the shell's profile (an added account's folder).
     pub fn spawn_env(
         title: &str,
         cwd: &str,
         cmd: Option<&str>,
         envs: &[(String, String)],
+        session: &SessionEnv,
         on_output: impl Fn() + Send + 'static,
     ) -> Result<Term, String> {
-        Self::spawn_with(title, cwd, cmd, true, envs, &SessionEnv::default(), on_output)
+        Self::spawn_with(title, cwd, cmd, true, envs, session, on_output)
     }
 
     /// The shell runs `cmd` and ends with it: `exited()` says when the program has quit.

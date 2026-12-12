@@ -31,6 +31,8 @@ pub struct Ais {
     pub installing: Option<(Ai, Instant, Instant)>,
     /// A sign-in to Claude Code under way (built-in terminal, then the browser).
     pub signing_in: Option<SignIn>,
+    /// The accounts added to the AIs.
+    pub added: super::accounts_ui::Added,
 }
 
 /// A sign-in being waited for: the account before it, when it started, and the last check.
@@ -189,6 +191,7 @@ impl NotesApp {
         let report = self.mcp_report.clone();
         let off = self.ws.settings.ai_off.clone();
         let craft_on = self.ws.settings.craft_on.clone();
+        self.ais.added.refresh(ctx);
         let ctx = ctx.clone();
         self.mcp_report_shown = !plug;
         if plug {

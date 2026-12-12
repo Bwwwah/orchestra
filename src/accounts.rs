@@ -153,15 +153,11 @@ fn chosen_in(all: &Accounts, agent: Agent) -> Result<Option<Account>, String> {
 }
 
 /// Add an account for the AI, with an empty folder of its own (nothing of the usual account is
-/// copied into it); the person still has to sign in to it.
-// Called by Settings › AI, once it offers to add an account (the next step); until then, by the
-// tests.
-#[allow(dead_code)]
+/// copied into it); the person still has to sign in to it (`Account::login`).
 pub fn add(agent: Agent, name: &str) -> Result<Account, String> {
     add_in(&file(), &root(), agent, name)
 }
 
-#[allow(dead_code)]
 fn add_in(list: &Path, root: &Path, agent: Agent, name: &str) -> Result<Account, String> {
     if home_var(agent).is_none() {
         return Err(crate::trf!(
@@ -217,7 +213,84 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     b.create(dir)
 }
 
+/// Where an added account's sign-in stands, for the person.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignIn {
+    pub done: bool,
+    /// Who it is when the AI tells it, else whether it is signed in.
+    pub text: String,
+    /// When it was last written, for the AI that keeps it in a file (Codex): signing in again
+    /// shows by it, the text being the same.
+    pub written: Option<std::time::SystemTime>,
+}
+
+impl SignIn {
+    fn new(done: bool) -> Self {
+        let text = if done {
+            crate::tr!("connecté", "signed in")
+        } else {
+            crate::tr!("pas connecté", "not signed in")
+        };
+        SignIn {
+            done,
+            text: text.into(),
+            written: None,
+        }
+    }
+}
+
 impl Account {
+    /// The command that signs in to it, run with `session_env`. None for Mistral Vibe, which
+    /// would put its key in the usual account's place: Orchestra keeps that key (`key_name`).
+    pub fn login(&self) -> Option<&'static str> {
+        match self.agent {
+            Agent::ClaudeCode => Some(crate::claude_account::LOGIN_COMMAND),
+            Agent::Codex => Some("codex login"),
+            _ => None,
+        }
+    }
+
+    /// The variable that makes a command work on this account. Set again after the shell's
+    /// profile: were another folder named there, the sign-in would replace another account's.
+    pub fn session_env(&self) -> crate::terminal::SessionEnv {
+        crate::terminal::SessionEnv {
+            vars: home_var(self.agent)
+                .map(|var| (var, self.home.display().to_string()))
+                .into_iter()
+                .collect(),
+            path_first: None,
+        }
+    }
+
+    /// Where its sign-in stands (starts Claude Code: call it off the UI thread). None when
+    /// the AI can't tell.
+    pub fn sign_in(&self) -> Option<SignIn> {
+        if !self.home.is_dir() {
+            return Some(SignIn {
+                text: crate::tr!("dossier introuvable", "folder not found").into(),
+                ..SignIn::new(false)
+            });
+        }
+        match self.agent {
+            Agent::ClaudeCode => {
+                let a = crate::setup::claude_account_in(&self.home)?;
+                Some(SignIn {
+                    text: crate::claude_account::who(&a),
+                    ..SignIn::new(a.signed_in())
+                })
+            }
+            // Only whether the file is there: what it holds is never read.
+            Agent::Codex => {
+                let file = std::fs::metadata(self.home.join("auth.json")).ok();
+                Some(SignIn {
+                    written: file.as_ref().and_then(|m| m.modified().ok()),
+                    ..SignIn::new(file.is_some())
+                })
+            }
+            _ => Some(SignIn::new(self.key().is_ok())),
+        }
+    }
+
     /// The name its key is kept under (`secret::api_key`), for the AI whose sign-in isn't in
     /// its folder (Mistral Vibe).
     pub fn key_name(&self) -> String {
@@ -392,6 +465,48 @@ mod tests {
         assert!(rules.contains(&"Edit(//ancien/accounts/**)".to_string()));
         // A path that would cut the line of rules gives none.
         assert!(denied_under(Path::new("/a,b"), &[]).is_empty());
+    }
+
+    /// Codex's sign-in is told by its file, and signing in again by the file's date; a folder
+    /// that is gone is said, not taken for an account signed out.
+    #[test]
+    fn a_codex_account_is_signed_in_once_its_file_is_there() {
+        let d = scratch();
+        let (list, root) = (d.join("accounts.json"), d.join("accounts"));
+        let a = add_in(&list, &root, Agent::Codex, "travail").unwrap();
+        let out = a.sign_in().unwrap();
+        assert!(!out.done);
+        std::fs::write(a.home.join("auth.json"), "{}").unwrap();
+        let on = a.sign_in().unwrap();
+        assert!(on.done && on.written.is_some());
+        std::fs::remove_dir_all(&a.home).unwrap();
+        let gone = a.sign_in().unwrap();
+        assert!(!gone.done && gone.text != out.text);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn signing_in_targets_the_accounts_own_folder() {
+        let of = |agent| Account {
+            id: "a".into(),
+            agent,
+            name: "travail".into(),
+            home: "/data/mes comptes/a".into(),
+        };
+        for (agent, var) in [
+            (Agent::ClaudeCode, "CLAUDE_CONFIG_DIR"),
+            (Agent::Codex, "CODEX_HOME"),
+        ] {
+            let a = of(agent);
+            assert_eq!(
+                a.session_env().vars,
+                [(var, "/data/mes comptes/a".to_string())]
+            );
+            // Not run again at the next start: it would be without the account's folder.
+            assert_eq!(crate::terminal::restore_cmd(a.login()), None);
+        }
+        // Vibe's own sign-in would replace the usual account's key.
+        assert_eq!(of(Agent::Vibe).login(), None);
     }
 
     /// Vibe would fall back on the usual account's key, in the system keyring.

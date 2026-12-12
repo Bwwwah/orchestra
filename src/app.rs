@@ -2074,6 +2074,7 @@ impl eframe::App for NotesApp {
         self.orch_tick(&ctx, true);
         self.install_tick(&ctx);
         self.sign_in_tick(&ctx);
+        self.account_tick(&ctx);
         self.update_tick(&ctx);
         self.versions.tick(&ctx);
         if let Some(m) = self.versions.status.take() {
@@ -3801,6 +3802,7 @@ pub(crate) use crate::LockOrRecover;
 
 // -------------------------------------------------------------------- databases
 
+mod accounts_ui;
 mod ai_fill;
 mod ai_ui;
 mod chat_actions;

@@ -1272,7 +1272,7 @@ pub fn states() -> Vec<AiState> {
 /// The account `ai` is signed in with, for the one that tells it (Claude Code).
 fn account(ai: Ai, path: &str) -> Option<Account> {
     match ai {
-        Ai::ClaudeCode => crate::claude_account::read(&ai.agent(path)?.bin, path),
+        Ai::ClaudeCode => crate::claude_account::read(&ai.agent(path)?.bin, path, None),
         _ => None,
     }
 }
@@ -1280,6 +1280,12 @@ fn account(ai: Ai, path: &str) -> Option<Account> {
 /// Claude Code's account now (starts it: call it off the UI thread).
 pub fn claude_account_now() -> Option<Account> {
     account(Ai::ClaudeCode, &shell_path())
+}
+
+/// The same for an added account, whose configuration folder is `home` (`accounts`).
+pub fn claude_account_in(home: &Path) -> Option<Account> {
+    let path = shell_path();
+    crate::claude_account::read(&Ai::ClaudeCode.agent(&path)?.bin, &path, Some(home))
 }
 
 /// Plug one AI into the dashboard, with the Craft servers switched on (`craft_on`) when it

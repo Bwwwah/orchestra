@@ -197,9 +197,17 @@ ne se rabat jamais sur un autre compte. Les connexions de ces dossiers sont inte
 lecture aux sessions autonomes prudentes. Quand le dossier des données change, les dossiers des
 comptes restent où ils sont : la connexion de Claude Code est liée à leur chemin.
 
-À ce stade, ni l'ajout d'un compte ni son choix ne sont proposés dans la fenêtre, les terminaux
-ouverts à la main gardent le compte habituel, et la consommation affichée est celle de ce
-compte.
+Un compte s'ajoute dans Paramètres › IA, sous son IA : « Ajouter un compte », un nom, puis la
+connexion (`src/app/accounts_ui.rs`). Pour Claude Code et Codex, `claude auth login` ou
+`codex login` est lancé dans le terminal intégré, avec la variable du tableau donnée après le
+profil du shell : si celui-ci nomme un autre dossier, la connexion d'un autre compte serait
+remplacée. Pour Mistral Vibe, la clé se colle sous le nom du compte. Orchestra affiche
+ensuite l'adresse et l'abonnement que donne Claude Code, ou seulement « connecté » pour les
+deux autres : le contenu de `auth.json` n'est pas lu.
+
+À ce stade, le choix d'un compte n'est pas proposé dans la fenêtre et un compte ne peut pas
+être retiré ; les terminaux ouverts à la main gardent le compte habituel, et la consommation
+affichée est celle de ce compte.
 
 ## GitHub Copilot CLI
 
