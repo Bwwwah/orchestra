@@ -62,7 +62,7 @@ relève le résultat à chaque image dans une fonction `…_tick`.
 | `accounts.rs` | plusieurs comptes par IA, un dossier de configuration chacun (voir [ia-et-mcp.md](ia-et-mcp.md#plusieurs-comptes-par-ia)) |
 | `sync.rs` | appels « sans tête » à Claude Code / Codex, en lecture seule : état des lieux, étapes proposées, regard extérieur |
 | `sync/openai.rs`, `sync/brief.rs` | un modèle compatible OpenAI (Ollama, Mistral…) et le résumé du projet qu'il reçoit, faute d'outils |
-| `auto.rs` | le mode autonome (voir [mode-autonome.md](mode-autonome.md)) |
+| `auto.rs`, `auto/` | le mode autonome (voir [mode-autonome.md](mode-autonome.md)) : les IA et leurs commandes, puis un fichier par partie (`rules`, `copies`, `reader`, `prompts`, `limits`, `report`, `dates`) |
 | `sessions.rs` | lecture en direct des fichiers de session de Claude Code et Codex |
 | `usage.rs` | utilisation de l'abonnement Claude, via la ligne d'état |
 | `terminal.rs` | pseudo-terminal (portable-pty + vt100) |
