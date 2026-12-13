@@ -40,23 +40,11 @@ impl NotesApp {
         let open = self.page_versions.as_ref().unwrap();
         let mut close = false;
         let mut restore: Option<usize> = None;
-        let resp = egui::Modal::new(egui::Id::unique("page-versions"))
-            .backdrop_color(Color32::from_black_alpha(100))
-            .frame(
-                egui::Frame::new()
-                    .fill(lk.window)
-                    .stroke(egui::Stroke::new(1.0, lk.border))
-                    .corner_radius(12.0)
-                    .inner_margin(egui::Margin::same(22)),
-            )
+        let resp = super::style::modal("page-versions", &lk)
             .show(ctx, |ui| {
                 ui.set_width(480.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
-                ui.label(
-                    RichText::new(crate::tr!("Versions de la page", "Page versions"))
-                        .font(semibold(super::style::HEADING + 2.0))
-                        .color(t.text),
-                );
+                super::style::modal_title(ui, crate::tr!("Versions de la page", "Page versions"), &t);
                 ui.label(RichText::new(&open.title).color(t.tertiary));
                 if open.list.is_empty() {
                     ui.label(

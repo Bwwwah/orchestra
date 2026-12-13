@@ -1203,23 +1203,11 @@ impl NotesApp {
             to_main.insert(id.clone(), on_main_before);
         }
         let mut close = false;
-        let resp = egui::Modal::new(egui::Id::unique("launch-settings"))
-            .backdrop_color(Color32::from_black_alpha(100))
-            .frame(
-                egui::Frame::new()
-                    .fill(lk.window)
-                    .stroke(egui::Stroke::new(1.0, lk.border))
-                    .corner_radius(12.0)
-                    .inner_margin(egui::Margin::same(22)),
-            )
+        let resp = super::style::modal("launch-settings", &lk)
             .show(ctx, |ui| {
                 ui.set_width(560.0);
                 ui.spacing_mut().item_spacing.y = 10.0;
-                ui.label(
-                    RichText::new(crate::tr!("Réglages de lancement", "Launch settings"))
-                        .font(semibold(super::style::HEADING + 2.0))
-                        .color(t.text),
-                );
+                super::style::modal_title(ui, crate::tr!("Réglages de lancement", "Launch settings"), &t);
                 ui.label(
                     RichText::new(crate::trf!(
                         "{title} · gardés pour les prochaines sessions de ce projet",

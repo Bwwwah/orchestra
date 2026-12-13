@@ -2781,22 +2781,10 @@ impl NotesApp {
             return;
         }
         let mut close = false;
-        let resp = egui::Modal::new(egui::Id::unique("skill-add-window"))
-            .backdrop_color(Color32::from_black_alpha(100))
-            .frame(
-                egui::Frame::new()
-                    .fill(l.window)
-                    .stroke(egui::Stroke::new(1.0, l.border))
-                    .corner_radius(12.0)
-                    .inner_margin(egui::Margin::same(22)),
-            )
+        let resp = super::style::modal("skill-add-window", l)
             .show(ctx, |ui| {
                 ui.set_width(560.0);
-                ui.label(
-                    RichText::new(crate::tr!("Ajouter un skill", "Add a skill"))
-                        .font(semibold(super::style::HEADING + 2.0))
-                        .color(t.text),
-                );
+                super::style::modal_title(ui, crate::tr!("Ajouter un skill", "Add a skill"), t);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     for tab in [AddTab::Catalog, AddTab::Github, AddTab::Folder] {
