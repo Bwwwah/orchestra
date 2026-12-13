@@ -3377,20 +3377,39 @@ mod tests {
         assert!(!trusted_in("not json", "/Users/a/Code/app"));
     }
 
+    /// Whether a git command went through in this folder.
+    fn ok(dir: &Path, args: &[&str]) -> bool {
+        git(dir, args).is_ok()
+    }
+
+    /// A new repository on main, with someone to sign its commits. False when git can't make
+    /// one (not installed): the test then has nothing to check.
+    fn init_repo(dir: &Path) -> bool {
+        std::fs::create_dir_all(dir).unwrap();
+        if !ok(dir, &["init", "-b", "main"]) {
+            return false;
+        }
+        let _ = git(dir, &["config", "user.email", "t@t"]);
+        let _ = git(dir, &["config", "user.name", "T"]);
+        true
+    }
+
+    /// Commits everything in the folder.
+    #[track_caller]
+    fn commit_all(dir: &Path, message: &str) {
+        assert!(ok(dir, &["add", "-A"]) && ok(dir, &["commit", "-m", message]));
+    }
+
     #[test]
     fn sessions_share_dev() {
         let base =
             std::env::temp_dir().join(format!("orch-auto-{}", uuid::Uuid::new_v4().simple()));
         let (repo, copies) = (base.join("repo"), base.join("worktrees"));
-        std::fs::create_dir_all(&repo).unwrap();
-        let ok = |d: &Path, a: &[&str]| git(d, a).is_ok();
-        if !ok(&repo, &["init", "-b", "main"]) {
+        if !init_repo(&repo) {
             return;
         }
-        let _ = git(&repo, &["config", "user.email", "t@t"]);
-        let _ = git(&repo, &["config", "user.name", "T"]);
         std::fs::write(repo.join("a.txt"), "a").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
+        commit_all(&repo, "a");
         let folder = repo.display().to_string();
         // First session: dev is made from main; its unsaved work is committed on dev, the copy goes.
         let c = dev_copy_in(&copies, &folder, "Essai").unwrap();
@@ -3430,7 +3449,7 @@ mod tests {
         // Merged into main, dev starts again from main.
         assert!(ok(&repo, &["switch", "main"]) && ok(&repo, &["merge", "--ff-only", DEV]));
         std::fs::write(repo.join("d.txt"), "d").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "d"]));
+        commit_all(&repo, "d");
         let c4 = dev_copy_in(&copies, &folder, "Essai").unwrap();
         assert!(PathBuf::from(&c4.worktree).join("d.txt").exists());
         let branches = git(&repo, &["branch"]).unwrap();
@@ -3446,16 +3465,12 @@ mod tests {
             std::env::temp_dir().join(format!("orch-auto-{}", uuid::Uuid::new_v4().simple()));
         let (repo, copies) = (base.join("repo"), base.join("worktrees"));
         let remote = base.join("origin.git");
-        std::fs::create_dir_all(&repo).unwrap();
         std::fs::create_dir_all(&remote).unwrap();
-        let ok = |d: &Path, a: &[&str]| git(d, a).is_ok();
-        if !ok(&repo, &["init", "-b", "main"]) || !ok(&remote, &["init", "--bare"]) {
+        if !init_repo(&repo) || !ok(&remote, &["init", "--bare"]) {
             return;
         }
-        let _ = git(&repo, &["config", "user.email", "t@t"]);
-        let _ = git(&repo, &["config", "user.name", "T"]);
         std::fs::write(repo.join("a.txt"), "a").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
+        commit_all(&repo, "a");
         assert!(ok(&repo, &["remote", "add", "origin", &remote.display().to_string()]));
         let folder = repo.display().to_string();
         let on_remote = || ok(&remote, &["rev-parse", "--verify", "--quiet", "refs/heads/dev"]);
@@ -3496,23 +3511,19 @@ mod tests {
     fn what_changed_since_a_commit_committed_or_not() {
         let repo =
             std::env::temp_dir().join(format!("orch-changed-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&repo).unwrap();
-        let ok = |a: &[&str]| git(&repo, a).is_ok();
-        if !ok(&["init", "-b", "main"]) {
+        if !init_repo(&repo) {
             return;
         }
-        let _ = git(&repo, &["config", "user.email", "t@t"]);
-        let _ = git(&repo, &["config", "user.name", "T"]);
         let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
         write(".gitignore", "ignored\n");
         write("kept", "k");
         write("old name", "renamed, same text");
         write("edited", "a");
-        assert!(ok(&["add", "-A"]) && ok(&["commit", "-m", "a"]));
+        commit_all(&repo, "a");
         let wt = repo.display().to_string();
         let start = head_of(&wt);
         assert_eq!(changed_since(&wt, &start), Some(vec![]));
-        assert!(ok(&["mv", "old name", "été.rs"]) && ok(&["commit", "-m", "b"]));
+        assert!(ok(&repo, &["mv", "old name", "été.rs"]) && ok(&repo, &["commit", "-m", "b"]));
         write("edited", "b");
         write("new file", "n");
         write("ignored", "i");
@@ -3530,19 +3541,15 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("orch-auto-{}", uuid::Uuid::new_v4().simple()));
         let (repo, copies) = (base.join("repo"), base.join("worktrees"));
-        std::fs::create_dir_all(&repo).unwrap();
-        let ok = |d: &Path, a: &[&str]| git(d, a).is_ok();
-        if !ok(&repo, &["init", "-b", "main"]) {
+        if !init_repo(&repo) {
             return;
         }
-        let _ = git(&repo, &["config", "user.email", "t@t"]);
-        let _ = git(&repo, &["config", "user.name", "T"]);
         std::fs::write(repo.join("a.txt"), "a").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
+        commit_all(&repo, "a");
         // A branch of its own, with a file main doesn't have; the folder stays on main.
         assert!(ok(&repo, &["switch", "-c", "feature/x"]));
         std::fs::write(repo.join("f.txt"), "f").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "f"]));
+        commit_all(&repo, "f");
         assert!(ok(&repo, &["switch", "main"]));
         let folder = repo.display().to_string();
         // No such branch: said, nothing made.
@@ -3581,15 +3588,11 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("orch-auto-{}", uuid::Uuid::new_v4().simple()));
         let (repo, copies) = (base.join("repo"), base.join("worktrees"));
-        std::fs::create_dir_all(&repo).unwrap();
-        let ok = |d: &Path, a: &[&str]| git(d, a).is_ok();
-        if !ok(&repo, &["init", "-b", "main"]) {
+        if !init_repo(&repo) {
             return;
         }
-        let _ = git(&repo, &["config", "user.email", "t@t"]);
-        let _ = git(&repo, &["config", "user.name", "T"]);
         std::fs::write(repo.join("a.txt"), "a").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
+        commit_all(&repo, "a");
         let c = make_copy_in(&copies, &repo.display().to_string(), "Essai", "").unwrap();
         assert!(Path::new(&c.worktree).starts_with(&copies));
         let wt = PathBuf::from(&c.worktree);
@@ -3653,19 +3656,13 @@ mod tests {
             std::env::temp_dir().join(format!("orch-nested-{}", uuid::Uuid::new_v4().simple()));
         let (repo, copies) = (base.join("repo"), base.join("worktrees"));
         let inner = repo.join("vendor/lib");
-        std::fs::create_dir_all(&inner).unwrap();
-        let ok = |d: &Path, a: &[&str]| git(d, a).is_ok();
-        if !ok(&repo, &["init", "-b", "main"]) || !ok(&inner, &["init", "-b", "main"]) {
+        if !init_repo(&repo) || !init_repo(&inner) {
             return;
         }
-        for d in [&repo, &inner] {
-            let _ = git(d, &["config", "user.email", "t@t"]);
-            let _ = git(d, &["config", "user.name", "T"]);
-        }
         std::fs::write(inner.join("lib.rs"), "x").unwrap();
-        assert!(ok(&inner, &["add", "-A"]) && ok(&inner, &["commit", "-m", "lib"]));
+        commit_all(&inner, "lib");
         std::fs::write(repo.join("a.txt"), "a").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
+        commit_all(&repo, "a");
         assert_eq!(nested_repos(&repo).len(), 1);
         let folder = repo.display().to_string();
         let c = make_copy_in(&copies, &folder, "Essai", "").unwrap();
@@ -3698,15 +3695,11 @@ mod tests {
             std::env::temp_dir().join(format!("orch-auto-{}", uuid::Uuid::new_v4().simple()));
         let (repo, copies) = (base.join("repo"), base.join("worktrees"));
         let remote = base.join("remote.git");
-        std::fs::create_dir_all(&repo).unwrap();
-        let ok = |d: &Path, a: &[&str]| git(d, a).is_ok();
-        if !ok(&repo, &["init", "-b", "main"]) {
+        if !init_repo(&repo) {
             return;
         }
-        let _ = git(&repo, &["config", "user.email", "t@t"]);
-        let _ = git(&repo, &["config", "user.name", "T"]);
         std::fs::write(repo.join("a.txt"), "a").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
+        commit_all(&repo, "a");
         assert!(ok(&base, &["init", "--bare", "remote.git"]));
         assert!(ok(&repo, &["remote", "add", "origin", &remote.display().to_string()]));
         let c = make_copy_in(&copies, &repo.display().to_string(), "Essai", "").unwrap();
@@ -3734,15 +3727,11 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("orch-conflict-{}", uuid::Uuid::new_v4().simple()));
         let repo = base.join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let ok = |d: &Path, a: &[&str]| git(d, a).is_ok();
-        if !ok(&repo, &["init", "-b", "main"]) {
+        if !init_repo(&repo) {
             return;
         }
-        let _ = git(&repo, &["config", "user.email", "t@t"]);
-        let _ = git(&repo, &["config", "user.name", "T"]);
         std::fs::write(repo.join("a.txt"), "a\n").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
+        commit_all(&repo, "a");
         // The session's copy changes a.txt (left uncommitted: the merge commits it)…
         let wt = base.join("copie");
         assert!(ok(
@@ -3805,16 +3794,12 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("orch-detect-{}", uuid::Uuid::new_v4().simple()));
         let repo = base.join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let ok = |d: &Path, a: &[&str]| git(d, a).is_ok();
-        if !ok(&repo, &["init", "-b", "main"]) {
+        if !init_repo(&repo) {
             return;
         }
-        let _ = git(&repo, &["config", "user.email", "t@t"]);
-        let _ = git(&repo, &["config", "user.name", "T"]);
         std::fs::write(repo.join("a.txt"), "a\n").unwrap();
         std::fs::write(repo.join("b.txt"), "b\n").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "base"]));
+        commit_all(&repo, "base");
         assert!(ok(&repo, &["branch", "autre"]));
         std::fs::write(repo.join("a.txt"), "main\n").unwrap();
         assert!(ok(&repo, &["commit", "-am", "main"]));
@@ -3822,7 +3807,7 @@ mod tests {
         // Same-line change in a.txt, and a file only this side touches.
         std::fs::write(repo.join("a.txt"), "autre\n").unwrap();
         std::fs::write(repo.join("c.txt"), "c\n").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "autre"]));
+        commit_all(&repo, "autre");
         assert!(ok(&repo, &["checkout", "main"]));
         let head = git(&repo, &["rev-parse", "HEAD"]).unwrap();
         match conflicts_between(&repo, "main", "autre") {
@@ -3836,7 +3821,7 @@ mod tests {
         assert!(ok(&repo, &["branch", "propre", "HEAD~1"]));
         assert!(ok(&repo, &["checkout", "propre"]));
         std::fs::write(repo.join("d.txt"), "d\n").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "d"]));
+        commit_all(&repo, "d");
         assert!(ok(&repo, &["checkout", "main"]));
         assert!(conflicts_between(&repo, "main", "propre").unwrap().is_empty());
         // What the merge then says: the files by name, the first three, and the branch.
@@ -3912,15 +3897,11 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("orch-copies-{}", uuid::Uuid::new_v4().simple()));
         let repo = base.join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let ok = |d: &Path, a: &[&str]| git(d, a).is_ok();
-        if !ok(&repo, &["init", "-b", "main"]) {
+        if !init_repo(&repo) {
             return;
         }
-        let _ = git(&repo, &["config", "user.email", "t@t"]);
-        let _ = git(&repo, &["config", "user.name", "T"]);
         std::fs::write(repo.join("a.txt"), "a").unwrap();
-        assert!(ok(&repo, &["add", "-A"]) && ok(&repo, &["commit", "-m", "a"]));
+        commit_all(&repo, "a");
         let add = |name: &str| {
             let wt = base.join("worktrees").join(name);
             assert!(ok(
