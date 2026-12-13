@@ -674,13 +674,7 @@ pub fn iso_ms(s: &str) -> u64 {
     else {
         return 0;
     };
-    // Days from civil (Howard Hinnant).
-    let y2 = if mo <= 2 { y - 1 } else { y };
-    let era = y2.div_euclid(400);
-    let yoe = y2 - era * 400;
-    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
+    let days = crate::dates::days_from_civil(y, mo, d);
     ((days * 86400 + h * 3600 + mi * 60 + se).max(0) as u64) * 1000
 }
 

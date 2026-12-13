@@ -23,6 +23,7 @@ mod collab;
 mod craft;
 mod crdt;
 mod data_folder;
+mod dates;
 mod discovery;
 mod doc_copy;
 mod docs;

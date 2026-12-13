@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::claude_account::Account;
+use crate::dates::{civil, local_offset_ms};
 use crate::setup::{Ai, AiState};
 use std::sync::{Arc, Mutex};
 
@@ -1498,39 +1499,4 @@ fn date_label_writes_the_day() {
     assert_eq!(civil(20_412), (2025, 11, 20));
     let s = date_label(20_412);
     assert!(s == "20 novembre 2025" || s == "November 20, 2025", "{s}");
-}
-
-/// Days since 1970 → (year, month, day).
-fn civil(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
-/// The local time zone's offset, from `date +%z` (cached).
-fn local_offset_ms() -> i64 {
-    static OFF: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *OFF.get_or_init(|| {
-        let out = std::process::Command::new("date")
-            .arg("+%z")
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
-        let b = out.as_bytes();
-        if b.len() == 5 && (b[0] == b'+' || b[0] == b'-') {
-            let h: i64 = out[1..3].parse().unwrap_or(0);
-            let m: i64 = out[3..5].parse().unwrap_or(0);
-            let v = (h * 60 + m) * 60_000;
-            if b[0] == b'-' { -v } else { v }
-        } else {
-            0
-        }
-    })
 }

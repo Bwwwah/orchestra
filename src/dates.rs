@@ -1,12 +1,14 @@
-//! The dates of the sessions, in local time.
+//! Calendar dates from and to a count of days or milliseconds since 1970, and the local time
+//! zone (Howard Hinnant's algorithms). The only place that does these conversions.
 
 /// Days since 1970-01-01 of a date (the inverse of `civil`).
-pub(super) fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+pub fn days_from_civil(y: i64, m: impl Into<i64>, d: impl Into<i64>) -> i64 {
+    let (m, d) = (m.into(), d.into());
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
-    let mp = if m > 2 { m - 3 } else { m + 9 } as i64;
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
 }
@@ -17,12 +19,12 @@ pub fn day_index(day: &str) -> Option<i64> {
     let y = parts.next()?.parse().ok()?;
     let m = parts
         .next()?
-        .parse()
+        .parse::<u32>()
         .ok()
         .filter(|m| (1..=12).contains(m))?;
     let d = parts
         .next()?
-        .parse()
+        .parse::<u32>()
         .ok()
         .filter(|d| (1..=31).contains(d))?;
     Some(days_from_civil(y, m, d))
@@ -50,7 +52,8 @@ pub fn local_offset_ms() -> i64 {
     })
 }
 
-pub(super) fn civil(z: i64) -> (i64, u32, u32) {
+/// Days since 1970-01-01 → (year, month, day).
+pub fn civil(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -74,7 +77,7 @@ pub fn local_hour(ms: u64) -> u8 {
 }
 
 /// "20261118-1730" in local time.
-pub(super) fn local_stamp(ms: u64) -> String {
+pub fn local_stamp(ms: u64) -> String {
     let l = ms as i64 + local_offset_ms();
     let (y, m, d) = civil(l.div_euclid(86_400_000));
     let secs = l.rem_euclid(86_400_000) / 1000;

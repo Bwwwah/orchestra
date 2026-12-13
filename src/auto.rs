@@ -15,7 +15,8 @@
 //!
 //! Here: `Agent`, its commands and its settings files. The rest is in `src/auto/`: `rules` (what
 //! the AI may do), `copies` (the copy of the repository, merges, backups), `reader` (the session
-//! files), `prompts` (what the AI is told), `limits` (the subscription's limit), `report`, `dates`.
+//! files), `prompts` (what the AI is told), `limits` (the subscription's limit), `report`.
+//! The dates are in `src/dates.rs`, shared with the rest of the app.
 
 use crate::accounts::Account;
 use crate::project::SessionMode;
@@ -25,15 +26,14 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 mod copies;
-mod dates;
 mod limits;
 mod prompts;
 mod reader;
 mod report;
 mod rules;
 
+pub use crate::dates::*;
 pub use copies::*;
-pub use dates::*;
 pub use limits::*;
 pub use prompts::*;
 pub use reader::*;
