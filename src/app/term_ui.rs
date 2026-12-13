@@ -279,7 +279,7 @@ impl NotesApp {
         let ball = super::parts::Ball {
             icon: super::icons::Icon::Sparkle,
             tip: &terminal_tip(on, found.is_some(), ai.map(|(label, _)| label)),
-            // The project's conversation isn't where this ball leads: its button has the dot.
+            // While the conversation has something to say, the ball leads there (`ai_button`).
             dot: None,
         };
         let resp = super::parts::ball(ctx, page, &ball);

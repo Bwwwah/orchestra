@@ -1,22 +1,10 @@
 //! A project's conversation with the AI: the field of the first question, then the AI's answer
-//! and the rest of the exchange, with the field to reply under it. One view, drawn in two
-//! places: in full page, where it takes the place of the page's content (the page bar stays)
-//! until « ‹ project » is clicked or another page is opened, and in the right-hand panel
-//! (`side`).
-//! « Agrandir » takes it from the panel to the full page, « Dans le volet » brings it back.
+//! and the rest of the exchange, with the field to reply under it. It is drawn in the
+//! right-hand panel (`side`), which the floating ball opens (`chrome`).
 
 use super::*;
 use crate::sessions::Tool;
 use std::collections::HashMap;
-
-fn open_key() -> egui::Id {
-    egui::Id::unique("conversation-page-request")
-}
-
-/// Show this project's conversation in full page (asked from a button of its page).
-pub fn open(ctx: &egui::Context, project: &str) {
-    ctx.data_mut(|d| d.insert_temp(open_key(), project.to_string()));
-}
 
 fn reopen_key() -> egui::Id {
     egui::Id::unique("conversation-reopen-request")
@@ -53,15 +41,6 @@ fn on_this_computer(tool: Tool, session: &str) -> bool {
         .any(|home| crate::sessions::is_in(agent, home, session))
 }
 
-/// Where a project's conversation is drawn.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Place {
-    /// In full page, in the page's centred column.
-    Page,
-    /// In the right-hand panel.
-    Panel,
-}
-
 /// A link of a conversation's head.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum HeadLink {
@@ -71,14 +50,12 @@ pub(super) enum HeadLink {
     New,
     /// « Historique (n) ▾ ».
     History,
-    /// « Agrandir » in the panel, « Dans le volet » in full page.
-    Move,
 }
 
 /// The links of a conversation's head, from left to right: what can be done with the
-/// exchange, then the way to the other place, always there. `answered`: the AI answered at
-/// least once; `busy`: it is answering; `others`: other kept conversations to take up again;
-/// `terminal`: the answer left a session and the project has the Terminal module.
+/// exchange, so none before the first answer. `answered`: the AI answered at least once;
+/// `busy`: it is answering; `others`: other kept conversations to take up again; `terminal`:
+/// the answer left a session and the project has the Terminal module.
 pub(super) fn head_links(
     answered: bool,
     busy: bool,
@@ -95,16 +72,12 @@ pub(super) fn head_links(
     if answered && !busy && others {
         out.push(HeadLink::History);
     }
-    out.push(HeadLink::Move);
     out
 }
 
 impl NotesApp {
-    /// Open the conversation a button asked for, if any.
-    pub(super) fn take_conversation_page_request(&mut self, ctx: &egui::Context) {
-        if let Some(p) = ctx.data_mut(|d| d.remove_temp::<String>(open_key())) {
-            self.show_conversation_page(&p);
-        }
+    /// Take up again the kept conversation a click asked for, if any (see `reopen`).
+    pub(super) fn take_reopen_request(&mut self, ctx: &egui::Context) {
         if let Some((p, chat)) = ctx.data_mut(|d| d.remove_temp::<(String, String)>(reopen_key())) {
             self.reopen_chat(ctx, &p, &chat);
         }
@@ -157,22 +130,11 @@ impl NotesApp {
             ));
         }
         self.resume_chat(pid, id);
-        self.conversation_to_panel(pid);
+        self.show_conversation(pid);
     }
 
-    /// Show project `pid`'s conversation in full page: the panel, if it showed it, closes
-    /// (one place at a time, and one reply field).
-    pub(super) fn show_conversation_page(&mut self, pid: &str) {
-        if self.side_open && self.side_tab == 1 {
-            self.side_open = false;
-        }
-        self.chat_page = Some(pid.to_string());
-    }
-
-    /// Bring project `pid`'s conversation from the full page into the right-hand panel; the
-    /// page shows the project again.
-    pub(super) fn conversation_to_panel(&mut self, pid: &str) {
-        self.chat_page = None;
+    /// Show project `pid`'s conversation in the right-hand panel.
+    pub(super) fn show_conversation(&mut self, pid: &str) {
         self.side_open = true;
         self.side_tab = 1;
         // The conversation itself, not the AI's sessions the panel may have shown before.
@@ -181,47 +143,19 @@ impl NotesApp {
         }
     }
 
-    /// The page `cur` shows as its project's conversation.
-    pub(super) fn shows_conversation(&self, cur: &str) -> bool {
-        self.chat_page.as_deref() == Some(cur)
-            && self.ws.page(cur).is_some_and(|p| p.project.is_some())
-    }
-
-    /// The conversation of project `pid`, in the page's centred column.
-    pub(super) fn conversation_page(&mut self, ui: &mut egui::Ui, pid: &str) {
-        let t = tone(ui.visuals().dark_mode);
-        let Some(page) = self.ws.page(pid) else {
-            return;
-        };
-        let pr = page.project.clone().unwrap_or_default();
-        let avail = ui.available_width();
-        let width = page_column_width(avail, false, 0.0);
-        let margin = ((avail - width) / 2.0).max(10.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(margin);
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                ui.add_space(12.0);
-                self.conversation_view(ui, pid, &pr, &t, Place::Page);
-            });
-        });
-    }
-
-    /// Project `pid`'s conversation, the same in both places: its head, then the thread with
-    /// its reply field, or, before any answer, the field for the first question and the
-    /// earlier conversations.
+    /// Project `pid`'s conversation: its head, then the thread with its reply field, or,
+    /// before any answer, the field for the first question and the earlier conversations.
     pub(super) fn conversation_view(
         &mut self,
         ui: &mut egui::Ui,
         pid: &str,
         pr: &crate::project::Project,
         t: &Tone,
-        place: Place,
     ) {
-        // On screen, in one place or the other: its last answer is read.
+        // On screen: its last answer is read.
         self.ai.mark_read(pid);
-        self.conversation_head(ui, pid, pr, t, place);
-        ui.add_space(if place == Place::Page { 10.0 } else { 6.0 });
+        self.conversation_head(ui, pid, pr, t);
+        ui.add_space(6.0);
         // The thread fills the room down to its reply field, and what follows it (« Proposer
         // les tâches », « Valider le plan », the effort) stays in view. `thread_view` keeps
         // 122 px under its thread for the field alone; the links and the effort under it need
@@ -243,62 +177,26 @@ impl NotesApp {
         self.first_question(ui, pid, pr, t);
     }
 
-    /// The way back to the project (full page), the title and the AI menu, and what can be
-    /// done with the whole exchange; the link to the other place last.
+    /// The AI menu and, under it, what can be done with the whole exchange: the panel is
+    /// narrow, the links have a line of their own, from the right.
     fn conversation_head(
         &mut self,
         ui: &mut egui::Ui,
         pid: &str,
         pr: &crate::project::Project,
         t: &Tone,
-        place: Place,
     ) {
         let busy = self.ai.asking(pid).is_some();
-        match place {
-            Place::Page => {
-                let title = self
-                    .ws
-                    .page(pid)
-                    .map(|p| p.display_title())
-                    .unwrap_or_default();
-                ui.horizontal(|ui| {
-                    if super::projects::quiet_link(ui, &format!("‹ {title}"), t)
-                        .on_hover_text(crate::tr!(
-                            "Revenir à la page du projet",
-                            "Back to the project's page"
-                        ))
-                        .clicked()
-                    {
-                        self.chat_page = None;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.head_actions(ui, pid, pr, t, place);
-                    });
+        ui.horizontal(|ui| {
+            self.ai_menu(ui, pid, busy, t);
+        });
+        // Before the first answer there is no link, so no empty line either.
+        if self.ai.answers.contains_key(pid) {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.head_actions(ui, pid, pr, t);
                 });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(crate::tr!("Conversation", "Conversation"))
-                            .font(bold(26.0))
-                            .color(t.text),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.ai_menu(ui, pid, busy, t);
-                    });
-                });
-            }
-            Place::Panel => {
-                // The panel is narrow: the AI menu on the left, the actions on a line of their
-                // own under it, from the right.
-                ui.horizontal(|ui| {
-                    self.ai_menu(ui, pid, busy, t);
-                });
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.head_actions(ui, pid, pr, t, place);
-                    });
-                });
-            }
+            });
         }
     }
 
@@ -309,7 +207,6 @@ impl NotesApp {
         pid: &str,
         pr: &crate::project::Project,
         t: &Tone,
-        place: Place,
     ) {
         let busy = self.ai.asking(pid).is_some();
         let answer = self.ai.answers.get(pid).cloned();
@@ -327,7 +224,6 @@ impl NotesApp {
         );
         for link in links.into_iter().rev() {
             match link {
-                HeadLink::Move => self.move_link(ui, pid, t, place),
                 HeadLink::History => self.history_menu(ui, pid, &past, &shown, t),
                 HeadLink::New => {
                     if super::projects::quiet_link(
@@ -366,42 +262,6 @@ impl NotesApp {
                             &resume.cwd,
                             Some(resume.cmd.clone()),
                         );
-                    }
-                }
-            }
-        }
-    }
-
-    /// « Agrandir » in the panel (to the full page), « Dans le volet » in full page (back to
-    /// the panel, next to the project's page).
-    fn move_link(&mut self, ui: &mut egui::Ui, pid: &str, t: &Tone, place: Place) {
-        match place {
-            Place::Page => {
-                if super::projects::quiet_link(ui, crate::tr!("Dans le volet", "In the panel"), t)
-                    .on_hover_text(crate::tr!(
-                        "Continuer cette conversation dans le volet de droite, à côté de la page du projet",
-                        "Carry this conversation on in the right-hand panel, next to the project's page"
-                    ))
-                    .clicked()
-                {
-                    self.conversation_to_panel(pid);
-                }
-            }
-            Place::Panel => {
-                if super::projects::quiet_link(ui, crate::tr!("Agrandir", "Enlarge"), t)
-                    .on_hover_text(crate::tr!(
-                        "Ouvrir cette conversation en pleine page",
-                        "Open this conversation in full page"
-                    ))
-                    .clicked()
-                {
-                    if self.current.as_deref() == Some(pid) {
-                        self.show_conversation_page(pid);
-                    } else {
-                        // From one of its pages: to the project, then its conversation
-                        // (opened next frame, after `navigate` has left any other).
-                        self.navigate(pid.to_string());
-                        open(ui.ctx(), pid);
                     }
                 }
             }
@@ -937,20 +797,20 @@ mod tests {
     }
 
     #[test]
-    fn the_way_to_the_other_place_is_always_in_the_head() {
-        // Before any answer: only « Agrandir » / « Dans le volet », kept conversations or not.
-        assert_eq!(head_links(false, false, false, false), vec![Move]);
-        assert_eq!(head_links(false, false, true, true), vec![Move]);
-        assert_eq!(head_links(false, true, true, true), vec![Move]);
+    fn the_head_offers_what_can_be_done_with_the_exchange() {
+        // Before any answer: nothing, kept conversations or not.
+        assert_eq!(head_links(false, false, false, false), vec![]);
+        assert_eq!(head_links(false, false, true, true), vec![]);
+        assert_eq!(head_links(false, true, true, true), vec![]);
         // An answer: a new conversation, the history when there are others, the terminal
-        // when the answer left a session the project can open; the way across last.
-        assert_eq!(head_links(true, false, false, false), vec![New, Move]);
+        // when the answer left a session the project can open.
+        assert_eq!(head_links(true, false, false, false), vec![New]);
         assert_eq!(
             head_links(true, false, true, true),
-            vec![Terminal, New, History, Move]
+            vec![Terminal, New, History]
         );
         // While the AI answers, the exchange stays: no new conversation, no history.
-        assert_eq!(head_links(true, true, true, true), vec![Terminal, Move]);
-        assert_eq!(head_links(true, true, false, false), vec![Move]);
+        assert_eq!(head_links(true, true, true, true), vec![Terminal]);
+        assert_eq!(head_links(true, true, false, false), vec![]);
     }
 }

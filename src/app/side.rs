@@ -1,9 +1,8 @@
 //! The right-hand panel of a project: the team discussion (opened by the page bar's « people »
-//! icon) or the AI conversation (brought by « Dans le volet » or a session carried on), one at
-//! a time under its title. The AI conversation is the project's, the same as in full page
-//! (`conversation`, « Agrandir » to open it there); one click away, the AI's own sessions read
-//! live from Claude Code / Codex and, for a project without code, the panel's former
-//! conversation (`side_chat`).
+//! icon) or the AI conversation (opened by the floating ball, a kept conversation or a session
+//! carried on), one at a time under its title. The AI conversation is the project's
+//! (`conversation`); one click away, the AI's own sessions read live from Claude Code / Codex
+//! and, for a project without code, the panel's former conversation (`side_chat`).
 
 use super::chrome::relative_time;
 use super::*;
@@ -381,7 +380,7 @@ impl NotesApp {
     /// Open this panel on the conversation a button asked for, if any.
     pub(super) fn take_conversation_request(&mut self, ctx: &egui::Context) {
         if let Some(p) = ctx.data_mut(|d| d.remove_temp::<String>(thread_key())) {
-            self.conversation_to_panel(&p);
+            self.show_conversation(&p);
             self.panel_sessions = None;
             self.ai_session = None;
         }
@@ -748,8 +747,8 @@ impl NotesApp {
         true
     }
 
-    /// The panel's AI conversation: the project's conversation, as in full page, or, when
-    /// asked, the AI's own sessions.
+    /// The panel's AI conversation: the project's conversation or, when asked, the AI's own
+    /// sessions.
     fn ai_conversation(
         &mut self,
         ui: &mut egui::Ui,
@@ -757,24 +756,6 @@ impl NotesApp {
         pr: &crate::project::Project,
         t: &Tone,
     ) {
-        // Open in full page beside the panel: one place at a time, and one reply field.
-        if self.chat_page.as_deref() == Some(pid) && self.current.as_deref() == Some(pid) {
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(crate::tr!(
-                    "La conversation est ouverte en pleine page.",
-                    "The conversation is open in full page."
-                ))
-                .size(12.5)
-                .color(t.tertiary),
-            );
-            if super::projects::action_link(ui, crate::tr!("Dans le volet", "In the panel"))
-                .clicked()
-            {
-                self.conversation_to_panel(pid);
-            }
-            return;
-        }
         if self.panel_sessions.as_deref() == Some(pid) {
             if super::projects::quiet_link(ui, crate::tr!("‹ Conversation", "‹ Conversation"), t)
                 .on_hover_text(crate::tr!(
@@ -793,7 +774,7 @@ impl NotesApp {
             return;
         }
         self.other_conversations(ui, pid, pr, t);
-        self.conversation_view(ui, pid, pr, t, super::conversation::Place::Panel);
+        self.conversation_view(ui, pid, pr, t);
     }
 
     /// Above the panel's conversation, the ways to the AI's own sessions and, for a project
@@ -834,8 +815,8 @@ impl NotesApp {
                     t,
                 )
                 .on_hover_text(crate::tr!(
-                    "La conversation que ce volet avait avant d'être celle de la pleine page, gardée sur cet ordinateur.",
-                    "The conversation this panel had before it became the full page's one, kept on this computer."
+                    "La conversation que ce volet avait avant l'actuelle, gardée sur cet ordinateur.",
+                    "The conversation this panel had before the current one, kept on this computer."
                 ))
                 .clicked()
             {

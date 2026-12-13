@@ -231,8 +231,6 @@ pub struct NotesApp {
     /// sessions (or, for a project without code, the panel's former conversation). Kept
     /// when the panel is closed.
     panel_sessions: Option<String>,
-    /// The project page shown as its conversation with the AI, in full page (`conversation`).
-    chat_page: Option<String>,
     ai_session: Option<String>,
     /// The conversations projects without code have with an AI in the side panel.
     talks: side_chat::Talks,
@@ -388,7 +386,6 @@ impl NotesApp {
             ai_draft: String::new(),
             thread_draft: String::new(),
             panel_sessions: None,
-            chat_page: None,
             ai_session: None,
             talks: side_chat::Talks::default(),
             transcripts: HashMap::new(),
@@ -532,8 +529,8 @@ impl NotesApp {
                     }
                 }
                 // The quick question's thread in the side panel; « thread:none » without a
-                // session to resume. « conversation »: the same in full page.
-                "thread" | "conversation" => {
+                // session to resume.
+                "thread" => {
                     if let Some(c) = app.current.clone() {
                         let resume = (!demo.ends_with(":none")).then(|| crate::sync::Resume {
                             session: "demo".into(),
@@ -555,11 +552,7 @@ impl NotesApp {
                                 model: None,
                             },
                         );
-                        if demo.starts_with("conversation") {
-                            conversation::open(&cc.egui_ctx, &c);
-                        } else {
-                            side::open_thread(&cc.egui_ctx, &c);
-                        }
+                        side::open_thread(&cc.egui_ctx, &c);
                     }
                 }
                 "search" => {
@@ -790,8 +783,6 @@ impl NotesApp {
     /// Show a page in the active tab, remembering where we came from.
     fn navigate(&mut self, id: String) {
         self.view = View::Page;
-        // Opening a page, the project's own included, leaves its conversation.
-        self.chat_page = None;
         if self.current.as_deref() == Some(id.as_str()) {
             return;
         }
@@ -1316,11 +1307,6 @@ impl NotesApp {
                 .collect()
         };
         self.page_top_bar(ui, &cur, &path, &move_choices, actions);
-        // A project's conversation with the AI takes the place of its page.
-        if self.shows_conversation(&cur) {
-            self.conversation_page(ui, &cur);
-            return;
-        }
         self.page_members_notice(ui, &cur);
 
         let full = self.ws.page(&cur).map(|p| p.full_width).unwrap_or(false);
@@ -2102,7 +2088,7 @@ impl eframe::App for NotesApp {
         let mut actions = vec![];
         self.take_term_request(&ctx);
         self.take_conversation_request(&ctx);
-        self.take_conversation_page_request(&ctx);
+        self.take_reopen_request(&ctx);
         self.review_tick(&ctx);
         self.ai_tick(&ctx);
         self.talk_tick(&ctx);
