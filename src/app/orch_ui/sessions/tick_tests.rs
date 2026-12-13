@@ -172,6 +172,36 @@ fn a_finished_step_opens_a_new_conversation() {
     );
 }
 
+/// An endless session stops on the steps done since its start, or on too many steps the AI
+/// added and left open; below both, it goes on.
+#[test]
+fn an_endless_session_ends_on_its_steps() {
+    let end = |done: usize, open: usize| {
+        let (mut ws, p) = workspace();
+        let pr = ws.page_mut(&p).unwrap().project.as_mut().unwrap();
+        for n in 0..done + open {
+            let step = pr.add_step(&format!("Technique : étape {n}"), "claude-code");
+            if n < done {
+                pr.set_step_status(&step, StepStatus::Done);
+            }
+        }
+        let mut r = session(&p, "[[CONTINUER]]");
+        r.started_wall = crate::model::wall_ms();
+        r.endless = Some(crate::model::EndConditions {
+            steps: Some(2),
+            ..Default::default()
+        });
+        frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+        assert_eq!(r.steps_done, done as u32);
+        r.stop
+    };
+    let most = 2 * auto::SELF_STEPS_MAX as usize;
+    assert_eq!(end(1, most), None);
+    assert!(end(2, 0).unwrap().contains('2'));
+    let too_many = (most + 1).to_string();
+    assert!(end(0, most + 1).unwrap().contains(&too_many));
+}
+
 /// After a failed check the AI gets the error, even if it said it was done.
 #[test]
 fn a_failed_check_goes_back_to_the_ai() {
