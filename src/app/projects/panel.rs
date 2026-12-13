@@ -76,7 +76,8 @@ pub(in crate::app) fn side_panel(
     }
     ui.add_space(6.0);
     quick_question(ui, cx);
-    ui.add_space(24.0);
+    // The floating ball stands over the panel's end.
+    ui.add_space(crate::app::parts::BALL_ROOM);
     (ui.min_rect().bottom(), drawn)
 }
 

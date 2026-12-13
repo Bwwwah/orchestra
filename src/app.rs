@@ -2240,6 +2240,8 @@ impl eframe::App for NotesApp {
         self.side_panel(ui, page_fill);
         let pad = egui::Frame::new().inner_margin(egui::Margin::symmetric(32, 16));
         let _p = Section::start("page entière");
+        // What the sidebar, the terminal and the side panel leave to the page.
+        let page_room = ui.available_rect_before_wrap();
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(page_fill))
             .show(ui, |ui| match self.view {
@@ -2276,11 +2278,7 @@ impl eframe::App for NotesApp {
                         .show(ui, |ui| self.inbox_view(ui, &mut actions));
                 }
             });
-        // The round AI button only while no AI is plugged in (it leads to plugging one).
-        let fab = self.settings_tab.is_none() && self.ais.none_plugged();
-        if fab {
-            self.ai_button(&ctx);
-        }
+        let fab = self.ai_button(&ctx, page_room);
         for m in std::mem::take(&mut self.said) {
             self.notice(m);
         }

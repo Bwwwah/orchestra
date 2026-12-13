@@ -337,6 +337,11 @@ Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en de
 - **Champ d'une ligne** (`ask_field`) : une phrase à envoyer, avec sa flèche au bout.
 - **Ligne de session** (`session_line`) : l'IA, le titre et l'âge.
 - **Âge** (`age`) : « 1 j », en encre seconde ; « il y a 1 j » au survol.
+- **Boule flottante** (`ball`) : un rond de 46 px à 22 px du bas et de la droite de la place
+  laissée à la page, donc jamais sur le volet ni le terminal ; les messages passagers se posent
+  au-dessus. Sur la page d'un projet, elle mène à l'IA ; sa pastille est bleue quand l'IA
+  répond, rouge quand une réponse attend d'être lue, et l'infobulle le dit en mots. Une page
+  garde `BALL_ROOM` sous sa dernière ligne. Sans la place, elle ne s'affiche pas.
 
 ### Inputs / Fields
 - **Style:** coins de 6 px, trait de 1 px de ligne, fond de la page ; 28 px de haut.

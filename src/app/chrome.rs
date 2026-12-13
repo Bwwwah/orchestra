@@ -1780,43 +1780,81 @@ impl NotesApp {
         }
     }
 
-    /// The round button at the bottom right that opens the AI (MCP) panel.
-    pub(super) fn ai_button(&mut self, ctx: &egui::Context) {
-        let dark = ctx.global_style().visuals.dark_mode;
-        let t = tone(dark);
-        egui::Area::new(egui::Id::unique("ai-fab"))
-            // Kept clear of the side panel and the terminal dock.
-            .anchor(
-                egui::Align2::RIGHT_BOTTOM,
-                egui::vec2(-22.0 - self.side_w, -22.0 - self.dock_h),
-            )
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::click());
-                let p = ui.painter();
-                p.add(egui::Shape::Rect(egui::epaint::RectShape::filled(
-                    rect.translate(egui::vec2(0.0, 3.0)),
-                    23.0,
-                    Color32::from_black_alpha(if dark { 90 } else { 18 }),
-                )));
-                p.circle_filled(
-                    rect.center(),
-                    23.0,
-                    if dark { t.card } else { Color32::WHITE },
-                );
-                p.circle_stroke(rect.center(), 23.0, egui::Stroke::new(1.0, t.border));
-                if resp.hovered() {
-                    p.circle_filled(rect.center(), 23.0, t.hover);
-                }
-                icons::paint(p, rect.shrink(12.0), Icon::Sparkle, t.text);
-                if resp
-                    .on_hover_text(crate::tr!("Brancher et régler les IA", "Plug in and set up the AIs"))
-                    .clicked()
-                {
-                    self.open_settings(SettingsTab::Ai);
-                }
-            });
+    /// The floating ball at the bottom right of `page`, the room left to the page. While no
+    /// AI is plugged in, it is on every screen and leads to plugging one in; then it is on the
+    /// projects' pages, for their conversation with the AI. True when it is drawn.
+    pub(super) fn ai_button(&mut self, ctx: &egui::Context, page: egui::Rect) -> bool {
+        if self.settings_tab.is_some() {
+            return false;
+        }
+        if self.ais.none_plugged() {
+            let ball = super::parts::Ball {
+                icon: Icon::Sparkle,
+                tip: crate::tr!("Brancher et régler les IA", "Plug in and set up the AIs"),
+                dot: None,
+            };
+            let resp = super::parts::ball(ctx, page, &ball);
+            if resp.as_ref().is_some_and(|r| r.clicked()) {
+                self.open_settings(SettingsTab::Ai);
+            }
+            return resp.is_some();
+        }
+        let Some(cur) = self.current.as_deref().filter(|_| self.view == View::Page) else {
+            return false;
+        };
+        // In full page, the conversation has its reply field where the ball would be.
+        if self.shows_conversation(cur) {
+            return false;
+        }
+        let Some(pid) = self.ws.project_of(cur).map(|p| p.id.clone()) else {
+            return false;
+        };
+        let on = self.side_open
+            && self.side_tab == 1
+            && self.panel_sessions.as_deref() != Some(pid.as_str());
+        let busy = self.ai.asking(&pid).is_some();
+        let answered = self.ai.has_unread(&pid);
+        // The panel's former conversation, for a project without code.
+        let former = self.talks.has_unread(&pid);
+        let ball = super::parts::Ball {
+            icon: Icon::Sparkle,
+            tip: ball_tip(on, busy, answered, former),
+            dot: conversation_dot(on, busy, answered || former),
+        };
+        let resp = super::parts::ball(ctx, page, &ball);
+        if resp.as_ref().is_some_and(|r| r.clicked()) {
+            if on {
+                self.side_open = false;
+            } else {
+                self.conversation_to_panel(&pid);
+            }
+        }
+        resp.is_some()
+    }
+}
+
+/// What the floating ball says on a project's page: its dot in words (`conversation_dot`),
+/// else what a click does.
+fn ball_tip(on: bool, busy: bool, answered: bool, former: bool) -> &'static str {
+    if busy && !on {
+        crate::tr!(
+            "L'IA répond : ouvrir la conversation du projet",
+            "The AI is answering: open the project's conversation"
+        )
+    } else if answered {
+        crate::tr!(
+            "L'IA a répondu : ouvrir la conversation du projet pour lire sa réponse",
+            "The AI has answered: open the project's conversation to read it"
+        )
+    } else if former {
+        crate::tr!(
+            "Réponse de l'IA pas encore lue : dans le volet, « Conversation précédente du volet »",
+            "AI answer not read yet: in the panel, “The panel's former conversation”"
+        )
+    } else if on {
+        crate::tr!("Fermer la conversation", "Close the conversation")
+    } else {
+        crate::tr!("Parler du projet avec l'IA", "Talk about the project with the AI")
     }
 }
 
@@ -2357,6 +2395,22 @@ mod bar_tests {
         // In full page the thread says the AI is answering; what is unread is elsewhere.
         assert_eq!(conversation_dot(true, true, false), None);
         assert_eq!(conversation_dot(true, false, true), Some(RED));
+    }
+
+    /// The ball says in words what its dot says in colour, and what a click does.
+    #[test]
+    fn the_ball_puts_its_dot_into_words() {
+        assert_eq!(ball_tip(false, false, false, false), "Parler du projet avec l'IA");
+        assert_eq!(ball_tip(true, false, false, false), "Fermer la conversation");
+        for former in [false, true] {
+            assert!(ball_tip(false, true, true, former).starts_with("L'IA répond"));
+            assert!(ball_tip(false, false, true, former).starts_with("L'IA a répondu"));
+        }
+        for on in [false, true] {
+            assert!(ball_tip(on, false, false, true).contains("pas encore lue"));
+        }
+        // The panel itself says that the AI is answering.
+        assert_eq!(ball_tip(true, true, false, false), "Fermer la conversation");
     }
 
     /// The names of the page bar never take more than the room left by the buttons.
