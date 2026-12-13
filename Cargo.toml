@@ -45,6 +45,13 @@ winreg = "0.10"
 [dev-dependencies]
 egui_kittest = "0.37"
 
+# Smaller target/debug: panics keep their line numbers, but a debugger no longer shows variables.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
