@@ -229,18 +229,19 @@ impl Versions {
         e.runs_last.clone()
     }
 
+    /// Run `work` in the background for this project; an error becomes `Outcome::Failed`.
     fn start(
         &mut self,
         page_id: &str,
         folder: &str,
         what: &'static str,
         ctx: &egui::Context,
-        work: impl FnOnce() -> Outcome + Send + 'static,
+        work: impl FnOnce() -> Result<Outcome, String> + Send + 'static,
     ) {
         let out: Slot<Outcome> = Arc::default();
         let (o, c) = (out.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let r = work();
+            let r = work().unwrap_or_else(Outcome::Failed);
             *o.lock_or_recover() = Some(r);
             c.request_repaint();
         });
@@ -382,9 +383,8 @@ fn github_panel(ui: &mut egui::Ui, v: &mut Versions, c: &Card) {
                     let r = ui.add_enabled(ok, egui::Button::new(RichText::new(crate::tr!("Créer sur GitHub", "Create on GitHub")).size(13.0)));
                     if r.on_hover_text(crate::tr!("Crée le dépôt sur votre compte, le relie à ce dossier et y envoie tout (gh repo create)", "Creates the repository on your account, links it to this folder and pushes everything (gh repo create)")).clicked() {
                         let (f, n) = (folder.to_string(), name.trim().to_string());
-                        v.start(page_id, folder, crate::tr!("Création sur GitHub", "Creating on GitHub"), &ctx, move || match crate::git::create_github(&f, &n, private) {
-                            Ok(m) => Outcome::Done(m),
-                            Err(e) => Outcome::Failed(e),
+                        v.start(page_id, folder, crate::tr!("Création sur GitHub", "Creating on GitHub"), &ctx, move || {
+                            crate::git::create_github(&f, &n, private).map(Outcome::Done)
                         });
                     }
                 }
@@ -565,10 +565,7 @@ fn no_repository(ui: &mut egui::Ui, v: &mut Versions, c: &Card, e: &str) {
             c.folder,
             crate::tr!("Création du dépôt", "Creating the repository"),
             ui.ctx(),
-            move || match crate::git::init(&f) {
-                Ok(m) => Outcome::Done(m),
-                Err(e) => Outcome::Failed(e),
-            },
+            move || crate::git::init(&f).map(Outcome::Done),
         );
     }
     ui.add_space(8.0);
@@ -590,10 +587,7 @@ fn check_once(v: &mut Versions, c: &Card, s: &GitState, ctx: &egui::Context) {
         c.folder,
         crate::tr!("Vérification auprès de GitHub", "Checking with GitHub"),
         ctx,
-        move || match crate::git::check(&root) {
-            Ok(_) => Outcome::Quiet,
-            Err(e) => Outcome::Failed(e),
-        },
+        move || crate::git::check(&root).map(|_| Outcome::Quiet),
     );
 }
 
@@ -764,10 +758,7 @@ fn state_row(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
                     c.folder,
                     crate::tr!("Vérification auprès de GitHub", "Checking with GitHub"),
                     ui.ctx(),
-                    move || match crate::git::check(&root) {
-                        Ok(m) => Outcome::Done(m),
-                        Err(e) => Outcome::Failed(e),
-                    },
+                    move || crate::git::check(&root).map(Outcome::Done),
                 );
             }
         }
@@ -933,10 +924,7 @@ fn pull_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
             c.folder,
             crate::tr!("Récupération", "Pulling"),
             ui.ctx(),
-            move || match crate::git::pull(&root, diverged) {
-                Ok(m) => Outcome::Done(m),
-                Err(e) => Outcome::Failed(e),
-            },
+            move || crate::git::pull(&root, diverged).map(Outcome::Done),
         );
     }
 }
@@ -971,10 +959,7 @@ fn push_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
             c.folder,
             crate::tr!("Envoi", "Pushing"),
             ui.ctx(),
-            move || match crate::git::push(&root, up) {
-                Ok(m) => Outcome::Done(m),
-                Err(e) => Outcome::Failed(e),
-            },
+            move || crate::git::push(&root, up).map(Outcome::Done),
         );
     }
 }
@@ -1023,15 +1008,12 @@ fn merge_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState, bas
             ui.ctx(),
             move || {
                 let github = s.github.as_deref();
-                match crate::git::request_merge(&s.root, &s.branch, base, up, s.gh, github) {
-                    Ok((m, url)) => {
-                        if let Some(u) = url {
-                            open_url(&u);
-                        }
-                        Outcome::Done(m)
-                    }
-                    Err(e) => Outcome::Failed(e),
+                let (m, url) =
+                    crate::git::request_merge(&s.root, &s.branch, base, up, s.gh, github)?;
+                if let Some(u) = url {
+                    open_url(&u);
                 }
+                Ok(Outcome::Done(m))
             },
         );
     }
@@ -1127,10 +1109,7 @@ fn commit_form(
                 folder,
                 crate::tr!("Enregistrement", "Saving"),
                 &ctx,
-                move || match crate::git::commit(&root, &m) {
-                    Ok(m) => Outcome::Done(m),
-                    Err(e) => Outcome::Failed(e),
-                },
+                move || crate::git::commit(&root, &m).map(Outcome::Done),
             );
         }
         // Grey, beside « Enregistrer », the form's action.
@@ -1279,10 +1258,7 @@ fn release_form(
                 folder,
                 crate::tr!("Publication", "Publishing"),
                 &ctx,
-                move || match crate::git::release(&root, &ver, &n, gh) {
-                    Ok(m) => Outcome::Done(m),
-                    Err(e) => Outcome::Failed(e),
-                },
+                move || crate::git::release(&root, &ver, &n, gh).map(Outcome::Done),
             );
         }
         // Grey, beside « Publier », the form's action.
@@ -1577,10 +1553,7 @@ fn branches_part(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState, co
             folder,
             crate::tr!("Suppression de la branche", "Deleting the branch"),
             &ctx,
-            move || match crate::git::delete_branch(&root, &b, here, there) {
-                Ok(m) => Outcome::Done(m),
-                Err(e) => Outcome::Failed(e),
-            },
+            move || crate::git::delete_branch(&root, &b, here, there).map(Outcome::Done),
         );
     }
     if v.verdicts
@@ -1879,9 +1852,8 @@ fn branch_menu(
         }
         if let Some((b, create)) = pick {
             let root = s.root.clone();
-            v.start(page_id, folder, crate::tr!("Changement de branche", "Switching branch"), &ctx, move || match crate::git::switch(&root, &b, create) {
-                Ok(m) => Outcome::Done(m),
-                Err(e) => Outcome::Failed(e),
+            v.start(page_id, folder, crate::tr!("Changement de branche", "Switching branch"), &ctx, move || {
+                crate::git::switch(&root, &b, create).map(Outcome::Done)
             });
         }
     });
@@ -1952,10 +1924,7 @@ fn suggest_commit(
         &s.root.clone(),
         crate::tr!("L'IA rédige le message", "The AI is writing the message"),
         ctx,
-        move || match crate::git::suggest_commit(&st, prefer) {
-            Ok((m, by)) => Outcome::Message(m, by),
-            Err(e) => Outcome::Failed(e),
-        },
+        move || crate::git::suggest_commit(&st, prefer).map(|(m, by)| Outcome::Message(m, by)),
     );
 }
 
@@ -1975,9 +1944,9 @@ fn suggest_release(
             "The AI is preparing the release notes"
         ),
         ctx,
-        move || match crate::git::suggest_release(&st, prefer) {
-            Ok((ver, notes, by)) => Outcome::Release(ver, notes, by),
-            Err(e) => Outcome::Failed(e),
+        move || {
+            crate::git::suggest_release(&st, prefer)
+                .map(|(ver, notes, by)| Outcome::Release(ver, notes, by))
         },
     );
 }
@@ -2000,6 +1969,44 @@ fn written_by(
 
 #[cfg(test)]
 mod card_tests;
+
+#[cfg(test)]
+mod start_tests {
+    use super::super::notices::Notice;
+    use super::*;
+
+    /// What the window says once `work` has run in the background, and whether the draft stays.
+    fn said(work: fn() -> Result<Outcome, String>) -> (Option<Notice>, bool) {
+        let ctx = egui::Context::default();
+        let mut v = Versions::default();
+        let draft = Draft::Commit {
+            msg: "Corrige x".into(),
+            by: None,
+        };
+        v.drafts.insert("p".into(), draft);
+        v.start("p", "/x", "Envoi", &ctx, work);
+        let asked = Instant::now();
+        while !v.jobs.is_empty() {
+            assert!(asked.elapsed().as_secs() < 10, "the job never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            v.tick(&ctx);
+        }
+        (v.status, v.drafts.contains_key("p"))
+    }
+
+    #[test]
+    fn an_error_names_the_action_and_keeps_the_draft() {
+        assert_eq!(
+            said(|| Err("panne".into())),
+            (Some(Notice::Error("Envoi : panne".into())), true)
+        );
+        assert_eq!(
+            said(|| Ok(Outcome::Done("Envoyé".into()))),
+            (Some(Notice::Info("Envoyé".into())), false)
+        );
+        assert_eq!(said(|| Ok(Outcome::Quiet)), (None, true));
+    }
+}
 
 #[cfg(test)]
 mod written_by_tests {
