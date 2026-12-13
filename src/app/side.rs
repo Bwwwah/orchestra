@@ -328,6 +328,19 @@ fn composer_focused(
     enabled: bool,
     focus: bool,
 ) -> Option<String> {
+    composer_beside(ui, draft, hint, enabled, focus, |_| false).map(|(text, _)| text)
+}
+
+/// `composer_focused` with another way to send, drawn by `beside` left of « Envoyer » once
+/// something is typed (true: clicked). Returns the text, and whether it was sent that way.
+pub(super) fn composer_beside(
+    ui: &mut egui::Ui,
+    draft: &mut String,
+    hint: &str,
+    enabled: bool,
+    focus: bool,
+    beside: impl FnOnce(&mut egui::Ui) -> bool,
+) -> Option<(String, bool)> {
     let mut send = None;
     ui.add_enabled_ui(enabled, |ui| {
         let r = ui.add(
@@ -348,11 +361,12 @@ fn composer_focused(
                 })
                 .inner
                 .clicked();
-            if enter || clicked {
+            let other = clickable && beside(ui);
+            if enter || clicked || other {
                 let text = draft.trim().to_string();
                 draft.clear();
                 if !text.is_empty() {
-                    send = Some(text);
+                    send = Some((text, other));
                 }
                 if enter {
                     r.request_focus();

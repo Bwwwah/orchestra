@@ -593,19 +593,7 @@ impl NotesApp {
             .wrap(),
         );
         ui.add_space(10.0);
-        let hint = crate::tr!(
-            "Écrire à l'IA… (Entrée pour envoyer)",
-            "Write to the AI… (Enter to send)"
-        );
-        // The field and « Envoyer » right under it (the button's row takes the height it is
-        // given, and centres the button in it: two lines of field, a gap and the button).
-        let room = egui::vec2(ui.available_width(), 76.0);
-        let sent = ui
-            .allocate_ui_with_layout(room, egui::Layout::top_down(egui::Align::Min), |ui| {
-                super::side::composer(ui, &mut self.thread_draft, hint, true)
-            })
-            .inner;
-        if let Some(text) = sent {
+        if let Some((text, framing)) = first_field(ui, &mut self.thread_draft, t) {
             let prefer = self
                 .agents
                 .by_project
@@ -619,7 +607,7 @@ impl NotesApp {
                     folder: pr.folder.trim().to_string(),
                     question: text,
                     prefer,
-                    framing: false,
+                    framing,
                 },
             );
         }
@@ -730,6 +718,29 @@ impl NotesApp {
     }
 }
 
+/// The field of the first question. Returns the text to send, and whether the AI must give
+/// its opinion first (« Avis d'abord », only there once something is typed).
+fn first_field(ui: &mut egui::Ui, draft: &mut String, t: &Tone) -> Option<(String, bool)> {
+    let hint = crate::tr!(
+        "Écrire à l'IA… (Entrée pour envoyer)",
+        "Write to the AI… (Enter to send)"
+    );
+    // The field and « Envoyer » right under it (the button's row takes the height it is
+    // given, and centres the button in it: two lines of field, a gap and the button).
+    let room = egui::vec2(ui.available_width(), 76.0);
+    ui.allocate_ui_with_layout(room, egui::Layout::top_down(egui::Align::Min), |ui| {
+        super::side::composer_beside(ui, draft, hint, true, false, |ui| {
+            super::projects::quiet_link(ui, crate::tr!("Avis d'abord", "Opinion first"), t)
+                .on_hover_text(crate::tr!(
+                    "L'IA donne son avis sur l'idée et pose ses questions avant toute étape.",
+                    "The AI gives its opinion on the idea and asks its questions before any step."
+                ))
+                .clicked()
+        })
+    })
+    .inner
+}
+
 /// A kept conversation, as the lists show it.
 struct PastChat {
     id: String,
@@ -834,7 +845,63 @@ pub(super) fn menu_row(
 #[cfg(test)]
 mod tests {
     use super::super::chat_history::SavedChat;
-    use super::{HeadLink::*, head_links, terminal_session};
+    use super::{HeadLink::*, egui, first_field, head_links, terminal_session};
+    use egui_kittest::kittest::Queryable;
+
+    /// « Avis d'abord » is there only once something is typed, and sends the question asking
+    /// for an opinion; « Envoyer » and Enter send it as it is.
+    #[test]
+    fn the_first_question_can_ask_for_an_opinion_first() {
+        type S = (String, Option<(String, bool)>);
+        let t = super::tone(false);
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([300.0, 120.0])
+            .build_ui_state(
+                move |ui, (draft, sent): &mut S| {
+                    if !fonts {
+                        fonts = true;
+                        super::setup_fonts(ui.ctx());
+                        return;
+                    }
+                    if let Some(s) = first_field(ui, draft, &t) {
+                        *sent = Some(s);
+                    }
+                },
+                S::default(),
+            );
+        let opinion = crate::tr!("Avis d'abord", "Opinion first");
+        let sent = |framing| Some(("Un mode hors ligne ?".to_string(), framing));
+        h.run();
+        assert!(h.query_by_label(opinion).is_none());
+        h.state_mut().0 = "  ".into();
+        h.run();
+        assert!(h.query_by_label(opinion).is_none());
+
+        h.state_mut().0 = "Un mode hors ligne ?".into();
+        h.run();
+        h.get_by_label(opinion).click();
+        h.run();
+        assert_eq!(h.state_mut().1.take(), sent(true));
+        // Sent: the field is empty, the link gone.
+        assert!(h.state().0.is_empty());
+        assert!(h.query_by_label(opinion).is_none());
+
+        h.state_mut().0 = "Un mode hors ligne ?".into();
+        h.run();
+        h.get_by_label(crate::tr!("Envoyer", "Send")).click();
+        h.run();
+        assert_eq!(h.state_mut().1.take(), sent(false));
+
+        h.state_mut().0 = "Un mode hors ligne ?".into();
+        h.run();
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .focus();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state_mut().1.take(), sent(false));
+    }
 
     /// A kept conversation goes back to a terminal only with a session its AI still has, in a
     /// folder still there; every other one is for the panel.
