@@ -1,8 +1,8 @@
-//! A project's conversation with the AI: the question asked from the compact field of the
-//! project page (« Question rapide »), the AI's answer and the rest of the exchange, with the
-//! field to reply under it. One view, drawn in two places: in full page, where it takes the
-//! place of the page's content (the page bar stays) until « ‹ project » is clicked or another
-//! page is opened, and in the right-hand panel (`side`).
+//! A project's conversation with the AI: the field of the first question, then the AI's answer
+//! and the rest of the exchange, with the field to reply under it. One view, drawn in two
+//! places: in full page, where it takes the place of the page's content (the page bar stays)
+//! until « ‹ project » is clicked or another page is opened, and in the right-hand panel
+//! (`side`).
 //! « Agrandir » takes it from the panel to the full page, « Dans le volet » brings it back.
 
 use super::*;

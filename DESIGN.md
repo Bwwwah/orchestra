@@ -255,8 +255,9 @@ texte de la page.
 La page d'un projet a deux zones dès que la page fait 860 px de large. À gauche, le travail :
 l'icône et le nom sur une ligne, la partition, les questions, les tâches, puis le texte de la
 personne. À droite, un panneau sur toute la hauteur, au fond de la barre latérale neutre et
-séparé par un trait : l'état des lieux, les sessions et la question à l'IA. En dessous de
-860 px, tout revient dans une seule colonne. Une section vide ne s'affiche pas.
+séparé par un trait : l'état des lieux et les sessions. En dessous de 860 px, tout revient
+dans une seule colonne. Une section vide ne s'affiche pas. L'IA s'ouvre par la boule flottante
+en bas à droite, pas par un champ dans la page.
 
 Tout doit tenir dans la fenêtre minimale de 640 × 480 et au zoom de 0,5 à 4,9. La fenêtre des
 paramètres (au plus 1190 × 725) réduit ses marges sous 1000 et 600 px de large, et sa colonne

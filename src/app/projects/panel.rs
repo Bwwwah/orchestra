@@ -51,8 +51,8 @@ pub(in crate::app) fn side_back(ui: &egui::Ui, side: egui::Rect, edge: f32) {
     painter.vline(r.left(), r.y_range(), line);
 }
 
-/// The panel's content, in `side`: the sections of `kinds`, then the question to the AI.
-/// Returns where it ends and where each section is, for the comments on its block.
+/// The panel's content, in `side`: the sections of `kinds`. Returns where it ends and where
+/// each section is, for the comments on its block.
 pub(in crate::app) fn side_panel(
     ui: &mut egui::Ui,
     side: egui::Rect,
@@ -75,8 +75,6 @@ pub(in crate::app) fn side_panel(
         let r = ui.scope(|ui| live_card(ui, cx, kind)).response.rect;
         drawn.push((kind, r));
     }
-    ui.add_space(6.0);
-    quick_question(ui, cx);
     // The floating ball stands over the panel's end.
     ui.add_space(crate::app::parts::BALL_ROOM);
     (ui.min_rect().bottom(), drawn)
