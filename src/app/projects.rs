@@ -639,6 +639,41 @@ pub(super) fn card_rule(ui: &mut egui::Ui, t: &Tone) {
     ui.add_space(6.0);
 }
 
+/// What an AI proposes, waiting for the person's click: a soft blue frame under its `title`
+/// (the tasks to tick, the maestro's plan).
+fn proposal_box(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(BLUE.gamma_multiply(0.05))
+        .stroke(egui::Stroke::new(1.0, BLUE.gamma_multiply(0.25)))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).size(12.5).color(BLUE));
+            add(ui);
+        });
+}
+
+/// The line shown while an AI prepares a proposal, with « Annuler »; true when clicked.
+fn proposal_wait(ui: &mut egui::Ui, text: &str, t: &Tone) -> bool {
+    ui.horizontal(|ui| {
+        ui.add(egui::Spinner::new().size(12.0));
+        ui.label(RichText::new(text).size(13.0).color(t.secondary));
+        let cancel = bare_button(ui, crate::tr!("Annuler", "Cancel"), t.tertiary);
+        if cancel {
+            ui.ctx().request_repaint();
+        }
+        cancel
+    })
+    .inner
+}
+
+/// A button without a frame, its text in `color`, beside the main ones; true when clicked.
+fn bare_button(ui: &mut egui::Ui, text: &str, color: Color32) -> bool {
+    ui.add(egui::Button::new(RichText::new(text).size(13.0).color(color)).frame(false))
+        .clicked()
+}
+
 /// A secondary action (delete, clear…): grey text that darkens under the pointer, quieter
 /// than the blue pills of the main actions.
 pub(super) fn quiet_link(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
@@ -2948,6 +2983,54 @@ mod new_step_field_tests {
                 .iter()
                 .all(|a| !matches!(a, Action::LaunchAll(_) | Action::LaunchPlan(_)))
         );
+    }
+
+    /// The tasks an AI proposes wait for a click: only the ticked ones join the project, and
+    /// « Ignorer » drops them all.
+    #[test]
+    fn only_the_ticked_proposals_become_tasks() {
+        use egui::accesskit::Role;
+        let mut h = harness(|ui, cx| {
+            suggest::ai_steps(ui, cx.page_id, cx.pr, cx.ai, None, cx.t);
+        });
+        let list = vec![
+            ("Export : ajouter le CSV".to_string(), true),
+            ("Données : créer le modèle".to_string(), true),
+        ];
+        h.state_mut().ai.proposals.insert("p1".into(), list.clone());
+        h.run_steps(3);
+        h.get_by_label("Proposées par l'IA — cochez celles à garder");
+        h.get_by_label("Ajouter (2)");
+        h.get_all_by_role(Role::CheckBox).next().unwrap().click();
+        h.run_steps(3);
+        h.get_by_label("Ajouter (1)").click();
+        h.run_steps(3);
+        let titles: Vec<&str> = h.state().pr.steps.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Données : créer le modèle"]);
+        assert!(!h.state().ai.proposals.contains_key("p1"));
+
+        h.state_mut().ai.proposals.insert("p1".into(), list);
+        h.run_steps(3);
+        h.get_by_label("Ignorer").click();
+        h.run_steps(3);
+        assert_eq!(h.state().pr.steps.len(), 1);
+        assert!(!h.state().ai.proposals.contains_key("p1"));
+    }
+
+    /// While an AI prepares a proposal, the line says so and « Annuler » answers a click.
+    #[test]
+    fn a_proposal_in_the_making_can_be_cancelled() {
+        let mut h = harness(|ui, cx| {
+            if proposal_wait(ui, "L'IA prépare des tâches…", cx.t) {
+                cx.pr.goal = "annulé".into();
+            }
+        });
+        h.run_steps(3);
+        h.get_by_label("L'IA prépare des tâches…");
+        assert_eq!(h.state().pr.goal, "");
+        h.get_by_label("Annuler").click();
+        h.run_steps(3);
+        assert_eq!(h.state().pr.goal, "annulé");
     }
 
     /// The decisions sit folded under the state of play, even when it is not written yet;

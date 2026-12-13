@@ -130,31 +130,10 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
         )
     };
     if cx.ai.planning(page_id) {
-        ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(12.0));
-            ui.label(
-                RichText::new(crate::tr!(
-                    "Le maestro prépare un plan…",
-                    "The maestro is preparing a plan…"
-                ))
-                .size(13.0)
-                .color(t.secondary),
-            );
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(crate::tr!("Annuler", "Cancel"))
-                            .size(13.0)
-                            .color(t.tertiary),
-                    )
-                    .frame(false),
-                )
-                .clicked()
-            {
-                cx.ai.cancel_plan(page_id);
-                ui.ctx().request_repaint();
-            }
-        });
+        let text = crate::tr!("Le maestro prépare un plan…", "The maestro is preparing a plan…");
+        if proposal_wait(ui, text, t) {
+            cx.ai.cancel_plan(page_id);
+        }
         return;
     }
     if let Some(plan) = cx.ai.plans.get(page_id) {
@@ -162,21 +141,13 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
         // What keeps « Valider et lancer » from starting the sessions; the steps can still
         // be added without starting anything.
         let start_block = plan_start_block(cx, folder_ok);
-        egui::Frame::new()
-            .fill(BLUE.gamma_multiply(0.05))
-            .stroke(egui::Stroke::new(1.0, BLUE.gamma_multiply(0.25)))
-            .corner_radius(8.0)
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "Plan proposé par le maestro",
-                        "Plan proposed by the maestro"
-                    ))
-                    .size(12.5)
-                    .color(BLUE),
-                );
+        proposal_box(
+            ui,
+            crate::tr!(
+                "Plan proposé par le maestro",
+                "Plan proposed by the maestro"
+            ),
+            |ui| {
                 ui.add_space(4.0);
                 for (i, s) in plan.iter().enumerate() {
                     ui.add(
@@ -261,33 +232,16 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
                             "Each step keeps the AI and model proposed; nothing starts."
                         ))
                         .clicked();
-                    again = ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(crate::tr!("Reproposer", "Propose again"))
-                                    .size(13.0)
-                                    .color(t.secondary),
-                            )
-                            .frame(false),
-                        )
-                        .clicked();
-                    drop = ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(crate::tr!("Ignorer", "Dismiss"))
-                                    .size(13.0)
-                                    .color(t.tertiary),
-                            )
-                            .frame(false),
-                        )
-                        .clicked();
+                    again = bare_button(ui, crate::tr!("Reproposer", "Propose again"), t.secondary);
+                    drop = bare_button(ui, crate::tr!("Ignorer", "Dismiss"), t.tertiary);
                 });
                 if let Some(why) = start_block {
                     ui.add(
                         egui::Label::new(RichText::new(why).size(12.0).color(t.tertiary)).wrap(),
                     );
                 }
-            });
+            },
+        );
         if go {
             add = true;
             cx.actions.push(Action::LaunchPlan(page_id.to_string()));

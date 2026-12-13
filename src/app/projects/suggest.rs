@@ -24,21 +24,13 @@ pub(super) fn ai_steps(
     if let Some(list) = ai.proposals.get_mut(page_id) {
         let mut add = false;
         let mut drop = false;
-        egui::Frame::new()
-            .fill(BLUE.gamma_multiply(0.05))
-            .stroke(egui::Stroke::new(1.0, BLUE.gamma_multiply(0.25)))
-            .corner_radius(8.0)
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "Proposées par l'IA — cochez celles à garder",
-                        "Proposed by the AI — tick the ones to keep"
-                    ))
-                    .size(12.5)
-                    .color(BLUE),
-                );
+        proposal_box(
+            ui,
+            crate::tr!(
+                "Proposées par l'IA — cochez celles à garder",
+                "Proposed by the AI — tick the ones to keep"
+            ),
+            |ui| {
                 ui.add_space(2.0);
                 for (title, keep) in list.iter_mut() {
                     ui.horizontal(|ui| {
@@ -77,21 +69,10 @@ pub(super) fn ai_steps(
                     {
                         add = true;
                     }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(crate::tr!("Ignorer", "Dismiss"))
-                                    .size(13.0)
-                                    .color(t.tertiary),
-                            )
-                            .frame(false),
-                        )
-                        .clicked()
-                    {
-                        drop = true;
-                    }
+                    drop = bare_button(ui, crate::tr!("Ignorer", "Dismiss"), t.tertiary);
                 });
-            });
+            },
+        );
         if add {
             for (title, keep) in list.iter() {
                 if *keep {
@@ -105,31 +86,10 @@ pub(super) fn ai_steps(
         return;
     }
     if ai.tasking(page_id) {
-        ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(12.0));
-            ui.label(
-                RichText::new(crate::tr!(
-                    "L'IA prépare des tâches…",
-                    "The AI is preparing tasks…"
-                ))
-                .size(13.0)
-                .color(t.secondary),
-            );
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(crate::tr!("Annuler", "Cancel"))
-                            .size(13.0)
-                            .color(t.tertiary),
-                    )
-                    .frame(false),
-                )
-                .clicked()
-            {
-                ai.cancel_task(page_id);
-                ui.ctx().request_repaint();
-            }
-        });
+        let text = crate::tr!("L'IA prépare des tâches…", "The AI is preparing tasks…");
+        if proposal_wait(ui, text, t) {
+            ai.cancel_task(page_id);
+        }
         return;
     }
     let paste_key = ("paste-open", page_id);
@@ -220,7 +180,7 @@ pub(super) fn ai_steps(
                     Err(e) => err = Some(crate::trf!("Pas d'image : {e}", "No image: {e}")),
                 }
             }
-            if ui.add(egui::Button::new(RichText::new(crate::tr!("Annuler", "Cancel")).size(13.0).color(t.tertiary)).frame(false)).clicked() {
+            if bare_button(ui, crate::tr!("Annuler", "Cancel"), t.tertiary) {
                 close = true;
             }
         });
