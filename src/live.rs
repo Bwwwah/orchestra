@@ -1014,6 +1014,15 @@ mod tests {
         );
         let good = join(&addr, "Camille", "secret", wake);
         assert!(wait_for(&good, |m| matches!(m, LiveMsg::Connected)).is_some());
+        // The joiner says it is connected before the host has read its hello: until then, the
+        // host sends it nothing.
+        assert!(
+            wait_for(
+                &h,
+                |m| matches!(m, LiveMsg::Hello { name, .. } if name == "Camille")
+            )
+            .is_some()
+        );
         h.send(&LiveMsg::Presence {
             name: "Hôte".into(),
             page: None,
