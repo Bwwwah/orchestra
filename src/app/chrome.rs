@@ -322,6 +322,12 @@ fn toggle_discussion(open: bool, tab: u8) -> (bool, u8) {
     (!discussion_shown(open, tab), 0)
 }
 
+/// The side panel shows project `pid`'s conversation with the AI: neither the discussion nor the
+/// AI's own sessions, which it lists for project `sessions`. The floating ball then closes it.
+fn panel_conversation(open: bool, tab: u8, sessions: Option<&str>, pid: &str) -> bool {
+    open && tab == 1 && sessions != Some(pid)
+}
+
 /// The dot on the « Conversation » button: blue while the AI answers (unless the conversation,
 /// which says it, is `on` screen), else red while an answer hasn't been read.
 fn conversation_dot(on: bool, busy: bool, unread: bool) -> Option<Color32> {
@@ -1814,9 +1820,8 @@ impl NotesApp {
         if let Some(folder) = folder {
             return self.terminal_ball(ctx, page, &pid, &folder);
         }
-        let on = self.side_open
-            && self.side_tab == 1
-            && self.panel_sessions.as_deref() != Some(pid.as_str());
+        let sessions = self.panel_sessions.as_deref();
+        let on = panel_conversation(self.side_open, self.side_tab, sessions, &pid);
         let busy = self.ai.asking(&pid).is_some();
         let answered = self.ai.has_unread(&pid);
         // The panel's former conversation, for a project without code.
@@ -2400,6 +2405,17 @@ mod bar_tests {
         assert_eq!(toggle_discussion(true, 1), (true, 0));
         assert!(discussion_shown(true, 0));
         assert!(!discussion_shown(true, 1) && !discussion_shown(false, 0));
+    }
+
+    /// The ball closes the panel only when it shows this project's conversation; else it opens it.
+    #[test]
+    fn the_ball_closes_only_the_conversation_of_the_panel() {
+        assert!(panel_conversation(true, 1, None, "p"));
+        // The sessions asked for in another project don't hide this one's conversation.
+        assert!(panel_conversation(true, 1, Some("other"), "p"));
+        assert!(!panel_conversation(true, 1, Some("p"), "p"));
+        assert!(!panel_conversation(true, 0, None, "p"));
+        assert!(!panel_conversation(false, 1, None, "p"));
     }
 
     /// Blue while the AI answers, red once an answer waits to be read, nothing otherwise.
