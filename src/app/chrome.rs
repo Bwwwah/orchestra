@@ -1782,7 +1782,8 @@ impl NotesApp {
 
     /// The floating ball at the bottom right of `page`, the room left to the page. While no
     /// AI is plugged in, it is on every screen and leads to plugging one in; then it is on the
-    /// projects' pages, for their conversation with the AI. True when it is drawn.
+    /// projects' pages: the built-in terminal for a code project (`terminal_ball`), else the
+    /// conversation with the AI. True when it is drawn.
     pub(super) fn ai_button(&mut self, ctx: &egui::Context, page: egui::Rect) -> bool {
         if self.settings_tab.is_some() {
             return false;
@@ -1809,6 +1810,10 @@ impl NotesApp {
         let Some(pid) = self.ws.project_of(cur).map(|p| p.id.clone()) else {
             return false;
         };
+        let folder = self.ws.page(&pid).and_then(|p| terminal_folder(p.project.as_ref()?));
+        if let Some(folder) = folder {
+            return self.terminal_ball(ctx, page, &pid, &folder);
+        }
         let on = self.side_open
             && self.side_tab == 1
             && self.panel_sessions.as_deref() != Some(pid.as_str());
@@ -1833,8 +1838,21 @@ impl NotesApp {
     }
 }
 
-/// What the floating ball says on a project's page: its dot in words (`conversation_dot`),
-/// else what a click does.
+/// The folder where the floating ball opens the terminal: a code project's, with the Terminal
+/// module. None for another project, or without its folder on this computer: the ball then
+/// opens the conversation.
+fn terminal_folder(pr: &crate::project::Project) -> Option<std::path::PathBuf> {
+    if pr.folder.trim().is_empty()
+        || !pr.is_code()
+        || !pr.has_module(crate::project::Module::Terminal)
+    {
+        return None;
+    }
+    Some(crate::project::normalize_folder(&pr.folder)).filter(|d| d.is_dir())
+}
+
+/// What the floating ball says when it opens the conversation: its dot in words
+/// (`conversation_dot`), else what a click does.
 fn ball_tip(on: bool, busy: bool, answered: bool, former: bool) -> &'static str {
     if busy && !on {
         crate::tr!(
@@ -2411,6 +2429,33 @@ mod bar_tests {
         }
         // The panel itself says that the AI is answering.
         assert_eq!(ball_tip(true, true, false, false), "Fermer la conversation");
+    }
+
+    /// The ball leads to the terminal only for code, with the module on and its folder here.
+    #[test]
+    fn the_ball_leads_to_the_terminal_of_code_projects_only() {
+        use crate::project::{Module, Project};
+        let dir = std::env::temp_dir();
+        let mut pr = Project {
+            folder: dir.display().to_string(),
+            code: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            terminal_folder(&pr),
+            Some(crate::project::normalize_folder(&pr.folder))
+        );
+        pr.set_module(Module::Terminal, Some(false));
+        assert_eq!(terminal_folder(&pr), None);
+        // The module alone doesn't make it code.
+        pr.set_module(Module::Terminal, Some(true));
+        pr.code = Some(false);
+        assert_eq!(terminal_folder(&pr), None);
+        pr.code = Some(true);
+        pr.folder = dir.join("orchestra-no-such-folder").display().to_string();
+        assert_eq!(terminal_folder(&pr), None);
+        pr.folder.clear();
+        assert_eq!(terminal_folder(&pr), None);
     }
 
     /// The names of the page bar never take more than the room left by the buttons.
