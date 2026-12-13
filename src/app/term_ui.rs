@@ -171,7 +171,11 @@ impl NotesApp {
         if let Some(ai) = r.cmd.as_deref().and_then(super::ai_ui::ai_of_command)
             && let Some(why) = crate::space::refusal(ai.key(), ai.label())
         {
-            self.info(crate::trf!("{} non lancé : {why}.", "{} not started: {why}.", ai.label()));
+            self.info(crate::trf!(
+                "{} non lancé : {why}.",
+                "{} not started: {why}.",
+                ai.label()
+            ));
             return;
         }
         // The space's own AI for this agent: its settings in the environment, its options
@@ -198,7 +202,11 @@ impl NotesApp {
                     .chain(&run.late_args)
                     .map(|a| crate::sessions::launch_quote(a))
                     .collect();
-                Some(format!("{prog} {} {rest}", opts.join(" ")).trim_end().to_string())
+                Some(
+                    format!("{prog} {} {rest}", opts.join(" "))
+                        .trim_end()
+                        .to_string(),
+                )
             }
             _ => r.cmd.clone(),
         };
@@ -212,7 +220,10 @@ impl NotesApp {
         let ((run, key, session), account) = match ready {
             Ok(x) => x,
             Err(why) => {
-                self.fail(crate::trf!("Terminal non ouvert : {why}.", "Terminal not opened: {why}."));
+                self.fail(crate::trf!(
+                    "Terminal non ouvert : {why}.",
+                    "Terminal not opened: {why}."
+                ));
                 return;
             }
         };
@@ -396,143 +407,145 @@ impl NotesApp {
         } else {
             Color32::from_rgb(252, 252, 251)
         };
-        let dock = egui::Panel::bottom("terminal-dock")
-            .resizable(true)
-            .default_size(340.0)
-            .size_range(140.0..=900.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(bg)
-                    .stroke(egui::Stroke::new(1.0, t.border)),
-            )
-            .show(ui, |ui| {
-                // Tabs.
-                let mut close = None;
-                egui::Frame::new()
-                    .fill(page_fill)
-                    .inner_margin(egui::Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for (i, term) in self.terms.iter().enumerate() {
-                                let sel = i == self.term_active;
-                                let label = if term.exited() {
-                                    crate::trf!("{} (terminé)", "{} (ended)", term.title)
-                                } else {
-                                    term.title.clone()
-                                };
-                                let r = ui.add(
-                                    egui::Button::new(RichText::new(label).size(12.5))
-                                        .selected(sel)
-                                        .frame(sel),
-                                );
-                                if r.clicked() {
-                                    self.term_active = i;
-                                    self.term_focus = true;
-                                }
-                                r.on_hover_text(&term.cwd);
-                                if super::icons::delete_cross(
-                                    ui,
-                                    18.0,
-                                    t.tertiary,
-                                    t.text,
-                                    t.selected,
-                                    crate::tr!("Fermer ce terminal", "Close this terminal"),
+        let frame = egui::Frame::new()
+            .fill(bg)
+            .stroke(egui::Stroke::new(1.0, t.border));
+        self.dock_h = dock_panel(ui, frame, |ui| {
+            // Tabs.
+            let mut close = None;
+            egui::Frame::new()
+                .fill(page_fill)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, term) in self.terms.iter().enumerate() {
+                            let sel = i == self.term_active;
+                            let label = if term.exited() {
+                                crate::trf!("{} (terminé)", "{} (ended)", term.title)
+                            } else {
+                                term.title.clone()
+                            };
+                            let r = ui.add(
+                                egui::Button::new(RichText::new(label).size(12.5))
+                                    .selected(sel)
+                                    .frame(sel),
+                            );
+                            if r.clicked() {
+                                self.term_active = i;
+                                self.term_focus = true;
+                            }
+                            r.on_hover_text(&term.cwd);
+                            if super::icons::delete_cross(
+                                ui,
+                                18.0,
+                                t.tertiary,
+                                t.text,
+                                t.selected,
+                                crate::tr!("Fermer ce terminal", "Close this terminal"),
+                            )
+                            .clicked()
+                            {
+                                close = Some(i);
+                            }
+                            ui.add_space(6.0);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(crate::tr!("▾ Réduire", "▾ Collapse"))
+                                            .size(12.0),
+                                    )
+                                    .frame(false),
                                 )
                                 .clicked()
-                                {
-                                    close = Some(i);
-                                }
-                                ui.add_space(6.0);
+                            {
+                                self.term_open = false;
                             }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(crate::tr!(
-                                                    "▾ Réduire",
-                                                    "▾ Collapse"
-                                                ))
-                                                .size(12.0),
-                                            )
-                                            .frame(false),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.term_open = false;
-                                    }
-                                    let has_sel = self
-                                        .terms
-                                        .get(self.term_active)
-                                        .is_some_and(|t| t.selected_text().is_some());
-                                    let label = if has_sel {
-                                        crate::tr!("Copier la sélection", "Copy the selection")
-                                    } else {
-                                        crate::tr!("Copier l'écran", "Copy the screen")
-                                    };
-                                    if ui
-                                        .add(
-                                            egui::Button::new(RichText::new(label).size(12.0))
-                                                .frame(false),
-                                        )
-                                        .on_hover_text(crate::tr!(
-                                            "Ou sélectionnez à la souris puis Cmd+C",
-                                            "Or select with the mouse then Cmd+C"
-                                        ))
-                                        .clicked()
-                                        && let Some(term) = self.terms.get(self.term_active)
-                                    {
-                                        ui.ctx().copy_text(
-                                            term.selected_text().unwrap_or_else(|| term.text()),
-                                        );
-                                        self.ack(if has_sel {
-                                            crate::tr!("Sélection copiée.", "Selection copied.")
-                                        } else {
-                                            crate::tr!(
-                                                "Contenu du terminal copié.",
-                                                "Terminal content copied."
-                                            )
-                                        });
-                                    }
-                                    if ui
-                                        .add(
-                                            egui::Button::new(RichText::new("+ Shell").size(12.0))
-                                                .frame(false),
-                                        )
-                                        .on_hover_text(crate::tr!(
-                                            "Nouveau terminal",
-                                            "New terminal"
-                                        ))
-                                        .clicked()
-                                    {
-                                        let cwd = self
-                                            .terms
-                                            .get(self.term_active)
-                                            .map(|t| t.cwd.clone())
-                                            .unwrap_or_default();
-                                        request(ui.ctx(), "Shell", &cwd, None);
-                                    }
-                                },
-                            );
+                            let has_sel = self
+                                .terms
+                                .get(self.term_active)
+                                .is_some_and(|t| t.selected_text().is_some());
+                            let label = if has_sel {
+                                crate::tr!("Copier la sélection", "Copy the selection")
+                            } else {
+                                crate::tr!("Copier l'écran", "Copy the screen")
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(label).size(12.0)).frame(false),
+                                )
+                                .on_hover_text(crate::tr!(
+                                    "Ou sélectionnez à la souris puis Cmd+C",
+                                    "Or select with the mouse then Cmd+C"
+                                ))
+                                .clicked()
+                                && let Some(term) = self.terms.get(self.term_active)
+                            {
+                                ui.ctx()
+                                    .copy_text(term.selected_text().unwrap_or_else(|| term.text()));
+                                self.ack(if has_sel {
+                                    crate::tr!("Sélection copiée.", "Selection copied.")
+                                } else {
+                                    crate::tr!(
+                                        "Contenu du terminal copié.",
+                                        "Terminal content copied."
+                                    )
+                                });
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("+ Shell").size(12.0))
+                                        .frame(false),
+                                )
+                                .on_hover_text(crate::tr!("Nouveau terminal", "New terminal"))
+                                .clicked()
+                            {
+                                let cwd = self
+                                    .terms
+                                    .get(self.term_active)
+                                    .map(|t| t.cwd.clone())
+                                    .unwrap_or_default();
+                                request(ui.ctx(), "Shell", &cwd, None);
+                            }
                         });
                     });
-                if let Some(i) = close {
-                    self.terms.remove(i);
-                    if self.term_active >= self.terms.len() {
-                        self.term_active = self.terms.len().saturating_sub(1);
-                    }
-                    return;
+                });
+            if let Some(i) = close {
+                self.terms.remove(i);
+                if self.term_active >= self.terms.len() {
+                    self.term_active = self.terms.len().saturating_sub(1);
                 }
-                let focus = std::mem::take(&mut self.term_focus);
-                if let Some(term) = self.terms.get_mut(self.term_active) {
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(10, 6))
-                        .show(ui, |ui| terminal_view(ui, term, bg, dark, focus));
-                }
-            });
-        self.dock_h = dock.response.rect.height();
+                return;
+            }
+            let focus = std::mem::take(&mut self.term_focus);
+            if let Some(term) = self.terms.get_mut(self.term_active) {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| terminal_view(ui, term, bg, dark, focus));
+            }
+        });
     }
+}
+
+/// The dock's panel, resizable with the mouse; gives its height. It opens at 420 points, or a
+/// little over half the room in a small window, so the page stays in sight.
+fn dock_panel(ui: &mut egui::Ui, frame: egui::Frame, add: impl FnOnce(&mut egui::Ui)) -> f32 {
+    let height = (ui.available_height() * 0.55).min(420.0);
+    egui::Panel::bottom("terminal-dock")
+        .resizable(true)
+        .default_size(height)
+        .size_range(140.0..=900.0)
+        .frame(frame)
+        .show(ui, |ui| {
+            // egui remembers the height of what is drawn: without this, the frame that closes
+            // a tab (no terminal drawn) would bring the dock back to its smallest height.
+            ui.set_min_height(ui.available_height());
+            add(ui);
+        })
+        .response
+        .rect
+        .height()
 }
 
 /// The terminal the ball shows, among those open: for each, None when it has ended or isn't in
@@ -570,10 +583,18 @@ fn ball_ai(
 /// it is open; else the AI opened.
 fn terminal_tip(on: bool, found: bool, ai: Option<&str>) -> String {
     if on {
-        return crate::tr!("Réduire le terminal du projet", "Collapse the project's terminal").into();
+        return crate::tr!(
+            "Réduire le terminal du projet",
+            "Collapse the project's terminal"
+        )
+        .into();
     }
     if found {
-        return crate::tr!("Afficher le terminal du projet", "Show the project's terminal").into();
+        return crate::tr!(
+            "Afficher le terminal du projet",
+            "Show the project's terminal"
+        )
+        .into();
     }
     match ai {
         Some(ai) => crate::trf!(
@@ -951,6 +972,81 @@ fn draw_block_char(p: &egui::Painter, r: egui::Rect, ch: char, color: Color32) -
 }
 
 #[cfg(test)]
+mod dock_tests {
+    use super::{dock_panel, egui};
+    use egui_kittest::Harness;
+
+    /// What the dock shows: nothing (closed), only its tabs (the frame that closes one), or a
+    /// terminal, which fills it with whole lines.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Shown {
+        Closed,
+        Tabs,
+        Terminal,
+    }
+
+    struct State {
+        shown: Shown,
+        height: f32,
+    }
+
+    fn harness(window: f32) -> Harness<'static, State> {
+        Harness::builder()
+            .with_size([900.0, window])
+            .build_ui_state(
+                |ui, s: &mut State| {
+                    if s.shown == Shown::Closed {
+                        return;
+                    }
+                    let terminal = s.shown == Shown::Terminal;
+                    s.height = dock_panel(ui, egui::Frame::new(), |ui| {
+                        ui.allocate_space(egui::vec2(100.0, 28.0));
+                        if terminal {
+                            let lines = (ui.available_height() / 17.0).floor();
+                            ui.allocate_space(egui::vec2(100.0, lines * 17.0));
+                        }
+                    });
+                },
+                State {
+                    shown: Shown::Terminal,
+                    height: 0.0,
+                },
+            )
+    }
+
+    fn show(h: &mut Harness<'static, State>, shown: Shown) -> f32 {
+        h.state_mut().shown = shown;
+        h.run_steps(3);
+        h.state().height
+    }
+
+    #[test]
+    fn the_dock_opens_taller_but_leaves_the_page_in_sight() {
+        assert_eq!(show(&mut harness(860.0), Shown::Terminal), 420.0);
+        let small = show(&mut harness(400.0), Shown::Terminal);
+        assert!((200.0..=240.0).contains(&small), "{small}");
+    }
+
+    /// A height chosen with the mouse outlives closing a tab, then the dock.
+    #[test]
+    fn the_dock_keeps_the_height_chosen() {
+        let mut h = harness(860.0);
+        let before = show(&mut h, Shown::Terminal);
+        let edge = h.ctx.content_rect().bottom() - before;
+        h.drag_at(egui::pos2(450.0, edge));
+        h.run_steps(2);
+        h.hover_at(egui::pos2(450.0, edge - 150.0));
+        h.run_steps(2);
+        h.drop_at(egui::pos2(450.0, edge - 150.0));
+        let chosen = show(&mut h, Shown::Terminal);
+        assert!(chosen > before + 100.0, "{before} -> {chosen}");
+        assert_eq!(show(&mut h, Shown::Tabs), chosen);
+        show(&mut h, Shown::Closed);
+        assert_eq!(show(&mut h, Shown::Terminal), chosen);
+    }
+}
+
+#[cfg(test)]
 mod ball_tests {
     use super::{Color32, ball_ai, ball_terminal, terminal_tip};
     use crate::sessions::Tool;
@@ -979,7 +1075,10 @@ mod ball_tests {
             shell,
         ];
         assert_eq!(ball_ai(&all, Some(Tool::Codex)), Some(("Codex", "codex")));
-        assert_eq!(ball_ai(&all, Some(Tool::Vibe)), Some(("Claude Code", "claude")));
+        assert_eq!(
+            ball_ai(&all, Some(Tool::Vibe)),
+            Some(("Claude Code", "claude"))
+        );
         assert_eq!(ball_ai(&all, None), Some(("Claude Code", "claude")));
         assert_eq!(ball_ai(&[shell], Some(Tool::Codex)), None);
     }

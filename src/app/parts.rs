@@ -470,22 +470,26 @@ pub(super) fn ball(ctx: &egui::Context, page: egui::Rect, b: &Ball) -> Option<eg
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(spot.size(), egui::Sense::click());
             let (p, c, r) = (ui.painter(), rect.center(), BALL / 2.0);
-            let ground = if dark { t.card } else { Color32::WHITE };
+            // The AI's own colour, so the ball stands out from the page in both themes; the
+            // dot's colours (blue, red) are never this one.
+            let ground = super::style::PURPLE;
             p.circle_filled(
                 c + egui::vec2(0.0, 3.0),
                 r,
-                Color32::from_black_alpha(if dark { 90 } else { 18 }),
+                Color32::from_black_alpha(if dark { 110 } else { 40 }),
             );
             p.circle_filled(c, r, ground);
             if resp.hovered() || resp.has_focus() {
-                p.circle_filled(c, r, t.hover);
+                p.circle_filled(c, r, Color32::from_white_alpha(36));
             }
-            p.circle_stroke(c, r, egui::Stroke::new(1.0, t.border));
-            icons::paint(p, rect.shrink(12.0), b.icon, t.text);
+            if resp.has_focus() {
+                p.circle_stroke(c, r + 2.0, egui::Stroke::new(2.0, t.text));
+            }
+            icons::paint(p, rect.shrink(12.0), b.icon, Color32::WHITE);
             if let Some(color) = b.dot {
-                // On the ball's edge, set apart from it by a ring of its ground.
+                // On the ball's edge, set apart from it by a white ring.
                 let at = c + egui::vec2(r, -r) * std::f32::consts::FRAC_1_SQRT_2;
-                p.circle_filled(at, 7.0, ground);
+                p.circle_filled(at, 7.5, Color32::WHITE);
                 p.circle_filled(at, 5.0, color);
             }
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, b.tip));
