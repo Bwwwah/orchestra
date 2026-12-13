@@ -330,6 +330,7 @@ fn room(
     }
     // For the record and as a second guard (the whole ceiling while the window's figure is
     // unknown).
+    let ceiling = ceiling_kept(ceiling, global);
     let limit = (ceiling - fig.five.unwrap_or(0.0)).max(1.0);
     Ok((ceiling, limit))
 }

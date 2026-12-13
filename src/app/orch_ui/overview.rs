@@ -1289,6 +1289,7 @@ impl NotesApp {
                     // The ceiling, on the subscription of the AI chosen.
                     let (five, running_at) = stands.get(&d.agent).copied().unwrap_or_default();
                     let global = limits.five_limit(d.agent);
+                    let running_at = running_at.map(|r| r.min(global));
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(crate::tr!("Arrêt à", "Stops at")).size(12.5).color(t.secondary));
                         let floor = ceiling_floor(five, global);
@@ -1301,7 +1302,7 @@ impl NotesApp {
                                 .suffix(" %"),
                         );
                         if dv.changed() {
-                            d.ceiling = Some(shown);
+                            d.ceiling = Some(ceiling_kept(shown, global));
                             d.touched = true;
                         }
                         // The ceiling chosen stays as it is: it is only shown raised above the
@@ -1313,8 +1314,8 @@ impl NotesApp {
                             now = parallel_note(running_at, shown, d.touched) + &now;
                         }
                         dv.on_hover_text(crate::trf!(
-                            "Plafond de la prochaine session de ce projet, en % de la fenêtre de 5 h de l'abonnement, votre propre usage compris : elle s'arrête quand la fenêtre l'atteint (ex. 37 % utilisés et un plafond de 50 % : elle peut en prendre 13). {now}de {floor:.0} à {global:.0} % (la limite globale). Le plafond choisi est gardé pour les prochaines sessions de ce projet, même après un redémarrage.",
-                            "Ceiling of this project's next session, in % of the subscription's 5-hour window, your own use included: it stops when the window reaches it (e.g. 37 % used and a ceiling of 50 %: it may take 13). {now}from {floor:.0} to {global:.0} % (the global limit). The ceiling chosen is kept for this project's next sessions, even after a restart."
+                            "Plafond de la prochaine session de ce projet, en % de la fenêtre de 5 h de l'abonnement, votre propre usage compris : elle s'arrête quand la fenêtre l'atteint (ex. 37 % utilisés et un plafond de 50 % : elle peut en prendre 13). {now}de {floor:.0} à {global:.0} % (la limite de cette IA, dans les Paramètres ; mis au maximum, le plafond la suit quand elle change). Le plafond choisi est gardé pour les prochaines sessions de ce projet, même après un redémarrage.",
+                            "Ceiling of this project's next session, in % of the subscription's 5-hour window, your own use included: it stops when the window reaches it (e.g. 37 % used and a ceiling of 50 %: it may take 13). {now}from {floor:.0} to {global:.0} % (this AI's limit, in Settings; set to the maximum, the ceiling follows it when it changes). The ceiling chosen is kept for this project's next sessions, even after a restart."
                         ));
                         ui.label(
                             RichText::new(crate::tr!("de la fenêtre de 5 h de l'abonnement", "of the subscription's 5-hour window"))
@@ -1432,6 +1433,13 @@ pub(super) fn ceiling_choice(chosen: Option<f32>, five: Option<f32>, default_sha
     want.clamp(ceiling_floor(five, global), global.max(1.0))
 }
 
+/// The ceiling to keep for `ceiling`, chosen under the limit `global`: at the limit, 100 %,
+/// so that it follows the limit when the person changes it (the limit still applies on top);
+/// below it, the figure chosen.
+pub(super) fn ceiling_kept(ceiling: f32, global: f32) -> f32 {
+    if ceiling >= global { 100.0 } else { ceiling }
+}
+
 /// The ceiling of the sessions already running on the subscription (the highest, if they
 /// differ): where a session started beside them begins (see `draft_ceiling`).
 pub(super) fn running_ceiling(ceilings: impl IntoIterator<Item = Option<f32>>) -> Option<f32> {
@@ -1519,7 +1527,11 @@ pub(super) fn custom_summary(d: &Draft, default_commits: bool, code: bool, to_ma
         out.push(crate::tr!("mode libre", "free mode").into());
     }
     if let Some(c) = d.ceiling {
-        out.push(crate::trf!("arrêt à {c:.0} %", "stops at {c:.0} %"));
+        out.push(if c >= 100.0 {
+            crate::tr!("arrêt à la limite", "stops at the limit").into()
+        } else {
+            crate::trf!("arrêt à {c:.0} %", "stops at {c:.0} %")
+        });
     }
     if d.endless {
         out.push(crate::tr!("sans fin", "endless").into());
@@ -1620,7 +1632,7 @@ pub(super) fn share_row(
             crate::i18n::dec1(pct),
             window_bar(w, pct, limit, ceiling, global).stop
         ),
-        None => match ceiling {
+        None => match ceiling.map(|c| c.min(global)) {
             Some(c) => crate::trf!(
                 "{} % utilisés · arrêt à {c:.0} % de la fenêtre de 5 h",
                 "{} % used · stops at {c:.0} % of the 5-hour window",

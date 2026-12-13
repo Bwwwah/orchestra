@@ -147,8 +147,9 @@ fn the_limits_refuse_or_give_the_share_left() {
     let no = room(a, week, &o, 50.0).unwrap_err();
     assert!(no.starts_with("la réserve minimum"), "{no}");
     assert_eq!(room(a, five(30.0), &o, 50.0), Ok((50.0, 20.0)));
-    // Never past the global limit; no figure: the whole ceiling.
-    assert_eq!(room(a, Figures::default(), &o, 500.0), Ok((global, global)));
+    // At the limit: kept as 100 %, to follow it when it changes.
+    assert_eq!(room(a, five(30.0), &o, global), Ok((100.0, 70.0)));
+    assert_eq!(room(a, Figures::default(), &o, 500.0), Ok((100.0, 100.0)));
 }
 
 #[test]

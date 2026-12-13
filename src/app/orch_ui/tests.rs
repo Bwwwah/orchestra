@@ -151,6 +151,25 @@ fn a_session_starts_with_an_absolute_ceiling() {
     assert!(room_left(None, 90.0));
 }
 
+/// A ceiling set to the limit follows it when the limit changes, for the next session and
+/// for the one running; one chosen below stays where it is.
+#[test]
+fn a_ceiling_at_the_limit_follows_it() {
+    use super::{Stop, ceiling_choice, ceiling_kept, stop_reason, window_bar};
+    let top = ceiling_kept(95.0, 95.0);
+    assert_eq!(ceiling_choice(Some(top), Some(40.0), 20.0, 95.0), 95.0);
+    assert_eq!(ceiling_choice(Some(top), Some(40.0), 20.0, 100.0), 100.0);
+    assert_eq!(ceiling_choice(Some(ceiling_kept(50.0, 95.0)), Some(40.0), 20.0, 100.0), 50.0);
+    // Running, started at 40 %, the window now at 96 %.
+    let at = |global: f32| {
+        let mut t = calm();
+        (t.ceiling, t.five, t.pct, t.limit, t.global) = (Some(top), Some(96.0), 56.0, 60.0, global);
+        (stop_reason(&t), window_bar(96.0, 56.0, 60.0, Some(top), global).stop)
+    };
+    assert_eq!(at(95.0), (Some(Stop::GlobalLimit(95.0)), 95.0));
+    assert_eq!(at(100.0), (None, 100.0));
+}
+
 /// The AI of a project's sessions: Claude Code by default, kept in the project once
 /// another is chosen; only those wired for working alone can be picked.
 #[test]

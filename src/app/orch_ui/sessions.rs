@@ -2839,8 +2839,8 @@ pub(super) fn stop_reason(t: &TurnEnd) -> Option<Stop> {
         // At the global limit itself, the global limit's stop says it (and starts the
         // session again once the window resets).
         Stop::Ceiling(c)
-    } else if t.pct >= t.limit {
-        Stop::Budget(t.limit)
+    } else if t.pct >= t.limit.min(t.global) {
+        Stop::Budget(t.limit.min(t.global))
     } else if t.five.is_some_and(|f| f >= t.global) {
         Stop::GlobalLimit(t.global)
     } else if t
