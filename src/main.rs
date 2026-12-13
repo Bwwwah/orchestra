@@ -723,7 +723,7 @@ mod icon_tests {
     }
 
     /// Every icon the builds point at (macOS script, Windows installer and .exe, Linux
-    /// package) exists, in the right format: the ones `cargo run --example icons` makes.
+    /// package) exists, in the right format.
     #[test]
     fn the_builds_point_at_the_new_icons() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

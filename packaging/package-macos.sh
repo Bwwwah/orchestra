@@ -56,8 +56,7 @@ fi
 sed "s/__VERSION__/$VERSION/g" packaging/Info.plist > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-# Icon: every size macOS asks for, made from the logo by `cargo run --example icons`
-# (assets/logo-source.png → assets/AppIcon.icns).
+# Icon: every size macOS asks for, in assets/AppIcon.icns (transparent background).
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 cp packaging/LISEZMOI.txt "dist/Orchestra/LISEZMOI.txt"

@@ -74,8 +74,9 @@ Réussite : la personne sait en un coup d'œil où en est chaque projet, ce qui 
 
 ## Brand Commitments
 
-- Le nom **Orchestra** et son icône : un anneau violet lumineux sur fond presque noir
-  (`assets/icon.png`, source `assets/logo-source.png`).
+- Le nom **Orchestra** et son icône : un anneau violet plat portant le texte
+  « Un anneau pour les gouverner tous », sur fond transparent (`assets/icon.png` et les autres
+  fichiers de `assets/`, fournis tels quels par la personne : aucun script ne les refait).
 - Le **violet** de l'icône est la couleur propre d'Orchestra (barre latérale) ; le bleu reste
   la couleur d'action.
 - Ton : vouvoiement, phrases courtes et concrètes, qui disent ce qui se passe et quoi faire ;

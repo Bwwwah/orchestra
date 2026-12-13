@@ -243,7 +243,7 @@ jobs:
         run: |
           cargo build --release
           # The icon inside orchestra.exe itself (Explorer, taskbar, shortcuts), from
-          # assets/icon.ico (made by `cargo run --example icons`).
+          # assets/icon.ico.
           choco install rcedit -y --no-progress
           rcedit target/release/orchestra.exe --set-icon assets/icon.ico
           New-Item -ItemType Directory -Force out | Out-Null

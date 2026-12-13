@@ -979,11 +979,23 @@ pub(super) fn card_rule(ui: &mut egui::Ui, t: &Tone) {
 /// A secondary action (delete, clear…): grey text that darkens under the pointer, quieter
 /// than the blue pills of the main actions.
 pub(super) fn quiet_link(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
-    quiet_link_in(ui, text, t.tertiary, t.secondary)
+    quiet_link_in(ui, text, t.tertiary, t.secondary, 2.0)
 }
 
-/// `quiet_link` in the ink `rest`, `lit` under the pointer.
-fn quiet_link_in(ui: &mut egui::Ui, text: &str, rest: Color32, lit: Color32) -> egui::Response {
+/// `quiet_link` whose text starts on the left edge of its box, to line up with the
+/// plain text around it (a row of labels), not 2 points in.
+pub(super) fn quiet_link_flush(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Response {
+    quiet_link_in(ui, text, t.tertiary, t.secondary, 0.0)
+}
+
+/// `quiet_link` in the ink `rest`, `lit` under the pointer, its text `inset` points in.
+fn quiet_link_in(
+    ui: &mut egui::Ui,
+    text: &str,
+    rest: Color32,
+    lit: Color32,
+    inset: f32,
+) -> egui::Response {
     let font = FontId::proportional(12.5);
     let g = ui.painter().layout_no_wrap(text.to_string(), font, rest);
     let (rect, resp) =
@@ -992,7 +1004,7 @@ fn quiet_link_in(ui: &mut egui::Ui, text: &str, rest: Color32, lit: Color32) -> 
         .ctx()
         .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.14);
     let color = rest.lerp_to_gamma(lit, a);
-    let pos = egui::pos2(rect.left() + 2.0, rect.center().y - g.size().y / 2.0);
+    let pos = egui::pos2(rect.left() + inset, rect.center().y - g.size().y / 2.0);
     ui.painter()
         .galley_with_override_text_color(pos, g.clone(), color);
     if a > 0.0 {
@@ -1024,12 +1036,19 @@ fn toggle_flag(ui: &egui::Ui, key: (&str, &str)) {
 /// actions that move the project.
 fn link(ui: &mut egui::Ui, text: &str) -> bool {
     let t = super::tone(ui.visuals().dark_mode);
-    quiet_link_in(ui, text, t.secondary, t.text).clicked()
+    quiet_link_in(ui, text, t.secondary, t.text, 2.0).clicked()
 }
 
 /// A small action: a soft blue pill that brightens under the pointer, an arrow that slides
 /// in, and a press that sinks it a little.
 pub(super) fn action_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    action_link_enabled(ui, text, true)
+}
+
+/// `action_link`, faded and deaf to the pointer when `!enabled`. It doesn't go through
+/// `add_enabled_ui`: that scope hides the row's width from a `horizontal_wrapped`, which
+/// then no longer wraps the link and lets it run past its column.
+pub(super) fn action_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     let arrow = !text.starts_with('+') && !text.ends_with('▾') && !text.ends_with('▴');
     let font = FontId::proportional(12.5);
     let g = ui
@@ -1037,18 +1056,20 @@ pub(super) fn action_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
         .layout_no_wrap(text.to_string(), font.clone(), BLUE);
     let extra = if arrow { 14.0 } else { 0.0 };
     let size = g.size() + egui::vec2(18.0 + extra, 8.0);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let fade = if enabled { 1.0 } else { 0.45 };
     let a = ui
         .ctx()
-        .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.16);
+        .animate_bool_with_time(resp.id.with("hov"), enabled && resp.hovered(), 0.16);
     let down = ui.ctx().animate_bool_with_time(
         resp.id.with("down"),
-        resp.is_pointer_button_down_on(),
+        enabled && resp.is_pointer_button_down_on(),
         0.08,
     );
     let r = rect.shrink(1.2 * down);
     let p = ui.painter();
-    p.rect_filled(r, 8.0, BLUE.gamma_multiply(0.10 + 0.14 * a));
+    p.rect_filled(r, 8.0, BLUE.gamma_multiply((0.10 + 0.14 * a) * fade));
     if a > 0.0 {
         p.rect_stroke(
             r,
@@ -1059,7 +1080,7 @@ pub(super) fn action_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
     }
     let color = BLUE.lerp_to_gamma(Color32::from_rgb(120, 180, 255), a * 0.6);
     let pos = egui::pos2(r.left() + 9.0, r.center().y - g.size().y / 2.0);
-    p.galley(pos, g, color);
+    p.galley(pos, g, color.gamma_multiply(fade));
     if arrow {
         let x = r.right() - 13.0 + 3.0 * a;
         p.text(
@@ -1067,12 +1088,16 @@ pub(super) fn action_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
             egui::Align2::CENTER_CENTER,
             "→",
             font,
-            color.gamma_multiply(0.35 + 0.65 * a),
+            color.gamma_multiply((0.35 + 0.65 * a) * fade),
         );
     }
     // Screen readers (and the tests) find it by its text, like a button.
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 /// One-line text cut at the width, with "…". Returns its response (hover shows all).
