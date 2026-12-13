@@ -96,10 +96,13 @@ pub const MAX_AGE_DAYS: u64 = 60;
 
 /// How the prompts of Orchestra's own calls start, in both languages: the project card, the
 /// outside view, proposed steps, a text turned into tasks, commit and release texts, the
-/// responder, the cross review and each message of a project's conversation. Orchestra reads
-/// their answer itself, nobody resumes them. Quick questions are not here: the person asked
-/// them and may carry them on.
-const INTERNAL_PROMPTS: [&str; 18] = [
+/// responder, the cross review, each message of a project's conversation and the questions on a
+/// page without a project (carried on from its history; their empty folder is no project to
+/// offer). Orchestra reads their answer itself, nobody resumes them. A project's quick
+/// questions are not here: the person asked them and may carry them on.
+const INTERNAL_PROMPTS: [&str; 20] = [
+    "Tu es l'assistant d'une page de notes dans Orchestra.",
+    "You are the assistant of a page of notes in Orchestra.",
     "Tu es l'assistant d'un projet dans Orchestra",
     "You are the assistant of a project in Orchestra",
     "Tu es connecté au tableau de bord « orchestra » par MCP.",

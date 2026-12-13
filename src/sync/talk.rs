@@ -184,11 +184,7 @@ pub fn reply(
     // Without a folder of its own, the agent works in an empty one: it has nothing to read.
     let dir = match &root {
         Some(d) => d.clone(),
-        None => {
-            let empty = crate::store::data_dir().join("dossier-vide");
-            std::fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
-            empty
-        }
+        None => super::page::empty_folder()?,
     }
     .display()
     .to_string();

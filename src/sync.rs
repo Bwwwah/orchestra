@@ -15,6 +15,7 @@
 mod brief;
 pub mod handover;
 pub mod openai;
+pub mod page;
 pub mod provider;
 pub mod talk;
 
@@ -1720,14 +1721,28 @@ pub fn ask_question(
             question_prompt(&dir, question, code)
         },
     );
+    first_message(dir, &prompt, QUESTION_TOOLS, "", prefer, chosen)
+}
+
+/// Send the first message of a conversation, run in `dir` with these tools (`Request::tools`,
+/// `Request::denied_tools`). `prefer` and `chosen` as for `ask_question`.
+fn first_message(
+    dir: String,
+    prompt: &str,
+    tools: &str,
+    denied_tools: &str,
+    prefer: Option<Tool>,
+    chosen: Option<(Tool, Option<&str>)>,
+) -> Result<QuestionReply, String> {
     // An AI the person chose answers alone, on its model (none: its default): another one
     // answering in its place would not be what was asked for.
     let agents = only_chosen(detect_headless(&shell_path()), chosen.map(|(t, _)| t));
     let request = Request {
-        tools: QUESTION_TOOLS,
+        tools,
+        denied_tools,
         max_turns: QUESTION_TURNS,
         model: chosen.and_then(|(_, m)| m),
-        ..Request::new(&dir, &prompt)
+        ..Request::new(&dir, prompt)
     };
     let prefer = chosen.map(|(t, _)| t).or(prefer);
     let (answer, tool, session) = provider::ask_first(&agents, prefer.map(Tool::name), &request)
@@ -1757,11 +1772,18 @@ pub fn ask_question(
 const QUESTION_TOOLS: &str = "Read,Glob,Grep,Bash(git log:*),Bash(ls:*)";
 const QUESTION_TURNS: u32 = 12;
 
-/// The request that sends a reply on a quick question's conversation, read-only.
+/// The request that sends a reply on a quick question's conversation, read-only; on the
+/// conversation of a page without a project, with the same limits as its first question.
 fn followup_request<'a>(folder: &'a str, session: &'a str, reply: &'a str) -> Request<'a> {
+    let (tools, denied_tools) = if page::is_page_folder(folder) {
+        ("", page::DENIED)
+    } else {
+        (QUESTION_TOOLS, "")
+    };
     Request {
         resume: Some(session),
-        tools: QUESTION_TOOLS,
+        tools,
+        denied_tools,
         max_turns: QUESTION_TURNS,
         ..Request::new(folder, reply)
     }
@@ -1792,7 +1814,12 @@ pub fn ask_followup(
             "The AI of this conversation is no longer installed."
         ))?;
     let text: String = reply.trim().chars().take(QUESTION_MAX).collect();
-    let text = handover::app_reply(tool, &text);
+    // A page without a project has no steps to be reminded of.
+    let text = if page::is_page_folder(&resume.cwd) {
+        text
+    } else {
+        handover::app_reply(tool, &text)
+    };
     let request = Request {
         model,
         ..followup_request(&resume.cwd, &resume.session, &text)
@@ -2095,6 +2122,16 @@ mod tests {
     /// The command line of a reply on a conversation.
     fn followup_args(tool: Tool, session: &str, reply: &str) -> Option<Vec<String>> {
         cli_args(tool, &followup_request("/tmp/x", session, reply), None)
+    }
+
+    /// A reply on the conversation of a page without a project gets no tool either.
+    #[test]
+    fn a_reply_about_a_page_keeps_its_limits() {
+        let id = "0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b";
+        let page = followup_request("/x/dossier-vide", id, "Et ensuite ?");
+        assert_eq!((page.tools, page.denied_tools), ("", page::DENIED));
+        let project = followup_request("/tmp/x", id, "Et ensuite ?");
+        assert_eq!((project.tools, project.denied_tools), (QUESTION_TOOLS, ""));
     }
 
     /// The model the person chose for a conversation goes on the command line, on the first

@@ -208,6 +208,25 @@ pub fn context(ws: &Workspace, page_id: &str) -> String {
     clip(&out, CONTEXT_MAX)
 }
 
+/// What the AI is told of page `page_id`, which belongs to no project: its title and its text
+/// as Markdown, live blocks left out. A page too long is cut, and says so.
+pub fn page_context(ws: &Workspace, page_id: &str) -> String {
+    let Some(page) = ws.page(page_id) else {
+        return String::new();
+    };
+    let mut shown = page.clone();
+    shown.blocks.retain(|b| b.kind != BlockKind::Live);
+    let md = crate::store::page_to_markdown(ws, &shown);
+    let mut out = clip(&md, CONTEXT_MAX);
+    if md.trim().chars().count() > CONTEXT_MAX {
+        out.push_str(crate::tr!(
+            "\n\n(La page est plus longue : la suite n'est pas donnée ici.)",
+            "\n\n(The page is longer: the rest isn't given here.)"
+        ));
+    }
+    out
+}
+
 /// The project page's own notes as Markdown, its live blocks (steps, versions… already said
 /// above) left out.
 fn excerpt_notes(ws: &Workspace, page: &Page) -> String {
@@ -277,6 +296,37 @@ mod tests {
         );
         // The open step comes before the finished one.
         assert!(c.find("Export").unwrap() < c.find("Écran").unwrap());
+    }
+
+    #[test]
+    fn a_page_without_a_project_gives_its_title_and_text() {
+        let mut ws = Workspace::default();
+        let id = ws.create_page("Recettes", None);
+        ws.create_page("Secret", Some(id.clone()));
+        ws.page_mut(&id).unwrap().blocks = vec![
+            Block::new(BlockKind::Paragraph, "Tarte aux pommes"),
+            Block::new_live(crate::model::LiveKind::Steps),
+            Block::new(BlockKind::Bullet, "six pommes"),
+        ];
+        let c = page_context(&ws, &id);
+        assert!(c.contains("# Recettes"), "{c}");
+        assert!(
+            c.contains("Tarte aux pommes") && c.contains("- six pommes"),
+            "{c}"
+        );
+        assert!(
+            !c.contains("Bloc vivant") && !c.contains("Live block"),
+            "{c}"
+        );
+        assert!(!c.contains("Secret"), "only this page: {c}");
+        assert!(page_context(&ws, "nope").is_empty());
+        // Too long: cut, and said so.
+        ws.page_mut(&id).unwrap().blocks = vec![Block::new(
+            BlockKind::Paragraph,
+            "x".repeat(CONTEXT_MAX * 2),
+        )];
+        let c = page_context(&ws, &id);
+        assert!(c.chars().count() < CONTEXT_MAX + 100 && c.ends_with(')'));
     }
 
     #[test]

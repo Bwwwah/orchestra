@@ -29,7 +29,7 @@ pub struct SavedExchange {
 #[serde(default)]
 pub struct SavedChat {
     pub id: String,
-    /// The project's page id.
+    /// The project's page id, or the page's own when it belongs to no project.
     pub project: String,
     pub started: u64,
     /// Last exchange.

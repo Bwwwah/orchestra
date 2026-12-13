@@ -42,7 +42,8 @@ pub enum AiReq {
         existing: Vec<String>,
         prefer: Option<Tool>,
     },
-    /// A quick question about the project, answered in its box.
+    /// A quick question about the project, or about a page that belongs to none: the AI then
+    /// gets that page's title and text only, and `folder` isn't used.
     Question {
         page_id: String,
         folder: String,
@@ -255,6 +256,20 @@ fn known(title: &str, steps: &[crate::project::Step]) -> String {
         out.push_str(&format!("\n- [{mark}] {}", s.title));
     }
     out
+}
+
+/// Page `page_id` is there and belongs to no project, neither itself nor through a parent.
+pub(super) fn outside_project(ws: &crate::model::Workspace, page_id: &str) -> bool {
+    ws.page(page_id).is_some() && ws.project_of(page_id).is_none()
+}
+
+/// An answer's text and the steps it proposes; outside a project there is no Steps box to put
+/// them in, the answer stays whole.
+fn answer_parts(answer: &str, outside: bool) -> (String, Vec<String>) {
+    if outside {
+        return (answer.trim().to_string(), vec![]);
+    }
+    crate::sync::split_answer_steps(answer)
 }
 
 /// Add `steps` to a project's proposals (ticked), less those already proposed or already in
@@ -570,14 +585,24 @@ impl NotesApp {
                     }
                     let q = question.clone();
                     let code = self.code_forced(&page_id);
-                    // What only the dashboard knows (state of play, steps, decisions, pages),
-                    // sent with the first question; the replies go on the same session.
-                    let context = super::chat_context::context(&self.ws, &page_id);
+                    // What only the dashboard knows (state of play, steps, decisions, pages;
+                    // outside a project, the page itself), sent with the first question; the
+                    // replies go on the same session.
+                    let outside = outside_project(&self.ws, &page_id);
+                    let context = if outside {
+                        super::chat_context::page_context(&self.ws, &page_id)
+                    } else {
+                        super::chat_context::context(&self.ws, &page_id)
+                    };
                     // The AI and model chosen in the conversation's « IA » menu, if any.
                     let chosen = self.ai.chat_ai.get(&page_id).cloned().unwrap_or_default();
                     let model = chosen.tool.and(chosen.model.clone());
                     let pick = model.clone();
                     let slot = spawn(ctx, move || {
+                        let ai = chosen.tool.map(|t| (t, pick.as_deref()));
+                        if outside {
+                            return crate::sync::page::ask(&context, &q, prefer, framing, ai);
+                        }
                         crate::sync::ask_question(
                             &folder,
                             &q,
@@ -585,7 +610,7 @@ impl NotesApp {
                             prefer,
                             framing,
                             &context,
-                            chosen.tool.map(|t| (t, pick.as_deref())),
+                            ai,
                         )
                     });
                     self.ai.asked_model.insert(page_id.clone(), model);
@@ -657,7 +682,7 @@ impl NotesApp {
             let plan_asked = self.ai.plan_asked.remove(&id);
             let (answer, steps, resume) = match res {
                 Ok(r) => {
-                    let (text, steps) = crate::sync::split_answer_steps(&r.answer);
+                    let (text, steps) = answer_parts(&r.answer, outside_project(&self.ws, &id));
                     // The validated plan goes into the project's notes, out of the thread.
                     let text = if plan_asked {
                         let (rest, plan) = crate::sync::split_answer_plan(&text);
@@ -955,6 +980,23 @@ mod tests {
         assert!(t.iter().any(|x| x == "Autre") && t.iter().any(|x| x == "Intro"));
         assert_eq!(t.iter().filter(|x| x.starts_with("Plan") || x.starts_with("Validated")).count(), 1);
         assert!(page.blocks.len() < n);
+    }
+
+    #[test]
+    fn a_page_outside_any_project_proposes_no_step() {
+        let mut ws = crate::model::Workspace::default();
+        let project = ws.create_project("Projet", "/tmp/x");
+        let sub = ws.create_page("Sous-page", Some(project.clone()));
+        let page = ws.create_page("Recettes", None);
+        let under = ws.create_page("Tartes", Some(page.clone()));
+        let outside = |id: &str| super::outside_project(&ws, id);
+        assert!(outside(&page) && outside(&under));
+        assert!(!outside(&project) && !outside(&sub) && !outside("nope"));
+
+        let answer = "Voici.\n```etapes\nTests : écrire le test\n```";
+        assert_eq!(super::answer_parts(answer, true), (answer.to_string(), vec![]));
+        let (text, steps) = super::answer_parts(answer, false);
+        assert_eq!((text.as_str(), steps.len()), ("Voici.", 1));
     }
 
     #[test]
