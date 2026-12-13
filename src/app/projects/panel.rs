@@ -3,6 +3,7 @@
 //! person's notes) keeps the left. The same sections, in the page's text, on a narrow one.
 
 use super::*;
+use crate::app::chat_history::SavedChat;
 use crate::app::parts::{SessionLine, age, session_line};
 use crate::app::style::{RED, SMALL};
 use crate::model::LiveKind;
@@ -279,7 +280,8 @@ pub(super) fn sessions_section(ui: &mut egui::Ui, cx: &mut Cx, block: bool) {
     let clear_key = ("clear-sessions", page_id);
     let folder = pr.folder.trim();
     let offer_new = block && !folder.is_empty() && pr.has_module(Module::Terminal);
-    let offer_clear = n > 0 && !pr.read_only;
+    let chats = kept_chats(cx);
+    let offer_clear = (n > 0 || !chats.is_empty()) && !pr.read_only;
     section_title(ui, crate::tr!("Sessions", "Sessions"), t, |ui| {
         if !block && !offer_clear {
             return;
@@ -361,11 +363,74 @@ pub(super) fn sessions_section(ui: &mut egui::Ui, cx: &mut Cx, block: bool) {
             toggle_flag(ui, all_key);
         }
     }
+    chats_list(ui, page_id, &chats, modules.contains(&Module::Terminal), t);
     if msg.is_some() {
         cx.msg = msg;
     }
     if clear {
         cx.pr.clear_sessions();
+    }
+}
+
+/// A code project's kept conversations with the AI, the latest first, less those gone with
+/// « Effacer l'historique ». Elsewhere the panel's conversation lists them.
+fn kept_chats(cx: &Cx) -> Vec<SavedChat> {
+    let Some(chats) = cx.ai.chats.as_ref().filter(|_| cx.pr.is_code()) else {
+        return vec![];
+    };
+    let mut kept = chats.of(cx.page_id);
+    kept.retain(|c| cx.pr.session_shown(c.at));
+    kept.into_iter().cloned().collect()
+}
+
+/// The conversations held in Orchestra, folded to a line under the sessions: a click on one
+/// takes it up again (`conversation::reopen`).
+fn chats_list(ui: &mut egui::Ui, page_id: &str, chats: &[SavedChat], terminal: bool, t: &Tone) {
+    if chats.is_empty() {
+        return;
+    }
+    let key = ("chats-open", page_id);
+    let open = flag(ui, key);
+    let label = format!(
+        "{} ({}) {}",
+        crate::tr!("Conversations", "Conversations"),
+        chats.len(),
+        if open { "▴" } else { "▾" }
+    );
+    ui.add_space(4.0);
+    if link(ui, &label) {
+        toggle_flag(ui, key);
+    }
+    if !open {
+        return;
+    }
+    ui.add_space(6.0);
+    for c in chats {
+        let title = crate::richtext::one_line(c.title(), 200);
+        let does = if terminal && c.resume.is_some() {
+            crate::tr!(
+                "Reprendre dans le terminal intégré, ou afficher dans le volet de droite si l'IA n'a plus cette session",
+                "Resume in the built-in terminal, or show in the right-hand panel if the AI no longer has this session"
+            )
+        } else {
+            crate::tr!(
+                "Afficher dans le volet de droite",
+                "Show in the right-hand panel"
+            )
+        };
+        let line = SessionLine {
+            ai: &tool_label(&c.tool),
+            title: &title,
+            at: c.at,
+            live: false,
+            opens: true,
+            more: &format!("{title}\n{does}"),
+        };
+        let id = egui::Id::unique(("chat-row", &c.id));
+        if session_line(ui, id, &line, t).clicked() {
+            crate::app::conversation::reopen(ui.ctx(), page_id, &c.id);
+        }
+        ui.add_space(8.0);
     }
 }
 

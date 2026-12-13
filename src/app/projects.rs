@@ -5090,6 +5090,57 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Sessions").is_none());
     }
 
+    /// A code project's conversations with the AI are folded under its sessions, and a click
+    /// takes one up again. « Effacer l'historique » takes them off too; a project without code
+    /// has them in the panel only.
+    #[test]
+    fn a_code_project_keeps_its_conversations_under_the_sessions() {
+        use super::super::chat_history::{Chats, SavedChat, SavedExchange};
+        let mut h = harness(|ui, cx| {
+            activity_card(ui, cx, 0.0);
+        });
+        let chat = |id: &str, project: &str, at: u64, question: &str| SavedChat {
+            id: id.into(),
+            project: project.into(),
+            at,
+            tool: "claude-code".into(),
+            exchanges: vec![SavedExchange {
+                question: question.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let s = h.state_mut();
+        s.pr.code = Some(true);
+        s.ai.chats = Some(Chats {
+            chats: vec![
+                chat("c1", "p1", 1_000, "Faut-il un mode hors ligne ?"),
+                chat("c2", "p1", 2_000, "Quelle base choisir ?"),
+                chat("c3", "p2", 3_000, "Autre projet"),
+            ],
+        });
+        h.run_steps(5);
+        assert!(h.query_by_label_contains("Faut-il un mode hors ligne ?").is_none());
+        h.get_by_label_contains("Conversations (2)").click();
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("Autre projet").is_none());
+        let latest = h.get_by_label("Quelle base choisir ? · Claude Code · terminée").rect();
+        let first = h.get_by_label("Faut-il un mode hors ligne ? · Claude Code · terminée");
+        assert!(latest.bottom() <= first.rect().top());
+        first.click();
+        h.run_steps(2);
+        let asked = h.ctx.data_mut(|d| {
+            d.remove_temp::<(String, String)>(egui::Id::unique("conversation-reopen-request"))
+        });
+        assert_eq!(asked, Some(("p1".into(), "c1".into())));
+        h.state_mut().pr.sessions_cleared = 1_500;
+        h.run_steps(2);
+        h.get_by_label_contains("Conversations (1)");
+        h.state_mut().pr.code = Some(false);
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("Conversations (").is_none());
+    }
+
     /// The Versions block draws the Versions card; the Versions tab goes while it is in the
     /// page, and comes back without it.
     #[test]
