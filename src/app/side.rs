@@ -1,8 +1,9 @@
-//! The right-hand panel of a project: the team discussion (opened by the page bar's « people »
-//! icon) or the AI conversation (opened by the floating ball, a kept conversation or a session
-//! carried on), one at a time under its title. The AI conversation is the project's
+//! The right-hand panel of a page. In a project: the team discussion (opened by the page bar's
+//! « people » icon) or the AI conversation (opened by the floating ball, a kept conversation or
+//! a session carried on), one at a time under its title. The AI conversation is the project's
 //! (`conversation`); one click away, the AI's own sessions read live from Claude Code / Codex
-//! and, for a project without code, the panel's former conversation (`side_chat`).
+//! and, for a project without code, the panel's former conversation (`side_chat`). On a page
+//! that belongs to no project: the AI conversation about that page, and nothing else.
 
 use super::chrome::relative_time;
 use super::*;
@@ -79,14 +80,13 @@ pub fn open_thread(ctx: &egui::Context, project: &str) {
 }
 
 /// A quick question and its answer as a thread of messages: the question in a bubble, the
-/// answer (Markdown) below it, or the error that came instead.
+/// answer (Markdown) below it, or the error that came instead. `in_project`: the answer can be
+/// turned into a task, a decision or a page of the project.
 fn thread(
     ui: &mut egui::Ui,
     pid: &str,
-    q: &str,
-    a: &Result<String, String>,
-    by: &str,
-    steps: usize,
+    (q, a, by, steps): (&str, &Result<String, String>, &str, usize),
+    in_project: bool,
     t: &Tone,
 ) {
     user_bubble(ui, q, t);
@@ -125,7 +125,9 @@ fn thread(
                             );
                             ui.add_space(6.0);
                         }
-                        message_actions(ui, pid, md, by, t);
+                        if in_project {
+                            message_actions(ui, pid, md, by, t);
+                        }
                     });
                 }
                 Err(e) => {
@@ -397,7 +399,8 @@ impl NotesApp {
         ctx.data_mut(|d| d.insert_temp(pending_key(), r));
     }
 
-    /// The right-hand panel, when open and the current page belongs to a project.
+    /// The right-hand panel, when open. A page that belongs to no project has no discussion:
+    /// open on it, the panel is out of sight there and back in the next project.
     pub(super) fn side_panel(&mut self, ui: &mut egui::Ui, page_fill: Color32) {
         if !self.side_open || self.view != View::Page {
             return;
@@ -405,16 +408,16 @@ impl NotesApp {
         let Some(cur) = self.current.clone() else {
             return;
         };
-        let Some(project) = self.ws.project_of(&cur).map(|p| {
-            (
-                p.id.clone(),
-                p.display_title(),
-                p.project.clone().unwrap_or_default(),
-            )
-        }) else {
+        let Some(pid) = super::conversation::talk_page(&self.ws, &cur) else {
             return;
         };
-        let (pid, title, pr) = project;
+        let project = self
+            .ws
+            .project_of(&cur)
+            .map(|p| (p.display_title(), p.project.clone().unwrap_or_default()));
+        if project.is_none() && self.side_tab == 0 {
+            return;
+        }
         let t = tone(ui.visuals().dark_mode);
         let resp = egui::Panel::right("volet")
             .resizable(true)
@@ -435,10 +438,12 @@ impl NotesApp {
                 ui.painter()
                     .hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, t.border));
                 ui.add_space(6.0);
-                if self.side_tab == 0 {
-                    self.discussion(ui, &pid, &title, &pr, &t);
-                } else {
-                    self.ai_conversation(ui, &pid, &pr, &t);
+                match &project {
+                    Some((title, pr)) if self.side_tab == 0 => {
+                        self.discussion(ui, &pid, title, pr, &t)
+                    }
+                    Some((_, pr)) => self.ai_conversation(ui, &pid, pr, &t),
+                    None => self.conversation_view(ui, &pid, None, &t),
                 }
             });
         self.side_w = resp.response.rect.width();
@@ -582,19 +587,20 @@ impl NotesApp {
     /// The thread of the project's conversation with a field under it to answer the AI.
     /// False when the project has no answer yet. A reply sent is queued as a `ThreadReply`,
     /// for whoever carries the conversation on.
-    /// `offer_resume`: propose « Reprendre la session avec l'IA » when the answer left one.
+    /// `in_project`: false on a page that belongs to no project, where the thread and its reply
+    /// field stand alone: no session to resume, no task, no plan, no effort to choose.
     pub(super) fn thread_view(
         &mut self,
         ui: &mut egui::Ui,
         pid: &str,
         t: &Tone,
-        offer_resume: bool,
+        in_project: bool,
     ) -> bool {
         let Some(a) = self.ai.answers.get(pid) else {
             return false;
         };
         let busy = self.ai.asking(pid).is_some();
-        let resume = a.resume.clone().filter(|_| offer_resume);
+        let resume = a.resume.clone().filter(|_| in_project);
         let question = a.question.clone();
         if let Some(resume) = resume {
             if super::projects::quiet_link(
@@ -637,10 +643,11 @@ impl NotesApp {
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 for (q, ans, by, n) in &a.earlier {
-                    thread(ui, pid, q, ans, by, *n, t);
+                    thread(ui, pid, (q, ans, by, *n), in_project, t);
                     ui.add_space(10.0);
                 }
-                thread(ui, pid, &a.question, &a.answer, &a.by, a.steps, t);
+                let last = (a.question.as_str(), &a.answer, a.by.as_str(), a.steps);
+                thread(ui, pid, last, in_project, t);
                 // A reply being sent: its bubble shows at once, the answer follows.
                 if let Some(q) = self.ai.asking(pid).filter(|q| *q != a.question) {
                     ui.add_space(10.0);
@@ -678,6 +685,9 @@ impl NotesApp {
                         plan: false,
                     })
             });
+        }
+        if !in_project {
+            return true;
         }
         // The validated plan turned into proposed steps, ticked by the person before any is added.
         if ui
@@ -774,7 +784,7 @@ impl NotesApp {
             return;
         }
         self.other_conversations(ui, pid, pr, t);
-        self.conversation_view(ui, pid, pr, t);
+        self.conversation_view(ui, pid, Some(pr), t);
     }
 
     /// Above the panel's conversation, the ways to the AI's own sessions and, for a project

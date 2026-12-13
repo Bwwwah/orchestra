@@ -1740,9 +1740,10 @@ impl NotesApp {
     }
 
     /// The floating ball at the bottom right of `page`, the room left to the page. While no
-    /// AI is plugged in, it is on every screen and leads to plugging one in; then it is on the
-    /// projects' pages: the built-in terminal for a code project (`terminal_ball`), unless an
-    /// answer is on its way or unread in its conversation; else the conversation with the AI.
+    /// AI is plugged in, it is on every screen and leads to plugging one in; then it is on every
+    /// page: the built-in terminal for a code project (`terminal_ball`), unless an answer is on
+    /// its way or unread in its conversation; else the conversation with the AI, about the
+    /// project or, on a page that belongs to none, about that page.
     /// True when it is drawn.
     pub(super) fn ai_button(&mut self, ctx: &egui::Context, page: egui::Rect) -> bool {
         if self.settings_tab.is_some() {
@@ -1763,9 +1764,10 @@ impl NotesApp {
         let Some(cur) = self.current.as_deref().filter(|_| self.view == View::Page) else {
             return false;
         };
-        let Some(pid) = self.ws.project_of(cur).map(|p| p.id.clone()) else {
+        let Some(pid) = super::conversation::talk_page(&self.ws, cur) else {
             return false;
         };
+        let in_project = !super::ai_fill::outside_project(&self.ws, &pid);
         let sessions = self.panel_sessions.as_deref();
         let on = panel_conversation(self.side_open, self.side_tab, sessions, &pid);
         let busy = self.ai.asking(&pid).is_some();
@@ -1778,7 +1780,11 @@ impl NotesApp {
         let former = self.talks.has_unread(&pid);
         let ball = super::parts::Ball {
             icon: Icon::Sparkle,
-            tip: ball_tip(on, busy, answered, former),
+            tip: if in_project {
+                ball_tip(on, busy, answered, former)
+            } else {
+                page_ball_tip(on, busy, answered)
+            },
             dot: conversation_dot(on, busy, answered || former),
         };
         let resp = super::parts::ball(ctx, page, &ball);
@@ -1834,6 +1840,25 @@ fn ball_tip(on: bool, busy: bool, answered: bool, former: bool) -> &'static str 
         crate::tr!("Fermer la conversation", "Close the conversation")
     } else {
         crate::tr!("Parler du projet avec l'IA", "Talk about the project with the AI")
+    }
+}
+
+/// `ball_tip` on a page that belongs to no project, whose conversation is its own.
+fn page_ball_tip(on: bool, busy: bool, answered: bool) -> &'static str {
+    if busy && !on {
+        crate::tr!(
+            "L'IA répond : ouvrir la conversation de la page",
+            "The AI is answering: open the page's conversation"
+        )
+    } else if answered {
+        crate::tr!(
+            "L'IA a répondu : ouvrir la conversation de la page pour lire sa réponse",
+            "The AI has answered: open the page's conversation to read it"
+        )
+    } else if on {
+        crate::tr!("Fermer la conversation", "Close the conversation")
+    } else {
+        crate::tr!("Parler de la page avec l'IA", "Talk about the page with the AI")
     }
 }
 
@@ -2408,6 +2433,19 @@ mod bar_tests {
         }
         // The panel itself says that the AI is answering.
         assert_eq!(ball_tip(true, true, false, false), "Fermer la conversation");
+    }
+
+    /// Outside a project, the ball says the same of the page, and never speaks of a project.
+    #[test]
+    fn the_ball_of_a_page_speaks_of_the_page() {
+        assert_eq!(page_ball_tip(false, false, false), "Parler de la page avec l'IA");
+        assert_eq!(page_ball_tip(true, false, false), "Fermer la conversation");
+        assert_eq!(page_ball_tip(true, true, false), "Fermer la conversation");
+        assert!(page_ball_tip(false, true, true).starts_with("L'IA répond"));
+        assert!(page_ball_tip(false, false, true).starts_with("L'IA a répondu"));
+        for (busy, answered) in [(false, false), (true, false), (false, true)] {
+            assert!(!page_ball_tip(false, busy, answered).contains("projet"));
+        }
     }
 
     /// The ball leads to the terminal only for code, with the module on and its folder here.
