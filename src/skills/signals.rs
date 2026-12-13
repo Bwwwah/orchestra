@@ -97,8 +97,10 @@ pub fn detect(folder: &str, template: Option<Template>) -> Signals {
     }
     let dir = crate::project::normalize_folder(folder);
     let home = dirs::home_dir();
-    // The home folder or one above it holds everything but a project.
-    if !dir.is_dir() || home.as_ref().is_some_and(|h| h.starts_with(&dir)) {
+    // The home folder or one above it holds everything but a project, and so does the root of
+    // any drive (on Windows the home folder may be on another one).
+    if !dir.is_dir() || dir.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(&dir))
+    {
         return s;
     }
     s.git = crate::project::in_git_repo(&dir, home.as_deref());
