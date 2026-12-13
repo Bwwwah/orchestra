@@ -2845,851 +2845,6 @@ fn todo_box(ui: &mut egui::Ui, checked: &mut bool, t: &Tone) {
     }
 }
 
-/// What draws the content of a page's live blocks (a project page's cards): returns false
-/// for a kind it doesn't draw.
-type LiveDraw<'a> = &'a mut dyn FnMut(&mut egui::Ui, LiveKind) -> bool;
-
-/// Draw the blocks of a page. Returns a block to focus next frame and whether the asked focus was used.
-/// `live` draws the live blocks' content; without it, they show their name only.
-/// `live_menu`: the live blocks the "/" menu may add (a project page's, empty elsewhere).
-/// `aside`: the live blocks drawn beside the text, in the page's side panel: left out here.
-#[allow(clippy::too_many_arguments)]
-fn blocks_view(
-    ui: &mut egui::Ui,
-    page: &mut Page,
-    titles: &HashMap<String, String>,
-    trashed_pages: &HashSet<String>,
-    focus: Option<&(String, Option<usize>)>,
-    new_col: &mut (String, ColumnKind),
-    actions: &mut Vec<Action>,
-    mut live: Option<LiveDraw>,
-    live_menu: &[LiveKind],
-    aside: &[LiveKind],
-) -> (Option<(String, Option<usize>)>, bool) {
-    // Each kind of live block is drawn once per page: a second one would draw the same
-    // card twice (the same widgets, the same ids).
-    let mut live_drawn: Vec<LiveKind> = vec![];
-    let live_menu = slash::live_offer(page, live_menu);
-    let mut new_focus = None;
-    let mut focus_used = false;
-    let mut remove: Option<usize> = None;
-    let mut insert: Option<(usize, Block)> = None;
-    let mut number = 0;
-    let n = page.blocks.len();
-    let page_id = page.id.clone();
-    let dark = ui.visuals().dark_mode;
-    let t = tone(dark);
-    let drag_key = egui::Id::unique(("block-drag", &page_id));
-    let mut dragging: Option<String> = ui.data(|d| d.get_temp::<String>(drag_key));
-    let mut drag_stopped = false;
-    let mut rows: Vec<egui::Rect> = Vec::with_capacity(n);
-    let pointer = ui.input(|i| i.pointer.hover_pos());
-    let mut select_all_blocks = false;
-    // A team space: where the others' carets are on this page (live_ui::live_tick).
-    let remote_carets: Vec<(String, usize, String)> = ui
-        .data(|d| d.get_temp::<(String, Vec<(String, usize, String)>)>(live_ui::remote_carets_key()))
-        .filter(|(p, _)| *p == page_id)
-        .map(|(_, c)| c)
-        .unwrap_or_default();
-    // Whose caret to bring into view, after a click on their face. Asked once: a caret gone
-    // meanwhile must not move the view later.
-    let jump_to: Option<String> = ui
-        .data_mut(|d| d.remove_temp::<(String, String)>(live_ui::jump_key()))
-        .filter(|(p, _)| *p == page_id)
-        .map(|(_, name)| name);
-    ui.spacing_mut().item_spacing.y = 6.0;
-    for i in 0..n {
-        let prev_id = if i > 0 {
-            Some(page.blocks[i - 1].id.clone())
-        } else {
-            None
-        };
-        let prev_indent_limit = if i > 0 {
-            page.blocks[i - 1].indent.saturating_add(1).min(8)
-        } else {
-            0
-        };
-        let next_id = page.blocks.get(i + 1).map(|b| b.id.clone());
-        let b = &mut page.blocks[i];
-        number = if b.kind == BlockKind::Numbered {
-            number + 1
-        } else {
-            0
-        };
-        if b.kind == BlockKind::PageLink && trashed_pages.contains(&b.extra) {
-            continue;
-        }
-        if b.live().is_some_and(|k| aside.contains(&k)) {
-            // `rows` goes by the blocks' places: an empty row, where the block would be.
-            rows.push(egui::Rect::from_min_size(
-                ui.cursor().min,
-                egui::vec2(ui.available_width(), 0.0),
-            ));
-            continue;
-        }
-        let edit_id = egui::Id::unique(("block", &b.id));
-        let row_key = edit_id.with("row");
-        let last_rect: Option<egui::Rect> = ui.data(|d| d.get_temp(row_key));
-        let hovered = matches!((last_rect, pointer), (Some(r), Some(p)) if r.expand2(egui::vec2(0.0, 1.0)).contains(p));
-        let is_dragged = dragging.as_deref() == Some(b.id.as_str());
-        let was_empty = b.text.is_empty();
-        let mut slash_open = false;
-        let mut slash_sel = 0usize;
-        let mut slash_scroll = false;
-        let mut slash_anchor = egui::Rect::NOTHING;
-        let mut quote_x: Option<f32> = None;
-        // Space above headings (Notion: about 2 em, 1.4 em and 1 em; estimated).
-        let above = match b.kind {
-            BlockKind::Heading1 if i > 0 => 22.0,
-            BlockKind::Heading2 if i > 0 => 16.0,
-            BlockKind::Heading3 if i > 0 => 10.0,
-            _ => 0.0,
-        };
-        if above > 0.0 {
-            ui.add_space(above);
-        }
-        let line = block_line_height(b.kind);
-        let middle_key = middle_key(&b.id);
-        let middle: f32 = ui.data(|d| d.get_temp(middle_key)).unwrap_or(line / 2.0);
-        ui.data_mut(|d| d.remove::<f32>(first_line_key()));
-        let row = ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.add_space(b.indent as f32 * 26.0);
-            let shown = (hovered && dragging.is_none()) || is_dragged;
-            let (plus, handle) = block_gutter(ui, shown, &t, line, middle);
-            if plus.clicked() {
-                let nb = Block::new(BlockKind::Paragraph, "/");
-                new_focus = Some((nb.id.clone(), Some(1)));
-                insert = Some((i + 1, nb));
-            }
-            if handle.drag_started() {
-                dragging = Some(b.id.clone());
-                ui.data_mut(|d| d.insert_temp(drag_key, b.id.clone()));
-            }
-            if handle.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-            }
-            if handle.drag_stopped() {
-                drag_stopped = true;
-            }
-            egui::Popup::menu(&handle).show(|ui| {
-                ui.set_min_width(200.0);
-                // A live block's content is Orchestra's: it doesn't turn into a text line.
-                if b.kind != BlockKind::Live {
-                    ui.label(
-                        RichText::new(crate::tr!("Transformer en", "Turn into"))
-                            .small()
-                            .color(t.secondary),
-                    );
-                    for k in BlockKind::ALL {
-                        if k == BlockKind::PageLink {
-                            continue;
-                        }
-                        if ui.selectable_label(b.kind == k, k.label()).clicked() {
-                            b.kind = k;
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                }
-                if ui.button(crate::tr!("Commenter", "Comment")).clicked() {
-                    comments_ui::start(ui.ctx(), &page_id, &b.id);
-                    ui.close();
-                }
-                if !matches!(
-                    b.kind,
-                    BlockKind::Table
-                        | BlockKind::Database
-                        | BlockKind::Divider
-                        | BlockKind::PageLink
-                        | BlockKind::Live
-                ) {
-                    ui.separator();
-                    ui.label(
-                        RichText::new(crate::tr!("Surlignage", "Highlight"))
-                            .small()
-                            .color(t.secondary),
-                    );
-                    for color in HighlightColor::ALL {
-                        if ui
-                            .selectable_label(b.highlight == Some(color), color.label())
-                            .clicked()
-                        {
-                            b.highlight = Some(color);
-                            ui.close();
-                        }
-                    }
-                    if b.highlight.is_some()
-                        && ui
-                            .button(crate::tr!("Aucune couleur", "No color"))
-                            .clicked()
-                    {
-                        b.highlight = None;
-                        ui.close();
-                    }
-                }
-                // A live block shows Orchestra's content: a copy would show it twice.
-                if b.kind != BlockKind::Live
-                    && ui.button(crate::tr!("Dupliquer", "Duplicate")).clicked()
-                {
-                    let mut c = b.clone();
-                    c.id = new_id();
-                    insert = Some((i + 1, c));
-                    ui.close();
-                }
-                if ui.button(crate::tr!("Supprimer", "Delete")).clicked() {
-                    remove = Some(i);
-                    ui.close();
-                }
-            });
-            match b.kind {
-                BlockKind::Divider => {
-                    let w = ui.available_width();
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::hover());
-                    ui.painter()
-                        .hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, t.border));
-                    return;
-                }
-                BlockKind::Table => {
-                    if b.table.is_empty() {
-                        b.table = vec![vec![String::new(); 2]; 2];
-                    }
-                    let columns = b.table.iter().map(Vec::len).max().unwrap_or(1).max(1);
-                    for row in &mut b.table {
-                        row.resize(columns, String::new());
-                    }
-                    egui::Frame::new()
-                        .stroke(egui::Stroke::new(1.0, t.border))
-                        .corner_radius(6.0)
-                        .inner_margin(6)
-                        .show(ui, |ui| {
-                            let cell_width =
-                                ((ui.available_width() - 12.0) / columns as f32).max(72.0);
-                            egui::Grid::new(("page-table", &b.id))
-                                .spacing([4.0, 4.0])
-                                .show(ui, |ui| {
-                                    for (row_index, row) in b.table.iter_mut().enumerate() {
-                                        for cell in row {
-                                            let r = ui.add(
-                                                egui::TextEdit::singleline(cell)
-                                                    .font(if row_index == 0 {
-                                                        semibold(14.0)
-                                                    } else {
-                                                        FontId::proportional(14.0)
-                                                    })
-                                                    .desired_width(cell_width),
-                                            );
-                                            note_first_line(ui, r.rect.center().y);
-                                        }
-                                        ui.end_row();
-                                    }
-                                });
-                            ui.horizontal(|ui| {
-                                    if ui.small_button(crate::tr!("+ Ligne", "+ Row")).clicked() {
-                                    b.table.push(vec![String::new(); columns]);
-                                }
-                                if ui
-                                    .small_button(crate::tr!("+ Colonne", "+ Column"))
-                                    .clicked()
-                                {
-                                    for row in &mut b.table {
-                                        row.push(String::new());
-                                    }
-                                }
-                            });
-                        });
-                    return;
-                }
-                BlockKind::Database => {
-                    let db = b.database.get_or_insert_with(Database::new_default);
-                    database_view(ui, &page_id, Some(&b.id), db, new_col, actions);
-                    return;
-                }
-                BlockKind::PageLink => {
-                    let label = titles.get(&b.extra).cloned().unwrap_or_else(|| {
-                        crate::tr!("📄 Page supprimée", "📄 Deleted page").into()
-                    });
-                    let resp = ui.add(
-                        egui::Label::new(RichText::new(label).size(16.0).underline().color(t.text))
-                            .sense(egui::Sense::click()),
-                    );
-                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    note_first_line(ui, resp.rect.center().y);
-                    if resp.hovered() {
-                        ui.painter()
-                            .rect_filled(resp.rect.expand(2.0), 3.0, t.hover);
-                    }
-                    if resp.clicked() && !b.extra.is_empty() {
-                        actions.push(Action::Open(b.extra.clone()));
-                    }
-                    return;
-                }
-                BlockKind::Live => {
-                    let note = match b.live() {
-                        Some(k) if live_drawn.contains(&k) => Some(crate::tr!(
-                            "Déjà affiché plus haut dans la page.",
-                            "Already shown higher up the page."
-                        )),
-                        Some(k) => {
-                            live_drawn.push(k);
-                            if live.as_mut().is_some_and(|draw| draw(ui, k)) {
-                                return;
-                            }
-                            None
-                        }
-                        None => None,
-                    };
-                    live_block(ui, b, note, &t);
-                    return;
-                }
-                BlockKind::Todo => todo_box(ui, &mut b.checked, &t),
-                BlockKind::Bullet => {
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::vec2(24.0, line), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 2.8, t.text);
-                }
-                BlockKind::Numbered => {
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::vec2(24.0, line), egui::Sense::hover());
-                    ui.painter().text(
-                        r.center(),
-                        egui::Align2::CENTER_CENTER,
-                        format!("{number}."),
-                        FontId::proportional(16.0),
-                        t.text,
-                    );
-                }
-                BlockKind::Toggle => {
-                    let (r, resp) =
-                        ui.allocate_exact_size(egui::vec2(24.0, line), egui::Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(r.shrink(2.0), 4.0, t.hover);
-                    }
-                    let c = r.center();
-                    let pts = if b.checked {
-                        vec![
-                            c + egui::vec2(-5.0, -3.0),
-                            c + egui::vec2(5.0, -3.0),
-                            c + egui::vec2(0.0, 4.0),
-                        ]
-                    } else {
-                        vec![
-                            c + egui::vec2(-3.0, -5.0),
-                            c + egui::vec2(4.0, 0.0),
-                            c + egui::vec2(-3.0, 5.0),
-                        ]
-                    };
-                    ui.painter()
-                        .add(egui::Shape::convex_polygon(pts, t.text, egui::Stroke::NONE));
-                    if resp.clicked() {
-                        b.checked = !b.checked;
-                    }
-                }
-                BlockKind::Quote => {
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::vec2(14.0, line), egui::Sense::hover());
-                    quote_x = Some(r.left() + 1.5);
-                }
-                _ => {}
-            }
-            let color = if b.kind == BlockKind::Todo && b.checked {
-                t.tertiary
-            } else {
-                t.text
-            };
-            let hint = match b.kind {
-                BlockKind::Paragraph => crate::tr!(
-                    "Écrivez, ou tapez « / » pour les commandes…",
-                    "Write, or type « / » for commands…"
-                ),
-                BlockKind::Heading1 => crate::tr!("Titre 1", "Heading 1"),
-                BlockKind::Heading2 => crate::tr!("Titre 2", "Heading 2"),
-                BlockKind::Heading3 => crate::tr!("Titre 3", "Heading 3"),
-                BlockKind::Todo => crate::tr!("À faire", "To-do"),
-                BlockKind::Toggle => crate::tr!("Liste dépliante", "Toggle list"),
-                BlockKind::Quote => crate::tr!("Citation", "Quote"),
-                BlockKind::Code => "Code",
-                BlockKind::Callout => crate::tr!("Encadré", "Callout"),
-                _ => crate::tr!("Liste", "List"),
-            };
-            let is_code = b.kind == BlockKind::Code;
-            let has_focus_before = ui.memory(|m| m.has_focus(edit_id));
-            // ⌘A in a block whose text is already all selected (or empty): the whole page.
-            if has_focus_before && ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) {
-                let len = b.text.chars().count();
-                let all = egui::TextEdit::load_state(ui.ctx(), edit_id)
-                    .and_then(|s| s.cursor.char_range())
-                    .is_some_and(|r| {
-                        let (a, z) = (r.primary.index.0, r.secondary.index.0);
-                        a.min(z) == 0 && a.max(z) >= len
-                    });
-                select_all_blocks |= all || len == 0;
-            }
-            if has_focus_before && !is_code {
-                // Tab nests the block under the one above (at most one level deeper), Shift+Tab un-nests.
-                let (tab, untab) = ui.input_mut(|inp| {
-                    (
-                        inp.consume_key(egui::Modifiers::NONE, Key::Tab),
-                        inp.consume_key(egui::Modifiers::SHIFT, Key::Tab),
-                    )
-                });
-                if tab && b.indent < prev_indent_limit {
-                    b.indent += 1;
-                }
-                if untab && b.indent > 0 {
-                    b.indent -= 1;
-                }
-            }
-            // "/" menu: open while the block starts with "/" (and Escape wasn't pressed on this text).
-            let slash_key = edit_id.with("slash");
-            let dismissed: Option<String> = ui.data(|d| d.get_temp(slash_key.with("off")));
-            let slash_active = has_focus_before
-                && !is_code
-                && b.text.starts_with('/')
-                && !b.text.contains('\n')
-                && dismissed.as_deref() != Some(b.text.as_str());
-            if slash_active {
-                let n = slash::matches_with(&b.text, &live_menu).len().max(1);
-                let last_q: Option<String> = ui.data(|d| d.get_temp(slash_key.with("q")));
-                let mut sel: usize = if last_q.as_deref() == Some(b.text.as_str()) {
-                    ui.data(|d| d.get_temp(slash_key).unwrap_or(0))
-                } else {
-                    0
-                };
-                let (dn, upk, esc) = ui.input_mut(|inp| {
-                    (
-                        inp.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
-                        inp.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
-                        inp.consume_key(egui::Modifiers::NONE, Key::Escape),
-                    )
-                });
-                if dn {
-                    sel = (sel + 1) % n;
-                    slash_scroll = true;
-                }
-                if upk {
-                    sel = (sel + n - 1) % n;
-                    slash_scroll = true;
-                }
-                if esc {
-                    ui.data_mut(|d| d.insert_temp(slash_key.with("off"), b.text.clone()));
-                }
-                ui.data_mut(|d| {
-                    d.insert_temp(slash_key, sel.min(n - 1));
-                    d.insert_temp(slash_key.with("q"), b.text.clone());
-                });
-                slash_sel = sel.min(n - 1);
-                slash_open = !esc;
-            }
-            let done = b.kind == BlockKind::Todo && b.checked;
-            let kind = b.kind;
-            let tone_copy = tone(dark);
-            let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                let mut job = block_job(buf.as_str(), kind, done, has_focus_before, &tone_copy);
-                job.wrap.max_width = wrap;
-                ui.fonts_mut(|f| f.layout_job(job))
-            };
-            let highlight_fill = b.highlight.map(|color| highlight_fill(color, dark));
-            let mut te = egui::TextEdit::multiline(&mut b.text)
-                .id(edit_id)
-                .font(block_font(b.kind))
-                .text_color(color)
-                .desired_rows(1)
-                .desired_width(f32::INFINITY)
-                .lock_focus(true)
-                .layouter(&mut layouter)
-                .frame(egui::Frame::NONE);
-            if let Some(fill) = highlight_fill {
-                te = te.frame(egui::Frame::NONE.fill(fill));
-            }
-            if !is_code {
-                te = te.return_key(egui::KeyboardShortcut::new(
-                    egui::Modifiers::SHIFT,
-                    Key::Enter,
-                ));
-            }
-            if has_focus_before {
-                te = te.hint_text(RichText::new(hint).color(t.tertiary));
-            }
-            // Callout and code: Notion's soft grey (dark #252525, light #F1F1EF; estimated).
-            let soft = highlight_fill.unwrap_or_else(|| {
-                if dark {
-                    Color32::from_rgb(37, 37, 37)
-                } else {
-                    Color32::from_rgb(241, 241, 239)
-                }
-            });
-            let query_bg = ui.painter().add(egui::Shape::Noop);
-            let out = match b.kind {
-                BlockKind::Callout => {
-                    egui::Frame::new()
-                        .fill(soft)
-                        .corner_radius(4.0)
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 16,
-                            top: 14,
-                            bottom: 14,
-                        })
-                        .show(ui, |ui| {
-                            ui.horizontal_top(|ui| {
-                                ui.label(RichText::new("💡").size(18.0));
-                                te.show(ui)
-                            })
-                            .inner
-                        })
-                        .inner
-                }
-                BlockKind::Code => {
-                    egui::Frame::new()
-                        .fill(soft)
-                        .corner_radius(4.0)
-                        .inner_margin(egui::Margin {
-                            left: 20,
-                            right: 16,
-                            top: 20,
-                            bottom: 20,
-                        })
-                        .show(ui, |ui| te.show(ui))
-                        .inner
-                }
-                _ => te.show(ui),
-            };
-            note_first_line(ui, out.galley_pos.y + line / 2.0);
-            if slash_open {
-                let r = egui::Rect::from_min_size(out.galley_pos, out.galley.size())
-                    .expand2(egui::vec2(5.0, 2.0));
-                let fill = if dark {
-                    Color32::from_rgb(32, 32, 32)
-                } else {
-                    Color32::from_rgb(241, 241, 239)
-                };
-                ui.painter()
-                    .set(query_bg, egui::Shape::rect_filled(r, 6.0, fill));
-            }
-            slash_anchor = egui::Rect::from_min_size(out.galley_pos, out.galley.size());
-            // A team space: where this person writes, for the others…
-            if out.response.response.has_focus()
-                && let Some(r) = &out.cursor_range
-            {
-                // A plain number (egui's `CharIndex` wouldn't be found again under `usize`).
-                let mine: (String, String, usize) = (page_id.clone(), b.id.clone(), r.primary.index.0);
-                ui.data_mut(|d| d.insert_temp(live_ui::my_caret_key(), mine));
-            }
-            // …and where they write: a bar of their colour with a bubble of their initial.
-            let theirs: Vec<(egui::Rect, &str)> = remote_carets
-                .iter()
-                .filter(|c| c.0 == b.id)
-                .map(|(_, at, name)| {
-                    let r = out
-                        .galley
-                        .pos_from_cursor(egui::text::CCursor::new(*at))
-                        .translate(out.galley_pos.to_vec2());
-                    (r, name.as_str())
-                })
-                .collect();
-            if let Some((r, _)) = theirs.iter().find(|c| Some(c.1) == jump_to.as_deref()) {
-                live_ui::scroll_to_caret(ui, *r);
-            }
-            live_ui::remote_carets(ui, &theirs, ui.visuals().panel_fill);
-            let resp = out.response.response.clone();
-            // Screen readers announce the block's type ("Titre 1", "Liste de tâches"...).
-            let kind_label = b.kind.label();
-            resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, kind_label)
-            });
-            if let Some((fid, at)) = focus
-                && *fid == b.id
-            {
-                resp.request_focus();
-                let pos = at.unwrap_or_else(|| b.text.chars().count());
-                set_cursor(ui.ctx(), edit_id, pos);
-                focus_used = true;
-            }
-            let cursor = out.cursor_range.map(|r| r.primary.index.0);
-            if resp.has_focus() {
-                // Markdown shortcuts.
-                if b.kind == BlockKind::Paragraph
-                    && resp.changed()
-                    && let Some((k, len)) = markdown_shortcut(&b.text)
-                {
-                    b.kind = k;
-                    b.text = b.text[len..].to_string();
-                    if k == BlockKind::Divider {
-                        b.text.clear();
-                        let nb = Block::new(BlockKind::Paragraph, "");
-                        new_focus = Some((nb.id.clone(), Some(0)));
-                        insert = Some((i + 1, nb));
-                    }
-                }
-                let (enter, backspace, up, down, esc) = ui.input(|inp| {
-                    (
-                        inp.key_pressed(Key::Enter)
-                            && !inp.modifiers.shift
-                            && !inp.modifiers.command,
-                        inp.key_pressed(Key::Backspace),
-                        inp.key_pressed(Key::ArrowUp),
-                        inp.key_pressed(Key::ArrowDown),
-                        inp.key_pressed(Key::Escape),
-                    )
-                });
-                let _ = esc;
-                let picks = if slash_open {
-                    slash::matches_with(&b.text, &live_menu)
-                } else {
-                    vec![]
-                };
-                if slash_open && enter && !picks.is_empty() {
-                    let k = picks[slash_sel.min(picks.len() - 1)].0;
-                    apply_item(b, k, i, &page_id, actions, &mut insert, &mut new_focus);
-                } else if enter && !is_code {
-                    let list = matches!(
-                        b.kind,
-                        BlockKind::Todo | BlockKind::Bullet | BlockKind::Numbered
-                    );
-                    if list && b.text.is_empty() {
-                        b.kind = BlockKind::Paragraph;
-                    } else {
-                        let len = b.text.chars().count();
-                        let at = cursor.unwrap_or(len).min(len);
-                        let byte = b
-                            .text
-                            .char_indices()
-                            .nth(at)
-                            .map(|(x, _)| x)
-                            .unwrap_or(b.text.len());
-                        let tail = b.text[byte..].to_string();
-                        b.text.truncate(byte);
-                        let kind = if list { b.kind } else { BlockKind::Paragraph };
-                        let nb = Block::new(kind, tail);
-                        new_focus = Some((nb.id.clone(), Some(0)));
-                        insert = Some((i + 1, nb));
-                    }
-                } else if backspace && was_empty {
-                    if b.kind != BlockKind::Paragraph {
-                        b.kind = BlockKind::Paragraph;
-                    } else if n > 1 {
-                        remove = Some(i);
-                        if let Some(p) = &prev_id {
-                            new_focus = Some((p.clone(), None));
-                        }
-                    }
-                } else if up && !b.text.contains('\n') && cursor.unwrap_or(0) == 0 {
-                    if let Some(p) = &prev_id {
-                        new_focus = Some((p.clone(), None));
-                    }
-                } else if down
-                    && !b.text.contains('\n')
-                    && cursor.map(|c| c >= b.text.chars().count()).unwrap_or(true)
-                    && let Some(nx) = &next_id
-                {
-                    new_focus = Some((nx.clone(), Some(0)));
-                }
-            }
-        });
-        let rect = row.response.rect;
-        if let Some(x) = quote_x {
-            ui.painter().vline(
-                x,
-                rect.y_range().shrink(2.0),
-                egui::Stroke::new(3.0, t.text),
-            );
-        }
-        if is_dragged {
-            // The block being moved is dimmed in place.
-            ui.painter()
-                .rect_filled(rect, 3.0, ui.visuals().panel_fill.gamma_multiply(0.6));
-        }
-        ui.data_mut(|d| {
-            d.insert_temp(row_key, rect);
-            let middle = match d.remove_temp::<f32>(first_line_key()) {
-                Some(y) => y - rect.top(),
-                None => line / 2.0,
-            };
-            d.insert_temp(middle_key, middle);
-        });
-        rows.push(rect);
-        let b = &mut page.blocks[i];
-        // Toggle content.
-        if b.kind == BlockKind::Toggle && b.checked {
-            ui.horizontal(|ui| {
-                ui.add_space(70.0);
-                ui.add(
-                    egui::TextEdit::multiline(&mut b.extra)
-                        .hint_text(
-                            RichText::new(crate::tr!(
-                                "Liste dépliante vide. Cliquez pour écrire.",
-                                "Empty toggle list. Click to write."
-                            ))
-                            .color(t.tertiary),
-                        )
-                        .frame(egui::Frame::NONE)
-                        .font(FontId::proportional(16.0))
-                        .desired_rows(1)
-                        .desired_width(f32::INFINITY),
-                );
-            });
-        }
-        // "/" menu, floating over the page.
-        if slash_open {
-            let edit_id = egui::Id::unique(("block", &b.id));
-            match slash::popup(
-                ui.ctx(),
-                edit_id.with("slash-popup"),
-                slash_anchor,
-                &b.text,
-                &live_menu,
-                slash_sel,
-                slash_scroll,
-            ) {
-                Some(slash::SlashEvent::Pick(k)) => {
-                    apply_item(b, k, i, &page_id, actions, &mut insert, &mut new_focus);
-                    if new_focus.is_none() {
-                        new_focus = Some((b.id.clone(), None));
-                    }
-                }
-                Some(slash::SlashEvent::Hover(j)) => {
-                    ui.data_mut(|d| d.insert_temp(edit_id.with("slash"), j));
-                }
-                Some(slash::SlashEvent::Close) => {
-                    ui.data_mut(|d| {
-                        d.insert_temp(edit_id.with("slash").with("off"), b.text.clone())
-                    });
-                    new_focus = Some((b.id.clone(), None));
-                }
-                None => {}
-            }
-        }
-    }
-
-    let delete = block_selection(ui, page, &rows, titles, dragging.is_some(), select_all_blocks);
-
-    // Drag and drop: where the block would land, a blue line, and the move on release.
-    let mut moved: Option<(usize, usize)> = None;
-    if let Some(drag_id) = dragging.clone() {
-        let from = page.blocks.iter().position(|b| b.id == drag_id);
-        let cancel = ui.input(|i| i.key_pressed(Key::Escape));
-        match (from, pointer) {
-            (Some(from), Some(p)) if !cancel && !rows.is_empty() => {
-                // The block moves with the blocks nested under it.
-                let base = page.blocks[from].indent;
-                let group = 1 + page.blocks[from + 1..]
-                    .iter()
-                    .take_while(|b| b.indent > base)
-                    .count();
-                let target = rows.iter().filter(|r| r.center().y < p.y).count();
-                let useful = target < from || target > from + group;
-                if useful {
-                    let y = if target == 0 {
-                        rows[0].top() - 1.0
-                    } else if target >= rows.len() {
-                        rows[rows.len() - 1].bottom() + 1.0
-                    } else {
-                        (rows[target - 1].bottom() + rows[target].top()) / 2.0
-                    };
-                    let left = rows[0].left() + 40.0;
-                    let right = rows.iter().map(|r| r.right()).fold(left, f32::max);
-                    // Palette blue 500: rgba(35, 131, 226, 0.57).
-                    let blue =
-                        Color32::from_rgba_unmultiplied(ACCENT[0], ACCENT[1], ACCENT[2], 145);
-                    ui.painter().line_segment(
-                        [egui::pos2(left, y), egui::pos2(right, y)],
-                        egui::Stroke::new(4.0, blue),
-                    );
-                }
-                // A faint copy of the block follows the pointer.
-                let ghost = page.blocks[from]
-                    .text
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(60)
-                    .collect::<String>();
-                let layer = egui::LayerId::new(egui::Order::Tooltip, drag_key);
-                let painter = ui.ctx().layer_painter(layer);
-                let label = if ghost.trim().is_empty() {
-                    page.blocks[from].kind.label().to_string()
-                } else {
-                    ghost
-                };
-                let galley = painter.layout_no_wrap(
-                    label,
-                    FontId::proportional(16.0),
-                    t.text.gamma_multiply(0.5),
-                );
-                let pos = p + egui::vec2(14.0, -10.0);
-                painter.rect_filled(
-                    egui::Rect::from_min_size(
-                        pos - egui::vec2(6.0, 3.0),
-                        galley.size() + egui::vec2(12.0, 6.0),
-                    ),
-                    4.0,
-                    t.hover,
-                );
-                painter.galley(pos, galley, t.text);
-                // Scroll when the pointer nears the top or bottom edge.
-                let clip = ui.clip_rect();
-                if p.y < clip.top() + 40.0 {
-                    ui.scroll_with_delta(egui::vec2(0.0, 10.0));
-                } else if p.y > clip.bottom() - 40.0 {
-                    ui.scroll_with_delta(egui::vec2(0.0, -10.0));
-                }
-                ui.ctx().request_repaint();
-                if drag_stopped || ui.input(|i| i.pointer.any_released()) {
-                    if useful {
-                        moved = Some((from, target));
-                    }
-                    ui.data_mut(|d| d.remove::<String>(drag_key));
-                }
-            }
-            _ => ui.data_mut(|d| d.remove::<String>(drag_key)),
-        }
-    }
-    if let Some((from, target)) = moved {
-        let base = page.blocks[from].indent;
-        let group = 1 + page.blocks[from + 1..]
-            .iter()
-            .take_while(|b| b.indent > base)
-            .count();
-        let moved_blocks: Vec<Block> = page.blocks.drain(from..from + group).collect();
-        let to = if target > from {
-            target - group
-        } else {
-            target
-        };
-        let to = to.min(page.blocks.len());
-        // Keep the nesting valid where it lands: at most one level under the block above.
-        let limit = if to == 0 {
-            0
-        } else {
-            page.blocks[to - 1].indent + 1
-        };
-        let shift = base.saturating_sub(limit);
-        for (k, mut b) in moved_blocks.into_iter().enumerate() {
-            b.indent = b.indent.saturating_sub(shift);
-            page.blocks.insert(to + k, b);
-        }
-    } else {
-        if let Some(r) = remove
-            && r < page.blocks.len()
-        {
-            page.blocks.remove(r);
-        }
-        if let Some((at, b)) = insert {
-            let at = at.min(page.blocks.len());
-            page.blocks.insert(at, b);
-        }
-    }
-    if let Some(ids) = delete {
-        page.blocks.retain(|b| !ids.contains(&b.id));
-    }
-    if page.blocks.is_empty() && page.database.is_none() {
-        page.blocks.push(Block::new(BlockKind::Paragraph, ""));
-    }
-    (new_focus, focus_used)
-}
-
 /// Selecting whole blocks with the mouse, as in Notion: each block is its own text field, so
 /// a press in one block dragged into another selects every block in between (and the text
 /// field lets go). ⌘C copies them as Markdown, ⌘X too and removes them, ⌫ removes them,
@@ -3923,6 +3078,7 @@ pub(crate) use crate::LockOrRecover;
 mod accounts_ui;
 mod ai_fill;
 mod ai_ui;
+mod blocks;
 mod chat_actions;
 mod chat_context;
 mod chat_history;
@@ -3963,6 +3119,7 @@ mod watch;
 use settings::SettingsTab;
 mod database;
 mod icons;
+use blocks::blocks_view;
 use chrome::SIDEBAR_WIDTH;
 use database::database_view;
 
@@ -5077,6 +4234,146 @@ mod tests {
             markdown_shortcut("## x").map(|x| x.0),
             Some(BlockKind::Heading2)
         );
+    }
+
+    /// A page being written: the caret starts in the first block, at `at`, and goes where the
+    /// blocks ask, as in the window.
+    fn writing(lines: &[&str], at: usize) -> Harness<'static, Page> {
+        let mut page = Page::new("Test", None);
+        page.blocks = lines
+            .iter()
+            .map(|l| Block::new(BlockKind::Paragraph, *l))
+            .collect();
+        let mut focus = Some((page.blocks[0].id.clone(), Some(at)));
+        let mut new_col = (String::new(), ColumnKind::Text);
+        let mut h = Harness::builder().with_size([900.0, 600.0]).build_ui_state(
+            move |ui, page: &mut Page| {
+                let (asked, used) = blocks_view(
+                    ui,
+                    page,
+                    &HashMap::new(),
+                    &HashSet::new(),
+                    focus.as_ref(),
+                    &mut new_col,
+                    &mut vec![],
+                    None,
+                    &[],
+                    &[],
+                );
+                if used {
+                    focus = None;
+                }
+                if asked.is_some() {
+                    focus = asked;
+                }
+            },
+            page,
+        );
+        setup_fonts(&h.ctx);
+        h.ctx
+            .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+        h.run_steps(3);
+        h
+    }
+
+    fn press(h: &mut Harness<Page>, key: egui::Key) {
+        h.key_press(key);
+        h.run_steps(3);
+    }
+
+    fn write(h: &mut Harness<Page>, text: &str) {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(3);
+    }
+
+    fn kinds(h: &Harness<Page>) -> Vec<BlockKind> {
+        h.state().blocks.iter().map(|b| b.kind).collect()
+    }
+
+    #[test]
+    fn enter_tab_and_arrows_split_nest_and_change_block() {
+        let mut h = writing(&["Alpha", "Beta"], 2);
+        press(&mut h, Key::Enter);
+        assert_eq!(texts(&h), ["Al", "pha", "Beta"]);
+        // One level under the block above, no more.
+        press(&mut h, Key::Tab);
+        press(&mut h, Key::Tab);
+        assert_eq!(h.state().blocks[1].indent, 1);
+        press(&mut h, Key::ArrowUp);
+        write(&mut h, "X");
+        press(&mut h, Key::ArrowDown);
+        write(&mut h, "Y");
+        assert_eq!(texts(&h), ["AlX", "Ypha", "Beta"]);
+    }
+
+    #[test]
+    fn a_list_goes_on_with_enter_and_ends_on_an_empty_line() {
+        use BlockKind::{Bullet, Divider, Paragraph};
+        let mut h = writing(&[""], 0);
+        write(&mut h, "- ");
+        write(&mut h, "un");
+        press(&mut h, Key::Enter);
+        assert_eq!((texts(&h), kinds(&h)), (vec!["un".into(), "".into()], vec![Bullet; 2]));
+        press(&mut h, Key::Enter);
+        assert_eq!(kinds(&h), [Bullet, Paragraph]);
+        // ⌫ in an empty line removes it and goes back to the end of the one above.
+        press(&mut h, Key::Backspace);
+        write(&mut h, "!");
+        assert_eq!(texts(&h), ["un!"]);
+        press(&mut h, Key::Enter);
+        press(&mut h, Key::Backspace);
+        write(&mut h, "---");
+        write(&mut h, "suite");
+        assert_eq!(kinds(&h), [Bullet, Divider, Paragraph]);
+        assert_eq!(texts(&h), ["un!", "", "suite"]);
+    }
+
+    #[test]
+    fn the_slash_menu_is_driven_by_the_keyboard() {
+        let mut h = writing(&[""], 0);
+        write(&mut h, "/");
+        press(&mut h, Key::ArrowDown);
+        press(&mut h, Key::ArrowDown);
+        press(&mut h, Key::ArrowUp);
+        press(&mut h, Key::Enter);
+        let second = slash::matches("/")[1].0;
+        assert_eq!(slash::Item::Block(h.state().blocks[0].kind), second);
+        assert_eq!(texts(&h), [""]);
+        // Closed with Échap: Enter doesn't pick anything any more.
+        let mut h = writing(&[""], 0);
+        write(&mut h, "/code");
+        press(&mut h, Key::Escape);
+        press(&mut h, Key::Enter);
+        assert_eq!(texts(&h), ["/code"]);
+        assert_eq!(kinds(&h), [BlockKind::Paragraph]);
+    }
+
+    #[test]
+    fn the_handle_menu_turns_highlights_duplicates_and_deletes() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = writing(&["Alpha", "Beta"], 0);
+        for label in [
+            BlockKind::Quote.label(),
+            HighlightColor::Green.label(),
+            crate::tr!("Dupliquer", "Duplicate"),
+            crate::tr!("Supprimer", "Delete"),
+        ] {
+            let handle = handle_of(row_rect(&h, &h.state().blocks[0].id.clone()));
+            h.hover_at(handle);
+            h.run_steps(2);
+            h.drag_at(handle);
+            h.run_steps(1);
+            h.drop_at(handle);
+            h.run_steps(3);
+            h.get_by_label(label).click();
+            h.run_steps(3);
+            if label == crate::tr!("Dupliquer", "Duplicate") {
+                assert_eq!(texts(&h), ["Alpha", "Alpha", "Beta"]);
+            }
+        }
+        assert_eq!(texts(&h), ["Alpha", "Beta"]);
+        assert_eq!(kinds(&h), [BlockKind::Quote, BlockKind::Paragraph]);
+        assert_eq!(h.state().blocks[0].highlight, Some(HighlightColor::Green));
     }
 
     #[test]
