@@ -19,9 +19,10 @@ pub struct Request<'a> {
     /// The id of an earlier conversation this prompt carries on (`Reply::session`).
     pub resume: Option<&'a str>,
     /// What the AI may use, written as for Claude Code's `--allowedTools` (Codex runs
-    /// read-only whatever this says).
+    /// read-only whatever this says, Mistral Vibe and GitHub Copilot with their own reading tools).
     pub tools: &'a str,
-    /// What it may not use even so, written the same way ("": nothing more).
+    /// What it may not use even so, written the same way ("": nothing more). Only Claude Code
+    /// takes the list as it is; `Read` in it holds for every AI (`no_files`).
     pub denied_tools: &'a str,
     /// The most exchanges the AI may take to answer.
     pub max_turns: u32,
@@ -51,6 +52,12 @@ impl<'a> Request<'a> {
             model: None,
             limit: PER_PROJECT,
         }
+    }
+
+    /// Whether reading files is refused (`Read` in `denied_tools`): the AI then gets no tool
+    /// at all, whoever answers.
+    pub fn no_files(&self) -> bool {
+        self.denied_tools.split(',').any(|t| t == "Read")
     }
 }
 

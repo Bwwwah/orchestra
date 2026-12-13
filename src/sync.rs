@@ -437,15 +437,7 @@ impl Provider for Agent {
             None => weight_model(self.tool, request.weight),
         };
         let args = cli_args(self.tool, request, model.as_deref()).ok_or(cannot_resume())?;
-        run_agent(
-            self,
-            request.folder,
-            request.resume,
-            args,
-            &shell_path(),
-            cancel,
-            request.limit,
-        )
+        run_agent(self, request, args, &shell_path(), cancel)
     }
 }
 
@@ -456,18 +448,17 @@ fn cannot_resume() -> &'static str {
     )
 }
 
-/// Run an agent headless in `folder` with these arguments; stops it after `limit` or when
-/// `cancel` is set. Returns its answer, or an error people can act on. Only for
+/// Run an agent headless in the request's folder with these arguments; stops it after its
+/// limit or when `cancel` is set. Returns its answer, or an error people can act on. Only for
 /// `Provider::run` above, so that the space's AI rule is kept (`provider::send`).
 fn run_agent(
     agent: &Agent,
-    folder: &str,
-    resume: Option<&str>,
-    args: Vec<String>,
+    request: &Request,
+    mut args: Vec<String>,
     path: &str,
     cancel: &AtomicBool,
-    limit: Duration,
 ) -> Result<Reply, String> {
+    let Request { folder, resume, limit, .. } = *request;
     let dir = crate::project::normalize_folder(folder);
     if !dir.is_dir() {
         return Err(crate::tr!("dossier introuvable", "folder not found").into());
@@ -501,6 +492,17 @@ fn run_agent(
     // Nor the person's own Copilot folder (its MCP servers, hooks, permissions).
     if agent.tool == Tool::Copilot {
         cmd.env("COPILOT_HOME", crate::auto::copilot_question_home()?);
+    }
+    // Codex starts the person's MCP servers, some of which open files: each is switched off.
+    if request.no_files() && agent.tool == Tool::Codex {
+        let home = match &account {
+            Some(a) => a.home.clone(),
+            None => crate::accounts::usual_home(crate::auto::Agent::Codex),
+        };
+        if let Some(off) = codex_mcp_off(&home.join("config.toml"))? {
+            // Options of `exec`, so before its prompt and its `resume`.
+            args.splice(1..1, ["-c".into(), off]);
+        }
     }
     // The space's own AI for this agent, if it provides one: its gateway, its key, its model.
     let args = match space_ai {
@@ -1062,12 +1064,58 @@ pub enum Weight {
     Strong,
 }
 
+/// What Codex loses when it may open no file: its commands, its image viewer, and the apps and
+/// plugins, which bring tools of their own. Its MCP servers go with `codex_mcp_off`.
+const CODEX_FILE_FEATURES: [&str; 5] = ["shell_tool", "unified_exec", "view_image", "apps", "plugins"];
+
+/// The `-c` value switching off every MCP server of this Codex `config.toml`; None: it has
+/// none. One by one, as Codex merges `mcp_servers={}` with its file instead of replacing it.
+/// An error when the servers can't all be told: the question isn't sent rather than sent
+/// with one of them on.
+fn codex_mcp_off(config: &Path) -> Result<Option<String>, String> {
+    let unreadable = || {
+        crate::tr!(
+            "Codex n'a pas été lancé : ses serveurs MCP, dans son fichier config.toml, n'ont pas pu être coupés pour cette page. Choisissez une autre IA.",
+            "Codex wasn't started: its MCP servers, in its config.toml file, couldn't be switched off for this page. Choose another AI."
+        )
+        .to_string()
+    };
+    let text = match std::fs::read_to_string(config) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(unreadable()),
+    };
+    let mut names: Vec<&str> = vec![];
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('#') || !line.contains("mcp_servers") {
+            continue;
+        }
+        // `[mcp_servers.name]`, `[mcp_servers."a name"]`, or a table inside one of these.
+        let name = line.strip_prefix("[mcp_servers.").and_then(|rest| {
+            match rest.strip_prefix('"') {
+                Some(quoted) => quoted.split_once('"').map(|(n, _)| n),
+                None => rest.split(['.', ']']).next(),
+            }
+        });
+        let name = name
+            .filter(|n| !n.is_empty() && !n.contains(['\\', '\'', '"']))
+            .filter(|n| line.contains('"') || !n.contains(char::is_whitespace))
+            .ok_or_else(unreadable)?;
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let off: Vec<String> = names.iter().map(|n| format!("\"{n}\"={{enabled=false}}")).collect();
+    Ok((!off.is_empty()).then(|| format!("mcp_servers={{{}}}", off.join(","))))
+}
+
 /// The command line for one request to an agent. Images: Codex takes them with `--image`;
 /// Claude Code reads them itself, from their folders added with `--add-dir`. A light
 /// or strong question runs on `model` (chosen by the catalog, see `weight_model`),
 /// with low (light) or high (strong) reasoning effort on Codex; without one the agent keeps
 /// its default. A conversation is carried on with `claude -p <reply> --resume <id>` or
 /// `codex exec resume <id> <reply>`. None for a conversation id unsafe on a command line.
+/// A request that may open no file (`Request::no_files`) leaves the agent without any tool.
 fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<String>> {
     let Request {
         prompt,
@@ -1082,6 +1130,7 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
     if resume.is_some_and(|id| !is_session_id(id)) {
         return None;
     }
+    let no_files = request.no_files();
     // The person's choice first; else a light or strong question's model.
     let model = request
         .model
@@ -1109,6 +1158,10 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
             } else {
                 format!("{denied_tools},{}", crate::auto::SKILL_TOOL)
             });
+            // No built-in tool, nor any MCP server of the person's.
+            if no_files {
+                a.extend(["--tools".into(), String::new(), "--strict-mcp-config".into()]);
+            }
             if let Some(m) = model {
                 a.push("--model".into());
                 a.push(m.into());
@@ -1137,6 +1190,12 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
                 "read-only".into(),
                 "--skip-git-repo-check".into(),
             ];
+            // The read-only sandbox alone lets it read the whole disk.
+            if no_files {
+                for f in CODEX_FILE_FEATURES {
+                    a.extend(["--disable".into(), f.into()]);
+                }
+            }
             let effort = match weight {
                 Weight::Light => Some("low"),
                 Weight::Strong => Some("high"),
@@ -1177,9 +1236,13 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
                 "--max-turns".into(),
                 max_turns.to_string(),
             ];
-            for t in VIBE_READ_TOOLS {
-                a.push("--enabled-tools".into());
-                a.push(t.into());
+            if no_files {
+                a.extend(["--disabled-tools".into(), "*".into()]);
+            } else {
+                for t in VIBE_READ_TOOLS {
+                    a.push("--enabled-tools".into());
+                    a.push(t.into());
+                }
             }
             if let Some(m) = model {
                 a.push("--model".into());
@@ -1201,7 +1264,11 @@ fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<St
                 "--no-auto-update".into(),
                 "--no-ask-user".into(),
                 "--disable-builtin-mcps".into(),
-                format!("--available-tools={}", COPILOT_READ_TOOLS.join(",")),
+                // An empty list: no tool at all.
+                format!(
+                    "--available-tools={}",
+                    if no_files { String::new() } else { COPILOT_READ_TOOLS.join(",") }
+                ),
             ];
             let effort = match weight {
                 Weight::Light => Some("low"),
@@ -2132,6 +2199,63 @@ mod tests {
         assert_eq!((page.tools, page.denied_tools), ("", page::DENIED));
         let project = followup_request("/tmp/x", id, "Et ensuite ?");
         assert_eq!((project.tools, project.denied_tools), (QUESTION_TOOLS, ""));
+    }
+
+    /// Whoever answers about a page without a project gets no tool to open a file with, on the
+    /// first question as on the replies; a project's question keeps its reading tools.
+    #[test]
+    fn no_ai_opens_a_file_for_a_page() {
+        let args = |tool, denied_tools, resume| {
+            let request = Request { denied_tools, resume, ..Request::new("/x", "bonjour") };
+            cli_args(tool, &request, None).unwrap()
+        };
+        let has = |a: &[String], want: &[&str]| a.windows(want.len()).any(|w| w == want);
+        let id = Some("0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b");
+        for resume in [None, id] {
+            let a = args(Tool::ClaudeCode, page::DENIED, resume);
+            assert!(has(&a, &["--tools", "", "--strict-mcp-config"]), "{a:?}");
+            let a = args(Tool::Codex, page::DENIED, resume);
+            let end = a.iter().position(|x| x == "resume" || x == "--").unwrap();
+            for f in CODEX_FILE_FEATURES {
+                assert!(has(&a[..end], &["--disable", f]), "{a:?}");
+            }
+        }
+        let a = args(Tool::Vibe, page::DENIED, None);
+        assert!(has(&a, &["--disabled-tools", "*"]) && !a.iter().any(|x| x == "--enabled-tools"), "{a:?}");
+        let a = args(Tool::Copilot, page::DENIED, None);
+        assert!(a.iter().any(|x| x == "--available-tools="), "{a:?}");
+        // Elsewhere, as before.
+        assert!(!has(&args(Tool::ClaudeCode, "", None), &["--tools", ""]));
+        assert!(!args(Tool::Codex, "", None).iter().any(|x| x == "--disable"));
+        assert!(args(Tool::Copilot, "", None).iter().any(|x| x == "--available-tools=view,rg,glob"));
+    }
+
+    #[test]
+    fn every_mcp_server_of_codex_is_switched_off() {
+        let dir = std::env::temp_dir().join(format!("orchestra-codex-off-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        assert_eq!(codex_mcp_off(&file), Ok(None));
+        let off = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            codex_mcp_off(&file)
+        };
+        assert_eq!(off("model = \"x\"\n# [mcp_servers.old]\n"), Ok(None));
+        assert_eq!(
+            off("[mcp_servers.a-b]\ncommand = \"x\"\n[mcp_servers.a-b.env]\nK = \"v\"\n[mcp_servers.\"c d.e\"] # y\n"),
+            Ok(Some("mcp_servers={\"a-b\"={enabled=false},\"c d.e\"={enabled=false}}".into()))
+        );
+        // Written in a way not understood: Codex isn't started.
+        for text in [
+            "mcp_servers = { a = { command = \"x\" } }",
+            "mcp_servers.a.command = \"x\"",
+            "[mcp_servers]\na = { command = \"x\" }",
+            "[ mcp_servers . a ]",
+            "[mcp_servers.'a']",
+        ] {
+            assert!(off(text).is_err(), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The model the person chose for a conversation goes on the command line, on the first
