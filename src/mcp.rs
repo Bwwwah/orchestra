@@ -523,6 +523,14 @@ fn page_id(ws: &Workspace, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no page matches \"{key}\""))
 }
 
+/// The page a new one goes under (`parent`): none when absent or empty.
+fn parent_id(args: &Value, ws: &Workspace) -> Result<Option<String>, String> {
+    s(args, "parent")
+        .filter(|k| !k.is_empty())
+        .map(|k| page_id(ws, k))
+        .transpose()
+}
+
 /// A page in the trash, by id, exact title, or a piece of title found in no other trashed page.
 fn trashed_page_id(ws: &Workspace, key: &str) -> Result<String, String> {
     if let Some(p) = ws.page(key.trim()) {
@@ -725,10 +733,7 @@ fn read_page(args: &Value, ws: &Workspace) -> Result<String, ToolError> {
 
 fn create_page(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let title = need(args, "title")?;
-    let parent = match s(args, "parent") {
-        Some(k) if !k.is_empty() => Some(page_id(&ws, k)?),
-        _ => None,
-    };
+    let parent = parent_id(args, ws)?;
     let id = ws.create_page(title, parent);
     let blocks = s(args, "markdown").map(md_blocks).unwrap_or_default();
     let p = ws.page_mut(&id).unwrap();
@@ -843,10 +848,7 @@ fn restore_page(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
 
 fn create_database(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let title = need(args, "title")?;
-    let parent = match s(args, "parent") {
-        Some(k) if !k.is_empty() => Some(page_id(&ws, k)?),
-        _ => None,
-    };
+    let parent = parent_id(args, ws)?;
     let mut db = Database::new_default();
     if let Some(cols) = args.get("columns").and_then(Value::as_array)
         && !cols.is_empty()
@@ -1099,9 +1101,7 @@ fn list_members(args: &Value, ws: &Workspace) -> Result<String, ToolError> {
     if pr.members.is_empty() {
         return Ok("no members: only the projects of a team space have members".into());
     }
-    let me = crate::identity::key()
-        .map(|k| crate::identity::public_hex(&k))
-        .unwrap_or_default();
+    let me = my_member_id();
     let list: Vec<Value> = pr
         .members
         .iter()
@@ -1192,10 +1192,7 @@ fn add_steps(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let p = ws.page_mut(&id).unwrap();
     let pr = p.project.as_mut().unwrap();
     // Checked before anything is added.
-    let who = s(args, "assignee")
-        .map(|k| find_person(pr, k))
-        .transpose()?
-        .unwrap_or_default();
+    let who = assignee(args, pr)?.unwrap_or_default();
     let ids: Vec<String> = steps.iter().map(|t| pr.add_step(t, &src)).collect();
     for (sid, d) in ids.iter().zip(&details) {
         if !d.trim().is_empty() {
@@ -1218,9 +1215,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let pr = p.project.as_mut().unwrap();
     let sid = find_step(pr, need(args, "step")?)?;
     // Checked before anything changes; applied once the rest went through.
-    let who = s(args, "assignee")
-        .map(|k| find_person(pr, k))
-        .transpose()?;
+    let who = assignee(args, pr)?;
     if let Some(st) = s(args, "status") {
         let st = project::StepStatus::from_name(st)
             .ok_or_else(|| format!("unknown step status {st}"))?;
@@ -1267,10 +1262,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     if let Some(who) = who {
         pr.set_step_assignee(&sid, &who);
         if !who.is_empty() {
-            let me = crate::identity::key()
-                .map(|k| crate::identity::public_hex(&k))
-                .unwrap_or_default();
-            pr.drop_reserved_ai(&sid, &me);
+            pr.drop_reserved_ai(&sid, &my_member_id());
         }
     }
     p.touch();
@@ -1454,6 +1446,19 @@ fn find_step(pr: &project::Project, key: &str) -> Result<String, String> {
             ))
         }
     }
+}
+
+/// The person's own member id, empty when their key can't be read. Unlike
+/// `identity::my_id`, it makes the key when there is none yet.
+fn my_member_id() -> String {
+    crate::identity::key()
+        .map(|k| crate::identity::public_hex(&k))
+        .unwrap_or_default()
+}
+
+/// The person `assignee` names: None when absent, empty for nobody (see `find_person`).
+fn assignee(args: &Value, pr: &project::Project) -> Result<Option<String>, String> {
+    s(args, "assignee").map(|k| find_person(pr, k)).transpose()
 }
 
 /// The id of the person named by `key` among the project's members: their id, or their
@@ -1674,6 +1679,32 @@ mod tests {
 
         list.remove(&id);
         crate::space::save(&list).unwrap();
+    }
+
+    #[test]
+    fn a_new_page_goes_under_its_parent_or_at_the_top() {
+        let _g = fresh_workspace();
+        let mut ws = Workspace::default();
+        let top = ws.create_page("Dossier", None);
+        for tool in ["create_page", "create_database"] {
+            for (parent, want) in [
+                (json!("dossier"), Some(top.clone())),
+                (json!(top), Some(top.clone())),
+                (json!(""), None),
+                (Value::Null, None),
+            ] {
+                let done = run_tool(tool, &json!({"title": "Neuve", "parent": parent}), &mut ws);
+                assert!(done.is_ok(), "{tool}, parent {parent}");
+                assert_eq!(ws.pages.last().unwrap().parent, want, "{tool}, {parent}");
+            }
+            // An unknown parent: refused, nothing created.
+            let n = ws.pages.len();
+            match run_tool(tool, &json!({"title": "X", "parent": "absente"}), &mut ws) {
+                Err(ToolError::Failed(why)) => assert_eq!(why, "no page matches \"absente\""),
+                _ => panic!("{tool} must refuse an unknown parent"),
+            }
+            assert_eq!(ws.pages.len(), n);
+        }
     }
 
     #[test]
