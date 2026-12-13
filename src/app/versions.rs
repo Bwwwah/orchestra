@@ -582,7 +582,7 @@ pub(super) fn versions_card(
                     ui.label(small(crate::trf!("{} commit{p} depuis {}", "{} commit{p} since {}", s.since_tag, s.last_tag.as_deref().unwrap_or(""), p = crate::i18n::plural(s.since_tag as usize)), t.tertiary));
                 }
                 if s.remote.is_some() {
-                    let r = ui.add_enabled_ui(busy.is_none(), |ui| super::projects::action_link(ui, crate::tr!("Vérifier", "Check"))).inner;
+                    let r = check_link(ui, busy.is_none());
                     if r.on_hover_text(crate::tr!("Demande à GitHub ce qui a changé (git fetch) et compare avec vos fichiers", "Asks GitHub what changed (git fetch) and compares with your files")).clicked() && busy.is_none() {
                         let root = s.root.clone();
                         v.start(page_id, folder, crate::tr!("Vérification auprès de GitHub", "Checking with GitHub"), &ctx, move || match crate::git::check(&root) {
@@ -593,7 +593,7 @@ pub(super) fn versions_card(
                 }
                 // Grey: « Vérifier » is the row's one blue action.
                 if let Some(g) = &s.github
-                    && super::projects::quiet_link(ui, crate::tr!("Ouvrir sur GitHub", "Open on GitHub"), t).clicked()
+                    && super::projects::quiet_link_flush(ui, crate::tr!("Ouvrir sur GitHub", "Open on GitHub"), t).clicked()
                 {
                     open_url(g);
                 }
@@ -606,6 +606,8 @@ pub(super) fn versions_card(
             // The branch: click to work on another one, or start a new one.
             let idle = busy.is_none();
             ui.horizontal(|ui| {
+                // Same gap after the label as the « Actions » row: the pills line up.
+                ui.spacing_mut().item_spacing.x = 6.0;
                 row_label(ui, crate::tr!("Branche", "Branch"), t);
                 let btn = ui.add_enabled_ui(idle, |ui| branch_pill(ui, &s.branch, t)).inner;
                 branch_menu(&btn, v, page_id, folder, &s, idle, t);
@@ -1436,6 +1438,11 @@ fn commit_list(ui: &mut egui::Ui, s: &GitState, t: &Tone) {
     }
 }
 
+/// « Vérifier », the state row's blue action.
+fn check_link(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    super::projects::action_link_enabled(ui, crate::tr!("Vérifier", "Check"), enabled)
+}
+
 /// GitHub Actions for the current commit: one pill per branch or tag, colour by result;
 /// a click opens the run on GitHub.
 fn run_pills(ui: &mut egui::Ui, runs: &[crate::git::Run], t: &Tone) {
@@ -1807,5 +1814,53 @@ mod is_repo_tests {
         let _ = std::fs::remove_dir_all(&dir);
         // No folder: no repository, without asking.
         assert_eq!(v.is_repo("  ", &ctx), Some(false));
+    }
+}
+
+#[cfg(test)]
+mod state_row_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// The state row as `main` draws it, in a column `col` points wide.
+    fn row(ui: &mut egui::Ui, col: f32, t: &Tone) {
+        ui.allocate_ui(egui::vec2(col, 200.0), |ui| {
+            ui.set_width(col);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.label(small("Tout est enregistré", GREEN));
+                ui.label(small("↑ 3 à envoyer", BLUE));
+                ui.label(small("28 commits depuis v0.9.1", t.tertiary));
+                check_link(ui, true);
+                super::super::projects::quiet_link_flush(ui, "Ouvrir sur GitHub", t);
+            });
+        });
+    }
+
+    #[test]
+    fn the_check_link_stays_whole_in_its_column() {
+        for col in [200.0, 260.0, 330.0, 400.0] {
+            let t = super::super::tone(false);
+            let mut h = Harness::builder().with_size([500.0, 200.0]).build_ui(move |ui| {
+                let ready = egui::Id::unique("fonts-ready");
+                if ui.data(|d| d.get_temp::<bool>(ready).is_none()) {
+                    super::super::setup_fonts(ui.ctx());
+                    ui.data_mut(|d| d.insert_temp(ready, true));
+                    return;
+                }
+                row(ui, col, &t);
+            });
+            h.run();
+            let c = h.get_by_label("Vérifier").rect();
+            assert!(c.right() <= col + 1.0, "col {col}: Vérifier ends at {}", c.right());
+            let saved = h.get_by_label("Tout est enregistré").rect();
+            let gh = h.get_by_label("Ouvrir sur GitHub").rect();
+            // On its own line, the link starts where the text above does.
+            if gh.top() >= c.bottom() {
+                assert!((gh.left() - saved.left()).abs() < 1.0, "col {col}: {gh:?} vs {saved:?}");
+            }
+        }
     }
 }
