@@ -1102,8 +1102,16 @@ impl NotesApp {
         let want = draft_ceiling(&d, self.running_ceiling_beside(d.agent, id));
         let ceiling = ceiling_choice(want, five, self.ws.settings.orch.default_limit, global);
         let endless = if d.endless { Some(d.end.clone()) } else { None };
+        let l = Launch {
+            mission: &d.mission,
+            commits: d.commits,
+            endless,
+            step,
+            person_ships,
+            ..Launch::new(id, d.agent, ceiling)
+        };
         Some(
-            match self.launch_run(ctx, id, &d.mission, ceiling, d.commits, endless, d.agent, false, "", step, person_ships) {
+            match self.launch_run(ctx, l) {
                 Ok(()) => super::notices::Notice::Ack(match &why {
                     Some(w) => crate::trf!(
                         "Session autonome lancée sur {title} · IA choisie : {w}.",

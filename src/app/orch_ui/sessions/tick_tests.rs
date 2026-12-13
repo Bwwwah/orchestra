@@ -19,7 +19,7 @@ fn workspace() -> (crate::model::Workspace, String) {
 }
 
 /// A session on `project` whose turn just ended on the answer `text`.
-fn session(project: &str, text: &str) -> LiveRun {
+pub(super) fn session(project: &str, text: &str) -> LiveRun {
     let mut reader = auto::Reader::on(None);
     reader.turn_over = true;
     reader.last_text = text.into();
