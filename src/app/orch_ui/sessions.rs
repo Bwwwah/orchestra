@@ -3,6 +3,10 @@
 
 use super::*;
 
+// Unix: their terminal runs `cat`.
+#[cfg(all(test, unix))]
+mod tick_tests;
+
 impl NotesApp {
     /// The Orchestration page, with the terminal of the running session `run` open.
     pub(in crate::app) fn watch_run(&mut self, run: String) {
@@ -48,7 +52,10 @@ impl NotesApp {
     pub(super) fn cve_watch_tick(&mut self, ctx: &egui::Context) {
         let key = egui::Id::unique("cve-watch-tick");
         let t = ctx.input(|i| i.time);
-        if ctx.data(|d| d.get_temp::<f64>(key)).is_some_and(|at| t - at < 30.0) {
+        if ctx
+            .data(|d| d.get_temp::<f64>(key))
+            .is_some_and(|at| t - at < 30.0)
+        {
             return;
         }
         ctx.data_mut(|d| d.insert_temp(key, t));
@@ -60,7 +67,9 @@ impl NotesApp {
         let busy: Vec<String> = self.orch.runs.iter().map(|r| r.project.clone()).collect();
         let mut fix: Option<super::watch::FixRequest> = None;
         for page in self.ws.pages.iter_mut().filter(|p| !p.trashed) {
-            let Some(pr) = page.project.as_mut() else { continue };
+            let Some(pr) = page.project.as_mut() else {
+                continue;
+            };
             let folder = pr.folder.trim().to_string();
             // The watch and its fix sessions stop with their modules, as their switch is
             // hidden with them.
@@ -84,7 +93,10 @@ impl NotesApp {
                 let titles: Vec<String> = pr.steps.iter().map(|s| s.title.clone()).collect();
                 let new = super::watch::untreated(urgent, &titles);
                 if !new.is_empty() && fix.is_none() {
-                    fix = Some(super::watch::FixRequest { project: page.id.clone(), findings: new });
+                    fix = Some(super::watch::FixRequest {
+                        project: page.id.clone(),
+                        findings: new,
+                    });
                 }
                 continue;
             }
@@ -107,7 +119,11 @@ impl NotesApp {
         let Some(req) = super::watch::take_fix_request(ctx) else {
             return;
         };
-        let Some(pr) = self.ws.page_mut(&req.project).and_then(|p| p.project.as_mut()) else {
+        let Some(pr) = self
+            .ws
+            .page_mut(&req.project)
+            .and_then(|p| p.project.as_mut())
+        else {
             return;
         };
         for s in super::watch::fix_steps(&req.findings) {
@@ -359,14 +375,12 @@ impl NotesApp {
         let steps_at_turn: Vec<String> = steps_at_start.iter().map(|(id, _)| id.clone()).collect();
         let code = crate::project::code_kind(&folder, pr.code);
         // Estimated before anything starts, from the step the AI will take first.
-        let difficulty = crate::catalog::estimate_session(
-            &aim,
-            mission,
-            fix,
-            &me,
-            crate::model::now_ms(),
-        )
-        .with_saving(pr.launch.as_ref().map(|l| l.saving).unwrap_or_default(), fix);
+        let difficulty =
+            crate::catalog::estimate_session(&aim, mission, fix, &me, crate::model::now_ms())
+                .with_saving(
+                    pr.launch.as_ref().map(|l| l.saving).unwrap_or_default(),
+                    fix,
+                );
         // A restart keeps the model first chosen (Vibe: only while its list still has it).
         // Else the one the person imposed for the step taken first, or for the project. Else
         // the cheapest able to do the step, among the models of the AI chosen in the card,
@@ -374,12 +388,7 @@ impl NotesApp {
         // default.
         let model = crate::catalog::still_offered(agent, model);
         let imposed = if model.trim().is_empty() {
-            crate::catalog::imposed(
-                &aim,
-                agent,
-                &me,
-                crate::model::now_ms(),
-            )
+            crate::catalog::imposed(&aim, agent, &me, crate::model::now_ms())
         } else {
             None
         };
@@ -438,7 +447,16 @@ impl NotesApp {
         let model = if space_ai.is_some() { "" } else { model };
         // In a project in auto mode, Claude Code decides by itself what it runs.
         let mode = pr.session_mode();
-        let mut cmd = agent.command_mode(cwd, commits, &o.extra_tools, model, saving, mode, &craft, &off);
+        let mut cmd = agent.command_mode(
+            cwd,
+            commits,
+            &o.extra_tools,
+            model,
+            saving,
+            mode,
+            &craft,
+            &off,
+        );
         if let Some(run) = &space_ai
             && !run.args.is_empty()
             && let Some(rest) = cmd.strip_prefix("codex ")
@@ -496,8 +514,9 @@ impl NotesApp {
             None => kept_mission.clone(),
         };
         // A problem found in the project is only a warning: the session goes on.
-        let scan_warning =
-            crate::preflight::warning(&crate::preflight::scan(std::path::Path::new(&copy.worktree)));
+        let scan_warning = crate::preflight::warning(&crate::preflight::scan(
+            std::path::Path::new(&copy.worktree),
+        ));
         let craft_proposal = crate::catalog::craft_module_proposal(pr);
         let first_prompt = auto::mission_prompt(
             &self
@@ -632,10 +651,22 @@ impl NotesApp {
             switch_model: None,
         });
         if let Some(text) = scan_warning {
-            self.ws.notify("info", project, "Sécurité : à vérifier avant la session", &text, None);
+            self.ws.notify(
+                "info",
+                project,
+                "Sécurité : à vérifier avant la session",
+                &text,
+                None,
+            );
         }
         if let Some(text) = craft_proposal {
-            self.ws.notify("info", project, "Apps Craft : activer le module ?", &text, None);
+            self.ws.notify(
+                "info",
+                project,
+                "Apps Craft : activer le module ?",
+                &text,
+                None,
+            );
         }
         // The step a replaced restart was waiting on is released.
         for left in replaced {
@@ -653,8 +684,6 @@ impl NotesApp {
         Ok(())
     }
 
-    /// Once per frame: move every session along, follow the use of the subscription,
-    /// write the day's report when it is time.
     /// Closing the window while autonomous sessions run only puts it in the Dock: Orchestra
     /// goes on driving them. Closing it again within a minute quits for real.
     pub(super) fn keep_running_on_close(&mut self, ctx: &egui::Context) {
@@ -696,42 +725,14 @@ impl NotesApp {
         ));
     }
 
+    /// Once per frame: move every session along, follow the use of the subscription,
+    /// write the day's report when it is time.
     /// `window`: called from a frame of the window; else from the conductor, while the
     /// window isn't drawn (its input is then from the last frame: closing isn't read).
     pub(in crate::app) fn orch_tick(&mut self, ctx: &egui::Context, window: bool) {
         if !self.orch.started {
             self.orch.started = true;
-            // Sessions that were running when Orchestra closed.
-            let mut cut = vec![];
-            for r in self.ws.runs.iter_mut().filter(|r| r.outcome.is_empty()) {
-                r.outcome = crate::tr!(
-                    "interrompue (Orchestra fermé)",
-                    "interrupted (Orchestra closed)"
-                )
-                .into();
-                r.ended = r.ended.max(r.started);
-                cut.push(r.clone());
-            }
-            for r in cut {
-                self.end_run_step(&r, &StepIssue::Interrupted);
-            }
-            // The history only grows: the oldest sessions nothing needs any more go, and
-            // their Craft previews with them.
-            let before: Vec<String> = self.ws.runs.iter().map(|r| r.id.clone()).collect();
-            if auto::trim_runs(&mut self.ws.runs, auto::KEEP_RUNS, |w| {
-                std::path::Path::new(w).exists()
-            }) > 0
-            {
-                self.dirty_since.get_or_insert_with(Instant::now);
-                for id in before.iter().filter(|id| !self.ws.runs.iter().any(|r| r.id == **id)) {
-                    if let Some(dir) = crate::previews::dir(id) {
-                        let _ = std::fs::remove_dir_all(dir);
-                    }
-                }
-            }
-            // Copies no session needs any more (merged, discarded, or forgotten): removed
-            // if they hold nothing uncommitted, their branches kept.
-            auto::clean_copies_later(auto::stale_copies(&self.ws.runs));
+            self.first_tick();
         }
         self.usage_tick();
         self.copy_jobs_tick();
@@ -740,8 +741,70 @@ impl NotesApp {
         if window {
             self.keep_running_on_close(ctx);
         }
-        // Developer aid: ORCHESTRA_AUTO_RUN=<project id> starts a session once Claude Code is
-        // seen, once per launch of Orchestra.
+        self.auto_run(ctx);
+        self.cve_watch_tick(ctx);
+        self.cve_fix_tick(ctx);
+        self.calib_tick(ctx);
+        let (paused, finished) = self.move_runs(ctx);
+        self.notify_paused(paused);
+        // Finished sessions: report, inbox, then close the terminal.
+        for (i, why, summary) in finished.into_iter().rev() {
+            if matches!(self.orch.runs[i].phase, Phase::Closing(_)) {
+                self.orch.runs.remove(i);
+                continue;
+            }
+            self.finish_run(i, &why, &summary);
+        }
+        self.merge_to_main(ctx);
+        self.mark_busy_copies();
+        if !self.orch.runs.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        self.daily_tick();
+    }
+
+    /// Once per launch of Orchestra: what the last one left (sessions cut short, history
+    /// too long, copies of no use).
+    fn first_tick(&mut self) {
+        // Sessions that were running when Orchestra closed.
+        let mut cut = vec![];
+        for r in self.ws.runs.iter_mut().filter(|r| r.outcome.is_empty()) {
+            r.outcome = crate::tr!(
+                "interrompue (Orchestra fermé)",
+                "interrupted (Orchestra closed)"
+            )
+            .into();
+            r.ended = r.ended.max(r.started);
+            cut.push(r.clone());
+        }
+        for r in cut {
+            self.end_run_step(&r, &StepIssue::Interrupted);
+        }
+        // The history only grows: the oldest sessions nothing needs any more go, and
+        // their Craft previews with them.
+        let before: Vec<String> = self.ws.runs.iter().map(|r| r.id.clone()).collect();
+        if auto::trim_runs(&mut self.ws.runs, auto::KEEP_RUNS, |w| {
+            std::path::Path::new(w).exists()
+        }) > 0
+        {
+            self.dirty_since.get_or_insert_with(Instant::now);
+            for id in before
+                .iter()
+                .filter(|id| !self.ws.runs.iter().any(|r| r.id == **id))
+            {
+                if let Some(dir) = crate::previews::dir(id) {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+        // Copies no session needs any more (merged, discarded, or forgotten): removed
+        // if they hold nothing uncommitted, their branches kept.
+        auto::clean_copies_later(auto::stale_copies(&self.ws.runs));
+    }
+
+    /// Developer aid: ORCHESTRA_AUTO_RUN=<project id> starts a session once Claude Code is
+    /// seen, once per launch of Orchestra.
+    fn auto_run(&mut self, ctx: &egui::Context) {
         static AUTO_RUN_DONE: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
         if let Ok(pid) = std::env::var("ORCHESTRA_AUTO_RUN")
@@ -753,513 +816,61 @@ impl NotesApp {
             let o = &self.ws.settings.orch;
             let five = self.project_figures(Agent::ClaudeCode, &pid).five;
             let l = ceiling_choice(None, five, o.default_limit, o.five_limit(Agent::ClaudeCode));
-            if let Err(e) = self.launch_run(ctx, &pid, "", l, true, None, Agent::ClaudeCode, false, "", None, false) {
+            if let Err(e) = self.launch_run(
+                ctx,
+                &pid,
+                "",
+                l,
+                true,
+                None,
+                Agent::ClaudeCode,
+                false,
+                "",
+                None,
+                false,
+            ) {
                 eprintln!("auto-run : {e}");
             }
         }
-        self.cve_watch_tick(ctx);
-        self.cve_fix_tick(ctx);
-        self.calib_tick(ctx);
+    }
+
+    /// Move every running session along (`Tick::advance`): those that paused and those that
+    /// ended during this frame.
+    fn move_runs(&mut self, ctx: &egui::Context) -> (Vec<Paused>, Vec<Finished>) {
         let now = Instant::now();
         let limits = self.ws.settings.orch.clone();
-        let pause = self.ws.settings.orch.pause_for_answer;
-        let mut paused: Vec<(String, String, Wait)> = vec![];
-        let mut finished: Vec<(usize, String, String)> = vec![];
         let figures = self.figures_by_meter();
+        let mut tick = Tick {
+            ws: &mut self.ws,
+            dirty_since: &mut self.dirty_since,
+            ctx,
+            now,
+            pause: limits.pause_for_answer,
+            paused: vec![],
+            finished: vec![],
+        };
         for (i, r) in self.orch.runs.iter_mut().enumerate() {
-            // The limits of this session's own AI, on its own subscription.
-            let global = limits.five_limit(r.agent);
-            let week_limit = limits.week_limit_of(r.agent);
-            // The subscription this session works on; none read (an agent that tells
-            // nothing): no figures, and the session stops as unmeasured.
-            let fig = figures.get(&r.meter()).copied().unwrap_or_default();
-            // How the screen moves (idle = nothing drawn for a while).
             let screen = r.term.text();
             let h = hash(&screen);
             if h != r.screen_hash {
                 r.screen_hash = h;
                 r.screen_changed = now;
             }
-            let idle = r.screen_changed.elapsed();
-            if r.term.exited() && !matches!(r.phase, Phase::Closing(_)) {
-                finished.push((
-                    i,
-                    r.stop.clone().unwrap_or_else(|| {
-                        crate::trf!("{} s'est arrêté", "{} stopped", r.agent.label())
-                    }),
-                    String::new(),
-                ));
-                continue;
-            }
-            r.reader
-                .poll(r.agent, std::path::Path::new(&r.worktree), r.since);
-            if r.agent.headless() && note_model_swap(&mut self.ws.runs, &r.id, &r.reader.model_swap) {
-                self.dirty_since.get_or_insert_with(Instant::now);
-            }
-            if !r.reader.previews.is_empty()
-                && let Some(dir) = crate::previews::dir(&r.id)
-            {
-                for image in std::mem::take(&mut r.reader.previews) {
-                    // A preview that can't be written is only missing from the card.
-                    let _ = crate::previews::save(&dir, &image);
-                }
-            }
-            match r.phase {
-                Phase::Starting(t0) => {
-                    if t0.elapsed() > Duration::from_secs(90) {
-                        finished.push((
-                            i,
-                            crate::tr!("Claude Code n'a pas démarré", "Claude Code didn't start")
-                                .into(),
-                            String::new(),
-                        ));
-                    } else if t0.elapsed() > Duration::from_secs(3)
-                        && idle > Duration::from_millis(2500)
-                    {
-                        // A headless agent's loop asks nothing: its screen is never a question.
-                        let seen = if r.agent.headless() {
-                            Screen::Other
-                        } else {
-                            auto::read_screen(&screen)
-                        };
-                        match seen {
-                            Screen::Trust if auto::folder_trusted(&r.root) => {
-                                // The person already trusts this repository in Claude Code;
-                                // the copy is the same repository, in a new folder.
-                                r.term.write(b"\r");
-                                r.screen_changed = now;
-                            }
-                            Screen::Trust if pause => {
-                                // The person decides, in the terminal.
-                                r.pause(Wait::Trust);
-                                paused.push((r.project.clone(), r.title.clone(), Wait::Trust));
-                            }
-                            Screen::Trust => {
-                                // Never accept for them: it would turn on the repository's
-                                // hooks, MCP servers and settings.
-                                r.term.write(b"\x1b");
-                                finished.push((i, crate::trf!(
-                                    "Claude Code demande si le dossier est sûr ; ouvrez-le une fois dans « {} » et acceptez, puis relancez",
-                                    "Claude Code asks whether the folder is safe; open it once in « {} » and accept, then start again",
-                                    r.root
-                                ), String::new()));
-                            }
-                            // The model of this step first, then its prompt once the agent
-                            // is ready again.
-                            _ if r.switch_model.is_some() => {
-                                let m = r.switch_model.take().unwrap_or_default();
-                                r.term.paste(&format!("/model {m}"));
-                                r.term.write(b"\r");
-                                r.phase = Phase::Starting(now);
-                                r.screen_changed = now;
-                            }
-                            _ => {
-                                if let Some(text) = r.next.take() {
-                                    r.send(&text);
-                                    r.phase = Phase::Typed(now);
-                                }
-                            }
-                        }
-                    }
-                }
-                Phase::Typed(t) => {
-                    if t.elapsed() > Duration::from_millis(500) {
-                        if !r.agent.headless() {
-                            r.term.write(b"\r");
-                        }
-                        r.reader.turn_over = false;
-                        r.nudged = false;
-                        r.week_at_turn = fig.week;
-                        r.phase = if r.summarizing {
-                            Phase::Summary(now)
-                        } else {
-                            Phase::Working(now)
-                        };
-                        // After a silence, the card goes on saying it until the turn ends.
-                        if std::mem::take(&mut r.silent).is_empty() {
-                            r.last_line = if r.summarizing {
-                                crate::tr!("Rédige son compte rendu…", "Writing its summary…")
-                                    .into()
-                            } else {
-                                turn_running(r.turns)
-                            };
-                        }
-                    }
-                }
-                Phase::Denied(t) => {
-                    if t.elapsed() > Duration::from_millis(1500) {
-                        r.send(if r.silent.is_empty() {
-                            auto::denied_prompt()
-                        } else {
-                            auto::silent_prompt()
-                        });
-                        r.phase = Phase::Typed(now);
-                    }
-                }
-                Phase::Working(t) | Phase::Summary(t) => {
-                    let summary = matches!(r.phase, Phase::Summary(_));
-                    // While Claude Code works, its spinner redraws the screen every second: a
-                    // screen still for minutes, with nothing written to the session either, is
-                    // a question we didn't recognise. Answer it like a permission.
-                    // Claude Code's own limit is reached: no turn goes through until it resets.
-                    // Said in the session file, or only on the screen (still for a while, so
-                    // the AI isn't at work, and the message in its last lines).
-                    let on_screen = (idle > Duration::from_secs(30) && !r.reader.turn_over)
-                        .then(|| last_lines(&screen, 12))
-                        .filter(|tail| auto::is_limit_message(tail));
-                    if let Some(msg) = r.reader.limit_hit.clone().or(on_screen) {
-                        let now_ms = crate::model::wall_ms();
-                        let reset = auto::limit_reset(&msg, now_ms)
-                            .or(if fig.week.is_some_and(|w| w >= 99.0) {
-                                fig.week_reset
-                            } else {
-                                fig.five_reset
-                            })
-                            .filter(|&t| t > now_ms)
-                            // Unknown: try again in an hour; still limited, it stops again.
-                            .unwrap_or(now_ms + 3_600_000);
-                        r.quota_reset = Some(reset);
-                        let why = Stop::SubscriptionLimit.text();
-                        r.stop = Some(why.clone());
-                        // No summary: Claude Code would refuse it too.
-                        finished.push((i, why, String::new()));
-                        continue;
-                    }
-                    let frozen = idle > Duration::from_secs(180)
-                        && !r.reader.turn_over
-                        && r.reader
-                            .last_growth
-                            .is_none_or(|g| g.elapsed() > Duration::from_secs(180));
-                    // A headless agent refuses by itself what needs an approval, and its screen
-                    // stays still while it works (its answer is shown at the end of the run).
-                    let asks = auto::read_screen(&screen) == Screen::Permission;
-                    if !r.agent.headless()
-                        && ((asks && idle > Duration::from_millis(800)) || frozen)
-                    {
-                        // A still screen with no question we know: say the silence, not a
-                        // refusal.
-                        if !asks {
-                            r.silent = silent_note(&screen, &r.reader.last_text);
-                        }
-                        if pause {
-                            let why = if asks { Wait::Permission } else { Wait::Silent };
-                            r.pause(why);
-                            paused.push((r.project.clone(), r.title.clone(), why));
-                            continue;
-                        }
-                        r.term.write(b"\x1b");
-                        if asks {
-                            r.denials += 1;
-                            r.last_line = refused_line();
-                        } else {
-                            r.last_line = r.silent.clone();
-                        }
-                        r.phase = Phase::Denied(now);
-                        continue;
-                    }
-                    // The prompt didn't go: press Enter once more.
-                    if !r.nudged
-                        && !r.agent.headless()
-                        && t.elapsed() > Duration::from_secs(60)
-                        && r.reader
-                            .last_growth
-                            .is_none_or(|g| g.elapsed() > t.elapsed())
-                    {
-                        r.term.write(b"\r");
-                        r.nudged = true;
-                    }
-                    let quiet = r
-                        .reader
-                        .last_growth
-                        .is_some_and(|g| g.elapsed() > Duration::from_secs(2));
-                    let over = r.reader.turn_over && quiet && idle > Duration::from_millis(1500);
-                    // A headless run cuts itself at 25 min (`--time-limit`): Orchestra steps in
-                    // only past that, with Ctrl-C, should it not have stopped.
-                    let headless = r.agent.headless();
-                    let max_turn = if headless { 30 * 60 } else { 25 * 60 };
-                    let too_long =
-                        t.elapsed() > Duration::from_secs(if summary { 300 } else { max_turn });
-                    if over || too_long {
-                        if too_long {
-                            r.term.write(if headless { b"\x03" } else { b"\x1b" });
-                        }
-                        // The headless run failed without an answer (not signed in, Vibe
-                        // missing or broken…): the next prompts would fail the same way.
-                        if over
-                            && headless
-                            && r.reader.last_text.trim().is_empty()
-                            && let Some(code) = r.reader.exit_code.filter(|c| *c != 0 && *c != 3)
-                        {
-                            let why = crate::trf!(
-                                "{} s'est arrêté sans réponse (code {code}) ; voir son terminal",
-                                "{} stopped without an answer (code {code}); see its terminal",
-                                r.agent.label()
-                            );
-                            r.stop = Some(why.clone());
-                            finished.push((i, why, String::new()));
-                            continue;
-                        }
-                        if summary {
-                            let text = if over {
-                                r.reader.last_text.clone()
-                            } else {
-                                String::new()
-                            };
-                            let why = r
-                                .stop
-                                .clone()
-                                .unwrap_or_else(|| crate::tr!("terminée", "finished").into());
-                            finished.push((i, why, text));
-                            continue;
-                        }
-                        // A step finished: its checks first; the turn's end is dealt with
-                        // once they are over.
-                        if over && let Some(check) = start_check(&mut self.ws, r, ctx) {
-                            r.check = Some(check);
-                            r.phase = Phase::Verifying;
-                            self.dirty_since.get_or_insert_with(Instant::now);
-                            continue;
-                        }
-                        r.turns += 1;
-                        // What this turn took from the week (a reset in between counts for nothing).
-                        if let (Some(a), Some(b)) = (r.week_at_turn, fig.week)
-                            && b >= a
-                        {
-                            r.week_turn = r.week_turn.max(b - a);
-                        }
-                        if !r.person_ships {
-                            auto::push_copy_later(r.worktree.clone());
-                        }
-                        let mut sig = auto::signal(&r.reader.last_text);
-                        r.last_line = crate::richtext::one_line(
-                            &auto::strip_markers(&r.reader.last_text),
-                            140,
-                        );
-                        // Steps the person added during the turn: the AI hasn't seen them, so
-                        // its « nothing left » doesn't stop the session; it is sent on to them.
-                        let steps_now = self
-                            .ws
-                            .page(&r.project)
-                            .and_then(|p| p.project.as_ref())
-                            .map(|pr| pr.steps.clone())
-                            .unwrap_or_default();
-                        let fresh = fresh_steps(&r.steps_at_turn, &steps_now);
-                        if sig == Signal::Done && !fresh.is_empty() {
-                            sig = Signal::Continue;
-                        }
-                        // A failed check: what the AI said before it (done, blocked) no
-                        // longer holds; it gets the error first.
-                        if r.redo.is_some() {
-                            sig = Signal::Continue;
-                        }
-                        r.steps_at_turn = steps_now.iter().map(|s| s.id.clone()).collect();
-                        // What this turn used goes to the steps it worked on (calibration).
-                        r.note_use(&steps_now);
-                        // A step finished during this turn: the next starts a new conversation.
-                        let done_now = steps_since(&r.steps_at_start, &steps_now).done.len() as u32;
-                        let step_finished = done_now > r.steps_done;
-                        r.steps_done = done_now;
-                        let five = fig.five;
-                        // Started before the window's figure was known: its ceiling now.
-                        if r.ceiling.is_none() {
-                            r.ceiling = ceiling_from(five, r.pct, r.limit, global);
-                        }
-                        r.done_streak = if sig == Signal::Done {
-                            r.done_streak + 1
-                        } else {
-                            0
-                        };
-                        // Endless mode: its own end conditions replace [[FINI]] and the turn limit.
-                        let endless_end = r.endless.as_ref().and_then(|c| {
-                            let steps = self
-                                .ws
-                                .page(&r.project)
-                                .and_then(|p| p.project.as_ref())
-                                .map(|pr| pr.steps.clone())
-                                .unwrap_or_default();
-                            let p = steps_since(&r.steps_at_start, &steps);
-                            let steps_done = p.done.len() as u32;
-                            // Steps the AI added itself and hasn't done yet.
-                            let added_open = p.added_open;
-                            if auto::too_many_self_steps(added_open) {
-                                return Some(crate::trf!(
-                                    "l'IA a ajouté {added_open} étapes sans les faire",
-                                    "the AI added {added_open} steps without doing them"
-                                ));
-                            }
-                            c.reached(
-                                crate::model::wall_ms().saturating_sub(r.started_wall),
-                                steps_done,
-                                r.turns,
-                                r.done_streak,
-                            )
-                        });
-                        let stop = stop_reason(&TurnEnd {
-                            asked: r.stop.clone(),
-                            too_long,
-                            endless_end,
-                            signal: sig,
-                            blocked_why: if sig == Signal::Blocked {
-                                auto::block_reason(&r.reader.last_text)
-                            } else {
-                                String::new()
-                            },
-                            endless: r.endless.is_some(),
-                            pct: r.pct,
-                            limit: r.limit,
-                            ceiling: r.ceiling,
-                            five,
-                            global,
-                            week: fig.week,
-                            week_limit,
-                            week_turn: r.week_turn,
-                            // Its dollars are a measure of their own in API mode.
-                            measured: r.measured || r.budget_micro.is_some(),
-                            turns: r.turns,
-                            max_turns: r.max_turns,
-                            spent_micro: r.reader.cost_micro,
-                            budget_micro: r.budget_micro,
-                        });
-                        // Stopped by a quota: when it resets, to start again then.
-                        match stop.as_ref().map(Stop::quota) {
-                            Some(Quota::FiveHours) => r.quota_reset = fig.five_reset,
-                            Some(Quota::Week) => r.quota_reset = fig.week_reset,
-                            _ => {}
-                        }
-                        let reason = stop.map(|s| s.text());
-                        // A question to the person still unanswered: wait for it rather
-                        // than send the AI on.
-                        let asked = pause
-                            && reason.is_none()
-                            && crate::model::question_pending(
-                                &self.ws.inbox,
-                                &r.project,
-                                r.started_wall,
-                            );
-                        if asked {
-                            r.pause(Wait::Question);
-                            paused.push((r.project.clone(), r.title.clone(), Wait::Question));
-                            continue;
-                        }
-                        match reason {
-                            Some(why) => {
-                                r.stop = Some(why.clone());
-                                r.summarizing = true;
-                                r.redo = None;
-                                r.send(&auto::summary_prompt(&r.project, &why));
-                            }
-                            // In the same conversation, which knows the work to repair.
-                            None if r.redo.is_some() => {
-                                let redo = r.redo.take().unwrap_or_default();
-                                r.send(&format!("{}{redo}", new_steps_note(&fresh)));
-                            }
-                            None if step_finished => {
-                                // The next step's model, chosen again for it.
-                                let planning = r.endless.as_ref().is_some_and(|c| !c.when_done);
-                                let switch = match (
-                                    self.ws.page(&r.project).and_then(|p| p.project.as_ref()),
-                                    self.ws.runs.iter().find(|x| x.id == r.id),
-                                ) {
-                                    (Some(pr), Some(rec)) => crate::catalog::step_model(
-                                        pr,
-                                        r.agent,
-                                        &rec.mission,
-                                        pr.launch.as_ref().map(|l| l.saving).unwrap_or_default(),
-                                        planning,
-                                        &rec.model,
-                                        &[(r.agent, crate::catalog::available(r.agent))],
-                                        &crate::store::computer_id(),
-                                        crate::model::now_ms(),
-                                    ),
-                                    _ => None,
-                                };
-                                if let Some((model, why)) = switch
-                                    && let Some(rec) = self.ws.runs.iter_mut().find(|x| x.id == r.id)
-                                {
-                                    rec.model = model.clone();
-                                    rec.model_reason = why;
-                                    r.switch_model = Some(model);
-                                    self.dirty_since.get_or_insert_with(Instant::now);
-                                }
-                                r.new_conversation(
-                                    auto::fresh_conversation_note(false),
-                                    &new_steps_note(&fresh),
-                                    now,
-                                );
-                                continue;
-                            }
-                            None => {
-                                let next = if r.endless.is_some() {
-                                    auto::endless_prompt(
-                                        r.endless.as_ref().is_some_and(|c| !c.when_done),
-                                    )
-                                } else {
-                                    auto::continue_prompt()
-                                };
-                                r.send(&format!("{}{next}", new_steps_note(&fresh)));
-                            }
-                        }
-                        r.phase = Phase::Typed(now);
-                    }
-                }
-                // Paused: nothing moves until the person answers, then the AI goes on.
-                Phase::Waiting => {
-                    let left =
-                        crate::model::question_pending(&self.ws.inbox, &r.project, r.started_wall);
-                    if r.answered(&screen, idle, left) {
-                        r.resume();
-                    }
-                }
-                Phase::Verifying => {
-                    let Some(outcome) = r.check.as_ref().and_then(|c| c.job.poll()) else {
-                        if let Some(c) = r.check.as_mut()
-                            && c.job.queued() != c.queued
-                        {
-                            c.queued = !c.queued;
-                            r.last_line = checking_text(&c.labels, c.queued);
-                        }
-                        continue;
-                    };
-                    if let Some(CheckEnd { line, failed }) =
-                        end_check(&mut self.ws, r, Some(outcome))
-                    {
-                        if let Some(failed) = &failed {
-                            // The error goes back to the AI, unless it has had its tries:
-                            // the session then stops at this turn's end.
-                            if failed.tries >= crate::verify::TRIES {
-                                let why = checks_failed_text(&failed.failure.command);
-                                r.stop.get_or_insert(why);
-                            } else if !failed.steps.is_empty() {
-                                let ids: Vec<&str> =
-                                    failed.steps.iter().map(String::as_str).collect();
-                                r.redo = Some(auto::check_failed_prompt(&ids, &failed.failure));
-                            }
-                            self.ws.notify(
-                                "erreur",
-                                &r.project,
-                                &crate::trf!(
-                                    "Vérification en échec sur {}",
-                                    "Check failed on {}",
-                                    r.title
-                                ),
-                                &line,
-                                None,
-                            );
-                        }
-                        r.last_line = line;
-                    }
-                    self.dirty_since.get_or_insert_with(Instant::now);
-                    // Back to the end of the turn, with a fresh clock; nothing to type.
-                    r.phase = Phase::Working(now);
-                    r.nudged = true;
-                }
-                Phase::Closing(t) => {
-                    if t.elapsed() > Duration::from_secs(3) || r.term.exited() {
-                        finished.push((i, String::new(), String::new()));
-                    }
-                }
-            }
+            let seen = Seen {
+                i,
+                screen,
+                idle: r.screen_changed.elapsed(),
+                fig: figures.get(&r.meter()).copied().unwrap_or_default(),
+                global: limits.five_limit(r.agent),
+                week_limit: limits.week_limit_of(r.agent),
+            };
+            tick.advance(r, &seen);
         }
+        (tick.paused, tick.finished)
+    }
+
+    /// Tell the person, in the inbox, which sessions wait for them.
+    fn notify_paused(&mut self, paused: Vec<Paused>) {
         for (project, title, why) in paused {
             let silent = self
                 .orch
@@ -1277,22 +888,554 @@ impl NotesApp {
             );
             self.dirty_since.get_or_insert_with(Instant::now);
         }
-        // Finished sessions: report, inbox, then close the terminal.
-        for (i, why, summary) in finished.into_iter().rev() {
-            if matches!(self.orch.runs[i].phase, Phase::Closing(_)) {
-                self.orch.runs.remove(i);
-                continue;
-            }
-            self.finish_run(i, &why, &summary);
-        }
-        self.merge_to_main(ctx);
-        self.mark_busy_copies();
-        if !self.orch.runs.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(500));
-        }
-        self.daily_tick();
+    }
+}
+
+/// A session that just paused: its project, its title, what it waits for.
+type Paused = (String, String, Wait);
+
+/// A session that just ended: its place in `Orch::runs`, why, and its summary.
+type Finished = (usize, String, String);
+
+/// One frame of the sessions: what moving each of them along needs of the app, and what
+/// comes of it.
+struct Tick<'a> {
+    ws: &'a mut crate::model::Workspace,
+    dirty_since: &'a mut Option<Instant>,
+    ctx: &'a egui::Context,
+    now: Instant,
+    /// A question pauses the session until the person answers (a setting).
+    pause: bool,
+    paused: Vec<Paused>,
+    finished: Vec<Finished>,
+}
+
+/// What a frame sees of one session.
+struct Seen {
+    /// Its place in `Orch::runs`.
+    i: usize,
+    screen: String,
+    /// How long nothing has been drawn on the screen.
+    idle: Duration,
+    /// The subscription it works on; none read (an agent that tells nothing): no figures,
+    /// and the session stops as unmeasured.
+    fig: Figures,
+    /// The limits of its own AI, on its own subscription: 5 hours, and the week.
+    global: f32,
+    week_limit: f32,
+}
+
+impl Tick<'_> {
+    fn finish(&mut self, s: &Seen, why: String, summary: String) {
+        self.finished.push((s.i, why, summary));
     }
 
+    fn pause(&mut self, r: &mut LiveRun, why: Wait) {
+        r.pause(why);
+        self.paused.push((r.project.clone(), r.title.clone(), why));
+    }
+
+    /// The steps of the session's project, as they stand now.
+    fn steps(&self, r: &LiveRun) -> Vec<crate::project::Step> {
+        self.ws
+            .page(&r.project)
+            .and_then(|p| p.project.as_ref())
+            .map(|pr| pr.steps.clone())
+            .unwrap_or_default()
+    }
+
+    /// Move one session along, by the phase it is in.
+    fn advance(&mut self, r: &mut LiveRun, s: &Seen) {
+        if r.term.exited() && !matches!(r.phase, Phase::Closing(_)) {
+            let why = r
+                .stop
+                .clone()
+                .unwrap_or_else(|| crate::trf!("{} s'est arrêté", "{} stopped", r.agent.label()));
+            self.finish(s, why, String::new());
+            return;
+        }
+        r.reader
+            .poll(r.agent, std::path::Path::new(&r.worktree), r.since);
+        if r.agent.headless() && note_model_swap(&mut self.ws.runs, &r.id, &r.reader.model_swap) {
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+        if !r.reader.previews.is_empty()
+            && let Some(dir) = crate::previews::dir(&r.id)
+        {
+            for image in std::mem::take(&mut r.reader.previews) {
+                // A preview that can't be written is only missing from the card.
+                let _ = crate::previews::save(&dir, &image);
+            }
+        }
+        match r.phase {
+            Phase::Starting(t) => self.starting(r, s, t),
+            Phase::Typed(t) => self.typed(r, s, t),
+            Phase::Denied(t) => self.denied(r, t),
+            Phase::Working(t) | Phase::Summary(t) => self.running(r, s, t),
+            // Paused: nothing moves until the person answers, then the AI goes on.
+            Phase::Waiting => {
+                let left =
+                    crate::model::question_pending(&self.ws.inbox, &r.project, r.started_wall);
+                if r.answered(&s.screen, s.idle, left) {
+                    r.resume();
+                }
+            }
+            Phase::Verifying => self.verifying(r),
+            Phase::Closing(t) => {
+                if t.elapsed() > Duration::from_secs(3) || r.term.exited() {
+                    self.finish(s, String::new(), String::new());
+                }
+            }
+        }
+    }
+
+    /// The agent is starting: once its screen is still, its prompt is typed.
+    fn starting(&mut self, r: &mut LiveRun, s: &Seen, t: Instant) {
+        if t.elapsed() > Duration::from_secs(90) {
+            let why = crate::tr!("Claude Code n'a pas démarré", "Claude Code didn't start");
+            self.finish(s, why.into(), String::new());
+        } else if t.elapsed() > Duration::from_secs(3) && s.idle > Duration::from_millis(2500) {
+            // A headless agent's loop asks nothing: its screen is never a question.
+            let seen = if r.agent.headless() {
+                Screen::Other
+            } else {
+                auto::read_screen(&s.screen)
+            };
+            match seen {
+                Screen::Trust if auto::folder_trusted(&r.root) => {
+                    // The person already trusts this repository in Claude Code;
+                    // the copy is the same repository, in a new folder.
+                    r.term.write(b"\r");
+                    r.screen_changed = self.now;
+                }
+                // The person decides, in the terminal.
+                Screen::Trust if self.pause => self.pause(r, Wait::Trust),
+                Screen::Trust => {
+                    // Never accept for them: it would turn on the repository's
+                    // hooks, MCP servers and settings.
+                    r.term.write(b"\x1b");
+                    let why = crate::trf!(
+                        "Claude Code demande si le dossier est sûr ; ouvrez-le une fois dans « {} » et acceptez, puis relancez",
+                        "Claude Code asks whether the folder is safe; open it once in « {} » and accept, then start again",
+                        r.root
+                    );
+                    self.finish(s, why, String::new());
+                }
+                // The model of this step first, then its prompt once the agent
+                // is ready again.
+                _ if r.switch_model.is_some() => {
+                    let m = r.switch_model.take().unwrap_or_default();
+                    r.term.paste(&format!("/model {m}"));
+                    r.term.write(b"\r");
+                    r.phase = Phase::Starting(self.now);
+                    r.screen_changed = self.now;
+                }
+                _ => {
+                    if let Some(text) = r.next.take() {
+                        r.send(&text);
+                        r.phase = Phase::Typed(self.now);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A prompt was just typed: Enter, and the turn begins.
+    fn typed(&mut self, r: &mut LiveRun, s: &Seen, t: Instant) {
+        if t.elapsed() > Duration::from_millis(500) {
+            if !r.agent.headless() {
+                r.term.write(b"\r");
+            }
+            r.reader.turn_over = false;
+            r.nudged = false;
+            r.week_at_turn = s.fig.week;
+            r.phase = if r.summarizing {
+                Phase::Summary(self.now)
+            } else {
+                Phase::Working(self.now)
+            };
+            // After a silence, the card goes on saying it until the turn ends.
+            if std::mem::take(&mut r.silent).is_empty() {
+                r.last_line = if r.summarizing {
+                    crate::tr!("Rédige son compte rendu…", "Writing its summary…").into()
+                } else {
+                    turn_running(r.turns)
+                };
+            }
+        }
+    }
+
+    /// Esc was sent to a question: the note to the AI follows.
+    fn denied(&mut self, r: &mut LiveRun, t: Instant) {
+        if t.elapsed() > Duration::from_millis(1500) {
+            r.send(if r.silent.is_empty() {
+                auto::denied_prompt()
+            } else {
+                auto::silent_prompt()
+            });
+            r.phase = Phase::Typed(self.now);
+        }
+    }
+
+    /// A turn runs since `t` (the summary is one too): see what holds it up, or that it is over.
+    fn running(&mut self, r: &mut LiveRun, s: &Seen, t: Instant) {
+        if self.limit_reached(r, s) || self.held_up(r, s) {
+            return;
+        }
+        // The prompt didn't go: press Enter once more.
+        if !r.nudged
+            && !r.agent.headless()
+            && t.elapsed() > Duration::from_secs(60)
+            && r.reader
+                .last_growth
+                .is_none_or(|g| g.elapsed() > t.elapsed())
+        {
+            r.term.write(b"\r");
+            r.nudged = true;
+        }
+        let quiet = r
+            .reader
+            .last_growth
+            .is_some_and(|g| g.elapsed() > Duration::from_secs(2));
+        let over = r.reader.turn_over && quiet && s.idle > Duration::from_millis(1500);
+        // A headless run cuts itself at 25 min (`--time-limit`): Orchestra steps in
+        // only past that, with Ctrl-C, should it not have stopped.
+        let headless = r.agent.headless();
+        let summary = matches!(r.phase, Phase::Summary(_));
+        let max_turn = if headless { 30 * 60 } else { 25 * 60 };
+        let too_long = t.elapsed() > Duration::from_secs(if summary { 300 } else { max_turn });
+        if !over && !too_long {
+            return;
+        }
+        if too_long {
+            r.term.write(if headless { b"\x03" } else { b"\x1b" });
+        }
+        // The headless run failed without an answer (not signed in, Vibe
+        // missing or broken…): the next prompts would fail the same way.
+        if over
+            && headless
+            && r.reader.last_text.trim().is_empty()
+            && let Some(code) = r.reader.exit_code.filter(|c| *c != 0 && *c != 3)
+        {
+            let why = crate::trf!(
+                "{} s'est arrêté sans réponse (code {code}) ; voir son terminal",
+                "{} stopped without an answer (code {code}); see its terminal",
+                r.agent.label()
+            );
+            r.stop = Some(why.clone());
+            self.finish(s, why, String::new());
+            return;
+        }
+        if summary {
+            let text = if over {
+                r.reader.last_text.clone()
+            } else {
+                String::new()
+            };
+            let why = r
+                .stop
+                .clone()
+                .unwrap_or_else(|| crate::tr!("terminée", "finished").into());
+            self.finish(s, why, text);
+            return;
+        }
+        // A step finished: its checks first; the turn's end is dealt with
+        // once they are over.
+        if over && let Some(check) = start_check(self.ws, r, self.ctx) {
+            r.check = Some(check);
+            r.phase = Phase::Verifying;
+            self.dirty_since.get_or_insert_with(Instant::now);
+            return;
+        }
+        self.end_turn(r, s, too_long);
+    }
+
+    /// Claude Code's own limit is reached: no turn goes through until it resets, and the
+    /// session ends (true).
+    fn limit_reached(&mut self, r: &mut LiveRun, s: &Seen) -> bool {
+        // Said in the session file, or only on the screen (still for a while, so
+        // the AI isn't at work, and the message in its last lines).
+        let on_screen = (s.idle > Duration::from_secs(30) && !r.reader.turn_over)
+            .then(|| last_lines(&s.screen, 12))
+            .filter(|tail| auto::is_limit_message(tail));
+        let Some(msg) = r.reader.limit_hit.clone().or(on_screen) else {
+            return false;
+        };
+        let now_ms = crate::model::wall_ms();
+        let reset = auto::limit_reset(&msg, now_ms)
+            .or(if s.fig.week.is_some_and(|w| w >= 99.0) {
+                s.fig.week_reset
+            } else {
+                s.fig.five_reset
+            })
+            .filter(|&t| t > now_ms)
+            // Unknown: try again in an hour; still limited, it stops again.
+            .unwrap_or(now_ms + 3_600_000);
+        r.quota_reset = Some(reset);
+        let why = Stop::SubscriptionLimit.text();
+        r.stop = Some(why.clone());
+        // No summary: Claude Code would refuse it too.
+        self.finish(s, why, String::new());
+        true
+    }
+
+    /// The agent asks for a permission, or went silent: the session pauses, or the question
+    /// is refused (true).
+    fn held_up(&mut self, r: &mut LiveRun, s: &Seen) -> bool {
+        // While Claude Code works, its spinner redraws the screen every second: a
+        // screen still for minutes, with nothing written to the session either, is
+        // a question we didn't recognise. Answer it like a permission.
+        let frozen = s.idle > Duration::from_secs(180)
+            && !r.reader.turn_over
+            && r.reader
+                .last_growth
+                .is_none_or(|g| g.elapsed() > Duration::from_secs(180));
+        // A headless agent refuses by itself what needs an approval, and its screen
+        // stays still while it works (its answer is shown at the end of the run).
+        let asks = auto::read_screen(&s.screen) == Screen::Permission;
+        if r.agent.headless() || !((asks && s.idle > Duration::from_millis(800)) || frozen) {
+            return false;
+        }
+        // A still screen with no question we know: say the silence, not a
+        // refusal.
+        if !asks {
+            r.silent = silent_note(&s.screen, &r.reader.last_text);
+        }
+        if self.pause {
+            self.pause(r, if asks { Wait::Permission } else { Wait::Silent });
+            return true;
+        }
+        r.term.write(b"\x1b");
+        if asks {
+            r.denials += 1;
+            r.last_line = refused_line();
+        } else {
+            r.last_line = r.silent.clone();
+        }
+        r.phase = Phase::Denied(self.now);
+        true
+    }
+
+    /// A turn is over: count it, then stop the session, pause it or send the AI on.
+    fn end_turn(&mut self, r: &mut LiveRun, s: &Seen, too_long: bool) {
+        r.turns += 1;
+        // What this turn took from the week (a reset in between counts for nothing).
+        if let (Some(a), Some(b)) = (r.week_at_turn, s.fig.week)
+            && b >= a
+        {
+            r.week_turn = r.week_turn.max(b - a);
+        }
+        if !r.person_ships {
+            auto::push_copy_later(r.worktree.clone());
+        }
+        let mut sig = auto::signal(&r.reader.last_text);
+        r.last_line = crate::richtext::one_line(&auto::strip_markers(&r.reader.last_text), 140);
+        // Steps the person added during the turn: the AI hasn't seen them, so
+        // its « nothing left » doesn't stop the session; it is sent on to them.
+        let steps_now = self.steps(r);
+        let fresh = fresh_steps(&r.steps_at_turn, &steps_now);
+        if sig == Signal::Done && !fresh.is_empty() {
+            sig = Signal::Continue;
+        }
+        // A failed check: what the AI said before it (done, blocked) no
+        // longer holds; it gets the error first.
+        if r.redo.is_some() {
+            sig = Signal::Continue;
+        }
+        r.steps_at_turn = steps_now.iter().map(|s| s.id.clone()).collect();
+        // What this turn used goes to the steps it worked on (calibration).
+        r.note_use(&steps_now);
+        // A step finished during this turn: the next starts a new conversation.
+        let done_now = steps_since(&r.steps_at_start, &steps_now).done.len() as u32;
+        let step_finished = done_now > r.steps_done;
+        r.steps_done = done_now;
+        // Started before the window's figure was known: its ceiling now.
+        if r.ceiling.is_none() {
+            r.ceiling = ceiling_from(s.fig.five, r.pct, r.limit, s.global);
+        }
+        r.done_streak = if sig == Signal::Done {
+            r.done_streak + 1
+        } else {
+            0
+        };
+        let stop = stop_reason(&TurnEnd {
+            asked: r.stop.clone(),
+            too_long,
+            endless_end: self.endless_end(r),
+            signal: sig,
+            blocked_why: if sig == Signal::Blocked {
+                auto::block_reason(&r.reader.last_text)
+            } else {
+                String::new()
+            },
+            endless: r.endless.is_some(),
+            pct: r.pct,
+            limit: r.limit,
+            ceiling: r.ceiling,
+            five: s.fig.five,
+            global: s.global,
+            week: s.fig.week,
+            week_limit: s.week_limit,
+            week_turn: r.week_turn,
+            // Its dollars are a measure of their own in API mode.
+            measured: r.measured || r.budget_micro.is_some(),
+            turns: r.turns,
+            max_turns: r.max_turns,
+            spent_micro: r.reader.cost_micro,
+            budget_micro: r.budget_micro,
+        });
+        // Stopped by a quota: when it resets, to start again then.
+        match stop.as_ref().map(Stop::quota) {
+            Some(Quota::FiveHours) => r.quota_reset = s.fig.five_reset,
+            Some(Quota::Week) => r.quota_reset = s.fig.week_reset,
+            _ => {}
+        }
+        let reason = stop.map(|s| s.text());
+        // A question to the person still unanswered: wait for it rather
+        // than send the AI on.
+        let asked = self.pause
+            && reason.is_none()
+            && crate::model::question_pending(&self.ws.inbox, &r.project, r.started_wall);
+        if asked {
+            self.pause(r, Wait::Question);
+            return;
+        }
+        self.next_prompt(r, reason, step_finished, &new_steps_note(&fresh));
+    }
+
+    /// Endless mode: its own end conditions replace [[FINI]] and the turn limit.
+    fn endless_end(&self, r: &LiveRun) -> Option<String> {
+        let c = r.endless.as_ref()?;
+        let p = steps_since(&r.steps_at_start, &self.steps(r));
+        // Steps the AI added itself and hasn't done yet.
+        let added_open = p.added_open;
+        if auto::too_many_self_steps(added_open) {
+            return Some(crate::trf!(
+                "l'IA a ajouté {added_open} étapes sans les faire",
+                "the AI added {added_open} steps without doing them"
+            ));
+        }
+        c.reached(
+            crate::model::wall_ms().saturating_sub(r.started_wall),
+            p.done.len() as u32,
+            r.turns,
+            r.done_streak,
+        )
+    }
+
+    /// What the AI is told after a turn: to write its summary (`reason`: the session stops),
+    /// to repair what failed its checks, to take the next step in a new conversation
+    /// (`step_finished`), or to go on. `note`: the steps the person just added.
+    fn next_prompt(
+        &mut self,
+        r: &mut LiveRun,
+        reason: Option<String>,
+        step_finished: bool,
+        note: &str,
+    ) {
+        match reason {
+            Some(why) => {
+                r.stop = Some(why.clone());
+                r.summarizing = true;
+                r.redo = None;
+                r.send(&auto::summary_prompt(&r.project, &why));
+            }
+            // In the same conversation, which knows the work to repair.
+            None if r.redo.is_some() => {
+                let redo = r.redo.take().unwrap_or_default();
+                r.send(&format!("{note}{redo}"));
+            }
+            None if step_finished => {
+                self.choose_model(r);
+                r.new_conversation(auto::fresh_conversation_note(false), note, self.now);
+                return;
+            }
+            None => {
+                let next = if r.endless.is_some() {
+                    auto::endless_prompt(r.endless.as_ref().is_some_and(|c| !c.when_done))
+                } else {
+                    auto::continue_prompt()
+                };
+                r.send(&format!("{note}{next}"));
+            }
+        }
+        r.phase = Phase::Typed(self.now);
+    }
+
+    /// The next step's model, chosen again for it.
+    fn choose_model(&mut self, r: &mut LiveRun) {
+        let planning = r.endless.as_ref().is_some_and(|c| !c.when_done);
+        let switch = match (
+            self.ws.page(&r.project).and_then(|p| p.project.as_ref()),
+            self.ws.runs.iter().find(|x| x.id == r.id),
+        ) {
+            (Some(pr), Some(rec)) => crate::catalog::step_model(
+                pr,
+                r.agent,
+                &rec.mission,
+                pr.launch.as_ref().map(|l| l.saving).unwrap_or_default(),
+                planning,
+                &rec.model,
+                &[(r.agent, crate::catalog::available(r.agent))],
+                &crate::store::computer_id(),
+                crate::model::now_ms(),
+            ),
+            _ => None,
+        };
+        if let Some((model, why)) = switch
+            && let Some(rec) = self.ws.runs.iter_mut().find(|x| x.id == r.id)
+        {
+            rec.model = model.clone();
+            rec.model_reason = why;
+            r.switch_model = Some(model);
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// The checks of a finished step run: once over, back to the end of the turn.
+    fn verifying(&mut self, r: &mut LiveRun) {
+        let Some(outcome) = r.check.as_ref().and_then(|c| c.job.poll()) else {
+            if let Some(c) = r.check.as_mut()
+                && c.job.queued() != c.queued
+            {
+                c.queued = !c.queued;
+                r.last_line = checking_text(&c.labels, c.queued);
+            }
+            return;
+        };
+        if let Some(CheckEnd { line, failed }) = end_check(self.ws, r, Some(outcome)) {
+            if let Some(failed) = &failed {
+                // The error goes back to the AI, unless it has had its tries:
+                // the session then stops at this turn's end.
+                if failed.tries >= crate::verify::TRIES {
+                    let why = checks_failed_text(&failed.failure.command);
+                    r.stop.get_or_insert(why);
+                } else if !failed.steps.is_empty() {
+                    let ids: Vec<&str> = failed.steps.iter().map(String::as_str).collect();
+                    r.redo = Some(auto::check_failed_prompt(&ids, &failed.failure));
+                }
+                self.ws.notify(
+                    "erreur",
+                    &r.project,
+                    &crate::trf!(
+                        "Vérification en échec sur {}",
+                        "Check failed on {}",
+                        r.title
+                    ),
+                    &line,
+                    None,
+                );
+            }
+            r.last_line = line;
+        }
+        self.dirty_since.get_or_insert_with(Instant::now);
+        // Back to the end of the turn, with a fresh clock; nothing to type.
+        r.phase = Phase::Working(self.now);
+        r.nudged = true;
+    }
+}
+
+impl NotesApp {
     /// Sessions stopped by a quota start again by themselves once it has reset.
     pub(super) fn resume_tick(&mut self, ctx: &egui::Context) {
         if self
@@ -1325,12 +1468,28 @@ impl NotesApp {
             let ceiling = if rec.ceiling > 0.0 {
                 rec.ceiling
             } else {
-                let share = if rec.limit > 0.0 { rec.limit } else { o.default_limit };
+                let share = if rec.limit > 0.0 {
+                    rec.limit
+                } else {
+                    o.default_limit
+                };
                 ceiling_choice(None, five, share, o.five_limit(agent))
             };
             let step = Some(rec.step.as_str()).filter(|s| !s.is_empty());
             let started = resumes_on_its_account(&rec).and_then(|()| {
-                self.launch_run(ctx, &rec.project, &rec.mission, ceiling, rec.commits_allowed, rec.endless.clone(), agent, rec.branch.contains("/auto-fix-"), &rec.model, step, rec.person_ships)
+                self.launch_run(
+                    ctx,
+                    &rec.project,
+                    &rec.mission,
+                    ceiling,
+                    rec.commits_allowed,
+                    rec.endless.clone(),
+                    agent,
+                    rec.branch.contains("/auto-fix-"),
+                    &rec.model,
+                    step,
+                    rec.person_ships,
+                )
             });
             match started {
                 Ok(()) => self.ws.notify(
@@ -1397,7 +1556,9 @@ impl NotesApp {
             self.orch.day_week = crate::usage::day_week_used(&h, now);
         }
         // Only a fresh figure is shared between the sessions.
-        let Some(five) = u.five().cloned() else { return };
+        let Some(five) = u.five().cloned() else {
+            return;
+        };
         apply_reading(
             &mut self.orch.runs,
             &usual_claude(),
@@ -1881,13 +2042,8 @@ impl NotesApp {
         if on_dev || (to_main && (!commits.is_empty() || dirty > 0)) {
             self.orch.to_main.push(id.clone());
         }
-        self.ws.notify(
-            "fin",
-            &project,
-            &end_title,
-            &text,
-            Some(page),
-        );
+        self.ws
+            .notify("fin", &project, &end_title, &text, Some(page));
         self.detect_changes();
         self.ack(crate::trf!(
             "Session autonome terminée sur {} : {why}.",
@@ -1902,7 +2058,10 @@ impl NotesApp {
             return;
         }
         let holder = holder_of(agent_of(rec), &crate::store::computer_id());
-        if let Some(pr) = self.ws.page_mut(&rec.project).and_then(|p| p.project.as_mut())
+        if let Some(pr) = self
+            .ws
+            .page_mut(&rec.project)
+            .and_then(|p| p.project.as_mut())
             && pr.end_step(&rec.step, &holder, issue)
         {
             self.dirty_since.get_or_insert_with(Instant::now);
@@ -1911,7 +2070,13 @@ impl NotesApp {
 
     /// A page under "Rapports des IA › <project> › <day>" (`project` None: the daily
     /// summaries' folder): each project's reports on their own.
-    pub(super) fn report_page(&mut self, project: Option<&str>, day: &str, title: &str, md: &str) -> String {
+    pub(super) fn report_page(
+        &mut self,
+        project: Option<&str>,
+        day: &str,
+        title: &str,
+        md: &str,
+    ) -> String {
         let day_page = self.ws.report_day(project, day);
         let mut page = crate::store::page_from_markdown(md, title);
         page.title = title.to_string();
@@ -1935,7 +2100,12 @@ impl NotesApp {
         }
         self.orch.daily_checked = Some(Instant::now());
         let o = &self.ws.settings.orch;
-        let due = auto::daily_due(crate::model::now_ms(), o.report_hour, &o.last_daily, &self.ws.runs);
+        let due = auto::daily_due(
+            crate::model::now_ms(),
+            o.report_hour,
+            &o.last_daily,
+            &self.ws.runs,
+        );
         for (day, runs) in due {
             let mut projects: Vec<&str> = runs.iter().map(|r| r.project.as_str()).collect();
             projects.sort();
@@ -2224,10 +2394,7 @@ pub(super) fn session_account(
     agent: Agent,
     project: &str,
 ) -> Result<Option<crate::accounts::Account>, String> {
-    if crate::space::current()
-        .space_ai(agent.ai().key())
-        .is_some()
-    {
+    if crate::space::current().space_ai(agent.ai().key()).is_some() {
         return Ok(None);
     }
     crate::accounts::chosen(agent, Some(project))
@@ -2431,9 +2598,7 @@ impl LiveRun {
             // Past the cache's life, the history would be paid again in full: a new
             // conversation, from get_project_state (where the answer now is).
             Wait::Question
-                if fresh_after_pause(
-                    crate::model::wall_ms().saturating_sub(self.paused_wall),
-                ) =>
+                if fresh_after_pause(crate::model::wall_ms().saturating_sub(self.paused_wall)) =>
             {
                 // The error of a failed check isn't lost with the conversation.
                 let redo = self.redo.take();
@@ -2496,7 +2661,12 @@ impl Figures {
         } else {
             keep(self.week, self.week_reset)
         };
-        Figures { five, week, five_reset, week_reset }
+        Figures {
+            five,
+            week,
+            five_reset,
+            week_reset,
+        }
     }
 }
 
@@ -2582,9 +2752,9 @@ pub(super) fn release_checked(
 
 /// Step `id` is still « doing », reserved for `holder`.
 fn held_by_session(pr: &crate::project::Project, id: &str, holder: &str) -> bool {
-    pr.steps.iter().any(|s| {
-        s.id == id && s.status == crate::project::StepStatus::Doing && s.held_by == holder
-    })
+    pr.steps
+        .iter()
+        .any(|s| s.id == id && s.status == crate::project::StepStatus::Doing && s.held_by == holder)
 }
 
 /// « a », « b » : how their checks went.
@@ -2598,7 +2768,11 @@ fn check_line(steps: &[(String, String)], result: &str) -> String {
 
 /// Keep in the record of session `id` the model its AI said it runs in place of the one set,
 /// for its card and its report. True: the record changed.
-fn note_model_swap(runs: &mut [crate::model::RunRecord], id: &str, swap: &Option<crate::model::ModelSwap>) -> bool {
+fn note_model_swap(
+    runs: &mut [crate::model::RunRecord],
+    id: &str,
+    swap: &Option<crate::model::ModelSwap>,
+) -> bool {
     match runs.iter_mut().find(|x| x.id == id) {
         Some(x) if x.model_swap != *swap => {
             x.model_swap.clone_from(swap);
@@ -2679,7 +2853,11 @@ fn start_check(
         }
         return None;
     }
-    hold_for_check(pr, &steps, &holder_of(r.agent, &crate::store::computer_id()));
+    hold_for_check(
+        pr,
+        &steps,
+        &holder_of(r.agent, &crate::store::computer_id()),
+    );
     page.touch();
     r.last_line = checking_text(&crate::verify::labels(&plan.checks), false);
     let labels = crate::verify::labels(&plan.checks);
@@ -3242,7 +3420,9 @@ pub(super) fn apply_reading(
     at: u64,
     five: &crate::usage::Window,
 ) {
-    let Some(rise) = next_rise(last, at, five) else { return };
+    let Some(rise) = next_rise(last, at, five) else {
+        return;
+    };
     let sessions: Vec<(Meter, u64)> = runs
         .iter()
         .map(|r| (r.meter(), r.reader.tokens.saturating_sub(r.tokens_counted)))
@@ -3260,7 +3440,11 @@ pub(super) fn apply_reading(
 /// Each session's share of a rise of the window of `meter` (`sessions`: each one's
 /// subscription and the tokens it used since the last reading): None for the sessions on
 /// other subscriptions.
-pub(super) fn meter_shares(sessions: &[(Meter, u64)], meter: &Meter, rise: f32) -> Vec<Option<f32>> {
+pub(super) fn meter_shares(
+    sessions: &[(Meter, u64)],
+    meter: &Meter,
+    rise: f32,
+) -> Vec<Option<f32>> {
     let deltas: Vec<u64> = sessions
         .iter()
         .filter(|(m, _)| m == meter)
@@ -3336,13 +3520,21 @@ pub(super) fn next_rise(
         return None;
     }
     *last = Some((at, five.pct, five.resets_at));
-    Some(window_rise(prev.map(|(_, p, r)| (p, r)), five.pct, five.resets_at))
+    Some(window_rise(
+        prev.map(|(_, p, r)| (p, r)),
+        five.pct,
+        five.resets_at,
+    ))
 }
 
 /// How much the 5-hour window rose since the last reading (`prev`: its figure and reset
 /// time then). A new window (another reset time) counts from zero; the first reading
 /// counts for nothing: what was used before it isn't anyone's.
-pub(super) fn window_rise(prev: Option<(f32, Option<u64>)>, pct: f32, resets_at: Option<u64>) -> f32 {
+pub(super) fn window_rise(
+    prev: Option<(f32, Option<u64>)>,
+    pct: f32,
+    resets_at: Option<u64>,
+) -> f32 {
     match (prev, resets_at) {
         (Some((p, Some(r))), Some(now)) if r.abs_diff(now) < 120_000 => (pct - p).max(0.0),
         (Some((p, None)), None) => (pct - p).max(0.0),
@@ -3390,9 +3582,17 @@ pub(super) struct SessionEnd<'a> {
 pub(super) fn end_message(e: &SessionEnd) -> (String, String) {
     let done = e.why == Stop::MissionDone.text();
     let title = if done {
-        crate::trf!("L'IA a terminé son travail sur {}", "The AI finished its work on {}", e.project)
+        crate::trf!(
+            "L'IA a terminé son travail sur {}",
+            "The AI finished its work on {}",
+            e.project
+        )
     } else {
-        crate::trf!("L'IA s'est arrêtée sur {}", "The AI stopped on {}", e.project)
+        crate::trf!(
+            "L'IA s'est arrêtée sur {}",
+            "The AI stopped on {}",
+            e.project
+        )
     };
     let mut lines = vec![];
     if !done {
