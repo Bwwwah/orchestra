@@ -261,6 +261,72 @@ impl NotesApp {
         crate::accounts::chosen(agent, project)
     }
 
+    /// The floating ball on the pages of a code project, whose folder is `folder`: it shows the
+    /// project's terminal, or opens one with the AI of its last session. True when it is drawn.
+    pub(super) fn terminal_ball(
+        &mut self,
+        ctx: &egui::Context,
+        page: egui::Rect,
+        pid: &str,
+        folder: &std::path::Path,
+    ) -> bool {
+        let found = self.project_terminal(pid, folder);
+        let on = self.term_open && found.is_some_and(|i| i == self.term_active);
+        let ai = match found {
+            Some(_) => None,
+            None => ball_ai(&self.ais.launchers(), self.last_session_tool(pid)),
+        };
+        let ball = super::parts::Ball {
+            icon: super::icons::Icon::Sparkle,
+            tip: &terminal_tip(on, found.is_some(), ai.map(|(label, _)| label)),
+            // While the conversation has something to say, the ball leads there (`ai_button`).
+            dot: None,
+        };
+        let resp = super::parts::ball(ctx, page, &ball);
+        if resp.as_ref().is_some_and(|r| r.clicked()) {
+            match (found, ai) {
+                (Some(i), _) => {
+                    self.term_active = i;
+                    self.term_open = !on;
+                    self.term_focus = !on;
+                }
+                (None, Some((label, cmd))) => {
+                    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+                    let title = format!("{label} · {name}");
+                    request(ctx, &title, &folder.to_string_lossy(), Some(cmd.into()));
+                }
+                (None, None) => self.open_settings(SettingsTab::Ai),
+            }
+        }
+        resp.is_some()
+    }
+
+    /// The open terminal the ball shows again for project `pid`: see `ball_terminal`.
+    fn project_terminal(&self, pid: &str, folder: &std::path::Path) -> Option<usize> {
+        let here = |t: &Term| {
+            let dir = crate::project::normalize_folder(&t.cwd);
+            // Below its folder, unless that is another project's.
+            dir == folder
+                || dir.starts_with(folder)
+                    && self.ws.project_for_path(&dir).is_some_and(|p| p.id == pid)
+        };
+        let terms: Vec<Option<Option<&str>>> = self
+            .terms
+            .iter()
+            .map(|t| (!t.exited() && here(t)).then_some(t.cmd.as_deref()))
+            .collect();
+        ball_terminal(&terms, self.term_active)
+    }
+
+    /// The AI of the project's last session: found on this computer, else noted in the project.
+    fn last_session_tool(&self, pid: &str) -> Option<crate::sessions::Tool> {
+        let live = self.agents.by_project.get(pid).and_then(|l| l.first());
+        live.map(|s| s.tool).or_else(|| {
+            let pr = self.ws.page(pid)?.project.as_ref()?;
+            crate::sessions::Tool::from_name(&pr.sessions.first()?.tool)
+        })
+    }
+
     /// Reopen the terminals that were open when the app was last closed.
     pub(super) fn restore_terminals(&mut self, ctx: &egui::Context) {
         for saved in self.ws.settings.open_terms.clone() {
@@ -466,6 +532,55 @@ impl NotesApp {
                 }
             });
         self.dock_h = dock.response.rect.height();
+    }
+}
+
+/// The terminal the ball shows, among those open: for each, None when it has ended or isn't in
+/// the project's folder, else its command. One where an AI was started, else a plain shell; a
+/// server or a sign-in (any other command) is not where one talks to the AI. The one shown
+/// first, then the last opened.
+fn ball_terminal(terms: &[Option<Option<&str>>], active: usize) -> Option<usize> {
+    let find = |wanted: fn(Option<&str>) -> bool| {
+        let fits = |i: &usize| terms.get(*i).copied().flatten().is_some_and(wanted);
+        Some(active)
+            .filter(fits)
+            .or_else(|| (0..terms.len()).rev().find(fits))
+    };
+    find(|cmd| cmd.and_then(super::ai_ui::ai_of_command).is_some())
+        .or_else(|| find(|cmd| cmd.is_none()))
+}
+
+/// The AI the ball opens, among those of « Nouvelle session » (`Ais::launchers`): its name and
+/// its command. That of the project's last session, else the first installed; None: no AI here.
+fn ball_ai(
+    launchers: &[(&'static str, Option<&'static str>, Color32)],
+    last: Option<crate::sessions::Tool>,
+) -> Option<(&'static str, &'static str)> {
+    let ais = || {
+        launchers
+            .iter()
+            .filter_map(|(label, cmd, _)| Some((*label, (*cmd)?)))
+    };
+    ais()
+        .find(|(label, _)| last.is_some_and(|t| t.label() == *label))
+        .or_else(|| ais().next())
+}
+
+/// What a click on the ball of a code project does: `on`, its terminal is on screen; `found`,
+/// it is open; else the AI opened.
+fn terminal_tip(on: bool, found: bool, ai: Option<&str>) -> String {
+    if on {
+        return crate::tr!("Réduire le terminal du projet", "Collapse the project's terminal").into();
+    }
+    if found {
+        return crate::tr!("Afficher le terminal du projet", "Show the project's terminal").into();
+    }
+    match ai {
+        Some(ai) => crate::trf!(
+            "Ouvrir {ai} sur ce projet, dans le terminal intégré",
+            "Open {ai} on this project, in the built-in terminal"
+        ),
+        None => crate::tr!("Brancher et régler les IA", "Plug in and set up the AIs").into(),
     }
 }
 
@@ -833,4 +948,48 @@ fn draw_block_char(p: &egui::Painter, r: egui::Rect, ch: char, color: Color32) -
         _ => return false,
     };
     true
+}
+
+#[cfg(test)]
+mod ball_tests {
+    use super::{Color32, ball_ai, ball_terminal, terminal_tip};
+    use crate::sessions::Tool;
+
+    /// The project's AI first, then a plain shell; never a server, nor another folder's.
+    #[test]
+    fn the_ball_shows_the_project_terminal_already_open() {
+        let claude = Some(Some("claude --resume abc"));
+        let (shell, server, elsewhere) = (Some(None), Some(Some("npm run dev")), None);
+        assert_eq!(ball_terminal(&[], 0), None);
+        assert_eq!(ball_terminal(&[elsewhere, server], 1), None);
+        assert_eq!(ball_terminal(&[server, shell], 0), Some(1));
+        assert_eq!(ball_terminal(&[claude, shell, elsewhere], 1), Some(0));
+        // Two of them: the one on screen, else the last opened.
+        assert_eq!(ball_terminal(&[claude, claude, elsewhere], 0), Some(0));
+        assert_eq!(ball_terminal(&[claude, claude, elsewhere], 2), Some(1));
+    }
+
+    /// The AI of the last session when it is still here, else the first installed.
+    #[test]
+    fn the_ball_opens_the_ai_of_the_last_session() {
+        let shell = ("Terminal", None, Color32::GRAY);
+        let all = [
+            ("Claude Code", Some("claude"), Color32::GRAY),
+            ("Codex", Some("codex"), Color32::GRAY),
+            shell,
+        ];
+        assert_eq!(ball_ai(&all, Some(Tool::Codex)), Some(("Codex", "codex")));
+        assert_eq!(ball_ai(&all, Some(Tool::Vibe)), Some(("Claude Code", "claude")));
+        assert_eq!(ball_ai(&all, None), Some(("Claude Code", "claude")));
+        assert_eq!(ball_ai(&[shell], Some(Tool::Codex)), None);
+    }
+
+    /// The ball says what its click does.
+    #[test]
+    fn the_ball_names_what_it_does_to_the_terminal() {
+        assert!(terminal_tip(true, true, None).starts_with("Réduire"));
+        assert!(terminal_tip(false, true, None).starts_with("Afficher"));
+        assert!(terminal_tip(false, false, Some("Codex")).starts_with("Ouvrir Codex"));
+        assert!(terminal_tip(false, false, None).starts_with("Brancher"));
+    }
 }

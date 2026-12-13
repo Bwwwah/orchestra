@@ -255,8 +255,9 @@ texte de la page.
 La page d'un projet a deux zones dès que la page fait 860 px de large. À gauche, le travail :
 l'icône et le nom sur une ligne, la partition, les questions, les tâches, puis le texte de la
 personne. À droite, un panneau sur toute la hauteur, au fond de la barre latérale neutre et
-séparé par un trait : l'état des lieux, les sessions et la question à l'IA. En dessous de
-860 px, tout revient dans une seule colonne. Une section vide ne s'affiche pas.
+séparé par un trait : l'état des lieux et les sessions. En dessous de 860 px, tout revient
+dans une seule colonne. Une section vide ne s'affiche pas. L'IA s'ouvre par la boule flottante
+en bas à droite, pas par un champ dans la page.
 
 Tout doit tenir dans la fenêtre minimale de 640 × 480 et au zoom de 0,5 à 4,9. La fenêtre des
 paramètres (au plus 1190 × 725) réduit ses marges sous 1000 et 600 px de large, et sa colonne
@@ -337,6 +338,13 @@ Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en de
 - **Champ d'une ligne** (`ask_field`) : une phrase à envoyer, avec sa flèche au bout.
 - **Ligne de session** (`session_line`) : l'IA, le titre et l'âge.
 - **Âge** (`age`) : « 1 j », en encre seconde ; « il y a 1 j » au survol.
+- **Boule flottante** (`ball`) : un rond de 46 px à 22 px du bas et de la droite de la place
+  laissée à la page, donc jamais sur le volet ni le terminal ; les messages passagers se posent
+  au-dessus. Sur la page d'un projet de code (module Terminal actif), elle affiche et réduit le
+  terminal intégré du projet, ou l'ouvre avec l'IA de la dernière session ; sur les autres, elle
+  ouvre et ferme la conversation : sa pastille est bleue quand l'IA répond, rouge quand une
+  réponse attend d'être lue. L'infobulle dit toujours en mots ce que fait le clic. Une page
+  garde `BALL_ROOM` sous sa dernière ligne. Sans la place, elle ne s'affiche pas.
 
 ### Inputs / Fields
 - **Style:** coins de 6 px, trait de 1 px de ligne, fond de la page ; 28 px de haut.

@@ -73,7 +73,8 @@ mod sign_in_tests {
 }
 
 impl Ais {
-    /// True once the check is done and no AI is plugged in: the round AI button shows then.
+    /// True once the check is done and no AI is plugged in: the floating ball (`ai_button`)
+    /// is then on every screen and leads to plugging one in.
     pub fn none_plugged(&self) -> bool {
         self.states
             .lock_or_recover()

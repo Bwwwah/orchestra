@@ -539,7 +539,6 @@ impl NotesApp {
         self.ai.forget_answers();
         // The new space's conversations are read at the next tick.
         self.ai.chats = None;
-        self.chat_page = None;
         self.take_snapshot();
         self.dirty_since = None;
         if !existed {

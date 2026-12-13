@@ -1501,8 +1501,8 @@ pub(super) struct Cx<'a> {
     /// whose text (and so its live blocks) can't be clicked in. Elsewhere every card is a
     /// live block of the page, and there are no tabs.
     pub tabs: bool,
-    /// The state of play and the activity are in the panel beside the page (`panel`): the
-    /// question to the AI goes there too, and their « … » offers what a block's handle does.
+    /// The state of play and the activity are in the panel beside the page (`panel`): their
+    /// « … » offers what a block's handle does.
     pub side: bool,
     /// What was asked in the « … » of a section of that panel, done by the caller.
     pub side_ask: Option<(crate::model::LiveKind, panel::SideAsk)>,
@@ -1855,11 +1855,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     // Then what waits for the person, before everything else.
     if waiting_questions(cx.questions) > 0 {
         waiting_band(ui, cx);
-        ui.add_space(if cx.side { 2.0 } else { 12.0 });
-    }
-    // In the panel beside the page when there is one.
-    if !cx.side {
-        quick_question(ui, cx);
+        ui.add_space(2.0);
     }
     // Every card is a live block of the page's text (put there by itself or with « / »):
     // no tabs. « Ajouter une tâche » opens the new step's field of the Steps block. The
@@ -5090,6 +5086,57 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Sessions").is_none());
     }
 
+    /// A code project's conversations with the AI are folded under its sessions, and a click
+    /// takes one up again. « Effacer l'historique » takes them off too; a project without code
+    /// has them in the panel only.
+    #[test]
+    fn a_code_project_keeps_its_conversations_under_the_sessions() {
+        use super::super::chat_history::{Chats, SavedChat, SavedExchange};
+        let mut h = harness(|ui, cx| {
+            activity_card(ui, cx, 0.0);
+        });
+        let chat = |id: &str, project: &str, at: u64, question: &str| SavedChat {
+            id: id.into(),
+            project: project.into(),
+            at,
+            tool: "claude-code".into(),
+            exchanges: vec![SavedExchange {
+                question: question.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let s = h.state_mut();
+        s.pr.code = Some(true);
+        s.ai.chats = Some(Chats {
+            chats: vec![
+                chat("c1", "p1", 1_000, "Faut-il un mode hors ligne ?"),
+                chat("c2", "p1", 2_000, "Quelle base choisir ?"),
+                chat("c3", "p2", 3_000, "Autre projet"),
+            ],
+        });
+        h.run_steps(5);
+        assert!(h.query_by_label_contains("Faut-il un mode hors ligne ?").is_none());
+        h.get_by_label_contains("Conversations (2)").click();
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("Autre projet").is_none());
+        let latest = h.get_by_label("Quelle base choisir ? · Claude Code · terminée").rect();
+        let first = h.get_by_label("Faut-il un mode hors ligne ? · Claude Code · terminée");
+        assert!(latest.bottom() <= first.rect().top());
+        first.click();
+        h.run_steps(2);
+        let asked = h.ctx.data_mut(|d| {
+            d.remove_temp::<(String, String)>(egui::Id::unique("conversation-reopen-request"))
+        });
+        assert_eq!(asked, Some(("p1".into(), "c1".into())));
+        h.state_mut().pr.sessions_cleared = 1_500;
+        h.run_steps(2);
+        h.get_by_label_contains("Conversations (1)");
+        h.state_mut().pr.code = Some(false);
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("Conversations (").is_none());
+    }
+
     /// The Versions block draws the Versions card; the Versions tab goes while it is in the
     /// page, and comes back without it.
     #[test]
@@ -5740,10 +5787,10 @@ mod new_step_field_tests {
         assert!(h.state().actions.iter().any(|a| matches!(a, Action::ShowAiSettings)));
     }
 
-    /// With the panel beside the page, the question to the AI leaves the column and comes at
-    /// the panel's end; the « … » of its sections comments or removes their block.
+    /// The panel beside the page holds the state of play, then the sessions; the « … » of its
+    /// sections comments or removes their block.
     #[test]
-    fn the_side_panel_holds_the_state_of_play_the_sessions_and_the_question() {
+    fn the_side_panel_holds_the_state_of_play_and_the_sessions() {
         use crate::model::LiveKind;
         use panel::SideAsk;
         let mut h = harness(|ui, cx| {
@@ -5762,10 +5809,10 @@ mod new_step_field_tests {
         h.state_mut().pr.summary = "### Fait\n- Modèle prêt".into();
         h.run_steps(5);
         // Once on the page, in the panel.
-        let field = h.get_by_label("Demander").rect();
         let sessions = h.get_by_label("Sessions").rect();
-        assert!(field.left() > 380.0 && field.top() > sessions.bottom(), "{field:?}");
-        assert!(h.get_by_label("Modèle prêt").rect().left() > 380.0);
+        let done = h.get_by_label("Modèle prêt").rect();
+        assert!(done.left() > 380.0 && sessions.left() > 380.0);
+        assert!(done.bottom() < sessions.top(), "{done:?} {sessions:?}");
         h.get_by_label("Actions des sessions").click();
         h.run_steps(2);
         h.get_by_label("Retirer de la page").click();
@@ -6394,9 +6441,9 @@ mod new_step_field_tests {
         h
     }
 
-    /// A question waiting for the person comes right under the head, before the quick
-    /// question, answerable there in one line; of several, one is open at a time. Answered
-    /// questions are folded in the Activity block.
+    /// A question waiting for the person comes right under the head, answerable there in one
+    /// line; of several, one is open at a time. Answered questions are folded in the Activity
+    /// block.
     #[test]
     fn a_waiting_question_comes_first_on_the_page() {
         use crate::model::{InboxMsg, LiveKind};
@@ -6425,16 +6472,13 @@ mod new_step_field_tests {
         h.run_steps(5);
         let band = h.get_by_label("2 questions").rect();
         let asked = h.get_by_label("Garder l'export CSV ?").rect();
-        // Its answer's arrow, then the quick question's.
         let answer = h.get_by_label("Répondre").rect();
-        let quick = h.get_by_label("Demander").rect();
         assert!(band.max.y <= asked.min.y && asked.max.y < answer.min.y, "{band:?} {asked:?}");
-        assert!(answer.max.y < quick.min.y, "{answer:?} {quick:?}");
         // Answered: below, in the Activity block, folded.
         assert!(h.query_by_label("Quelle licence ?").is_none());
         h.get_by_label_contains("Réponses (1)").click();
         h.run_steps(2);
-        assert!(h.get_by_label("Quelle licence ?").rect().min.y > quick.max.y);
+        assert!(h.get_by_label("Quelle licence ?").rect().min.y > answer.max.y);
         // A click on the other question opens it instead: still one field to answer.
         h.get_by_label("Garder la corbeille ?").click();
         h.run_steps(2);
@@ -6457,67 +6501,6 @@ mod new_step_field_tests {
         assert!(h.query_by_label("2 questions").is_none());
         assert!(h.query_by_label("Répondre").is_none());
         h.get_by_label("Lancer une IA");
-    }
-
-    /// The quick question is a compact field: sending asks the AI and opens the project's
-    /// conversation in full page; the answer isn't shown under the field, only a line that
-    /// leads back to the conversation.
-    #[test]
-    fn a_quick_question_opens_the_conversation_in_full_page() {
-        let mut h = harness(quick_question);
-        let open_req = |h: &mut Harness<S>| {
-            h.ctx.data_mut(|d| {
-                d.remove_temp::<String>(egui::Id::unique("conversation-page-request"))
-            })
-        };
-        h.run();
-        // Nothing asked yet: just the field.
-        assert!(h.query_by_label_contains("Dernière question").is_none());
-        assert!(h.query_by_label("Avis d'abord").is_none());
-        h.get_by_role(egui::accesskit::Role::TextInput).focus();
-        h.run();
-        type_text(&mut h, "Faut-il un mode hors ligne ?");
-        h.get_by_label("Avis d'abord");
-        h.key_press(egui::Key::Enter);
-        h.run();
-        let asked = h
-            .ctx
-            .data_mut(|d| {
-                d.remove_temp::<Vec<super::super::ai_fill::AiReq>>(egui::Id::unique(
-                    "ai-fill-requests",
-                ))
-            })
-            .unwrap_or_default();
-        assert!(
-            matches!(
-                asked.as_slice(),
-                [super::super::ai_fill::AiReq::Question { page_id, question, framing: false, .. }]
-                    if page_id == "p1" && question == "Faut-il un mode hors ligne ?"
-            ),
-            "the question goes to the AI"
-        );
-        assert_eq!(open_req(&mut h).as_deref(), Some("p1"), "and its conversation opens");
-        // Answered: one line back to the conversation, the answer itself isn't in the field.
-        h.state_mut().ai.answers.insert(
-            "p1".into(),
-            super::super::ai_fill::QuickAnswer {
-                question: "Faut-il un mode hors ligne ?".into(),
-                answer: Ok("Oui, petit changement.".into()),
-                by: "Claude Code".into(),
-                steps: 0,
-                resume: None,
-                tool: None,
-                earlier: vec![],
-                chat: String::new(),
-                model: None,
-            },
-        );
-        h.run();
-        assert!(h.query_by_label_contains("Oui, petit changement").is_none());
-        assert!(h.query_by_label("Répondre dans le volet").is_none());
-        h.get_by_label_contains("Dernière question").click();
-        h.run();
-        assert_eq!(open_req(&mut h).as_deref(), Some("p1"));
     }
 
     /// The « Ajouter une étape » field keeps the focus while steps are added above it
@@ -6708,7 +6691,7 @@ mod glow_tests {
     }
 }
 
-/// Height of a one-line field behind an icon (« + Ajouter une étape », « ? Question rapide »).
+/// Height of a one-line field behind an icon (« + Ajouter une étape »).
 const INLINE_H: f32 = 22.0;
 
 /// A row of exactly `INLINE_H`, its items centred on it. `ui.horizontal` centres each item
@@ -7943,80 +7926,6 @@ pub(super) fn resume_title(question: &str) -> String {
     } else {
         q
     }
-}
-
-/// « Demander à l'IA… »: one line to ask the AI something about the project (« would this
-/// feature be worth it? »). Sending opens the project's
-/// conversation in full page (`conversation`), where the answer comes and the thread goes
-/// on; under the field, one line leads back to it while the AI answers or after.
-fn quick_question(ui: &mut egui::Ui, cx: &mut Cx) {
-    let (page_id, t) = (cx.page_id, cx.t);
-    let prefer = cx.live.first().map(|s| s.tool);
-    let folder = cx.pr.folder.trim().to_string();
-    let text_key = egui::Id::unique(("quick-question", page_id));
-    let mut text: String = ui.ctx().data(|d| d.get_temp(text_key)).unwrap_or_default();
-    let asking = cx.ai.asking(page_id).map(String::from);
-    let ask = super::parts::Ask {
-        hint: crate::tr!("Demander à l'IA…", "Ask the AI…"),
-        send: crate::tr!("Demander", "Ask"),
-        max: crate::sync::QUESTION_MAX,
-        ready: false,
-    };
-    let sent = ui
-        .add_enabled_ui(asking.is_none(), |ui| {
-            super::parts::ask_field(ui, text_key.with("edit"), &mut text, &ask, t)
-        })
-        .inner;
-    // « Avis d'abord »: the AI gives its opinion on the idea and asks its questions first.
-    // Only once something is typed: before, there is nothing to have an opinion on.
-    let framed = asking.is_none()
-        && !text.trim().is_empty()
-        && quiet_link(ui, crate::tr!("Avis d'abord", "Opinion first"), t)
-            .on_hover_text(crate::tr!(
-                "L'IA donne son avis sur l'idée et pose ses questions avant toute étape.",
-                "The AI gives its opinion on the idea and asks its questions before any step."
-            ))
-            .clicked();
-    if sent || framed {
-        super::ai_fill::request(
-            ui.ctx(),
-            super::ai_fill::AiReq::Question {
-                page_id: page_id.to_string(),
-                folder: folder.clone(),
-                question: text.trim().to_string(),
-                prefer,
-                framing: framed,
-            },
-        );
-        text.clear();
-        // The answer comes in the conversation, in full page.
-        super::conversation::open(ui.ctx(), page_id);
-    }
-    // The conversation going on, or the last one: one line to go back to it.
-    let busy = asking.is_some();
-    let last = asking.or_else(|| cx.ai.answers.get(page_id).map(|a| a.question.clone()));
-    if let Some(q) = last {
-        ui.add_space(4.0);
-        inline_row(ui, |ui| {
-            if busy {
-                ui.add(egui::Spinner::new().size(12.0));
-            }
-            let line = if busy {
-                crate::trf!("L'IA répond à « {q} »", "The AI is answering « {q} »")
-            } else {
-                crate::trf!("Dernière question : « {q} »", "Last question: « {q} »")
-            };
-            let job = egui::text::LayoutJob::single_section(
-                line,
-                egui::TextFormat::simple(FontId::proportional(super::style::SMALL), t.secondary),
-            );
-            let w = ui.available_width();
-            if step_line(ui, job, w).clicked() {
-                super::conversation::open(ui.ctx(), page_id);
-            }
-        });
-    }
-    ui.ctx().data_mut(|d| d.insert_temp(text_key, text));
 }
 
 fn review_card(ui: &mut egui::Ui, cx: &mut Cx) {

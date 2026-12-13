@@ -267,17 +267,16 @@ fn crumb_widths(natural: &[f32], room: f32) -> Vec<f32> {
     out
 }
 
-/// A button of the page bar made of an icon and a word (« Conversation »), in blue while what
-/// it opens is shown. `narrow`: the icon alone, the word left to screen readers.
+/// A button of the page bar made of an icon and a word (« Inviter »). `narrow`: the icon
+/// alone, the word left to screen readers.
 fn bar_button(
     ui: &mut egui::Ui,
     icon: Icon,
     label: &str,
     narrow: bool,
-    on: bool,
     t: &Tone,
 ) -> egui::Response {
-    let color = if on { super::style::BLUE } else { t.text };
+    let color = t.text;
     let shown = if narrow { "" } else { label };
     let g = ui
         .painter()
@@ -303,11 +302,7 @@ fn bar_button(
     );
     // For a screen reader and the tests: a painted button says nothing by itself.
     let name = label.to_string();
-    resp.widget_info(|| {
-        let mut w = egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name);
-        w.selected = Some(on);
-        w
-    });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name));
     resp
 }
 
@@ -322,8 +317,14 @@ fn toggle_discussion(open: bool, tab: u8) -> (bool, u8) {
     (!discussion_shown(open, tab), 0)
 }
 
-/// The dot on the « Conversation » button: blue while the AI answers (unless the conversation,
-/// which says it, is `on` screen), else red while an answer hasn't been read.
+/// The side panel shows project `pid`'s conversation with the AI: neither the discussion nor the
+/// AI's own sessions, which it lists for project `sessions`. The floating ball then closes it.
+fn panel_conversation(open: bool, tab: u8, sessions: Option<&str>, pid: &str) -> bool {
+    open && tab == 1 && sessions != Some(pid)
+}
+
+/// The dot on the floating ball: blue while the AI answers (unless the conversation, which
+/// says it, is `on` screen), else red while an answer hasn't been read.
 fn conversation_dot(on: bool, busy: bool, unread: bool) -> Option<Color32> {
     if busy && !on {
         Some(super::style::BLUE)
@@ -1408,7 +1409,7 @@ impl NotesApp {
             ui.add_space(12.0);
             let mut taken = 4.0 * 32.0 + 12.0 + here.len().min(4) as f32 * 24.0;
             if in_project.is_some() {
-                taken += if narrow { 64.0 } else { 160.0 };
+                taken += 32.0;
             }
             if !narrow {
                 taken += 60.0;
@@ -1550,56 +1551,14 @@ impl NotesApp {
                     ui.ctx().copy_text(format!("orchestra://page/{cur}"));
                     self.ack(crate::tr!("Lien copié.", "Link copied."));
                 }
-                let resp = bar_button(ui, Icon::Plus, crate::tr!("Inviter", "Invite"), narrow, false, &t).on_hover_text(crate::tr!("Inviter quelqu'un à travailler avec vous", "Invite someone to work with you"));
+                let resp = bar_button(ui, Icon::Plus, crate::tr!("Inviter", "Invite"), narrow, &t).on_hover_text(crate::tr!("Inviter quelqu'un à travailler avec vous", "Invite someone to work with you"));
                 super::invite_ui::popup(&resp).show(|ui| self.invite_menu(ui, cur, actions));
-                // The team discussion, in the side panel. The AI has its own button, just after.
+                // The team discussion, in the side panel. The AI has the floating ball (`ai_button`).
                 if in_project.is_some() {
                     let on = discussion_shown(self.side_open, self.side_tab);
                     let btn = icons::button(ui, Icon::People, 28.0, if on { super::style::BLUE } else { t.text }, t.hover, crate::tr!("Discussion du projet", "Project discussion"));
                     if btn.clicked() {
                         (self.side_open, self.side_tab) = toggle_discussion(self.side_open, self.side_tab);
-                    }
-                }
-                // The project's conversation with the AI, in full page, from any of its pages.
-                if let Some(pid) = self.ws.project_of(cur).map(|p| p.id.clone()) {
-                    let on = self.shows_conversation(cur);
-                    let busy = self.ai.asking(&pid).is_some();
-                    // In full page the conversation is drawn just after this bar, and read.
-                    let answered = !on && self.ai.has_unread(&pid);
-                    // The panel's former conversation, for a project without code.
-                    let former = self.talks.has_unread(&pid);
-                    let mut resp = bar_button(ui, Icon::Sparkle, crate::tr!("Conversation", "Conversation"), narrow, on, &t)
-                        .on_hover_text(if on {
-                            crate::tr!("Revenir à la page du projet", "Back to the project's page")
-                        } else if busy {
-                            crate::tr!("L'IA répond : ouvrir la conversation du projet", "The AI is answering: open the project's conversation")
-                        } else if answered {
-                            crate::tr!("L'IA a répondu : ouvrir la conversation du projet pour lire sa réponse", "The AI has answered: open the project's conversation to read it")
-                        } else {
-                            crate::tr!("Parler du projet avec l'IA, en pleine page", "Talk about the project with the AI, in full page")
-                        });
-                    if former {
-                        // Not in the conversation this button opens: say where.
-                        resp = resp.on_hover_text(crate::tr!(
-                            "Réponse de l'IA pas encore lue : « Dans le volet », puis « Conversation précédente du volet »",
-                            "AI answer not read yet: “In the panel”, then “The panel's former conversation”"
-                        ));
-                    }
-                    if let Some(color) = conversation_dot(on, busy, answered || former) {
-                        let c = resp.rect.right_top() + egui::vec2(-6.0, 6.0);
-                        ui.painter().circle_filled(c, 3.5, color);
-                    }
-                    if resp.clicked() {
-                        if on {
-                            self.chat_page = None;
-                        } else if pid == cur {
-                            self.show_conversation_page(&pid);
-                        } else {
-                            // From one of its pages: to the project, then its conversation
-                            // (opened next frame, after `navigate` has left any other).
-                            actions.push(Action::Open(pid.clone()));
-                            super::conversation::open(ui.ctx(), &pid);
-                        }
                     }
                 }
                 // Faces of the people looking at this page right now.
@@ -1780,43 +1739,126 @@ impl NotesApp {
         }
     }
 
-    /// The round button at the bottom right that opens the AI (MCP) panel.
-    pub(super) fn ai_button(&mut self, ctx: &egui::Context) {
-        let dark = ctx.global_style().visuals.dark_mode;
-        let t = tone(dark);
-        egui::Area::new(egui::Id::unique("ai-fab"))
-            // Kept clear of the side panel and the terminal dock.
-            .anchor(
-                egui::Align2::RIGHT_BOTTOM,
-                egui::vec2(-22.0 - self.side_w, -22.0 - self.dock_h),
-            )
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::click());
-                let p = ui.painter();
-                p.add(egui::Shape::Rect(egui::epaint::RectShape::filled(
-                    rect.translate(egui::vec2(0.0, 3.0)),
-                    23.0,
-                    Color32::from_black_alpha(if dark { 90 } else { 18 }),
-                )));
-                p.circle_filled(
-                    rect.center(),
-                    23.0,
-                    if dark { t.card } else { Color32::WHITE },
-                );
-                p.circle_stroke(rect.center(), 23.0, egui::Stroke::new(1.0, t.border));
-                if resp.hovered() {
-                    p.circle_filled(rect.center(), 23.0, t.hover);
-                }
-                icons::paint(p, rect.shrink(12.0), Icon::Sparkle, t.text);
-                if resp
-                    .on_hover_text(crate::tr!("Brancher et régler les IA", "Plug in and set up the AIs"))
-                    .clicked()
-                {
-                    self.open_settings(SettingsTab::Ai);
-                }
-            });
+    /// The floating ball at the bottom right of `page`, the room left to the page. While no
+    /// AI is plugged in, it is on every screen and leads to plugging one in; then it is on every
+    /// page: the built-in terminal for a code project (`terminal_ball`), unless an answer is on
+    /// its way or unread in its conversation; else the conversation with the AI, about the
+    /// project or, on a page that belongs to none, about that page.
+    /// True when it is drawn.
+    pub(super) fn ai_button(&mut self, ctx: &egui::Context, page: egui::Rect) -> bool {
+        if self.settings_tab.is_some() {
+            return false;
+        }
+        if self.ais.none_plugged() {
+            let ball = super::parts::Ball {
+                icon: Icon::Sparkle,
+                tip: crate::tr!("Brancher et régler les IA", "Plug in and set up the AIs"),
+                dot: None,
+            };
+            let resp = super::parts::ball(ctx, page, &ball);
+            if resp.as_ref().is_some_and(|r| r.clicked()) {
+                self.open_settings(SettingsTab::Ai);
+            }
+            return resp.is_some();
+        }
+        let Some(cur) = self.current.as_deref().filter(|_| self.view == View::Page) else {
+            return false;
+        };
+        let Some(pid) = super::conversation::talk_page(&self.ws, cur) else {
+            return false;
+        };
+        let in_project = !super::ai_fill::outside_project(&self.ws, &pid);
+        let sessions = self.panel_sessions.as_deref();
+        let on = panel_conversation(self.side_open, self.side_tab, sessions, &pid);
+        let busy = self.ai.asking(&pid).is_some();
+        let answered = self.ai.has_unread(&pid);
+        let folder = self.ws.page(&pid).and_then(|p| terminal_folder(p.project.as_ref()?));
+        if let Some(folder) = folder.filter(|_| !conversation_calls(on, busy, answered)) {
+            return self.terminal_ball(ctx, page, &pid, &folder);
+        }
+        // The panel's former conversation, for a project without code.
+        let former = self.talks.has_unread(&pid);
+        let ball = super::parts::Ball {
+            icon: Icon::Sparkle,
+            tip: if in_project {
+                ball_tip(on, busy, answered, former)
+            } else {
+                page_ball_tip(on, busy, answered)
+            },
+            dot: conversation_dot(on, busy, answered || former),
+        };
+        let resp = super::parts::ball(ctx, page, &ball);
+        if resp.as_ref().is_some_and(|r| r.clicked()) {
+            if on {
+                self.side_open = false;
+            } else {
+                self.show_conversation(&pid);
+            }
+        }
+        resp.is_some()
+    }
+}
+
+/// The folder where the floating ball opens the terminal: a code project's, with the Terminal
+/// module. None for another project, or without its folder on this computer: the ball then
+/// opens the conversation.
+fn terminal_folder(pr: &crate::project::Project) -> Option<std::path::PathBuf> {
+    if pr.folder.trim().is_empty()
+        || !pr.is_code()
+        || !pr.has_module(crate::project::Module::Terminal)
+    {
+        return None;
+    }
+    Some(crate::project::normalize_folder(&pr.folder)).filter(|d| d.is_dir())
+}
+
+/// In a code project, the floating ball leaves the terminal for the conversation while that
+/// one has a dot to show: an answer on its way or unread, and the conversation not on screen.
+fn conversation_calls(on: bool, busy: bool, answered: bool) -> bool {
+    !on && conversation_dot(on, busy, answered).is_some()
+}
+
+/// What the floating ball says when it opens the conversation: its dot in words
+/// (`conversation_dot`), else what a click does.
+fn ball_tip(on: bool, busy: bool, answered: bool, former: bool) -> &'static str {
+    if busy && !on {
+        crate::tr!(
+            "L'IA répond : ouvrir la conversation du projet",
+            "The AI is answering: open the project's conversation"
+        )
+    } else if answered {
+        crate::tr!(
+            "L'IA a répondu : ouvrir la conversation du projet pour lire sa réponse",
+            "The AI has answered: open the project's conversation to read it"
+        )
+    } else if former {
+        crate::tr!(
+            "Réponse de l'IA pas encore lue : dans le volet, « Conversation précédente du volet »",
+            "AI answer not read yet: in the panel, “The panel's former conversation”"
+        )
+    } else if on {
+        crate::tr!("Fermer la conversation", "Close the conversation")
+    } else {
+        crate::tr!("Parler du projet avec l'IA", "Talk about the project with the AI")
+    }
+}
+
+/// `ball_tip` on a page that belongs to no project, whose conversation is its own.
+fn page_ball_tip(on: bool, busy: bool, answered: bool) -> &'static str {
+    if busy && !on {
+        crate::tr!(
+            "L'IA répond : ouvrir la conversation de la page",
+            "The AI is answering: open the page's conversation"
+        )
+    } else if answered {
+        crate::tr!(
+            "L'IA a répondu : ouvrir la conversation de la page pour lire sa réponse",
+            "The AI has answered: open the page's conversation to read it"
+        )
+    } else if on {
+        crate::tr!("Fermer la conversation", "Close the conversation")
+    } else {
+        crate::tr!("Parler de la page avec l'IA", "Talk about the page with the AI")
     }
 }
 
@@ -2303,35 +2345,42 @@ mod bar_tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
-    /// The page bar's « Conversation » button is a named button, said selected while the
-    /// conversation is shown, and it answers a click.
+    /// The page bar's « Inviter » is a named button, also as an icon alone on a narrow bar, and
+    /// it answers a click.
     #[test]
-    fn a_bar_button_is_named_and_says_when_it_is_on() {
+    fn a_bar_button_is_named_and_answers_a_click() {
         let t = tone(false);
         let mut h = Harness::builder().with_size([300.0, 60.0]).build_ui_state(
-            move |ui, s: &mut (bool, usize)| {
-                if bar_button(ui, Icon::Sparkle, "Conversation", false, s.0, &t).clicked() {
-                    s.1 += 1;
+            move |ui, (narrow, clicks): &mut (bool, usize)| {
+                if bar_button(ui, Icon::Plus, "Inviter", *narrow, &t).clicked() {
+                    *clicks += 1;
                 }
-                // The icon alone on a narrow bar keeps its name.
-                bar_button(ui, Icon::Plus, "Inviter", true, false, &t);
             },
             (false, 0),
         );
         h.run();
-        assert_eq!(h.get_by_label("Inviter").rect().width(), 28.0);
-        let node = h.get_by_label("Conversation");
+        let node = h.get_by_label("Inviter");
         assert_eq!(node.accesskit_node().role(), egui::accesskit::Role::Button);
-        assert_eq!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+        assert!(node.rect().width() > 28.0);
         node.click();
         h.run();
         assert_eq!(h.state().1, 1);
         h.state_mut().0 = true;
         h.run();
-        assert_eq!(
-            h.get_by_label("Conversation").accesskit_node().toggled(),
-            Some(egui::accesskit::Toggled::True)
-        );
+        assert_eq!(h.get_by_label("Inviter").rect().width(), 28.0);
+    }
+
+    /// A code project's ball opens the terminal, except while an answer is on its way or unread
+    /// out of sight: its dot then leads to the conversation.
+    #[test]
+    fn the_ball_of_code_leads_to_an_answer_out_of_sight() {
+        assert!(!conversation_calls(false, false, false));
+        assert!(conversation_calls(false, true, false));
+        assert!(conversation_calls(false, false, true));
+        // The panel shows it: the ball is the terminal's again.
+        for (busy, answered) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(!conversation_calls(true, busy, answered));
+        }
     }
 
     /// The « people » icon only ever opens the discussion, and is lit only while it shows.
@@ -2346,6 +2395,17 @@ mod bar_tests {
         assert!(!discussion_shown(true, 1) && !discussion_shown(false, 0));
     }
 
+    /// The ball closes the panel only when it shows this project's conversation; else it opens it.
+    #[test]
+    fn the_ball_closes_only_the_conversation_of_the_panel() {
+        assert!(panel_conversation(true, 1, None, "p"));
+        // The sessions asked for in another project don't hide this one's conversation.
+        assert!(panel_conversation(true, 1, Some("other"), "p"));
+        assert!(!panel_conversation(true, 1, Some("p"), "p"));
+        assert!(!panel_conversation(true, 0, None, "p"));
+        assert!(!panel_conversation(false, 1, None, "p"));
+    }
+
     /// Blue while the AI answers, red once an answer waits to be read, nothing otherwise.
     #[test]
     fn the_conversation_dot_is_blue_then_red() {
@@ -2354,9 +2414,65 @@ mod bar_tests {
         assert_eq!(conversation_dot(false, true, false), Some(BLUE));
         assert_eq!(conversation_dot(false, true, true), Some(BLUE));
         assert_eq!(conversation_dot(false, false, true), Some(RED));
-        // In full page the thread says the AI is answering; what is unread is elsewhere.
+        // On screen the thread says the AI is answering; what is unread is elsewhere.
         assert_eq!(conversation_dot(true, true, false), None);
         assert_eq!(conversation_dot(true, false, true), Some(RED));
+    }
+
+    /// The ball says in words what its dot says in colour, and what a click does.
+    #[test]
+    fn the_ball_puts_its_dot_into_words() {
+        assert_eq!(ball_tip(false, false, false, false), "Parler du projet avec l'IA");
+        assert_eq!(ball_tip(true, false, false, false), "Fermer la conversation");
+        for former in [false, true] {
+            assert!(ball_tip(false, true, true, former).starts_with("L'IA répond"));
+            assert!(ball_tip(false, false, true, former).starts_with("L'IA a répondu"));
+        }
+        for on in [false, true] {
+            assert!(ball_tip(on, false, false, true).contains("pas encore lue"));
+        }
+        // The panel itself says that the AI is answering.
+        assert_eq!(ball_tip(true, true, false, false), "Fermer la conversation");
+    }
+
+    /// Outside a project, the ball says the same of the page, and never speaks of a project.
+    #[test]
+    fn the_ball_of_a_page_speaks_of_the_page() {
+        assert_eq!(page_ball_tip(false, false, false), "Parler de la page avec l'IA");
+        assert_eq!(page_ball_tip(true, false, false), "Fermer la conversation");
+        assert_eq!(page_ball_tip(true, true, false), "Fermer la conversation");
+        assert!(page_ball_tip(false, true, true).starts_with("L'IA répond"));
+        assert!(page_ball_tip(false, false, true).starts_with("L'IA a répondu"));
+        for (busy, answered) in [(false, false), (true, false), (false, true)] {
+            assert!(!page_ball_tip(false, busy, answered).contains("projet"));
+        }
+    }
+
+    /// The ball leads to the terminal only for code, with the module on and its folder here.
+    #[test]
+    fn the_ball_leads_to_the_terminal_of_code_projects_only() {
+        use crate::project::{Module, Project};
+        let dir = std::env::temp_dir();
+        let mut pr = Project {
+            folder: dir.display().to_string(),
+            code: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            terminal_folder(&pr),
+            Some(crate::project::normalize_folder(&pr.folder))
+        );
+        pr.set_module(Module::Terminal, Some(false));
+        assert_eq!(terminal_folder(&pr), None);
+        // The module alone doesn't make it code.
+        pr.set_module(Module::Terminal, Some(true));
+        pr.code = Some(false);
+        assert_eq!(terminal_folder(&pr), None);
+        pr.code = Some(true);
+        pr.folder = dir.join("orchestra-no-such-folder").display().to_string();
+        assert_eq!(terminal_folder(&pr), None);
+        pr.folder.clear();
+        assert_eq!(terminal_folder(&pr), None);
     }
 
     /// The names of the page bar never take more than the room left by the buttons.

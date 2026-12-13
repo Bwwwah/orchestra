@@ -1,6 +1,7 @@
 //! Orchestra's own components, shared by several screens: the score of a project (one bar
-//! per task), the one-line field with its send arrow, a session's line and a short age. They
-//! draw what the screens used to write, and keep the whole sentence for screen readers.
+//! per task), the one-line field with its send arrow, a session's line, a short age and the
+//! floating ball. They draw what the screens used to write, and keep the whole sentence for
+//! screen readers.
 
 use super::chrome::relative_time;
 use super::projects::{BLUE, GREEN, StepGroup, chip, pulse_dot, split_theme, step_groups};
@@ -431,6 +432,69 @@ pub(super) fn session_line(
     }
 }
 
+/// The floating ball's width, and its distance from the page's edges.
+const BALL: f32 = 46.0;
+const BALL_GAP: f32 = 22.0;
+/// What a page leaves empty under its last line, so that the ball never hides it once the
+/// page is scrolled to its end.
+pub(super) const BALL_ROOM: f32 = BALL + BALL_GAP + 14.0;
+
+/// What the floating ball says.
+pub(super) struct Ball<'a> {
+    pub icon: icons::Icon,
+    /// What a click does: its tooltip and its name for screen readers. Says in words what
+    /// the dot says in colour.
+    pub tip: &'a str,
+    pub dot: Option<Color32>,
+}
+
+/// Where the ball stands in `page`, the room left to the page by the side panel, the terminal
+/// and the sidebar. None when it would stick out over them.
+fn ball_spot(page: egui::Rect) -> Option<egui::Rect> {
+    let spot = egui::Rect::from_min_size(
+        page.right_bottom() - egui::Vec2::splat(BALL + BALL_GAP),
+        egui::Vec2::splat(BALL),
+    );
+    page.contains_rect(spot.expand(BALL_GAP)).then_some(spot)
+}
+
+/// A round button floating at the bottom right of `page`, over its text. None when there is
+/// no room for it: nothing is drawn.
+pub(super) fn ball(ctx: &egui::Context, page: egui::Rect, b: &Ball) -> Option<egui::Response> {
+    let spot = ball_spot(page)?;
+    let dark = ctx.global_style().visuals.dark_mode;
+    let t = tone(dark);
+    let area = egui::Area::new(egui::Id::unique("ai-fab"))
+        .fixed_pos(spot.min)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(spot.size(), egui::Sense::click());
+            let (p, c, r) = (ui.painter(), rect.center(), BALL / 2.0);
+            let ground = if dark { t.card } else { Color32::WHITE };
+            p.circle_filled(
+                c + egui::vec2(0.0, 3.0),
+                r,
+                Color32::from_black_alpha(if dark { 90 } else { 18 }),
+            );
+            p.circle_filled(c, r, ground);
+            if resp.hovered() || resp.has_focus() {
+                p.circle_filled(c, r, t.hover);
+            }
+            p.circle_stroke(c, r, egui::Stroke::new(1.0, t.border));
+            icons::paint(p, rect.shrink(12.0), b.icon, t.text);
+            if let Some(color) = b.dot {
+                // On the ball's edge, set apart from it by a ring of its ground.
+                let at = c + egui::vec2(r, -r) * std::f32::consts::FRAC_1_SQRT_2;
+                p.circle_filled(at, 7.0, ground);
+                p.circle_filled(at, 5.0, color);
+            }
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, b.tip));
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(b.tip)
+        });
+    Some(area.inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,6 +647,44 @@ mod tests {
             }
             assert_eq!(h.state().1, opens.then_some(first));
         }
+    }
+
+    /// The ball stays inside the room left to the page, and goes when there isn't enough.
+    #[test]
+    fn the_ball_never_leaves_the_page() {
+        // The sidebar on the left, the side panel on the right, the terminal below.
+        let page = egui::Rect::from_min_max(egui::pos2(268.0, 36.0), egui::pos2(840.0, 500.0));
+        let spot = ball_spot(page).unwrap();
+        assert!(page.contains_rect(spot));
+        assert_eq!(page.max - spot.max, egui::Vec2::splat(BALL_GAP));
+        assert!(BALL_ROOM > page.bottom() - spot.top());
+        assert_eq!(ball_spot(page.with_max_x(280.0)), None);
+        assert_eq!(ball_spot(page.with_max_y(90.0)), None);
+    }
+
+    /// The ball is a named button where the page ends, and answers a click.
+    #[test]
+    fn the_ball_is_named_and_clicked() {
+        let page = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(250.0, 200.0));
+        let mut h = Harness::builder().with_size([400.0, 300.0]).build_ui_state(
+            move |ui, clicks: &mut usize| {
+                let b = Ball {
+                    icon: icons::Icon::Sparkle,
+                    tip: "L'IA répond",
+                    dot: Some(BLUE),
+                };
+                if ball(ui.ctx(), page, &b).is_some_and(|r| r.clicked()) {
+                    *clicks += 1;
+                }
+            },
+            0,
+        );
+        h.run();
+        let node = h.get_by_label("L'IA répond");
+        assert!(page.contains_rect(node.rect()), "{:?}", node.rect());
+        node.click();
+        h.run();
+        assert_eq!(*h.state(), 1);
     }
 
     /// The arrow sends only once there is something to send.
