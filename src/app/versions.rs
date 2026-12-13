@@ -229,18 +229,19 @@ impl Versions {
         e.runs_last.clone()
     }
 
+    /// Run `work` in the background for this project; an error becomes `Outcome::Failed`.
     fn start(
         &mut self,
         page_id: &str,
         folder: &str,
         what: &'static str,
         ctx: &egui::Context,
-        work: impl FnOnce() -> Outcome + Send + 'static,
+        work: impl FnOnce() -> Result<Outcome, String> + Send + 'static,
     ) {
         let out: Slot<Outcome> = Arc::default();
         let (o, c) = (out.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let r = work();
+            let r = work().unwrap_or_else(Outcome::Failed);
             *o.lock_or_recover() = Some(r);
             c.request_repaint();
         });
@@ -315,16 +316,15 @@ impl Versions {
 
 /// "Mettre le projet sur GitHub": name, private or public, one button; or what to do first
 /// (install gh, sign in), each in the built-in terminal.
-fn github_panel(
-    ui: &mut egui::Ui,
-    v: &mut Versions,
-    page_id: &str,
-    folder: &str,
-    title: &str,
-    idle: bool,
-    t: &Tone,
-) {
-    let ctx = ui.ctx().clone();
+fn github_panel(ui: &mut egui::Ui, v: &mut Versions, c: &Card) {
+    let &Card {
+        page_id,
+        folder,
+        title,
+        t,
+        ..
+    } = c;
+    let (idle, ctx) = (c.idle(), ui.ctx().clone());
     let gh = v.gh(&ctx);
     egui::Frame::new()
         .fill(BLUE.gamma_multiply(0.06))
@@ -383,9 +383,8 @@ fn github_panel(
                     let r = ui.add_enabled(ok, egui::Button::new(RichText::new(crate::tr!("Créer sur GitHub", "Create on GitHub")).size(13.0)));
                     if r.on_hover_text(crate::tr!("Crée le dépôt sur votre compte, le relie à ce dossier et y envoie tout (gh repo create)", "Creates the repository on your account, links it to this folder and pushes everything (gh repo create)")).clicked() {
                         let (f, n) = (folder.to_string(), name.trim().to_string());
-                        v.start(page_id, folder, crate::tr!("Création sur GitHub", "Creating on GitHub"), &ctx, move || match crate::git::create_github(&f, &n, private) {
-                            Ok(m) => Outcome::Done(m),
-                            Err(e) => Outcome::Failed(e),
+                        v.start(page_id, folder, crate::tr!("Création sur GitHub", "Creating on GitHub"), &ctx, move || {
+                            crate::git::create_github(&f, &n, private).map(Outcome::Done)
                         });
                     }
                 }
@@ -407,12 +406,25 @@ fn small(text: impl Into<String>, color: Color32) -> RichText {
 
 /// A sub-heading inside the card ("Derniers commits"): sentence case, like the card titles.
 fn sub_heading(ui: &mut egui::Ui, text: &str, t: &Tone) {
-    ui.label(
-        RichText::new(text)
-            .font(semibold(11.0))
-            .color(t.tertiary),
-    );
+    ui.label(RichText::new(text).font(semibold(11.0)).color(t.tertiary));
     ui.add_space(4.0);
+}
+
+/// What the parts of the card share while it is drawn.
+struct Card<'a> {
+    page_id: &'a str,
+    folder: &'a str,
+    title: &'a str,
+    prefer: Option<crate::sessions::Tool>,
+    /// The action running on this project: the buttons wait for it.
+    busy: Option<&'static str>,
+    t: &'a Tone,
+}
+
+impl Card<'_> {
+    fn idle(&self) -> bool {
+        self.busy.is_none()
+    }
 }
 
 /// The card. `prefer`: the agent that worked on the project last.
@@ -450,6 +462,14 @@ pub(super) fn versions_card(
         ),
         _ => String::new(),
     };
+    let c = Card {
+        page_id,
+        folder,
+        title,
+        prefer,
+        busy,
+        t,
+    };
     super::projects::card(ui, t, extra, |ui| {
         super::projects::card_title(ui, "Versions", &head, t);
         let s = match st {
@@ -474,74 +494,12 @@ pub(super) fn versions_card(
                 return;
             }
             Some(Err(e)) => {
-                ui.label(small(
-                    crate::trf!(
-                        "Ce dossier n'est {}.",
-                        "This folder is {}.",
-                        if e.contains("dépôt") || e.contains("repository") {
-                            crate::tr!("pas encore suivi par git", "not tracked by git yet")
-                        } else {
-                            crate::tr!("pas lisible", "not readable")
-                        }
-                    ),
-                    t.secondary,
-                ));
-                if e.contains("dépôt") || e.contains("repository") {
-                    ui.add_space(6.0);
-                    let r = ui.add_enabled(
-                        busy.is_none(),
-                        egui::Button::new(
-                            RichText::new(crate::tr!(
-                                "Créer le dépôt git",
-                                "Create the git repository"
-                            ))
-                            .size(13.0),
-                        ),
-                    );
-                    if r.on_hover_text(crate::tr!(
-                        "git init, puis un premier enregistrement de tous les fichiers",
-                        "git init, then a first commit of all the files"
-                    ))
-                    .clicked()
-                    {
-                        let f = folder.to_string();
-                        v.start(
-                            page_id,
-                            folder,
-                            crate::tr!("Création du dépôt", "Creating the repository"),
-                            &ctx,
-                            move || match crate::git::init(&f) {
-                                Ok(m) => Outcome::Done(m),
-                                Err(e) => Outcome::Failed(e),
-                            },
-                        );
-                    }
-                    ui.add_space(8.0);
-                    github_panel(ui, v, page_id, folder, title, busy.is_none(), t);
-                } else {
-                    ui.label(small(e, t.tertiary));
-                }
+                no_repository(ui, v, &c, &e);
                 return;
             }
             Some(Ok(s)) => s,
         };
-        // Ask the remote once per session, quietly, so "à récupérer" is right from the start.
-        if s.remote.is_some() && busy.is_none() && v.repos.get(folder).is_some_and(|e| !e.checked) {
-            if let Some(e) = v.repos.get_mut(folder) {
-                e.checked = true;
-            }
-            let root = s.root.clone();
-            v.start(
-                page_id,
-                folder,
-                crate::tr!("Vérification auprès de GitHub", "Checking with GitHub"),
-                &ctx,
-                move || match crate::git::check(&root) {
-                    Ok(_) => Outcome::Quiet,
-                    Err(e) => Outcome::Failed(e),
-                },
-            );
-        }
+        check_once(v, &c, &s, &ctx);
         let runs = if s.gh
             && s.github.is_some()
             && std::path::Path::new(&s.root)
@@ -554,493 +512,10 @@ pub(super) fn versions_card(
         };
         // Wide enough: state and actions on the left, the commits on the right.
         let w = ui.available_width();
-        let wide = w >= 620.0 && !s.commits.is_empty();
-        let mut main = |ui: &mut egui::Ui| {
-            // Where it stands.
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                // Each piece stays whole and goes to the next line when it doesn't fit.
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                if s.changes.is_empty() {
-                    ui.label(small(crate::tr!("Tout est enregistré", "Everything is saved"), GREEN));
-                } else {
-                    let files: Vec<String> = s.changes.iter().take(12).map(|l| l.get(3..).unwrap_or(l).to_string()).collect();
-                    let more = if s.changes.len() > 12 { crate::trf!("\n… et {} autres", "\n… and {} more", s.changes.len() - 12) } else { String::new() };
-                    ui.label(small(crate::trf!("{} modification{p} non enregistrée{p}", "{} unsaved change{p}", s.changes.len(), p = crate::i18n::plural(s.changes.len())), ORANGE)).on_hover_text(files.join("\n") + &more);
-                }
-                if s.ahead > 0 && s.behind > 0 {
-                    ui.label(small(crate::trf!("Divergé : ↑ {} ici, ↓ {} sur GitHub", "Diverged: ↑ {} here, ↓ {} on GitHub", s.ahead, s.behind), ORANGE))
-                        .on_hover_text(crate::tr!("Des commits des deux côtés. « Récupérer » replace les vôtres après ceux de GitHub, puis vous pourrez envoyer.", "Commits on both sides. « Pull » puts yours after GitHub's, then you can push."));
-                } else if s.ahead > 0 {
-                    ui.label(small(crate::trf!("↑ {} à envoyer", "↑ {} to push", s.ahead), BLUE));
-                } else if s.behind > 0 {
-                    ui.label(small(crate::trf!("↓ {} à récupérer", "↓ {} to pull", s.behind), BLUE));
-                } else if s.upstream.is_some() && s.changes.is_empty() {
-                    ui.label(small(crate::tr!("= identique à GitHub", "= same as GitHub"), t.tertiary));
-                }
-                if s.since_tag > 0 && s.last_tag.is_some() {
-                    ui.label(small(crate::trf!("{} commit{p} depuis {}", "{} commit{p} since {}", s.since_tag, s.last_tag.as_deref().unwrap_or(""), p = crate::i18n::plural(s.since_tag as usize)), t.tertiary));
-                }
-                if s.remote.is_some() {
-                    let r = check_link(ui, busy.is_none());
-                    if r.on_hover_text(crate::tr!("Demande à GitHub ce qui a changé (git fetch) et compare avec vos fichiers", "Asks GitHub what changed (git fetch) and compares with your files")).clicked() && busy.is_none() {
-                        let root = s.root.clone();
-                        v.start(page_id, folder, crate::tr!("Vérification auprès de GitHub", "Checking with GitHub"), &ctx, move || match crate::git::check(&root) {
-                            Ok(m) => Outcome::Done(m),
-                            Err(e) => Outcome::Failed(e),
-                        });
-                    }
-                }
-                // Grey: « Vérifier » is the row's one blue action.
-                if let Some(g) = &s.github
-                    && super::projects::quiet_link_flush(ui, crate::tr!("Ouvrir sur GitHub", "Open on GitHub"), t).clicked()
-                {
-                    open_url(g);
-                }
-            });
-            if !runs.is_empty() {
-                ui.add_space(4.0);
-                run_pills(ui, &runs, t);
-            }
-            ui.add_space(6.0);
-            // The branch: click to work on another one, or start a new one.
-            let idle = busy.is_none();
-            ui.horizontal(|ui| {
-                // Same gap after the label as the « Actions » row: the pills line up.
-                ui.spacing_mut().item_spacing.x = 6.0;
-                row_label(ui, crate::tr!("Branche", "Branch"), t);
-                let btn = ui.add_enabled_ui(idle, |ui| branch_pill(ui, &s.branch, t)).inner;
-                branch_menu(&btn, v, page_id, folder, &s, idle, t);
-                // TEST: start the project as it is on this branch, in the built-in terminal.
-                let cmd = test_command(std::path::Path::new(&s.root));
-                let r = ui.add_enabled(
-                    idle && cmd.is_some(),
-                    egui::Button::new(RichText::new(crate::tr!("▶ TEST", "▶ TEST")).size(12.5).color(if idle && cmd.is_some() { GREEN } else { t.tertiary })),
-                );
-                // Orchestra's own code works on a copy of the data, never on the real pages.
-                let own = cmd.is_some() && crate::test_copy::is_orchestra(std::path::Path::new(&s.root));
-                let tip = match &cmd {
-                    Some(c) => {
-                        let mut tip = crate::trf!(
-                            "Lance le projet tel qu'il est sur la branche {} (choisie à gauche), dans le terminal intégré : {c}",
-                            "Starts the project as it is on the branch {} (picked on the left), in the built-in terminal: {c}",
-                            s.branch
-                        );
-                        if own {
-                            tip.push_str(&crate::trf!(
-                                "\n\nCette version de test travaille sur une copie de « Mon espace », refaite à chaque lancement dans {} : vos vraies pages ne changent pas, et aucune IA n'y est branchée.",
-                                "\n\nThis test version works on a copy of « Mon espace », made afresh at each launch in {}: your real pages don't change, and no AI is plugged into it.",
-                                crate::test_copy::copy_dir_for(&crate::store::data_dir()).display()
-                            ));
-                        }
-                        tip
-                    }
-                    None => String::new(),
-                };
-                let why = if !idle {
-                    crate::tr!("Une action est en cours", "An action is running")
-                } else {
-                    crate::tr!(
-                        "Rien n'indique comment lancer ce projet (Cargo.toml, script dev ou start de package.json, cible run d'un Makefile, main.py…)",
-                        "Nothing tells how to start this project (Cargo.toml, package.json's dev or start script, a Makefile's run target, main.py…)"
-                    )
-                };
-                if r.on_hover_text(tip).on_disabled_hover_text(why).clicked()
-                    && let Some(c) = cmd
-                {
-                    let title = crate::trf!("Test · {}", "Test · {}", s.branch);
-                    if !own {
-                        super::term_ui::request(ui.ctx(), &title, &s.root, Some(c));
-                    } else {
-                        let data = crate::store::data_dir();
-                        match crate::test_copy::prepare(&data, &crate::test_copy::copy_dir_for(&data), &s.branch) {
-                            Ok(dir) => super::term_ui::request_with_env(
-                                ui.ctx(),
-                                &title,
-                                &s.root,
-                                Some(c),
-                                vec![("ORCHESTRA_DIR".into(), dir.to_string_lossy().into_owned())],
-                            ),
-                            Err(e) => {
-                                v.status = Some(super::notices::Notice::Error(crate::trf!(
-                                    "La version de test n'est pas lancée : la copie des données a échoué ({e}).",
-                                    "The test version wasn't started: copying the data failed ({e})."
-                                )))
-                            }
-                        }
-                    }
-                }
-            });
-            ui.add_space(8.0);
-            if let Some(what) = busy {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(12.0));
-                    ui.label(small(format!("{what}…"), t.secondary));
-                });
-                ui.add_space(6.0);
-            }
-            let draft = v.drafts.get(page_id).cloned();
-            match draft {
-                None => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let can_commit = idle && !s.changes.is_empty();
-                        let r = ui.add_enabled(can_commit, egui::Button::new(RichText::new(crate::tr!("Enregistrer", "Save")).size(13.0)));
-                        if r.on_hover_text(crate::tr!("Un commit de toutes les modifications ; l'IA propose le message", "A commit of all the changes; the AI proposes the message")).on_disabled_hover_text(if idle { crate::tr!("Rien à enregistrer", "Nothing to save") } else { crate::tr!("Une action est en cours", "An action is running") }).clicked() {
-                            v.drafts.insert(page_id.to_string(), Draft::Commit { msg: String::new(), by: None });
-                            suggest_commit(v, page_id, &s, prefer, &ctx);
-                        }
-                        if s.behind > 0 {
-                            let diverged = s.ahead > 0;
-                            let r = ui.add_enabled(idle, egui::Button::new(RichText::new(crate::trf!("↓ Récupérer ({})", "↓ Pull ({})", s.behind)).size(13.0).color(if idle { BLUE } else { t.tertiary })));
-                            let tip = if diverged { crate::tr!("git pull --rebase : vos commits sont replacés après ceux de GitHub (annulé s'il y a un conflit)", "git pull --rebase: your commits go after GitHub's (undone on a conflict)") } else { crate::tr!("git pull : récupère les nouveautés de GitHub (vos modifications non enregistrées sont gardées)", "git pull: brings GitHub's new commits (your unsaved changes are kept)") };
-                            if r.on_hover_text(tip).clicked() {
-                                let root = s.root.clone();
-                                v.start(page_id, folder, crate::tr!("Récupération", "Pulling"), &ctx, move || match crate::git::pull(&root, diverged) {
-                                    Ok(m) => Outcome::Done(m),
-                                    Err(e) => Outcome::Failed(e),
-                                });
-                            }
-                        }
-                        let can_push = idle && s.remote.is_some() && s.behind == 0 && (s.ahead > 0 || s.upstream.is_none()) && !s.commits.is_empty();
-                        let r = ui.add_enabled(can_push, egui::Button::new(RichText::new(crate::tr!("Envoyer", "Push")).size(13.0)));
-                        let why = if !idle { crate::tr!("Une action est en cours", "An action is running") } else if s.remote.is_none() { crate::tr!("Pas encore de dépôt distant", "No remote repository yet") } else if s.behind > 0 { crate::tr!("Récupérez d'abord les nouveautés de GitHub", "Pull GitHub's new commits first") } else { crate::tr!("Rien à envoyer", "Nothing to push") };
-                        if r.on_hover_text(crate::tr!("git push vers le dépôt distant", "git push to the remote repository")).on_disabled_hover_text(why).clicked() {
-                            let (root, up) = (s.root.clone(), s.upstream.is_some());
-                            v.start(page_id, folder, crate::tr!("Envoi", "Pushing"), &ctx, move || match crate::git::push(&root, up) {
-                                Ok(m) => Outcome::Done(m),
-                                Err(e) => Outcome::Failed(e),
-                            });
-                        }
-                        let base = crate::git::main_branch(&s);
-                        // Déjà sur la branche principale : rien à fusionner, le bouton n'apparaît pas.
-                        if s.branch != base {
-                            let can_merge = idle && s.remote.is_some() && s.changes.is_empty() && s.behind == 0;
-                            let r = ui.add_enabled(can_merge, egui::Button::new(RichText::new(crate::trf!("Demander la fusion dans {base}", "Request a merge into {base}")).size(13.0)));
-                            let why = if !idle { crate::tr!("Une action est en cours", "An action is running") } else if s.remote.is_none() { crate::tr!("Pas encore de dépôt distant", "No remote repository yet") } else if !s.changes.is_empty() { crate::tr!("Enregistrez d'abord les modifications", "Save the changes first") } else { crate::tr!("Récupérez d'abord les nouveautés de GitHub", "Pull GitHub's new commits first") };
-                            let tip = if s.gh { crate::trf!("Envoie la branche, puis ouvre une demande de fusion (pull request) dans {base} sur GitHub", "Pushes the branch, then opens a pull request into {base} on GitHub") } else { crate::trf!("Envoie la branche, puis ouvre la page GitHub pour demander sa fusion dans {base}", "Pushes the branch, then opens GitHub's page to request its merge into {base}") };
-                            if r.on_hover_text(tip).on_disabled_hover_text(why).clicked() {
-                                let (root, branch, up, gh, github) = (s.root.clone(), s.branch.clone(), s.upstream.is_some(), s.gh, s.github.clone());
-                                v.start(page_id, folder, crate::tr!("Demande de fusion", "Merge request"), &ctx, move || match crate::git::request_merge(&root, &branch, base, up, gh, github.as_deref()) {
-                                    Ok((m, url)) => {
-                                        if let Some(u) = url {
-                                            open_url(&u);
-                                        }
-                                        Outcome::Done(m)
-                                    }
-                                    Err(e) => Outcome::Failed(e),
-                                });
-                            }
-                        }
-                        let can_release = idle && s.changes.is_empty() && s.since_tag > 0;
-                        let r = ui.add_enabled(can_release, egui::Button::new(RichText::new(crate::tr!("Publier une version", "Publish a version")).size(13.0)));
-                        let why = if !idle { crate::tr!("Une action est en cours", "An action is running") } else if !s.changes.is_empty() { crate::tr!("Enregistrez d'abord les modifications", "Save the changes first") } else { crate::tr!("Rien de nouveau depuis la dernière version", "Nothing new since the last version") };
-                        if r.on_hover_text(crate::tr!("Un numéro de version et ses notes, proposés par l'IA ; puis l'étiquette et la page de version sur GitHub", "A version number and its notes, proposed by the AI; then the tag and the release page on GitHub")).on_disabled_hover_text(why).clicked() {
-                            let [_, minor, _] = crate::git::next_versions(s.last_tag.as_deref());
-                            v.drafts.insert(page_id.to_string(), Draft::Release { version: minor, notes: String::new(), by: None });
-                            suggest_release(v, page_id, &s, prefer, &ctx);
-                        }
-                    });
-                    if s.remote.is_none() {
-                        ui.add_space(8.0);
-                        github_panel(ui, v, page_id, folder, title, idle, t);
-                    } else if !s.gh && s.github.is_some() {
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(small(
-                                crate::tr!("Pour les pages de version :", "For the release pages:"),
-                                t.tertiary,
-                            ));
-                            if super::projects::action_link(
-                                ui,
-                                crate::tr!("se connecter avec gh", "sign in with gh"),
-                            )
-                            .clicked()
-                            {
-                                super::term_ui::request(
-                                    ui.ctx(),
-                                    "GitHub",
-                                    folder,
-                                    Some("gh auth login".into()),
-                                );
-                            }
-                        });
-                    }
-                }
-                Some(Draft::Commit { mut msg, by }) => {
-                    ui.label(small(
-                        crate::tr!("Message de l'enregistrement", "Commit message"),
-                        t.secondary,
-                    ));
-                    let hint = if busy.is_some() {
-                        crate::tr!(
-                            "L'IA lit les modifications…",
-                            "The AI is reading the changes…"
-                        )
-                    } else {
-                        crate::tr!("Ce qui change, en une ligne", "What changes, in one line")
-                    };
-                    ui.add_enabled(
-                        idle,
-                        egui::TextEdit::multiline(&mut msg)
-                            .hint_text(hint)
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY)
-                            .font(FontId::proportional(13.0)),
-                    );
-                    if let Some(line) = written_by(by, &msg, busy.is_some(), false) {
-                        ui.label(small(line, t.tertiary));
-                    }
-                    let mut close = false;
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                idle && !msg.trim().is_empty(),
-                                egui::Button::new(
-                                    RichText::new(crate::tr!("Enregistrer", "Save")).size(13.0),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            let (root, m) = (s.root.clone(), msg.clone());
-                            v.start(
-                                page_id,
-                                folder,
-                                crate::tr!("Enregistrement", "Saving"),
-                                &ctx,
-                                move || match crate::git::commit(&root, &m) {
-                                    Ok(m) => Outcome::Done(m),
-                                    Err(e) => Outcome::Failed(e),
-                                },
-                            );
-                        }
-                        // Grey, beside « Enregistrer », the form's action.
-                        if idle
-                            && super::projects::quiet_link(
-                                ui,
-                                crate::tr!("Reproposer", "Propose again"),
-                                t,
-                            )
-                            .clicked()
-                        {
-                            suggest_commit(v, page_id, &s, prefer, &ctx);
-                        }
-                        if ui
-                            .add_enabled(
-                                idle,
-                                egui::Button::new(small(
-                                    crate::tr!("Annuler", "Cancel"),
-                                    t.tertiary,
-                                ))
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                    });
-                    if close {
-                        v.drafts.remove(page_id);
-                    } else if v.drafts.contains_key(page_id) {
-                        v.drafts.insert(page_id.to_string(), Draft::Commit { msg, by });
-                    }
-                }
-                Some(Draft::Release {
-                    mut version,
-                    mut notes,
-                    by,
-                }) => {
-                    let [patch, minor, major] = crate::git::next_versions(s.last_tag.as_deref());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(small(crate::tr!("Version", "Version"), t.secondary));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut version)
-                                .desired_width(90.0)
-                                .font(FontId::monospace(13.0)),
-                        );
-                        for (label, val) in [
-                            ("correctif", &patch),
-                            (crate::tr!("nouveautés", "new features"), &minor),
-                            ("majeure", &major),
-                        ] {
-                            if ui
-                                .add(
-                                    egui::Button::new(small(
-                                        format!("{label} {val}"),
-                                        if version == *val { BLUE } else { t.tertiary },
-                                    ))
-                                    .frame(false),
-                                )
-                                .clicked()
-                            {
-                                version = val.clone();
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.label(small(
-                        crate::tr!("Notes de version", "Release notes"),
-                        t.secondary,
-                    ));
-                    let hint = if busy.is_some() {
-                        crate::tr!(
-                            "L'IA lit les commits depuis la dernière version…",
-                            "The AI is reading the commits since the last version…"
-                        )
-                    } else {
-                        crate::tr!(
-                            "Ce qui change pour les utilisateurs",
-                            "What changes for the users"
-                        )
-                    };
-                    ui.add_enabled(
-                        idle,
-                        egui::TextEdit::multiline(&mut notes)
-                            .hint_text(hint)
-                            .desired_rows(6)
-                            .desired_width(f32::INFINITY)
-                            .font(FontId::proportional(13.0)),
-                    );
-                    if let Some(line) = written_by(by, &notes, busy.is_some(), true) {
-                        ui.label(small(line, t.tertiary));
-                    }
-                    let builds = std::path::Path::new(&s.root)
-                        .join(".github/workflows")
-                        .is_dir();
-                    ui.label(small(
-                        match (s.gh, builds) {
-                            (true, true) => crate::tr!("Publier : étiquette envoyée, page de version créée ; GitHub fabrique ensuite les apps (quelques minutes).", "Publish: tag pushed, release page created; GitHub then builds the apps (a few minutes)."),
-                            (true, false) => crate::tr!("Publier : étiquette envoyée et page de version créée sur GitHub.", "Publish: tag pushed and release page created on GitHub."),
-                            (false, _) => crate::tr!("Publier : étiquette envoyée (connectez « gh » pour créer aussi la page de version).", "Publish: tag pushed (sign in with « gh » to also create the release page)."),
-                        },
-                        t.tertiary,
-                    ));
-                    let mut close = false;
-                    ui.horizontal(|ui| {
-                        let ok =
-                            idle && crate::git::valid_version(version.trim()) && s.remote.is_some();
-                        let r = ui.add_enabled(
-                            ok,
-                            egui::Button::new(
-                                RichText::new(crate::trf!(
-                                    "Publier {}",
-                                    "Publish {}",
-                                    version.trim()
-                                ))
-                                .size(13.0),
-                            ),
-                        );
-                        if r.on_disabled_hover_text(if s.remote.is_none() {
-                            crate::tr!("Pas encore de dépôt distant", "No remote repository yet")
-                        } else {
-                            crate::tr!(
-                                "Numéro de version attendu, ex. v1.2.0",
-                                "Version number expected, e.g. v1.2.0"
-                            )
-                        })
-                        .clicked()
-                        {
-                            let (root, ver, n, gh) = (
-                                s.root.clone(),
-                                version.trim().to_string(),
-                                notes.clone(),
-                                s.gh,
-                            );
-                            v.start(
-                                page_id,
-                                folder,
-                                crate::tr!("Publication", "Publishing"),
-                                &ctx,
-                                move || match crate::git::release(&root, &ver, &n, gh) {
-                                    Ok(m) => Outcome::Done(m),
-                                    Err(e) => Outcome::Failed(e),
-                                },
-                            );
-                        }
-                        // Grey, beside « Publier », the form's action.
-                        if idle
-                            && super::projects::quiet_link(
-                                ui,
-                                crate::tr!("Reproposer", "Propose again"),
-                                t,
-                            )
-                            .clicked()
-                        {
-                            suggest_release(v, page_id, &s, prefer, &ctx);
-                        }
-                        if ui
-                            .add_enabled(
-                                idle,
-                                egui::Button::new(small(
-                                    crate::tr!("Annuler", "Cancel"),
-                                    t.tertiary,
-                                ))
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                    });
-                    if close {
-                        v.drafts.remove(page_id);
-                    } else if v.drafts.contains_key(page_id) {
-                        v.drafts.insert(
-                            page_id.to_string(),
-                            Draft::Release { version, notes, by },
-                        );
-                    }
-                }
-            }
-        };
-        if wide {
-            // Two children cut out of the card's width exactly: neither can push the card.
-            let gap = 29.0;
-            let left_w = ((w - gap) * 0.56).floor();
-            let right_w = w - gap - left_w;
-            let top = ui.cursor().min;
-            let mut left = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(egui::Rect::from_min_size(top, egui::vec2(left_w, 10_000.0)))
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            left.set_width(left_w);
-            left.set_clip_rect(
-                egui::Rect::from_min_size(top, egui::vec2(left_w + 2.0, 10_000.0))
-                    .intersect(ui.clip_rect()),
-            );
-            main(&mut left);
-            let h_left = left.min_rect().height();
-            let rx = top.x + left_w + gap;
-            let mut right = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(egui::Rect::from_min_size(
-                        egui::pos2(rx, top.y),
-                        egui::vec2(right_w, 10_000.0),
-                    ))
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            right.set_width(right_w);
-            right.set_clip_rect(
-                egui::Rect::from_min_size(egui::pos2(rx, top.y), egui::vec2(right_w, 10_000.0))
-                    .intersect(ui.clip_rect()),
-            );
-            sub_heading(
-                &mut right,
-                crate::tr!("Derniers commits", "Latest commits"),
-                t,
-            );
-            commit_list(&mut right, &s, t);
-            let h = h_left.max(right.min_rect().height());
-            let sx = top.x + left_w + gap / 2.0;
-            ui.painter().vline(
-                sx,
-                egui::Rangef::new(top.y, top.y + h),
-                egui::Stroke::new(1.0, t.border),
-            );
-            ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+        if w >= 620.0 && !s.commits.is_empty() {
+            two_columns(ui, w, &s, t, |ui| main_part(ui, v, &c, &s, &runs));
         } else {
-            main(ui);
+            main_part(ui, v, &c, &s, &runs);
             if !s.commits.is_empty() {
                 super::projects::card_rule(ui, t);
                 sub_heading(ui, crate::tr!("Derniers commits", "Latest commits"), t);
@@ -1050,40 +525,797 @@ pub(super) fn versions_card(
         let count = s.branches.len() + s.remote_branches.len();
         if count > 1 {
             super::projects::card_rule(ui, t);
-            branches_part(ui, v, page_id, folder, &s, count, prefer, busy.is_none(), t);
+            branches_part(ui, v, &c, &s, count);
         }
     })
+}
+
+/// The folder isn't a repository: create one here or on GitHub. Or it can't be read: `e`
+/// says why.
+fn no_repository(ui: &mut egui::Ui, v: &mut Versions, c: &Card, e: &str) {
+    let t = c.t;
+    let untracked = e.contains("dépôt") || e.contains("repository");
+    ui.label(small(
+        crate::trf!(
+            "Ce dossier n'est {}.",
+            "This folder is {}.",
+            if untracked {
+                crate::tr!("pas encore suivi par git", "not tracked by git yet")
+            } else {
+                crate::tr!("pas lisible", "not readable")
+            }
+        ),
+        t.secondary,
+    ));
+    if !untracked {
+        ui.label(small(e, t.tertiary));
+        return;
+    }
+    ui.add_space(6.0);
+    let label = crate::tr!("Créer le dépôt git", "Create the git repository");
+    let r = ui.add_enabled(c.idle(), action_button(label));
+    let tip = crate::tr!(
+        "git init, puis un premier enregistrement de tous les fichiers",
+        "git init, then a first commit of all the files"
+    );
+    if r.on_hover_text(tip).clicked() {
+        let f = c.folder.to_string();
+        v.start(
+            c.page_id,
+            c.folder,
+            crate::tr!("Création du dépôt", "Creating the repository"),
+            ui.ctx(),
+            move || crate::git::init(&f).map(Outcome::Done),
+        );
+    }
+    ui.add_space(8.0);
+    github_panel(ui, v, c);
+}
+
+/// Ask the remote once per session, quietly, so "à récupérer" is right from the start.
+fn check_once(v: &mut Versions, c: &Card, s: &GitState, ctx: &egui::Context) {
+    if s.remote.is_none() || !c.idle() {
+        return;
+    }
+    let Some(e) = v.repos.get_mut(c.folder).filter(|e| !e.checked) else {
+        return;
+    };
+    e.checked = true;
+    let root = s.root.clone();
+    v.start(
+        c.page_id,
+        c.folder,
+        crate::tr!("Vérification auprès de GitHub", "Checking with GitHub"),
+        ctx,
+        move || crate::git::check(&root).map(|_| Outcome::Quiet),
+    );
+}
+
+/// `main` on the left, the last commits on the right, in a card `w` points wide.
+fn two_columns(
+    ui: &mut egui::Ui,
+    w: f32,
+    s: &GitState,
+    t: &Tone,
+    main: impl FnOnce(&mut egui::Ui),
+) {
+    // Two children cut out of the card's width exactly: neither can push the card.
+    let gap = 29.0;
+    let left_w = ((w - gap) * 0.56).floor();
+    let right_w = w - gap - left_w;
+    let top = ui.cursor().min;
+    let column = |ui: &mut egui::Ui, at: egui::Pos2, width: f32, room: f32| {
+        let mut col = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_size(at, egui::vec2(width, 10_000.0)))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        col.set_width(width);
+        col.set_clip_rect(
+            egui::Rect::from_min_size(at, egui::vec2(width + room, 10_000.0))
+                .intersect(ui.clip_rect()),
+        );
+        col
+    };
+    let mut left = column(ui, top, left_w, 2.0);
+    main(&mut left);
+    let mut right = column(ui, egui::pos2(top.x + left_w + gap, top.y), right_w, 0.0);
+    sub_heading(
+        &mut right,
+        crate::tr!("Derniers commits", "Latest commits"),
+        t,
+    );
+    commit_list(&mut right, s, t);
+    let h = left.min_rect().height().max(right.min_rect().height());
+    let sx = top.x + left_w + gap / 2.0;
+    ui.painter().vline(
+        sx,
+        egui::Rangef::new(top.y, top.y + h),
+        egui::Stroke::new(1.0, t.border),
+    );
+    ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+}
+
+/// Where the repository stands, then what can be done: the buttons, or the form of the
+/// commit or version being prepared.
+fn main_part(
+    ui: &mut egui::Ui,
+    v: &mut Versions,
+    c: &Card,
+    s: &GitState,
+    runs: &[crate::git::Run],
+) {
+    state_row(ui, v, c, s);
+    if !runs.is_empty() {
+        ui.add_space(4.0);
+        run_pills(ui, runs, c.t);
+    }
+    ui.add_space(6.0);
+    // The branch: click to work on another one, or start a new one.
+    ui.horizontal(|ui| {
+        // Same gap after the label as the « Actions » row: the pills line up.
+        ui.spacing_mut().item_spacing.x = 6.0;
+        row_label(ui, crate::tr!("Branche", "Branch"), c.t);
+        let btn = ui
+            .add_enabled_ui(c.idle(), |ui| branch_pill(ui, &s.branch, c.t))
+            .inner;
+        branch_menu(&btn, v, c.page_id, c.folder, s, c.idle(), c.t);
+        test_button(ui, v, c, s);
+    });
+    ui.add_space(8.0);
+    if let Some(what) = c.busy {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(12.0));
+            ui.label(small(format!("{what}…"), c.t.secondary));
+        });
+        ui.add_space(6.0);
+    }
+    match v.drafts.get(c.page_id).cloned() {
+        None => actions_part(ui, v, c, s),
+        Some(Draft::Commit { msg, by }) => commit_form(ui, v, c, s, msg, by),
+        Some(Draft::Release { version, notes, by }) => {
+            release_form(ui, v, c, s, version, notes, by)
+        }
+    }
+}
+
+/// What isn't saved, what isn't on GitHub, what is new since the last version.
+fn state_row(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
+    let t = c.t;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        // Each piece stays whole and goes to the next line when it doesn't fit.
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        let n = s.changes.len();
+        if n == 0 {
+            let text = crate::tr!("Tout est enregistré", "Everything is saved");
+            ui.label(small(text, GREEN));
+        } else {
+            let files: Vec<&str> = s
+                .changes
+                .iter()
+                .take(12)
+                .map(|l| l.get(3..).unwrap_or(l))
+                .collect();
+            let more = if n > 12 {
+                crate::trf!("\n… et {} autres", "\n… and {} more", n - 12)
+            } else {
+                String::new()
+            };
+            let text = crate::trf!(
+                "{} modification{p} non enregistrée{p}",
+                "{} unsaved change{p}",
+                n,
+                p = crate::i18n::plural(n)
+            );
+            ui.label(small(text, ORANGE))
+                .on_hover_text(files.join("\n") + &more);
+        }
+        if s.ahead > 0 && s.behind > 0 {
+            let text = crate::trf!(
+                "Divergé : ↑ {} ici, ↓ {} sur GitHub",
+                "Diverged: ↑ {} here, ↓ {} on GitHub",
+                s.ahead,
+                s.behind
+            );
+            let tip = crate::tr!(
+                "Des commits des deux côtés. « Récupérer » replace les vôtres après ceux de GitHub, puis vous pourrez envoyer.",
+                "Commits on both sides. « Pull » puts yours after GitHub's, then you can push."
+            );
+            ui.label(small(text, ORANGE)).on_hover_text(tip);
+        } else if s.ahead > 0 {
+            let text = crate::trf!("↑ {} à envoyer", "↑ {} to push", s.ahead);
+            ui.label(small(text, BLUE));
+        } else if s.behind > 0 {
+            let text = crate::trf!("↓ {} à récupérer", "↓ {} to pull", s.behind);
+            ui.label(small(text, BLUE));
+        } else if s.upstream.is_some() && n == 0 {
+            let text = crate::tr!("= identique à GitHub", "= same as GitHub");
+            ui.label(small(text, t.tertiary));
+        }
+        if s.since_tag > 0
+            && let Some(tag) = &s.last_tag
+        {
+            let text = crate::trf!(
+                "{} commit{p} depuis {}",
+                "{} commit{p} since {}",
+                s.since_tag,
+                tag,
+                p = crate::i18n::plural(s.since_tag as usize)
+            );
+            ui.label(small(text, t.tertiary));
+        }
+        if s.remote.is_some() {
+            let tip = crate::tr!(
+                "Demande à GitHub ce qui a changé (git fetch) et compare avec vos fichiers",
+                "Asks GitHub what changed (git fetch) and compares with your files"
+            );
+            let r = check_link(ui, c.idle()).on_hover_text(tip);
+            if r.clicked() && c.idle() {
+                let root = s.root.clone();
+                v.start(
+                    c.page_id,
+                    c.folder,
+                    crate::tr!("Vérification auprès de GitHub", "Checking with GitHub"),
+                    ui.ctx(),
+                    move || crate::git::check(&root).map(Outcome::Done),
+                );
+            }
+        }
+        // Grey: « Vérifier » is the row's one blue action.
+        let open = crate::tr!("Ouvrir sur GitHub", "Open on GitHub");
+        if let Some(g) = &s.github
+            && super::projects::quiet_link_flush(ui, open, t).clicked()
+        {
+            open_url(g);
+        }
+    });
+}
+
+/// « TEST »: start the project as it is on this branch, in the built-in terminal.
+fn test_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
+    let root = std::path::Path::new(&s.root);
+    let cmd = test_command(root);
+    let ready = c.idle() && cmd.is_some();
+    let label = RichText::new(crate::tr!("▶ TEST", "▶ TEST"))
+        .size(12.5)
+        .color(if ready { GREEN } else { c.t.tertiary });
+    let r = ui.add_enabled(ready, egui::Button::new(label));
+    // Orchestra's own code works on a copy of the data, never on the real pages.
+    let own = cmd.is_some() && crate::test_copy::is_orchestra(root);
+    let tip = match &cmd {
+        Some(cmd) => {
+            let mut tip = crate::trf!(
+                "Lance le projet tel qu'il est sur la branche {} (choisie à gauche), dans le terminal intégré : {cmd}",
+                "Starts the project as it is on the branch {} (picked on the left), in the built-in terminal: {cmd}",
+                s.branch
+            );
+            if own {
+                tip.push_str(&crate::trf!(
+                    "\n\nCette version de test travaille sur une copie de « Mon espace », refaite à chaque lancement dans {} : vos vraies pages ne changent pas, et aucune IA n'y est branchée.",
+                    "\n\nThis test version works on a copy of « Mon espace », made afresh at each launch in {}: your real pages don't change, and no AI is plugged into it.",
+                    crate::test_copy::copy_dir_for(&crate::store::data_dir()).display()
+                ));
+            }
+            tip
+        }
+        None => String::new(),
+    };
+    let why = if !c.idle() {
+        crate::tr!("Une action est en cours", "An action is running")
+    } else {
+        crate::tr!(
+            "Rien n'indique comment lancer ce projet (Cargo.toml, script dev ou start de package.json, cible run d'un Makefile, main.py…)",
+            "Nothing tells how to start this project (Cargo.toml, package.json's dev or start script, a Makefile's run target, main.py…)"
+        )
+    };
+    if !r.on_hover_text(tip).on_disabled_hover_text(why).clicked() || cmd.is_none() {
+        return;
+    }
+    let title = crate::trf!("Test · {}", "Test · {}", s.branch);
+    if !own {
+        super::term_ui::request(ui.ctx(), &title, &s.root, cmd);
+        return;
+    }
+    let data = crate::store::data_dir();
+    let copy = crate::test_copy::copy_dir_for(&data);
+    match crate::test_copy::prepare(&data, &copy, &s.branch) {
+        Ok(dir) => super::term_ui::request_with_env(
+            ui.ctx(),
+            &title,
+            &s.root,
+            cmd,
+            vec![("ORCHESTRA_DIR".into(), dir.to_string_lossy().into_owned())],
+        ),
+        Err(e) => {
+            v.status = Some(super::notices::Notice::Error(crate::trf!(
+                "La version de test n'est pas lancée : la copie des données a échoué ({e}).",
+                "The test version wasn't started: copying the data failed ({e})."
+            )))
+        }
+    }
+}
+
+/// A button of the card's rows.
+fn action_button(label: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(label).size(13.0))
+}
+
+/// The buttons, then what is missing to publish on GitHub.
+fn actions_part(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        commit_button(ui, v, c, s);
+        if s.behind > 0 {
+            pull_button(ui, v, c, s);
+        }
+        push_button(ui, v, c, s);
+        // Already on the main branch: nothing to merge, no button.
+        let base = crate::git::main_branch(s);
+        if s.branch != base {
+            merge_button(ui, v, c, s, base);
+        }
+        release_button(ui, v, c, s);
+    });
+    if s.remote.is_none() {
+        ui.add_space(8.0);
+        github_panel(ui, v, c);
+    } else if !s.gh && s.github.is_some() {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(small(
+                crate::tr!("Pour les pages de version :", "For the release pages:"),
+                c.t.tertiary,
+            ));
+            let sign_in = crate::tr!("se connecter avec gh", "sign in with gh");
+            if super::projects::action_link(ui, sign_in).clicked() {
+                let cmd = Some("gh auth login".into());
+                super::term_ui::request(ui.ctx(), "GitHub", c.folder, cmd);
+            }
+        });
+    }
+}
+
+fn commit_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
+    let r = ui.add_enabled(
+        c.idle() && !s.changes.is_empty(),
+        action_button(crate::tr!("Enregistrer", "Save")),
+    );
+    let tip = crate::tr!(
+        "Un commit de toutes les modifications ; l'IA propose le message",
+        "A commit of all the changes; the AI proposes the message"
+    );
+    let why = if c.idle() {
+        crate::tr!("Rien à enregistrer", "Nothing to save")
+    } else {
+        crate::tr!("Une action est en cours", "An action is running")
+    };
+    if r.on_hover_text(tip).on_disabled_hover_text(why).clicked() {
+        let draft = Draft::Commit {
+            msg: String::new(),
+            by: None,
+        };
+        v.drafts.insert(c.page_id.to_string(), draft);
+        suggest_commit(v, c.page_id, s, c.prefer, ui.ctx());
+    }
+}
+
+fn pull_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
+    let diverged = s.ahead > 0;
+    let label = RichText::new(crate::trf!("↓ Récupérer ({})", "↓ Pull ({})", s.behind))
+        .size(13.0)
+        .color(if c.idle() { BLUE } else { c.t.tertiary });
+    let r = ui.add_enabled(c.idle(), egui::Button::new(label));
+    let tip = if diverged {
+        crate::tr!(
+            "git pull --rebase : vos commits sont replacés après ceux de GitHub (annulé s'il y a un conflit)",
+            "git pull --rebase: your commits go after GitHub's (undone on a conflict)"
+        )
+    } else {
+        crate::tr!(
+            "git pull : récupère les nouveautés de GitHub (vos modifications non enregistrées sont gardées)",
+            "git pull: brings GitHub's new commits (your unsaved changes are kept)"
+        )
+    };
+    if r.on_hover_text(tip).clicked() {
+        let root = s.root.clone();
+        v.start(
+            c.page_id,
+            c.folder,
+            crate::tr!("Récupération", "Pulling"),
+            ui.ctx(),
+            move || crate::git::pull(&root, diverged).map(Outcome::Done),
+        );
+    }
+}
+
+fn push_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
+    let can_push = c.idle()
+        && s.remote.is_some()
+        && s.behind == 0
+        && (s.ahead > 0 || s.upstream.is_none())
+        && !s.commits.is_empty();
+    let r = ui.add_enabled(can_push, action_button(crate::tr!("Envoyer", "Push")));
+    let tip = crate::tr!(
+        "git push vers le dépôt distant",
+        "git push to the remote repository"
+    );
+    let why = if !c.idle() {
+        crate::tr!("Une action est en cours", "An action is running")
+    } else if s.remote.is_none() {
+        crate::tr!("Pas encore de dépôt distant", "No remote repository yet")
+    } else if s.behind > 0 {
+        crate::tr!(
+            "Récupérez d'abord les nouveautés de GitHub",
+            "Pull GitHub's new commits first"
+        )
+    } else {
+        crate::tr!("Rien à envoyer", "Nothing to push")
+    };
+    if r.on_hover_text(tip).on_disabled_hover_text(why).clicked() {
+        let (root, up) = (s.root.clone(), s.upstream.is_some());
+        v.start(
+            c.page_id,
+            c.folder,
+            crate::tr!("Envoi", "Pushing"),
+            ui.ctx(),
+            move || crate::git::push(&root, up).map(Outcome::Done),
+        );
+    }
+}
+
+/// Ask on GitHub to merge the branch into `base`, the main one.
+fn merge_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState, base: &'static str) {
+    let r = ui.add_enabled(
+        c.idle() && s.remote.is_some() && s.changes.is_empty() && s.behind == 0,
+        action_button(crate::trf!(
+            "Demander la fusion dans {base}",
+            "Request a merge into {base}"
+        )),
+    );
+    let why = if !c.idle() {
+        crate::tr!("Une action est en cours", "An action is running")
+    } else if s.remote.is_none() {
+        crate::tr!("Pas encore de dépôt distant", "No remote repository yet")
+    } else if !s.changes.is_empty() {
+        crate::tr!(
+            "Enregistrez d'abord les modifications",
+            "Save the changes first"
+        )
+    } else {
+        crate::tr!(
+            "Récupérez d'abord les nouveautés de GitHub",
+            "Pull GitHub's new commits first"
+        )
+    };
+    let tip = if s.gh {
+        crate::trf!(
+            "Envoie la branche, puis ouvre une demande de fusion (pull request) dans {base} sur GitHub",
+            "Pushes the branch, then opens a pull request into {base} on GitHub"
+        )
+    } else {
+        crate::trf!(
+            "Envoie la branche, puis ouvre la page GitHub pour demander sa fusion dans {base}",
+            "Pushes the branch, then opens GitHub's page to request its merge into {base}"
+        )
+    };
+    if r.on_hover_text(tip).on_disabled_hover_text(why).clicked() {
+        let (s, up) = (s.clone(), s.upstream.is_some());
+        v.start(
+            c.page_id,
+            c.folder,
+            crate::tr!("Demande de fusion", "Merge request"),
+            ui.ctx(),
+            move || {
+                let github = s.github.as_deref();
+                let (m, url) =
+                    crate::git::request_merge(&s.root, &s.branch, base, up, s.gh, github)?;
+                if let Some(u) = url {
+                    open_url(&u);
+                }
+                Ok(Outcome::Done(m))
+            },
+        );
+    }
+}
+
+fn release_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
+    let r = ui.add_enabled(
+        c.idle() && s.changes.is_empty() && s.since_tag > 0,
+        action_button(crate::tr!("Publier une version", "Publish a version")),
+    );
+    let tip = crate::tr!(
+        "Un numéro de version et ses notes, proposés par l'IA ; puis l'étiquette et la page de version sur GitHub",
+        "A version number and its notes, proposed by the AI; then the tag and the release page on GitHub"
+    );
+    let why = if !c.idle() {
+        crate::tr!("Une action est en cours", "An action is running")
+    } else if !s.changes.is_empty() {
+        crate::tr!(
+            "Enregistrez d'abord les modifications",
+            "Save the changes first"
+        )
+    } else {
+        crate::tr!(
+            "Rien de nouveau depuis la dernière version",
+            "Nothing new since the last version"
+        )
+    };
+    if r.on_hover_text(tip).on_disabled_hover_text(why).clicked() {
+        let [_, minor, _] = crate::git::next_versions(s.last_tag.as_deref());
+        let draft = Draft::Release {
+            version: minor,
+            notes: String::new(),
+            by: None,
+        };
+        v.drafts.insert(c.page_id.to_string(), draft);
+        suggest_release(v, c.page_id, s, c.prefer, ui.ctx());
+    }
+}
+
+/// The message of the commit being prepared.
+fn commit_form(
+    ui: &mut egui::Ui,
+    v: &mut Versions,
+    c: &Card,
+    s: &GitState,
+    mut msg: String,
+    by: Option<crate::sessions::Tool>,
+) {
+    let &Card {
+        page_id,
+        folder,
+        prefer,
+        busy,
+        t,
+        ..
+    } = c;
+    let (idle, ctx) = (c.idle(), ui.ctx().clone());
+    ui.label(small(
+        crate::tr!("Message de l'enregistrement", "Commit message"),
+        t.secondary,
+    ));
+    let hint = if busy.is_some() {
+        crate::tr!(
+            "L'IA lit les modifications…",
+            "The AI is reading the changes…"
+        )
+    } else {
+        crate::tr!("Ce qui change, en une ligne", "What changes, in one line")
+    };
+    ui.add_enabled(
+        idle,
+        egui::TextEdit::multiline(&mut msg)
+            .hint_text(hint)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .font(FontId::proportional(13.0)),
+    );
+    if let Some(line) = written_by(by, &msg, busy.is_some(), false) {
+        ui.label(small(line, t.tertiary));
+    }
+    let mut close = false;
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                idle && !msg.trim().is_empty(),
+                egui::Button::new(RichText::new(crate::tr!("Enregistrer", "Save")).size(13.0)),
+            )
+            .clicked()
+        {
+            let (root, m) = (s.root.clone(), msg.clone());
+            v.start(
+                page_id,
+                folder,
+                crate::tr!("Enregistrement", "Saving"),
+                &ctx,
+                move || crate::git::commit(&root, &m).map(Outcome::Done),
+            );
+        }
+        // Grey, beside « Enregistrer », the form's action.
+        if idle
+            && super::projects::quiet_link(ui, crate::tr!("Reproposer", "Propose again"), t)
+                .clicked()
+        {
+            suggest_commit(v, page_id, s, prefer, &ctx);
+        }
+        if ui
+            .add_enabled(
+                idle,
+                egui::Button::new(small(crate::tr!("Annuler", "Cancel"), t.tertiary)).frame(false),
+            )
+            .clicked()
+        {
+            close = true;
+        }
+    });
+    if close {
+        v.drafts.remove(page_id);
+    } else if v.drafts.contains_key(page_id) {
+        v.drafts
+            .insert(page_id.to_string(), Draft::Commit { msg, by });
+    }
+}
+
+/// The number and the notes of the version being prepared.
+fn release_form(
+    ui: &mut egui::Ui,
+    v: &mut Versions,
+    c: &Card,
+    s: &GitState,
+    mut version: String,
+    mut notes: String,
+    by: Option<crate::sessions::Tool>,
+) {
+    let &Card {
+        page_id,
+        folder,
+        prefer,
+        busy,
+        t,
+        ..
+    } = c;
+    let (idle, ctx) = (c.idle(), ui.ctx().clone());
+    let [patch, minor, major] = crate::git::next_versions(s.last_tag.as_deref());
+    ui.horizontal_wrapped(|ui| {
+        ui.label(small(crate::tr!("Version", "Version"), t.secondary));
+        ui.add(
+            egui::TextEdit::singleline(&mut version)
+                .desired_width(90.0)
+                .font(FontId::monospace(13.0)),
+        );
+        for (label, val) in [
+            ("correctif", &patch),
+            (crate::tr!("nouveautés", "new features"), &minor),
+            ("majeure", &major),
+        ] {
+            if ui
+                .add(
+                    egui::Button::new(small(
+                        format!("{label} {val}"),
+                        if version == *val { BLUE } else { t.tertiary },
+                    ))
+                    .frame(false),
+                )
+                .clicked()
+            {
+                version = val.clone();
+            }
+        }
+    });
+    ui.add_space(4.0);
+    ui.label(small(
+        crate::tr!("Notes de version", "Release notes"),
+        t.secondary,
+    ));
+    let hint = if busy.is_some() {
+        crate::tr!(
+            "L'IA lit les commits depuis la dernière version…",
+            "The AI is reading the commits since the last version…"
+        )
+    } else {
+        crate::tr!(
+            "Ce qui change pour les utilisateurs",
+            "What changes for the users"
+        )
+    };
+    ui.add_enabled(
+        idle,
+        egui::TextEdit::multiline(&mut notes)
+            .hint_text(hint)
+            .desired_rows(6)
+            .desired_width(f32::INFINITY)
+            .font(FontId::proportional(13.0)),
+    );
+    if let Some(line) = written_by(by, &notes, busy.is_some(), true) {
+        ui.label(small(line, t.tertiary));
+    }
+    let builds = std::path::Path::new(&s.root)
+        .join(".github/workflows")
+        .is_dir();
+    let what = match (s.gh, builds) {
+        (true, true) => crate::tr!(
+            "Publier : étiquette envoyée, page de version créée ; GitHub fabrique ensuite les apps (quelques minutes).",
+            "Publish: tag pushed, release page created; GitHub then builds the apps (a few minutes)."
+        ),
+        (true, false) => crate::tr!(
+            "Publier : étiquette envoyée et page de version créée sur GitHub.",
+            "Publish: tag pushed and release page created on GitHub."
+        ),
+        (false, _) => crate::tr!(
+            "Publier : étiquette envoyée (connectez « gh » pour créer aussi la page de version).",
+            "Publish: tag pushed (sign in with « gh » to also create the release page)."
+        ),
+    };
+    ui.label(small(what, t.tertiary));
+    let mut close = false;
+    ui.horizontal(|ui| {
+        let ok = idle && crate::git::valid_version(version.trim()) && s.remote.is_some();
+        let r = ui.add_enabled(
+            ok,
+            egui::Button::new(
+                RichText::new(crate::trf!("Publier {}", "Publish {}", version.trim())).size(13.0),
+            ),
+        );
+        if r.on_disabled_hover_text(if s.remote.is_none() {
+            crate::tr!("Pas encore de dépôt distant", "No remote repository yet")
+        } else {
+            crate::tr!(
+                "Numéro de version attendu, ex. v1.2.0",
+                "Version number expected, e.g. v1.2.0"
+            )
+        })
+        .clicked()
+        {
+            let (root, ver, n, gh) = (
+                s.root.clone(),
+                version.trim().to_string(),
+                notes.clone(),
+                s.gh,
+            );
+            v.start(
+                page_id,
+                folder,
+                crate::tr!("Publication", "Publishing"),
+                &ctx,
+                move || crate::git::release(&root, &ver, &n, gh).map(Outcome::Done),
+            );
+        }
+        // Grey, beside « Publier », the form's action.
+        if idle
+            && super::projects::quiet_link(ui, crate::tr!("Reproposer", "Propose again"), t)
+                .clicked()
+        {
+            suggest_release(v, page_id, s, prefer, &ctx);
+        }
+        if ui
+            .add_enabled(
+                idle,
+                egui::Button::new(small(crate::tr!("Annuler", "Cancel"), t.tertiary)).frame(false),
+            )
+            .clicked()
+        {
+            close = true;
+        }
+    });
+    if close {
+        v.drafts.remove(page_id);
+    } else if v.drafts.contains_key(page_id) {
+        v.drafts
+            .insert(page_id.to_string(), Draft::Release { version, notes, by });
+    }
 }
 
 /// « Branches »: each branch here or on GitHub, whether all its work is in main, and the
 /// ways to delete it (here, on GitHub) or to ask an AI when git can't tell. Always
 /// shown under a plain title; read in the background each time the card is drawn.
-#[allow(clippy::too_many_arguments)]
-fn branches_part(
-    ui: &mut egui::Ui,
-    v: &mut Versions,
-    page_id: &str,
-    folder: &str,
-    s: &GitState,
-    count: usize,
-    prefer: Option<crate::sessions::Tool>,
-    idle: bool,
-    t: &Tone,
-) {
+fn branches_part(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState, count: usize) {
     use crate::git::Verdict;
-    let ctx = ui.ctx().clone();
+    let &Card {
+        page_id,
+        folder,
+        prefer,
+        t,
+        ..
+    } = c;
+    let (idle, ctx) = (c.idle(), ui.ctx().clone());
     let head = format!("{}  {}", crate::tr!("Branches", "Branches"), count);
-    ui.add(egui::Label::new(RichText::new(head).font(semibold(11.0)).color(t.tertiary)))
-        .on_hover_text(crate::tr!(
-            "Chaque branche, ici et sur GitHub : ce qui n'est pas dans main, et de quoi la supprimer",
-            "Each branch, here and on GitHub: what isn't in main, and how to delete it"
-        ));
+    ui.add(egui::Label::new(
+        RichText::new(head).font(semibold(11.0)).color(t.tertiary),
+    ))
+    .on_hover_text(crate::tr!(
+        "Chaque branche, ici et sur GitHub : ce qui n'est pas dans main, et de quoi la supprimer",
+        "Each branch, here and on GitHub: what isn't in main, and how to delete it"
+    ));
     ui.add_space(4.0);
     let list = match v.branch_list(&s.root, &ctx) {
         None => {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(12.0));
-                ui.label(small(crate::tr!("Lecture des branches…", "Reading the branches…"), t.tertiary));
+                ui.label(small(
+                    crate::tr!("Lecture des branches…", "Reading the branches…"),
+                    t.tertiary,
+                ));
             });
             return;
         }
@@ -1104,7 +1336,11 @@ fn branches_part(
         // Name and where it is.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(RichText::new(&b.name).font(FontId::monospace(12.5)).color(t.text));
+            ui.label(
+                RichText::new(&b.name)
+                    .font(FontId::monospace(12.5))
+                    .color(t.text),
+            );
             let mut tags: Vec<&str> = vec![];
             if b.current {
                 tags.push(crate::tr!("branche du dossier", "folder's branch"));
@@ -1160,19 +1396,40 @@ fn branches_part(
         });
         // The AI's word, when asked.
         let key = (s.root.clone(), b.name.clone());
-        let word = v.verdicts.get(&key).map(|slot| slot.lock_or_recover().clone());
+        let word = v
+            .verdicts
+            .get(&key)
+            .map(|slot| slot.lock_or_recover().clone());
         match &word {
             Some(None) => {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(11.0));
-                    ui.label(small(crate::trf!("L'IA compare avec {base}…", "The AI is comparing with {base}…"), t.tertiary));
+                    ui.label(small(
+                        crate::trf!(
+                            "L'IA compare avec {base}…",
+                            "The AI is comparing with {base}…"
+                        ),
+                        t.tertiary,
+                    ));
                 });
             }
             Some(Some(Ok((verdict, why)))) => {
                 let (text, color) = match verdict {
-                    Verdict::InMain => (crate::trf!("L'IA : tout est dans {base}", "The AI: all in {base}"), GREEN),
-                    Verdict::Missing => (crate::trf!("L'IA : il manque du travail dans {base}", "The AI: work is missing from {base}"), ORANGE),
-                    Verdict::Unsure => (crate::tr!("L'IA n'a pas pu trancher", "The AI couldn't tell").to_string(), t.secondary),
+                    Verdict::InMain => (
+                        crate::trf!("L'IA : tout est dans {base}", "The AI: all in {base}"),
+                        GREEN,
+                    ),
+                    Verdict::Missing => (
+                        crate::trf!(
+                            "L'IA : il manque du travail dans {base}",
+                            "The AI: work is missing from {base}"
+                        ),
+                        ORANGE,
+                    ),
+                    Verdict::Unsure => (
+                        crate::tr!("L'IA n'a pas pu trancher", "The AI couldn't tell").to_string(),
+                        t.secondary,
+                    ),
                 };
                 ui.label(small(text, color));
                 if !why.is_empty() {
@@ -1180,7 +1437,10 @@ fn branches_part(
                 }
             }
             Some(Some(Err(e))) => {
-                ui.label(small(crate::trf!("L'IA n'a pas répondu : {e}", "The AI didn't answer: {e}"), ORANGE));
+                ui.label(small(
+                    crate::trf!("L'IA n'a pas répondu : {e}", "The AI didn't answer: {e}"),
+                    ORANGE,
+                ));
             }
             None => {}
         }
@@ -1205,7 +1465,9 @@ fn branches_part(
             ));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                if super::projects::action_link(ui, crate::tr!("Supprimer", "Delete")).clicked() && idle {
+                if super::projects::action_link(ui, crate::tr!("Supprimer", "Delete")).clicked()
+                    && idle
+                {
                     delete = Some((b.clone(), here, there));
                     confirm = None;
                 }
@@ -1291,13 +1553,13 @@ fn branches_part(
             folder,
             crate::tr!("Suppression de la branche", "Deleting the branch"),
             &ctx,
-            move || match crate::git::delete_branch(&root, &b, here, there) {
-                Ok(m) => Outcome::Done(m),
-                Err(e) => Outcome::Failed(e),
-            },
+            move || crate::git::delete_branch(&root, &b, here, there).map(Outcome::Done),
         );
     }
-    if v.verdicts.values().any(|slot| slot.lock_or_recover().is_none()) {
+    if v.verdicts
+        .values()
+        .any(|slot| slot.lock_or_recover().is_none())
+    {
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
 }
@@ -1317,7 +1579,13 @@ pub(super) fn test_command(root: &std::path::Path) -> Option<String> {
         let run = ["dev", "start", "serve", "preview"]
             .into_iter()
             .find(|k| scripts.get(*k).is_some_and(|v| v.is_string()))
-            .map(|k| if k == "start" { "npm start".to_string() } else { format!("npm run {k}") });
+            .map(|k| {
+                if k == "start" {
+                    "npm start".to_string()
+                } else {
+                    format!("npm run {k}")
+                }
+            });
         if let Some(run) = run {
             return Some(if root.join("node_modules").is_dir() {
                 run
@@ -1584,9 +1852,8 @@ fn branch_menu(
         }
         if let Some((b, create)) = pick {
             let root = s.root.clone();
-            v.start(page_id, folder, crate::tr!("Changement de branche", "Switching branch"), &ctx, move || match crate::git::switch(&root, &b, create) {
-                Ok(m) => Outcome::Done(m),
-                Err(e) => Outcome::Failed(e),
+            v.start(page_id, folder, crate::tr!("Changement de branche", "Switching branch"), &ctx, move || {
+                crate::git::switch(&root, &b, create).map(Outcome::Done)
             });
         }
     });
@@ -1596,8 +1863,10 @@ fn branch_menu(
 fn branch_pill(ui: &mut egui::Ui, name: &str, t: &Tone) -> egui::Response {
     let font = FontId::monospace(12.5);
     let g = ui.painter().layout_no_wrap(name.to_string(), font, t.text);
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(g.size().x + 36.0, super::style::PILL_H), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(g.size().x + 36.0, super::style::PILL_H),
+        egui::Sense::click(),
+    );
     let a = ui
         .ctx()
         .animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.15);
@@ -1632,7 +1901,11 @@ fn branch_pill(ui: &mut egui::Ui, name: &str, t: &Tone) -> egui::Response {
     // For a screen reader and the tests: a painted button says nothing by itself.
     let label = name.to_string();
     resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), label.clone())
+        egui::WidgetInfo::labeled(
+            egui::accesskit::Role::Button,
+            ui.is_enabled(),
+            label.clone(),
+        )
     });
     resp.on_hover_text(crate::tr!("Changer de branche", "Switch branch"))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1651,10 +1924,7 @@ fn suggest_commit(
         &s.root.clone(),
         crate::tr!("L'IA rédige le message", "The AI is writing the message"),
         ctx,
-        move || match crate::git::suggest_commit(&st, prefer) {
-            Ok((m, by)) => Outcome::Message(m, by),
-            Err(e) => Outcome::Failed(e),
-        },
+        move || crate::git::suggest_commit(&st, prefer).map(|(m, by)| Outcome::Message(m, by)),
     );
 }
 
@@ -1674,9 +1944,9 @@ fn suggest_release(
             "The AI is preparing the release notes"
         ),
         ctx,
-        move || match crate::git::suggest_release(&st, prefer) {
-            Ok((ver, notes, by)) => Outcome::Release(ver, notes, by),
-            Err(e) => Outcome::Failed(e),
+        move || {
+            crate::git::suggest_release(&st, prefer)
+                .map(|(ver, notes, by)| Outcome::Release(ver, notes, by))
         },
     );
 }
@@ -1695,6 +1965,47 @@ fn written_by(
     } else {
         crate::trf!("Message rédigé par {ai}", "Message written by {ai}")
     })
+}
+
+#[cfg(test)]
+mod card_tests;
+
+#[cfg(test)]
+mod start_tests {
+    use super::super::notices::Notice;
+    use super::*;
+
+    /// What the window says once `work` has run in the background, and whether the draft stays.
+    fn said(work: fn() -> Result<Outcome, String>) -> (Option<Notice>, bool) {
+        let ctx = egui::Context::default();
+        let mut v = Versions::default();
+        let draft = Draft::Commit {
+            msg: "Corrige x".into(),
+            by: None,
+        };
+        v.drafts.insert("p".into(), draft);
+        v.start("p", "/x", "Envoi", &ctx, work);
+        let asked = Instant::now();
+        while !v.jobs.is_empty() {
+            assert!(asked.elapsed().as_secs() < 10, "the job never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            v.tick(&ctx);
+        }
+        (v.status, v.drafts.contains_key("p"))
+    }
+
+    #[test]
+    fn an_error_names_the_action_and_keeps_the_draft() {
+        assert_eq!(
+            said(|| Err("panne".into())),
+            (Some(Notice::Error("Envoi : panne".into())), true)
+        );
+        assert_eq!(
+            said(|| Ok(Outcome::Done("Envoyé".into()))),
+            (Some(Notice::Info("Envoyé".into())), false)
+        );
+        assert_eq!(said(|| Ok(Outcome::Quiet)), (None, true));
+    }
 }
 
 #[cfg(test)]
@@ -1731,7 +2042,13 @@ mod written_by_tests {
         ));
         // A second proposal failing leaves the first text and its author.
         let draft = answered(draft, Outcome::Failed("panne".into()));
-        assert!(matches!(draft, Draft::Commit { by: Some(Tool::Codex), .. }));
+        assert!(matches!(
+            draft,
+            Draft::Commit {
+                by: Some(Tool::Codex),
+                ..
+            }
+        ));
         let empty = Draft::Release {
             version: "v0.2.0".into(),
             notes: String::new(),
@@ -1740,7 +2057,10 @@ mod written_by_tests {
         let out = Outcome::Release("v0.1.1".into(), "- x".into(), Tool::ClaudeCode);
         assert!(matches!(
             answered(empty, out),
-            Draft::Release { by: Some(Tool::ClaudeCode), .. }
+            Draft::Release {
+                by: Some(Tool::ClaudeCode),
+                ..
+            }
         ));
     }
 
@@ -1751,7 +2071,10 @@ mod written_by_tests {
             assert!(said.ends_with("Codex"), "{said}");
             assert_eq!(written_by(None, "Corrige x", false, notes), None);
             assert_eq!(written_by(Some(Tool::Codex), " \n", false, notes), None);
-            assert_eq!(written_by(Some(Tool::Codex), "Corrige x", true, notes), None);
+            assert_eq!(
+                written_by(Some(Tool::Codex), "Corrige x", true, notes),
+                None
+            );
         }
     }
 }
@@ -1762,7 +2085,8 @@ mod test_command_tests {
 
     #[test]
     fn the_test_command_comes_from_the_project_folder() {
-        let dir = std::env::temp_dir().join(format!("orch-test-cmd-{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("orch-test-cmd-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let w = |f: &str, s: &str| std::fs::write(dir.join(f), s).unwrap();
         assert_eq!(test_command(&dir), None);
@@ -1771,9 +2095,18 @@ mod test_command_tests {
         w("Makefile", "build:\n\tcc x.c\nrun: build\n\t./a.out\n");
         assert_eq!(test_command(&dir).as_deref(), Some("make run"));
         // npm: the dev script before start; packages installed first when missing.
-        w("package.json", r#"{"scripts":{"start":"node s.js","test":"jest"}}"#);
-        assert_eq!(test_command(&dir).as_deref(), Some("npm install && npm start"));
-        w("package.json", r#"{"scripts":{"start":"node s.js","dev":"vite"}}"#);
+        w(
+            "package.json",
+            r#"{"scripts":{"start":"node s.js","test":"jest"}}"#,
+        );
+        assert_eq!(
+            test_command(&dir).as_deref(),
+            Some("npm install && npm start")
+        );
+        w(
+            "package.json",
+            r#"{"scripts":{"start":"node s.js","dev":"vite"}}"#,
+        );
         std::fs::create_dir_all(dir.join("node_modules")).unwrap();
         assert_eq!(test_command(&dir).as_deref(), Some("npm run dev"));
         // A package.json with no way to start it doesn't hide the others.
@@ -1808,7 +2141,8 @@ mod is_repo_tests {
         // This crate's own folder is in a repository.
         assert!(known(&mut v, env!("CARGO_MANIFEST_DIR"), &ctx));
         // An empty folder outside of it isn't.
-        let dir = std::env::temp_dir().join(format!("orch-no-repo-{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("orch-no-repo-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(!known(&mut v, dir.to_str().unwrap(), &ctx));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1843,23 +2177,32 @@ mod state_row_tests {
     fn the_check_link_stays_whole_in_its_column() {
         for col in [200.0, 260.0, 330.0, 400.0] {
             let t = super::super::tone(false);
-            let mut h = Harness::builder().with_size([500.0, 200.0]).build_ui(move |ui| {
-                let ready = egui::Id::unique("fonts-ready");
-                if ui.data(|d| d.get_temp::<bool>(ready).is_none()) {
-                    super::super::setup_fonts(ui.ctx());
-                    ui.data_mut(|d| d.insert_temp(ready, true));
-                    return;
-                }
-                row(ui, col, &t);
-            });
+            let mut h = Harness::builder()
+                .with_size([500.0, 200.0])
+                .build_ui(move |ui| {
+                    let ready = egui::Id::unique("fonts-ready");
+                    if ui.data(|d| d.get_temp::<bool>(ready).is_none()) {
+                        super::super::setup_fonts(ui.ctx());
+                        ui.data_mut(|d| d.insert_temp(ready, true));
+                        return;
+                    }
+                    row(ui, col, &t);
+                });
             h.run();
             let c = h.get_by_label("Vérifier").rect();
-            assert!(c.right() <= col + 1.0, "col {col}: Vérifier ends at {}", c.right());
+            assert!(
+                c.right() <= col + 1.0,
+                "col {col}: Vérifier ends at {}",
+                c.right()
+            );
             let saved = h.get_by_label("Tout est enregistré").rect();
             let gh = h.get_by_label("Ouvrir sur GitHub").rect();
             // On its own line, the link starts where the text above does.
             if gh.top() >= c.bottom() {
-                assert!((gh.left() - saved.left()).abs() < 1.0, "col {col}: {gh:?} vs {saved:?}");
+                assert!(
+                    (gh.left() - saved.left()).abs() < 1.0,
+                    "col {col}: {gh:?} vs {saved:?}"
+                );
             }
         }
     }

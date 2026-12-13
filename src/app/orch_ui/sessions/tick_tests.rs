@@ -1,0 +1,302 @@
+//! The loop that moves the sessions along (`Tick`), phase by phase, on a session whose
+//! terminal only runs `cat`: no AI, no repository, nothing read from the disk.
+
+use super::*;
+use crate::project::StepStatus;
+
+fn ago(secs: u64) -> Instant {
+    Instant::now() - Duration::from_secs(secs)
+}
+
+/// A workspace with one project that isn't code (no checks to run), and its id.
+fn workspace() -> (crate::model::Workspace, String) {
+    let mut ws = crate::model::Workspace::default();
+    let id = ws.create_page("Site", None);
+    let mut pr = crate::project::Project::new("");
+    pr.code = Some(false);
+    ws.page_mut(&id).unwrap().project = Some(pr);
+    (ws, id)
+}
+
+/// A session on `project` whose turn just ended on the answer `text`.
+pub(super) fn session(project: &str, text: &str) -> LiveRun {
+    let mut reader = auto::Reader::on(None);
+    reader.turn_over = true;
+    reader.last_text = text.into();
+    reader.last_growth = Some(ago(10));
+    LiveRun {
+        id: "r".into(),
+        project: project.into(),
+        title: "Site".into(),
+        agent: Agent::ClaudeCode,
+        account: String::new(),
+        term: Term::spawn_once("tick", "", "cat", || {}).unwrap(),
+        phase: Phase::Working(ago(20)),
+        next: None,
+        reader,
+        since: std::time::SystemTime::now(),
+        base: String::new(),
+        worktree: String::new(),
+        root: "/nowhere/site".into(),
+        // Nothing sent to GitHub at the end of a turn.
+        person_ships: true,
+        limit: 50.0,
+        ceiling: Some(80.0),
+        pct: 0.0,
+        tokens_counted: 0,
+        turns: 0,
+        max_turns: 10,
+        stop: None,
+        summarizing: false,
+        last_line: String::new(),
+        steps_at_start: vec![],
+        screen_hash: 0,
+        screen_changed: ago(10),
+        denials: 0,
+        silent: String::new(),
+        nudged: false,
+        started_wall: 0,
+        measured: true,
+        quota_reset: None,
+        week_at_turn: None,
+        week_turn: 0.0,
+        endless: None,
+        done_streak: 0,
+        steps_at_turn: vec![],
+        waiting: None,
+        paused_screen: 0,
+        first_prompt: "MISSION".into(),
+        steps_done: 0,
+        paused_wall: 0,
+        budget_micro: None,
+        check: None,
+        checked: vec![],
+        failures: HashMap::new(),
+        check_log: Default::default(),
+        use_log: Default::default(),
+        paused_ms: 0,
+        verified_at: String::new(),
+        redo: None,
+        switch_model: None,
+    }
+}
+
+fn seen(screen: &str) -> Seen {
+    Seen {
+        i: 0,
+        screen: screen.into(),
+        idle: Duration::from_secs(10),
+        fig: Figures::default(),
+        global: 90.0,
+        week_limit: 90.0,
+    }
+}
+
+/// Run `f` in one frame; what paused and what ended.
+fn frame(
+    ws: &mut crate::model::Workspace,
+    pause: bool,
+    f: impl FnOnce(&mut Tick),
+) -> (Vec<Paused>, Vec<Finished>) {
+    let ctx = egui::Context::default();
+    let mut tick = Tick {
+        ws,
+        dirty_since: &mut None,
+        ctx: &ctx,
+        now: Instant::now(),
+        pause,
+        paused: vec![],
+        finished: vec![],
+    };
+    f(&mut tick);
+    (tick.paused, tick.finished)
+}
+
+#[test]
+fn a_turn_that_goes_on_gets_the_next_prompt() {
+    let (mut ws, p) = workspace();
+    let mut r = session(&p, "Une étape faite.\n[[CONTINUER]]");
+    let out = frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert_eq!(out, (vec![], vec![]));
+    assert!(matches!(r.phase, Phase::Typed(_)));
+    assert_eq!((r.turns, r.summarizing), (1, false));
+    assert_eq!(r.last_line, "Une étape faite.");
+}
+
+#[test]
+fn a_turn_still_running_is_left_alone() {
+    let (mut ws, p) = workspace();
+    let mut r = session(&p, "");
+    r.reader.turn_over = false;
+    let out = frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert_eq!(out, (vec![], vec![]));
+    assert!(matches!(r.phase, Phase::Working(_)));
+    assert_eq!(r.turns, 0);
+}
+
+/// The mission done: the AI writes its summary, and the session ends with it.
+#[test]
+fn a_finished_mission_is_summed_up_then_ends() {
+    let (mut ws, p) = workspace();
+    let mut r = session(&p, "[[FINI]]");
+    let out = frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert_eq!(out, (vec![], vec![]));
+    let why = Stop::MissionDone.text();
+    assert!(r.summarizing && matches!(r.phase, Phase::Typed(_)));
+    assert_eq!(r.stop.as_ref(), Some(&why));
+
+    frame(&mut ws, true, |t| t.typed(&mut r, &seen(""), ago(1)));
+    assert!(matches!(r.phase, Phase::Summary(_)));
+    r.reader.turn_over = true;
+    r.reader.last_text = "### Fait".into();
+    let (_, ended) = frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert_eq!(ended, vec![(0, why, "### Fait".to_string())]);
+}
+
+/// A step done: the next one starts from the mission, in a new conversation.
+#[test]
+fn a_finished_step_opens_a_new_conversation() {
+    let (mut ws, p) = workspace();
+    let pr = ws.page_mut(&p).unwrap().project.as_mut().unwrap();
+    let step = pr.add_step("Technique : une étape", "claude-code");
+    pr.set_step_status(&step, StepStatus::Done);
+    let mut r = session(&p, "[[CONTINUER]]");
+    r.steps_at_start = vec![(step.clone(), false)];
+    r.steps_at_turn = vec![step];
+    frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert!(matches!(r.phase, Phase::Starting(_)));
+    assert_eq!(r.steps_done, 1);
+    assert_eq!(
+        r.next,
+        Some(format!("{}MISSION", auto::fresh_conversation_note(false)))
+    );
+}
+
+/// An endless session stops on the steps done since its start, or on too many steps the AI
+/// added and left open; below both, it goes on.
+#[test]
+fn an_endless_session_ends_on_its_steps() {
+    let end = |done: usize, open: usize| {
+        let (mut ws, p) = workspace();
+        let pr = ws.page_mut(&p).unwrap().project.as_mut().unwrap();
+        for n in 0..done + open {
+            let step = pr.add_step(&format!("Technique : étape {n}"), "claude-code");
+            if n < done {
+                pr.set_step_status(&step, StepStatus::Done);
+            }
+        }
+        let mut r = session(&p, "[[CONTINUER]]");
+        r.started_wall = crate::model::wall_ms();
+        r.endless = Some(crate::model::EndConditions {
+            steps: Some(2),
+            ..Default::default()
+        });
+        frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+        assert_eq!(r.steps_done, done as u32);
+        r.stop
+    };
+    let most = 2 * auto::SELF_STEPS_MAX as usize;
+    assert_eq!(end(1, most), None);
+    assert!(end(2, 0).unwrap().contains('2'));
+    let too_many = (most + 1).to_string();
+    assert!(end(0, most + 1).unwrap().contains(&too_many));
+}
+
+/// After a failed check the AI gets the error, even if it said it was done.
+#[test]
+fn a_failed_check_goes_back_to_the_ai() {
+    let (mut ws, p) = workspace();
+    let mut r = session(&p, "[[FINI]]");
+    r.redo = Some("réparer".into());
+    frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert!(matches!(r.phase, Phase::Typed(_)));
+    assert_eq!((r.redo, r.stop, r.summarizing), (None, None, false));
+}
+
+#[test]
+fn an_open_question_pauses_only_when_set_so() {
+    let (mut ws, p) = workspace();
+    ws.notify("question", &p, "?", "A ou B ?", None);
+    let mut r = session(&p, "[[CONTINUER]]");
+    let (paused, _) = frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert_eq!(
+        paused,
+        vec![(p.clone(), "Site".to_string(), Wait::Question)]
+    );
+    assert!(matches!(r.phase, Phase::Waiting));
+
+    let mut r = session(&p, "[[CONTINUER]]");
+    let (paused, _) = frame(&mut ws, false, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert_eq!(paused, vec![]);
+    assert!(matches!(r.phase, Phase::Typed(_)));
+}
+
+#[test]
+fn a_permission_is_waited_for_or_refused() {
+    let (mut ws, p) = workspace();
+    let s = seen("Bash command\nDo you want to proceed?");
+    let mut r = session(&p, "");
+    let (paused, _) = frame(&mut ws, true, |t| t.running(&mut r, &s, ago(20)));
+    assert_eq!(paused.len(), 1);
+    assert_eq!(r.waiting, Some(Wait::Permission));
+
+    let mut r = session(&p, "");
+    let (paused, _) = frame(&mut ws, false, |t| t.running(&mut r, &s, ago(20)));
+    assert_eq!(paused, vec![]);
+    assert!(matches!(r.phase, Phase::Denied(_)));
+    assert_eq!((r.denials, r.last_line), (1, refused_line()));
+}
+
+/// A screen still for 3 minutes with nothing written: the silence is said, not a refusal.
+#[test]
+fn a_silence_is_not_a_refusal() {
+    let (mut ws, p) = workspace();
+    let mut s = seen("…");
+    s.idle = Duration::from_secs(200);
+    let mut r = session(&p, "");
+    r.reader.turn_over = false;
+    r.reader.last_growth = None;
+    frame(&mut ws, false, |t| t.running(&mut r, &s, ago(200)));
+    assert!(matches!(r.phase, Phase::Denied(_)));
+    assert_eq!(r.denials, 0);
+    assert!(!r.silent.is_empty() && r.last_line == r.silent);
+}
+
+/// The subscription's own limit: no summary, and the time it starts again is kept.
+#[test]
+fn the_subscription_limit_ends_the_session() {
+    let (mut ws, p) = workspace();
+    let mut r = session(&p, "");
+    r.reader.limit_hit = Some("limit".into());
+    let mut s = seen("");
+    let reset = crate::model::wall_ms() + 7_200_000;
+    s.fig.five_reset = Some(reset);
+    let (_, ended) = frame(&mut ws, true, |t| t.running(&mut r, &s, ago(20)));
+    let why = Stop::SubscriptionLimit.text();
+    assert_eq!(ended, vec![(0, why.clone(), String::new())]);
+    assert_eq!((r.quota_reset, r.stop), (Some(reset), Some(why)));
+}
+
+/// The folder's trust is never given for the person; a start that lasts ends the session.
+#[test]
+fn a_start_asks_for_trust_types_the_prompt_or_gives_up() {
+    let (mut ws, p) = workspace();
+    let trust = seen("Do you trust the files in this folder?");
+    let mut r = session(&p, "");
+    let (paused, _) = frame(&mut ws, true, |t| t.starting(&mut r, &trust, ago(5)));
+    assert_eq!(paused.len(), 1);
+    assert_eq!(r.waiting, Some(Wait::Trust));
+
+    let mut r = session(&p, "");
+    let (_, ended) = frame(&mut ws, false, |t| t.starting(&mut r, &trust, ago(5)));
+    assert_eq!(ended.len(), 1);
+    assert!(ended[0].1.contains("/nowhere/site"));
+
+    let mut r = session(&p, "");
+    r.next = Some("MISSION".into());
+    frame(&mut ws, true, |t| t.starting(&mut r, &seen(""), ago(5)));
+    assert!(r.next.is_none() && matches!(r.phase, Phase::Typed(_)));
+
+    let (_, ended) = frame(&mut ws, true, |t| t.starting(&mut r, &seen(""), ago(91)));
+    assert_eq!(ended.len(), 1);
+}

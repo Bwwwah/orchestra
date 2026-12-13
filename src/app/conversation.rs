@@ -696,8 +696,25 @@ pub(super) fn menu_row(
     let mut job = egui::text::LayoutJob::simple_singleline(title.to_string(), font, t.text);
     job.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let g = p.layout_job(job);
+    menu_line(ui, g, d, 10.0, name, on, w, t)
+}
+
+/// What every menu row draws around its texts, already laid out (`title` on the left,
+/// `detail` on the right): the background under the pointer, the tick, the name read aloud.
+/// `pad`: its height beyond the title's.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn menu_line(
+    ui: &mut egui::Ui,
+    title: std::sync::Arc<egui::Galley>,
+    detail: std::sync::Arc<egui::Galley>,
+    pad: f32,
+    name: &str,
+    on: bool,
+    w: f32,
+    t: &Tone,
+) -> egui::Response {
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(w, g.size().y + 10.0), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(w, title.size().y + pad), egui::Sense::click());
     let p = ui.painter();
     if resp.hovered() {
         p.rect_filled(rect, 5.0, t.hover);
@@ -713,13 +730,16 @@ pub(super) fn menu_row(
         );
     }
     p.galley(
-        egui::pos2(rect.left() + 22.0, y - g.size().y / 2.0),
-        g,
+        egui::pos2(rect.left() + 22.0, y - title.size().y / 2.0),
+        title,
         t.text,
     );
     p.galley(
-        egui::pos2(rect.right() - 8.0 - d.size().x, y - d.size().y / 2.0),
-        d,
+        egui::pos2(
+            rect.right() - 8.0 - detail.size().x,
+            y - detail.size().y / 2.0,
+        ),
+        detail,
         t.tertiary,
     );
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, on, name));

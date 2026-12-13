@@ -663,23 +663,11 @@ impl NotesApp {
             SpaceDialog::Join(_) => crate::tr!("Rejoindre un espace", "Join a space"),
         };
         let mut done: Option<DialogEnd> = None;
-        let resp = egui::Modal::new(egui::Id::unique("space-dialog"))
-            .backdrop_color(Color32::from_black_alpha(100))
-            .frame(
-                egui::Frame::new()
-                    .fill(lk.window)
-                    .stroke(egui::Stroke::new(1.0, lk.border))
-                    .corner_radius(12.0)
-                    .inner_margin(egui::Margin::same(22)),
-            )
+        let resp = super::style::modal("space-dialog", &lk)
             .show(ctx, |ui| {
                 ui.set_width(380.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
-                ui.label(
-                    RichText::new(title)
-                        .font(semibold(super::style::HEADING + 2.0))
-                        .color(t.text),
-                );
+                super::style::modal_title(ui, title, &t);
                 ui.add_space(4.0);
                 match &mut dialog {
                     SpaceDialog::New(draft) => {
@@ -1506,23 +1494,11 @@ impl NotesApp {
             ui.label(RichText::new(text).font(semibold(14.0)).color(t.text));
         };
         let small = |text: String| RichText::new(text).size(super::style::SMALL).color(t.secondary);
-        let resp = egui::Modal::new(egui::Id::unique("team-admin"))
-            .backdrop_color(Color32::from_black_alpha(100))
-            .frame(
-                egui::Frame::new()
-                    .fill(lk.window)
-                    .stroke(egui::Stroke::new(1.0, lk.border))
-                    .corner_radius(12.0)
-                    .inner_margin(egui::Margin::same(22)),
-            )
-            .show(ctx, |ui| {
+        let resp = super::style::modal("team-admin", &lk).show(ctx, |ui| {
             ui.set_width(560.0);
             ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(
-                RichText::new(crate::trf!("Administrer « {} »", "Manage « {} »", view.name))
-                    .font(semibold(super::style::HEADING + 2.0))
-                    .color(t.text),
-            );
+            let title = crate::trf!("Administrer « {} »", "Manage « {} »", view.name);
+            super::style::modal_title(ui, &title, &t);
             egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
                 // The space.
                 section(ui, crate::tr!("Espace", "Space"));

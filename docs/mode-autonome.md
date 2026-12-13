@@ -1,8 +1,8 @@
 # Le mode autonome (page Orchestration)
 
 Une IA avance **seule** sur un projet, jusqu'à ce que le travail soit fait, qu'elle soit
-bloquée ou qu'une limite soit atteinte. Le code est dans `src/auto.rs` et
-`src/app/orch_ui.rs`.
+bloquée ou qu'une limite soit atteinte. Le code est dans `src/auto.rs`,
+`src/auto/` et `src/app/orch_ui.rs`.
 
 ## Ce qu'elle fait
 

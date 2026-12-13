@@ -120,8 +120,20 @@ fn pick_folder_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 fn pick_folder_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
+    linux_dialog(
+        &["--file-selection", "--directory", "--title", prompt],
+        "--getexistingdirectory",
+        &["--title", prompt],
+        start,
+    )
+}
+
+/// Runs zenity (GTK), or kdialog (KDE) when zenity is missing, opened on the folder `start`.
+/// kdialog wants its start folder between its `mode` and its other arguments.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn linux_dialog(zenity: &[&str], mode: &str, kdialog: &[&str], start: &str) -> Option<Vec<u8>> {
     let mut zen = crate::proc::command("zenity");
-    zen.args(["--file-selection", "--directory", "--title", prompt]);
+    zen.args(zenity);
     if !start.is_empty() {
         zen.arg(format!("--filename={start}/"));
     }
@@ -136,12 +148,11 @@ fn pick_folder_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
     let home = dirs::home_dir()
         .map(|h| h.display().to_string())
         .unwrap_or_else(|| "/".into());
-    run_out(crate::proc::command("kdialog").args([
-        "--getexistingdirectory",
-        if start.is_empty() { &home } else { start },
-        "--title",
-        prompt,
-    ]))
+    run_out(
+        crate::proc::command("kdialog")
+            .args([mode, if start.is_empty() { &home } else { start }])
+            .args(kdialog),
+    )
 }
 
 /// The system's "choose a file" dialog for a Markdown file (.md, .markdown or .txt), opened
@@ -195,33 +206,17 @@ fn pick_file_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 fn pick_file_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
-    let mut zen = crate::proc::command("zenity");
-    zen.args([
-        "--file-selection",
-        "--title",
-        prompt,
-        "--file-filter=Markdown | *.md *.markdown *.txt",
-    ]);
-    if !start.is_empty() {
-        zen.arg(format!("--filename={start}/"));
-    }
-    if let Ok(o) = zen
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-    {
-        return (o.status.success() && !o.stdout.is_empty()).then_some(o.stdout);
-    }
-    let home = dirs::home_dir()
-        .map(|h| h.display().to_string())
-        .unwrap_or_else(|| "/".into());
-    run_out(crate::proc::command("kdialog").args([
+    linux_dialog(
+        &[
+            "--file-selection",
+            "--title",
+            prompt,
+            "--file-filter=Markdown | *.md *.markdown *.txt",
+        ],
         "--getopenfilename",
-        if start.is_empty() { &home } else { start },
-        "*.md *.markdown *.txt",
-        "--title",
-        prompt,
-    ]))
+        &["*.md *.markdown *.txt", "--title", prompt],
+        start,
+    )
 }
 
 #[cfg(test)]

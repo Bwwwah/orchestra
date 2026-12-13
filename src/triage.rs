@@ -135,22 +135,12 @@ pub fn split_options(text: &str) -> (String, Vec<String>) {
 /// The verdict line and the text after it. A reply without a readable verdict goes to the
 /// person as a choice: better asked twice than answered wrong.
 pub fn parse(reply: &str) -> Verdict {
-    let reply = reply.trim();
-    let mut lines = reply.lines();
-    let head = lines
-        .by_ref()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim()
-        .trim_matches(|c: char| c == '*' || c == '`')
-        .to_uppercase();
-    let rest = lines.collect::<Vec<_>>().join("\n").trim().to_string();
-    let Some(v) = head.strip_prefix("VERDICT") else {
-        return Verdict::Choice(reply.to_string());
+    let Some((v, rest)) = crate::review::verdict_line(reply) else {
+        return Verdict::Choice(reply.trim().to_string());
     };
-    let v = v.trim_start_matches([':', ' ']).replace('É', "E");
+    let v = v.replace('É', "E");
     if rest.is_empty() {
-        return Verdict::Choice(reply.to_string());
+        return Verdict::Choice(reply.trim().to_string());
     }
     if v.starts_with("REPONDU") {
         Verdict::Answered(rest)

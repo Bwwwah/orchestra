@@ -540,31 +540,8 @@ fn filter_row(ui: &mut egui::Ui, label: &str, n: usize, on: bool, w: f32, t: &To
     let color = if on { t.text } else { t.secondary };
     let g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), color);
     let c = ui.painter().layout_no_wrap(n.to_string(), font, t.tertiary);
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(w, g.size().y + 8.0), egui::Sense::click());
-    let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(rect, 5.0, t.hover);
-    }
-    let y = rect.center().y;
-    if on {
-        p.text(
-            egui::pos2(rect.left() + 10.0, y),
-            egui::Align2::CENTER_CENTER,
-            "✓",
-            FontId::proportional(12.0),
-            t.text,
-        );
-    }
-    p.galley(egui::pos2(rect.left() + 22.0, y - g.size().y / 2.0), g, color);
-    p.galley(
-        egui::pos2(rect.right() - 8.0 - c.size().x, y - c.size().y / 2.0),
-        c,
-        t.tertiary,
-    );
-    let text = format!("{label} {n}");
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, on, &text));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let name = format!("{label} {n}");
+    crate::app::conversation::menu_line(ui, g, c, 8.0, &name, on, w, t)
 }
 
 /// The field of a new task, open with « + » (`add_button`): Enter adds and keeps it open.

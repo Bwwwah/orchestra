@@ -175,6 +175,15 @@ pub fn summary_digest(md: &str) -> Option<SummaryDigest> {
     Some(d)
 }
 
+/// The value of `all` whose JSON name or label is `s`, ignoring case and outer spaces.
+fn by_name<T: Copy + Serialize>(all: &[T], label: fn(T) -> &'static str, s: &str) -> Option<T> {
+    let s = s.trim().to_lowercase();
+    all.iter().copied().find(|&k| {
+        label(k).to_lowercase() == s
+            || serde_json::to_value(k).is_ok_and(|v| v.as_str() == Some(s.as_str()))
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectStatus {
@@ -204,14 +213,7 @@ impl ProjectStatus {
 
     /// Accepts the JSON name or the French label, ignoring case.
     pub fn from_name(s: &str) -> Option<Self> {
-        let s = s.trim().to_lowercase();
-        Self::ALL.into_iter().find(|k| {
-            k.label().to_lowercase() == s
-                || serde_json::to_value(k)
-                    .ok()
-                    .and_then(|v| v.as_str().map(|x| x == s))
-                    == Some(true)
-        })
+        by_name(&Self::ALL, Self::label, s)
     }
 }
 
@@ -236,14 +238,7 @@ impl StepStatus {
     }
 
     pub fn from_name(s: &str) -> Option<Self> {
-        let s = s.trim().to_lowercase();
-        Self::ALL.into_iter().find(|k| {
-            k.label().to_lowercase() == s
-                || serde_json::to_value(k)
-                    .ok()
-                    .and_then(|v| v.as_str().map(|x| x == s))
-                    == Some(true)
-        })
+        by_name(&Self::ALL, Self::label, s)
     }
 }
 
@@ -356,14 +351,7 @@ impl StepPriority {
     }
 
     pub fn from_name(s: &str) -> Option<Self> {
-        let s = s.trim().to_lowercase();
-        Self::ALL.into_iter().find(|k| {
-            k.label().to_lowercase() == s
-                || serde_json::to_value(k)
-                    .ok()
-                    .and_then(|v| v.as_str().map(|x| x == s))
-                    == Some(true)
-        })
+        by_name(&Self::ALL, Self::label, s)
     }
 }
 
@@ -3672,6 +3660,15 @@ mod tests {
         );
         assert_eq!(ProjectStatus::from_name("done"), Some(ProjectStatus::Done));
         assert_eq!(StepStatus::from_name("doing"), Some(StepStatus::Doing));
+    }
+
+    #[test]
+    fn names_ignore_case_and_outer_spaces() {
+        assert_eq!(StepStatus::from_name(" À FAIRE "), Some(StepStatus::Todo));
+        assert_eq!(StepPriority::from_name("High"), Some(StepPriority::High));
+        assert_eq!(StepPriority::from_name("basse\n"), Some(StepPriority::Low));
+        assert_eq!(StepPriority::from_name("urgent"), None);
+        assert_eq!(ProjectStatus::from_name(""), None);
     }
 
     #[test]

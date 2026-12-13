@@ -365,19 +365,11 @@ impl NotesApp {
                 o.default_limit,
                 o.five_limit(agent),
             );
-            match self.launch_run(
-                ctx,
-                &page,
-                "",
-                ceiling,
-                true,
-                None,
-                agent,
-                false,
-                &target.model,
-                None,
-                false,
-            ) {
+            let l = Launch {
+                model: &target.model,
+                ..Launch::new(&page, agent, ceiling)
+            };
+            match self.launch_run(ctx, l) {
                 Ok(()) => busy.push(agent),
                 Err(e) => self
                     .orch

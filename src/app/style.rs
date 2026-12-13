@@ -48,6 +48,30 @@ pub enum Kind {
     Quiet,
 }
 
+/// The frame of a window asking or showing something over the page: a light veil behind it,
+/// the theme's window colour and border, 12 px corners. `id` names the window; its content
+/// sets its own width, then starts with `modal_title`.
+pub(super) fn modal(id: &str, l: &super::settings::Look) -> egui::Modal {
+    egui::Modal::new(egui::Id::unique(id))
+        .backdrop_color(Color32::from_black_alpha(100))
+        .frame(
+            egui::Frame::new()
+                .fill(l.window)
+                .stroke(egui::Stroke::new(1.0, l.border))
+                .corner_radius(12.0)
+                .inner_margin(egui::Margin::same(22)),
+        )
+}
+
+/// The title at the top of a `modal`.
+pub(super) fn modal_title(ui: &mut egui::Ui, text: &str, t: &Tone) {
+    ui.label(
+        RichText::new(text)
+            .font(semibold(HEADING + 2.0))
+            .color(t.text),
+    );
+}
+
 /// The screen's main action: filled accent, white text.
 pub fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     button(ui, Kind::Primary, text)
