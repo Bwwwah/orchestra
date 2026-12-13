@@ -149,7 +149,7 @@ pour que les signaux se voient.
 
 La couleur est réservée au sens. Un seul bleu pour l'action qui compte et les liens ; du vert
 pour ce qui tourne ou est fini, de l'orange pour ce qui attend la personne, du rouge pour les
-erreurs et ce qui ne se défait pas. Le violet de l'icône, l'anneau lumineux, est la signature
+erreurs et ce qui ne se défait pas. Le violet de l'icône, un anneau plat sur fond transparent, est la signature
 d'Orchestra : il teinte la barre latérale et rien d'autre.
 
 La profondeur est faible : des cartes à peine soulevées, des menus flottants avec une ombre

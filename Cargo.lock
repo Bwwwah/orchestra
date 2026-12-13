@@ -3367,7 +3367,6 @@ dependencies = [
  "getrandom 0.2.17",
  "hkdf",
  "if-addrs",
- "image",
  "loro",
  "mdns-sd",
  "portable-pty",
