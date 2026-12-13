@@ -93,23 +93,26 @@ fn prompt(range: &str, title: &str) -> String {
     )
 }
 
-/// The verdict line and the text after it. A reply without a readable verdict is kept as
-/// remarks: never taken as an approval, never blocking by itself.
-pub fn parse(reply: &str) -> (Verdict, String) {
-    let reply = reply.trim();
-    let mut lines = reply.lines();
+/// A reply starting with a « VERDICT: … » line (Markdown marks around it allowed): what the
+/// line says, in capitals, and the text after it. None: its first line is not a verdict.
+pub fn verdict_line(reply: &str) -> Option<(String, String)> {
+    let mut lines = reply.trim().lines();
     let head = lines
-        .by_ref()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
+        .next()?
         .trim()
         .trim_matches(|c: char| c == '*' || c == '`')
         .to_uppercase();
+    let word = head.strip_prefix("VERDICT")?.trim_start_matches([':', ' ']);
     let rest = lines.collect::<Vec<_>>().join("\n").trim().to_string();
-    let Some(v) = head.strip_prefix("VERDICT") else {
-        return (Verdict::Remarks, reply.to_string());
+    Some((word.to_string(), rest))
+}
+
+/// The verdict line and the text after it. A reply without a readable verdict is kept as
+/// remarks: never taken as an approval, never blocking by itself.
+pub fn parse(reply: &str) -> (Verdict, String) {
+    let Some((v, rest)) = verdict_line(reply) else {
+        return (Verdict::Remarks, reply.trim().to_string());
     };
-    let v = v.trim_start_matches([':', ' ']);
     let verdict = if v.starts_with("BLOQUANT") {
         Verdict::Blocking
     } else if v.starts_with("OK") {
@@ -233,6 +236,18 @@ mod tests {
         assert_eq!(parse("VERDICT: REMARQUES\nUn test manque.").0, Verdict::Remarks);
         // No verdict: kept as remarks, neither approved nor blocking.
         assert_eq!(parse("Ça me semble bon.").0, Verdict::Remarks);
+    }
+
+    #[test]
+    fn the_verdict_line_is_taken_apart_from_the_text() {
+        assert_eq!(
+            verdict_line("\n `verdict : répondu` \n\nUn.\n\nDeux.\n"),
+            Some(("RÉPONDU".into(), "Un.\n\nDeux.".into()))
+        );
+        assert_eq!(verdict_line("VERDICT: OK"), Some(("OK".into(), String::new())));
+        // Only the first line counts.
+        assert_eq!(verdict_line("Voici.\nVERDICT: OK"), None);
+        assert_eq!(verdict_line("  \n"), None);
     }
 
     #[test]
