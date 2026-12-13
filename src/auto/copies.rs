@@ -244,9 +244,9 @@ pub fn idle_copy(copy: &Path) -> bool {
         && !is_busy(copy)
 }
 
-/// Free an idle copy so its branch can be checked out elsewhere: work not committed is
-/// committed first (on its branch, nothing lost), then the copy goes.
-pub fn free_copy(rd: &Path, copy: &Path) -> Result<(), String> {
+/// Commit what a copy holds that isn't committed yet, on its branch. Nothing to do when
+/// the copy is gone or clean.
+fn commit_leftovers(copy: &Path, message: &str) -> Result<(), String> {
     if copy.is_dir()
         && !git(copy, &["status", "--porcelain"])
             .unwrap_or_default()
@@ -254,18 +254,33 @@ pub fn free_copy(rd: &Path, copy: &Path) -> Result<(), String> {
             .is_empty()
     {
         git(copy, &["add", "-A"])?;
-        git(
-            copy,
-            &[
-                "commit",
-                "-m",
-                crate::tr!(
-                    "Travail autonome Orchestra (laissé non enregistré)",
-                    "Orchestra autonomous work (left unsaved)"
-                ),
-            ],
-        )?;
+        git(copy, &["commit", "-m", message])?;
     }
+    Ok(())
+}
+
+/// The same for a session's copy, under the session's title.
+fn commit_session_work(r: &crate::model::RunRecord) -> Result<(), String> {
+    commit_leftovers(
+        Path::new(&r.worktree),
+        &crate::trf!(
+            "Travail autonome Orchestra · {}",
+            "Orchestra autonomous work · {}",
+            r.title
+        ),
+    )
+}
+
+/// Free an idle copy so its branch can be checked out elsewhere: work not committed is
+/// committed first (on its branch, nothing lost), then the copy goes.
+pub fn free_copy(rd: &Path, copy: &Path) -> Result<(), String> {
+    commit_leftovers(
+        copy,
+        crate::tr!(
+            "Travail autonome Orchestra (laissé non enregistré)",
+            "Orchestra autonomous work (left unsaved)"
+        ),
+    )?;
     drop_copy(rd, &copy.display().to_string(), false)?;
     let _ = git(rd, &["worktree", "prune"]);
     Ok(())
@@ -359,27 +374,7 @@ pub fn park(r: &crate::model::RunRecord) -> Result<String, String> {
     if in_place(r) {
         return Ok(in_place_note().into());
     }
-    let wt = PathBuf::from(&r.worktree);
-    if wt.is_dir()
-        && !git(&wt, &["status", "--porcelain"])
-            .unwrap_or_default()
-            .trim()
-            .is_empty()
-    {
-        git(&wt, &["add", "-A"])?;
-        git(
-            &wt,
-            &[
-                "commit",
-                "-m",
-                &crate::trf!(
-                    "Travail autonome Orchestra · {}",
-                    "Orchestra autonomous work · {}",
-                    r.title
-                ),
-            ],
-        )?;
-    }
+    commit_session_work(r)?;
     // Started from the maestro's plan: sending to GitHub is the person's.
     if !r.person_ships
         && let Err(e) = push_copy(&r.worktree)
@@ -679,27 +674,7 @@ pub fn ready_to_merge(r: &crate::model::RunRecord, only_main: bool) -> Result<()
     if only_main {
         folder_on_main(r)?;
     }
-    let wt = PathBuf::from(&r.worktree);
-    if wt.is_dir()
-        && !git(&wt, &["status", "--porcelain"])
-            .unwrap_or_default()
-            .trim()
-            .is_empty()
-    {
-        git(&wt, &["add", "-A"])?;
-        git(
-            &wt,
-            &[
-                "commit",
-                "-m",
-                &crate::trf!(
-                    "Travail autonome Orchestra · {}",
-                    "Orchestra autonomous work · {}",
-                    r.title
-                ),
-            ],
-        )?;
-    }
+    commit_session_work(r)?;
     let rd = PathBuf::from(&r.root);
     let into = merge_target(r);
     no_conflicts(&rd, &into, &r.branch)
