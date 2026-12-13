@@ -1456,7 +1456,9 @@ pub fn ask_only(
 /// The longest quick question sent to an agent (characters).
 pub const QUESTION_MAX: usize = 1000;
 
-/// The prompt of a quick question about a project: a short, direct answer, read-only.
+/// The prompt of a quick question about a project: a short, direct answer. The AI may propose
+/// steps freely and asks before any other change: the rule holds for the whole conversation,
+/// which may go on in a terminal, where it has the tools to change things (`handover`).
 /// `code`: a code project (feature ideas, code); otherwise a project of documents —
 /// school work, paperwork or anything else — where the answer stays about its content.
 fn question_prompt(folder: &str, question: &str, code: bool) -> String {
@@ -1470,16 +1472,28 @@ fn question_prompt(folder: &str, question: &str, code: bool) -> String {
          unless the question asks for one."
     ));
     p.push_str(crate::tr!(
-        "\n\nSi la question demande d'ajouter, de créer ou de proposer des étapes au projet, termine ta \
+        "\n\nTu peux proposer des étapes pour le projet sans demander l'accord : quand la question en demande, ou \
+         quand ta réponse débouche sur un travail précis que la personne veut voir fait. Termine alors ta \
          réponse par un bloc de code ```etapes avec une étape par ligne, au format « Thème : action à \
          l'infinitif », une seule action par étape, 10 au plus ; elles seront proposées dans l'encadré \
          Étapes. Sinon, pas de bloc.",
-        "\n\nIf the question asks to add, create or propose steps for the project, end your answer with a \
+        "\n\nYou may propose steps for the project without asking for agreement: when the question asks for some, \
+         or when your answer leads to precise work the person wants done. Then end your answer with a \
          ```steps code block, one step per line, written « Theme: action », one action per step, 10 at \
          most; they will be proposed in the Steps box. Otherwise, no block."
     ));
     p.push(' ');
     p.push_str(crate::project::self_contained_steps());
+    p.push_str(crate::tr!(
+        "\n\nPour toute autre modification, demande d'abord l'accord de la personne : dis en une phrase ce que tu \
+         changerais et où, puis pose la question. Une demande claire de sa part, dans cette question ou un \
+         message suivant, vaut accord pour ce qu'elle nomme, rien de plus. Si tes outils ne te permettent pas \
+         de le faire ici, dis-le franchement et n'annonce jamais comme fait ce qui ne l'est pas.",
+        "\n\nFor any other change, first ask for the person's agreement: say in one sentence what you would change \
+         and where, then ask. A clear request from them, in this question or a later message, is an agreement \
+         for what it names, nothing more. If your tools don't let you do it here, say so plainly, and never \
+         present as done what isn't."
+    ));
     p
 }
 
@@ -1609,25 +1623,29 @@ fn question_prompt_base(folder: &str, question: &str, code: bool) -> String {
     if !code {
         return crate::trf!(
             "Question rapide sur le projet du dossier « {folder} » (un projet sans code : travail scolaire, \
-             démarche administrative ou autre). Ne modifie RIEN. Lis les documents du dossier seulement si c'est \
+             démarche administrative ou autre). Ne modifie RIEN sans l'accord de la personne. \
+             Lis les documents du dossier seulement si c'est \
              utile pour répondre juste. Réponds dans la langue de la question, directement, en 150 mots au plus, \
              sans préambule, avec des mots simples et sans jargon technique : un avis franc, et si c'est une \
              démarche ou une idée, dis si elle vaut le coup, ce qu'il y aurait à faire et par quoi commencer.\
              \n\nQuestion :\n{q}",
             "Quick question about the project in the folder « {folder} » (a project without code: school work, \
-             paperwork or anything else). Change NOTHING. Read the folder's documents only if it helps to answer \
+             paperwork or anything else). Change NOTHING without the person's agreement. \
+             Read the folder's documents only if it helps to answer \
              right. Answer in the question's language, directly, in 150 words at most, no preamble, in plain \
              words without technical jargon: a frank opinion, and if it's a task or an idea, say whether it's \
              worth it, what there would be to do and where to start.\n\nQuestion:\n{q}"
         );
     }
     crate::trf!(
-        "Question rapide sur le projet du dossier « {folder} ». Ne modifie RIEN. Regarde le code ou l'historique \
+        "Question rapide sur le projet du dossier « {folder} ». Ne modifie RIEN sans l'accord de la personne. \
+         Regarde le code ou l'historique \
          seulement si c'est utile pour répondre juste. Réponds dans la langue de la question, directement, \
          en 150 mots au plus, sans préambule : un avis franc, et si c'est une idée de fonctionnalité, \
          dis si elle vaut le coup, l'ampleur du changement (petit, moyen, gros : ce qu'il toucherait) et où \
          elle irait dans le code.\n\nQuestion :\n{q}",
-        "Quick question about the project in the folder « {folder} ». Change NOTHING. Look at the code or history \
+        "Quick question about the project in the folder « {folder} ». Change NOTHING without the person's agreement. \
+         Look at the code or history \
          only if it helps to answer right. Answer in the question's language, directly, in 150 words at most, \
          no preamble: a frank opinion, and if it's a feature idea, say whether it's worth it, how big the change \
          is (small, medium, large: what it would touch) and where it would go in the code.\n\nQuestion:\n{q}"
@@ -2409,7 +2427,10 @@ mod tests {
                 QUESTION_MAX,
                 "the question is cut at QUESTION_MAX"
             );
-            assert!(p.contains("RIEN") || p.contains("NOTHING"));
+            // Nothing changes without an agreement; only the steps are proposed freely.
+            assert!(p.contains("RIEN sans l'accord") || p.contains("NOTHING without"));
+            assert!(p.contains("étapes pour le projet sans demander") || p.contains("without asking for agreement"));
+            assert!(p.contains("toute autre modification") || p.contains("any other change"));
             // No time estimate asked for, and one forbidden unless the question wants it.
             assert!(!p.contains("coûterait") && !p.contains("demanderait") && !p.contains("would cost"));
             assert!(p.contains("estimation de durée") || p.contains("estimate of time"));

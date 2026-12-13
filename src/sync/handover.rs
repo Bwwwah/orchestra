@@ -23,7 +23,8 @@ fn rule(en: bool) -> &'static str {
          asks to add or create steps or tasks, first call get_project_state of the orchestra MCP server with folder = \
          the current folder and detail = full, to check that they don't exist yet, then add the missing ones with \
          add_steps: that change is allowed. If these tools aren't available, say so plainly, and that nothing was \
-         added; never send the person to the Steps box."
+         added; never send the person to the Steps box. For any other change, ask for the person's agreement first, \
+         unless they clearly asked for it."
     } else {
         "Consigne d'Orchestra : cette conversation continue maintenant dans un terminal, où personne ne lit les blocs \
          ```etapes. Ceci remplace la consigne précédente sur ce bloc : n'en écris plus. Quand la personne demande \
@@ -31,7 +32,8 @@ fn rule(en: bool) -> &'static str {
          avec folder = le dossier courant et detail = full, pour vérifier qu'elles n'existent pas déjà, puis ajoute \
          celles qui manquent avec add_steps : cette modification-là est permise. Si ces outils ne sont pas \
          disponibles, dis-le clairement, ainsi que le fait que rien n'a été ajouté ; ne renvoie jamais la personne \
-         vers l'encadré Étapes."
+         vers l'encadré Étapes. Pour toute autre modification, demande d'abord l'accord de la personne, sauf si elle \
+         l'a clairement demandée."
     }
 }
 
