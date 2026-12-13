@@ -427,6 +427,7 @@ impl NotesApp {
             None => crate::accounts::usual_home(agent),
         };
         agent.write_config(cwd, commits, &o.extra_tools, model, &craft, &home)?;
+        let off = agent.other_servers_off(cwd, &craft, &home)?;
         // A model the person imposed wins over the economy slider: it picks neither the model
         // (above) nor a thinking level, which stays the AI's own.
         let saving = if imposed.is_some() {
@@ -437,7 +438,7 @@ impl NotesApp {
         let model = if space_ai.is_some() { "" } else { model };
         // In a project in auto mode, Claude Code decides by itself what it runs.
         let mode = pr.session_mode();
-        let mut cmd = agent.command_mode(cwd, commits, &o.extra_tools, model, saving, mode, &craft);
+        let mut cmd = agent.command_mode(cwd, commits, &o.extra_tools, model, saving, mode, &craft, &off);
         if let Some(run) = &space_ai
             && !run.args.is_empty()
             && let Some(rest) = cmd.strip_prefix("codex ")

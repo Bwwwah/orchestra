@@ -19,6 +19,8 @@ sys-locale = "0.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10"
+# Reads Codex's config.toml, to switch off the MCP servers it names (src/auto.rs).
+toml = "1.2"
 spake2 = "0.4"
 uuid = { version = "1.29.3", features = ["v4"] }
 vt100 = "0.18"

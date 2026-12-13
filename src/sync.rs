@@ -499,9 +499,10 @@ fn run_agent(
             Some(a) => a.home.clone(),
             None => crate::accounts::usual_home(crate::auto::Agent::Codex),
         };
-        if let Some(off) = codex_mcp_off(&home.join("config.toml"))? {
+        let off = crate::auto::codex_servers_off(&home, &dir, &[])?;
+        if !off.is_empty() {
             // Options of `exec`, so before its prompt and its `resume`.
-            args.splice(1..1, ["-c".into(), off]);
+            args.splice(1..1, ["-c".into(), format!("mcp_servers={{{}}}", off.join(","))]);
         }
     }
     // The space's own AI for this agent, if it provides one: its gateway, its key, its model.
@@ -1065,49 +1066,9 @@ pub enum Weight {
 }
 
 /// What Codex loses when it may open no file: its commands, its image viewer, and the apps and
-/// plugins, which bring tools of their own. Its MCP servers go with `codex_mcp_off`.
+/// plugins, which bring tools of their own. Its MCP servers go with
+/// `auto::codex_servers_off`.
 const CODEX_FILE_FEATURES: [&str; 5] = ["shell_tool", "unified_exec", "view_image", "apps", "plugins"];
-
-/// The `-c` value switching off every MCP server of this Codex `config.toml`; None: it has
-/// none. One by one, as Codex merges `mcp_servers={}` with its file instead of replacing it.
-/// An error when the servers can't all be told: the question isn't sent rather than sent
-/// with one of them on.
-fn codex_mcp_off(config: &Path) -> Result<Option<String>, String> {
-    let unreadable = || {
-        crate::tr!(
-            "Codex n'a pas été lancé : ses serveurs MCP, dans son fichier config.toml, n'ont pas pu être coupés pour cette page. Choisissez une autre IA.",
-            "Codex wasn't started: its MCP servers, in its config.toml file, couldn't be switched off for this page. Choose another AI."
-        )
-        .to_string()
-    };
-    let text = match std::fs::read_to_string(config) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(unreadable()),
-    };
-    let mut names: Vec<&str> = vec![];
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('#') || !line.contains("mcp_servers") {
-            continue;
-        }
-        // `[mcp_servers.name]`, `[mcp_servers."a name"]`, or a table inside one of these.
-        let name = line.strip_prefix("[mcp_servers.").and_then(|rest| {
-            match rest.strip_prefix('"') {
-                Some(quoted) => quoted.split_once('"').map(|(n, _)| n),
-                None => rest.split(['.', ']']).next(),
-            }
-        });
-        let name = name
-            .filter(|n| !n.is_empty() && !n.contains(['\\', '\'', '"']))
-            .filter(|n| line.contains('"') || !n.contains(char::is_whitespace))
-            .ok_or_else(unreadable)?;
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    let off: Vec<String> = names.iter().map(|n| format!("\"{n}\"={{enabled=false}}")).collect();
-    Ok((!off.is_empty()).then(|| format!("mcp_servers={{{}}}", off.join(","))))
-}
 
 /// The command line for one request to an agent. Images: Codex takes them with `--image`;
 /// Claude Code reads them itself, from their folders added with `--add-dir`. A light
@@ -2228,34 +2189,6 @@ mod tests {
         assert!(!has(&args(Tool::ClaudeCode, "", None), &["--tools", ""]));
         assert!(!args(Tool::Codex, "", None).iter().any(|x| x == "--disable"));
         assert!(args(Tool::Copilot, "", None).iter().any(|x| x == "--available-tools=view,rg,glob"));
-    }
-
-    #[test]
-    fn every_mcp_server_of_codex_is_switched_off() {
-        let dir = std::env::temp_dir().join(format!("orchestra-codex-off-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("config.toml");
-        assert_eq!(codex_mcp_off(&file), Ok(None));
-        let off = |text: &str| {
-            std::fs::write(&file, text).unwrap();
-            codex_mcp_off(&file)
-        };
-        assert_eq!(off("model = \"x\"\n# [mcp_servers.old]\n"), Ok(None));
-        assert_eq!(
-            off("[mcp_servers.a-b]\ncommand = \"x\"\n[mcp_servers.a-b.env]\nK = \"v\"\n[mcp_servers.\"c d.e\"] # y\n"),
-            Ok(Some("mcp_servers={\"a-b\"={enabled=false},\"c d.e\"={enabled=false}}".into()))
-        );
-        // Written in a way not understood: Codex isn't started.
-        for text in [
-            "mcp_servers = { a = { command = \"x\" } }",
-            "mcp_servers.a.command = \"x\"",
-            "[mcp_servers]\na = { command = \"x\" }",
-            "[ mcp_servers . a ]",
-            "[mcp_servers.'a']",
-        ] {
-            assert!(off(text).is_err(), "{text}");
-        }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The model the person chose for a conversation goes on the command line, on the first

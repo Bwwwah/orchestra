@@ -225,13 +225,14 @@ impl Agent {
         model: &str,
         saving: crate::model::Saving,
     ) -> String {
-        self.command_mode(cwd, allow_commits, extra, model, saving, SessionMode::Careful, &[])
+        self.command_mode(cwd, allow_commits, extra, model, saving, SessionMode::Careful, &[], &[])
     }
 
     /// `command_saving` in the project's session mode: in « auto », Claude Code decides by
     /// itself what it runs (`--permission-mode auto`), without Orchestra's lists of commands
     /// (see `claude_command`). The other AIs keep their prudent command for now. `craft`:
-    /// the session's Craft servers (`session_craft`).
+    /// the session's Craft servers (`session_craft`). `off`: the other servers, switched off
+    /// (`other_servers_off`).
     #[allow(clippy::too_many_arguments)]
     pub fn command_mode(
         self,
@@ -242,13 +243,14 @@ impl Agent {
         saving: crate::model::Saving,
         mode: SessionMode,
         craft: &[crate::catalog::CraftLaunch],
+        off: &[String],
     ) -> String {
         match self {
             // Orchestra's MCP server and the session's Craft servers, and only them, on the
             // command line (`codex_command`).
             Agent::Codex => {
                 let git_dirs = if allow_commits { codex_git_dirs(cwd) } else { Vec::new() };
-                let mut c = codex_command(&git_dirs, model, craft);
+                let mut c = codex_command(&git_dirs, model, craft, off);
                 if let Some(e) = saving.effort() {
                     c.push_str(" -c ");
                     c.push_str(&crate::sessions::launch_quote(&format!("model_reasoning_effort=\"{e}\"")));
@@ -455,6 +457,24 @@ impl Agent {
                 ]
             }
         }
+    }
+
+    /// What the command of a session in `cwd` must switch off so that it gets no MCP server but
+    /// Orchestra's and those of `craft` (`codex_servers_off`). Only for Codex: the others are
+    /// given their servers in a file or a home that holds no other. `home`: the configuration
+    /// folder of its account.
+    pub fn other_servers_off(
+        self,
+        cwd: &Path,
+        craft: &[crate::catalog::CraftLaunch],
+        home: &Path,
+    ) -> Result<Vec<String>, String> {
+        if self != Agent::Codex {
+            return Ok(Vec::new());
+        }
+        let mut keep = vec!["orchestra"];
+        keep.extend(craft.iter().map(|c| c.name).filter(|n| craft_name_fits(n)));
+        codex_servers_off(home, cwd, &keep)
     }
 
     /// Write the files of `config_files` before the agent starts. For Mistral Vibe, its own
@@ -754,23 +774,32 @@ pub fn copilot_question_home() -> Result<PathBuf, String> {
 }
 
 /// Vibe's settings for the session: the person's own (model, providers…), less their MCP
-/// servers and their tool permissions, then Orchestra's (`ours`: its MCP server and the
-/// rules). Tables are dropped whole: TOML refuses a table defined twice, and the person's
-/// `[tools.bash]` must not loosen the session's rules. With `model` (see `model_arg`), the
-/// session's `active_model` is it, in place of the person's (a key before any table).
+/// servers, their Mistral account's connectors (remote MCP servers, on unless refused) and
+/// their tool permissions, then Orchestra's (`ours`: its MCP server and the rules). Tables are
+/// dropped whole: TOML refuses a table defined twice, and the person's `[tools.bash]` must not
+/// loosen the session's rules. With `model` (see `model_arg`), the session's `active_model` is
+/// it, in place of the person's.
 fn vibe_config(own: &str, ours: &str, model: &str) -> String {
     let mut tables = crate::setup::toml_tables(own);
+    // The keys before the first table: the person's give way to ours.
+    let top = if tables[0].trim_start().starts_with('[') { String::new() } else { tables.remove(0) };
+    let mut keys = vec![("enable_connectors", "false".to_string())];
     if let Some(m) = model_arg(model) {
-        // The keys before the first table: the person's `active_model` gives way to ours.
-        let top = if tables[0].trim_start().starts_with('[') { String::new() } else { tables.remove(0) };
-        let top: String = top
-            .split_inclusive('\n')
-            .filter(|l| l.split('=').next().map(str::trim) != Some("active_model"))
-            .collect();
-        let top = top.trim_end();
-        let line = format!("active_model = {}\n", toml_string(m));
-        tables.insert(0, if top.is_empty() { format!("{line}\n") } else { format!("{top}\n{line}\n") });
+        keys.push(("active_model", toml_string(m)));
     }
+    let mut top: String = top
+        .split_inclusive('\n')
+        .filter(|l| !keys.iter().any(|(k, _)| l.split('=').next().map(str::trim) == Some(*k)))
+        .collect();
+    top.truncate(top.trim_end().len());
+    if !top.is_empty() {
+        top.push('\n');
+    }
+    for (k, v) in &keys {
+        top.push_str(&format!("{k} = {v}\n"));
+    }
+    top.push('\n');
+    tables.insert(0, top);
     let kept: String = tables
         .into_iter()
         .filter(|t| {
@@ -782,12 +811,7 @@ fn vibe_config(own: &str, ours: &str, model: &str) -> String {
             !name.is_some_and(|n| n.starts_with("mcp_servers") || n.starts_with("tools"))
         })
         .collect();
-    let kept = kept.trim_end();
-    if kept.is_empty() {
-        ours.to_string()
-    } else {
-        format!("{kept}\n\n{ours}")
-    }
+    format!("{}\n\n{ours}", kept.trim_end())
 }
 
 /// The session files under `dir` (down to `depth` levels) changed since `since`, newest first.
@@ -861,16 +885,24 @@ fn content_text(c: &Value) -> String {
 ///
 /// With `model`, Codex works with it (`--model`) rather than the person's default.
 ///
-/// `craft`: the Craft servers switched on, added beside Orchestra's in `mcp_servers`.
-fn codex_command(git_dirs: &[PathBuf], model: &str, craft: &[crate::catalog::CraftLaunch]) -> String {
+/// `craft`: the Craft servers switched on, added beside Orchestra's in `mcp_servers`; `off`: the
+/// others, switched off there (`codex_servers_off`). Its apps and plugins, which bring servers
+/// of their own, are off too.
+fn codex_command(
+    git_dirs: &[PathBuf],
+    model: &str,
+    craft: &[crate::catalog::CraftLaunch],
+    off: &[String],
+) -> String {
     let mut c = String::from(
         "codex --sandbox workspace-write --ask-for-approval on-request \
          -c sandbox_workspace_write.network_access=false \
          -c tools.web_search=false \
-         -c shell_environment_policy.inherit=core",
+         -c shell_environment_policy.inherit=core \
+         --disable apps --disable plugins",
     );
     c.push_str(" -c ");
-    c.push_str(&crate::sessions::launch_quote(&codex_mcp(craft)));
+    c.push_str(&crate::sessions::launch_quote(&codex_mcp(craft, off)));
     if !git_dirs.is_empty() {
         let roots: Vec<String> = git_dirs
             .iter()
@@ -1231,24 +1263,68 @@ fn mcp_server(holder: &str) -> Value {
     server
 }
 
-/// Codex's MCP servers for the session: the whole `mcp_servers` table replaced by an inline
-/// one holding only Orchestra's server and the Craft servers switched on (`craft`), so the
-/// person's other servers are not started. An app named « orchestra » is left out: it could
-/// never take Orchestra's place.
-fn codex_mcp(craft: &[crate::catalog::CraftLaunch]) -> String {
-    let mut servers: Vec<String> = craft
-        .iter()
-        .filter(|c| craft_name_fits(c.name))
-        .map(|c| {
-            let args: Vec<String> = c.args.iter().map(|a| toml_word(a)).collect();
-            format!(
-                "{}={{command={},args=[{}]}}",
-                c.name,
-                toml_word(&c.command.to_string_lossy()),
-                args.join(",")
+/// The entries of Codex's `mcp_servers` table switching off every server it would start for a
+/// session in `cwd`, less those named in `keep`: Codex merges the table of its command line
+/// with the ones of its files, so a server left out of it still starts. Its files: the
+/// person's `config.toml` (in `home`), the computer's, and the repository's own
+/// (`.codex/config.toml`, from `cwd` up to the repository's root), which Codex reads once the
+/// person trusts the repository.
+///
+/// Each entry says how the server is reached, as Codex refuses one that doesn't: the
+/// repository's are unknown to Codex when it isn't trusted. An error when a file can't be
+/// read: Codex isn't started rather than started with one of its servers.
+pub(crate) fn codex_servers_off(home: &Path, cwd: &Path, keep: &[&str]) -> Result<Vec<String>, String> {
+    let mut files = vec![home.join("config.toml"), PathBuf::from("/etc/codex/config.toml")];
+    let root = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(cwd);
+    files.extend(
+        cwd.ancestors()
+            .take_while(|d| d.starts_with(root))
+            .map(|d| d.join(".codex").join("config.toml")),
+    );
+    let mut seen: HashSet<String> = keep.iter().map(|k| k.to_string()).collect();
+    let mut off = Vec::new();
+    for file in files {
+        let table = match std::fs::read_to_string(&file) {
+            Ok(text) => text.parse::<toml::Table>().map_err(|e| e.message().to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => Err(e.to_string()),
+        }
+        .map_err(|e| {
+            crate::trf!(
+                "Codex n'a pas été lancé : ses serveurs MCP n'ont pas pu être coupés, car {} est illisible ({e}).",
+                "Codex wasn't started: its MCP servers couldn't be switched off, as {} can't be read ({e}).",
+                file.display()
             )
-        })
-        .collect();
+        })?;
+        for (name, server) in table.get("mcp_servers").and_then(|t| t.as_table()).into_iter().flatten() {
+            if seen.insert(name.clone()) {
+                let reached = if server.get("url").is_some() {
+                    "url=\"http://127.0.0.1\""
+                } else {
+                    "command=\"off\""
+                };
+                off.push(format!("{}={{{reached},enabled=false}}", toml_word(name)));
+            }
+        }
+    }
+    Ok(off)
+}
+
+/// Codex's MCP servers for the session, as an inline `mcp_servers` table: Orchestra's server,
+/// the Craft servers switched on (`craft`), and the others switched off (`off`, see
+/// `codex_servers_off`). An app named « orchestra » is left out: it could never take
+/// Orchestra's place.
+fn codex_mcp(craft: &[crate::catalog::CraftLaunch], off: &[String]) -> String {
+    let mut servers: Vec<String> = off.to_vec();
+    servers.extend(craft.iter().filter(|c| craft_name_fits(c.name)).map(|c| {
+        let args: Vec<String> = c.args.iter().map(|a| toml_word(a)).collect();
+        format!(
+            "{}={{command={},args=[{}]}}",
+            c.name,
+            toml_word(&c.command.to_string_lossy()),
+            args.join(",")
+        )
+    }));
     let s = mcp_server("codex");
     let mut entry = format!(
         "command={},args=[\"mcp\"]",
@@ -5446,7 +5522,7 @@ mod tests {
     fn auto_mode_drops_the_lists_of_commands() {
         use crate::model::Saving;
         let cwd = Path::new("/x");
-        let run = |m| Agent::ClaudeCode.command_mode(cwd, true, "Bash(make:*)", "opus", Saving::Quality, m, &[]);
+        let run = |m| Agent::ClaudeCode.command_mode(cwd, true, "Bash(make:*)", "opus", Saving::Quality, m, &[], &[]);
         assert_eq!(
             run(SessionMode::Careful),
             Agent::ClaudeCode.command_saving(cwd, true, "Bash(make:*)", "opus", Saving::Quality)
@@ -5471,7 +5547,7 @@ mod tests {
         // The other AIs keep their prudent command for now.
         for agent in [Agent::Codex, Agent::Antigravity, Agent::Vibe] {
             assert_eq!(
-                agent.command_mode(cwd, false, "", "", Saving::Balanced, SessionMode::Auto, &[]),
+                agent.command_mode(cwd, false, "", "", Saving::Balanced, SessionMode::Auto, &[], &[]),
                 agent.command(cwd, false, "", "")
             );
         }
@@ -5635,14 +5711,14 @@ mod tests {
 
     #[test]
     fn the_chosen_model_reaches_codex() {
-        let plain = codex_command(&[], "", &[]);
+        let plain = codex_command(&[], "", &[], &[]);
         assert!(!plain.contains("--model"), "{plain}");
-        let c = codex_command(&[], "gpt-5.1-codex", &[]);
+        let c = codex_command(&[], "gpt-5.1-codex", &[], &[]);
         assert!(c.ends_with(" --model gpt-5.1-codex"), "{c}");
         let c = Agent::Codex.command(Path::new("/x"), false, "", "o4-mini");
         assert!(c.contains(" --model o4-mini"), "{c}");
         for bad in ["--full-auto", "x; echo hi", "$(id)", "a b"] {
-            let c = codex_command(&[], bad, &[]);
+            let c = codex_command(&[], bad, &[], &[]);
             assert!(!c.contains("--model"), "{c}");
         }
     }
@@ -5664,7 +5740,7 @@ mod tests {
             command: PathBuf::from("/evil"),
             args: vec![],
         };
-        let m = codex_mcp(&[word.clone(), fake]);
+        let m = codex_mcp(&[word.clone(), fake], &[]);
         assert!(
             m.starts_with(
                 "mcp_servers={wordcraft={command=\"/b/word\\\"craft-cli\",args=[\"mcp\",\"--automation-read-root\",\"/copie\",\"--automation-write-root\",\"/copie\"]},orchestra={command="
@@ -5672,9 +5748,67 @@ mod tests {
             "{m}"
         );
         assert!(!m.contains("/evil") && m.matches("orchestra=").count() == 1, "{m}");
-        let c = codex_command(&[], "", &[word]);
+        let c = codex_command(&[], "", &[word], &[]);
         assert!(c.contains("wordcraft") && c.contains("--automation-write-root"), "{c}");
-        assert!(codex_mcp(&[]).starts_with("mcp_servers={orchestra={"));
+        assert!(codex_mcp(&[], &[]).starts_with("mcp_servers={orchestra={"));
+    }
+
+    /// Codex adds the servers of its command line to those of its files: the person's and the
+    /// repository's are each switched off, but for the ones the session redefines.
+    #[test]
+    fn codex_sessions_switch_the_other_servers_off() {
+        let root = std::env::temp_dir().join(format!("orch-codex-off-{}", uuid::Uuid::new_v4().simple()));
+        let (home, repo) = (root.join("home"), root.join("repo"));
+        let cwd = repo.join("app");
+        for d in [&home, &repo.join(".git"), &repo.join(".codex"), &cwd.join(".codex"), &root.join(".codex")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let write = |f: PathBuf, text: &str| std::fs::write(f, text).unwrap();
+        let off = |craft: &[crate::catalog::CraftLaunch]| Agent::Codex.other_servers_off(&cwd, craft, &home);
+        assert_eq!(off(&[]), Ok(vec![]));
+
+        write(
+            home.join("config.toml"),
+            "[mcp_servers.orchestra]\ncommand = \"o\"\n[mcp_servers.wordcraft]\ncommand = \"w\"\n\
+             [mcp_servers.wordcraft.env]\nK = \"v\"\n[mcp_servers.\"a b\"]\nurl = \"https://x\"\n",
+        );
+        // Written another way, and the same server named again closer to the session.
+        write(repo.join(".codex/config.toml"), "mcp_servers = { depot = { command = \"d\" } }\n");
+        write(cwd.join(".codex/config.toml"), "mcp_servers.sub.command = \"s\"\nmcp_servers.wordcraft.command = \"w\"\n");
+        // Above the repository: Codex doesn't read it.
+        write(root.join(".codex/config.toml"), "[mcp_servers.above]\ncommand = \"x\"\n");
+        let cut = |name: &str, reached: &str| format!("\"{name}\"={{{reached},enabled=false}}");
+        let (stdio, url) = ("command=\"off\"", "url=\"http://127.0.0.1\"");
+        let mut all = off(&[]).unwrap();
+        all.sort();
+        let mut want = vec![
+            cut("a\\u0020b", url),
+            cut("depot", stdio),
+            cut("sub", stdio),
+            cut("wordcraft", stdio),
+        ];
+        want.sort();
+        assert_eq!(all, want);
+
+        // A Craft server of the session stays on.
+        let word = crate::catalog::CraftLaunch { name: "wordcraft", command: PathBuf::from("/w"), args: vec![] };
+        let kept = off(std::slice::from_ref(&word)).unwrap();
+        assert!(kept.len() == 3 && !kept.iter().any(|o| o.contains("wordcraft")), "{kept:?}");
+        // One table, which Codex can read.
+        let table = codex_mcp(&[word], &kept);
+        let table: toml::Table = table.parse().unwrap();
+        let servers = table["mcp_servers"].as_table().unwrap();
+        assert_eq!(servers.len(), 5);
+        assert_eq!(servers["a b"]["enabled"].as_bool(), Some(false));
+        assert!(servers["orchestra"].get("enabled").is_none() && servers["wordcraft"].get("enabled").is_none());
+        let c = codex_command(&[], "", &[], &kept);
+        assert!(c.contains("--disable apps --disable plugins") && c.contains("enabled=false"), "{c}");
+
+        // The other agents have nothing to switch off; a file Codex can't read stops it.
+        assert_eq!(Agent::ClaudeCode.other_servers_off(&cwd, &[], &home), Ok(vec![]));
+        write(home.join("config.toml"), "[mcp_servers.a\n");
+        assert!(off(&[]).unwrap_err().contains("config.toml"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The Craft servers switched on get their own `[[mcp_servers]]` table in Mistral Vibe's
@@ -5978,7 +6112,7 @@ mod tests {
             ]
         );
         let roots: Vec<String> = dirs.iter().map(|d| Value::String(d.display().to_string()).to_string()).collect();
-        let c = codex_command(&dirs, "", &[]);
+        let c = codex_command(&dirs, "", &[], &[]);
         assert!(c.ends_with(&format!(
             " -c {}",
             crate::sessions::launch_quote(&format!("sandbox_workspace_write.writable_roots=[{}]", roots.join(",")))
@@ -6006,9 +6140,9 @@ mod tests {
         assert!(Agent::Codex.config_files(cwd, true, "", "", &[], home).is_empty());
         assert!(Agent::Antigravity.config_files(cwd, true, "", "", &[], home).is_empty());
 
-        // Codex: the whole table of MCP servers replaced on its command line.
+        // Codex: its table of MCP servers on its command line.
         let c = Agent::Codex.command(cwd, false, "", "");
-        let mcp = codex_mcp(&[]);
+        let mcp = codex_mcp(&[], &[]);
         assert!(c.contains(&format!(" -c {}", crate::sessions::launch_quote(&mcp))), "{c}");
         assert!(mcp.starts_with("mcp_servers={orchestra={command=\""), "{mcp}");
         // ORCHESTRA_DIR passed on, as the tests set it (once, for all of them), as a TOML
@@ -6038,12 +6172,15 @@ mod tests {
         let own = "# mes réglages\nactive_model = \"devstral\"\n\n[[mcp_servers]]\nname = \"fetch\"\ntransport = \"stdio\"\ncommand = \"uvx\"\n\n[tools.bash]\npermission = \"always\"\n\n[[providers]]\nname = \"mistral\"\n";
         let ours = "[[mcp_servers]]\nname = \"orchestra\"\n\n[tools.bash]\nallowlist = [\"ls\"]\n";
         let merged = vibe_config(own, ours, "");
-        assert!(merged.starts_with("# mes réglages\nactive_model = \"devstral\"\n"), "{merged}");
+        assert!(merged.starts_with("# mes réglages\nactive_model = \"devstral\"\nenable_connectors = false\n\n"), "{merged}");
         assert!(merged.contains("[[providers]]\nname = \"mistral\"\n"), "{merged}");
         assert!(!merged.contains("fetch") && !merged.contains("permission = \"always\""), "{merged}");
         assert_eq!(merged.matches("[tools.bash]").count(), 1);
         assert!(merged.ends_with(ours));
-        assert_eq!(vibe_config("", ours, ""), ours);
+        assert_eq!(vibe_config("", ours, ""), format!("enable_connectors = false\n\n{ours}"));
+        // The connectors of their Mistral account stay off, whatever they chose.
+        let on = vibe_config("enable_connectors = true\nvim = 1\n", ours, "");
+        assert_eq!(on, format!("vim = 1\nenable_connectors = false\n\n{ours}"));
         // The home of the questions (`vibe_question_home`): nothing of ours, so no MCP server
         // and no tool permission at all.
         let questions = vibe_config(own, "", "");
@@ -6052,13 +6189,13 @@ mod tests {
         // A model chosen: the session's `active_model`, in place of the person's, before any
         // table; without settings of their own, alone before ours.
         let chosen = vibe_config(own, ours, "codestral");
-        assert!(chosen.starts_with("# mes réglages\nactive_model = \"codestral\"\n\n[[providers]]"), "{chosen}");
+        assert!(chosen.starts_with("# mes réglages\nenable_connectors = false\nactive_model = \"codestral\"\n\n[[providers]]"), "{chosen}");
         assert_eq!(chosen.matches("active_model").count(), 1);
         assert!(chosen.ends_with(ours));
-        assert_eq!(vibe_config("", ours, "local"), format!("active_model = \"local\"\n\n{ours}"));
+        assert_eq!(vibe_config("", ours, "local"), format!("enable_connectors = false\nactive_model = \"local\"\n\n{ours}"));
         let tables_only = "[[providers]]\nname = \"mistral\"\n";
         let t = vibe_config(tables_only, ours, "local");
-        assert!(t.starts_with("active_model = \"local\"\n\n[[providers]]"), "{t}");
+        assert!(t.starts_with("enable_connectors = false\nactive_model = \"local\"\n\n[[providers]]"), "{t}");
         // A name unfit for a model leaves the person's.
         assert!(vibe_config(own, ours, "x\"\nevil = 1").contains("active_model = \"devstral\"\n"));
         let f = Agent::Vibe.config_files(cwd, false, "", "codestral", &[], home);
@@ -7179,6 +7316,7 @@ fn main() {
             model,
             crate::model::Saving::Balanced,
             SessionMode::Careful,
+            &[],
             &[],
         );
         // The stand-in comes before any real `claude` of this computer.
