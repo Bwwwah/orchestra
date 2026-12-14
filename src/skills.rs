@@ -292,6 +292,12 @@ pub fn front_matter(text: &str) -> (Option<String>, Option<String>) {
     (front_value(text, "name"), front_value(text, "description"))
 }
 
+/// Whether a `SKILL.md` asks Claude Code never to start the skill by itself: only the person
+/// does, by typing its name.
+pub fn only_on_request(text: &str) -> bool {
+    front_value(text, "disable-model-invocation").as_deref() == Some("true")
+}
+
 /// The value of `key` in a `SKILL.md`'s front matter, read as `front_matter` does.
 fn front_value(text: &str, key: &str) -> Option<String> {
     let mut lines = text.trim_start_matches('\u{feff}').lines();
@@ -352,6 +358,14 @@ mod tests {
         ));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_skill_can_wait_to_be_asked_for() {
+        assert!(only_on_request(
+            "---\nname: teach\ndisable-model-invocation: true\n---\n"
+        ));
+        assert!(!only_on_request("---\nname: teach\n---\ndisable-model-invocation: true"));
     }
 
     #[test]

@@ -53,7 +53,7 @@ use panel::{activity_card, digest_lines, section_title, sessions_card};
 pub(super) use settings_menu::project_menu;
 use suggest::{ai_steps, more_tasks_menu};
 use summary::summary_card;
-pub(super) use tasks::select_task;
+pub(super) use tasks::{BOARD_MAX, as_board, select_task};
 use tasks::steps_card;
 
 /// The live sessions sorted by project (the deepest project folder holding their `cwd`),
@@ -3826,9 +3826,104 @@ mod new_step_field_tests {
             S::default(),
         );
         setup_fonts(&h.ctx);
+        // The tasks as a list, which most tests below are about; `as_kanban` for the board.
+        folded::set(&h.ctx, folded::Kept::TaskList, "p1", true);
         h.run();
         h.state_mut().draw = true;
         h
+    }
+
+    fn as_kanban(h: &Harness<S>) {
+        folded::set(&h.ctx, folded::Kept::TaskList, "p1", false);
+    }
+
+    /// Moves the pointer from `a` to `b`, the button held.
+    fn drag_card(h: &mut Harness<S>, a: egui::Pos2, b: egui::Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for event in [
+            egui::Event::PointerMoved(a),
+            button(a, true),
+            egui::Event::PointerMoved(a.lerp(b, 0.5)),
+            egui::Event::PointerMoved(b),
+            button(b, false),
+        ] {
+            h.event(event);
+            h.step();
+        }
+        h.run();
+    }
+
+    /// The kanban: a column per state, side by side; a card dragged to another column takes
+    /// its state, in the place it is dropped.
+    #[test]
+    fn a_card_dragged_to_another_column_changes_state() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        as_kanban(&h);
+        let pr = &mut h.state_mut().pr;
+        let a = pr.add_step("Interface : écrire", "moi");
+        let b = pr.add_step("Tester", "moi");
+        pr.set_step_status(&b, StepStatus::Doing);
+        h.run();
+        let (from, to) = (h.get_by_label("écrire").rect(), h.get_by_label("Tester").rect());
+        assert!(to.left() > from.right(), "{from:?} {to:?}");
+        drag_card(&mut h, from.center(), to.center_top() + egui::vec2(0.0, 4.0));
+        let pr = &h.state().pr;
+        let order: Vec<_> = pr.steps.iter().map(|s| (s.id.clone(), s.status)).collect();
+        assert_eq!(order, [(a, StepStatus::Doing), (b, StepStatus::Doing)]);
+        let (a, b) = (h.get_by_label("écrire").rect(), h.get_by_label("Tester").rect());
+        assert!((a.left() - b.left()).abs() < 1.0 && a.bottom() < b.top(), "{a:?} {b:?}");
+    }
+
+    /// Without dragging: the card's menu moves it, a click opens its details, Escape closes.
+    #[test]
+    fn a_card_is_moved_and_opened_without_dragging() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        as_kanban(&h);
+        h.state_mut().pr.add_step("Interface : écrire", "moi");
+        h.run();
+        h.get_by_label("Actions : écrire").click();
+        h.run();
+        h.get_by_label("Passer à « Terminé »").click();
+        h.run();
+        assert_eq!(h.state().pr.steps[0].status, StepStatus::Done);
+        h.get_by_label("écrire").click();
+        h.run();
+        h.get_by_label("Supprimer la tâche");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.query_by_label("Supprimer la tâche").is_none());
+    }
+
+    /// Each open column adds its own tasks; « Liste » and « Kanban » change the view.
+    #[test]
+    fn a_task_is_added_in_the_column_asked() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        as_kanban(&h);
+        h.run();
+        h.get_by_label("Nouvelle tâche · En cours").click();
+        h.run();
+        type_text(&mut h, "Relire");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let s = &h.state().pr.steps[0];
+        assert_eq!((s.title.as_str(), s.status), ("Relire", StepStatus::Doing));
+        h.get_by_label("Liste").click();
+        h.run();
+        assert!(h.query_by_label("Nouvelle tâche · À faire").is_none());
+        h.get_by_label("Kanban").click();
+        h.run();
+        h.get_by_label("Nouvelle tâche · À faire");
     }
 
     /// A question waiting for the person comes right under the head, answerable there in one

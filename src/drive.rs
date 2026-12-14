@@ -10,7 +10,8 @@
 //!
 //! Commands (positions in points: a picture's pixels divided by `ppp`):
 //! - `click X Y`, `dclick X Y` (double), `rclick X Y` (secondary), `move X Y`
-//! - `drag X1 Y1 X2 Y2`
+//! - `drag X1 Y1 X2 Y2`; `press X Y` then `move` and `release X Y` to stop on the way (a
+//!   picture of what shows while dragging)
 //! - `scroll DX DY` (at the pointer; DY < 0 shows what is further down)
 //! - `type some text` (the rest of the line, as typed)
 //! - `key Enter`, `key cmd+K`, `key shift+Tab` (modifiers: cmd, ctrl, alt, shift)
@@ -305,6 +306,15 @@ fn parse(
                 s.push(Step::Events(vec![button(b, p, false, none)]));
                 s.push(Step::Events(vec![]));
                 Some(s)
+            }
+            (word @ ("press" | "release"), Some([x, y])) => {
+                let at = egui::pos2(*x, *y);
+                let (p, none) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+                Some(vec![
+                    Step::Events(vec![egui::Event::PointerMoved(at)]),
+                    Step::Events(vec![button(at, p, word == "press", none)]),
+                    Step::Events(vec![]),
+                ])
             }
             ("scroll", Some([dx, dy])) => Some(vec![
                 Step::Events(vec![egui::Event::PointerMoved(pointer)]),

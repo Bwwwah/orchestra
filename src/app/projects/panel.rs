@@ -80,6 +80,43 @@ pub(in crate::app) fn side_panel(
     (ui.min_rect().bottom(), drawn)
 }
 
+/// The same sections under the tasks' kanban, which takes the whole width: side by side,
+/// one above the other on a narrow page. Returns where each is, as `side_panel`.
+pub(in crate::app) fn under_board(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    kinds: &[LiveKind],
+) -> Vec<(LiveKind, egui::Rect)> {
+    const GAP: f32 = 40.0;
+    let n = kinds.len().max(1) as f32;
+    let w = (ui.available_width() - GAP * (n - 1.0)) / n;
+    let mut drawn = vec![];
+    if w < 280.0 {
+        for &kind in kinds {
+            let r = ui.scope(|ui| live_card(ui, cx, kind)).response.rect;
+            drawn.push((kind, r));
+        }
+        return drawn;
+    }
+    ui.add_space(8.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        for &kind in kinds {
+            let r = ui.allocate_ui_with_layout(
+                egui::vec2(w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                    ui.set_width(w);
+                    live_card(ui, cx, kind);
+                },
+            );
+            drawn.push((kind, r.response.rect));
+        }
+    });
+    drawn
+}
+
 /// A section's title, and what it holds at its right end (drawn from the right).
 pub(super) fn section_title(
     ui: &mut egui::Ui,

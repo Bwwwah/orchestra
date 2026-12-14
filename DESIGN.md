@@ -256,7 +256,11 @@ La page d'un projet a deux zones dès que la page fait 860 px de large. À gauch
 l'icône et le nom sur une ligne, la partition, les questions, les tâches, puis le texte de la
 personne. À droite, un panneau sur toute la hauteur, au fond de la barre latérale neutre et
 séparé par un trait : l'état des lieux et les sessions. En dessous de 860 px, tout revient
-dans une seule colonne. Une section vide ne s'affiche pas. L'IA s'ouvre par la boule flottante
+dans une seule colonne.
+
+Les tâches s'affichent en **kanban** par défaut, ou en liste (le choix est gardé par projet sur
+cet ordinateur). Le kanban prend toute la largeur, jusqu'à 1180 px : le panneau de droite
+disparaît, l'état des lieux et les sessions passent dessous, côte à côte. Une section vide ne s'affiche pas. L'IA s'ouvre par la boule flottante
 en bas à droite, pas par un champ dans la page.
 
 Tout doit tenir dans la fenêtre minimale de 640 × 480 et au zoom de 0,5 à 4,9. La fenêtre des
@@ -335,6 +339,15 @@ Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en de
   faite ; moyenne et bleue, en cours ; basse et grise, à faire. La hauteur dit l'état sans la
   couleur, et « 3/11 » le résume. Grande en tête de la page projet, petite sur les cartes de
   Projets.
+- **Kanban des tâches** (`projects/tasks/board.rs`) : trois colonnes (À faire, En cours,
+  Terminé) au fond à peine plus marqué que la page, sans trait, coins de 12 px. La couleur se
+  limite au point de l'état. Une carte (coins de 10 px, trait de 1 px, sans ombre) porte le thème
+  en petit, le titre sur quatre lignes au plus, « Bloquée » en orange avec sa raison, la session
+  en cours, puis priorité, échéance, IA et personne. On la glisse d'une colonne à l'autre : la
+  carte tenue a une ombre, un trait bleu montre où elle tombe. Son menu « … » fait la même
+  chose sans glisser. Un clic ouvre le détail par-dessus la droite de la page ; Échap le ferme.
+  Colonnes de 210 px au moins, sinon le kanban défile de côté. « Terminé » montre les cinq
+  dernières.
 - **Champ d'une ligne** (`ask_field`) : une phrase à envoyer, avec sa flèche au bout.
 - **Ligne de session** (`session_line`) : l'IA, le titre et l'âge.
 - **Âge** (`age`) : « 1 j », en encre seconde ; « il y a 1 j » au survol.
@@ -345,6 +358,14 @@ Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en de
   ouvre et ferme la conversation : sa pastille est bleue quand l'IA répond, rouge quand une
   réponse attend d'être lue. L'infobulle dit toujours en mots ce que fait le clic. Une page
   garde `BALL_ROOM` sous sa dernière ligne. Sans la place, elle ne s'affiche pas.
+- **Page Skills** (`skills_ui.rs`, `skills_ui/list.rs`) : une phrase dit ce qu'est un skill, puis
+  deux onglets soulignés de bleu (« Vos skills », « Suggestions »). La liste se cherche et se
+  filtre ; un filtre qui ne garde rien n'est pas montré. Une ligne = chevron, nom, ce que fait le
+  skill en français simple (`packs::summary` pour les skills connus, sinon sa description),
+  interrupteur. La ligne ne montre que l'exception : « bloqué », « à vérifier » sur un skill éteint,
+  ou le projet où il est activé. Le reste (mode d'emploi, origine, version, sécurité) est
+  dans le détail, en paires libellé / valeur. Ce qui touche toute la liste se dit une fois au-dessus
+  (« 30 skills ont une nouvelle version »), jamais sur chaque ligne.
 
 ### Inputs / Fields
 - **Style:** coins de 6 px, trait de 1 px de ligne, fond de la page ; 28 px de haut.

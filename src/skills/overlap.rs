@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 /// The instructions sent, all skills together: the question goes on a command line, which
 /// Windows cuts at 32,000 characters.
 const TEXT_BYTES: usize = 24_000;
-/// The most skills an AI reads in a project before the person is warned.
+/// The most skills an AI chooses among in a project before the person is told.
 pub const CROWD: usize = 6;
 /// The longest reason shown.
 const WHY_CHARS: usize = 200;
@@ -33,6 +33,9 @@ pub struct Active {
     pub fingerprint: String,
     /// Put there by the person: not shipped with an AI, nor brought by their Claude account.
     pub chosen: bool,
+    /// Claude Code only starts it when the person types its name (`only_on_request`): it
+    /// doesn't have to choose it among the others.
+    pub on_request: bool,
 }
 
 impl Active {
@@ -50,12 +53,15 @@ pub fn comparable(skills: &[Active]) -> bool {
         .any(|(i, s)| skills[i + 1..].iter().any(|o| s.meets(o)))
 }
 
-/// The AIs that read more than `CROWD` skills put there by the person, and how many each reads.
+/// The AIs that choose among more than `CROWD` skills put there by the person, and how many.
 pub fn crowded(skills: &[Active]) -> Vec<(Agent, usize)> {
     Agent::ALL
         .into_iter()
         .map(|a| {
-            let read = skills.iter().filter(|s| s.chosen && s.agents.contains(&a));
+            let read = skills.iter().filter(|s| {
+                let picks = !(s.on_request && a == Agent::ClaudeCode);
+                s.chosen && picks && s.agents.contains(&a)
+            });
             (a, read.count())
         })
         .filter(|(_, n)| *n > CROWD)
@@ -248,6 +254,7 @@ mod tests {
             paths: Vec::new(),
             fingerprint: String::new(),
             chosen: true,
+            on_request: false,
         }
     }
 
@@ -285,6 +292,10 @@ mod tests {
         skills.push(Active {
             chosen: false,
             ..skill("shipped", CLAUDE)
+        });
+        skills.push(Active {
+            on_request: true,
+            ..skill("asked", CLAUDE)
         });
         assert_eq!(crowded(&skills), [], "six for Claude Code, one for Codex");
         skills.push(skill("both", &[Agent::ClaudeCode, Agent::Codex]));

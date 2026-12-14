@@ -36,6 +36,198 @@ impl PackSkill {
         }
     }
 
+    /// What it does, in a few plain words: its own description is written for the AIs, at
+    /// length and in English. Empty for a skill nobody described here.
+    pub fn summary(&self) -> &'static str {
+        match self.name() {
+            "test-driven-development" => crate::tr!(
+                "Écrit les tests avant le code",
+                "Writes the tests before the code"
+            ),
+            "systematic-debugging" => crate::tr!(
+                "Cherche la cause d'un bug avant de le corriger",
+                "Finds a bug's cause before fixing it"
+            ),
+            "writing-plans" => crate::tr!(
+                "Écrit un plan détaillé avant de coder",
+                "Writes a detailed plan before coding"
+            ),
+            "verification-before-completion" => crate::tr!(
+                "Vérifie le résultat avant de dire « fini »",
+                "Checks the result before saying « done »"
+            ),
+            "requesting-code-review" => crate::tr!(
+                "Fait relire le code une fois le travail fini",
+                "Has the code reviewed once the work is done"
+            ),
+            "webapp-testing" => crate::tr!(
+                "Teste une app web dans un vrai navigateur",
+                "Tests a web app in a real browser"
+            ),
+            "frontend-design" => crate::tr!(
+                "Dessine des pages web soignées et originales",
+                "Designs polished, distinctive web pages"
+            ),
+            "canvas-design" => crate::tr!(
+                "Crée des affiches et des visuels",
+                "Makes posters and visuals"
+            ),
+            "theme-factory" => crate::tr!(
+                "Habille un document avec des couleurs et des polices",
+                "Dresses a document in colours and fonts"
+            ),
+            "brand-guidelines" => crate::tr!(
+                "Applique les couleurs et polices d'Anthropic",
+                "Applies Anthropic's colours and fonts"
+            ),
+            "algorithmic-art" => crate::tr!(
+                "Crée de l'art génératif avec du code",
+                "Makes generative art with code"
+            ),
+            "doc-coauthoring" => crate::tr!(
+                "Rédige un document avec vous, étape par étape",
+                "Writes a document with you, step by step"
+            ),
+            "pdf" => crate::tr!(
+                "Lit, remplit, fusionne et crée des PDF",
+                "Reads, fills in, merges and makes PDFs"
+            ),
+            "docx" => crate::tr!(
+                "Lit et crée des documents Word",
+                "Reads and makes Word documents"
+            ),
+            "pptx" => crate::tr!(
+                "Lit et crée des présentations PowerPoint",
+                "Reads and makes PowerPoint slides"
+            ),
+            "brainstorming" => crate::tr!(
+                "Explore votre idée avec vous avant de commencer",
+                "Explores your idea with you before starting"
+            ),
+            "security-audit" => crate::tr!(
+                "Cherche les failles de sécurité du code",
+                "Looks for security holes in the code"
+            ),
+            "ask-matt" => crate::tr!(
+                "Vous dit quel skill de Matt Pocock utiliser",
+                "Tells you which of Matt Pocock's skills to use"
+            ),
+            "code-review" => crate::tr!(
+                "Relit les changements : règles du projet et demande",
+                "Reviews the changes: project rules and request"
+            ),
+            "codebase-design" => crate::tr!(
+                "Aide à bien découper le code en modules",
+                "Helps split the code into good modules"
+            ),
+            "diagnosing-bugs" => crate::tr!(
+                "Enquête sur un bug difficile ou une lenteur",
+                "Investigates a hard bug or a slowdown"
+            ),
+            "domain-modeling" => crate::tr!(
+                "Fixe le vocabulaire et les décisions du projet",
+                "Settles the project's vocabulary and decisions"
+            ),
+            "grill-with-docs" => crate::tr!(
+                "Questionne votre plan et note les décisions prises",
+                "Questions your plan and writes down the decisions"
+            ),
+            "implement" => crate::tr!(
+                "Réalise un travail déjà décrit",
+                "Carries out work already described"
+            ),
+            "implement-spec" => crate::tr!(
+                "Réalise tout un cahier des charges, tâche par tâche",
+                "Carries out a whole spec, task by task"
+            ),
+            "improve-codebase-architecture" => crate::tr!(
+                "Repère ce qui gagnerait à être réorganisé",
+                "Spots what would gain from being reorganised"
+            ),
+            "pr" => crate::tr!(
+                "Rédige la présentation d'un changement à relire",
+                "Writes up a change for its reviewers"
+            ),
+            "prototype" => crate::tr!(
+                "Fait un essai jetable pour trancher une question",
+                "Makes a throwaway try to settle a question"
+            ),
+            "research" => crate::tr!(
+                "Cherche une réponse dans les sources officielles",
+                "Looks for an answer in the official sources"
+            ),
+            "retro" => crate::tr!(
+                "Tire les leçons d'une session de travail",
+                "Draws the lessons of a work session"
+            ),
+            "setup-matt-pocock-skills" => crate::tr!(
+                "Prépare un projet pour les skills de Matt Pocock",
+                "Sets a project up for Matt Pocock's skills"
+            ),
+            "tdd" => crate::tr!(
+                "Écrit les tests avant le code",
+                "Writes the tests before the code"
+            ),
+            "to-spec" => crate::tr!(
+                "Transforme la conversation en cahier des charges",
+                "Turns the conversation into a spec"
+            ),
+            "to-tickets" => crate::tr!(
+                "Découpe un plan en tâches",
+                "Splits a plan into tasks"
+            ),
+            "triage" => crate::tr!(
+                "Trie les demandes et prépare leur réalisation",
+                "Sorts the requests and gets them ready"
+            ),
+            "wayfinder" => crate::tr!(
+                "Organise un gros chantier, décision par décision",
+                "Maps out a big project, decision by decision"
+            ),
+            "wizard" => crate::tr!(
+                "Vous guide pas à pas dans des réglages manuels",
+                "Walks you through manual setup, step by step"
+            ),
+            "grill-me" => crate::tr!(
+                "Vous questionne à fond sur votre plan",
+                "Questions you thoroughly about your plan"
+            ),
+            "grilling" => crate::tr!(
+                "Met une idée à l'épreuve par des questions",
+                "Puts an idea to the test with questions"
+            ),
+            "handoff" => crate::tr!(
+                "Résume la session pour qu'une autre IA la reprenne",
+                "Sums up the session for another AI to take over"
+            ),
+            "teach" => crate::tr!(
+                "Vous apprend un sujet, en plusieurs séances",
+                "Teaches you a topic, over several sessions"
+            ),
+            "to-questionnaire" => crate::tr!(
+                "Prépare un questionnaire à faire remplir",
+                "Prepares a questionnaire for someone to fill in"
+            ),
+            "wait-what" => crate::tr!(
+                "Réexplique plus simplement le dernier message",
+                "Explains the last message again, more simply"
+            ),
+            "writing-for-agents" => crate::tr!(
+                "Aide à écrire des consignes pour les IA",
+                "Helps write instructions for AIs"
+            ),
+            "ponytail" => crate::tr!(
+                "Pousse l'IA à écrire le moins de code possible",
+                "Pushes the AI to write as little code as possible"
+            ),
+            "impeccable" => crate::tr!(
+                "Dessine, critique et soigne des interfaces",
+                "Designs, critiques and polishes interfaces"
+            ),
+            _ => "",
+        }
+    }
+
     /// Whether an organisation answers for it, rather than one person.
     pub fn by_organisation(&self) -> bool {
         matches!(self.author(), "Anthropic" | "Cloudflare")
@@ -185,6 +377,14 @@ pub const SELECTION: [Pack; 4] = [
     },
 ];
 
+/// What the skill `name` fetched from `repo` does, in a few plain words, when it is one of the
+/// packs or of the selection: another skill of that name isn't it.
+pub fn summary(repo: &str, name: &str) -> Option<&'static str> {
+    find(&name.to_lowercase())
+        .filter(|s| s.repo.eq_ignore_ascii_case(repo))
+        .map(|s| s.summary())
+}
+
 /// The skill named `name` among those of the packs and of the selection.
 pub fn find(name: &str) -> Option<PackSkill> {
     PACKS
@@ -312,8 +512,17 @@ mod tests {
                 );
                 assert_eq!(folder_name(s.name()), s.name());
                 assert!(names.insert(s.name()), "{} in two packs", s.name());
+                let said = s.summary().chars().count();
+                assert!((1..=56).contains(&said), "{}: {said}", s.name());
             }
         }
+    }
+
+    #[test]
+    fn only_the_known_skill_gets_its_summary() {
+        assert!(summary("mattpocock/skills", "PR").is_some());
+        assert_eq!(summary("someone/else", "pr"), None);
+        assert_eq!(summary("mattpocock/skills", "unknown"), None);
     }
 
     /// The selection holds the four skills asked for, ponytail without its band and its other

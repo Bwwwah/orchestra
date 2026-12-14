@@ -1368,6 +1368,11 @@ impl NotesApp {
             }
             _ => vec![],
         };
+        // The tasks as a kanban take the whole width: the panel's sections go under them.
+        let board = project_page
+            && !locked
+            && projects::as_board(ui.ctx(), &cur)
+            && self.ws.page(&cur).is_some_and(|p| p.has_live(LiveKind::Steps));
         let mut answered: Option<(String, String)> = None;
         let who = self.comment_author(ui.ctx(), &cur);
         let focus = self.focus.take();
@@ -1382,7 +1387,7 @@ impl NotesApp {
                 // stands and its sessions. The column is then laid out in what is left.
                 let whole = ui.available_rect_before_wrap();
                 let side_w = projects::panel::side_width(whole.width())
-                    .filter(|_| !side.is_empty())
+                    .filter(|_| !side.is_empty() && !board)
                     .unwrap_or_default();
                 let side_rect = (side_w > 0.0).then(|| {
                     egui::Rect::from_min_max(
@@ -1390,7 +1395,7 @@ impl NotesApp {
                         whole.max,
                     )
                 });
-                let side: &[LiveKind] = if side_rect.is_some() { &side } else { &[] };
+                let side: &[LiveKind] = if side_rect.is_some() || board { &side } else { &[] };
                 if let Some(r) = side_rect {
                     projects::panel::side_back(ui, r, edge);
                 }
@@ -1401,6 +1406,13 @@ impl NotesApp {
                 // 44 px block gutter on the left. Full width keeps 96 px padding.
                 let gutter = BLOCK_GUTTER;
                 let width = page_column_width(avail, full, gutter);
+                // A kanban gives its columns all there is, the gutter's width kept blank on
+                // the right too.
+                let width = if board {
+                    (avail - 10.0 - gutter).min(projects::BOARD_MAX + gutter).max(240.0)
+                } else {
+                    width
+                };
                 let margin = ((avail - width - gutter) / 2.0).max(10.0);
                 // A page with comments leaves them room on the right when it can.
                 let commented = self
@@ -1586,7 +1598,7 @@ impl NotesApp {
                                 answered: &mut answered,
                                 in_page,
                                 tabs: locked,
-                                side: side_rect.is_some(),
+                                side: side_rect.is_some() || board,
                                 side_ask: None,
                                 reports: reports.clone(),
                                 chat: chat.clone(),
@@ -1659,6 +1671,7 @@ impl NotesApp {
                             ui.add_space(16.0);
                         }
                         comments_ui::resolved_link(ui, page, gutter, &t);
+                        let mut drawn: Vec<(LiveKind, egui::Rect)> = vec![];
                         // Lecture seule: the text is shown as usual but can't be changed.
                         let (nf, used) = ui
                             .scope(|ui| {
@@ -1677,6 +1690,13 @@ impl NotesApp {
                                 };
                                 // The live blocks show the project's cards.
                                 let mut draw_live = |ui: &mut egui::Ui, kind: LiveKind| match cx.as_mut() {
+                                    Some(cx) if !locked && board && kind == LiveKind::Steps => {
+                                        ui.vertical(|ui| {
+                                            projects::live_card(ui, cx, kind);
+                                            drawn = projects::panel::under_board(ui, cx, side);
+                                        });
+                                        true
+                                    }
                                     Some(cx) if !locked => projects::live_card(ui, cx, kind),
                                     _ => false,
                                 };
@@ -1695,12 +1715,12 @@ impl NotesApp {
                             })
                             .inner;
                         let mut side_ask = None;
-                        if let Some(cx) = cx.as_mut()
-                            && let Some(r) = side_rect
-                        {
-                            let _p = Section::start("volet du projet");
-                            let (bottom, drawn) = projects::panel::side_panel(ui, r, cx, side);
-                            side_bottom = bottom;
+                        if let Some(cx) = cx.as_mut() {
+                            if let Some(r) = side_rect {
+                                let _p = Section::start("volet du projet");
+                                (side_bottom, drawn) =
+                                    projects::panel::side_panel(ui, r, cx, side);
+                            }
                             side_ask = cx.side_ask.take();
                             // Where its sections are, for the comments on their blocks.
                             for b in page.blocks.iter() {

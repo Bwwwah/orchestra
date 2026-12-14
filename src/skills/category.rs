@@ -7,13 +7,17 @@ use super::packs;
 /// In the order the list shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Category {
+    /// Before the work: ideas, questions, plans, tasks.
+    Plan,
+    /// Writing the code, its bugs, its reviews.
+    Code,
+    Tests,
     Design,
     Security,
-    Tests,
-    /// How the work is done: plans, debugging, reviews, tickets.
-    Method,
     /// Documents and texts.
     Writing,
+    /// Getting along with the AI: handing over, learning, explaining again.
+    Assist,
     /// Nothing in its words says which.
     Other,
 }
@@ -24,7 +28,9 @@ impl Category {
             Category::Design => "Design",
             Category::Security => crate::tr!("Sécurité", "Security"),
             Category::Tests => "Tests",
-            Category::Method => crate::tr!("Méthode", "Method"),
+            Category::Plan => crate::tr!("Idées et plans", "Ideas and plans"),
+            Category::Code => "Code",
+            Category::Assist => crate::tr!("Travail avec l'IA", "Working with the AI"),
             Category::Writing => crate::tr!("Écriture", "Writing"),
             Category::Other => crate::tr!("Autres", "Other"),
         }
@@ -40,14 +46,19 @@ pub fn of(name: &str, description: &str) -> Category {
         "security-audit" => Category::Security,
         "test-driven-development" | "tdd" | "webapp-testing" => Category::Tests,
         "doc-coauthoring" | "pdf" | "docx" | "pptx" | "writing-for-agents" => Category::Writing,
-        _ if packs::find(&name).is_some() => Category::Method,
+        "brainstorming" | "writing-plans" | "domain-modeling" | "grill-me" | "grilling"
+        | "grill-with-docs" | "prototype" | "research" | "to-questionnaire" | "to-spec"
+        | "to-tickets" | "triage" | "wayfinder" => Category::Plan,
+        "ask-matt" | "handoff" | "retro" | "setup-matt-pocock-skills" | "teach" | "wait-what"
+        | "wizard" => Category::Assist,
+        _ if packs::find(&name).is_some() => Category::Code,
         _ => guess(&name, description),
     }
 }
 
 /// The starts of the words that tell a category, in French and in English; those of three
 /// letters or less are whole words. On a tie, the first category wins: the most specific.
-const WORDS: [(Category, &[&str]); 5] = [
+const WORDS: [(Category, &[&str]); 6] = [
     (
         Category::Security,
         &[
@@ -123,19 +134,24 @@ const WORDS: [(Category, &[&str]); 5] = [
         ],
     ),
     (
-        Category::Method,
+        Category::Code,
         &[
-            "plan",
-            "workflow",
             "debug",
             "bug",
             "review",
             "relecture",
             "refactor",
-            "ticket",
-            "brainstorm",
             "architect",
             "commit",
+        ],
+    ),
+    (
+        Category::Plan,
+        &[
+            "plan",
+            "workflow",
+            "ticket",
+            "brainstorm",
             "triage",
             "method",
             "méthod",
@@ -178,9 +194,9 @@ mod tests {
             .flat_map(|p| p.skills)
             .map(|s| of(s.name(), ""))
             .collect();
-        assert_eq!(filed.len(), 5);
+        assert_eq!(filed.len(), 7);
         assert!(!filed.contains(&Category::Other));
-        assert_eq!(of("codebase-design", "design"), Category::Method);
+        assert_eq!(of("codebase-design", "design"), Category::Code);
         assert_eq!(of("TDD", ""), Category::Tests);
         assert_eq!(of("pdf", ""), Category::Writing);
     }
@@ -200,7 +216,7 @@ mod tests {
                 "Aide à écrire un article, puis à le traduire.",
                 Category::Writing,
             ),
-            ("bug-hunter", "Find why the tests fail.", Category::Method),
+            ("bug-hunter", "Find why the tests fail.", Category::Code),
             // One passing word of the description isn't enough, nor the start of a short one.
             ("deploy", "Use when writing a release.", Category::Other),
             ("uikit", "", Category::Other),

@@ -1,6 +1,6 @@
-//! The projects whose « État des lieux » is folded to its title. The person's own choice, kept
-//! in `folded-summaries.json` in the data folder and never in `workspace.json`, which a shared
-//! project hands to the team.
+//! What the person chose for each project's page: its « État des lieux » folded to its title,
+//! its tasks as a list rather than a kanban. Their own choices, kept one file each in the data
+//! folder and never in `workspace.json`, which a shared project hands to the team.
 
 use eframe::egui;
 use std::collections::BTreeSet;
@@ -10,9 +10,25 @@ use std::sync::Arc;
 /// The project pages folded, by id; one that isn't there is open.
 type Folded = BTreeSet<String>;
 
-fn file() -> Option<PathBuf> {
+/// A choice kept by project; a project that isn't in its file has the default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Kept {
+    FoldedSummary,
+    TaskList,
+}
+
+impl Kept {
+    fn name(self) -> &'static str {
+        match self {
+            Kept::FoldedSummary => "folded-summaries",
+            Kept::TaskList => "task-lists",
+        }
+    }
+}
+
+fn file(what: Kept) -> Option<PathBuf> {
     // Tests that draw the page never touch the choices made on this computer.
-    (!cfg!(test)).then(|| crate::store::data_dir().join("folded-summaries.json"))
+    (!cfg!(test)).then(|| crate::store::data_dir().join(format!("{}.json", what.name())))
 }
 
 fn load_from(file: &Path) -> Folded {
@@ -41,31 +57,39 @@ fn change(all: &mut Folded, page_id: &str, folded: bool) {
     }
 }
 
-fn key() -> egui::Id {
-    egui::Id::unique("folded-summaries")
+fn key(what: Kept) -> egui::Id {
+    egui::Id::unique(what.name())
 }
 
 /// The choices, read from the disk the first time only.
-fn all(ctx: &egui::Context) -> Arc<Folded> {
-    if let Some(known) = ctx.data(|d| d.get_temp::<Arc<Folded>>(key())) {
+fn all(ctx: &egui::Context, what: Kept) -> Arc<Folded> {
+    if let Some(known) = ctx.data(|d| d.get_temp::<Arc<Folded>>(key(what))) {
         return known;
     }
-    let read = Arc::new(file().map(|f| load_from(&f)).unwrap_or_default());
-    ctx.data_mut(|d| d.insert_temp(key(), read.clone()));
+    let read = Arc::new(file(what).map(|f| load_from(&f)).unwrap_or_default());
+    ctx.data_mut(|d| d.insert_temp(key(what), read.clone()));
     read
 }
 
+pub(super) fn is_set(ctx: &egui::Context, what: Kept, page_id: &str) -> bool {
+    all(ctx, what).contains(page_id)
+}
+
+pub(super) fn set(ctx: &egui::Context, what: Kept, page_id: &str, on: bool) {
+    let mut now = (*all(ctx, what)).clone();
+    change(&mut now, page_id, on);
+    if let Some(f) = file(what) {
+        set_in(&f, page_id, on);
+    }
+    ctx.data_mut(|d| d.insert_temp(key(what), Arc::new(now)));
+}
+
 pub(super) fn is_folded(ctx: &egui::Context, page_id: &str) -> bool {
-    all(ctx).contains(page_id)
+    is_set(ctx, Kept::FoldedSummary, page_id)
 }
 
 pub(super) fn set_folded(ctx: &egui::Context, page_id: &str, folded: bool) {
-    let mut now = (*all(ctx)).clone();
-    change(&mut now, page_id, folded);
-    if let Some(f) = file() {
-        set_in(&f, page_id, folded);
-    }
-    ctx.data_mut(|d| d.insert_temp(key(), Arc::new(now)));
+    set(ctx, Kept::FoldedSummary, page_id, folded);
 }
 
 #[test]

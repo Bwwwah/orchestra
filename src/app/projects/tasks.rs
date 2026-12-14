@@ -1,11 +1,14 @@
-//! The « Tâches » tab of a project: its tasks (`Project::steps`) as a list, filtered and
-//! searched, grouped by theme; the one picked shows its details in a panel beside the list
-//! (under its row when the window is narrow); several ticked at once change together.
+//! The tasks of a project (`Project::steps`), as a kanban (board.rs) or as a list, filtered
+//! and searched. The list is grouped by theme; the task picked shows its details in a panel
+//! beside it (under its row when the window is narrow); several ticked at once change together.
 
 use super::*;
 use crate::app::style::RED;
 use crate::project::{Step, StepPriority};
 use std::collections::BTreeSet;
+
+mod board;
+pub(in crate::app) use board::{BOARD_MAX, as_board};
 
 /// Below this width the details open under the task's row rather than beside the list.
 const SIDE_PANEL_MIN: f32 = 760.0;
@@ -120,6 +123,8 @@ enum Change {
     Due(String, String),
     Reorder(Vec<String>),
     MoveTheme(Vec<String>, Option<String>),
+    /// A card dropped in a column: its state, and the task it comes before (None: the end).
+    Place(String, StepStatus, Option<String>),
 }
 
 fn apply(pr: &mut Project, change: Change, me: &str) {
@@ -190,6 +195,12 @@ fn apply(pr: &mut Project, change: Change, me: &str) {
         }
         Change::MoveTheme(ids, before) => {
             for id in ids {
+                pr.move_step(&id, before.as_deref());
+            }
+        }
+        Change::Place(id, st, before) => {
+            pr.set_step_status(&id, st);
+            if st != StepStatus::Done {
                 pr.move_step(&id, before.as_deref());
             }
         }
@@ -266,6 +277,10 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         v.selected = None;
     }
     v.checked.retain(|id| pr.steps.iter().any(|s| s.id == *id));
+    let board = as_board(ui.ctx(), page_id);
+    if board {
+        v.filter = board::board_filter(v.filter);
+    }
     let (start, width) = (ui.cursor().min, ui.available_width());
     let mut changes: Vec<Change> = vec![];
     let h = card(ui, t, extra, |ui| {
@@ -279,6 +294,12 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     .color(t.text),
             );
             crate::app::note_first_line(ui, name.rect.center().y);
+            ui.add_space(6.0);
+            if let Some(to_board) = board::view_switch(ui, board, t) {
+                folded::set(ui.ctx(), folded::Kept::TaskList, page_id, !to_board);
+                // Ticked in the list: nothing shows it on the cards.
+                v.checked.clear();
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if !ro {
@@ -288,14 +309,28 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     add_button(ui, page_id, t);
                 }
                 if !pr.steps.is_empty() {
-                    toolbar(ui, page_id, &mut v, pr, &me, t);
+                    toolbar(ui, page_id, &mut v, pr, &me, board, t);
                 }
             });
         });
         ui.add_space(6.0);
         if !ro {
-            add_row(ui, page_id, pr, new_step, t);
+            if !board {
+                add_row(ui, page_id, pr, new_step, StepStatus::Todo, t);
+            }
             ai_steps(ui, page_id, pr, ai, prefer, t);
+        }
+        if board {
+            board::task_board(ui, &c, &mut v, pr, new_step, &folder, actions, &mut changes);
+            if let Some(id) = v.selected.clone() {
+                let close = board::peek(ui, t, |ui| {
+                    task_panel(ui, &c, &mut v, pr, &id, &folder, vers, actions, &mut changes);
+                });
+                if close {
+                    v.selected = None;
+                }
+            }
+            return;
         }
         if !v.checked.is_empty() && !ro {
             bulk_bar(ui, &mut v, pr, &folder, vers, &mut changes, t);
@@ -418,7 +453,15 @@ fn filter_summary(filter: Filter, query: &str) -> String {
 /// The one « Filtrer » button, laid out right to left in the title's row: a click opens
 /// the search field and the filters, each with how many tasks it holds. Away from the
 /// default view, the button names what is shown and « Effacer » sits beside it.
-fn toolbar(ui: &mut egui::Ui, page_id: &str, v: &mut View, pr: &Project, me: &str, t: &Tone) {
+fn toolbar(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    v: &mut View,
+    pr: &Project,
+    me: &str,
+    board: bool,
+    t: &Tone,
+) {
     let summary = filter_summary(v.filter, &v.query);
     let btn = filter_button(ui, &summary, t);
     if !summary.is_empty() && quiet_link(ui, crate::tr!("Effacer", "Clear"), t).clicked() {
@@ -426,16 +469,22 @@ fn toolbar(ui: &mut egui::Ui, page_id: &str, v: &mut View, pr: &Project, me: &st
         v.query.clear();
     }
     let team = pr.members.iter().any(|m| m.ai.is_empty());
-    let filters: Vec<(Filter, usize)> = [
-        Filter::Open,
-        Filter::Doing,
-        Filter::Blocked,
-        Filter::Mine,
-        Filter::Done,
-        Filter::All,
-    ]
-    .into_iter()
-    .map(|f| (f, pr.steps.iter().filter(|s| f.keeps(s, me)).count()))
+    // On the kanban, the columns say the state: everything, or what is blocked or mine.
+    let offered: &[Filter] = if board {
+        &[Filter::All, Filter::Blocked, Filter::Mine]
+    } else {
+        &[
+            Filter::Open,
+            Filter::Doing,
+            Filter::Blocked,
+            Filter::Mine,
+            Filter::Done,
+            Filter::All,
+        ]
+    };
+    let filters: Vec<(Filter, usize)> = offered
+    .iter()
+    .map(|&f| (f, pr.steps.iter().filter(|s| f.keeps(s, me)).count()))
     // « À moi » only in a team; « Bloquées » only when some are.
     .filter(|&(f, n)| {
         !((f == Filter::Mine && (!team || me.is_empty())) || (f == Filter::Blocked && n == 0))
@@ -466,7 +515,8 @@ fn toolbar(ui: &mut egui::Ui, page_id: &str, v: &mut View, pr: &Project, me: &st
             }
             ui.add_space(4.0);
             for (f, n) in filters {
-                if filter_row(ui, f.label(), n, v.filter == f, W, t).clicked() {
+                let on = v.filter == f || board && f == Filter::All && v.filter == Filter::default();
+                if filter_row(ui, f.label(), n, on, W, t).clicked() {
                     v.filter = f;
                     ui.close();
                 }
@@ -544,8 +594,16 @@ fn filter_row(ui: &mut egui::Ui, label: &str, n: usize, on: bool, w: f32, t: &To
     crate::app::conversation::menu_line(ui, g, c, 8.0, &name, on, w, t)
 }
 
-/// The field of a new task, open with « + » (`add_button`): Enter adds and keeps it open.
-fn add_row(ui: &mut egui::Ui, page_id: &str, pr: &mut Project, new_step: &mut String, t: &Tone) {
+/// The field of a new task, open with « + » (`add_button`): Enter adds it as `status` and
+/// keeps it open.
+fn add_row(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    pr: &mut Project,
+    new_step: &mut String,
+    status: StepStatus,
+    t: &Tone,
+) {
     let adding_key = ("adding-step", page_id);
     // Arriving from « Ajouter des tâches »: the field is open, with a word on what to do.
     let arrived = steps_focus_age(ui.ctx(), page_id).filter(|a| *a < STEPS_HINT_SECS);
@@ -587,10 +645,15 @@ fn add_row(ui: &mut egui::Ui, page_id: &str, pr: &mut Project, new_step: &mut St
         let edit = ui.add(
             inline_edit(egui::TextEdit::singleline(new_step))
                 .id(new_step_edit_id(page_id))
-                .hint_text(crate::tr!(
-                    "Nouvelle tâche, puis Entrée (« Thème : action » pour la ranger)",
-                    "New task, then Enter (« Theme: action » to file it)"
-                ))
+                // In a kanban's column, only the start fits.
+                .hint_text(if ui.available_width() < 400.0 {
+                    crate::tr!("Thème : action, puis Entrée", "Theme: action, then Enter")
+                } else {
+                    crate::tr!(
+                        "Nouvelle tâche, puis Entrée (« Thème : action » pour la ranger)",
+                        "New task, then Enter (« Theme: action » to file it)"
+                    )
+                })
                 .desired_width(f32::INFINITY),
         );
         if !edit.has_focus()
@@ -603,7 +666,8 @@ fn add_row(ui: &mut egui::Ui, page_id: &str, pr: &mut Project, new_step: &mut St
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
         let esc = ui.input(|i| i.key_pressed(Key::Escape));
         if edit.lost_focus() && enter && !new_step.trim().is_empty() {
-            pr.add_step(new_step, crate::project::SOURCE_PERSON);
+            let id = pr.add_step(new_step, crate::project::SOURCE_PERSON);
+            pr.set_step_status(&id, status);
             new_step.clear();
             edit.request_focus();
         } else if esc || (edit.lost_focus() && new_step.trim().is_empty()) {
@@ -1050,46 +1114,51 @@ fn row_tag_pad(tag: RowTag) -> f32 {
 
 /// The tags at the end of a task's row (`row_tag_list`), in a right-to-left layout.
 fn row_tags(ui: &mut egui::Ui, s: &Step, pr: &Project, c: &Ctx) {
-    let t = c.t;
     for tag in row_tag_list(s, c) {
-        let text = row_tag_text(tag, s);
-        match tag {
-            RowTag::Face => assignee_face(ui, &pr.members, &s.assignee, c.me, t),
-            RowTag::Ai(ag) => {
-                let (r, g, b) = ag.ai().accent();
-                let said = crate::trf!("Confiée à {}", "Entrusted to {}", ag.label());
-                ai_pill(ui, &text, Color32::from_rgb(r, g, b), &said, t);
-            }
-            // Why, on hover.
-            RowTag::Blocked => {
-                quiet_tag(ui, &text, ORANGE, t).on_hover_text(&s.blocked);
-            }
-            RowTag::Due(late) => {
-                let color = if late { RED } else { t.secondary };
-                quiet_tag(ui, &text, color, t).on_hover_text(if late {
-                    crate::trf!("En retard : prévue pour le {}", "Late: due {}", s.due)
-                } else {
-                    crate::trf!("Prévue pour le {}", "Due {}", s.due)
-                });
-            }
-            // In ink: red means an error or something that can't be undone. The word on
-            // hover and for a screen reader.
-            RowTag::Priority(high) => {
-                let color = if high { t.text } else { t.tertiary };
-                let said = crate::trf!(
-                    "Priorité {}",
-                    "Priority {}",
-                    s.priority.label().to_lowercase()
-                );
-                quiet_tag_said(ui, &text, &said, color, t).on_hover_text(&said);
-            }
-            RowTag::Branch => {
-                quiet_tag(ui, &text, t.tertiary, t).on_hover_text(crate::trf!(
-                    "Faite sur la branche « {} » : lancée seule, fusionnée dans cette branche",
-                    "Done on the branch « {} »: started alone, merged into that branch",
-                    s.branch
-                ));
-            }
+        row_tag(ui, tag, s, pr, c);
+    }
+}
+
+/// One tag of a task, on its row or its card.
+fn row_tag(ui: &mut egui::Ui, tag: RowTag, s: &Step, pr: &Project, c: &Ctx) {
+    let t = c.t;
+    let text = row_tag_text(tag, s);
+    match tag {
+        RowTag::Face => assignee_face(ui, &pr.members, &s.assignee, c.me, t),
+        RowTag::Ai(ag) => {
+            let (r, g, b) = ag.ai().accent();
+            let said = crate::trf!("Confiée à {}", "Entrusted to {}", ag.label());
+            ai_pill(ui, &text, Color32::from_rgb(r, g, b), &said, t);
+        }
+        // Why, on hover.
+        RowTag::Blocked => {
+            quiet_tag(ui, &text, ORANGE, t).on_hover_text(&s.blocked);
+        }
+        RowTag::Due(late) => {
+            let color = if late { RED } else { t.secondary };
+            quiet_tag(ui, &text, color, t).on_hover_text(if late {
+                crate::trf!("En retard : prévue pour le {}", "Late: due {}", s.due)
+            } else {
+                crate::trf!("Prévue pour le {}", "Due {}", s.due)
+            });
+        }
+        // In ink: red means an error or something that can't be undone. The word on
+        // hover and for a screen reader.
+        RowTag::Priority(high) => {
+            let color = if high { t.text } else { t.tertiary };
+            let said = crate::trf!(
+                "Priorité {}",
+                "Priority {}",
+                s.priority.label().to_lowercase()
+            );
+            quiet_tag_said(ui, &text, &said, color, t).on_hover_text(&said);
+        }
+        RowTag::Branch => {
+            quiet_tag(ui, &text, t.tertiary, t).on_hover_text(crate::trf!(
+                "Faite sur la branche « {} » : lancée seule, fusionnée dans cette branche",
+                "Done on the branch « {} »: started alone, merged into that branch",
+                s.branch
+            ));
         }
     }
 }
