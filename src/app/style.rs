@@ -21,11 +21,11 @@ pub const GREEN: Color32 = Color32::from_rgb(68, 131, 97);
 pub const ORANGE: Color32 = Color32::from_rgb(217, 115, 13);
 /// Errors, dangers, destructive actions.
 pub const RED: Color32 = Color32::from_rgb(224, 62, 62);
-/// AI-made content (state of play, suggestions).
 /// Height of the head's pills (branch, status): fixed, so they line up whatever the
 /// platform's fonts (Segoe UI's lines are taller than SF's or the monospace font's).
 pub const PILL_H: f32 = 24.0;
 
+/// AI-made content (state of play, suggestions).
 pub const PURPLE: Color32 = Color32::from_rgb(144, 101, 176);
 /// Claude's own colour (its sessions, its tile).
 pub const CORAL: Color32 = Color32::from_rgb(204, 120, 92);
@@ -40,6 +40,128 @@ pub const SMALL: f32 = 12.5;
 
 /// Height of a regular button.
 pub const BUTTON_H: f32 = 30.0;
+
+/// The typefaces of the new interface (`Settings::new_ui`), embedded in the program (SIL OFL
+/// 1.1, licences in `assets/fonts`): Space Grotesk 600 for titles, Inter for text, JetBrains
+/// Mono for code and the terminal. They are named families next to the old interface's
+/// (`semibold`, `bold`, the system font), which stay as they are.
+#[allow(dead_code)] // the redesign's screens use them as they land
+pub mod typo {
+    use eframe::egui::{
+        FontData, FontDefinitions, FontFamily, FontId,
+        epaint::text::{FontTweak, VariationCoords},
+    };
+    use std::sync::Arc;
+
+    /// Sizes: a screen's title, a card's title (15 to 18), body text, a caption.
+    pub const SCREEN_TITLE: f32 = 32.0;
+    pub const CARD_TITLE: f32 = 16.0;
+    pub const TEXT: f32 = 14.0;
+    pub const CAPTION: f32 = 12.0;
+
+    const TITLE_FAMILY: &str = "title";
+    const REGULAR_FAMILY: &str = "text";
+    const MEDIUM_FAMILY: &str = "text-medium";
+    const SEMIBOLD_FAMILY: &str = "text-semibold";
+    const CODE_FAMILY: &str = "code";
+
+    static SPACE_GROTESK: &[u8] = include_bytes!("../../assets/fonts/SpaceGrotesk.ttf");
+    static INTER: &[u8] = include_bytes!("../../assets/fonts/Inter.ttf");
+    static JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono.ttf");
+
+    /// A title: Space Grotesk, 600.
+    pub fn title(size: f32) -> FontId {
+        FontId::new(size, FontFamily::Name(TITLE_FAMILY.into()))
+    }
+
+    /// Body text: Inter, 400.
+    pub fn text(size: f32) -> FontId {
+        FontId::new(size, FontFamily::Name(REGULAR_FAMILY.into()))
+    }
+
+    /// Inter, 500: a label, a tab.
+    pub fn medium(size: f32) -> FontId {
+        FontId::new(size, FontFamily::Name(MEDIUM_FAMILY.into()))
+    }
+
+    /// Inter, 600: a name, a counter, a button.
+    pub fn semibold(size: f32) -> FontId {
+        FontId::new(size, FontFamily::Name(SEMIBOLD_FAMILY.into()))
+    }
+
+    /// Code and the terminal: JetBrains Mono, 400.
+    pub fn code(size: f32) -> FontId {
+        FontId::new(size, FontFamily::Name(CODE_FAMILY.into()))
+    }
+
+    /// Adds the five families to `fonts`. `fallback` (fonts already there) comes after each
+    /// of them, for the symbols and scripts they lack.
+    pub(in crate::app) fn install(fonts: &mut FontDefinitions, fallback: &[String]) {
+        let weight = |w: f32| FontTweak {
+            coords: VariationCoords::new([(b"wght", w)]),
+            ..Default::default()
+        };
+        let faces: [(&str, &'static [u8], f32); 5] = [
+            (TITLE_FAMILY, SPACE_GROTESK, 600.0),
+            (REGULAR_FAMILY, INTER, 400.0),
+            (MEDIUM_FAMILY, INTER, 500.0),
+            (SEMIBOLD_FAMILY, INTER, 600.0),
+            (CODE_FAMILY, JETBRAINS_MONO, 400.0),
+        ];
+        for (name, bytes, w) in faces {
+            fonts.font_data.insert(
+                name.into(),
+                Arc::new(FontData::from_static(bytes).tweak(weight(w))),
+            );
+            let mut list = vec![name.to_string()];
+            list.extend(fallback.iter().cloned());
+            fonts.families.insert(FontFamily::Name(name.into()), list);
+        }
+    }
+}
+
+/// The colours of the new interface (`Settings::new_ui`), dark only. Its screens take
+/// every colour from here; the constants above stay for the old interface until it goes.
+#[allow(dead_code)] // the redesign's screens use them as they land
+pub mod palette {
+    use eframe::egui::Color32;
+
+    /// Behind everything.
+    pub const BG: Color32 = Color32::from_rgb(0x0F, 0x10, 0x12);
+    /// A card, a panel, a field.
+    pub const CARD: Color32 = Color32::from_rgb(0x17, 0x18, 0x1C);
+    /// A card under the pointer.
+    pub const CARD_HOVER: Color32 = Color32::from_rgb(0x1A, 0x1B, 0x20);
+    /// Card borders and separators.
+    pub const BORDER: Color32 = Color32::from_rgb(0x26, 0x27, 0x2D);
+    /// Raised over a card: a person's chip, the chosen part of a segmented group.
+    pub const RAISED: Color32 = Color32::from_rgb(0x2A, 0x2B, 0x31);
+
+    /// Titles and body text.
+    pub const TEXT: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xEF);
+    /// Secondary text: descriptions, labels.
+    pub const TEXT_SECOND: Color32 = Color32::from_rgb(0xA1, 0xA1, 0xAA);
+    /// Faint text: dates, hints, captions.
+    pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x93);
+
+    /// The accent: main action, selection, counters, AI content.
+    pub const ACCENT: Color32 = Color32::from_rgb(0x8B, 0x7C, 0xF6);
+    /// The accent as text or an icon on a dark fill.
+    pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0xB4, 0xA9, 0xFF);
+    /// Behind what an AI says or asks, full width: a question waiting, a recommendation.
+    pub const AI_CARD: Color32 = Color32::from_rgb(0x1A, 0x17, 0x29);
+
+    /// The four teams, in the order of their flow.
+    pub const TEAM_DESIGN: Color32 = Color32::from_rgb(0xF4, 0x72, 0xB6);
+    pub const TEAM_DEV: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
+    pub const TEAM_TESTS: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
+    pub const TEAM_SECURITY: Color32 = Color32::from_rgb(0xF5, 0xA5, 0x24);
+
+    /// A step's state: finished, blocked, sent back (by the Security team's veto).
+    pub const DONE: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
+    pub const BLOCKED: Color32 = Color32::from_rgb(0xF5, 0xA5, 0x24);
+    pub const SENT_BACK: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -148,5 +270,144 @@ pub fn button_min(ui: &mut egui::Ui, kind: Kind, text: &str, min_width: f32) -> 
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         resp
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::palette::*;
+    use eframe::egui::Color32;
+
+    fn hex(c: Color32) -> String {
+        format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+    }
+
+    #[test]
+    fn the_palette_matches_the_mockup() {
+        let want = [
+            (BG, "#0F1012"),
+            (CARD, "#17181C"),
+            (CARD_HOVER, "#1A1B20"),
+            (BORDER, "#26272D"),
+            (RAISED, "#2A2B31"),
+            (TEXT, "#ECECEF"),
+            (TEXT_SECOND, "#A1A1AA"),
+            (TEXT_FAINT, "#8A8A93"),
+            (ACCENT, "#8B7CF6"),
+            (ACCENT_LIGHT, "#B4A9FF"),
+            (TEAM_DESIGN, "#F472B6"),
+            (TEAM_DEV, "#60A5FA"),
+            (TEAM_TESTS, "#4ADE80"),
+            (TEAM_SECURITY, "#F5A524"),
+            (DONE, "#4ADE80"),
+            (BLOCKED, "#F5A524"),
+            (SENT_BACK, "#F87171"),
+        ];
+        for (c, h) in want {
+            assert_eq!(hex(c), h);
+        }
+    }
+}
+
+#[cfg(test)]
+mod typo_tests {
+    use super::typo;
+    use eframe::egui::{self, Color32, FontId};
+
+    /// The width of `text` in each of `fonts`, laid out by an egui that has the app's fonts.
+    fn widths(text: &str, fonts: &[FontId]) -> Vec<f32> {
+        let ctx = egui::Context::default();
+        crate::app::setup_fonts(&ctx);
+        let mut out = vec![];
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        // Two frames: the first one only loads the fonts.
+        for _ in 0..2 {
+            let mut full = ctx.run_ui(raw.clone(), |ui| {
+                out = fonts
+                    .iter()
+                    .map(|f| {
+                        ui.painter()
+                            .layout_no_wrap(text.to_string(), f.clone(), Color32::WHITE)
+                            .size()
+                            .x
+                    })
+                    .collect();
+            });
+            full.textures_delta.clear();
+        }
+        out
+    }
+
+    #[test]
+    fn the_three_typefaces_are_embedded_and_each_weight_is_its_own() {
+        let text = "Sur quoi tu travailles ce matin ? Éàœ « 12 »";
+        let w = widths(
+            text,
+            &[
+                typo::text(14.0),
+                typo::medium(14.0),
+                typo::semibold(14.0),
+                typo::title(14.0),
+                typo::code(14.0),
+                FontId::proportional(14.0),
+            ],
+        );
+        let [regular, medium, semibold, title, code, system] = w[..] else {
+            panic!()
+        };
+        // Heavier Inter is wider: the weight axis is applied, not one face three times.
+        assert!(
+            regular < medium && medium < semibold,
+            "{regular} {medium} {semibold}"
+        );
+        // Each typeface has its own metrics, and none is the system font.
+        for (a, b) in [
+            (regular, title),
+            (regular, code),
+            (title, code),
+            (regular, system),
+        ] {
+            assert!((a - b).abs() > 0.5, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn the_code_font_is_monospaced() {
+        let w = widths("iiiiiiiiii", &[typo::code(14.0)])[0];
+        let wide = widths("WWWWWWWWWW", &[typo::code(14.0)])[0];
+        assert!((w - wide).abs() < 0.01, "{w} {wide}");
+    }
+
+    #[test]
+    fn the_licences_of_the_fonts_ship_with_them() {
+        for (file, who) in [
+            (
+                include_str!("../../assets/fonts/OFL-SpaceGrotesk.txt"),
+                "Space Grotesk",
+            ),
+            (include_str!("../../assets/fonts/OFL-Inter.txt"), "Inter"),
+            (
+                include_str!("../../assets/fonts/OFL-JetBrainsMono.txt"),
+                "JetBrains Mono",
+            ),
+        ] {
+            assert!(file.contains("SIL OPEN FONT LICENSE Version 1.1"), "{who}");
+            assert!(file.contains(who), "{who}");
+        }
+        let notes = include_str!("../../packaging/licenses/LICENCES-TIERCES.txt");
+        for w in [
+            "Space Grotesk",
+            "Inter",
+            "JetBrains Mono",
+            "SIL Open Font License",
+        ] {
+            assert!(notes.contains(w), "{w}");
+        }
     }
 }

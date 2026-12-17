@@ -71,6 +71,10 @@ enum Action {
     LaunchStep(String, String),
     /// Show the Orchestration page.
     ShowOrchestra,
+    /// « Projets » in the path above a project's title (new interface): the projects.
+    ShowProjects,
+    /// « N autres questions » over a project's overview (new interface): the inbox.
+    ShowInbox,
     /// « Regarder » on a step's live line: the Orchestration page, on that session's terminal.
     WatchRun(String),
     /// Open a project's « Réglages de lancement ».
@@ -108,6 +112,8 @@ pub struct NotesApp {
     search_focus: bool,
     search_ask: search::Ask,
     search_sel: usize,
+    /// The AI bubble of the new interface (see ai_bubble.rs).
+    bubble: ai_bubble::Bubble,
     /// Popups on screen (see notices.rs); the messages themselves go to the inbox.
     toasts: Vec<notices::Toast>,
     /// The tutorial in progress (see tutorial.rs).
@@ -223,6 +229,12 @@ pub struct NotesApp {
     /// Right-hand panel open, and what it shows: 0 the team discussion, 1 the AI conversation.
     side_open: bool,
     side_tab: u8,
+    /// The new interface's navigation column folded or unfolded by hand with its button:
+    /// (what the screen asked for then, what the person chose). Forgotten when the screen asks
+    /// for something else, so each screen starts from its own level.
+    nav_fold_by_hand: Option<(bool, bool)>,
+    /// The team the dashboard is filtered on, chosen in the navigation column's « Équipes ».
+    dashboard_team: Option<String>,
     chat_draft: String,
     ai_draft: String,
     /// The reply being typed under a project's conversation with the AI.
@@ -308,6 +320,7 @@ impl NotesApp {
             search_query: String::new(),
             search_focus: false,
             search_ask: Default::default(),
+            bubble: Default::default(),
             search_sel: 0,
             toasts: vec![],
             tour: None,
@@ -382,6 +395,8 @@ impl NotesApp {
             chat_sent: HashSet::new(),
             side_open: false,
             side_tab: 0,
+            nav_fold_by_hand: None,
+            dashboard_team: None,
             chat_draft: String::new(),
             ai_draft: String::new(),
             thread_draft: String::new(),
@@ -477,7 +492,10 @@ impl NotesApp {
                 "messaging" => app.settings_tab = Some(SettingsTab::Messaging),
                 "projects" => app.view = View::Projects,
                 "orchestra" => app.view = View::Orchestra,
+                // A made-up session followed on its own screen (new interface).
+                "follow" => app.demo_follow(),
                 "inbox" => app.view = View::Inbox,
+                "my-tasks" => app.view = View::Tasks,
                 "side" => app.side_open = true,
                 // The launch settings of the page open, else of the first project.
                 "launch" => {
@@ -1193,6 +1211,8 @@ impl NotesApp {
                 | Action::LaunchPlan(_)
                 | Action::LaunchStep(..) => {}
                 Action::ShowOrchestra => self.view = View::Orchestra,
+                Action::ShowProjects => self.view = View::Projects,
+                Action::ShowInbox => self.view = View::Inbox,
                 Action::WatchRun(run) => self.watch_run(run),
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
                 Action::ReadSkills(id) => {
@@ -1313,6 +1333,9 @@ impl NotesApp {
         // Project pages get a wide column so their cards can sit side by side.
         let project_page = self.ws.page(&cur).is_some_and(|p| p.project.is_some());
         let locked = self.ws.is_locked(&cur);
+        // The new interface shows a project's cards in tabs under its head, as on a page in
+        // « Lecture seule »: no side panel, no live blocks in its text.
+        let project_tabs = project_page && self.ws.settings.new_ui;
         let tree = if project_page {
             projects::page_tree(&self.ws, &cur)
         } else {
@@ -1361,7 +1384,7 @@ impl NotesApp {
         // The live blocks a project page's side panel takes, when it has room for one. Not
         // in « Lecture seule », whose cards are in tabs.
         let side: Vec<LiveKind> = match self.ws.page_mut(&cur) {
-            Some(page) if project_page && !locked => {
+            Some(page) if project_page && !locked && !project_tabs => {
                 // Before the layout is chosen: a new project opens as it stays.
                 page.seed_live_blocks();
                 projects::panel::side_kinds(page)
@@ -1371,6 +1394,7 @@ impl NotesApp {
         // The tasks as a kanban take the whole width: the panel's sections go under them.
         let board = project_page
             && !locked
+            && !project_tabs
             && projects::as_board(ui.ctx(), &cur)
             && self.ws.page(&cur).is_some_and(|p| p.has_live(LiveKind::Steps));
         let mut answered: Option<(String, String)> = None;
@@ -1443,6 +1467,16 @@ impl NotesApp {
                             .and_then(|p| p.project.as_ref())
                             .map(|pr| self.orch.step_sessions(&cur, &pr.steps, &self.ws.runs))
                             .unwrap_or_default();
+                        // And all its sessions at work, for the new interface's overview.
+                        let run_sessions = if project_tabs {
+                            self.ws
+                                .page(&cur)
+                                .and_then(|p| p.project.as_ref())
+                                .map(|pr| self.orch.live_sessions(&cur, &pr.steps, &self.ws.runs))
+                                .unwrap_or_default()
+                        } else {
+                            vec![]
+                        };
                         let step_runs = projects::step_runs(&self.ws.runs, &cur);
                         // The session this page is the report of, if it is one.
                         let report_of = self
@@ -1453,6 +1487,7 @@ impl NotesApp {
                             .map(|r| r.id.clone());
                         let small_tasks = self.ws.settings.small_tasks_choice();
                         let skills_seen = self.project_skills_seen(&cur);
+                        let new_ui = self.ws.settings.new_ui;
                         let page = self.ws.page_mut(&cur).unwrap();
                         let header_key = egui::Id::unique(("page-header", &page.id));
                         let header_hovered = ui
@@ -1468,6 +1503,17 @@ impl NotesApp {
                         }
                         // A short gap from the page bar to the icon (the glyph already has room above it).
                         ui.add_space(if page.icon.is_empty() { head.top_bare } else { head.top_icon });
+                        // The new interface says where a project's page is: « Projets › nom »,
+                        // « Projets » going back to the choice of the project.
+                        if new_ui && page.project.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(gutter);
+                                if projects::crumbs(ui, &page.display_title()) {
+                                    actions.push(Action::ShowProjects);
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
                         // Icon, or "Ajouter une icône" shown on hover. A project's stands
                         // beside its title: the page starts with the work, not with its name.
                         let beside = page.project.is_some() && !page.icon.is_empty();
@@ -1542,7 +1588,7 @@ impl NotesApp {
                             // And its members, in a team space.
                             page.seed_members_block();
                         }
-                        let in_page: Vec<LiveKind> = if locked {
+                        let in_page: Vec<LiveKind> = if locked || project_tabs {
                             vec![]
                         } else {
                             LiveKind::ALL.into_iter().filter(|k| page.has_live(*k)).collect()
@@ -1586,6 +1632,7 @@ impl NotesApp {
                                 reviewing,
                                 running,
                                 step_sessions,
+                                run_sessions,
                                 step_runs,
                                 can_launch,
                                 peers,
@@ -1597,7 +1644,7 @@ impl NotesApp {
                                 questions: &questions,
                                 answered: &mut answered,
                                 in_page,
-                                tabs: locked,
+                                tabs: locked || project_tabs,
                                 side: side_rect.is_some() || board,
                                 side_ask: None,
                                 reports: reports.clone(),
@@ -1605,6 +1652,7 @@ impl NotesApp {
                                 lessons: lessons.clone(),
                                 recurring: recurring.clone(),
                                 skills: skills_seen.clone(),
+                                new_ui,
                             }
                         });
                         if let Some(cx) = cx.as_mut() {
@@ -1683,7 +1731,7 @@ impl NotesApp {
                                 }
                                 let _p = Section::start("texte de la page");
                                 // A project page's "/" menu offers its live blocks.
-                                let live_menu: &[LiveKind] = if cx.is_some() && !locked {
+                                let live_menu: &[LiveKind] = if cx.is_some() && !locked && !project_tabs {
                                     &LiveKind::ALL
                                 } else {
                                     &[]
@@ -1710,7 +1758,8 @@ impl NotesApp {
                                     actions,
                                     Some(&mut draw_live),
                                     live_menu,
-                                    side,
+                                    // In tabs, the cards aren't drawn in the text too.
+                                    if project_tabs { &LiveKind::ALL } else { side },
                                 )
                             })
                             .inner;
@@ -2191,8 +2240,20 @@ impl eframe::App for NotesApp {
         } else {
             original::light::BACKGROUND
         });
+        // The new interface's bar of spaces before all: down the window's left edge, with
+        // the window buttons at its top.
+        chrome::set_rail_shown(&ctx, self.ws.settings.new_ui);
+        if self.ws.settings.new_ui {
+            let _p = Section::start("barre des espaces");
+            self.space_rail(ui);
+            // Then its navigation column, in place of the sidebar (hidden like it).
+            if !self.ws.settings.sidebar_hidden {
+                let _p = Section::start("colonne de navigation");
+                self.nav_column(ui, &mut actions);
+            }
+        }
         // Sidebar first: it runs the full height, beside the window buttons.
-        if !self.ws.settings.sidebar_hidden {
+        if !self.ws.settings.new_ui && !self.ws.settings.sidebar_hidden {
             let w = if self.ws.settings.sidebar_width >= 200.0 {
                 self.ws.settings.sidebar_width
             } else {
@@ -2265,11 +2326,17 @@ impl eframe::App for NotesApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| self.projects_view(ui, &mut actions));
                 }
+                // The new screen paints its background under its own ScrollArea.
+                View::Tasks if self.ws.settings.new_ui => self.my_tasks_screen(ui, &mut actions),
                 View::Tasks => {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .id_salt("my-tasks")
                         .show(ui, |ui| self.my_tasks_view(ui, &mut actions));
+                }
+                // A session followed fills the screen, its parts scroll on their own.
+                View::Orchestra if self.follows_session() => {
+                    self.session_follow(ui, &mut actions)
                 }
                 View::Orchestra => {
                     egui::ScrollArea::vertical()
@@ -2277,6 +2344,8 @@ impl eframe::App for NotesApp {
                         .id_salt("orchestra")
                         .show(ui, |ui| self.orchestra_view(ui, &mut actions));
                 }
+                // The new inbox's list and message scroll on their own.
+                View::Inbox if self.ws.settings.new_ui => self.inbox_screen(ui, &mut actions),
                 View::Inbox => {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -2284,7 +2353,11 @@ impl eframe::App for NotesApp {
                         .show(ui, |ui| self.inbox_view(ui, &mut actions));
                 }
             });
-        let fab = self.ai_button(&ctx, page_room);
+        let fab = if self.ws.settings.new_ui {
+            self.ai_bubble(&ctx, page_room)
+        } else {
+            self.ai_button(&ctx, page_room)
+        };
         for m in std::mem::take(&mut self.said) {
             self.notice(m);
         }
@@ -3096,6 +3169,7 @@ pub(crate) use crate::LockOrRecover;
 // -------------------------------------------------------------------- databases
 
 mod accounts_ui;
+mod ai_bubble;
 mod ai_fill;
 mod ai_ui;
 mod blocks;
@@ -3115,10 +3189,12 @@ mod live_ui;
 mod members_ui;
 mod messaging_ui;
 mod my_tasks;
+mod nav_column;
 mod notices;
 mod orch_ui;
 mod page_versions;
 mod parts;
+mod palette;
 mod previews_ui;
 mod projects;
 mod rich;
@@ -3127,6 +3203,7 @@ mod settings;
 mod side;
 mod side_chat;
 mod skills_ui;
+mod space_rail;
 mod slash;
 mod spaces_ui;
 mod style;
@@ -3563,6 +3640,13 @@ pub fn setup_fonts(ctx: &egui::Context) {
             list.push("symbols".into());
         }
     }
+    // The new interface's embedded typefaces, with the same fallbacks (system font, symbols).
+    let fallback = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    style::typo::install(&mut fonts, &fallback);
     fonts
         .families
         .insert(egui::FontFamily::Name(SEMIBOLD.into()), semibold_family);

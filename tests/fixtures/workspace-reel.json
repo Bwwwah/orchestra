@@ -1,0 +1,397 @@
+{
+  "data_format": 1,
+  "pages": [
+    {
+      "id": "a6938e6c6766",
+      "title": "Projet exemple",
+      "icon": "🚀",
+      "parent": null,
+      "blocks": [
+        {"id": "summary-a6938e6c6766", "kind": "live", "text": "", "checked": false, "extra": "summary", "indent": 0, "updated": 1796742454138},
+        {"id": "steps-a6938e6c6766", "kind": "live", "text": "", "checked": false, "extra": "steps", "indent": 0, "updated": 1796742454138},
+        {"id": "activity-a6938e6c6766", "kind": "live", "text": "", "checked": false, "extra": "activity", "indent": 0, "updated": 1796742454138},
+        {"id": "versions-a6938e6c6766", "kind": "live", "text": "", "checked": false, "extra": "versions", "indent": 0, "updated": 1796742454138},
+        {"id": "6b605a9d9ec3", "kind": "heading1", "text": "Contenu", "checked": false, "extra": "", "indent": 0, "updated": 1795094152717},
+        {"id": "5bf452cb9998", "kind": "heading2", "text": "Des projets suivis par les IA", "checked": false, "extra": "", "indent": 0, "updated": 1796742454138},
+        {"id": "d9fb4d9c2b6b", "kind": "paragraph", "text": "Un paragraphe d'exemple avec du **gras**, de l'*italique* et du `code`.", "checked": false, "extra": "", "indent": 0, "updated": 1795094152717},
+        {"id": "67f5cb584379", "kind": "bullet", "text": "les **versions** sont fixées au départ et appliquées partout ;", "checked": false, "extra": "", "indent": 0, "updated": 1795084123317},
+        {"id": "67f5cb58437a", "kind": "bullet", "text": "un point en retrait sous le précédent.", "checked": false, "extra": "", "indent": 1, "updated": 1795084123317},
+        {"id": "652a18b64bf1", "kind": "table", "text": "", "checked": false, "extra": "", "indent": 0, "table": [["Une page", "Une base de données"], ["", ""]], "updated": 1796742454138},
+        {"id": "f16a14f661e9", "kind": "divider", "text": "", "checked": false, "extra": "", "indent": 0, "updated": 1796742454138}
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1795037953514,
+      "updated": 1797533183611,
+      "deleted_blocks": {
+        "05a07889e5d8": 1796049017933,
+        "5c4caad757c6": 1796049017933,
+        "bcfb2e179430": 1795120723253
+      },
+      "project": {
+        "folder": "~/Code/projet-exemple",
+        "status": "active",
+        "summary": "### Fait\n- Les étapes du premier lot sont terminées.\n- Le fichier de réglages est relu au lancement (commit 3c576fb).\n\n### En cours\n- La branche orchestra/auto-exemple-20261213-224921 reste à intégrer dans main.\n\n### Bloquants\n- Le rendu sur un deuxième écran n'a pas été vu : il faut une autre machine.",
+        "summary_updated": 1797199003818,
+        "summary_by": "claude-code",
+        "lessons_page": "1a2566b49025",
+        "last_activity": 1797533183610,
+        "read_only": false,
+        "shared": false,
+        "commit_to_main": true,
+        "session_limit": 1.0,
+        "session_ceiling": 95.0,
+        "launch": {"commits": true, "endless": false, "end": {"when_done": true}, "saving": "quality", "mode": "auto"},
+        "review": {
+          "text": "### Avis\n- Forces : tout reste en local, beaucoup de tests.\n- Faiblesse : le périmètre est large.\n### Projets similaires\n- [Outil exemple](https://example.com/outil) : proche, sans étapes.\n### Suggestions\n- Vérifier les lecteurs sur de vrais fichiers.",
+          "by": "Claude Code",
+          "at": 1795268984602
+        },
+        "code": true,
+        "steps": [
+          {"id": "446b4be24312", "title": "Pages : retirer une sous-page supprimée de la liste de sa page parente", "status": "done", "source": "IA", "created": 1796288254127, "updated": 1796289102393, "agent": "copilot"},
+          {"id": "0b3dad1b566e", "title": "Données : tester le chargement d'un fichier d'exemple", "status": "doing", "source": "claude-web", "created": 1797532863269, "updated": 1797533183610, "held_by": "0123456789abcdef0123456789abcdef#claude-code", "held_at": 1797533183610, "description": "Ajouter un fichier d'exemple et un test qui le lit."},
+          {"id": "b8aaead4486f", "title": "Données : garder ce qu'une IA écrit quand la fenêtre enregistre", "status": "done", "source": "claude-code", "created": 1797102126838, "updated": 1797104619694, "description": "Priorité haute.\nConstat : une étape ajoutée a disparu.\nÀ faire : un test qui reproduit la perte, puis la correction.", "priority": "high"},
+          {"id": "305429e1db69", "title": "Design : remplacer un menu déroulant par un menu au style de l'app", "status": "done", "source": "claude-web", "created": 1796395383610, "updated": 1796516643851, "description": "Déjà fait : vérifié à l'écran et par un test."},
+          {"id": "86eb9a0a4d20", "title": "Technique : faire échouer une vérification quand la réponse est vide", "status": "todo", "source": "IA", "created": 1796042263262, "updated": 1796042263262}
+        ],
+        "deleted_steps": {
+          "000fb533db6e": 1795287234985,
+          "00894b2c95f5": 1796118733294,
+          "c3edbaba098c": 1797187962755,
+          "d6e11f005dc9": 1797187962757
+        },
+        "sessions": [
+          {"tool": "claude-code", "id": "39167c4e-a479-4e6e-86e2-b38a2959d102", "title": "Sessions autonomes : état compact", "location": "", "started": 1796219332883, "last_activity": 1796219332883}
+        ],
+        "decisions": [
+          {"id": "75f38d550a60", "text": "L'état est compact par défaut dans une session autonome. Raison : il est relu à chaque étape.", "author": "exemple", "ai": "claude-code", "at": 1796219330572},
+          {"id": "2aad04264859", "text": "Le modèle est choisi de nouveau à chaque étape. Raison : les étapes n'ont pas toutes la même difficulté.", "author": "exemple", "ai": "claude-code", "at": 1796219330590}
+        ]
+      }
+    },
+    {
+      "id": "5f0c2e8a9d13",
+      "title": "Site exemple",
+      "icon": "🧭",
+      "parent": null,
+      "blocks": [
+        {"id": "summary-5f0c2e8a9d13", "kind": "live", "text": "", "checked": false, "extra": "summary", "indent": 0, "updated": 1796516682543},
+        {"id": "steps-5f0c2e8a9d13", "kind": "live", "text": "", "checked": false, "extra": "steps", "indent": 0, "updated": 1796516682543}
+      ],
+      "database": null,
+      "favorite": true,
+      "trashed": false,
+      "full_width": false,
+      "created": 1795078056100,
+      "updated": 1796516682500,
+      "project": {
+        "folder": "/Users/exemple/Code/site-exemple",
+        "status": "paused",
+        "summary": "### Fait\n- Première version en ligne.\n\n### En cours\n- Rien.\n\n### Bloquants\n- Aucun.",
+        "summary_updated": 1795080089000,
+        "summary_by": "Claude Code",
+        "last_activity": 1796042263200,
+        "read_only": false,
+        "shared": false,
+        "commit_to_main": false,
+        "session_limit": 30.0,
+        "session_ceiling": 90.0,
+        "launch": {"commits": false, "endless": false, "end": {"hours": 4.0, "when_done": false}, "agent": "codex"},
+        "review": {"text": "### Avis\n- Petit projet bien rangé.", "by": "Codex", "at": 1795080089001},
+        "code": true,
+        "steps": [
+          {"id": "9a1b2c3d4e5f", "title": "Accueil : ajouter un lien vers la page de contact", "status": "todo", "source": "exemple", "created": 1796042263300, "updated": 1796042263300, "description": "Le lien va en bas de page.", "priority": "low"},
+          {"id": "9a1b2c3d4e60", "title": "Accueil : corriger le titre", "status": "done", "source": "IA", "created": 1796042263301, "updated": 1796042263400, "agent": "codex"}
+        ],
+        "sessions": []
+      }
+    },
+    {
+      "id": "37d784c71f27",
+      "title": "Outils de sauvegarde",
+      "icon": "💼",
+      "parent": null,
+      "blocks": [
+        {"id": "summary-37d784c71f27", "kind": "live", "text": "", "checked": false, "extra": "summary", "indent": 0, "updated": 1796516682543},
+        {"id": "steps-37d784c71f27", "kind": "live", "text": "", "checked": false, "extra": "steps", "indent": 0, "updated": 1796516682543},
+        {"id": "activity-37d784c71f27", "kind": "live", "text": "", "checked": false, "extra": "activity", "indent": 0, "updated": 1796516682543}
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1795078056156,
+      "updated": 1796516682543,
+      "project": {
+        "folder": "/Users/exemple/Code/sauvegardes-exemple",
+        "status": "active",
+        "summary": "### Fait\n- Scripts de sauvegarde et de restauration écrits et testés en local.\n\n### En cours\n- Choix du canal de notification.\n\n### Bloquants\n- Les serveurs ne sont pas encore accessibles.\n\nOutillage de sauvegarde pour un site d'exemple.",
+        "summary_updated": 1795080089087,
+        "summary_by": "Claude Code",
+        "last_activity": 1796042263277,
+        "read_only": false,
+        "shared": true,
+        "commit_to_main": false,
+        "review": {
+          "text": "### Avis\n- Conception sérieuse.\n- Beaucoup de code sur mesure.\n\n### Suggestions\n- Ajouter une vérification automatique des scripts.",
+          "by": "Claude Code",
+          "at": 1795080089088
+        },
+        "steps": [
+          {"id": "86eb9a0a4d21", "title": "Technique : vérifier la rétention avant de supprimer d'anciennes sauvegardes", "status": "todo", "source": "IA", "created": 1796042263262, "updated": 1796042263262},
+          {"id": "86eb9a0a4d22", "title": "Documentation : décrire la restauration pas à pas", "status": "done", "source": "IA", "created": 1795080089100, "updated": 1795094152717, "description": "Dans docs/restauration.md."}
+        ],
+        "sessions": [
+          {"tool": "codex", "id": "019a3f2e-1c4d-7e8f-9a0b-1c2d3e4f5a6b", "title": "Sauvegardes : premier lot", "location": "/Users/exemple/Code/sauvegardes-exemple", "started": 1795078100000, "last_activity": 1795080089000}
+        ]
+      }
+    },
+    {
+      "id": "084039825365",
+      "title": "README",
+      "icon": "📘",
+      "parent": "37d784c71f27",
+      "blocks": [
+        {"id": "a1c0de000001", "kind": "heading1", "text": "Outils de sauvegarde", "checked": false, "extra": "", "indent": 0, "updated": 1795094152717},
+        {"id": "3d42555a61e3", "kind": "code", "text": "serveur A ──push──► serveur B : port 443 ─► service local\n                                  (lecture seule)", "checked": false, "extra": "", "indent": 0, "updated": 1795094152717}
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1795078056160,
+      "updated": 1795094152717,
+      "deleted_blocks": {
+        "19365b49c0cf": 1795094152717,
+        "3a37a23f7170": 1795084193586
+      },
+      "source": {"path": "/Users/exemple/Code/sauvegardes-exemple/README.md", "rel": "README.md", "is_dir": false, "file_hash": 12730430958727556639, "page_hash": 18170844917496893929, "imported_at": 1795094152715, "mtime": 1795094144151, "len": 3782, "conflict": false, "missing": false},
+      "project": null
+    },
+    {
+      "id": "0f853032fcf3",
+      "title": "docs",
+      "icon": "📁",
+      "parent": "37d784c71f27",
+      "blocks": [],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1795084093100,
+      "updated": 1795094152717,
+      "source": {"path": "/Users/exemple/Code/sauvegardes-exemple/docs", "rel": "docs", "is_dir": true, "file_hash": 0, "page_hash": 0, "imported_at": 1795084093150, "mtime": 1795094144151, "len": 0, "conflict": false, "missing": false},
+      "project": null
+    },
+    {
+      "id": "202e948fb670",
+      "title": "Liste de vérification",
+      "icon": "📄",
+      "parent": "0f853032fcf3",
+      "blocks": [
+        {"id": "a07dbfaf646f", "kind": "todo", "text": "**Hébergeur** : vérifier la **localisation** des serveurs.", "checked": false, "extra": "", "indent": 0, "updated": 1795084183530},
+        {"id": "a07dbfaf6470", "kind": "todo", "text": "Relire la procédure.", "checked": true, "extra": "", "indent": 0, "updated": 1795084183531},
+        {"id": "49c8425ca6f3", "kind": "numbered", "text": "Cause identifiée : relancer avec `--force` peut suffire.", "checked": false, "extra": "", "indent": 0, "updated": 1795084123317},
+        {"id": "e77795cd1101", "kind": "quote", "text": "Sans la clé, les sauvegardes sont **illisibles**.", "checked": false, "extra": "", "indent": 0, "updated": 1795094264692}
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1795084093116,
+      "updated": 1795094152717,
+      "source": {"path": "/Users/exemple/Code/sauvegardes-exemple/docs/verification.md", "rel": "docs/verification.md", "is_dir": false, "file_hash": 5321608167815534683, "page_hash": 15306682455447312337, "imported_at": 1795084093156, "mtime": 1795094144151, "len": 3500, "conflict": true, "missing": true},
+      "project": null
+    },
+    {
+      "id": "7430d242da1d",
+      "title": "Idées",
+      "icon": "",
+      "parent": "a6938e6c6766",
+      "blocks": [
+        {"id": "8d826afc3000", "kind": "heading3", "text": "`carte.tsx`", "checked": false, "extra": "", "indent": 0, "updated": 1795163554584},
+        {"id": "8d826afc3001", "kind": "bullet", "text": "Une idée à creuser.", "checked": false, "extra": "", "indent": 0, "updated": 1795163554585}
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1795109311920,
+      "updated": 1797283139292,
+      "deleted_blocks": {
+        "0139cefc1b12": 1796288283122,
+        "0490fe5a42a5": 1796288383186
+      },
+      "project": null
+    },
+    {
+      "id": "1a2566b49025",
+      "title": "Leçons",
+      "icon": "📚",
+      "parent": "a6938e6c6766",
+      "blocks": [
+        {"id": "1e550a000001", "kind": "bullet", "text": "Une leçon tirée d'une session précédente.", "checked": false, "extra": "", "indent": 0, "updated": 1797199003818}
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": true,
+      "created": 1796219330000,
+      "updated": 1797199003818,
+      "project": null
+    },
+    {
+      "id": "193ec3d69f1b",
+      "title": "Rapports des IA",
+      "icon": "📒",
+      "parent": null,
+      "blocks": [
+        {"id": "0e0bf030fe0d", "kind": "page_link", "text": "", "checked": false, "extra": "d4e2f9c722db", "indent": 0, "updated": 1795100316964}
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1795100316960,
+      "updated": 1795369713385,
+      "project": null
+    },
+    {
+      "id": "d4e2f9c722db",
+      "title": "Rapport de session",
+      "icon": "🧪",
+      "parent": "193ec3d69f1b",
+      "blocks": [
+        {"id": "5e5510000001", "kind": "paragraph", "text": "Session terminée : 2 étapes faites.", "checked": false, "extra": "", "indent": 0, "updated": 1796123323889},
+        {"id": "464086261964", "kind": "toggle", "text": "Détail (2)", "checked": false, "extra": "1/2 · lecture · un fichier\n2/2 · test · un module", "indent": 0, "updated": 1796123323889}
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1795100316962,
+      "updated": 1796123323889,
+      "project": null
+    },
+    {
+      "id": "b3e1c0d2a4f5",
+      "title": "Suivi",
+      "icon": "📋",
+      "parent": null,
+      "blocks": [],
+      "database": {
+        "columns": [
+          {"id": "42e4209be4b1", "name": "Nom", "kind": "text", "options": []},
+          {"id": "ce222fa6b515", "name": "Statut", "kind": "select", "options": ["À faire", "En cours", "Terminé"]},
+          {"id": "7c2fee006941", "name": "Date", "kind": "date", "options": []}
+        ],
+        "rows": [
+          {"id": "e391221abf80", "cells": {"42e4209be4b1": "Première ligne", "7c2fee006941": "", "ce222fa6b515": "À faire"}, "page": null},
+          {"id": "a8c22ef300c6", "cells": {"42e4209be4b1": "", "7c2fee006941": "2026-12-01", "ce222fa6b515": "En cours"}, "page": null}
+        ],
+        "view": "table",
+        "sort": null,
+        "filter": ""
+      },
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1795200000000,
+      "updated": 1795200100000,
+      "project": null
+    },
+    {
+      "id": "c7d9e2f1a0b6",
+      "title": "Base sans titre",
+      "icon": "📅",
+      "parent": "a6938e6c6766",
+      "blocks": [],
+      "database": {
+        "columns": [
+          {"id": "ab75c60fc532", "name": "Nom", "kind": "text", "options": []},
+          {"id": "051cbf956a6f", "name": "Statut", "kind": "select", "options": ["À faire", "En cours", "Terminé"]},
+          {"id": "3da0e1da5485", "name": "Date", "kind": "date", "options": []}
+        ],
+        "rows": [
+          {"id": "8bdc3c5efd54", "cells": {"051cbf956a6f": "À faire", "3da0e1da5485": "", "ab75c60fc532": "Première ligne"}, "page": null}
+        ],
+        "view": "table",
+        "sort": null,
+        "filter": ""
+      },
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1795300000000,
+      "updated": 1795300100000,
+      "project": null
+    },
+    {
+      "id": "e8f7a6b5c4d3",
+      "title": "Brouillon jeté",
+      "icon": "🎨",
+      "parent": "a6938e6c6766",
+      "blocks": [
+        {"id": "0d0d0d0d0d01", "kind": "paragraph", "text": "Un brouillon mis à la corbeille.", "checked": false, "extra": "", "indent": 0, "updated": 1796000000000}
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": true,
+      "full_width": false,
+      "created": 1795900000000,
+      "updated": 1796000000000,
+      "project": null
+    }
+  ],
+  "deleted": {
+    "0c7f9b9e46b6": 1795107540191,
+    "1dbcf4a0441e": 1795107540191,
+    "279c3e47223d": 1795107540192
+  },
+  "settings": {
+    "dark": false,
+    "screen_granted_version": "0.9.4",
+    "collab": {"connector": "live", "author": "exemple", "live_host": true, "live_address": "", "live_port": 0, "live_remote": false, "live_remote_address": "", "live_on": false, "server_on": false, "server_port": 0, "server_space": ""},
+    "workspace_name": "Exemple",
+    "open_tabs": ["a6938e6c6766"],
+    "active_tab": 0,
+    "zoom": 0.0,
+    "sidebar_hidden": false,
+    "theme": "",
+    "hide_connect_card": true,
+    "tutorial_seen": true,
+    "sidebar_width": 276.6875,
+    "start_fresh": false,
+    "no_auto_mcp": false,
+    "craft_on": ["deckcraft", "wordcraft"],
+    "messaging": {"on": false, "service": "telegram"},
+    "orch": {"global_limit": 97.0, "week_limit": 75.0, "reserve_asked": true, "default_limit": 50.0, "allow_commits": true, "report_hour": 19, "max_turns": 30, "extra_tools": "", "last_daily": "2026-12-13", "reports_page": "193ec3d69f1b", "auto_resume": true, "pause_for_answer": false, "budget_usd": 5.0, "per_agent": {"claude_code": {"five": 100.0, "week": 99.0}, "codex": {"week": 89.0}, "vibe": {"five": 95.0}}},
+    "no_update_check": false
+  },
+  "order_version": 0,
+  "inbox": [
+    {"id": "39c967adbb1b", "at": 1797187506173, "kind": "question", "project": "a6938e6c6766", "title": "Question sur Projet exemple", "text": "Faut-il garder ce fichier tel quel ?", "read": true, "answer": "Le garder tel quel.", "answered_at": 1797187533278, "seen_at": 1797188656253, "triage": "choix", "options": ["Le garder tel quel.", "Le changer moi-même plus tard.", "Le changer maintenant, avec les tests."]},
+    {"id": "1e653fd6e30d", "at": 1797185690812, "kind": "question", "project": "a6938e6c6766", "title": "Question sur Projet exemple", "text": "Veux-tu que je corrige ce défaut dans une étape à part ?", "read": true, "answer": "Oui, dans une étape à part.\n\n**Pourquoi**\n- Le comportement attendu est déjà écrit.\n```rust\nlet x = 1;\n```", "answered_at": 1797185723263, "seen_at": 1797186100814, "triage": "repondu"},
+    {"id": "e0d55aa9bc65", "at": 1797184853283, "kind": "rapport", "project": "", "title": "Bilan de la journée · 2026-12-13", "text": "1 projet, 2 sessions", "page": "d4e2f9c722db", "read": true},
+    {"id": "c2d8aa3d9c3c", "at": 1797180786109, "kind": "info", "project": "a6938e6c6766", "title": "Sécurité : à vérifier avant la session", "text": "Le scan a trouvé 1 point à vérifier :\n- Secret · src/exemple.rs : clé écrite dans le fichier", "read": false}
+  ],
+  "runs": [
+    {"id": "b9f82a9c090c", "project": "a6938e6c6766", "title": "Projet exemple", "tool": "Claude Code", "root": "/Users/exemple/Code/projet-exemple", "worktree": "/Users/exemple/Library/Application Support/orchestra/worktrees/projet-exemple-20261201-151544", "branch": "orchestra/auto-projet-exemple-20261201-151544", "started": 1796134545570, "ended": 1796138701389, "outcome": "arrêtée à la main", "turns": 14, "pct": 26.0, "tokens": 796949, "steps_done": ["Pages : première étape", "Pages : deuxième étape"], "checks": ["« Pages : première étape » : réussie : cargo build, cargo test -- app::", "« Pages : deuxième étape » : réussie : cargo build, cargo test -- app::"], "commits_allowed": true, "report": "afd695b55acb", "closed": "fusionné", "mission": "Avance sur les étapes ouvertes du projet, dans l'ordre, en vérifiant ton travail.", "limit": 51.0, "ceiling": 95.0, "endless": {"hours": 1.0, "when_done": false}, "model": "sonnet", "difficulty": "intermédiaire · étape ordinaire", "model_reason": "le moins cher des modèles intermédiaire ou plus", "mode": "auto"},
+    {"id": "e9cab5c9b114", "project": "a6938e6c6766", "title": "Projet exemple", "tool": "GitHub Copilot CLI", "root": "/Users/exemple/Code/projet-exemple", "worktree": "/Users/exemple/Library/Application Support/orchestra/worktrees/projet-exemple-20261202-183010", "branch": "orchestra/auto-projet-exemple-20261202-183010", "started": 1796232610441, "ended": 1796233057773, "outcome": "mission terminée", "turns": 3, "pct": 3.0999985, "tokens": 301738, "steps_done": ["Réglages : harmoniser les sections"], "checks": ["« Réglages : harmoniser les sections » : réussie : cargo build, cargo test -- app::settings::"], "commits_allowed": true, "report": "dab8df045e06", "closed": "fusionné", "mission": "Avance sur les étapes ouvertes du projet, dans l'ordre, en vérifiant ton travail.", "limit": 93.2, "ceiling": 95.0, "difficulty": "intermédiaire · demande longue", "model_reason": "aucune liste de modèles pour cette IA : son réglage par défaut"},
+    {"id": "0dcc2eeec51e", "project": "a6938e6c6766", "title": "Projet exemple", "tool": "Claude Code", "root": "/Users/exemple/Code/projet-exemple", "worktree": "/Users/exemple/Library/Application Support/orchestra/worktrees/projet-exemple-20261202-145531", "branch": "orchestra/auto-projet-exemple-20261202-145531", "started": 1796219731375, "ended": 1796219865986, "outcome": "mission terminée", "turns": 1, "pct": 1.0, "tokens": 47922, "steps_done": ["Sessions : une étape imposée"], "checks": ["« Sessions : une étape imposée » : réussie : cargo build, cargo test -- mcp::"], "commits_allowed": true, "report": "dc2620e1d5b8", "closed": "", "step": "dc52c8c3fb36", "limit": 89.0, "ceiling": 95.0, "model": "sonnet", "difficulty": "intermédiaire · demande longue", "model_reason": "imposé pour l'étape", "mode": "auto"},
+    {"id": "d3e4aaa1c5cd", "project": "a6938e6c6766", "title": "Projet exemple", "tool": "Claude Code", "root": "/Users/exemple/Code/projet-exemple", "worktree": "/Users/exemple/Library/Application Support/orchestra/worktrees/projet-exemple-20261201-224420", "branch": "orchestra/auto-projet-exemple-20261201-224420", "started": 1796161460470, "ended": 1796161507853, "outcome": "l'IA est bloquée : la personne doit répondre à la question posée.", "turns": 1, "pct": 1.0, "tokens": 30301, "steps_done": [], "commits_allowed": true, "report": "0c62ac85fb50", "closed": "", "mission": "Avance sur les étapes ouvertes du projet, dans l'ordre, en vérifiant ton travail.", "limit": 15.0, "ceiling": 95.0, "endless": {"when_done": true}, "model": "sonnet", "difficulty": "intermédiaire · étape ordinaire", "model_reason": "le moins cher des modèles intermédiaire ou plus", "mode": "auto"},
+    {"id": "03b759a153c1", "project": "a6938e6c6766", "title": "Projet exemple", "tool": "Claude Code", "root": "/Users/exemple/Code/projet-exemple", "worktree": "/Users/exemple/Library/Application Support/orchestra/worktrees/projet-exemple-20261217-194606", "branch": "orchestra/auto-projet-exemple-20261217-194606", "started": 1797533169519, "ended": 0, "outcome": "", "turns": 0, "pct": 0.0, "tokens": 0, "steps_done": [], "commits_allowed": true, "closed": "", "mission": "Avance sur les étapes ouvertes du projet, dans l'ordre, en vérifiant ton travail.", "limit": 95.0, "ceiling": 95.0, "model": "opus", "difficulty": "haut de gamme · étape ordinaire · curseur qualité", "model_reason": "le moins cher des modèles haut de gamme ou plus", "mode": "auto"},
+    {"id": "0e0a94101338", "project": "a6938e6c6766", "title": "Projet exemple", "tool": "Claude Code", "root": "/Users/exemple/Code/projet-exemple", "worktree": "/Users/exemple/Library/Application Support/orchestra/worktrees/projet-exemple-20261120-191555", "branch": "orchestra/auto-projet-exemple-20261120-191555", "started": 1795198555830, "ended": 1795200450378, "outcome": "l'IA a ajouté 7 étapes sans les faire", "turns": 15, "pct": 24.0, "tokens": 325066, "steps_done": ["Technique : une étape ancienne"], "commits_allowed": true, "report": "f6c775548180", "closed": "", "mission": "Avance sur les étapes ouvertes du projet, dans l'ordre, en vérifiant ton travail.", "limit": 95.0, "endless": {"hours": 10.0, "when_done": false}},
+    {"id": "acca27037a28", "project": "a6938e6c6766", "title": "Projet exemple", "tool": "Claude Code", "root": "/Users/exemple/Code/projet-exemple", "worktree": "/Users/exemple/Library/Application Support/orchestra/worktrees/projet-exemple-dev", "branch": "dev", "started": 1795247903788, "ended": 1795247903788, "outcome": "interrompue (Orchestra fermé)", "turns": 0, "pct": 0.0, "tokens": 0, "steps_done": [], "commits_allowed": true, "closed": "", "mission": "Avance sur les étapes ouvertes du projet, dans l'ordre, en vérifiant ton travail.", "limit": 50.0},
+    {"id": "a6c9589c9c47", "project": "a6938e6c6766", "title": "Projet exemple", "tool": "Claude Code", "root": "/Users/exemple/Code/projet-exemple", "worktree": "/Users/exemple/Library/Application Support/orchestra/worktrees/projet-exemple-20261119-154735", "branch": "orchestra/auto-projet-exemple-20261119-154735", "started": 1795099655926, "ended": 1795100315212, "outcome": "mission terminée", "turns": 1, "pct": 7.0, "tokens": 144563, "steps_done": ["Une demande écrite par la personne, sans thème"], "commits_allowed": true, "report": "2862ff02813f", "closed": "", "limit": 0.0}
+  ],
+  "step_results": [
+    {"at": 1796503397013, "run": "93917616776c", "project": "a6938e6c6766", "step": "863bae6b3447", "title": "Calibrage : créer un dépôt d'exercices", "agent": "claude_code", "model": "opus", "served": "claude-opus-5-5", "tier": "mid", "outcome": "done", "tests_first": true, "review": "remarks", "ms": 538736, "tokens": 128064, "pct": 4.9875007, "cost_micro": 2118988},
+    {"at": 1796563962419, "run": "325869637cbf", "project": "a6938e6c6766", "step": "a87a8b94a992", "title": "Skills : passer chaque skill au scan", "agent": "claude_code", "model": "opus", "served": "claude-opus-5-5", "tier": "high", "outcome": "interrupted", "review": "approved", "ms": 1527619, "tokens": 252631, "pct": 10.8964615, "cost_micro": 5809799},
+    {"at": 1796674527515, "run": "8586c3b9c3ae", "project": "a6938e6c6766", "step": "003a0edccc21", "title": "Design : écrire deux documents à la racine", "agent": "claude_code", "model": "opus", "served": "claude-opus-5-5", "tier": "high", "outcome": "done", "tests_first": true, "ms": 206488, "tokens": 116414, "pct": 5.0672297, "cost_micro": 1741920},
+    {"at": 1797187937684, "run": "b800a88bf403", "project": "a6938e6c6766", "step": "d6e11f005dc9", "title": "Refactor : une étape abandonnée", "agent": "claude_code", "model": "opus", "served": "claude-opus-5-5", "tier": "high", "outcome": "interrupted", "ms": 465513, "tokens": 39122, "pct": 8.0, "cost_micro": 407130}
+  ]
+}

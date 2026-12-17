@@ -576,6 +576,18 @@ impl NotesApp {
         self.peers.clear();
     }
 
+    /// Space `s`'s name in a list of spaces. The settings shown are this space's: a space of
+    /// this computer, while shown, takes the name chosen in them; another one, its listed name.
+    pub(super) fn listed_name(&self, s: &space::Space) -> String {
+        if s.is_local() && s.id == store::space_id() {
+            let n = self.ws.settings.workspace_name.trim();
+            if !n.is_empty() {
+                return n.to_string();
+            }
+        }
+        s.name.clone()
+    }
+
     /// The switcher's menu: the spaces, a new one, the settings.
     pub(super) fn space_menu(&mut self, ui: &mut egui::Ui) {
         let t = tone(ui.visuals().dark_mode);
@@ -586,17 +598,7 @@ impl NotesApp {
         let mut pick: Option<String> = None;
         menu_title(ui, crate::tr!("Espaces", "Spaces"), &t);
         for s in &spaces.spaces {
-            // The settings shown are this space's: another one's name is in the list.
-            let name = if s.is_local() && s.id == here {
-                let n = self.ws.settings.workspace_name.trim();
-                if n.is_empty() {
-                    s.name.clone()
-                } else {
-                    n.to_string()
-                }
-            } else {
-                s.name.clone()
-            };
+            let name = self.listed_name(s);
             let shown = (s.id == here).then_some(&self.ws);
             if space_row(ui, &name, reach(s, shown), s.id == here, &t).clicked() {
                 pick = Some(s.id.clone());

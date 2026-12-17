@@ -19,6 +19,10 @@ pub(super) struct HeadAsks {
     pub(super) show_skills: bool,
     /// « Brancher une IA »: Settings › AI.
     pub(super) plug_ai: bool,
+    /// « Terminal » (new interface): a shell in the project's folder, in the built-in terminal.
+    pub(super) terminal: bool,
+    /// « Ouvrir dans l'éditeur » (new interface): the project's folder in the code editor.
+    pub(super) editor: bool,
 }
 
 /// « Skills ▸ » in the « … » menu of a project's page: each skill of Orchestra, ticked when it
@@ -149,7 +153,7 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
                 let more = icons::button(ui, icons::Icon::More, 28.0, t.text, t.hover, name);
                 more.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
                 let mut marked = more.rect;
-                if let Some(r) = launch_button(ui, &launch, kind, &mut asks) {
+                if let Some(r) = launch_button(ui, &launch, kind, false, &mut asks) {
                     marked = marked.union(r.rect);
                 }
                 crate::app::tutorial::mark(ui, "project:actions", marked);
@@ -158,6 +162,232 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
             .inner
         })
         .inner;
+    head_tail(ui, cx, &more, launch, filling, &mut asks);
+    asks
+}
+
+/// Wide enough for the new head's place and its buttons on one row; narrower, the buttons
+/// go under the place.
+const NEW_HEAD_ONE_ROW_W: f32 = 720.0;
+
+/// The new interface's head of a project's page (`Settings::new_ui`), under its title: where
+/// the project lives (its folder, its branch, its last version, its status), its actions
+/// « Terminal », « Ouvrir dans l'éditeur » and « Nouvelle session » (violet, the old « Lancer
+/// une IA »), the « … » menu; then the teams' flow.
+pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
+    use crate::app::style::{palette, typo};
+    let mut asks = HeadAsks::default();
+    let (page_id, t) = (cx.page_id, cx.t);
+    let filling = cx.ai.filling(page_id);
+    let launch = head_launch(cx);
+    let folder = cx.pr.folder.trim().to_string();
+    let git = cx.pr.has_module(Module::Git);
+    let version = if git {
+        cx.vers.last_version(&folder, ui.ctx())
+    } else {
+        None
+    };
+    let terminal = !folder.is_empty() && cx.pr.has_module(Module::Terminal);
+    let editor = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();
+    // Where the project lives, on one wrapping line.
+    let place = |ui: &mut egui::Ui, cx: &mut Cx| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (path, full) = if folder.is_empty() {
+            (crate::tr!("Pas de dossier", "No folder").to_string(), String::new())
+        } else {
+            (path_end(&tilde(&folder), PATH_MAX_CHARS), tilde(&folder))
+        };
+        let words = |text: String, font: FontId, color: Color32| {
+            egui::Label::new(RichText::new(text).font(font).color(color)).wrap_mode(egui::TextWrapMode::Extend)
+        };
+        let r = ui.add(words(path, FontId::monospace(12.0), palette::TEXT_FAINT));
+        if !full.is_empty() {
+            r.on_hover_text(full);
+        }
+        if git && crate::app::versions::branch_switch(ui, cx.vers, page_id, &folder, t).is_some()
+            && let Some(v) = &version
+        {
+            // The dot and the version in one label: a wrap never leaves the dot alone at the
+            // end of a line.
+            let mut job = egui::text::LayoutJob::default();
+            let part = |font, color| egui::TextFormat::simple(font, color);
+            job.append("·  ", 0.0, part(typo::text(typo::CAPTION), palette::TEXT_FAINT));
+            job.append(v, 0.0, part(typo::medium(typo::CAPTION), palette::TEXT_SECOND));
+            ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend))
+                .on_hover_text(crate::tr!("Dernière version", "Last version"));
+        }
+        let pr = &mut *cx.pr;
+        let pill = ui
+            .add_enabled_ui(!pr.read_only, |ui| status_pill(ui, pr.status, t))
+            .inner;
+        status_menu(&pill, &mut pr.status, t);
+        if filling {
+            ui.add(egui::Spinner::new().size(12.0));
+            ui.label(RichText::new(crate::tr!("L'IA remplit le projet… (1 à 3 min)", "The AI is filling in the project… (1 to 3 min)")).size(12.5).color(BLUE));
+        }
+    };
+    // Its actions, from the right (`rtl`) or from the left: « … » always at the far end.
+    let actions = |ui: &mut egui::Ui, rtl: bool, asks: &mut HeadAsks| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let mut more = None;
+        let mut marked: Option<egui::Rect> = None;
+        let mut order = [0, 1, 2, 3];
+        if rtl {
+            order.reverse();
+        }
+        for i in order {
+            let r = match i {
+                0 if terminal => {
+                    let r = crate::app::parts::kit::button(ui, crate::tr!("Terminal", "Terminal"), false)
+                        .on_hover_text(crate::tr!("Un terminal dans le dossier du projet, dans le terminal intégré", "A terminal in the project's folder, in the built-in terminal"));
+                    asks.terminal |= r.clicked();
+                    Some(r)
+                }
+                1 if editor => {
+                    let by = crate::opener::editor().unwrap_or_else(crate::opener::file_manager);
+                    let r = crate::app::parts::kit::button(ui, crate::tr!("Ouvrir dans l'éditeur", "Open in the editor"), false)
+                        .on_hover_text(crate::trf!("Ouvre le dossier du projet dans {by}", "Opens the project's folder in {by}"));
+                    asks.editor |= r.clicked();
+                    Some(r)
+                }
+                2 => launch_button(ui, &launch, crate::app::style::Kind::Primary, true, asks),
+                3 => {
+                    let name = crate::tr!("Actions du projet", "Project actions");
+                    let r = icons::button(ui, icons::Icon::More, 32.0, t.text, t.hover, name);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
+                    more = Some(r.clone());
+                    Some(r)
+                }
+                _ => None,
+            };
+            if let Some(r) = r {
+                marked = Some(marked.map_or(r.rect, |m| m.union(r.rect)));
+            }
+        }
+        if let Some(m) = marked {
+            crate::app::tutorial::mark(ui, "project:actions", m);
+        }
+        more.expect("the « … » button is always drawn")
+    };
+    let more = if ui.available_width() >= NEW_HEAD_ONE_ROW_W {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let more = actions(ui, true, &mut asks);
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| place(ui, cx));
+                more
+            })
+            .inner
+        })
+        .inner
+    } else {
+        ui.horizontal_wrapped(|ui| place(ui, cx));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| actions(ui, false, &mut asks)).inner
+    };
+    head_tail(ui, cx, &more, launch, filling, &mut asks);
+    // The teams the project's steps go through, up to the merge.
+    ui.add_space(14.0);
+    let stages = flow_stages(&cx.pr.steps, &crate::app::nav_column::default_teams());
+    let stages: Vec<crate::app::parts::kit::Stage> = stages
+        .iter()
+        .map(|s| crate::app::parts::kit::Stage {
+            name: &s.name,
+            color: s.color,
+            who: &s.who,
+            tasks: s.tasks,
+        })
+        .collect();
+    crate::app::parts::kit::team_flow(ui, &stages);
+    asks
+}
+
+/// The most characters of the folder's path in the new head; the whole of it shows on hover.
+const PATH_MAX_CHARS: usize = 40;
+
+/// `path` in at most `max` characters: its end, the folder's own name last, after « … »
+/// when its start had to go.
+pub(super) fn path_end(path: &str, max: usize) -> String {
+    let n = path.chars().count();
+    if n <= max {
+        return path.to_string();
+    }
+    let end: String = path.chars().skip(n - (max - 1)).collect();
+    format!("…{end}")
+}
+
+/// One stage of a project's teams' flow, before it is drawn (`kit::Stage`).
+#[derive(Debug, PartialEq)]
+pub(super) struct FlowStage {
+    pub(super) name: String,
+    pub(super) color: Color32,
+    pub(super) who: String,
+    /// The project's open steps in this team.
+    pub(super) tasks: usize,
+}
+
+/// The teams' flow of a project with `steps`: one stage per team of `teams`, in their order,
+/// with who works in it and its open steps, then « Fusion ». A step counts in its team only
+/// (none until steps carry their team, see `choice::step_team`); the merge holds none while
+/// nothing says a step waits for it.
+pub(super) fn flow_stages(
+    steps: &[crate::project::Step],
+    teams: &[crate::app::nav_column::NavTeam],
+) -> Vec<FlowStage> {
+    let open = |id: &str| {
+        steps
+            .iter()
+            .filter(|s| s.status != StepStatus::Done && super::choice::step_team(s) == Some(id))
+            .count()
+    };
+    let mut out: Vec<FlowStage> = teams
+        .iter()
+        .map(|team| FlowStage {
+            name: team.name.clone(),
+            color: team.color,
+            who: crate::app::nav_column::who_line(&team.who),
+            tasks: open(&team.id),
+        })
+        .collect();
+    out.push(FlowStage {
+        name: crate::tr!("Fusion", "Merge").into(),
+        color: crate::app::style::palette::ACCENT,
+        who: String::new(),
+        tasks: 0,
+    });
+    out
+}
+
+/// « Projets › nom » above a project's title (new interface): true when « Projets » is
+/// clicked, to go back to the projects.
+pub(in crate::app) fn crumbs(ui: &mut egui::Ui, name: &str) -> bool {
+    use crate::app::style::{palette, typo};
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let font = typo::text(typo::CAPTION);
+    let back = ui
+        .add(
+            egui::Label::new(RichText::new(crate::tr!("Projets", "Projects")).font(font.clone()).color(palette::TEXT_FAINT))
+                .sense(egui::Sense::click()),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(crate::tr!("Revenir aux projets", "Back to the projects"));
+    back.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Link, true, crate::tr!("Projets", "Projects")));
+    ui.label(RichText::new("›").font(font.clone()).color(palette::TEXT_FAINT));
+    ui.label(RichText::new(name).font(font).color(palette::TEXT_SECOND));
+    back.clicked()
+}
+
+/// What follows both heads: why the start is greyed out, the « … » menu under `more`, the
+/// code review, and the folder's field while there is none or while it is being changed.
+fn head_tail(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    more: &egui::Response,
+    launch: HeadLaunch,
+    filling: bool,
+    asks: &mut HeadAsks,
+) {
+    let (page_id, t) = (cx.page_id, cx.t);
     // Why « Lancer une IA » is greyed out: said under it, not only on hover. With no AI
     // plugged in, the button is « Brancher une IA » and says it by itself.
     if let HeadLaunch::Launch {
@@ -169,15 +399,15 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
         asks.add_step = true;
     }
     let mut review = false;
-    egui::Popup::menu(&more).show(|ui| {
+    egui::Popup::menu(more).show(|ui| {
         ui.set_min_width(260.0);
         ui.set_max_width(320.0);
-        head_menu(ui, cx, filling, &mut asks, &mut review);
+        head_menu(ui, cx, filling, asks, &mut review);
     });
     if offers_code_review(cx.pr) {
         let existing: Vec<String> = cx.pr.steps.iter().map(|s| s.title.clone()).collect();
         let folder = cx.pr.folder.clone();
-        code_review_popup(&more, review, t, &folder, (&mut *cx.ai, page_id, &existing));
+        code_review_popup(more, review, t, &folder, (&mut *cx.ai, page_id, &existing));
     }
     // The folder: set here when there is none yet, else changed from the menu.
     let pr = &mut *cx.pr;
@@ -196,7 +426,6 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
             toggle_flag(ui, ("edit-folder", page_id));
         }
     }
-    asks
 }
 
 /// How many of `questions` still wait for the person's answer.
@@ -273,21 +502,37 @@ fn head_launch(cx: &Cx) -> HeadLaunch {
 }
 
 /// « Lancer une IA » (or « IA au travail · Suivre ») in the head's right-to-left row: the
-/// project's main action, in `kind`.
+/// project's main action, in `kind`. In the new interface (`new_ui`), the start is named
+/// « Nouvelle session » and the buttons are the redesign's (`kit::button`, violet).
 fn launch_button(
     ui: &mut egui::Ui,
     launch: &HeadLaunch,
     kind: crate::app::style::Kind,
+    new_ui: bool,
     asks: &mut HeadAsks,
 ) -> Option<egui::Response> {
+    let main = |ui: &mut egui::Ui, text: &str| {
+        if new_ui {
+            crate::app::parts::kit::button(ui, text, true)
+        } else {
+            crate::app::style::button(ui, kind, text)
+        }
+    };
+    let label = if new_ui {
+        crate::tr!("Nouvelle session", "New session")
+    } else {
+        crate::tr!("Lancer une IA", "Start an AI")
+    };
     match launch {
         HeadLaunch::None => None,
         HeadLaunch::Follow => {
-            let r = crate::app::style::secondary(
-                ui,
-                crate::tr!("IA au travail · Suivre", "AI at work · Follow"),
-            )
-            .on_hover_text(crate::tr!(
+            let follow = crate::tr!("IA au travail · Suivre", "AI at work · Follow");
+            let r = if new_ui {
+                crate::app::parts::kit::button(ui, follow, false)
+            } else {
+                crate::app::style::secondary(ui, follow)
+            };
+            let r = r.on_hover_text(crate::tr!(
                 "Voir la session dans Orchestration",
                 "See the session in Orchestration"
             ));
@@ -301,20 +546,19 @@ fn launch_button(
             blocked: Some(LaunchBlock::NoAi),
             ..
         } => {
-            let r = crate::app::style::button(ui, kind, crate::tr!("Brancher une IA", "Plug in an AI"))
+            let r = main(ui, crate::tr!("Brancher une IA", "Plug in an AI"))
                 .on_hover_text(LaunchBlock::NoAi.why());
             asks.plug_ai |= r.clicked();
             Some(r)
         }
         HeadLaunch::Launch { blocked, split } => {
             let t = crate::app::tone(ui.visuals().dark_mode);
-            let label = crate::tr!("Lancer une IA", "Start an AI");
             let tip = crate::tr!(
                 "Une IA avance seule sur ses tâches et les tâches libres, dans une copie à part du dossier, avec les réglages de lancement de ce projet. Une tâche confiée à une autre IA attend la session de celle-ci.",
                 "An AI works alone on its own tasks and the free ones, in a separate copy of the folder, with this project's launch settings. A task entrusted to another AI waits for that AI's session."
             );
             let r = ui
-                .add_enabled_ui(blocked.is_none(), |ui| crate::app::style::button(ui, kind, label))
+                .add_enabled_ui(blocked.is_none(), |ui| main(ui, label))
                 .inner;
             let r = match blocked {
                 Some(why) => r.on_disabled_hover_text(why.why()),

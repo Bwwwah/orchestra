@@ -193,6 +193,16 @@ impl Versions {
         e.last.clone()
     }
 
+    /// The folder's last version (its latest tag), once its repository is read; None for a
+    /// folder that isn't a repository or has no version yet.
+    pub(super) fn last_version(&mut self, folder: &str, ctx: &egui::Context) -> Option<String> {
+        let folder = folder.trim();
+        if folder.is_empty() {
+            return None;
+        }
+        self.state(folder, ctx)?.ok()?.last_tag
+    }
+
     fn stale(&self, folder: &str) -> bool {
         self.repos.get(folder).is_some_and(|e| e.stale)
     }
@@ -439,6 +449,43 @@ pub(super) fn versions_card(
     t: &Tone,
     extra: f32,
 ) -> f32 {
+    versions_view(ui, v, page_id, folder, title, prefer, t, extra, false)
+}
+
+/// From this width the Versions tab of the new interface puts its two cards side by side.
+const SPLIT_W: f32 = 640.0;
+/// Between those two cards.
+const SPLIT_GAP: f32 = 16.0;
+
+/// The Versions tab of the new interface (drawn in `as_kit_cards`): once the repository is
+/// read and has commits, the changes, the branch and the commit message in a card on the
+/// left, the history in a card on the right; the same card as `versions_card` otherwise,
+/// or on a narrow page. The same parts and actions as that card.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn versions_tab(
+    ui: &mut egui::Ui,
+    v: &mut Versions,
+    page_id: &str,
+    folder: &str,
+    title: &str,
+    prefer: Option<crate::sessions::Tool>,
+    t: &Tone,
+) {
+    versions_view(ui, v, page_id, folder, title, prefer, t, 0.0, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn versions_view(
+    ui: &mut egui::Ui,
+    v: &mut Versions,
+    page_id: &str,
+    folder: &str,
+    title: &str,
+    prefer: Option<crate::sessions::Tool>,
+    t: &Tone,
+    extra: f32,
+    split: bool,
+) -> f32 {
     let ctx = ui.ctx().clone();
     let st = if folder.is_empty() {
         None
@@ -470,6 +517,13 @@ pub(super) fn versions_card(
         busy,
         t,
     };
+    if split
+        && ui.available_width() >= SPLIT_W
+        && let Some(Ok(s)) = &st
+        && !s.commits.is_empty()
+    {
+        return split_cards(ui, v, &c, s, &head, &ctx);
+    }
     super::projects::card(ui, t, extra, |ui| {
         super::projects::card_title(ui, "Versions", &head, t);
         let s = match st {
@@ -528,6 +582,88 @@ pub(super) fn versions_card(
             branches_part(ui, v, &c, &s, count);
         }
     })
+}
+
+/// The Versions tab's two cards side by side, ending on the same line: « Modifications »
+/// (where the repository stands, the branch, the actions or the message being written, the
+/// branches) on the left, « Historique » (the last commits) on the right. Their height.
+fn split_cards(
+    ui: &mut egui::Ui,
+    v: &mut Versions,
+    c: &Card,
+    s: &GitState,
+    head: &str,
+    ctx: &egui::Context,
+) -> f32 {
+    let t = c.t;
+    check_once(v, c, s, ctx);
+    let runs = if s.gh
+        && s.github.is_some()
+        && std::path::Path::new(&s.root)
+            .join(".github/workflows")
+            .is_dir()
+    {
+        crate::git::runs_to_show(&v.runs(c.folder, &s.root, ctx), s)
+    } else {
+        vec![]
+    };
+    // Both end on the tallest one's line (heights of the frame before).
+    let key = egui::Id::unique(("versions-split", c.page_id));
+    let tallest: f32 = ctx.data(|d| d.get_temp(key)).unwrap_or(0.0);
+    let w = ui.available_width();
+    let left_w = ((w - SPLIT_GAP) * 0.58).floor();
+    let right_w = w - SPLIT_GAP - left_w;
+    let (a, b) = ui
+        .horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = SPLIT_GAP;
+            let a_prev: f32 = ctx.data(|d| d.get_temp(key.with("a"))).unwrap_or(0.0);
+            let b_prev: f32 = ctx.data(|d| d.get_temp(key.with("b"))).unwrap_or(0.0);
+            let a = ui
+                .vertical(|ui| {
+                    ui.set_width(left_w);
+                    super::projects::card(ui, t, (tallest - a_prev).max(0.0), |ui| {
+                        super::projects::card_title(
+                            ui,
+                            crate::tr!("Modifications", "Changes"),
+                            head,
+                            t,
+                        );
+                        main_part(ui, v, c, s, &runs);
+                        let count = s.branches.len() + s.remote_branches.len();
+                        if count > 1 {
+                            super::projects::card_rule(ui, t);
+                            branches_part(ui, v, c, s, count);
+                        }
+                    })
+                })
+                .inner;
+            let b = ui
+                .vertical(|ui| {
+                    ui.set_width(right_w);
+                    super::projects::card(ui, t, (tallest - b_prev).max(0.0), |ui| {
+                        super::projects::card_title(
+                            ui,
+                            crate::tr!("Historique", "History"),
+                            "",
+                            t,
+                        );
+                        commit_list(ui, s, t);
+                    })
+                })
+                .inner;
+            (a, b)
+        })
+        .inner;
+    let now = a.max(b);
+    ctx.data_mut(|d| {
+        d.insert_temp(key.with("a"), a);
+        d.insert_temp(key.with("b"), b);
+    });
+    if (now - tallest).abs() > 0.5 {
+        ctx.data_mut(|d| d.insert_temp(key, now));
+        ctx.request_repaint();
+    }
+    now
 }
 
 /// The folder isn't a repository: create one here or on GitHub. Or it can't be read: `e`

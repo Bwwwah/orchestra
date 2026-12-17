@@ -53,6 +53,9 @@ if [ "${ORCHESTRA_NO_RTK:-0}" != "1" ]; then
   cp packaging/licenses/LICENCES-TIERCES.txt packaging/licenses/rtk-LICENSE.txt "$APP/Contents/Resources/"
 fi
 
+# The fonts embedded in the program (SIL OFL 1.1): their licences go with the app.
+cp assets/fonts/OFL-*.txt "$APP/Contents/Resources/"
+
 sed "s/__VERSION__/$VERSION/g" packaging/Info.plist > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 

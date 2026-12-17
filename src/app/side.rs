@@ -564,24 +564,41 @@ impl NotesApp {
             ),
             true,
         ) {
-            // Under the member's name when the space knows this person, so that copies made
-            // before ids show the same one.
-            let author = pr
-                .members
-                .iter()
-                .find(|m| !my_id.is_empty() && m.id == my_id)
-                .map_or(me, |m| m.name.clone());
-            let m = ChatMsg {
-                id: crate::model::new_id(),
-                project: pid.to_string(),
-                author,
-                author_id: my_id,
-                text,
-                at: crate::model::now_ms(),
-            };
-            self.ws.chat.insert(m.id.clone(), m);
-            self.dirty_since.get_or_insert_with(Instant::now);
+            self.post_chat(ui.ctx(), pid, text);
         }
+    }
+
+    /// Writes `text` in project `pid`'s team discussion, signed by this person.
+    pub(super) fn post_chat(&mut self, ctx: &egui::Context, pid: &str, text: String) {
+        let me = self.my_name();
+        // Only a team space knows its members by id.
+        let my_id = if self.ws.whole_shared {
+            super::members_ui::team_cx(ctx, false).me
+        } else {
+            String::new()
+        };
+        // Under the member's name when the space knows this person, so that copies made
+        // before ids show the same one.
+        let author = self
+            .ws
+            .page(pid)
+            .and_then(|p| p.project.as_ref())
+            .and_then(|pr| {
+                pr.members
+                    .iter()
+                    .find(|m| !my_id.is_empty() && m.id == my_id)
+            })
+            .map_or(me, |m| m.name.clone());
+        let m = ChatMsg {
+            id: crate::model::new_id(),
+            project: pid.to_string(),
+            author,
+            author_id: my_id,
+            text,
+            at: crate::model::now_ms(),
+        };
+        self.ws.chat.insert(m.id.clone(), m);
+        self.dirty_since.get_or_insert_with(Instant::now);
     }
 
     /// The thread of the project's conversation with a field under it to answer the AI.

@@ -129,6 +129,9 @@ impl NotesApp {
     }
 
     pub(in crate::app) fn orchestra_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if self.ws.settings.new_ui {
+            return self.sessions_board(ui, actions);
+        }
         let t = tone(ui.visuals().dark_mode);
         let avail = ui.available_width();
         let width = 1000.0f32.min(avail - 40.0).max(320.0);

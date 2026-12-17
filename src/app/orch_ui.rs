@@ -14,6 +14,7 @@ use crate::terminal::Term;
 use std::collections::HashMap;
 use std::time::Duration;
 
+mod board;
 mod calibrate;
 mod inbox;
 mod overview;
@@ -25,7 +26,8 @@ use inbox::*;
 use overview::*;
 use sessions::*;
 pub(super) use inbox::{
-    orch_questions, question_list, questions_count, take_removed_question, waiting_list,
+    orch_questions, question_list, questions_count, show_message, take_removed_question,
+    waiting_list,
 };
 
 enum Phase {
@@ -186,6 +188,13 @@ pub struct LiveRun {
     /// The model the next conversation runs on, typed (`/model`) once the agent is ready,
     /// before its prompt: each step gets the model it needs (`catalog::step_model`).
     switch_model: Option<String>,
+}
+
+impl LiveRun {
+    /// The AI it runs.
+    pub(in crate::app) fn agent(&self) -> Agent {
+        self.agent
+    }
 }
 
 #[derive(Clone)]
@@ -394,6 +403,36 @@ impl Orch {
                     },
                     waiting: r.waiting.is_some(),
                 })
+            })
+            .collect()
+    }
+
+    /// The autonomous sessions at work on `project` now, on a step or on the whole project,
+    /// for the overview of its page in the new interface.
+    pub(super) fn live_sessions(
+        &self,
+        project: &str,
+        steps: &[crate::project::Step],
+        records: &[crate::model::RunRecord],
+    ) -> Vec<super::projects::LiveSession> {
+        let me = crate::store::computer_id();
+        self.runs
+            .iter()
+            .filter(|r| r.project == project)
+            .map(|r| {
+                let step = session_step(sent_on(records, &r.id), steps, &holder_of(r.agent, &me));
+                super::projects::LiveSession {
+                    run: r.id.clone(),
+                    title: step.map_or_else(
+                        || crate::tr!("Tout le projet", "The whole project").to_string(),
+                        |s| s.title.clone(),
+                    ),
+                    team: String::new(),
+                    state: r.state_text(),
+                    ai: r.agent.label().to_string(),
+                    since: r.started_wall,
+                    waiting: r.waiting.is_some(),
+                }
             })
             .collect()
     }

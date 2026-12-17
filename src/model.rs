@@ -772,6 +772,15 @@ pub struct Settings {
     /// "" or "auto" (the system's language), "fr", "en".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub language: String,
+    /// Settings › Preferences « Nouvelle interface »: the redesigned navigation instead of
+    /// the usual one. Off by default, so going back is one click during the redesign.
+    #[serde(default)]
+    pub new_ui: bool,
+    /// Settings › Preferences « Repli automatique » (new interface): off, the navigation
+    /// column stays unfolded on the second level screens. Stored the other way round so the
+    /// default of a file without it is « on ».
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nav_keep_unfolded: bool,
 }
 
 impl Settings {
@@ -3934,6 +3943,37 @@ mod tests {
         assert!(!m.waits_for_person());
         assert!(ws.questions_markdown("p").unwrap().contains("IA qui a lu le projet"));
         assert!(super::same_open_question(&ws.inbox, "p", again).is_none());
+    }
+
+    /// « Nouvelle interface » is off in a file written before it, and kept once switched on.
+    #[test]
+    fn the_new_interface_is_off_until_chosen() {
+        use super::Settings;
+        let old: Settings = serde_json::from_str(r#"{"dark": true}"#).unwrap();
+        assert!(!old.new_ui);
+        assert!(!Settings::default().new_ui);
+        let on = Settings {
+            new_ui: true,
+            ..Settings::default()
+        };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.new_ui);
+    }
+
+    /// « Repli automatique » is on in a file written before it, and nothing is written for it
+    /// while it is on.
+    #[test]
+    fn the_column_folds_by_itself_unless_told_not_to() {
+        use super::Settings;
+        let old: Settings = serde_json::from_str(r#"{"dark": true}"#).unwrap();
+        assert!(!old.nav_keep_unfolded);
+        assert!(!serde_json::to_string(&old).unwrap().contains("nav_keep_unfolded"));
+        let off = Settings {
+            nav_keep_unfolded: true,
+            ..Settings::default()
+        };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(back.nav_keep_unfolded);
     }
 
     /// Each use of an AI has its own choice, kept apart; automatic stays as before (the model

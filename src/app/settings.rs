@@ -83,6 +83,10 @@ impl SettingsTab {
                 (tr!("Langue · Language", "Language · Langue"), "français anglais english"),
                 (tr!("Zoom", "Zoom"), "taille agrandir police texte"),
                 (
+                    tr!("Nouvelle interface", "New interface"),
+                    "refonte navigation design new ui",
+                ),
+                (
                     tr!("Rouvrir les onglets de la dernière fois", "Reopen last time's tabs"),
                     "démarrage lancement",
                 ),
@@ -213,7 +217,7 @@ fn groups() -> [(&'static str, &'static [SettingsTab]); 3] {
 }
 
 /// Lower case and without French accents, so that « theme » finds « Thème ».
-fn fold(s: &str) -> String {
+pub(super) fn fold(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {
@@ -1646,6 +1650,39 @@ impl NotesApp {
                 {
                     let ctx = ui.ctx().clone();
                     self.set_zoom(&ctx, zooms[i]);
+                }
+            },
+        );
+        let mut new_ui = self.ws.settings.new_ui;
+        row(
+            ui,
+            crate::tr!("Nouvelle interface", "New interface"),
+            crate::tr!(
+                "Essayer la navigation en cours de refonte. Désactivez-la pour revenir à l'interface habituelle.",
+                "Try the navigation being redesigned. Switch it off to go back to the usual interface."
+            ),
+            t,
+            |ui| {
+                if switch(ui, &mut new_ui, l).changed() {
+                    self.ws.settings.new_ui = new_ui;
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                }
+            },
+        );
+        let mut auto_fold = !self.ws.settings.nav_keep_unfolded;
+        row(
+            ui,
+            crate::tr!("Repli automatique", "Automatic folding"),
+            crate::tr!(
+                "Nouvelle interface : la colonne de navigation ne garde que ses icônes sur une page, la corbeille et les réglages. Le bouton en haut de la colonne la déplie ou la replie à la main.",
+                "New interface: the navigation column keeps only its icons on a page, the trash and the settings. The button at the top of the column unfolds or folds it by hand."
+            ),
+            t,
+            |ui| {
+                if switch(ui, &mut auto_fold, l).changed() {
+                    self.ws.settings.nav_keep_unfolded = !auto_fold;
+                    self.nav_fold_by_hand = None;
+                    self.dirty_since.get_or_insert_with(Instant::now);
                 }
             },
         );

@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod assign;
+mod choice;
 mod code_review;
 mod dashboard;
 mod folded;
@@ -19,6 +20,7 @@ mod head;
 mod launch;
 mod new_session;
 mod outside_view;
+mod overview;
 mod pages;
 pub(super) mod panel;
 mod settings_menu;
@@ -26,6 +28,7 @@ mod suggest;
 mod summary;
 mod sync_ui;
 mod tasks;
+mod team_steps;
 use assign::{
     FIELD_W, assignee_face, assignee_name, field_label, step_assign_pick, step_assignee_pick,
 };
@@ -36,7 +39,8 @@ use dashboard::template_picker;
 #[cfg(test)]
 use goal::goal_edit_id;
 use goal::{goal_card, lessons_card};
-use head::{answered_questions, project_head, waiting_band, waiting_questions};
+pub(super) use head::crumbs;
+use head::{answered_questions, new_project_head, project_head, waiting_band, waiting_questions};
 use launch::{
     LaunchBlock, LaunchSplit, MY_STEP_LAUNCH_W, STEP_LAUNCH_W, launch_block, launch_block_line,
     launch_split, launch_split_ui, step_launch_block,
@@ -55,6 +59,7 @@ use suggest::{ai_steps, more_tasks_menu};
 use summary::summary_card;
 pub(super) use tasks::{BOARD_MAX, as_board, select_task};
 use tasks::steps_card;
+pub(super) use team_steps::check_box;
 
 /// The live sessions sorted by project (the deepest project folder holding their `cwd`),
 /// recomputed only when the sessions or the projects' folders change.
@@ -381,6 +386,23 @@ thread_local! {
     /// Set while the project page draws its sections (`as_sections`): `card` then draws
     /// them without a frame, apart from each other by space alone.
     static SECTIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while a tab of the new interface draws the old cards (`as_kit_cards`): `card`
+    /// then takes the kit's frame and `card_title` its typefaces.
+    static KIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Draws `f` with every `card` in it as a card of the new interface (`kit::card_frame`,
+/// `typo::title`): its tabs keep the old cards' content and actions.
+pub(super) fn as_kit_cards<R>(f: impl FnOnce() -> R) -> R {
+    let before = KIT.with(|s| s.replace(true));
+    let r = f();
+    KIT.with(|s| s.set(before));
+    r
+}
+
+/// Whether the cards drawn now are those of the new interface (`as_kit_cards`).
+pub(super) fn kit_look() -> bool {
+    KIT.with(|s| s.get())
 }
 
 /// Draws `f` with every `card` in it as a bare section of the project page: no fill,
@@ -404,6 +426,16 @@ pub(super) fn card(
     extra: f32,
     add: impl FnOnce(&mut egui::Ui),
 ) -> f32 {
+    if kit_look() {
+        let r = super::parts::kit::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+            if extra > 0.5 {
+                ui.add_space(extra);
+            }
+        });
+        return r.response.rect.height() - extra.max(0.0);
+    }
     if SECTIONS.with(|s| s.get()) {
         // A section of the project page: its content alone, lined up with the page's text.
         let r = egui::Frame::new()
@@ -605,6 +637,28 @@ pub(super) fn smooth(
 
 /// "ÉTAPES        3 / 10" style header: small caps on the left, extra on the right.
 pub(super) fn card_title(ui: &mut egui::Ui, title: &str, extra: &str, t: &Tone) {
+    if kit_look() {
+        use super::style::{palette, typo};
+        ui.horizontal(|ui| {
+            let name = ui.label(
+                RichText::new(title)
+                    .font(typo::title(typo::CARD_TITLE))
+                    .color(palette::TEXT),
+            );
+            super::note_first_line(ui, name.rect.center().y);
+            if !extra.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(extra)
+                            .font(typo::text(typo::CAPTION))
+                            .color(palette::TEXT_FAINT),
+                    );
+                });
+            }
+        });
+        ui.add_space(10.0);
+        return;
+    }
     // A plain title: colour is kept for meaning (running, waiting, error), not decoration.
     ui.horizontal(|ui| {
         let name = ui.label(
@@ -1197,6 +1251,9 @@ pub(super) struct Cx<'a> {
     pub running: bool,
     /// The steps those sessions are on, with where each stands, for their rows.
     pub step_sessions: Vec<StepSession>,
+    /// The autonomous sessions at work on this project now, step or not (new interface's
+    /// overview).
+    pub run_sessions: Vec<LiveSession>,
     /// The sessions of this project that are over, newest first, for each task's history.
     pub step_runs: Vec<StepRun>,
     /// An AI able to work alone is plugged in (Claude Code): « Lancer une IA » can start.
@@ -1242,6 +1299,8 @@ pub(super) struct Cx<'a> {
     /// The skills of Orchestra for the « … › Skills » menu, as last read for this project
     /// (None: not read yet; the menu asks with `Action::ReadSkills`).
     pub skills: Option<super::skills_ui::ProjectSkills>,
+    /// The new interface is on (`Settings::new_ui`): the page's head is `new_project_head`.
+    pub new_ui: bool,
 }
 
 /// An autonomous session that is over, as a task's history lists it.
@@ -1296,6 +1355,25 @@ pub(super) struct StepSession {
     pub state: String,
     /// What it last said or does; paused: why. May be empty.
     pub detail: String,
+    /// Paused, waiting for the person.
+    pub waiting: bool,
+}
+
+/// A session at work on the project now, as the overview of the new interface lists it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct LiveSession {
+    /// The autonomous session (« Regarder » shows its terminal); empty: one opened by hand.
+    pub run: String,
+    /// The step it is on, else what it is about.
+    pub title: String,
+    /// Its team's name, empty while steps have no team.
+    pub team: String,
+    /// Where it stands: « tour 2 », « en pause »; empty for one opened by hand.
+    pub state: String,
+    /// The AI at work (« Claude Code »).
+    pub ai: String,
+    /// When it started (ms).
+    pub since: u64,
     /// Paused, waiting for the person.
     pub waiting: bool,
 }
@@ -1537,9 +1615,24 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
             .data_mut(|d| d.insert_temp(appear_key(), (cx.page_id.to_string(), now_t)));
     }
     // ---- Head: the status, the folder's branch and the « … » menu of the project's actions.
-    let asks = project_head(ui, cx);
+    let asks = if cx.new_ui {
+        new_project_head(ui, cx)
+    } else {
+        project_head(ui, cx)
+    };
     ui.add_space(12.0);
     let add_step_asked = asks.add_step;
+    let folder = cx.pr.folder.trim();
+    if asks.terminal {
+        let title = crate::trf!("Terminal · {}", "Terminal · {}", short_folder(folder));
+        super::term_ui::request(ui.ctx(), &title, folder, None);
+    }
+    if asks.editor {
+        let path = crate::project::normalize_folder(folder);
+        if let Err(e) = crate::opener::open_in_editor(&path) {
+            cx.msg = Some(super::notices::Notice::Error(e));
+        }
+    }
     if asks.launch {
         cx.actions.push(Action::LaunchAuto(cx.page_id.to_string()));
     }
@@ -1566,8 +1659,10 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     if asks.plug_ai {
         cx.actions.push(Action::ShowAiSettings);
     }
-    // Where the project stands, one bar per task: a click on an open one shows it.
-    if !cx.pr.steps.is_empty() {
+    // Where the project stands, one bar per task: a click on an open one shows it. The new
+    // interface's head says it with the teams' flow instead, and its overview holds the
+    // question waiting.
+    if !cx.pr.steps.is_empty() && !cx.new_ui {
         let page = super::parts::ScoreSize::Page;
         if let Some(step) = super::parts::score(ui, &cx.pr.steps, page, cx.t) {
             select_task(ui.ctx(), cx.page_id, &step);
@@ -1576,7 +1671,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ui.add_space(14.0);
     }
     // Then what waits for the person, before everything else.
-    if waiting_questions(cx.questions) > 0 {
+    if waiting_questions(cx.questions) > 0 && !cx.new_ui {
         waiting_band(ui, cx);
         ui.add_space(2.0);
     }
@@ -1632,7 +1727,12 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         open_new_step(ui.ctx(), cx.page_id);
     }
     let tabs_top = ui.cursor().min;
-    if let Some(t2) = tab_bar(ui, &tabs, tab, cx.t) {
+    let picked = if cx.new_ui {
+        new_tab_bar(ui, &tabs, tab, &team_steps::count(&cx.pr.steps))
+    } else {
+        tab_bar(ui, &tabs, tab, cx.t)
+    };
+    if let Some(t2) = picked {
         tab = if no_overview && t2 == tab {
             ProjectTab::Overview
         } else {
@@ -1648,7 +1748,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ),
     );
     ui.ctx().data_mut(|d| d.insert_temp(tab_key, tab));
-    ui.add_space(14.0);
+    ui.add_space(if cx.new_ui { 20.0 } else { 14.0 });
     // Sections bring their own space above and under (`SECTION_PAD`).
     let gap = 8.0;
     use CardKind::*;
@@ -1656,6 +1756,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     let activity_in_page = cx.in_page.contains(&crate::model::LiveKind::Activity);
     match tab {
         ProjectTab::Overview if no_overview => {}
+        ProjectTab::Overview if cx.new_ui => overview::overview(ui, cx),
         ProjectTab::Overview => {
             // The AIs' answered questions (those waiting are at the top of the page).
             if answered_questions(cx.questions).next().is_some() && !activity_in_page {
@@ -1676,8 +1777,27 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
                 columns(ui, cx, &[act], gap);
             }
         }
+        ProjectTab::Steps if cx.new_ui => team_steps::steps_tab(ui, cx),
         ProjectTab::Steps => {
             columns(ui, cx, &[vec![Steps]], gap);
+        }
+        ProjectTab::Versions if cx.new_ui => {
+            let folder = cx.pr.folder.trim().to_string();
+            let prefer = cx.small_tasks.or(cx.live.first().map(|s| s.tool));
+            let title = cx.title.clone();
+            as_kit_cards(|| {
+                super::versions::versions_tab(ui, cx.vers, cx.page_id, &folder, &title, prefer, cx.t)
+            });
+        }
+        ProjectTab::Watch if cx.new_ui => {
+            as_kit_cards(|| draw_card(ui, cx, Watch, 0.0));
+        }
+        ProjectTab::Pages if cx.new_ui => pages::pages_grid(ui, cx),
+        ProjectTab::Review if cx.new_ui => outside_view::review_tab(ui, cx),
+        ProjectTab::Members if cx.new_ui => {
+            if super::members_ui::members_tab(ui, &cx.pr.members, &cx.team) {
+                cx.actions.push(Action::ManageMembers);
+            }
         }
         ProjectTab::Versions => {
             columns(ui, cx, &[vec![Versions]], gap);
@@ -1762,6 +1882,14 @@ pub(super) fn show_steps(ctx: &egui::Context, page_id: &str) {
         );
         d.insert_temp(steps_scroll_key(page_id), true);
     });
+}
+
+/// For a project about to be opened on step `step` (the new « Mes tâches »): its Steps tab,
+/// in its « Détails » list (the team cards have no details), the step chosen there.
+pub(super) fn show_step_details(ctx: &egui::Context, page_id: &str, step: &str) {
+    show_steps(ctx, page_id);
+    select_task(ctx, page_id, step);
+    team_steps::set_mode(ctx, page_id, team_steps::Mode::List);
 }
 
 /// Opens the « Ajouter une étape » field of this project's Steps card and brings it into view.
@@ -1894,6 +2022,34 @@ fn tab_bar(
         egui::Stroke::new(1.0, t.border),
     );
     picked
+}
+
+/// The new interface's tabs (`kit::tabs`); returns the one clicked. There the steps' tab is
+/// « Étapes », with `steps_count` (« 4/7 ») beside it.
+fn new_tab_bar(
+    ui: &mut egui::Ui,
+    tabs: &[ProjectTab],
+    open: ProjectTab,
+    steps_count: &str,
+) -> Option<ProjectTab> {
+    use super::parts::kit;
+    let items: Vec<kit::Tab<'_, ProjectTab>> = tabs
+        .iter()
+        .map(|&k| match k {
+            ProjectTab::Steps => kit::Tab {
+                value: k,
+                label: crate::tr!("Étapes", "Steps"),
+                count: Some(steps_count),
+            },
+            _ => kit::Tab {
+                value: k,
+                label: k.label(),
+                count: None,
+            },
+        })
+        .collect();
+    let mut shown = open;
+    kit::tabs(ui, &mut shown, &items).changed().then_some(shown)
 }
 
 /// The questions the AIs asked about this project (ask_human) and the person's answers:
@@ -2650,6 +2806,138 @@ mod new_step_field_tests {
         h.run_steps(2);
         assert!(h.state().actions.iter().any(|a| matches!(a, Action::LaunchSettings(id) if id == "p1")));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The new interface's head: the folder, the branch, the last version and the status on
+    /// one line; « Terminal », « Ouvrir dans l'éditeur », « Nouvelle session » (the old
+    /// « Lancer une IA ») and « … », under it on a narrow page and right of it on a wide one;
+    /// then the teams' flow, up to the merge.
+    #[test]
+    fn the_new_head_shows_where_the_project_lives_its_actions_and_the_flow() {
+        let dir = std::env::temp_dir().join(format!("orch-new-head-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-b", "tronc"]);
+        git(&["commit", "--allow-empty", "-m", "x"]);
+        git(&["tag", "v1.2.0"]);
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            cx.pr.code = Some(true);
+            project_panel(ui, cx);
+        });
+        {
+            let s = h.state_mut();
+            s.new_ui = true;
+            s.pr.folder = dir.to_string_lossy().into_owned();
+            s.pr.set_module(Module::Terminal, Some(true));
+            s.pr.set_module(Module::Autonomous, Some(true));
+            s.pr.add_step("Relire", "moi");
+        }
+        for _ in 0..1500 {
+            h.run();
+            if h.query_by_label("·  v1.2.0").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // The folder's path, cut from its start when long (a temporary folder's is).
+        let path = head::path_end(&super::tilde(&dir.to_string_lossy()), 40);
+        assert!(path.ends_with(&*dir.file_name().unwrap().to_string_lossy()), "{path}");
+        let folder = h.get_by_label(&path).rect();
+        let branch = h.get_by_label("tronc").rect();
+        let version = h.get_by_label("·  v1.2.0").rect();
+        let status = h.get_by_label("Statut").rect();
+        assert!(
+            folder.max.x < branch.min.x && branch.max.x < version.min.x && version.max.x < status.min.x,
+            "{folder:?} {branch:?} {version:?} {status:?}"
+        );
+        for r in [branch, version, status] {
+            assert!((r.center().y - folder.center().y).abs() < 4.0, "{folder:?} {r:?}");
+        }
+        // The old head's button is gone, its start renamed.
+        assert!(h.query_by_label("Lancer une IA").is_none());
+        let names = ["Terminal", "Ouvrir dans l'éditeur", "Nouvelle session", "Actions du projet"];
+        let rects: Vec<egui::Rect> = names.iter().map(|n| h.get_by_label(n).rect()).collect();
+        for w in rects.windows(2) {
+            assert!(w[0].max.x < w[1].min.x, "{rects:?}");
+            assert!((w[0].center().y - w[1].center().y).abs() < 1.0, "{rects:?}");
+        }
+        // Narrow (700 px): the actions under the place.
+        assert!(rects[0].min.y > status.max.y, "{status:?} {rects:?}");
+        // The flow, under both.
+        for team in ["Design", "Développement", "Tests", "Sécurité", "Fusion"] {
+            let stage = h.get_by_label(&format!("{team} : 0 tâche")).rect();
+            assert!(stage.min.y > rects[2].max.y, "{team}");
+        }
+        // « Nouvelle session » starts the project's session.
+        h.get_by_label("Nouvelle session").click();
+        h.run();
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::LaunchAuto(id) if id == "p1")));
+        // Wide: the actions right of the place, on its line.
+        h.set_size(egui::vec2(1200.0, 700.0));
+        h.run();
+        let status = h.get_by_label("Statut").rect();
+        let terminal = h.get_by_label("Terminal").rect();
+        assert!(terminal.min.x > status.max.x, "{status:?} {terminal:?}");
+        assert!((terminal.center().y - status.center().y).abs() < 4.0, "{status:?} {terminal:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The flow's stages: the teams in their order, then the merge; a team counts its open
+    /// steps only, none while steps carry no team.
+    #[test]
+    fn the_flow_goes_through_the_teams_to_the_merge() {
+        let mut pr = Project::default();
+        pr.add_step("Relire", "moi");
+        let teams = super::super::nav_column::default_teams();
+        let stages = head::flow_stages(&pr.steps, &teams);
+        let names: Vec<&str> = stages.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Design", "Développement", "Tests", "Sécurité", "Fusion"]);
+        assert!(stages.iter().all(|s| s.tasks == 0 && s.who.is_empty()));
+        assert_eq!(stages[0].color, teams[0].color);
+        assert_eq!(stages[4].color, super::super::style::palette::ACCENT);
+    }
+
+    /// A long path in the new head keeps its end, the folder's own name.
+    #[test]
+    fn a_long_path_keeps_its_end() {
+        assert_eq!(head::path_end("~/Code/Orchestra", 40), "~/Code/Orchestra");
+        let cut = head::path_end("/Users/moi/Library/Application Support/orchestra/worktrees/x", 20);
+        assert_eq!(cut.chars().count(), 20);
+        assert_eq!(cut, "…chestra/worktrees/x");
+    }
+
+    /// « Projets › nom » above a project's title: « Projets » goes back to the projects.
+    #[test]
+    fn the_crumbs_go_back_to_the_projects() {
+        // Drawn only once the app's fonts are in.
+        let mut h = Harness::builder().with_size([500.0, 100.0]).build_ui_state(
+            |ui, (draw, back): &mut (bool, bool)| {
+                if *draw {
+                    ui.horizontal(|ui| *back |= crumbs(ui, "Orchestra"));
+                }
+            },
+            (false, false),
+        );
+        setup_fonts(&h.ctx);
+        h.state_mut().0 = true;
+        h.run();
+        let projects = h.get_by_label("Projets").rect();
+        assert!(projects.max.x < h.get_by_label("Orchestra").rect().min.x);
+        assert!(!h.state().1);
+        h.get_by_label("Projets").click();
+        h.run();
+        assert!(h.state().1);
     }
 
     /// « … › Skills » on a project's page: asks for the skills of Orchestra while open, lists
@@ -3756,6 +4044,7 @@ mod new_step_field_tests {
         ai: super::super::ai_fill::AiJobs,
         actions: Vec<Action>,
         sessions: Vec<StepSession>,
+        run_sessions: Vec<LiveSession>,
         runs: Vec<StepRun>,
         answered: Option<(String, String)>,
         questions: Vec<crate::model::InboxMsg>,
@@ -3765,6 +4054,8 @@ mod new_step_field_tests {
         recurring: Vec<crate::model::RecurringLesson>,
         skills: Option<super::super::skills_ui::ProjectSkills>,
         side_ask: Option<(crate::model::LiveKind, panel::SideAsk)>,
+        /// The new interface's head (`new_project_head`).
+        new_ui: bool,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
     }
@@ -3795,6 +4086,7 @@ mod new_step_field_tests {
                     reviewing: false,
                     running: false,
                     step_sessions: s.sessions.clone(),
+                    run_sessions: s.run_sessions.clone(),
                     step_runs: s.runs.clone(),
                     can_launch: true,
                     peers: vec![],
@@ -3816,6 +4108,7 @@ mod new_step_field_tests {
                     lessons: s.lessons.clone(),
                     recurring: s.recurring.clone(),
                     skills: s.skills.clone(),
+                    new_ui: s.new_ui,
                 };
                 // The gutter a page keeps left of its blocks, where the tasks' handles are.
                 egui::Frame::new()
@@ -3831,6 +4124,81 @@ mod new_step_field_tests {
         h.run();
         h.state_mut().draw = true;
         h
+    }
+
+    /// The new interface's page, open on `tab`.
+    fn new_tab_harness(tab: ProjectTab) -> Harness<'static, S> {
+        let mut h = harness(|ui, cx| {
+            project_panel(ui, cx);
+        });
+        h.state_mut().new_ui = true;
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("project-tab", "p1")), tab));
+        h
+    }
+
+    /// « Pages » in the new interface: a grid of cards, the last one adding a page.
+    #[test]
+    fn the_new_pages_tab_adds_a_page_from_its_grid() {
+        let mut h = new_tab_harness(ProjectTab::Pages);
+        h.run_steps(3);
+        h.get_by_label("Le README et le dossier docs/ du projet apparaîtront ici en pages.");
+        h.get_all_by_label("+ Nouvelle page").next().unwrap().click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::NewPage(Some(p)) if p == "p1")));
+    }
+
+    /// « Regard extérieur » in the new interface: a card per section of the review, the
+    /// suggestions as « À faire en premier », whose points « Transformer en étapes » adds as
+    /// steps, never twice.
+    #[test]
+    fn the_new_review_tab_turns_its_suggestions_into_steps() {
+        let mut h = new_tab_harness(ProjectTab::Review);
+        let s = h.state_mut();
+        s.pr.review = Some(crate::project::Review {
+            text: "### Avis\n- Solide\n\n### Projets similaires\n- rien de notable\n\n### Suggestions\n- Export : ajouter le CSV\n- **Tests** : couvrir l'import\n".into(),
+            by: "Claude Code".into(),
+            at: crate::model::now_ms(),
+        });
+        s.pr.add_step("Export : ajouter le CSV", "moi");
+        h.run_steps(4);
+        h.get_by_label("Avis");
+        h.get_by_label("Projets similaires");
+        h.get_by_label("À faire en premier");
+        h.get_by_label("Redemander un avis");
+        h.get_by_label("Transformer en étapes").click();
+        h.run_steps(3);
+        let titles: Vec<&str> = h.state().pr.steps.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Export : ajouter le CSV", "Tests : couvrir l'import"]);
+        // Every point is a step now: no button.
+        assert!(h.query_by_label("Transformer en étapes").is_none());
+    }
+
+    /// « Membres » in the new interface: the people with their role, the AIs with their
+    /// agent, in two cards.
+    #[test]
+    fn the_new_members_tab_lists_people_and_ais() {
+        let mut h = new_tab_harness(ProjectTab::Members);
+        h.state_mut().pr.members = vec![
+            crate::project::ProjectMember {
+                id: "a".into(),
+                name: "Ana".into(),
+                role: crate::team::Role::Admin,
+                ai: String::new(),
+            },
+            crate::project::ProjectMember {
+                id: "ia:Maison".into(),
+                name: "Maison".into(),
+                role: crate::team::Role::Member,
+                ai: "codex".into(),
+            },
+        ];
+        h.run_steps(4);
+        let people = h.get_by_label("Humains").rect();
+        let ais = h.get_by_label("IA de l'espace").rect();
+        assert!(people.max.x < ais.min.x, "{people:?} {ais:?}");
+        h.get_by_label("administrateur");
+        h.get_by_label("Codex");
+        assert!(h.query_by_label("Gérer les membres…").is_none());
     }
 
     fn as_kanban(h: &Harness<S>) {
@@ -4021,6 +4389,100 @@ mod new_step_field_tests {
             .map(|s| s.title.as_str())
             .collect();
         assert_eq!(titles, ["Première", "Étape d'une IA", "Deuxième"]);
+    }
+
+    /// The new interface's page with a question waiting, a state of play and a session.
+    fn new_overview_harness() -> Harness<'static, S> {
+        let mut h = harness(|ui, cx| {
+            project_panel(ui, cx);
+        });
+        let s = h.state_mut();
+        s.new_ui = true;
+        s.pr.add_step("Relire", "moi");
+        s.pr.summary = "### Fait\n- Le tableau est fini. Les tests passent.\n\n### En cours\n- La page projet\n\n### Bloquants\n- Il manque un jeton".into();
+        s.questions = vec![crate::model::InboxMsg {
+            id: "q1".into(),
+            kind: "question".into(),
+            project: "p1".into(),
+            text: "Garder l'export CSV ?".into(),
+            options: vec!["Le garder".into(), "Le retirer".into()],
+            ..Default::default()
+        }];
+        s.run_sessions = vec![LiveSession {
+            run: "r1".into(),
+            title: "Refaire l'onglet".into(),
+            state: "tour 2".into(),
+            ai: "Claude Code".into(),
+            ..Default::default()
+        }];
+        h.run_steps(4);
+        h
+    }
+
+    /// The new interface: tabs under the head; the overview starts with the question waiting,
+    /// a button per option, then the state of play and the live sessions side by side.
+    #[test]
+    fn the_new_overview_puts_the_question_above_two_cards() {
+        let mut h = new_overview_harness();
+        let tab = h.get_by_label("Vue d'ensemble").rect();
+        let question = h.get_by_label("Garder l'export CSV ?").rect();
+        let keep = h.get_by_label("Le garder").rect();
+        let state = h.get_by_label("État des lieux").rect();
+        let live = h.get_by_label("Sessions en direct").rect();
+        assert!(tab.max.y < question.min.y && question.max.y < keep.min.y, "{tab:?} {question:?} {keep:?}");
+        assert!(keep.max.y < state.min.y, "{keep:?} {state:?}");
+        assert!((state.center().y - live.center().y).abs() < 2.0, "{state:?} {live:?}");
+        assert!(state.max.x < live.min.x, "{state:?} {live:?}");
+        h.get_by_label("Recommandée");
+        // A sentence for each part of the state of play.
+        h.get_by_label("Le tableau est fini.");
+        h.get_by_label("La page projet");
+        h.get_by_label("Il manque un jeton");
+        // The old page's bars and orange band are gone.
+        assert!(h.query_by_label("1 question").is_none());
+        // A click on an option answers with it.
+        h.get_by_label("Le retirer").click();
+        h.run_steps(2);
+        assert_eq!(h.state().answered, Some(("q1".into(), "Le retirer".into())));
+        // A click on a session watches it.
+        h.get_by_label("Refaire l'onglet · tour 2 · Claude Code").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::WatchRun(r) if r == "r1")));
+    }
+
+    /// « Répondre autrement » opens a field; « Tout lire » the whole state of play; nothing
+    /// waiting and nothing at work says so.
+    #[test]
+    fn the_new_overview_answers_otherwise_and_reads_all() {
+        let mut h = new_overview_harness();
+        h.get_by_label("Répondre autrement").click();
+        h.run_steps(2);
+        let edit = egui::Id::unique(("overview-draft", &"q1".to_string())).with("line");
+        h.ctx.memory_mut(|m| m.request_focus(edit));
+        h.run_steps(2);
+        h.event(egui::Event::Text("Plus tard".into()));
+        h.run_steps(2);
+        h.get_by_label("Répondre").click();
+        h.run_steps(2);
+        assert_eq!(h.state().answered, Some(("q1".into(), "Plus tard".into())));
+        // The whole state of play, then folded back.
+        assert!(h.query_by_label("Les tests passent.").is_none());
+        h.get_by_label("Tout lire").click();
+        h.run_steps(2);
+        h.get_by_label_contains("Les tests passent.");
+        h.get_by_label("Réduire").click();
+        h.run_steps(2);
+        // Nothing waits, nobody works.
+        {
+            let s = h.state_mut();
+            s.questions[0].answer = "Plus tard".into();
+            s.run_sessions.clear();
+            s.pr.summary.clear();
+        }
+        h.run_steps(3);
+        assert!(h.query_by_label("Une IA attend ta réponse").is_none());
+        h.get_by_label("Aucune IA ne travaille sur ce projet en ce moment.");
+        h.get_by_label_contains("Pas encore d'état des lieux");
     }
 }
 

@@ -110,6 +110,148 @@ pub(super) fn pages_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     })
 }
 
+/// A card of the Pages grid is this wide at least.
+const GRID_CARD_W: f32 = 220.0;
+/// Between two cards of the grid.
+const GRID_GAP: f32 = 12.0;
+/// A card of the grid is this high, whatever its page says.
+const GRID_CARD_H: f32 = 76.0;
+
+/// The project's top pages as `kit` cards, with how many pages each holds: (index in
+/// `pages`, sub-pages).
+fn top_pages(pages: &[PageRow]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = vec![];
+    for (i, p) in pages.iter().enumerate() {
+        if p.depth == 0 {
+            out.push((i, 0));
+        } else if let Some(last) = out.last_mut() {
+            last.1 += 1;
+        }
+    }
+    out
+}
+
+/// How many cards go on a row of `w` points.
+fn grid_columns(w: f32) -> usize {
+    (((w + GRID_GAP) / (GRID_CARD_W + GRID_GAP)).floor() as usize).clamp(1, 4)
+}
+
+/// The « Pages » tab of the new interface: a grid of cards, one per top page of the project
+/// (its icon, title, the file it follows and how many pages it holds), a click opening it;
+/// then « + Nouvelle page » unless the project is read only. The same pages and actions as
+/// `pages_card`.
+pub(super) fn pages_grid(ui: &mut egui::Ui, cx: &mut Cx) {
+    use crate::app::parts::kit;
+    use crate::app::style::{palette, typo};
+    let (page_id, ro) = (cx.page_id, cx.pr.read_only);
+    let pages = cx.pages;
+    let actions = &mut *cx.actions;
+    if pages.is_empty() {
+        ui.label(
+            RichText::new(crate::tr!(
+                "Le README et le dossier docs/ du projet apparaîtront ici en pages.",
+                "The project's README and docs/ folder will show up here as pages."
+            ))
+            .font(typo::text(typo::TEXT))
+            .color(palette::TEXT_FAINT),
+        );
+        ui.add_space(GRID_GAP);
+    }
+    let top = top_pages(pages);
+    let mut cards: Vec<Option<(usize, usize)>> = top.into_iter().map(Some).collect();
+    if !ro {
+        // The last card: a new page.
+        cards.push(None);
+    }
+    let w = ui.available_width();
+    let cols = grid_columns(w);
+    let cw = ((w - GRID_GAP * (cols as f32 - 1.0)) / cols as f32).floor();
+    let inner_h = GRID_CARD_H - 2.0 * kit::CARD_PAD as f32 - 2.0;
+    let text_w = cw - 2.0 * kit::CARD_PAD as f32 - 2.0;
+    for row in cards.chunks(cols) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GRID_GAP;
+            for card in row {
+                ui.vertical(|ui| {
+                    ui.set_width(cw);
+                    match *card {
+                        Some((i, kids)) => {
+                            let p = &pages[i];
+                            let r = kit::card_button(ui, &p.title, |ui| {
+                                ui.set_height(inner_h);
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.label(
+                                        RichText::new(&p.icon)
+                                            .font(typo::text(15.0))
+                                            .color(palette::TEXT),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&p.title)
+                                                .font(typo::semibold(typo::TEXT))
+                                                .color(palette::TEXT),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                });
+                                let mut under: Vec<String> = vec![];
+                                if !p.rel.is_empty() {
+                                    under.push(p.rel.clone());
+                                }
+                                if kids > 0 {
+                                    let s = crate::i18n::plural(kids);
+                                    under.push(crate::trf!(
+                                        "{kids} page{s} dedans",
+                                        "{kids} page{s} inside"
+                                    ));
+                                }
+                                if !under.is_empty() {
+                                    ui.set_max_width(text_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(under.join(" · "))
+                                                .font(typo::text(typo::CAPTION))
+                                                .color(palette::TEXT_FAINT),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                }
+                            });
+                            if r.response.clicked() {
+                                actions.push(Action::Open(p.id.clone()));
+                            }
+                        }
+                        None => {
+                            let label = crate::tr!("+ Nouvelle page", "+ New page");
+                            let r = kit::card_button(ui, label, |ui| {
+                                ui.set_height(inner_h);
+                                ui.centered_and_justified(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(label)
+                                                .font(typo::medium(typo::TEXT))
+                                                .color(palette::TEXT_SECOND),
+                                        )
+                                        .selectable(false),
+                                    );
+                                });
+                            });
+                            if r.response.clicked() {
+                                actions.push(Action::NewPage(Some(page_id.to_string())));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        ui.add_space(GRID_GAP);
+    }
+}
+
 /// Rows of a page tree: fold arrows, icon, title, the file path on hover; a click opens.
 /// Branches at `fold_from` levels and deeper start folded.
 fn tree_list(
@@ -257,4 +399,30 @@ pub(in crate::app) fn folder_view(
         }
         tree_list(ui, pages, usize::MAX, t, actions);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(depth: usize) -> PageRow {
+        PageRow {
+            id: String::new(),
+            depth,
+            icon: String::new(),
+            title: String::new(),
+            has_kids: false,
+            rel: String::new(),
+        }
+    }
+
+    /// A card per top page, counting all the pages under it; from one to four a row.
+    #[test]
+    fn the_grid_has_a_card_per_top_page() {
+        let pages = [row(0), row(1), row(2), row(0), row(0), row(1)];
+        assert_eq!(top_pages(&pages), [(0, 2), (3, 0), (4, 1)]);
+        assert_eq!(grid_columns(200.0), 1);
+        assert_eq!(grid_columns(460.0), 2);
+        assert_eq!(grid_columns(2000.0), 4);
+    }
 }

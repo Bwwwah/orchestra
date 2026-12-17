@@ -130,6 +130,11 @@ impl Reader {
             .unwrap_or_default()
     }
 
+    /// The file of the conversation being read, once found.
+    pub fn file(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     fn note_served(&mut self, model: &str, output: u64) {
         let model = model.trim();
         if !model.is_empty() && model != "<synthetic>" {

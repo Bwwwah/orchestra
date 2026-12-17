@@ -139,6 +139,155 @@ pub(super) fn members_card(
     (h, manage)
 }
 
+/// From this width the Members tab puts its people and its AIs side by side.
+const SIDE_BY_SIDE: f32 = 560.0;
+
+/// A member's row in the new interface: their chip, their name, then on the right what they
+/// may do (their role for a person, the agent for an AI) in a pill. No team yet: the
+/// space's teams have no members.
+fn kit_member_row(ui: &mut egui::Ui, m: &ProjectMember, me: bool, rights: &str) {
+    use super::parts::kit;
+    use super::style::{palette, typo};
+    ui.horizontal(|ui| {
+        ui.set_min_height(36.0);
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let ai = (!m.ai.is_empty()).then_some(palette::ACCENT);
+        kit::member_chip(ui, &kit::Member { name: &m.name, ai }, 28.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let g = ui.painter().layout_no_wrap(
+                rights.to_string(),
+                typo::medium(typo::CAPTION),
+                palette::TEXT_SECOND,
+            );
+            let (rect, resp) =
+                ui.allocate_exact_size(g.size() + egui::vec2(18.0, 8.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, rect.height() / 2.0, palette::RAISED);
+            ui.painter()
+                .galley(rect.center() - g.size() / 2.0, g, palette::TEXT_SECOND);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, rights));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let name = if me {
+                    crate::trf!("{} (vous)", "{} (you)", m.name)
+                } else {
+                    m.name.clone()
+                };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(name)
+                            .font(typo::medium(typo::TEXT))
+                            .color(palette::TEXT),
+                    )
+                    .truncate(),
+                );
+            });
+        });
+    });
+}
+
+/// The « Membres » tab of the new interface: a card of the people (each with their role)
+/// and a card of the space's AIs (each with its agent), side by side when there is room;
+/// under them, where members are managed and, for an administrator, « Gérer les
+/// membres… ». The same members and action as `members_card`; true when that is asked.
+pub(super) fn members_tab(ui: &mut egui::Ui, members: &[ProjectMember], team: &TeamCx) -> bool {
+    use super::parts::kit;
+    use super::style::{palette, typo};
+    let (ais, people): (Vec<_>, Vec<_>) = members.iter().partition(|m| !m.ai.is_empty());
+    let card = |ui: &mut egui::Ui, title: &str, list: &[&ProjectMember], ai: bool| {
+        kit::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(
+                    RichText::new(title)
+                        .font(typo::title(typo::CARD_TITLE))
+                        .color(palette::TEXT),
+                );
+                ui.label(
+                    RichText::new(list.len().to_string())
+                        .font(typo::semibold(typo::CAPTION))
+                        .color(palette::TEXT_FAINT),
+                );
+            });
+            ui.add_space(6.0);
+            if list.is_empty() {
+                ui.label(
+                    RichText::new(if ai {
+                        crate::tr!("Aucune IA dans l'espace.", "No AI in the space.")
+                    } else {
+                        crate::tr!("Personne pour l'instant.", "Nobody yet.")
+                    })
+                    .font(typo::text(typo::TEXT))
+                    .color(palette::TEXT_FAINT),
+                );
+            }
+            for m in list {
+                if ai {
+                    kit_member_row(ui, m, false, agent_label(&m.ai));
+                } else {
+                    kit_member_row(ui, m, m.id == team.me, m.role.label());
+                }
+            }
+        })
+    };
+    let humans = crate::tr!("Humains", "People");
+    let the_ais = crate::tr!("IA de l'espace", "The space's AIs");
+    let w = ui.available_width();
+    if w >= SIDE_BY_SIDE {
+        let gap = 16.0;
+        let cw = ((w - gap) / 2.0).floor();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.vertical(|ui| {
+                ui.set_width(cw);
+                card(ui, humans, &people, false);
+            });
+            ui.vertical(|ui| {
+                ui.set_width(cw);
+                card(ui, the_ais, &ais, true);
+            });
+        });
+    } else {
+        card(ui, humans, &people, false);
+        ui.add_space(16.0);
+        card(ui, the_ais, &ais, true);
+    }
+    ui.add_space(16.0);
+    ui.add(
+        egui::Label::new(
+            RichText::new(if team.admin {
+                crate::tr!(
+                    "Les membres sont ceux de l'espace : les mêmes dans tous ses projets.",
+                    "Members are the space's: the same in all its projects."
+                )
+            } else {
+                crate::tr!(
+                    "Les membres sont ceux de l'espace, les mêmes dans tous ses projets. Un administrateur de l'espace les gère.",
+                    "Members are the space's, the same in all its projects. An administrator of the space manages them."
+                )
+            })
+            .font(typo::text(typo::CAPTION))
+            .color(palette::TEXT_FAINT),
+        )
+        .wrap(),
+    );
+    if !team.admin {
+        return false;
+    }
+    ui.add_space(10.0);
+    ui.add_enabled_ui(team.connected, |ui| {
+        kit::button(ui, crate::tr!("Gérer les membres…", "Manage members…"), false)
+    })
+    .inner
+    .on_hover_text(crate::tr!(
+        "Invitations, rôles, retraits et IA de l'espace",
+        "Invitations, roles, removals and the space's AIs"
+    ))
+    .on_disabled_hover_text(crate::tr!(
+        "Pas relié au serveur de l'espace.",
+        "Not connected to the space's server."
+    ))
+    .clicked()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1058,6 +1058,83 @@ pub fn transcript(tool: Tool, path: &Path, tail_bytes: u64, max: usize) -> Vec<T
     out.split_off(n.saturating_sub(max))
 }
 
+/// Where one item of an AI's plan stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlanState {
+    Todo,
+    Doing,
+    Done,
+}
+
+/// One item of the plan an AI keeps for itself (Claude Code's to-do list, Codex's plan).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanItem {
+    pub text: String,
+    pub state: PlanState,
+}
+
+/// The plan the AI last wrote in the last `tail_bytes` of its session file: Claude Code's
+/// `TodoWrite` list, Codex's `update_plan`. Empty when it wrote none there.
+pub fn plan(tool: Tool, path: &Path, tail_bytes: u64) -> Vec<PlanItem> {
+    let Ok(mut f) = File::open(path) else {
+        return vec![];
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(tail_bytes);
+    let mut buf = vec![];
+    if f.seek(SeekFrom::Start(start)).is_err() || f.read_to_end(&mut buf).is_err() {
+        return vec![];
+    }
+    let items = |list: &Value, text_key: &str| -> Vec<PlanItem> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|it| {
+                let text = it.get(text_key).and_then(Value::as_str)?.trim().to_string();
+                let state = match it.get("status").and_then(Value::as_str) {
+                    Some("completed") => PlanState::Done,
+                    Some("in_progress") => PlanState::Doing,
+                    _ => PlanState::Todo,
+                };
+                (!text.is_empty()).then_some(PlanItem { text, state })
+            })
+            .collect()
+    };
+    let mut last = None;
+    for line in buf.split(|b| *b == b'\n') {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        match tool {
+            Tool::ClaudeCode => {
+                if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                let parts = v.pointer("/message/content").and_then(Value::as_array);
+                for part in parts.into_iter().flatten() {
+                    if part.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && part.get("name").and_then(Value::as_str) == Some("TodoWrite")
+                    {
+                        last = Some(items(&part["input"]["todos"], "content"));
+                    }
+                }
+            }
+            Tool::Codex => {
+                let p = v.get("payload").unwrap_or(&v);
+                if p.get("type").and_then(Value::as_str) == Some("function_call")
+                    && p.get("name").and_then(Value::as_str) == Some("update_plan")
+                    && let Some(args) = p.get("arguments").and_then(Value::as_str)
+                    && let Ok(a) = serde_json::from_str::<Value>(args)
+                {
+                    last = Some(items(&a["plan"], "step"));
+                }
+            }
+            Tool::Vibe | Tool::Copilot => {}
+        }
+    }
+    last.unwrap_or_default()
+}
+
 // ---------------------------------------------------------------- background watcher
 
 /// Scans every 2 seconds in a background thread; the window reads the latest list.
@@ -1558,6 +1635,43 @@ mod tests {
             ]
         );
         assert_eq!(transcript(Tool::ClaudeCode, &f, 1 << 20, 2).len(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_plan_is_the_last_one_the_ai_wrote() {
+        let root = tmp("plan");
+        let f = root.join("s.jsonl");
+        let mut w = File::create(&f).unwrap();
+        writeln!(w, r#"{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"tool_use","name":"TodoWrite","input":{{"todos":[{{"content":"Lire","status":"in_progress"}}]}}}}]}}}}"#).unwrap();
+        writeln!(w, r#"{{"type":"assistant","message":{{"id":"m2","content":[{{"type":"tool_use","name":"TodoWrite","input":{{"todos":[{{"content":"Lire","status":"completed"}},{{"content":"Écrire","status":"in_progress"}},{{"content":"Tester","status":"pending"}}]}}}}]}}}}"#).unwrap();
+        // A sub-agent's list isn't the session's plan.
+        writeln!(w, r#"{{"type":"assistant","isSidechain":true,"message":{{"id":"m3","content":[{{"type":"tool_use","name":"TodoWrite","input":{{"todos":[{{"content":"Autre","status":"pending"}}]}}}}]}}}}"#).unwrap();
+        drop(w);
+        let shown: Vec<(String, PlanState)> = plan(Tool::ClaudeCode, &f, 1 << 20)
+            .into_iter()
+            .map(|i| (i.text, i.state))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("Lire".into(), PlanState::Done),
+                ("Écrire".into(), PlanState::Doing),
+                ("Tester".into(), PlanState::Todo)
+            ]
+        );
+        // Codex's plan comes in its call's arguments.
+        let c = root.join("c.jsonl");
+        let args = r#"{\"plan\":[{\"step\":\"Lire\",\"status\":\"completed\"},{\"step\":\"Écrire\",\"status\":\"pending\"}]}"#;
+        std::fs::write(
+            &c,
+            format!(r#"{{"type":"response_item","payload":{{"type":"function_call","name":"update_plan","arguments":"{args}"}}}}"#),
+        )
+        .unwrap();
+        let codex = plan(Tool::Codex, &c, 1 << 20);
+        assert_eq!(codex.len(), 2);
+        assert_eq!(codex[1].state, PlanState::Todo);
+        assert!(plan(Tool::ClaudeCode, &root.join("absent.jsonl"), 1 << 20).is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
 

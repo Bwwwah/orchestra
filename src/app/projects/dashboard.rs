@@ -81,6 +81,9 @@ pub(super) fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, 
 impl NotesApp {
     /// "Projets": every AI project as a card, most recent activity first.
     pub(in crate::app) fn projects_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if self.ws.settings.new_ui {
+            return self.project_choice_view(ui, actions);
+        }
         let t = tone(ui.visuals().dark_mode);
         let avail = ui.available_width();
         let width = 960.0f32.min(avail - 40.0).max(300.0);
@@ -114,7 +117,24 @@ impl NotesApp {
                 self.mcp_line(ui, &t);
                 ui.add_space(16.0);
 
-                self.sync_view(ui, width, &t);
+                self.project_forms(ui, width, &t, actions);
+
+                let projects: Vec<(String, String, String, Project, u64)> = self
+                    .ws
+                    .projects()
+                    .into_iter()
+                    .map(|p| (p.id.clone(), page_icon(p).to_string(), p.display_title(), p.project.clone().unwrap_or_default(), p.updated))
+                    .collect();
+                self.project_cards(ui, width, &t, actions, projects);
+            });
+        });
+    }
+
+    /// The forms above the projects, on both interfaces: the sync with the AIs while it is
+    /// asked or running, and « Nouveau projet » while it is open (a folder dropped on the
+    /// window opens it).
+    pub(super) fn project_forms(&mut self, ui: &mut egui::Ui, width: f32, t: &Tone, actions: &mut Vec<Action>) {
+                self.sync_view(ui, width, t);
 
                 // A folder dropped on the window: start a project from it.
                 let dropped: Option<std::path::PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.is_dir()));
@@ -226,13 +246,10 @@ impl NotesApp {
                 if open_packs {
                     self.show_skill_packs();
                 }
+    }
 
-                let projects: Vec<(String, String, String, Project, u64)> = self
-                    .ws
-                    .projects()
-                    .into_iter()
-                    .map(|p| (p.id.clone(), page_icon(p).to_string(), p.display_title(), p.project.clone().unwrap_or_default(), p.updated))
-                    .collect();
+    /// The old interface's cards, most recent activity first, or what to do without any.
+    fn project_cards(&mut self, ui: &mut egui::Ui, width: f32, t: &Tone, actions: &mut Vec<Action>, projects: Vec<(String, String, String, Project, u64)>) {
                 let mut projects = projects;
                 projects.sort_by_key(|(id, _, _, pr, upd)| {
                     std::cmp::Reverse(activity(pr, *upd, self.agents.by_project.get(id).map(Vec::as_slice).unwrap_or(&[])).0)
@@ -326,16 +343,14 @@ impl NotesApp {
                         }
                     }
                 });
-                self.more_projects_view(ui, width, &t);
-            });
-        });
+                self.more_projects_view(ui, width, t);
     }
 }
 
 impl NotesApp {
     /// Below the cards: bring in more projects, by syncing with the AIs (every folder where
     /// Claude Code or Codex worked is offered there) or by adding one by hand.
-    fn more_projects_view(&mut self, ui: &mut egui::Ui, width: f32, t: &Tone) {
+    pub(super) fn more_projects_view(&mut self, ui: &mut egui::Ui, width: f32, t: &Tone) {
         if self.sync_dialog.is_some() || self.sync_run.is_some() || self.new_project.is_some() {
             return;
         }
