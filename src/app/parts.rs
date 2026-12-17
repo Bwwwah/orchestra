@@ -801,6 +801,27 @@ pub(super) mod kit {
         resp
     }
 
+    /// A button's height.
+    pub const BUTTON_H: f32 = 32.0;
+
+    /// A button: the screen's main action filled violet with white words (`main`), any
+    /// other on the card's fill with a 1 px border.
+    pub fn button(ui: &mut Ui, text: &str, main: bool) -> Response {
+        let (fill, ink, stroke) = if main {
+            (palette::ACCENT, Color32::WHITE, Color32::TRANSPARENT)
+        } else {
+            (palette::CARD, palette::TEXT, palette::BORDER)
+        };
+        ui.add(
+            egui::Button::new(egui::RichText::new(text).font(typo::semibold(13.0)).color(ink))
+                .fill(fill)
+                .stroke(egui::Stroke::new(1.0, stroke))
+                .corner_radius(8.0)
+                .min_size(egui::vec2(0.0, BUTTON_H)),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
     /// The room above and below a setting's row, and between its words and its value.
     pub const ROW_PAD: i8 = 12;
     const ROW_GAP: f32 = 16.0;

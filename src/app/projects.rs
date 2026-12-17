@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod assign;
+mod choice;
 mod code_review;
 mod dashboard;
 mod folded;

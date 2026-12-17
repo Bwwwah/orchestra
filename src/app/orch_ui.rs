@@ -188,6 +188,13 @@ pub struct LiveRun {
     switch_model: Option<String>,
 }
 
+impl LiveRun {
+    /// The AI it runs.
+    pub(in crate::app) fn agent(&self) -> Agent {
+        self.agent
+    }
+}
+
 #[derive(Clone)]
 struct Draft {
     mission: String,
