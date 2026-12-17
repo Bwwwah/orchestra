@@ -148,6 +148,8 @@ pub mod palette {
     pub const ACCENT: Color32 = Color32::from_rgb(0x8B, 0x7C, 0xF6);
     /// The accent as text or an icon on a dark fill.
     pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0xB4, 0xA9, 0xFF);
+    /// Behind what an AI says or asks, full width: a question waiting, a recommendation.
+    pub const AI_CARD: Color32 = Color32::from_rgb(0x1A, 0x17, 0x29);
 
     /// The four teams, in the order of their flow.
     pub const TEAM_DESIGN: Color32 = Color32::from_rgb(0xF4, 0x72, 0xB6);

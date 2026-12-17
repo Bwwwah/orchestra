@@ -20,6 +20,7 @@ mod head;
 mod launch;
 mod new_session;
 mod outside_view;
+mod overview;
 mod pages;
 pub(super) mod panel;
 mod settings_menu;
@@ -1199,6 +1200,9 @@ pub(super) struct Cx<'a> {
     pub running: bool,
     /// The steps those sessions are on, with where each stands, for their rows.
     pub step_sessions: Vec<StepSession>,
+    /// The autonomous sessions at work on this project now, step or not (new interface's
+    /// overview).
+    pub run_sessions: Vec<LiveSession>,
     /// The sessions of this project that are over, newest first, for each task's history.
     pub step_runs: Vec<StepRun>,
     /// An AI able to work alone is plugged in (Claude Code): « Lancer une IA » can start.
@@ -1300,6 +1304,25 @@ pub(super) struct StepSession {
     pub state: String,
     /// What it last said or does; paused: why. May be empty.
     pub detail: String,
+    /// Paused, waiting for the person.
+    pub waiting: bool,
+}
+
+/// A session at work on the project now, as the overview of the new interface lists it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct LiveSession {
+    /// The autonomous session (« Regarder » shows its terminal); empty: one opened by hand.
+    pub run: String,
+    /// The step it is on, else what it is about.
+    pub title: String,
+    /// Its team's name, empty while steps have no team.
+    pub team: String,
+    /// Where it stands: « tour 2 », « en pause »; empty for one opened by hand.
+    pub state: String,
+    /// The AI at work (« Claude Code »).
+    pub ai: String,
+    /// When it started (ms).
+    pub since: u64,
     /// Paused, waiting for the person.
     pub waiting: bool,
 }
@@ -1585,8 +1608,10 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     if asks.plug_ai {
         cx.actions.push(Action::ShowAiSettings);
     }
-    // Where the project stands, one bar per task: a click on an open one shows it.
-    if !cx.pr.steps.is_empty() {
+    // Where the project stands, one bar per task: a click on an open one shows it. The new
+    // interface's head says it with the teams' flow instead, and its overview holds the
+    // question waiting.
+    if !cx.pr.steps.is_empty() && !cx.new_ui {
         let page = super::parts::ScoreSize::Page;
         if let Some(step) = super::parts::score(ui, &cx.pr.steps, page, cx.t) {
             select_task(ui.ctx(), cx.page_id, &step);
@@ -1595,7 +1620,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ui.add_space(14.0);
     }
     // Then what waits for the person, before everything else.
-    if waiting_questions(cx.questions) > 0 {
+    if waiting_questions(cx.questions) > 0 && !cx.new_ui {
         waiting_band(ui, cx);
         ui.add_space(2.0);
     }
@@ -1651,7 +1676,12 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         open_new_step(ui.ctx(), cx.page_id);
     }
     let tabs_top = ui.cursor().min;
-    if let Some(t2) = tab_bar(ui, &tabs, tab, cx.t) {
+    let picked = if cx.new_ui {
+        new_tab_bar(ui, &tabs, tab)
+    } else {
+        tab_bar(ui, &tabs, tab, cx.t)
+    };
+    if let Some(t2) = picked {
         tab = if no_overview && t2 == tab {
             ProjectTab::Overview
         } else {
@@ -1667,7 +1697,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ),
     );
     ui.ctx().data_mut(|d| d.insert_temp(tab_key, tab));
-    ui.add_space(14.0);
+    ui.add_space(if cx.new_ui { 20.0 } else { 14.0 });
     // Sections bring their own space above and under (`SECTION_PAD`).
     let gap = 8.0;
     use CardKind::*;
@@ -1675,6 +1705,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     let activity_in_page = cx.in_page.contains(&crate::model::LiveKind::Activity);
     match tab {
         ProjectTab::Overview if no_overview => {}
+        ProjectTab::Overview if cx.new_ui => overview::overview(ui, cx),
         ProjectTab::Overview => {
             // The AIs' answered questions (those waiting are at the top of the page).
             if answered_questions(cx.questions).next().is_some() && !activity_in_page {
@@ -1913,6 +1944,21 @@ fn tab_bar(
         egui::Stroke::new(1.0, t.border),
     );
     picked
+}
+
+/// The new interface's tabs (`kit::tabs`); returns the one clicked.
+fn new_tab_bar(ui: &mut egui::Ui, tabs: &[ProjectTab], open: ProjectTab) -> Option<ProjectTab> {
+    use super::parts::kit;
+    let items: Vec<kit::Tab<'_, ProjectTab>> = tabs
+        .iter()
+        .map(|&k| kit::Tab {
+            value: k,
+            label: k.label(),
+            count: None,
+        })
+        .collect();
+    let mut shown = open;
+    kit::tabs(ui, &mut shown, &items).changed().then_some(shown)
 }
 
 /// The questions the AIs asked about this project (ask_human) and the person's answers:
@@ -3907,6 +3953,7 @@ mod new_step_field_tests {
         ai: super::super::ai_fill::AiJobs,
         actions: Vec<Action>,
         sessions: Vec<StepSession>,
+        run_sessions: Vec<LiveSession>,
         runs: Vec<StepRun>,
         answered: Option<(String, String)>,
         questions: Vec<crate::model::InboxMsg>,
@@ -3948,6 +3995,7 @@ mod new_step_field_tests {
                     reviewing: false,
                     running: false,
                     step_sessions: s.sessions.clone(),
+                    run_sessions: s.run_sessions.clone(),
                     step_runs: s.runs.clone(),
                     can_launch: true,
                     peers: vec![],
@@ -4175,6 +4223,100 @@ mod new_step_field_tests {
             .map(|s| s.title.as_str())
             .collect();
         assert_eq!(titles, ["Première", "Étape d'une IA", "Deuxième"]);
+    }
+
+    /// The new interface's page with a question waiting, a state of play and a session.
+    fn new_overview_harness() -> Harness<'static, S> {
+        let mut h = harness(|ui, cx| {
+            project_panel(ui, cx);
+        });
+        let s = h.state_mut();
+        s.new_ui = true;
+        s.pr.add_step("Relire", "moi");
+        s.pr.summary = "### Fait\n- Le tableau est fini. Les tests passent.\n\n### En cours\n- La page projet\n\n### Bloquants\n- Il manque un jeton".into();
+        s.questions = vec![crate::model::InboxMsg {
+            id: "q1".into(),
+            kind: "question".into(),
+            project: "p1".into(),
+            text: "Garder l'export CSV ?".into(),
+            options: vec!["Le garder".into(), "Le retirer".into()],
+            ..Default::default()
+        }];
+        s.run_sessions = vec![LiveSession {
+            run: "r1".into(),
+            title: "Refaire l'onglet".into(),
+            state: "tour 2".into(),
+            ai: "Claude Code".into(),
+            ..Default::default()
+        }];
+        h.run_steps(4);
+        h
+    }
+
+    /// The new interface: tabs under the head; the overview starts with the question waiting,
+    /// a button per option, then the state of play and the live sessions side by side.
+    #[test]
+    fn the_new_overview_puts_the_question_above_two_cards() {
+        let mut h = new_overview_harness();
+        let tab = h.get_by_label("Vue d'ensemble").rect();
+        let question = h.get_by_label("Garder l'export CSV ?").rect();
+        let keep = h.get_by_label("Le garder").rect();
+        let state = h.get_by_label("État des lieux").rect();
+        let live = h.get_by_label("Sessions en direct").rect();
+        assert!(tab.max.y < question.min.y && question.max.y < keep.min.y, "{tab:?} {question:?} {keep:?}");
+        assert!(keep.max.y < state.min.y, "{keep:?} {state:?}");
+        assert!((state.center().y - live.center().y).abs() < 2.0, "{state:?} {live:?}");
+        assert!(state.max.x < live.min.x, "{state:?} {live:?}");
+        h.get_by_label("Recommandée");
+        // A sentence for each part of the state of play.
+        h.get_by_label("Le tableau est fini.");
+        h.get_by_label("La page projet");
+        h.get_by_label("Il manque un jeton");
+        // The old page's bars and orange band are gone.
+        assert!(h.query_by_label("1 question").is_none());
+        // A click on an option answers with it.
+        h.get_by_label("Le retirer").click();
+        h.run_steps(2);
+        assert_eq!(h.state().answered, Some(("q1".into(), "Le retirer".into())));
+        // A click on a session watches it.
+        h.get_by_label("Refaire l'onglet · tour 2 · Claude Code").click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::WatchRun(r) if r == "r1")));
+    }
+
+    /// « Répondre autrement » opens a field; « Tout lire » the whole state of play; nothing
+    /// waiting and nothing at work says so.
+    #[test]
+    fn the_new_overview_answers_otherwise_and_reads_all() {
+        let mut h = new_overview_harness();
+        h.get_by_label("Répondre autrement").click();
+        h.run_steps(2);
+        let edit = egui::Id::unique(("overview-draft", &"q1".to_string())).with("line");
+        h.ctx.memory_mut(|m| m.request_focus(edit));
+        h.run_steps(2);
+        h.event(egui::Event::Text("Plus tard".into()));
+        h.run_steps(2);
+        h.get_by_label("Répondre").click();
+        h.run_steps(2);
+        assert_eq!(h.state().answered, Some(("q1".into(), "Plus tard".into())));
+        // The whole state of play, then folded back.
+        assert!(h.query_by_label("Les tests passent.").is_none());
+        h.get_by_label("Tout lire").click();
+        h.run_steps(2);
+        h.get_by_label_contains("Les tests passent.");
+        h.get_by_label("Réduire").click();
+        h.run_steps(2);
+        // Nothing waits, nobody works.
+        {
+            let s = h.state_mut();
+            s.questions[0].answer = "Plus tard".into();
+            s.run_sessions.clear();
+            s.pr.summary.clear();
+        }
+        h.run_steps(3);
+        assert!(h.query_by_label("Une IA attend ta réponse").is_none());
+        h.get_by_label("Aucune IA ne travaille sur ce projet en ce moment.");
+        h.get_by_label_contains("Pas encore d'état des lieux");
     }
 }
 

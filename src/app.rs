@@ -73,6 +73,8 @@ enum Action {
     ShowOrchestra,
     /// « Projets » in the path above a project's title (new interface): the projects.
     ShowProjects,
+    /// « N autres questions » over a project's overview (new interface): the inbox.
+    ShowInbox,
     /// « Regarder » on a step's live line: the Orchestration page, on that session's terminal.
     WatchRun(String),
     /// Open a project's « Réglages de lancement ».
@@ -1207,6 +1209,7 @@ impl NotesApp {
                 | Action::LaunchStep(..) => {}
                 Action::ShowOrchestra => self.view = View::Orchestra,
                 Action::ShowProjects => self.view = View::Projects,
+                Action::ShowInbox => self.view = View::Inbox,
                 Action::WatchRun(run) => self.watch_run(run),
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
                 Action::ReadSkills(id) => {
@@ -1327,6 +1330,9 @@ impl NotesApp {
         // Project pages get a wide column so their cards can sit side by side.
         let project_page = self.ws.page(&cur).is_some_and(|p| p.project.is_some());
         let locked = self.ws.is_locked(&cur);
+        // The new interface shows a project's cards in tabs under its head, as on a page in
+        // « Lecture seule »: no side panel, no live blocks in its text.
+        let project_tabs = project_page && self.ws.settings.new_ui;
         let tree = if project_page {
             projects::page_tree(&self.ws, &cur)
         } else {
@@ -1375,7 +1381,7 @@ impl NotesApp {
         // The live blocks a project page's side panel takes, when it has room for one. Not
         // in « Lecture seule », whose cards are in tabs.
         let side: Vec<LiveKind> = match self.ws.page_mut(&cur) {
-            Some(page) if project_page && !locked => {
+            Some(page) if project_page && !locked && !project_tabs => {
                 // Before the layout is chosen: a new project opens as it stays.
                 page.seed_live_blocks();
                 projects::panel::side_kinds(page)
@@ -1385,6 +1391,7 @@ impl NotesApp {
         // The tasks as a kanban take the whole width: the panel's sections go under them.
         let board = project_page
             && !locked
+            && !project_tabs
             && projects::as_board(ui.ctx(), &cur)
             && self.ws.page(&cur).is_some_and(|p| p.has_live(LiveKind::Steps));
         let mut answered: Option<(String, String)> = None;
@@ -1457,6 +1464,16 @@ impl NotesApp {
                             .and_then(|p| p.project.as_ref())
                             .map(|pr| self.orch.step_sessions(&cur, &pr.steps, &self.ws.runs))
                             .unwrap_or_default();
+                        // And all its sessions at work, for the new interface's overview.
+                        let run_sessions = if project_tabs {
+                            self.ws
+                                .page(&cur)
+                                .and_then(|p| p.project.as_ref())
+                                .map(|pr| self.orch.live_sessions(&cur, &pr.steps, &self.ws.runs))
+                                .unwrap_or_default()
+                        } else {
+                            vec![]
+                        };
                         let step_runs = projects::step_runs(&self.ws.runs, &cur);
                         // The session this page is the report of, if it is one.
                         let report_of = self
@@ -1568,7 +1585,7 @@ impl NotesApp {
                             // And its members, in a team space.
                             page.seed_members_block();
                         }
-                        let in_page: Vec<LiveKind> = if locked {
+                        let in_page: Vec<LiveKind> = if locked || project_tabs {
                             vec![]
                         } else {
                             LiveKind::ALL.into_iter().filter(|k| page.has_live(*k)).collect()
@@ -1612,6 +1629,7 @@ impl NotesApp {
                                 reviewing,
                                 running,
                                 step_sessions,
+                                run_sessions,
                                 step_runs,
                                 can_launch,
                                 peers,
@@ -1623,7 +1641,7 @@ impl NotesApp {
                                 questions: &questions,
                                 answered: &mut answered,
                                 in_page,
-                                tabs: locked,
+                                tabs: locked || project_tabs,
                                 side: side_rect.is_some() || board,
                                 side_ask: None,
                                 reports: reports.clone(),
@@ -1710,7 +1728,7 @@ impl NotesApp {
                                 }
                                 let _p = Section::start("texte de la page");
                                 // A project page's "/" menu offers its live blocks.
-                                let live_menu: &[LiveKind] = if cx.is_some() && !locked {
+                                let live_menu: &[LiveKind] = if cx.is_some() && !locked && !project_tabs {
                                     &LiveKind::ALL
                                 } else {
                                     &[]
@@ -1737,7 +1755,8 @@ impl NotesApp {
                                     actions,
                                     Some(&mut draw_live),
                                     live_menu,
-                                    side,
+                                    // In tabs, the cards aren't drawn in the text too.
+                                    if project_tabs { &LiveKind::ALL } else { side },
                                 )
                             })
                             .inner;

@@ -404,4 +404,34 @@ impl Orch {
             })
             .collect()
     }
+
+    /// The autonomous sessions at work on `project` now, on a step or on the whole project,
+    /// for the overview of its page in the new interface.
+    pub(super) fn live_sessions(
+        &self,
+        project: &str,
+        steps: &[crate::project::Step],
+        records: &[crate::model::RunRecord],
+    ) -> Vec<super::projects::LiveSession> {
+        let me = crate::store::computer_id();
+        self.runs
+            .iter()
+            .filter(|r| r.project == project)
+            .map(|r| {
+                let step = session_step(sent_on(records, &r.id), steps, &holder_of(r.agent, &me));
+                super::projects::LiveSession {
+                    run: r.id.clone(),
+                    title: step.map_or_else(
+                        || crate::tr!("Tout le projet", "The whole project").to_string(),
+                        |s| s.title.clone(),
+                    ),
+                    team: String::new(),
+                    state: r.state_text(),
+                    ai: r.agent.label().to_string(),
+                    since: r.started_wall,
+                    waiting: r.waiting.is_some(),
+                }
+            })
+            .collect()
+    }
 }
