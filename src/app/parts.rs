@@ -500,8 +500,9 @@ pub(super) fn ball(ctx: &egui::Context, page: egui::Rect, b: &Ball) -> Option<eg
 }
 
 /// The building blocks of the new interface (`Settings::new_ui`): a card, a state's dot, a
-/// counter's badge and a member's chip. Colours and typefaces come from `style::palette` and
-/// `style::typo`, never from the old interface's constants.
+/// counter's badge, a member's chip, a tab bar, a segmented group and a setting's row.
+/// Colours and typefaces come from `style::palette` and `style::typo`, never from the old
+/// interface's constants.
 #[allow(dead_code)] // the redesign's screens use them as they land
 pub(super) mod kit {
     use crate::app::style::{palette, typo};
@@ -634,6 +635,231 @@ pub(super) mod kit {
         };
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &said));
         resp.on_hover_text(said)
+    }
+
+    /// A tab bar's height, the room between two tabs and the chosen tab's underline.
+    pub const TAB_H: f32 = 40.0;
+    pub const TAB_GAP: f32 = 24.0;
+    pub const UNDERLINE: f32 = 2.0;
+
+    /// One tab of a `tabs` bar: what choosing it gives, its name, and an optional counter
+    /// beside it (« 12 », « 4/7 »).
+    pub struct Tab<'a, T> {
+        pub value: T,
+        pub label: &'a str,
+        pub count: Option<&'a str>,
+    }
+
+    /// A counter's pill: its height and the room on each side of its text.
+    const PILL_H: f32 = 18.0;
+    const PILL_PAD: f32 = 6.0;
+
+    /// A row of tabs over a 1 px line as wide as the room; the chosen one is in full text
+    /// colour and underlined in violet, 2 px. A click on another tab puts its value in
+    /// `current` and marks the response changed.
+    pub fn tabs<T: PartialEq + Copy>(
+        ui: &mut Ui,
+        current: &mut T,
+        items: &[Tab<'_, T>],
+    ) -> Response {
+        let left = ui.available_rect_before_wrap().left();
+        let right = left + ui.available_width();
+        // Painted under the tabs, so the chosen one's underline covers it.
+        let line = ui.painter().add(egui::Shape::Noop);
+        let r = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = TAB_GAP;
+            let mut picked = None;
+            for t in items {
+                if tab(ui, t, *current == t.value).clicked() && *current != t.value {
+                    picked = Some(t.value);
+                }
+            }
+            picked
+        });
+        let bottom = r.response.rect.bottom() - 0.5;
+        ui.painter().set(
+            line,
+            egui::Shape::hline(left..=right, bottom, (1.0, palette::BORDER)),
+        );
+        let mut resp = r.response;
+        if let Some(v) = r.inner {
+            *current = v;
+            resp.mark_changed();
+        }
+        resp
+    }
+
+    fn tab<T>(ui: &mut Ui, t: &Tab<'_, T>, on: bool) -> Response {
+        let p = ui.painter();
+        let g = p.layout_no_wrap(
+            t.label.into(),
+            typo::medium(typo::TEXT),
+            Color32::PLACEHOLDER,
+        );
+        let count = t
+            .count
+            .map(|c| p.layout_no_wrap(c.into(), typo::semibold(11.0), Color32::PLACEHOLDER));
+        let pill_w = count
+            .as_ref()
+            .map(|c| (c.size().x + 2.0 * PILL_PAD).max(PILL_H));
+        let w = g.size().x + pill_w.map_or(0.0, |w| 6.0 + w);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, TAB_H), Sense::click());
+        let ink = if on || resp.hovered() {
+            palette::TEXT
+        } else {
+            palette::TEXT_SECOND
+        };
+        let p = ui.painter();
+        let mid = rect.center().y;
+        p.galley(egui::pos2(rect.left(), mid - g.size().y / 2.0), g, ink);
+        if let (Some(c), Some(pw)) = (count, pill_w) {
+            let pill = egui::Rect::from_center_size(
+                egui::pos2(rect.right() - pw / 2.0, mid),
+                egui::vec2(pw, PILL_H),
+            );
+            p.rect_filled(pill, PILL_H / 2.0, palette::RAISED);
+            let c_ink = if on {
+                palette::ACCENT_LIGHT
+            } else {
+                palette::TEXT_FAINT
+            };
+            p.galley(pill.center() - c.size() / 2.0, c, c_ink);
+        }
+        if on {
+            let under = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.bottom() - UNDERLINE),
+                rect.right_bottom(),
+            );
+            p.rect_filled(under, 1.0, palette::ACCENT);
+        }
+        let said = match t.count {
+            Some(c) => format!("{} {c}", t.label),
+            None => t.label.to_string(),
+        };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, &said));
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// A segmented group's height, and the room between its border and its choices.
+    pub const SEGMENT_H: f32 = 30.0;
+    const SEGMENT_PAD: f32 = 3.0;
+
+    /// Side by side choices in one dark pill (Kanban, Tableau, Liste); the chosen one is
+    /// raised on a lighter fill. A click on another puts its value in `current` and marks
+    /// the response changed.
+    pub fn segmented<T: PartialEq + Copy>(
+        ui: &mut Ui,
+        current: &mut T,
+        items: &[(T, &str)],
+    ) -> Response {
+        let galleys: Vec<_> = items
+            .iter()
+            .map(|(_, l)| {
+                ui.painter()
+                    .layout_no_wrap((*l).into(), typo::medium(13.0), Color32::PLACEHOLDER)
+            })
+            .collect();
+        let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 24.0).collect();
+        let w = widths.iter().sum::<f32>() + 2.0 * SEGMENT_PAD;
+        let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(w, SEGMENT_H), Sense::hover());
+        ui.painter().rect(
+            rect,
+            8.0,
+            palette::CARD,
+            (1.0, palette::BORDER),
+            egui::StrokeKind::Inside,
+        );
+        let mut x = rect.left() + SEGMENT_PAD;
+        let mut picked = None;
+        for (i, ((value, label), g)) in items.iter().zip(galleys).enumerate() {
+            let seg = egui::Rect::from_min_size(
+                egui::pos2(x, rect.top() + SEGMENT_PAD),
+                egui::vec2(widths[i], SEGMENT_H - 2.0 * SEGMENT_PAD),
+            );
+            x += widths[i];
+            let on = *current == *value;
+            let r = ui.interact(seg, resp.id.with(i), Sense::click());
+            if on {
+                ui.painter().rect_filled(seg, 6.0, palette::RAISED);
+            }
+            let ink = if on || r.hovered() {
+                palette::TEXT
+            } else {
+                palette::TEXT_SECOND
+            };
+            ui.painter().galley(seg.center() - g.size() / 2.0, g, ink);
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *label));
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                picked = Some(*value);
+            }
+        }
+        if let Some(v) = picked {
+            *current = v;
+            resp.mark_changed();
+        }
+        resp
+    }
+
+    /// The room above and below a setting's row, and between its words and its value.
+    pub const ROW_PAD: i8 = 12;
+    const ROW_GAP: f32 = 16.0;
+
+    /// A setting on one row as wide as the room: its name, a small help under it if any, and
+    /// `value` (a switch, a menu, a button…) on the right, centred on the words. Long words
+    /// wrap before the value instead of running under it.
+    pub fn setting_row<R>(
+        ui: &mut Ui,
+        label: &str,
+        help: Option<&str>,
+        value: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        // The words' height on one line each: the value is centred on it.
+        let line = |text: &str, font| {
+            ui.painter()
+                .layout_no_wrap(text.into(), font, Color32::PLACEHOLDER)
+                .size()
+                .y
+        };
+        let mut h = line(label, typo::medium(typo::TEXT));
+        if let Some(help) = help {
+            h += 2.0 + line(help, typo::text(typo::CAPTION));
+        }
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(0, ROW_PAD))
+            .show(ui, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), h),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let out = value(ui);
+                        ui.add_space(ROW_GAP);
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(label)
+                                        .font(typo::medium(typo::TEXT))
+                                        .color(palette::TEXT),
+                                )
+                                .wrap(),
+                            );
+                            if let Some(help) = help {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(help)
+                                            .font(typo::text(typo::CAPTION))
+                                            .color(palette::TEXT_FAINT),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                        out
+                    },
+                )
+                .inner
+            })
+            .inner
     }
 
     #[cfg(test)]
@@ -787,6 +1013,118 @@ pub(super) mod kit {
             assert!(square(coral) && !round(coral));
             assert!(round(palette::BLOCKED));
             assert!(square(palette::ACCENT));
+        }
+
+        fn filled_rects(h: &Harness<'_, impl Sized>, fill: Color32) -> Vec<egui::Rect> {
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r) if r.fill == fill => Some(r.rect),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// A click on a tab chooses it; only the chosen one is underlined, 2 px of violet,
+        /// and its counter is read with its name.
+        #[test]
+        fn a_tab_bar_underlines_the_chosen_tab() {
+            let mut h = harness((0, 0), |ui, (current, changes): &mut (u8, usize)| {
+                let r = tabs(
+                    ui,
+                    current,
+                    &[
+                        Tab {
+                            value: 0,
+                            label: "Vue d'ensemble",
+                            count: None,
+                        },
+                        Tab {
+                            value: 1,
+                            label: "Étapes",
+                            count: Some("4/7"),
+                        },
+                    ],
+                );
+                if r.changed() {
+                    *changes += 1;
+                }
+            });
+            let under = |h: &Harness<'_, _>, label: &str| {
+                let tab = h.get_by_label(label).rect();
+                filled_rects(h, palette::ACCENT)
+                    .into_iter()
+                    .filter(|r| r.height() == UNDERLINE && r.bottom() == tab.bottom())
+                    .filter(|r| r.left() == tab.left() && r.right() == tab.right())
+                    .count()
+            };
+            assert_eq!(under(&h, "Vue d'ensemble"), 1);
+            assert_eq!(under(&h, "Étapes 4/7"), 0);
+            h.get_by_label("Étapes 4/7").click();
+            h.run();
+            assert_eq!(h.state().1, (1, 1));
+            assert_eq!(under(&h, "Vue d'ensemble"), 0);
+            assert_eq!(under(&h, "Étapes 4/7"), 1);
+            // A click on the chosen tab changes nothing.
+            h.get_by_label("Étapes 4/7").click();
+            h.run();
+            assert_eq!(h.state().1, (1, 1));
+            assert_eq!(h.get_by_label("Étapes 4/7").rect().height(), TAB_H);
+        }
+
+        /// The group sits on the card's fill; the chosen choice is raised, and a click
+        /// moves it.
+        #[test]
+        fn a_segmented_group_raises_the_chosen_choice() {
+            let mut h = harness((0, 0), |ui, (current, changes): &mut (u8, usize)| {
+                let r = segmented(ui, current, &[(0, "Kanban"), (1, "Tableau"), (2, "Liste")]);
+                if r.changed() {
+                    *changes += 1;
+                }
+            });
+            let raised = |h: &Harness<'_, _>, label: &str| {
+                let choice = h.get_by_label(label).rect();
+                filled_rects(h, palette::RAISED).contains(&choice)
+            };
+            assert!(raised(&h, "Kanban") && !raised(&h, "Liste"));
+            let group = filled_rects(&h, palette::CARD);
+            assert_eq!(group.len(), 1);
+            assert_eq!(group[0].height(), SEGMENT_H);
+            h.get_by_label("Liste").click();
+            h.run();
+            assert_eq!(h.state().1, (2, 1));
+            assert!(!raised(&h, "Kanban") && raised(&h, "Liste"));
+        }
+
+        /// The value sits at the right edge; the name and its help stay left of it, a long
+        /// help wrapping instead of running under it.
+        #[test]
+        fn a_setting_row_puts_its_value_on_the_right() {
+            let help = "Replie la colonne de navigation en icônes sur la page d'un projet, \
+                        d'une session, du wiki, d'une base ou d'un débat.";
+            let mut h = harness(0, move |ui, clicks: &mut usize| {
+                if setting_row(ui, "Repli automatique", Some(help), |ui| {
+                    ui.button("Activé").clicked()
+                }) {
+                    *clicks += 1;
+                }
+                setting_row(ui, "Langue", None, |ui| ui.label("Français"));
+            });
+            let value = h.get_by_label("Activé").rect();
+            let name = h.get_by_label("Repli automatique").rect();
+            let words = h.get_by_label(help).rect();
+            assert!(value.right() > 390.0, "{value:?}");
+            assert!(words.right() < value.left(), "{words:?} {value:?}");
+            assert!(words.height() > name.height() * 1.5, "the help wraps");
+            assert!(name.bottom() <= words.top(), "the help is under the name");
+            let lang = h.get_by_label("Langue").rect();
+            let fr = h.get_by_label("Français").rect();
+            assert!(lang.top() > words.bottom(), "one row after the other");
+            assert!((lang.center().y - fr.center().y).abs() < 1.0, "same line");
+            h.get_by_label("Activé").click();
+            h.run();
+            assert_eq!(h.state().1, 1);
         }
     }
 }
