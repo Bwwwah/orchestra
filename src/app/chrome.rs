@@ -348,13 +348,14 @@ fn conversation_dot(on: bool, busy: bool, unread: bool) -> Option<Color32> {
 }
 
 /// The name of a view that isn't a page, for the open tab's title.
-fn view_label(v: View) -> Option<&'static str> {
+fn view_label(v: View, new_ui: bool) -> Option<&'static str> {
     match v {
         View::Page => None,
         View::Home => Some(crate::tr!("Accueil", "Home")),
         View::Trash => Some(crate::tr!("Corbeille", "Trash")),
         View::Projects => Some(crate::tr!("Projets", "Projects")),
         View::Tasks => Some(crate::tr!("Mes tâches", "My tasks")),
+        View::Orchestra if new_ui => Some(crate::tr!("Sessions IA", "AI sessions")),
         View::Orchestra => Some(crate::tr!("Orchestration", "Orchestration")),
         View::Inbox => Some(crate::tr!("Boîte de réception", "Inbox")),
     }
@@ -1228,7 +1229,7 @@ impl NotesApp {
                 // The open tab shows the view on screen (Accueil, Projets…) rather than the
                 // page it last held: the title always says what is shown.
                 let view_title = if i == self.active_tab {
-                    view_label(self.view)
+                    view_label(self.view, self.ws.settings.new_ui)
                 } else {
                     None
                 };

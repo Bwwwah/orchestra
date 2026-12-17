@@ -14,6 +14,7 @@ use crate::terminal::Term;
 use std::collections::HashMap;
 use std::time::Duration;
 
+mod board;
 mod calibrate;
 mod inbox;
 mod overview;
