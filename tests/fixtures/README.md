@@ -24,3 +24,22 @@ toujours là, identiques, dans ce que la version actuelle réécrit.
    (`/Users/exemple/...`, `exemple`).
 
 Les identifiants et les dates restent ceux du fichier généré.
+
+# Copie anonymisée d'un vrai dossier de données
+
+`workspace-reel.json` et `espaces-reel.json` viennent d'un vrai dossier de données
+d'Orchestra (décembre 2026, v0.9.4). Ils ont été réduits à un exemple de chaque forme
+présente dans le vrai fichier : page avec ou sans projet, fichier importé (`source`) ou
+dossier, page à la corbeille, les 14 types de blocs, projets à trois niveaux de réglages,
+étapes de chaque forme, bases, boîte de réception, sessions autonomes (`runs`),
+`step_results`, réglages et espaces. Les titres, les textes, les noms et les chemins sont
+remplacés par des valeurs neutres ; les noms de champs, l'imbrication, les identifiants et
+les dates restent ceux du vrai fichier. Un champ absent du vrai fichier reste absent : ne pas
+y ajouter de `null`.
+
+Le test `store::tests::a_real_workspace_reads_whole` les lit avec la version actuelle. Il
+compte les projets, étapes, pages, blocs, bases et espaces lus, puis vérifie qu'aucune valeur
+ne se perd quand la version actuelle les réécrit. Il doit passer à chaque commit.
+
+Pour ajouter une forme apparue dans un vrai fichier, copier un exemple de cette forme, en
+remplacer les textes, puis mettre à jour les comptes du test.

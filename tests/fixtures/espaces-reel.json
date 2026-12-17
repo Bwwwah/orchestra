@@ -1,0 +1,21 @@
+{
+  "active": "local",
+  "spaces": [
+    {
+      "id": "local",
+      "name": "Exemple",
+      "kind": {
+        "type": "local"
+      },
+      "ai_rule": "free"
+    },
+    {
+      "id": "3dd9928026d1",
+      "name": "Espace de test",
+      "kind": {
+        "type": "local"
+      },
+      "ai_rule": "free"
+    }
+  ]
+}

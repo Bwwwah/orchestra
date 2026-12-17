@@ -1789,6 +1789,103 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// An anonymized copy of a real data folder (`tests/fixtures/workspace-reel.json` and
+    /// `espaces-reel.json`: texts, names and paths replaced, every kind of page, block,
+    /// project, step, run and setting the real files hold kept): every project, step, page,
+    /// database and space reads, and nothing is lost when this version writes it back. A
+    /// renamed or retyped field would otherwise drop a page or a step without a word
+    /// (`lenient`) at the next save.
+    #[test]
+    fn a_real_workspace_reads_whole() {
+        use crate::project::{ProjectStatus, StepStatus};
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let text = fs::read_to_string(fixtures.join("workspace-reel.json")).unwrap();
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        write_atomic(&path, text.as_bytes()).unwrap();
+        assert_eq!(unreadable(&path), None);
+        let ws = load_from(&path);
+        assert!(!ws.stand_in);
+
+        // Pages: every one read, in their tree, with their blocks.
+        assert_eq!(ws.pages.len(), 13);
+        assert_eq!(ws.pages.iter().filter(|p| p.trashed).count(), 1);
+        assert_eq!(ws.pages.iter().map(|p| p.blocks.len()).sum::<usize>(), 29);
+        let kinds: HashSet<_> = ws
+            .pages
+            .iter()
+            .flat_map(|p| &p.blocks)
+            .map(|b| format!("{:?}", b.kind))
+            .collect();
+        assert_eq!(kinds.len(), 14, "{kinds:?}");
+        assert_eq!(ws.pages.iter().filter(|p| p.source.is_some()).count(), 3);
+        let doc = ws.page("202e948fb670").unwrap();
+        assert_eq!(doc.parent.as_deref(), Some("0f853032fcf3"));
+        assert!(doc.source.as_ref().unwrap().conflict);
+
+        // Projects and their steps, decisions and sessions.
+        let projects: Vec<_> = ws.pages.iter().filter_map(|p| p.project.as_ref()).collect();
+        assert_eq!(projects.len(), 3);
+        assert_eq!(projects.iter().map(|p| p.steps.len()).sum::<usize>(), 9);
+        let pr = ws.page("a6938e6c6766").unwrap().project.as_ref().unwrap();
+        assert_eq!(pr.status, ProjectStatus::Active);
+        assert_eq!(pr.lessons_page, "1a2566b49025");
+        assert_eq!(pr.decisions.len(), 2);
+        assert_eq!(pr.sessions.len(), 1);
+        assert_eq!(pr.deleted_steps.len(), 4);
+        assert_eq!(pr.steps[1].status, StepStatus::Doing);
+        assert!(pr.steps[1].held_by.ends_with("#claude-code"));
+        let paused = ws.page("5f0c2e8a9d13").unwrap().project.as_ref().unwrap();
+        assert_eq!(paused.status, ProjectStatus::Paused);
+        assert!(
+            ws.page("37d784c71f27")
+                .unwrap()
+                .project
+                .as_ref()
+                .unwrap()
+                .shared
+        );
+
+        // Databases.
+        let dbs: Vec<_> = ws
+            .pages
+            .iter()
+            .filter_map(|p| p.database.as_ref())
+            .collect();
+        assert_eq!(dbs.len(), 2);
+        assert_eq!(dbs.iter().map(|d| d.columns.len()).sum::<usize>(), 6);
+        assert_eq!(dbs.iter().map(|d| d.rows.len()).sum::<usize>(), 3);
+
+        // What isn't a page.
+        assert_eq!(ws.deleted.len(), 3);
+        assert_eq!(ws.inbox.len(), 4);
+        assert_eq!(ws.runs.len(), 8);
+        assert_eq!(ws.step_results.len(), 4);
+        assert_eq!(ws.settings.orch.reports_page, "193ec3d69f1b");
+
+        // Nothing lost when written back, as `save` writes it.
+        let old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let new: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string_pretty(&ws).unwrap()).unwrap();
+        let mut gone = vec![];
+        lost(&old, &new, "", &mut gone);
+        assert!(gone.is_empty(), "{gone:#?}");
+        fs::remove_dir_all(&dir).unwrap();
+
+        // Spaces: their list is a file of its own, beside workspace.json.
+        let text = fs::read_to_string(fixtures.join("espaces-reel.json")).unwrap();
+        let spaces: crate::space::Spaces = serde_json::from_str(&text).unwrap();
+        assert_eq!(spaces.active, crate::space::LOCAL);
+        let ids: Vec<_> = spaces.spaces.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, [crate::space::LOCAL, "3dd9928026d1"]);
+        let old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let new = serde_json::to_value(&spaces).unwrap();
+        let mut gone = vec![];
+        lost(&old, &new, "", &mut gone);
+        assert!(gone.is_empty(), "{gone:#?}");
+    }
+
     #[test]
     fn export_keeps_every_page_under_its_parent_with_working_links() {
         let mut ws = Workspace::default();
