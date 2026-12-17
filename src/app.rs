@@ -223,6 +223,10 @@ pub struct NotesApp {
     /// Right-hand panel open, and what it shows: 0 the team discussion, 1 the AI conversation.
     side_open: bool,
     side_tab: u8,
+    /// The new interface's navigation column folded or unfolded by hand with its button:
+    /// (what the screen asked for then, what the person chose). Forgotten when the screen asks
+    /// for something else, so each screen starts from its own level.
+    nav_fold_by_hand: Option<(bool, bool)>,
     chat_draft: String,
     ai_draft: String,
     /// The reply being typed under a project's conversation with the AI.
@@ -382,6 +386,7 @@ impl NotesApp {
             chat_sent: HashSet::new(),
             side_open: false,
             side_tab: 0,
+            nav_fold_by_hand: None,
             chat_draft: String::new(),
             ai_draft: String::new(),
             thread_draft: String::new(),

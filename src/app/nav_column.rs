@@ -15,10 +15,23 @@ use crate::space;
 pub(super) const VOLET_WIDTH: f32 = 300.0;
 /// The column alone.
 pub(super) const NAV_WIDTH: f32 = VOLET_WIDTH - RAIL_WIDTH;
+/// The whole left side with the column folded to its icons.
+pub(super) const VOLET_FOLDED_WIDTH: f32 = 136.0;
+/// The column folded to its icons.
+pub(super) const NAV_FOLDED_WIDTH: f32 = VOLET_FOLDED_WIDTH - RAIL_WIDTH;
+
+/// The column's width, folded or not.
+pub(super) fn nav_width(folded: bool) -> f32 {
+    if folded { NAV_FOLDED_WIDTH } else { NAV_WIDTH }
+}
 /// A row: an entry, the search field.
 pub(super) const ROW_H: f32 = 34.0;
 /// Room on each side of the column.
 const PAD: i8 = 12;
+/// The same, folded: the rows are 44 px wide, in a 64 px column.
+const PAD_FOLDED: i8 = 10;
+/// The button that folds the column, in the corner of the space's name.
+const FOLD_SIZE: f32 = 28.0;
 const ROUND: f32 = 8.0;
 
 /// A screen the column opens.
@@ -120,6 +133,8 @@ pub(super) struct NavState {
     pub me: String,
     /// The person's role in the space; empty in a space of this computer.
     pub role: String,
+    /// Only the icons, a violet dot in place of the counters.
+    pub folded: bool,
 }
 
 /// What the person chose in the column.
@@ -130,6 +145,8 @@ pub(super) enum NavPick {
     Discussion,
     Settings,
     Profile,
+    /// The button at the top: fold the column or unfold it.
+    Fold,
 }
 
 /// « Privé · 1 membre », « Partagé · 4 membres ».
@@ -175,6 +192,7 @@ fn nav_row(
     count: Count,
     selected: bool,
     off: Option<&str>,
+    folded: bool,
 ) -> egui::Response {
     let w = ui.available_width();
     let sense = if off.is_some() {
@@ -197,15 +215,36 @@ fn nav_row(
     } else {
         (palette::TEXT_SECOND, palette::TEXT_SECOND)
     };
+    let icon_x = if folded {
+        rect.center().x
+    } else {
+        rect.left() + 20.0
+    };
     icons::paint(
         &p,
         egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 20.0, rect.center().y),
+            egui::pos2(icon_x, rect.center().y),
             egui::Vec2::splat(18.0),
         ),
         icon,
         icon_ink,
     );
+    if folded {
+        // What waits for the person is one violet dot on the icon's corner.
+        if let Count::Badge(_) = count {
+            let at = egui::pos2(icon_x + 9.0, rect.center().y - 8.0);
+            p.circle_filled(at, 5.0, palette::BG);
+            p.circle_filled(at, 3.5, palette::ACCENT);
+        }
+        let name = said(label, count);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, off.is_none(), selected, &name)
+        });
+        return match off {
+            Some(why) => resp.on_hover_text(why),
+            None => resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand),
+        };
+    }
     let right = rect.right_center() - egui::vec2(10.0, 0.0);
     let mut room = right.x;
     match count {
@@ -243,7 +282,7 @@ fn nav_row(
 }
 
 /// The search field: its icon, « Rechercher », the shortcut on the right.
-fn search_field(ui: &mut egui::Ui) -> egui::Response {
+fn search_field(ui: &mut egui::Ui, folded: bool) -> egui::Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, ROW_H), egui::Sense::click());
     let p = ui.painter();
@@ -262,6 +301,24 @@ fn search_field(ui: &mut egui::Ui) -> egui::Response {
         egui::Stroke::new(1.0, palette::BORDER),
         egui::StrokeKind::Inside,
     );
+    let key = if cfg!(target_os = "macos") {
+        "⌘K"
+    } else {
+        "Ctrl+K"
+    };
+    let name = crate::trf!("Rechercher ({key})", "Search ({key})");
+    if folded {
+        icons::paint(
+            p,
+            egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(15.0)),
+            Icon::Search,
+            palette::TEXT_SECOND,
+        );
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        return resp
+            .on_hover_text(name)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
     icons::paint(
         p,
         egui::Rect::from_center_size(
@@ -278,11 +335,6 @@ fn search_field(ui: &mut egui::Ui) -> egui::Response {
         typo::text(13.0),
         palette::TEXT_FAINT,
     );
-    let key = if cfg!(target_os = "macos") {
-        "⌘K"
-    } else {
-        "Ctrl+K"
-    };
     let g = p.layout_no_wrap(key.into(), typo::semibold(11.0), palette::TEXT_SECOND);
     let badge = egui::Rect::from_center_size(
         rect.right_center() - egui::vec2(8.0 + g.size().x / 2.0 + 5.0, 0.0),
@@ -290,25 +342,64 @@ fn search_field(ui: &mut egui::Ui) -> egui::Response {
     );
     p.rect_filled(badge, 4.0, palette::RAISED);
     p.galley(badge.center() - g.size() / 2.0, g, palette::TEXT_SECOND);
-    let name = crate::trf!("Rechercher ({key})", "Search ({key})");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The button at the top of the column: it folds the column to its icons or unfolds it.
+fn fold_button(ui: &mut egui::Ui, rect: egui::Rect, folded: bool) -> egui::Response {
+    let resp = ui.interact(rect, ui.id().with("nav-fold"), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, ROUND, palette::CARD_HOVER);
+    }
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(16.0)),
+        Icon::Sidebar,
+        if resp.hovered() {
+            palette::TEXT
+        } else {
+            palette::TEXT_SECOND
+        },
+    );
+    let name = if folded {
+        crate::tr!("Déplier la colonne", "Unfold the column")
+    } else {
+        crate::tr!("Replier la colonne", "Fold the column")
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    resp.on_hover_text(name)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// The person at the very bottom: their chip, their name, their role.
-fn profile(ui: &mut egui::Ui, me: &str, role: &str) -> egui::Response {
+fn profile(ui: &mut egui::Ui, me: &str, role: &str, folded: bool) -> egui::Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 44.0), egui::Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect, ROUND, palette::CARD_HOVER);
     }
     let chip = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 20.0, rect.center().y),
+        egui::pos2(
+            if folded { rect.center().x } else { rect.left() + 20.0 },
+            rect.center().y,
+        ),
         egui::Vec2::splat(28.0),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(chip), |ui| {
         kit::member_chip(ui, &kit::Member { name: me, ai: None }, 28.0)
     });
+    if folded {
+        let name = if role.is_empty() {
+            crate::trf!("{me}, ton profil", "{me}, your profile")
+        } else {
+            crate::trf!("{me}, {role}, ton profil", "{me}, {role}, your profile")
+        };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        return resp
+            .on_hover_text(name)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
     let p = ui
         .painter()
         .with_clip_rect(rect.shrink2(egui::vec2(4.0, 0.0)));
@@ -355,20 +446,25 @@ pub(super) fn nav(
     extra: impl FnOnce(&mut egui::Ui),
 ) -> Option<NavPick> {
     let mut pick = None;
-    let margin = egui::Margin::symmetric(PAD, 0);
+    let folded = s.folded;
+    let pad = if folded { PAD_FOLDED } else { PAD };
+    let margin = egui::Margin::symmetric(pad, 0);
     // The bottom first, so the screens leave it its room.
     egui::Panel::bottom("nav-bottom")
         .resizable(false)
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
-            left: PAD,
-            right: PAD,
+            left: pad,
+            right: pad,
             top: 0,
             bottom: 10,
         }))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            extra(ui);
+            // The update cards need the whole width: they wait for the column to unfold.
+            if !folded {
+                extra(ui);
+            }
             ui.add_space(6.0);
             let r = ui.available_rect_before_wrap();
             ui.painter().hline(
@@ -394,6 +490,7 @@ pub(super) fn nav(
                 count,
                 s.discussion_on,
                 off,
+                folded,
             )
             .clicked()
             {
@@ -406,40 +503,58 @@ pub(super) fn nav(
                 Count::None,
                 s.settings_on,
                 None,
+                folded,
             )
             .clicked()
             {
                 pick = Some(NavPick::Settings);
             }
             ui.add_space(4.0);
-            if profile(ui, &s.me, &s.role).clicked() {
+            if profile(ui, &s.me, &s.role, folded).clicked() {
                 pick = Some(NavPick::Profile);
             }
         });
     egui::Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.add_space(top);
         // The space: its name, then private or shared and its members.
+        // Folded, only the button that unfolds the column stays at the top.
         let w = ui.available_width();
         let (head, head_resp) = ui.allocate_exact_size(egui::vec2(w, 42.0), egui::Sense::hover());
-        let p = ui.painter().with_clip_rect(head);
-        p.text(
-            head.left_top() + egui::vec2(2.0, 2.0),
-            egui::Align2::LEFT_TOP,
-            &s.space,
-            typo::title(16.0),
-            palette::TEXT,
-        );
-        p.text(
-            head.left_bottom() + egui::vec2(2.0, -2.0),
-            egui::Align2::LEFT_BOTTOM,
-            space_line(s.shared, s.members),
-            typo::text(12.0),
-            palette::TEXT_FAINT,
-        );
-        let line = format!("{}, {}", s.space, space_line(s.shared, s.members));
-        head_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &line));
+        let fold = if folded {
+            egui::Rect::from_center_size(head.center(), egui::vec2(w, ROW_H))
+        } else {
+            egui::Rect::from_min_size(
+                head.right_top() - egui::vec2(FOLD_SIZE, 0.0),
+                egui::Vec2::splat(FOLD_SIZE),
+            )
+        };
+        if !folded {
+            // The name keeps clear of the button.
+            let p = ui
+                .painter()
+                .with_clip_rect(egui::Rect::from_min_max(head.min, egui::pos2(fold.left() - 4.0, head.max.y)));
+            p.text(
+                head.left_top() + egui::vec2(2.0, 2.0),
+                egui::Align2::LEFT_TOP,
+                &s.space,
+                typo::title(16.0),
+                palette::TEXT,
+            );
+            p.text(
+                head.left_bottom() + egui::vec2(2.0, -2.0),
+                egui::Align2::LEFT_BOTTOM,
+                space_line(s.shared, s.members),
+                typo::text(12.0),
+                palette::TEXT_FAINT,
+            );
+            let line = format!("{}, {}", s.space, space_line(s.shared, s.members));
+            head_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &line));
+        }
+        if fold_button(ui, fold, folded).clicked() {
+            pick = Some(NavPick::Fold);
+        }
         ui.add_space(12.0);
-        if search_field(ui).clicked() {
+        if search_field(ui, folded).clicked() {
             pick = Some(NavPick::Search);
         }
         ui.add_space(12.0);
@@ -457,6 +572,7 @@ pub(super) fn nav(
                         row.count,
                         s.current == Some(e),
                         row.off,
+                        folded,
                     )
                     .clicked()
                     {
@@ -466,6 +582,15 @@ pub(super) fn nav(
             });
     });
     pick
+}
+
+/// Folded or not: what the screen asks for (`auto`), unless the person's button chose
+/// otherwise while the screen asked for the same thing.
+fn folded_by(auto: bool, by_hand: Option<(bool, bool)>) -> bool {
+    match by_hand {
+        Some((asked, chosen)) if asked == auto => chosen,
+        _ => auto,
+    }
 }
 
 /// « administrateur » → « Administrateur ».
@@ -514,6 +639,22 @@ impl NotesApp {
             .iter()
             .find(|p| p.project.is_none())
             .map(|p| p.id.clone())
+    }
+
+    /// Whether the screen shown is on the second level of navigation: a page (a project's, a
+    /// wiki page, a database), the trash, the settings. The first level is the column's own
+    /// entries (dashboard, projects, tasks, sessions, inbox); a screen of the second level is
+    /// where one works, so the column leaves it room.
+    fn nav_second_level(&self) -> bool {
+        self.settings_tab.is_some() || matches!(self.view, View::Page | View::Trash)
+    }
+
+    /// Whether the column is folded to its icons: what the screen asks for (folded on the
+    /// second level unless « Repli automatique » is off), unless the person's button said
+    /// otherwise on this screen's level.
+    pub(super) fn nav_folded(&self) -> bool {
+        let auto = !self.ws.settings.nav_keep_unfolded && self.nav_second_level();
+        folded_by(auto, self.nav_fold_by_hand)
     }
 
     fn nav_state(&self, ctx: &egui::Context) -> NavState {
@@ -583,6 +724,7 @@ impl NotesApp {
             shared,
             members: people.len().max(1),
             current: self.nav_current(),
+            folded: self.nav_folded(),
             rows,
             discussion: in_project.then_some(0),
             discussion_on: in_project && self.side_open && self.side_tab == 0,
@@ -603,13 +745,16 @@ impl NotesApp {
         let state = self.nav_state(ui.ctx());
         let dark = ui.visuals().dark_mode;
         let resp = egui::Panel::left("nav-column")
-            .exact_size(NAV_WIDTH)
+            .exact_size(nav_width(state.folded))
             .resizable(false)
             .frame(egui::Frame::new().fill(palette::BG))
             .show(ui, |ui| {
                 // Its top moves the window, like the tab strip beside it.
                 let top = ui.max_rect().min;
-                let drag = egui::Rect::from_min_size(top, egui::vec2(NAV_WIDTH, 14.0 + 42.0));
+                let drag = egui::Rect::from_min_size(
+                    top,
+                    egui::vec2(nav_width(state.folded), 14.0 + 42.0),
+                );
                 chrome::window_drag_area(ui, drag, ui.scope_id().with("nav-drag"));
                 nav(ui, 14.0, &state, |ui| {
                     let t = chrome::side_tone(dark);
@@ -646,6 +791,10 @@ impl NotesApp {
             }
             Some(NavPick::Settings) => self.open_settings(SettingsTab::General),
             Some(NavPick::Profile) => self.open_settings(SettingsTab::Collab),
+            Some(NavPick::Fold) => {
+                let auto = !self.ws.settings.nav_keep_unfolded && self.nav_second_level();
+                self.nav_fold_by_hand = Some((auto, !state.folded));
+            }
             None => {}
         }
     }
@@ -776,6 +925,115 @@ mod tests {
         h.get_by_label("Rechercher (⌘K)").click();
         h.run();
         assert_eq!(h.state().2, Some(NavPick::Search));
+    }
+
+    /// The column folded, in a 64 px wide panel like the real one.
+    fn folded_harness(s: NavState, h: f32) -> Harness<'static, (bool, NavState, Option<NavPick>)> {
+        let mut harness = Harness::builder().with_size([500.0, h]).build_ui_state(
+            |ui, (ready, s, pick): &mut (bool, NavState, Option<NavPick>)| {
+                if !*ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    *ready = true;
+                    return;
+                }
+                egui::Panel::left("nav")
+                    .exact_size(nav_width(s.folded))
+                    .resizable(false)
+                    .show(ui, |ui| {
+                        if let Some(p) = nav(ui, 14.0, s, |_| {}) {
+                            *pick = Some(p);
+                        }
+                    });
+            },
+            (false, s, None),
+        );
+        harness.run();
+        harness
+    }
+
+    #[test]
+    fn folded_the_left_side_is_136_px_wide() {
+        assert_eq!(RAIL_WIDTH + NAV_FOLDED_WIDTH, 136.0);
+        assert_eq!(nav_width(true), NAV_FOLDED_WIDTH);
+        assert_eq!(nav_width(false), NAV_WIDTH);
+    }
+
+    #[test]
+    fn folded_only_the_icons_are_left_with_a_dot_for_what_waits() {
+        let mut s = state();
+        s.folded = true;
+        s.discussion = Some(4);
+        let mut h = folded_harness(s, 700.0);
+        // Every entry is still there, by name, on one icon each.
+        for said in [
+            "Tableau de bord",
+            "Projets, 3",
+            "Mes tâches",
+            "Sessions IA",
+            "Boîte de réception, 2 non lus",
+            "Débats",
+            "Wiki",
+            "Skills",
+            "Discussion, 4 non lus",
+            "Réglages",
+            "Camille Martin, ton profil",
+        ] {
+            let r = h.get_by_label(said).rect();
+            assert!(r.width() <= NAV_FOLDED_WIDTH, "{said}: {}", r.width());
+        }
+        // No number is drawn, no name: only the violet dots of what waits (the inbox, the discussion).
+        let shapes: Vec<_> = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
+        let dots = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Circle(c) if c.fill == palette::ACCENT))
+            .count();
+        assert_eq!(dots, 2);
+        assert!(
+            !shapes
+                .iter()
+                .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == palette::ACCENT)),
+            "no badge with a number"
+        );
+        h.get_by_label("Sessions IA").click();
+        h.run();
+        assert_eq!(h.state().2, Some(NavPick::Go(Entry::Sessions)));
+        h.get_by_label("Rechercher (⌘K)").click();
+        h.run();
+        assert_eq!(h.state().2, Some(NavPick::Search));
+    }
+
+    #[test]
+    fn the_screen_folds_the_column_and_the_hand_wins_on_its_level_only() {
+        assert!(!folded_by(false, None));
+        assert!(folded_by(true, None));
+        // Unfolded by hand on a second level screen: it stays so on the next one…
+        assert!(!folded_by(true, Some((true, false))));
+        // …and a first level screen starts from its own level again.
+        assert!(!folded_by(false, Some((true, false))));
+        // Folded by hand on a first level screen.
+        assert!(folded_by(false, Some((false, true))));
+        assert!(folded_by(true, Some((false, true))), "the second level folds anyway");
+    }
+
+    #[test]
+    fn the_button_at_the_top_folds_and_unfolds() {
+        let mut h = folded_harness(
+            NavState {
+                folded: true,
+                ..state()
+            },
+            700.0,
+        );
+        h.get_by_label("Déplier la colonne").click();
+        h.run();
+        assert_eq!(h.state().2, Some(NavPick::Fold));
+        let mut h = harness(state(), 700.0);
+        h.get_by_label("Replier la colonne").click();
+        h.run();
+        assert_eq!(h.state().2, Some(NavPick::Fold));
+        // Unfolded, the button leaves the name its room.
+        let btn = h.get_by_label("Replier la colonne").rect();
+        assert!(btn.right() <= NAV_WIDTH - PAD as f32 + 0.5);
     }
 
     #[test]
