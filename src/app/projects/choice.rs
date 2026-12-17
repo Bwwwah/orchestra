@@ -18,7 +18,8 @@ const CARD_MIN_W: f32 = 320.0;
 const GAP: f32 = 16.0;
 /// A progress bar's thickness, and the room on its left for the team's name.
 const BAR_H: f32 = 6.0;
-const BAR_NAME_W: f32 = 104.0;
+/// Wide enough for « Toutes les étapes » and « Développement » at 12 px.
+const BAR_NAME_W: f32 = 124.0;
 /// The room on a bar's right for « 12/20 ».
 const BAR_COUNT_W: f32 = 44.0;
 /// The chips of the people and the AIs, on the head and on the cards.
@@ -125,7 +126,11 @@ fn team_bars<'s>(
 fn goal_line(goal: &str) -> String {
     let line = goal
         .lines()
-        .map(|l| l.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim())
+        .map(|l| {
+            l.trim()
+                .trim_start_matches(['#', '-', '*', '>', ' '])
+                .trim()
+        })
         .find(|l| !l.is_empty())
         .unwrap_or("");
     let end = line
@@ -265,13 +270,7 @@ fn bar_row(ui: &mut egui::Ui, b: &Bar) {
         typo::medium(12.0),
         palette::TEXT_FAINT,
     );
-    let said = crate::trf!(
-        "{} : {} sur {}",
-        "{}: {} of {}",
-        b.name,
-        b.done,
-        b.total
-    );
+    let said = crate::trf!("{} : {} sur {}", "{}: {} of {}", b.name, b.done, b.total);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
 }
 
@@ -403,7 +402,9 @@ fn card_ui(ui: &mut egui::Ui, c: &ProjectCard) -> egui::Response {
 fn figure(ui: &mut egui::Ui, n: usize, label: &str, color: Color32) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        kit::status_dot(ui, color, label);
+        // A bare dot: the label under the number already names it, once for a screen reader.
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot.center(), 4.0, color);
         ui.label(
             RichText::new(n.to_string())
                 .font(typo::title(26.0))
@@ -421,11 +422,7 @@ fn figure(ui: &mut egui::Ui, n: usize, label: &str, color: Color32) {
 fn overview_card(ui: &mut egui::Ui, o: &Overview, projects: usize) {
     kit::card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(crate::tr!("Vue d'ensemble de l'espace", "The space at a glance"))
-                    .font(typo::semibold(typo::CARD_TITLE))
-                    .color(palette::TEXT),
-            );
+            // The count first, from the right: on a narrow card the title is cut, not covered.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let line = match projects {
                     0 => crate::tr!("aucun projet", "no project").to_string(),
@@ -437,6 +434,20 @@ fn overview_card(ui: &mut egui::Ui, o: &Overview, projects: usize) {
                         .font(typo::text(typo::CAPTION))
                         .color(palette::TEXT_FAINT),
                 );
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(crate::tr!(
+                                "Vue d'ensemble de l'espace",
+                                "The space at a glance"
+                            ))
+                            .font(typo::semibold(typo::CARD_TITLE))
+                            .color(palette::TEXT),
+                        )
+                        .truncate(),
+                    );
+                });
             });
         });
         ui.add_space(8.0);
@@ -552,43 +563,15 @@ impl NotesApp {
         let (dot, sync) = sync_line(space.server().is_some(), connected, self.peers.len());
         let people = self.space_people();
         ui.horizontal(|ui| {
-            // The space's square, in its colour, as in the bar of spaces.
-            let (sq, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
-            ui.painter()
-                .rect_filled(sq, 10.0, crate::app::space_rail::space_color(&space.id));
-            let initial: String = name.chars().next().into_iter().flat_map(char::to_uppercase).collect();
-            ui.painter().text(
-                sq.center(),
-                egui::Align2::CENTER_CENTER,
-                initial,
-                typo::semibold(16.0),
-                palette::BG,
-            );
-            ui.add_space(4.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(
-                    RichText::new(&name)
-                        .font(typo::semibold(15.0))
-                        .color(palette::TEXT),
-                );
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 3.0, dot);
-                    ui.label(
-                        RichText::new(&sync)
-                            .font(typo::text(typo::CAPTION))
-                            .color(palette::TEXT_FAINT),
-                    );
-                });
-            });
+            // Right to left first: on a narrow page the space's name and sync are cut to the
+            // room the button and the chips leave, rather than slide under them.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = kit::button(ui, crate::tr!("Inviter", "Invite"), false)
-                    .on_hover_text(crate::tr!(
+                let r = kit::button(ui, crate::tr!("Inviter", "Invite"), false).on_hover_text(
+                    crate::tr!(
                         "Inviter quelqu'un à travailler avec toi",
                         "Invite someone to work with you"
-                    ));
+                    ),
+                );
                 let open = crate::app::invite_ui::popup(&r)
                     .show(|ui| self.choice_invite_menu(ui, actions))
                     .is_some();
@@ -602,6 +585,56 @@ impl NotesApp {
                     .collect();
                 who.reverse();
                 chips(ui, &who);
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // The space's square, in its colour, as in the bar of spaces.
+                    let (sq, _) =
+                        ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        sq,
+                        10.0,
+                        crate::app::space_rail::space_color(&space.id),
+                    );
+                    let initial: String = name
+                        .chars()
+                        .next()
+                        .into_iter()
+                        .flat_map(char::to_uppercase)
+                        .collect();
+                    ui.painter().text(
+                        sq.center(),
+                        egui::Align2::CENTER_CENTER,
+                        initial,
+                        typo::semibold(16.0),
+                        palette::BG,
+                    );
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&name)
+                                    .font(typo::semibold(15.0))
+                                    .color(palette::TEXT),
+                            )
+                            .truncate(),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (r, _) =
+                                ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
+                            ui.painter().circle_filled(r.center(), 3.0, dot);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&sync)
+                                        .font(typo::text(typo::CAPTION))
+                                        .color(palette::TEXT_FAINT),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                });
             });
         });
     }
@@ -622,7 +655,13 @@ impl NotesApp {
             return;
         }
         ui.set_min_width(260.0);
-        ui.label(RichText::new(crate::tr!("Inviter dans quel projet ?", "Invite to which project?")).strong());
+        ui.label(
+            RichText::new(crate::tr!(
+                "Inviter dans quel projet ?",
+                "Invite to which project?"
+            ))
+            .strong(),
+        );
         ui.label(
             RichText::new(crate::tr!(
                 "Seuls les projets partagés quittent cet ordinateur.",
@@ -636,10 +675,18 @@ impl NotesApp {
             .ws
             .projects()
             .iter()
-            .map(|p| (p.id.clone(), format!("{} {}", page_icon(p), p.display_title())))
+            .map(|p| {
+                (
+                    p.id.clone(),
+                    format!("{} {}", page_icon(p), p.display_title()),
+                )
+            })
             .collect();
         if projects.is_empty() {
-            ui.label(crate::tr!("Crée d'abord un projet.", "Create a project first."));
+            ui.label(crate::tr!(
+                "Crée d'abord un projet.",
+                "Create a project first."
+            ));
         }
         for (id, label) in projects {
             if ui.button(label).clicked() {
@@ -796,7 +843,11 @@ mod tests {
         let mut today = step("t", StepStatus::Done);
         today.updated = now;
         let a = Project {
-            steps: vec![step("d", StepStatus::Doing), blocked, step("todo", StepStatus::Todo)],
+            steps: vec![
+                step("d", StepStatus::Doing),
+                blocked,
+                step("todo", StepStatus::Todo),
+            ],
             ..Default::default()
         };
         let b = Project {
@@ -843,8 +894,10 @@ mod tests {
             (!s.source.is_empty()).then_some(s.source.as_str())
         }
         let bars = team_bars(&steps, &default_teams(), of);
-        let got: Vec<(&str, usize, usize)> =
-            bars.iter().map(|b| (b.name.as_str(), b.done, b.total)).collect();
+        let got: Vec<(&str, usize, usize)> = bars
+            .iter()
+            .map(|b| (b.name.as_str(), b.done, b.total))
+            .collect();
         assert_eq!(
             got,
             [
@@ -880,7 +933,10 @@ mod tests {
             sync_line(true, Some(true), 2),
             (palette::DONE, "Synchronisé · 2 autres connectés".into())
         );
-        assert_eq!(sync_line(false, Some(true), 0).1, "Synchronisé · personne d'autre connecté");
+        assert_eq!(
+            sync_line(false, Some(true), 0).1,
+            "Synchronisé · personne d'autre connecté"
+        );
         assert_eq!(sync_line(true, None, 0).0, palette::BLOCKED);
         assert_eq!(sync_line(false, Some(false), 0).0, palette::BLOCKED);
     }
