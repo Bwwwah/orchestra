@@ -576,7 +576,7 @@ pub(super) mod kit {
     pub const BADGE_H: f32 = 18.0;
 
     /// What a badge shows: past 99, « 99+ ».
-    fn badge_text(n: usize) -> String {
+    pub fn badge_text(n: usize) -> String {
         if n > 99 { "99+".into() } else { n.to_string() }
     }
 

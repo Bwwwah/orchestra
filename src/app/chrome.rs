@@ -11,14 +11,26 @@ pub const SIDEBAR_WIDTH: f32 = 268.0;
 pub const TRAFFIC_LIGHTS: f32 = 76.0;
 
 /// Room left for the macOS window buttons: none in full screen, where they are hidden.
+/// None either beside the bar of spaces, which holds them (`set_rail_shown`).
 pub fn lights_room(ctx: &egui::Context) -> f32 {
     let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-    if cfg!(target_os = "macos") && !full {
+    let rail = ctx.data(|d| d.get_temp::<bool>(rail_key())).unwrap_or(false);
+    if cfg!(target_os = "macos") && !full && !rail {
         TRAFFIC_LIGHTS
     } else {
         4.0
     }
 }
+fn rail_key() -> egui::Id {
+    egui::Id::unique("space-rail-shown")
+}
+
+/// Whether the bar of spaces runs down the window's left edge this frame: the window
+/// buttons are then in it, and the panels beside it leave them no room.
+pub fn set_rail_shown(ctx: &egui::Context, shown: bool) {
+    ctx.data_mut(|d| d.insert_temp(rail_key(), shown));
+}
+
 /// Rows in the sidebar: 47 of 2000 px on the reference, about 31 px.
 pub const SIDE_ROW: f32 = 30.0;
 

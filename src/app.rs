@@ -2191,6 +2191,13 @@ impl eframe::App for NotesApp {
         } else {
             original::light::BACKGROUND
         });
+        // The new interface's bar of spaces before all: down the window's left edge, with
+        // the window buttons at its top.
+        chrome::set_rail_shown(&ctx, self.ws.settings.new_ui);
+        if self.ws.settings.new_ui {
+            let _p = Section::start("barre des espaces");
+            self.space_rail(ui);
+        }
         // Sidebar first: it runs the full height, beside the window buttons.
         if !self.ws.settings.sidebar_hidden {
             let w = if self.ws.settings.sidebar_width >= 200.0 {
@@ -3127,6 +3134,7 @@ mod settings;
 mod side;
 mod side_chat;
 mod skills_ui;
+mod space_rail;
 mod slash;
 mod spaces_ui;
 mod style;
