@@ -2197,9 +2197,14 @@ impl eframe::App for NotesApp {
         if self.ws.settings.new_ui {
             let _p = Section::start("barre des espaces");
             self.space_rail(ui);
+            // Then its navigation column, in place of the sidebar (hidden like it).
+            if !self.ws.settings.sidebar_hidden {
+                let _p = Section::start("colonne de navigation");
+                self.nav_column(ui, &mut actions);
+            }
         }
         // Sidebar first: it runs the full height, beside the window buttons.
-        if !self.ws.settings.sidebar_hidden {
+        if !self.ws.settings.new_ui && !self.ws.settings.sidebar_hidden {
             let w = if self.ws.settings.sidebar_width >= 200.0 {
                 self.ws.settings.sidebar_width
             } else {
@@ -3122,6 +3127,7 @@ mod live_ui;
 mod members_ui;
 mod messaging_ui;
 mod my_tasks;
+mod nav_column;
 mod notices;
 mod orch_ui;
 mod page_versions;
