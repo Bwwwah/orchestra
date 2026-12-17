@@ -287,8 +287,13 @@ pub(super) fn watch_card(
                         .color(GREEN),
                     );
                 }
+                let kit = super::projects::kit_look();
                 for f in found.iter().take(SHOWN) {
-                    finding_row(ui, f, t);
+                    if kit {
+                        kit_finding_row(ui, f, t);
+                    } else {
+                        finding_row(ui, f, t);
+                    }
                 }
                 if found.len() > SHOWN {
                     ui.label(
@@ -304,14 +309,12 @@ pub(super) fn watch_card(
                 let urgent = important(&found);
                 if autonomous && !urgent.is_empty() {
                     ui.add_space(4.0);
-                    let r = ui.add(egui::Button::new(
-                        RichText::new(crate::tr!(
-                            "Corriger dans une branche fix",
-                            "Fix in a fix branch"
-                        ))
-                        .size(13.0)
-                        .color(RED),
-                    ));
+                    let fix = crate::tr!("Corriger dans une branche fix", "Fix in a fix branch");
+                    let r = if kit {
+                        crate::app::parts::kit::button(ui, fix, true)
+                    } else {
+                        ui.add(egui::Button::new(RichText::new(fix).size(13.0).color(RED)))
+                    };
                     if r
                         .on_hover_text(crate::trf!(
                             "Ajoute une étape « Veille CVE » par faille importante ({}), puis lance une session autonome sur une branche à part (orchestra/auto-fix-…) qui met à jour les dépendances et vérifie le projet. Rien n'arrive sur main sans votre fusion.",
@@ -341,8 +344,12 @@ pub(super) fn watch_card(
                 } else {
                     crate::tr!("Vérifier maintenant", "Check now")
                 };
-                if super::projects::action_link(ui, text)
-                    .on_hover_text(crate::tr!(
+                let r = if super::projects::kit_look() {
+                    crate::app::parts::kit::button(ui, text, false)
+                } else {
+                    super::projects::action_link(ui, text)
+                };
+                if r.on_hover_text(crate::tr!(
                         "Lance l'outil d'audit de chaque écosystème (cargo audit, npm audit) dans le dossier du projet. Il consulte les bases de failles connues (RustSec, registre npm) : la liste des dépendances peut leur être envoyée.",
                         "Runs each ecosystem's audit tool (cargo audit, npm audit) in the project's folder. It looks up the known vulnerability databases (RustSec, npm registry): the list of dependencies may be sent to them."
                     ))
@@ -379,6 +386,74 @@ pub(super) fn watch_card(
             "While Orchestra is open, checks the dependencies once a day. As soon as an important vulnerability (high or critical) not handled yet shows up, adds its « CVE watch » steps and starts a fix session by itself on a branch of its own (orchestra/auto-fix-…). Nothing reaches main without your merge."
         ));
     })
+}
+
+/// A row of the new interface: the level in a pill of its colour, the package, the sentence
+/// saying what the flaw is, and what to do (the fixed version) with the id opening the
+/// advisory. The same facts and link as `finding_row`.
+fn kit_finding_row(ui: &mut egui::Ui, f: &Finding, t: &Tone) {
+    use super::style::{palette, typo};
+    let color = severity_color(f.severity, t);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        // The level: a pill of its colour, as wide for every level.
+        let level = f.severity.label();
+        let g = ui.painter().layout_no_wrap(
+            level.to_string(),
+            typo::semibold(typo::CAPTION),
+            color,
+        );
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(g.size().x.max(64.0) + 16.0, 22.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(rect, 11.0, color.gamma_multiply(0.16));
+        ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, level));
+        let pkg = format!("{} {}", f.package, f.version).trim().to_string();
+        ui.add(
+            egui::Label::new(
+                RichText::new(pkg)
+                    .font(typo::semibold(typo::TEXT))
+                    .color(palette::TEXT),
+            )
+            .truncate(),
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if !f.title.is_empty() {
+            ui.label(
+                RichText::new(&f.title)
+                    .font(typo::text(13.0))
+                    .color(palette::TEXT_SECOND),
+            );
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if let Some(fix) = &f.fix {
+            ui.label(
+                RichText::new(crate::trf!("Passer à {fix}", "Move to {fix}"))
+                    .font(typo::medium(typo::CAPTION))
+                    .color(palette::DONE),
+            );
+        }
+        let id = ui.add(
+            egui::Label::new(
+                RichText::new(&f.id)
+                    .font(typo::text(typo::CAPTION))
+                    .color(palette::ACCENT_LIGHT),
+            )
+            .sense(egui::Sense::click()),
+        );
+        if let Some(u) = &f.url
+            && id.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(u).clicked()
+            && let Err(e) = crate::opener::open_url(u)
+        {
+            eprintln!("orchestra: {e}");
+        }
+    });
+    ui.add_space(10.0);
 }
 
 /// "● élevée  CVE-2024-1234  foo 1.2.0 — Out-of-bounds read", the id opening the advisory.
@@ -476,6 +551,38 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, "GHSA-x");
         assert!(untreated(&both, &fix_steps(&both)).is_empty());
+    }
+
+    /// The new interface's row: the level, the package, the sentence, the version to move to
+    /// and the advisory's id.
+    #[test]
+    fn the_new_row_says_level_package_sentence_and_action() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut f = finding("CVE-2024-1", Severity::Critical);
+        f.package = "foo".into();
+        f.version = "1.0".into();
+        f.title = "Lecture hors limites".into();
+        f.fix = Some("1.2.3".into());
+        let mut h = Harness::builder().with_size([500.0, 300.0]).build_ui_state(
+            move |ui, draw: &mut bool| {
+                if *draw {
+                    kit_finding_row(ui, &f, &tone(true));
+                }
+            },
+            false,
+        );
+        setup_fonts(&h.ctx);
+        h.run();
+        *h.state_mut() = true;
+        h.run();
+        h.get_by_label(Severity::Critical.label());
+        h.get_by_label("foo 1.0");
+        h.get_by_label("Lecture hors limites");
+        if !crate::i18n::en() {
+            h.get_by_label("Passer à 1.2.3");
+        }
+        h.get_by_label("CVE-2024-1");
     }
 
     #[test]

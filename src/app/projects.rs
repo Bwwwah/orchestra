@@ -385,6 +385,23 @@ thread_local! {
     /// Set while the project page draws its sections (`as_sections`): `card` then draws
     /// them without a frame, apart from each other by space alone.
     static SECTIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while a tab of the new interface draws the old cards (`as_kit_cards`): `card`
+    /// then takes the kit's frame and `card_title` its typefaces.
+    static KIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Draws `f` with every `card` in it as a card of the new interface (`kit::card_frame`,
+/// `typo::title`): its tabs keep the old cards' content and actions.
+pub(super) fn as_kit_cards<R>(f: impl FnOnce() -> R) -> R {
+    let before = KIT.with(|s| s.replace(true));
+    let r = f();
+    KIT.with(|s| s.set(before));
+    r
+}
+
+/// Whether the cards drawn now are those of the new interface (`as_kit_cards`).
+pub(super) fn kit_look() -> bool {
+    KIT.with(|s| s.get())
 }
 
 /// Draws `f` with every `card` in it as a bare section of the project page: no fill,
@@ -408,6 +425,16 @@ pub(super) fn card(
     extra: f32,
     add: impl FnOnce(&mut egui::Ui),
 ) -> f32 {
+    if kit_look() {
+        let r = super::parts::kit::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+            if extra > 0.5 {
+                ui.add_space(extra);
+            }
+        });
+        return r.response.rect.height() - extra.max(0.0);
+    }
     if SECTIONS.with(|s| s.get()) {
         // A section of the project page: its content alone, lined up with the page's text.
         let r = egui::Frame::new()
@@ -609,6 +636,28 @@ pub(super) fn smooth(
 
 /// "ÉTAPES        3 / 10" style header: small caps on the left, extra on the right.
 pub(super) fn card_title(ui: &mut egui::Ui, title: &str, extra: &str, t: &Tone) {
+    if kit_look() {
+        use super::style::{palette, typo};
+        ui.horizontal(|ui| {
+            let name = ui.label(
+                RichText::new(title)
+                    .font(typo::title(typo::CARD_TITLE))
+                    .color(palette::TEXT),
+            );
+            super::note_first_line(ui, name.rect.center().y);
+            if !extra.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(extra)
+                            .font(typo::text(typo::CAPTION))
+                            .color(palette::TEXT_FAINT),
+                    );
+                });
+            }
+        });
+        ui.add_space(10.0);
+        return;
+    }
     // A plain title: colour is kept for meaning (running, waiting, error), not decoration.
     ui.horizontal(|ui| {
         let name = ui.label(
@@ -1730,6 +1779,24 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ProjectTab::Steps if cx.new_ui => team_steps::steps_tab(ui, cx),
         ProjectTab::Steps => {
             columns(ui, cx, &[vec![Steps]], gap);
+        }
+        ProjectTab::Versions if cx.new_ui => {
+            let folder = cx.pr.folder.trim().to_string();
+            let prefer = cx.small_tasks.or(cx.live.first().map(|s| s.tool));
+            let title = cx.title.clone();
+            as_kit_cards(|| {
+                super::versions::versions_tab(ui, cx.vers, cx.page_id, &folder, &title, prefer, cx.t)
+            });
+        }
+        ProjectTab::Watch if cx.new_ui => {
+            as_kit_cards(|| draw_card(ui, cx, Watch, 0.0));
+        }
+        ProjectTab::Pages if cx.new_ui => pages::pages_grid(ui, cx),
+        ProjectTab::Review if cx.new_ui => outside_view::review_tab(ui, cx),
+        ProjectTab::Members if cx.new_ui => {
+            if super::members_ui::members_tab(ui, &cx.pr.members, &cx.team) {
+                cx.actions.push(Action::ManageMembers);
+            }
         }
         ProjectTab::Versions => {
             columns(ui, cx, &[vec![Versions]], gap);
@@ -4048,6 +4115,81 @@ mod new_step_field_tests {
         h.run();
         h.state_mut().draw = true;
         h
+    }
+
+    /// The new interface's page, open on `tab`.
+    fn new_tab_harness(tab: ProjectTab) -> Harness<'static, S> {
+        let mut h = harness(|ui, cx| {
+            project_panel(ui, cx);
+        });
+        h.state_mut().new_ui = true;
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("project-tab", "p1")), tab));
+        h
+    }
+
+    /// « Pages » in the new interface: a grid of cards, the last one adding a page.
+    #[test]
+    fn the_new_pages_tab_adds_a_page_from_its_grid() {
+        let mut h = new_tab_harness(ProjectTab::Pages);
+        h.run_steps(3);
+        h.get_by_label("Le README et le dossier docs/ du projet apparaîtront ici en pages.");
+        h.get_all_by_label("+ Nouvelle page").next().unwrap().click();
+        h.run_steps(2);
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::NewPage(Some(p)) if p == "p1")));
+    }
+
+    /// « Regard extérieur » in the new interface: a card per section of the review, the
+    /// suggestions as « À faire en premier », whose points « Transformer en étapes » adds as
+    /// steps, never twice.
+    #[test]
+    fn the_new_review_tab_turns_its_suggestions_into_steps() {
+        let mut h = new_tab_harness(ProjectTab::Review);
+        let s = h.state_mut();
+        s.pr.review = Some(crate::project::Review {
+            text: "### Avis\n- Solide\n\n### Projets similaires\n- rien de notable\n\n### Suggestions\n- Export : ajouter le CSV\n- **Tests** : couvrir l'import\n".into(),
+            by: "Claude Code".into(),
+            at: crate::model::now_ms(),
+        });
+        s.pr.add_step("Export : ajouter le CSV", "moi");
+        h.run_steps(4);
+        h.get_by_label("Avis");
+        h.get_by_label("Projets similaires");
+        h.get_by_label("À faire en premier");
+        h.get_by_label("Redemander un avis");
+        h.get_by_label("Transformer en étapes").click();
+        h.run_steps(3);
+        let titles: Vec<&str> = h.state().pr.steps.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Export : ajouter le CSV", "Tests : couvrir l'import"]);
+        // Every point is a step now: no button.
+        assert!(h.query_by_label("Transformer en étapes").is_none());
+    }
+
+    /// « Membres » in the new interface: the people with their role, the AIs with their
+    /// agent, in two cards.
+    #[test]
+    fn the_new_members_tab_lists_people_and_ais() {
+        let mut h = new_tab_harness(ProjectTab::Members);
+        h.state_mut().pr.members = vec![
+            crate::project::ProjectMember {
+                id: "a".into(),
+                name: "Ana".into(),
+                role: crate::team::Role::Admin,
+                ai: String::new(),
+            },
+            crate::project::ProjectMember {
+                id: "ia:Maison".into(),
+                name: "Maison".into(),
+                role: crate::team::Role::Member,
+                ai: "codex".into(),
+            },
+        ];
+        h.run_steps(4);
+        let people = h.get_by_label("Humains").rect();
+        let ais = h.get_by_label("IA de l'espace").rect();
+        assert!(people.max.x < ais.min.x, "{people:?} {ais:?}");
+        h.get_by_label("administrateur");
+        h.get_by_label("Codex");
+        assert!(h.query_by_label("Gérer les membres…").is_none());
     }
 
     fn as_kanban(h: &Harness<S>) {
