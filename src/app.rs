@@ -495,6 +495,7 @@ impl NotesApp {
                 // A made-up session followed on its own screen (new interface).
                 "follow" => app.demo_follow(),
                 "inbox" => app.view = View::Inbox,
+                "my-tasks" => app.view = View::Tasks,
                 "side" => app.side_open = true,
                 // The launch settings of the page open, else of the first project.
                 "launch" => {
@@ -2325,6 +2326,8 @@ impl eframe::App for NotesApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| self.projects_view(ui, &mut actions));
                 }
+                // The new screen paints its background under its own ScrollArea.
+                View::Tasks if self.ws.settings.new_ui => self.my_tasks_screen(ui, &mut actions),
                 View::Tasks => {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])

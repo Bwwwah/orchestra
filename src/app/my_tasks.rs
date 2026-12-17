@@ -6,6 +6,8 @@ use super::style::{BODY, TITLE};
 use super::*;
 use crate::project::{Step, StepStatus};
 
+mod screen;
+
 /// One project's share of the person's tasks.
 struct ProjectTasks<'a> {
     id: &'a str,

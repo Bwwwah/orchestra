@@ -331,7 +331,12 @@ fn step_row(ui: &mut egui::Ui, s: &Step, ro: bool) -> Option<Asked> {
 
 /// A box to tick, `BOX` wide: ticked, grey with a check; open, a grey outline, lighter
 /// under the pointer. `name` says what it ticks, to screen readers.
-fn check_box(ui: &mut egui::Ui, on: bool, enabled: bool, name: &str) -> egui::Response {
+pub(in crate::app) fn check_box(
+    ui: &mut egui::Ui,
+    on: bool,
+    enabled: bool,
+    name: &str,
+) -> egui::Response {
     let sense = if enabled {
         egui::Sense::click()
     } else {

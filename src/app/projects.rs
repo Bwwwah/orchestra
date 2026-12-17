@@ -59,6 +59,7 @@ use suggest::{ai_steps, more_tasks_menu};
 use summary::summary_card;
 pub(super) use tasks::{BOARD_MAX, as_board, select_task};
 use tasks::steps_card;
+pub(super) use team_steps::check_box;
 
 /// The live sessions sorted by project (the deepest project folder holding their `cwd`),
 /// recomputed only when the sessions or the projects' folders change.
@@ -1881,6 +1882,14 @@ pub(super) fn show_steps(ctx: &egui::Context, page_id: &str) {
         );
         d.insert_temp(steps_scroll_key(page_id), true);
     });
+}
+
+/// For a project about to be opened on step `step` (the new « Mes tâches »): its Steps tab,
+/// in its « Détails » list (the team cards have no details), the step chosen there.
+pub(super) fn show_step_details(ctx: &egui::Context, page_id: &str, step: &str) {
+    show_steps(ctx, page_id);
+    select_task(ctx, page_id, step);
+    team_steps::set_mode(ctx, page_id, team_steps::Mode::List);
 }
 
 /// Opens the « Ajouter une étape » field of this project's Steps card and brings it into view.
