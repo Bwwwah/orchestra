@@ -21,11 +21,11 @@ pub const GREEN: Color32 = Color32::from_rgb(68, 131, 97);
 pub const ORANGE: Color32 = Color32::from_rgb(217, 115, 13);
 /// Errors, dangers, destructive actions.
 pub const RED: Color32 = Color32::from_rgb(224, 62, 62);
-/// AI-made content (state of play, suggestions).
 /// Height of the head's pills (branch, status): fixed, so they line up whatever the
 /// platform's fonts (Segoe UI's lines are taller than SF's or the monospace font's).
 pub const PILL_H: f32 = 24.0;
 
+/// AI-made content (state of play, suggestions).
 pub const PURPLE: Color32 = Color32::from_rgb(144, 101, 176);
 /// Claude's own colour (its sessions, its tile).
 pub const CORAL: Color32 = Color32::from_rgb(204, 120, 92);
@@ -40,6 +40,45 @@ pub const SMALL: f32 = 12.5;
 
 /// Height of a regular button.
 pub const BUTTON_H: f32 = 30.0;
+
+/// The colours of the new interface (`Settings::new_ui`), dark only. Its screens take
+/// every colour from here; the constants above stay for the old interface until it goes.
+#[allow(dead_code)] // the redesign's screens use them as they land
+pub mod palette {
+    use eframe::egui::Color32;
+
+    /// Behind everything.
+    pub const BG: Color32 = Color32::from_rgb(0x0F, 0x10, 0x12);
+    /// A card, a panel, a field.
+    pub const CARD: Color32 = Color32::from_rgb(0x17, 0x18, 0x1C);
+    /// A card under the pointer.
+    pub const CARD_HOVER: Color32 = Color32::from_rgb(0x1A, 0x1B, 0x20);
+    /// Card borders and separators.
+    pub const BORDER: Color32 = Color32::from_rgb(0x26, 0x27, 0x2D);
+
+    /// Titles and body text.
+    pub const TEXT: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xEF);
+    /// Secondary text: descriptions, labels.
+    pub const TEXT_SECOND: Color32 = Color32::from_rgb(0xA1, 0xA1, 0xAA);
+    /// Faint text: dates, hints, captions.
+    pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x93);
+
+    /// The accent: main action, selection, counters, AI content.
+    pub const ACCENT: Color32 = Color32::from_rgb(0x8B, 0x7C, 0xF6);
+    /// The accent as text or an icon on a dark fill.
+    pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0xB4, 0xA9, 0xFF);
+
+    /// The four teams, in the order of their flow.
+    pub const TEAM_DESIGN: Color32 = Color32::from_rgb(0xF4, 0x72, 0xB6);
+    pub const TEAM_DEV: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
+    pub const TEAM_TESTS: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
+    pub const TEAM_SECURITY: Color32 = Color32::from_rgb(0xF5, 0xA5, 0x24);
+
+    /// A step's state: finished, blocked, sent back (by the Security team's veto).
+    pub const DONE: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
+    pub const BLOCKED: Color32 = Color32::from_rgb(0xF5, 0xA5, 0x24);
+    pub const SENT_BACK: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -148,5 +187,40 @@ pub fn button_min(ui: &mut egui::Ui, kind: Kind, text: &str, min_width: f32) -> 
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         resp
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::palette::*;
+    use eframe::egui::Color32;
+
+    fn hex(c: Color32) -> String {
+        format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+    }
+
+    #[test]
+    fn the_palette_matches_the_mockup() {
+        let want = [
+            (BG, "#0F1012"),
+            (CARD, "#17181C"),
+            (CARD_HOVER, "#1A1B20"),
+            (BORDER, "#26272D"),
+            (TEXT, "#ECECEF"),
+            (TEXT_SECOND, "#A1A1AA"),
+            (TEXT_FAINT, "#8A8A93"),
+            (ACCENT, "#8B7CF6"),
+            (ACCENT_LIGHT, "#B4A9FF"),
+            (TEAM_DESIGN, "#F472B6"),
+            (TEAM_DEV, "#60A5FA"),
+            (TEAM_TESTS, "#4ADE80"),
+            (TEAM_SECURITY, "#F5A524"),
+            (DONE, "#4ADE80"),
+            (BLOCKED, "#F5A524"),
+            (SENT_BACK, "#F87171"),
+        ];
+        for (c, h) in want {
+            assert_eq!(hex(c), h);
+        }
     }
 }
