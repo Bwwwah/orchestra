@@ -134,6 +134,8 @@ pub mod palette {
     pub const CARD_HOVER: Color32 = Color32::from_rgb(0x1A, 0x1B, 0x20);
     /// Card borders and separators.
     pub const BORDER: Color32 = Color32::from_rgb(0x26, 0x27, 0x2D);
+    /// Raised over a card: a person's chip, the chosen part of a segmented group.
+    pub const RAISED: Color32 = Color32::from_rgb(0x2A, 0x2B, 0x31);
 
     /// Titles and body text.
     pub const TEXT: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xEF);
@@ -285,6 +287,7 @@ mod palette_tests {
             (CARD, "#17181C"),
             (CARD_HOVER, "#1A1B20"),
             (BORDER, "#26272D"),
+            (RAISED, "#2A2B31"),
             (TEXT, "#ECECEF"),
             (TEXT_SECOND, "#A1A1AA"),
             (TEXT_FAINT, "#8A8A93"),

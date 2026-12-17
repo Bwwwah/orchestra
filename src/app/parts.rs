@@ -499,6 +499,298 @@ pub(super) fn ball(ctx: &egui::Context, page: egui::Rect, b: &Ball) -> Option<eg
     Some(area.inner)
 }
 
+/// The building blocks of the new interface (`Settings::new_ui`): a card, a state's dot, a
+/// counter's badge and a member's chip. Colours and typefaces come from `style::palette` and
+/// `style::typo`, never from the old interface's constants.
+#[allow(dead_code)] // the redesign's screens use them as they land
+pub(super) mod kit {
+    use crate::app::style::{palette, typo};
+    use eframe::egui::{self, Color32, InnerResponse, Response, Sense, Ui};
+
+    /// A card's corners, and the room between its border and what it holds.
+    pub const CARD_ROUND: f32 = 14.0;
+    pub const CARD_PAD: i8 = 16;
+
+    /// A card's frame: dark fill, a 1 px border, 14 px corners.
+    pub fn card_frame() -> egui::Frame {
+        egui::Frame::new()
+            .fill(palette::CARD)
+            .stroke(egui::Stroke::new(1.0, palette::BORDER))
+            .corner_radius(CARD_ROUND)
+            .inner_margin(egui::Margin::same(CARD_PAD))
+    }
+
+    /// `add` drawn in a card as wide as the room.
+    pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+    }
+
+    /// A card that opens something: the whole of it is one button named `name`, lighter under
+    /// the pointer, while the buttons inside it keep their own clicks. `name` also tells it
+    /// apart from the other cards of the same `ui`.
+    pub fn card_button<R>(
+        ui: &mut Ui,
+        name: &str,
+        add: impl FnOnce(&mut Ui) -> R,
+    ) -> InnerResponse<R> {
+        // The scope's sense sits under the widgets it holds: they get their clicks first.
+        let r = ui.scope_builder(
+            egui::UiBuilder::new().id_salt(name).sense(Sense::click()),
+            |ui| {
+                let mut frame = card_frame();
+                if ui.response().contains_pointer() {
+                    frame.fill = palette::CARD_HOVER;
+                }
+                frame
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        add(ui)
+                    })
+                    .inner
+            },
+        );
+        r.response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        let response = r.response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        InnerResponse::new(r.inner, response)
+    }
+
+    /// A state's dot.
+    pub const DOT: f32 = 8.0;
+
+    /// An 8 px dot of a state's colour; `says` gives the state in words, on hover and to
+    /// screen readers, since a colour alone says nothing to some.
+    pub fn status_dot(ui: &mut Ui, color: Color32, says: &str) -> Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(DOT), Sense::hover());
+        ui.painter().circle_filled(rect.center(), DOT / 2.0, color);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, says));
+        resp.on_hover_text(says)
+    }
+
+    /// A badge's height: as wide at least, so one digit makes a round.
+    pub const BADGE_H: f32 = 18.0;
+
+    /// What a badge shows: past 99, « 99+ ».
+    fn badge_text(n: usize) -> String {
+        if n > 99 { "99+".into() } else { n.to_string() }
+    }
+
+    /// A violet pill with a count, « 3 », white; `says` is what it counts, for screen
+    /// readers (« 3 choses t'attendent »).
+    pub fn count_badge(ui: &mut Ui, n: usize, says: &str) -> Response {
+        let g = ui
+            .painter()
+            .layout_no_wrap(badge_text(n), typo::semibold(11.0), Color32::WHITE);
+        let w = (g.size().x + 10.0).max(BADGE_H);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, BADGE_H), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, BADGE_H / 2.0, palette::ACCENT);
+        p.galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, says));
+        resp
+    }
+
+    /// Someone on a project or a team: a person, or an AI with its colour.
+    pub struct Member<'a> {
+        pub name: &'a str,
+        /// The AI's colour; None for a person.
+        pub ai: Option<Color32>,
+    }
+
+    /// « DB » for « Damien Brocard », « C » for « Claude », « ? » for no name.
+    fn initials(name: &str) -> String {
+        let s: String = name
+            .split_whitespace()
+            .filter_map(|w| w.chars().next())
+            .take(2)
+            .flat_map(char::to_uppercase)
+            .collect();
+        if s.is_empty() { "?".into() } else { s }
+    }
+
+    /// A member's initials, `size` wide: round and grey for a person, a rounded square of
+    /// its colour for an AI. Its name shows on hover.
+    pub fn member_chip(ui: &mut Ui, m: &Member, size: f32) -> Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::hover());
+        let p = ui.painter();
+        let ink = match m.ai {
+            Some(color) => {
+                p.rect_filled(rect, size * 0.28, color);
+                palette::BG
+            }
+            None => {
+                p.circle_filled(rect.center(), size / 2.0, palette::RAISED);
+                palette::TEXT
+            }
+        };
+        let g = p.layout_no_wrap(initials(m.name), typo::semibold(size * 0.42), ink);
+        p.galley(rect.center() - g.size() / 2.0, g, ink);
+        let said = match m.ai {
+            Some(_) => crate::trf!("{} (IA)", "{} (AI)", m.name),
+            None => m.name.to_string(),
+        };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &said));
+        resp.on_hover_text(said)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        /// A harness whose first frame only loads the app's fonts (the redesign's are named
+        /// families, unknown to a bare egui).
+        fn harness<S: 'static>(
+            state: S,
+            draw: impl Fn(&mut Ui, &mut S) + 'static,
+        ) -> Harness<'static, (bool, S)> {
+            let mut h = Harness::builder().with_size([400.0, 300.0]).build_ui_state(
+                move |ui, (ready, s): &mut (bool, S)| {
+                    if !*ready {
+                        crate::app::setup_fonts(ui.ctx());
+                        *ready = true;
+                        return;
+                    }
+                    draw(ui, s);
+                },
+                (false, state),
+            );
+            h.run();
+            h
+        }
+
+        #[test]
+        fn initials_take_the_first_letters_of_two_words() {
+            assert_eq!(initials("Damien Brocard"), "DB");
+            assert_eq!(initials("claude"), "C");
+            assert_eq!(initials("élodie de la Tour"), "ÉD");
+            assert_eq!(initials("  "), "?");
+        }
+
+        #[test]
+        fn a_badge_stops_at_99() {
+            assert_eq!(badge_text(7), "7");
+            assert_eq!(badge_text(99), "99");
+            assert_eq!(badge_text(100), "99+");
+        }
+
+        /// A click on the card opens it; a click on a button inside it goes to the button
+        /// only.
+        #[test]
+        fn a_card_button_leaves_its_buttons_their_clicks() {
+            let mut h = harness((0, 0), |ui, (card, inner): &mut (usize, usize)| {
+                let r = card_button(ui, "Projet Orchestra", |ui| {
+                    ui.label("Objectif");
+                    crate::app::style::secondary(ui, "Dedans").clicked()
+                });
+                if r.inner {
+                    *inner += 1;
+                }
+                if r.response.clicked() {
+                    *card += 1;
+                }
+            });
+            h.get_by_label("Dedans").click();
+            h.run();
+            assert_eq!(h.state().1, (0, 1));
+            h.get_by_label("Projet Orchestra").click();
+            h.run();
+            assert_eq!(h.state().1, (1, 1));
+        }
+
+        /// A card is as wide as the room, with its border and corners; its content sits
+        /// inside the padding.
+        #[test]
+        fn a_card_takes_the_width_and_pads_its_content() {
+            let mut h = harness(egui::Rect::NOTHING, |ui, inner: &mut egui::Rect| {
+                let r = card(ui, |ui| ui.label("Dedans").rect);
+                *inner = r.inner;
+            });
+            h.run();
+            let inner = h.state().1;
+            let shapes: Vec<_> = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
+            let frame = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Rect(r) if r.fill == palette::CARD => Some(r.clone()),
+                    _ => None,
+                })
+                .expect("the card's fill");
+            assert_eq!(frame.stroke.color, palette::BORDER);
+            assert_eq!(frame.corner_radius, egui::CornerRadius::same(14));
+            assert!(frame.rect.width() > 380.0, "{:?}", frame.rect);
+            assert!(
+                inner.left() - frame.rect.left() >= f32::from(CARD_PAD),
+                "{inner:?}"
+            );
+        }
+
+        /// A person is a grey round, an AI a rounded square of its colour; both say who
+        /// they are.
+        #[test]
+        fn a_member_chip_tells_a_person_from_an_ai() {
+            let coral = Color32::from_rgb(204, 120, 92);
+            let mut h = harness((), move |ui, _: &mut ()| {
+                ui.horizontal(|ui| {
+                    member_chip(
+                        ui,
+                        &Member {
+                            name: "Damien Brocard",
+                            ai: None,
+                        },
+                        24.0,
+                    );
+                    member_chip(
+                        ui,
+                        &Member {
+                            name: "Claude",
+                            ai: Some(coral),
+                        },
+                        24.0,
+                    );
+                    status_dot(ui, palette::BLOCKED, "Bloquée");
+                    count_badge(ui, 3, "3 choses t'attendent");
+                });
+            });
+            h.run();
+            assert_eq!(
+                h.get_by_label("Damien Brocard").rect().size(),
+                egui::vec2(24.0, 24.0)
+            );
+            h.get_by_label("Claude (IA)");
+            assert_eq!(
+                h.get_by_label("Bloquée").rect().size(),
+                egui::Vec2::splat(DOT)
+            );
+            let badge = h.get_by_label("3 choses t'attendent").rect();
+            assert_eq!(
+                badge.size(),
+                egui::Vec2::splat(BADGE_H),
+                "one digit: a round"
+            );
+            let shapes: Vec<_> = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
+            let round = |c: Color32| {
+                shapes
+                    .iter()
+                    .any(|s| matches!(s, egui::Shape::Circle(k) if k.fill == c))
+            };
+            let square = |c: Color32| {
+                shapes
+                    .iter()
+                    .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == c))
+            };
+            assert!(round(palette::RAISED) && !square(palette::RAISED));
+            assert!(square(coral) && !round(coral));
+            assert!(round(palette::BLOCKED));
+            assert!(square(palette::ACCENT));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
