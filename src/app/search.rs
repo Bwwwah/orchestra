@@ -283,16 +283,9 @@ impl NotesApp {
         }
     }
 
-    /// Sends `query` to the AI, from the open project's folder (else home); the answer
-    /// arrives in `search_ask`.
-    pub(super) fn start_ask(
-        &mut self,
-        ctx: &egui::Context,
-        query: String,
-        ai_name: Option<&str>,
-    ) {
-        let folder = self
-            .current
+    /// Where a quick question is asked from: the open project's folder, else home.
+    pub(super) fn ask_folder(&self) -> String {
+        self.current
             .as_ref()
             .and_then(|c| self.ws.project_of(c))
             .and_then(|p| p.project.as_ref())
@@ -302,12 +295,19 @@ impl NotesApp {
                 dirs::home_dir()
                     .map(|h| h.display().to_string())
                     .unwrap_or_default()
-            });
-        let prefer = if ai_name == Some("Codex") {
-            Some(crate::sessions::Tool::Codex)
-        } else {
-            Some(crate::sessions::Tool::ClaudeCode)
-        };
+            })
+    }
+
+    /// Sends `query` to the AI, from the open project's folder (else home); the answer
+    /// arrives in `search_ask`.
+    pub(super) fn start_ask(
+        &mut self,
+        ctx: &egui::Context,
+        query: String,
+        ai_name: Option<&str>,
+    ) {
+        let folder = self.ask_folder();
+        let prefer = ask_tool(ai_name);
         self.search_ask.question = query.clone();
         self.search_ask.folder = folder.clone();
         self.search_ask.running = true;
@@ -325,6 +325,15 @@ impl NotesApp {
             *slot.lock_or_recover() = Some(r);
             c.request_repaint();
         });
+    }
+}
+
+/// The tool a quick question goes to, from `ask_ai_name`.
+pub(super) fn ask_tool(ai_name: Option<&str>) -> Option<crate::sessions::Tool> {
+    if ai_name == Some("Codex") {
+        Some(crate::sessions::Tool::Codex)
+    } else {
+        Some(crate::sessions::Tool::ClaudeCode)
     }
 }
 

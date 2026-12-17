@@ -108,6 +108,8 @@ pub struct NotesApp {
     search_focus: bool,
     search_ask: search::Ask,
     search_sel: usize,
+    /// The AI bubble of the new interface (see ai_bubble.rs).
+    bubble: ai_bubble::Bubble,
     /// Popups on screen (see notices.rs); the messages themselves go to the inbox.
     toasts: Vec<notices::Toast>,
     /// The tutorial in progress (see tutorial.rs).
@@ -314,6 +316,7 @@ impl NotesApp {
             search_query: String::new(),
             search_focus: false,
             search_ask: Default::default(),
+            bubble: Default::default(),
             search_sel: 0,
             toasts: vec![],
             tour: None,
@@ -2304,7 +2307,11 @@ impl eframe::App for NotesApp {
                         .show(ui, |ui| self.inbox_view(ui, &mut actions));
                 }
             });
-        let fab = self.ai_button(&ctx, page_room);
+        let fab = if self.ws.settings.new_ui {
+            self.ai_bubble(&ctx, page_room)
+        } else {
+            self.ai_button(&ctx, page_room)
+        };
         for m in std::mem::take(&mut self.said) {
             self.notice(m);
         }
@@ -3116,6 +3123,7 @@ pub(crate) use crate::LockOrRecover;
 // -------------------------------------------------------------------- databases
 
 mod accounts_ui;
+mod ai_bubble;
 mod ai_fill;
 mod ai_ui;
 mod blocks;

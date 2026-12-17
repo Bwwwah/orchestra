@@ -436,8 +436,8 @@ pub(super) fn session_line(
 const BALL: f32 = 46.0;
 const BALL_GAP: f32 = 22.0;
 /// What a page leaves empty under its last line, so that the ball never hides it once the
-/// page is scrolled to its end.
-pub(super) const BALL_ROOM: f32 = BALL + BALL_GAP + 14.0;
+/// page is scrolled to its end: the new interface's bubble, the larger, counts.
+pub(super) const BALL_ROOM: f32 = super::ai_bubble::SIZE + BALL_GAP + 14.0;
 
 /// What the floating ball says.
 pub(super) struct Ball<'a> {
