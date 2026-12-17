@@ -26,6 +26,8 @@ pub(super) fn nav_width(folded: bool) -> f32 {
 }
 /// A row: an entry, the search field.
 pub(super) const ROW_H: f32 = 34.0;
+/// A team's row, a little lower than a screen's.
+const TEAM_ROW_H: f32 = 30.0;
 /// Room on each side of the column.
 const PAD: i8 = 12;
 /// The same, folded: the rows are 44 px wide, in a 64 px column.
@@ -115,6 +117,57 @@ pub(super) struct Row {
     pub off: Option<&'static str>,
 }
 
+/// A team of the space, under the screens.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct NavTeam {
+    /// What the dashboard is filtered on.
+    pub id: String,
+    pub name: String,
+    pub color: Color32,
+    /// Who works in it, humans and AIs, the first one first.
+    pub who: Vec<String>,
+}
+
+/// The space's teams until the space keeps its own: the four of every new space, nobody in
+/// them yet.
+pub(super) fn default_teams() -> Vec<NavTeam> {
+    [
+        (
+            "design",
+            crate::tr!("Design", "Design"),
+            palette::TEAM_DESIGN,
+        ),
+        (
+            "dev",
+            crate::tr!("Développement", "Development"),
+            palette::TEAM_DEV,
+        ),
+        ("tests", crate::tr!("Tests", "Tests"), palette::TEAM_TESTS),
+        (
+            "security",
+            crate::tr!("Sécurité", "Security"),
+            palette::TEAM_SECURITY,
+        ),
+    ]
+    .into_iter()
+    .map(|(id, name, color)| NavTeam {
+        id: id.into(),
+        name: name.into(),
+        color,
+        who: Vec::new(),
+    })
+    .collect()
+}
+
+/// « Claude », « Claude +1 »: the first one who works in the team, then how many more.
+pub(super) fn who_line(who: &[String]) -> String {
+    match who {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, rest @ ..] => format!("{first} +{}", rest.len()),
+    }
+}
+
 /// What the column shows.
 #[derive(Clone, Debug, Default)]
 pub(super) struct NavState {
@@ -135,6 +188,10 @@ pub(super) struct NavState {
     pub role: String,
     /// Only the icons, a violet dot in place of the counters.
     pub folded: bool,
+    /// Under the screens, unfolded only.
+    pub teams: Vec<NavTeam>,
+    /// The team the dashboard shown is filtered on.
+    pub team_on: Option<String>,
 }
 
 /// What the person chose in the column.
@@ -147,6 +204,8 @@ pub(super) enum NavPick {
     Profile,
     /// The button at the top: fold the column or unfold it.
     Fold,
+    /// The dashboard filtered on this team, by its index in `NavState::teams`.
+    Team(usize),
 }
 
 /// « Privé · 1 membre », « Partagé · 4 membres ».
@@ -222,10 +281,7 @@ fn nav_row(
     };
     icons::paint(
         &p,
-        egui::Rect::from_center_size(
-            egui::pos2(icon_x, rect.center().y),
-            egui::Vec2::splat(18.0),
-        ),
+        egui::Rect::from_center_size(egui::pos2(icon_x, rect.center().y), egui::Vec2::splat(18.0)),
         icon,
         icon_ink,
     );
@@ -242,7 +298,9 @@ fn nav_row(
         });
         return match off {
             Some(why) => resp.on_hover_text(why),
-            None => resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand),
+            None => resp
+                .on_hover_text(name)
+                .on_hover_cursor(egui::CursorIcon::PointingHand),
         };
     }
     let right = rect.right_center() - egui::vec2(10.0, 0.0);
@@ -279,6 +337,60 @@ fn nav_row(
         Some(why) => resp.on_hover_text(why),
         None => resp.on_hover_cursor(egui::CursorIcon::PointingHand),
     }
+}
+
+/// A team's row: its colour dot, its name, who works in it on the right.
+fn team_row(ui: &mut egui::Ui, t: &NavTeam, selected: bool) -> egui::Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, TEAM_ROW_H), egui::Sense::click());
+    let p = ui.painter().with_clip_rect(rect);
+    if selected {
+        p.rect_filled(rect, ROUND, palette::RAISED);
+    } else if resp.hovered() {
+        p.rect_filled(rect, ROUND, palette::CARD_HOVER);
+    }
+    p.circle_filled(
+        egui::pos2(rect.left() + 20.0, rect.center().y),
+        4.0,
+        t.color,
+    );
+    let who = who_line(&t.who);
+    let right = rect.right() - 10.0;
+    let mut room = right;
+    if !who.is_empty() {
+        let g = p.layout_no_wrap(who.clone(), typo::text(12.0), palette::TEXT_FAINT);
+        room -= g.size().x + 8.0;
+        p.galley(
+            egui::pos2(right - g.size().x, rect.center().y - g.size().y / 2.0),
+            g,
+            palette::TEXT_FAINT,
+        );
+    }
+    let left = rect.left() + 40.0;
+    let ink = if selected {
+        palette::TEXT
+    } else {
+        palette::TEXT_SECOND
+    };
+    let g = p.layout(t.name.clone(), typo::medium(13.0), ink, f32::INFINITY);
+    p.with_clip_rect(egui::Rect::from_x_y_ranges(
+        left..=room.max(left),
+        rect.y_range(),
+    ))
+    .galley(egui::pos2(left, rect.center().y - g.size().y / 2.0), g, ink);
+    let name = if who.is_empty() {
+        t.name.clone()
+    } else {
+        format!("{}, {who}", t.name)
+    };
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
+    let hover = crate::trf!(
+        "Tableau de bord de l'équipe {}",
+        "The {} team's dashboard",
+        t.name
+    );
+    resp.on_hover_text(hover)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The search field: its icon, « Rechercher », the shortcut on the right.
@@ -381,7 +493,11 @@ fn profile(ui: &mut egui::Ui, me: &str, role: &str, folded: bool) -> egui::Respo
     }
     let chip = egui::Rect::from_center_size(
         egui::pos2(
-            if folded { rect.center().x } else { rect.left() + 20.0 },
+            if folded {
+                rect.center().x
+            } else {
+                rect.left() + 20.0
+            },
             rect.center().y,
         ),
         egui::Vec2::splat(28.0),
@@ -530,9 +646,10 @@ pub(super) fn nav(
         };
         if !folded {
             // The name keeps clear of the button.
-            let p = ui
-                .painter()
-                .with_clip_rect(egui::Rect::from_min_max(head.min, egui::pos2(fold.left() - 4.0, head.max.y)));
+            let p = ui.painter().with_clip_rect(egui::Rect::from_min_max(
+                head.min,
+                egui::pos2(fold.left() - 4.0, head.max.y),
+            ));
             p.text(
                 head.left_top() + egui::vec2(2.0, 2.0),
                 egui::Align2::LEFT_TOP,
@@ -577,6 +694,26 @@ pub(super) fn nav(
                     .clicked()
                     {
                         pick = Some(NavPick::Go(e));
+                    }
+                }
+                // The teams need their names: they wait for the column to unfold.
+                if !folded && !s.teams.is_empty() {
+                    ui.add_space(16.0);
+                    let (title, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 20.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().text(
+                        title.left_center() + egui::vec2(10.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        crate::tr!("ÉQUIPES", "TEAMS"),
+                        typo::semibold(11.0),
+                        palette::TEXT_FAINT,
+                    );
+                    for (i, t) in s.teams.iter().enumerate() {
+                        if team_row(ui, t, s.team_on.as_deref() == Some(t.id.as_str())).clicked() {
+                            pick = Some(NavPick::Team(i));
+                        }
                     }
                 }
             });
@@ -719,11 +856,19 @@ impl NotesApp {
                 .current
                 .as_deref()
                 .is_some_and(|id| self.ws.project_of(id).is_some());
+        // The dashboard filtered on a team lights the team's row, not « Tableau de bord ».
+        let current = self.nav_current();
+        let team_on = self
+            .dashboard_team
+            .clone()
+            .filter(|_| current == Some(Entry::Dashboard));
         NavState {
             space: self.listed_name(&space),
             shared,
             members: people.len().max(1),
-            current: self.nav_current(),
+            current: if team_on.is_some() { None } else { current },
+            teams: default_teams(),
+            team_on,
             folded: self.nav_folded(),
             rows,
             discussion: in_project.then_some(0),
@@ -770,7 +915,10 @@ impl NotesApp {
         );
         match resp.inner {
             Some(NavPick::Go(e)) => match e {
-                Entry::Dashboard => self.view = View::Home,
+                Entry::Dashboard => {
+                    self.view = View::Home;
+                    self.dashboard_team = None;
+                }
                 Entry::Projects => self.view = View::Projects,
                 Entry::Tasks => self.view = View::Tasks,
                 Entry::Sessions => self.view = View::Orchestra,
@@ -795,6 +943,12 @@ impl NotesApp {
                 let auto = !self.ws.settings.nav_keep_unfolded && self.nav_second_level();
                 self.nav_fold_by_hand = Some((auto, !state.folded));
             }
+            Some(NavPick::Team(i)) => {
+                if let Some(t) = state.teams.get(i) {
+                    self.view = View::Home;
+                    self.dashboard_team = Some(t.id.clone());
+                }
+            }
             None => {}
         }
     }
@@ -804,7 +958,7 @@ impl NotesApp {
 mod tests {
     use super::*;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     fn state() -> NavState {
         let mut rows = vec![Row::default(); Entry::ALL.len()];
@@ -1012,7 +1166,10 @@ mod tests {
         assert!(!folded_by(false, Some((true, false))));
         // Folded by hand on a first level screen.
         assert!(folded_by(false, Some((false, true))));
-        assert!(folded_by(true, Some((false, true))), "the second level folds anyway");
+        assert!(
+            folded_by(true, Some((false, true))),
+            "the second level folds anyway"
+        );
     }
 
     #[test]
@@ -1034,6 +1191,76 @@ mod tests {
         // Unfolded, the button leaves the name its room.
         let btn = h.get_by_label("Replier la colonne").rect();
         assert!(btn.right() <= NAV_WIDTH - PAD as f32 + 0.5);
+    }
+
+    #[test]
+    fn who_works_in_a_team_is_the_first_one_then_how_many_more() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(who_line(&[]), "");
+        assert_eq!(who_line(&names(&["Claude"])), "Claude");
+        assert_eq!(who_line(&names(&["Claude", "Camille"])), "Claude +1");
+        assert_eq!(
+            who_line(&names(&["Claude", "Codex", "Camille"])),
+            "Claude +2"
+        );
+        let teams = default_teams();
+        let ids: Vec<_> = teams.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["design", "dev", "tests", "security"]);
+    }
+
+    fn with_teams() -> NavState {
+        let mut teams = default_teams();
+        teams[0].who = vec!["Claude".into()];
+        teams[1].who = vec!["Claude".into(), "Camille Martin".into()];
+        NavState { teams, ..state() }
+    }
+
+    #[test]
+    fn the_teams_come_under_the_screens_and_open_the_dashboard() {
+        let mut h = harness(with_teams(), 900.0);
+        let skills = h.get_by_label("Skills").rect();
+        let design = h.get_by_label("Design, Claude").rect();
+        let dev = h.get_by_label("Développement, Claude +1").rect();
+        let tests = h.get_by_label("Tests").rect();
+        let security = h.get_by_label("Sécurité").rect();
+        assert!(design.top() > skills.bottom() + 16.0, "a title in between");
+        assert!(dev.top() > design.top() && tests.top() > dev.top());
+        assert!(security.top() > tests.top());
+        assert_eq!(dev.height(), TEAM_ROW_H);
+        // Each one in its colour.
+        let shapes: Vec<_> = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
+        for t in default_teams() {
+            assert!(
+                shapes
+                    .iter()
+                    .any(|s| matches!(s, egui::Shape::Circle(c) if c.fill == t.color)),
+                "{}",
+                t.name
+            );
+        }
+        h.get_by_label("Développement, Claude +1").click();
+        h.run();
+        assert_eq!(h.state().2, Some(NavPick::Team(1)));
+    }
+
+    #[test]
+    fn the_team_shown_is_lit_and_folded_the_teams_go() {
+        let mut s = with_teams();
+        s.current = None;
+        s.team_on = Some("tests".into());
+        let h = harness(s, 900.0);
+        // egui says « selected » to a screen reader as « toggled ».
+        let lit = |label: &str| {
+            h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        };
+        assert!(lit("Tests"));
+        assert!(!lit("Design, Claude"));
+        assert!(!lit("Tableau de bord"));
+        let mut s = with_teams();
+        s.folded = true;
+        let h = folded_harness(s, 900.0);
+        assert!(h.query_by_label("Design, Claude").is_none());
+        assert!(h.query_by_label("Tests").is_none());
     }
 
     #[test]

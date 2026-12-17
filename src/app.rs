@@ -227,6 +227,8 @@ pub struct NotesApp {
     /// (what the screen asked for then, what the person chose). Forgotten when the screen asks
     /// for something else, so each screen starts from its own level.
     nav_fold_by_hand: Option<(bool, bool)>,
+    /// The team the dashboard is filtered on, chosen in the navigation column's « Équipes ».
+    dashboard_team: Option<String>,
     chat_draft: String,
     ai_draft: String,
     /// The reply being typed under a project's conversation with the AI.
@@ -387,6 +389,7 @@ impl NotesApp {
             side_open: false,
             side_tab: 0,
             nav_fold_by_hand: None,
+            dashboard_team: None,
             chat_draft: String::new(),
             ai_draft: String::new(),
             thread_draft: String::new(),
