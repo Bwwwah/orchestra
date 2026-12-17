@@ -937,7 +937,10 @@ impl NotesApp {
                     if kind == crate::assignments::KIND {
                         projects::show_steps(ctx, &project);
                     }
-                    // A question is answered in the inbox.
+                    // A question is answered in the inbox, where it opens.
+                    if kind == "question" {
+                        orch_ui::show_message(ctx, &id);
+                    }
                     match page.filter(|p| !p.is_empty()) {
                         Some(p) if kind != "question" => actions.push(Action::Open(p)),
                         _ if kind != "question" && !project.is_empty() => {

@@ -3,6 +3,9 @@
 
 use super::*;
 
+mod screen;
+pub(in crate::app) use screen::show_message;
+
 impl NotesApp {
     /// `save_answer` for the inbox message `id` (nothing if it is gone meanwhile).
     pub(in crate::app) fn save_answer_to(&mut self, id: &str, text: String) {

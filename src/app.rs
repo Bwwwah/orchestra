@@ -2341,6 +2341,8 @@ impl eframe::App for NotesApp {
                         .id_salt("orchestra")
                         .show(ui, |ui| self.orchestra_view(ui, &mut actions));
                 }
+                // The new inbox's list and message scroll on their own.
+                View::Inbox if self.ws.settings.new_ui => self.inbox_screen(ui, &mut actions),
                 View::Inbox => {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
