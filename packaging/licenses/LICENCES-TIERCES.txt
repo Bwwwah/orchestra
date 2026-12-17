@@ -22,3 +22,15 @@ Orchestra l'utilise seulement dans ses sessions autonomes, pour raccourcir la so
 commandes lancées par l'IA.
 Orchestra uses it only in its autonomous sessions, to shorten the output of the commands
 run by the AI.
+
+Polices embarquées dans le programme / Fonts embedded in the program
+---------------------------------------------------------------------
+Space Grotesk (titres), Inter (texte), JetBrains Mono (code et terminal).
+Space Grotesk (titles), Inter (text), JetBrains Mono (code and terminal).
+
+Space Grotesk : Copyright 2020 The Space Grotesk Project Authors (github.com/floriankarsten/space-grotesk)
+Inter         : Copyright 2020 The Inter Project Authors (github.com/rsms/inter)
+JetBrains Mono: Copyright 2020 The JetBrains Mono Project Authors (github.com/JetBrains/JetBrainsMono)
+Licence / Licence : SIL Open Font License 1.1 (texte complet : OFL-SpaceGrotesk.txt, OFL-Inter.txt,
+OFL-JetBrainsMono.txt, à côté de ce fichier / next to this file, and in assets/fonts).
+Polices non modifiées, embarquées telles quelles. / Fonts unmodified, embedded as they are.

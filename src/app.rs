@@ -3563,6 +3563,13 @@ pub fn setup_fonts(ctx: &egui::Context) {
             list.push("symbols".into());
         }
     }
+    // The new interface's embedded typefaces, with the same fallbacks (system font, symbols).
+    let fallback = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    style::typo::install(&mut fonts, &fallback);
     fonts
         .families
         .insert(egui::FontFamily::Name(SEMIBOLD.into()), semibold_family);
