@@ -492,6 +492,8 @@ impl NotesApp {
                 "messaging" => app.settings_tab = Some(SettingsTab::Messaging),
                 "projects" => app.view = View::Projects,
                 "orchestra" => app.view = View::Orchestra,
+                // A made-up session followed on its own screen (new interface).
+                "follow" => app.demo_follow(),
                 "inbox" => app.view = View::Inbox,
                 "side" => app.side_open = true,
                 // The launch settings of the page open, else of the first project.
@@ -2328,6 +2330,10 @@ impl eframe::App for NotesApp {
                         .auto_shrink([false, false])
                         .id_salt("my-tasks")
                         .show(ui, |ui| self.my_tasks_view(ui, &mut actions));
+                }
+                // A session followed fills the screen, its parts scroll on their own.
+                View::Orchestra if self.follows_session() => {
+                    self.session_follow(ui, &mut actions)
                 }
                 View::Orchestra => {
                     egui::ScrollArea::vertical()

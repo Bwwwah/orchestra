@@ -8,6 +8,8 @@ use super::*;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
 
+mod follow;
+
 /// The screen's widest.
 const MAX_W: f32 = 1080.0;
 /// Between two cards.
@@ -26,8 +28,6 @@ const BAR_H: f32 = 6.0;
 const READY_MAX: usize = 5;
 /// The AI's chip on a card.
 const CHIP: f32 = 22.0;
-/// The terminal of the session watched.
-const TERM_H: f32 = 420.0;
 
 /// Where a session stands, as its card says it.
 #[derive(Clone, Debug, PartialEq)]
@@ -1059,41 +1059,7 @@ impl NotesApp {
                     keep_row_height(ui, id, tallest);
                     ui.add_space(GAP);
                 }
-                // The watched session's terminal, under the cards.
-                if let Some(w) = watching.clone()
-                    && let Some(r) = self.orch.runs.iter_mut().find(|r| r.id == w)
-                {
-                    kit::card(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(crate::trf!("Terminal · {}", "Terminal · {}", r.title))
-                                    .font(typo::semibold(13.0))
-                                    .color(palette::TEXT),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if kit::button(ui, crate::tr!("Masquer", "Hide"), false).clicked() {
-                                    click = Some(Click::Hide);
-                                }
-                            });
-                        });
-                        egui::Frame::new()
-                            .fill(Color32::from_rgb(20, 20, 20))
-                            .corner_radius(8.0)
-                            .inner_margin(8)
-                            .show(ui, |ui| {
-                                ui.set_height(TERM_H);
-                                ui.set_width(ui.available_width());
-                                super::term_ui::terminal_view(
-                                    ui,
-                                    &mut r.term,
-                                    Color32::from_rgb(20, 20, 20),
-                                    true,
-                                    false,
-                                );
-                            });
-                    });
-                    ui.add_space(GAP);
-                }
+                // A session watched has its own screen (`follow`): none here.
                 mark_from(ui, "orch:running", top);
                 // The subscriptions' reserve, and the projects ready to start.
                 let subs = self.subscriptions();

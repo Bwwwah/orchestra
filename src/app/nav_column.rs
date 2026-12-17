@@ -779,11 +779,13 @@ impl NotesApp {
     }
 
     /// Whether the screen shown is on the second level of navigation: a page (a project's, a
-    /// wiki page, a database), the trash, the settings. The first level is the column's own
-    /// entries (dashboard, projects, tasks, sessions, inbox); a screen of the second level is
-    /// where one works, so the column leaves it room.
+    /// wiki page, a database), the trash, the settings, a session followed. The first level is
+    /// the column's own entries (dashboard, projects, tasks, sessions, inbox); a screen of the
+    /// second level is where one works, so the column leaves it room.
     fn nav_second_level(&self) -> bool {
-        self.settings_tab.is_some() || matches!(self.view, View::Page | View::Trash)
+        self.settings_tab.is_some()
+            || matches!(self.view, View::Page | View::Trash)
+            || self.follows_session()
     }
 
     /// Whether the column is folded to its icons: what the screen asks for (folded on the
