@@ -83,6 +83,10 @@ impl SettingsTab {
                 (tr!("Langue · Language", "Language · Langue"), "français anglais english"),
                 (tr!("Zoom", "Zoom"), "taille agrandir police texte"),
                 (
+                    tr!("Nouvelle interface", "New interface"),
+                    "refonte navigation design new ui",
+                ),
+                (
                     tr!("Rouvrir les onglets de la dernière fois", "Reopen last time's tabs"),
                     "démarrage lancement",
                 ),
@@ -1646,6 +1650,22 @@ impl NotesApp {
                 {
                     let ctx = ui.ctx().clone();
                     self.set_zoom(&ctx, zooms[i]);
+                }
+            },
+        );
+        let mut new_ui = self.ws.settings.new_ui;
+        row(
+            ui,
+            crate::tr!("Nouvelle interface", "New interface"),
+            crate::tr!(
+                "Essayer la navigation en cours de refonte. Désactivez-la pour revenir à l'interface habituelle.",
+                "Try the navigation being redesigned. Switch it off to go back to the usual interface."
+            ),
+            t,
+            |ui| {
+                if switch(ui, &mut new_ui, l).changed() {
+                    self.ws.settings.new_ui = new_ui;
+                    self.dirty_since.get_or_insert_with(Instant::now);
                 }
             },
         );

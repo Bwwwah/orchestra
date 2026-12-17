@@ -772,6 +772,10 @@ pub struct Settings {
     /// "" or "auto" (the system's language), "fr", "en".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub language: String,
+    /// Settings › Preferences « Nouvelle interface »: the redesigned navigation instead of
+    /// the usual one. Off by default, so going back is one click during the redesign.
+    #[serde(default)]
+    pub new_ui: bool,
 }
 
 impl Settings {
@@ -3934,6 +3938,21 @@ mod tests {
         assert!(!m.waits_for_person());
         assert!(ws.questions_markdown("p").unwrap().contains("IA qui a lu le projet"));
         assert!(super::same_open_question(&ws.inbox, "p", again).is_none());
+    }
+
+    /// « Nouvelle interface » is off in a file written before it, and kept once switched on.
+    #[test]
+    fn the_new_interface_is_off_until_chosen() {
+        use super::Settings;
+        let old: Settings = serde_json::from_str(r#"{"dark": true}"#).unwrap();
+        assert!(!old.new_ui);
+        assert!(!Settings::default().new_ui);
+        let on = Settings {
+            new_ui: true,
+            ..Settings::default()
+        };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.new_ui);
     }
 
     /// Each use of an AI has its own choice, kept apart; automatic stays as before (the model
