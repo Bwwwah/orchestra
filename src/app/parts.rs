@@ -500,7 +500,8 @@ pub(super) fn ball(ctx: &egui::Context, page: egui::Rect, b: &Ball) -> Option<eg
 }
 
 /// The building blocks of the new interface (`Settings::new_ui`): a card, a state's dot, a
-/// counter's badge, a member's chip, a tab bar, a segmented group and a setting's row.
+/// counter's badge, a member's chip, a tab bar, a segmented group, a setting's row and the
+/// teams' flow.
 /// Colours and typefaces come from `style::palette` and `style::typo`, never from the old
 /// interface's constants.
 #[allow(dead_code)] // the redesign's screens use them as they land
@@ -862,6 +863,105 @@ pub(super) mod kit {
             .inner
     }
 
+    /// One stage of a `team_flow`: a team (or the merge), its colour, who works in it
+    /// (« Claude », « Claude +1 », empty for nobody) and how many tasks it holds.
+    pub struct Stage<'a> {
+        pub name: &'a str,
+        pub color: Color32,
+        pub who: &'a str,
+        pub tasks: usize,
+    }
+
+    /// A stage's pill: its height, the room inside it, and the arrow between two pills.
+    pub const STAGE_H: f32 = 32.0;
+    const STAGE_PAD: f32 = 12.0;
+    pub const ARROW_W: f32 = 28.0;
+
+    /// The teams' flow, Design → Développement → Tests → Sécurité → Fusion: one rounded pill
+    /// per stage, tinted with its colour, with its name, who works in it and its task count,
+    /// joined by grey arrows. On a narrow page it wraps, an arrow starting the next line.
+    pub fn team_flow(ui: &mut Ui, stages: &[Stage]) -> Response {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 8.0);
+            for (i, s) in stages.iter().enumerate() {
+                stage(ui, s, i > 0);
+            }
+        })
+        .response
+    }
+
+    fn stage(ui: &mut Ui, s: &Stage, arrow: bool) -> Response {
+        let p = ui.painter();
+        let name = p.layout_no_wrap(s.name.into(), typo::medium(13.0), Color32::PLACEHOLDER);
+        let who = (!s.who.is_empty()).then(|| {
+            p.layout_no_wrap(
+                s.who.into(),
+                typo::text(typo::CAPTION),
+                Color32::PLACEHOLDER,
+            )
+        });
+        let count = p.layout_no_wrap(
+            s.tasks.to_string(),
+            typo::semibold(11.0),
+            Color32::PLACEHOLDER,
+        );
+        let count_w = (count.size().x + 2.0 * PILL_PAD).max(PILL_H);
+        let words = name.size().x + who.as_ref().map_or(0.0, |g| 8.0 + g.size().x);
+        let pill_w = 2.0 * STAGE_PAD + words + 8.0 + count_w;
+        let lead = if arrow { ARROW_W } else { 0.0 };
+        // The arrow and its pill are one piece, so a wrap never leaves an arrow pointing at
+        // nothing at the end of a line.
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(lead + pill_w, STAGE_H), Sense::hover());
+        let p = ui.painter();
+        let mid = rect.center().y;
+        if arrow {
+            let (from, to) = (rect.left() + 6.0, rect.left() + lead - 6.0);
+            let ink = egui::Stroke::new(1.5, palette::TEXT_FAINT);
+            p.hline(from..=to, mid, ink);
+            p.line_segment([egui::pos2(to - 4.0, mid - 4.0), egui::pos2(to, mid)], ink);
+            p.line_segment([egui::pos2(to - 4.0, mid + 4.0), egui::pos2(to, mid)], ink);
+        }
+        let pill = egui::Rect::from_min_max(egui::pos2(rect.left() + lead, rect.top()), rect.max);
+        p.rect(
+            pill,
+            STAGE_H / 2.0,
+            s.color.gamma_multiply(0.14),
+            (1.0, s.color.gamma_multiply(0.45)),
+            egui::StrokeKind::Inside,
+        );
+        let mut x = pill.left() + STAGE_PAD;
+        let w = name.size().x;
+        p.galley(egui::pos2(x, mid - name.size().y / 2.0), name, s.color);
+        x += w;
+        if let Some(g) = who {
+            x += 8.0;
+            let w = g.size().x;
+            p.galley(
+                egui::pos2(x, mid - g.size().y / 2.0),
+                g,
+                palette::TEXT_SECOND,
+            );
+            x += w;
+        }
+        let c = egui::Rect::from_min_size(
+            egui::pos2(x + 8.0, mid - PILL_H / 2.0),
+            egui::vec2(count_w, PILL_H),
+        );
+        p.rect_filled(c, PILL_H / 2.0, palette::RAISED);
+        p.galley(c.center() - count.size() / 2.0, count, palette::TEXT);
+        let n = s.tasks;
+        let tasks = crate::trf!("{n} tâche{s}", "{n} task{s}", s = crate::i18n::plural(n));
+        let what = if s.who.is_empty() {
+            tasks
+        } else {
+            format!("{}, {tasks}", s.who)
+        };
+        let said = crate::trf!("{} : {what}", "{}: {what}", s.name);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &said));
+        resp
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -1125,6 +1225,87 @@ pub(super) mod kit {
             h.get_by_label("Activé").click();
             h.run();
             assert_eq!(h.state().1, 1);
+        }
+
+        fn flow() -> [Stage<'static>; 5] {
+            let s = |name, color, who, tasks| Stage {
+                name,
+                color,
+                who,
+                tasks,
+            };
+            [
+                s("Design", palette::TEAM_DESIGN, "Claude", 2),
+                s("Développement", palette::TEAM_DEV, "Claude +1", 4),
+                s("Tests", palette::TEAM_TESTS, "Codex", 1),
+                s("Sécurité", palette::TEAM_SECURITY, "", 0),
+                s("Fusion", palette::ACCENT, "Damien", 3),
+            ]
+        }
+
+        /// Each stage says its team, who works in it and its tasks; its pill is tinted with
+        /// its colour, and the stages after the first come with an arrow.
+        #[test]
+        fn the_team_flow_reads_each_stage() {
+            let h = harness((), |ui, _: &mut ()| {
+                ui.set_width(1200.0);
+                team_flow(ui, &flow());
+            });
+            let design = h.get_by_label("Design : Claude, 2 tâches").rect();
+            let dev = h.get_by_label("Développement : Claude +1, 4 tâches").rect();
+            let tests = h.get_by_label("Tests : Codex, 1 tâche").rect();
+            let sec = h.get_by_label("Sécurité : 0 tâche").rect();
+            let merge = h.get_by_label("Fusion : Damien, 3 tâches").rect();
+            for r in [design, dev, tests, sec, merge] {
+                assert_eq!(r.height(), STAGE_H);
+            }
+            assert!(design.right() <= dev.left() && dev.right() <= tests.left());
+            assert_eq!(design.top(), merge.top(), "one line when there is room");
+            let pills: Vec<_> = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.height() == STAGE_H
+                            && r.corner_radius == egui::CornerRadius::same(16) =>
+                    {
+                        Some(r.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(pills.len(), 5);
+            for (pill, s) in pills.iter().zip(flow()) {
+                assert_eq!(pill.fill, s.color.gamma_multiply(0.14));
+            }
+            assert_eq!(pills[0].rect, design, "no arrow before the first stage");
+            assert_eq!(pills[1].rect.left() - dev.left(), ARROW_W);
+        }
+
+        /// On a narrow page the flow wraps, and a line never ends on an arrow: the stage
+        /// starting the next line brings its arrow along.
+        #[test]
+        fn a_narrow_team_flow_wraps_with_its_arrows() {
+            let h = harness((), |ui, _: &mut ()| {
+                team_flow(ui, &flow());
+            });
+            let design = h.get_by_label("Design : Claude, 2 tâches").rect();
+            let merge = h.get_by_label("Fusion : Damien, 3 tâches").rect();
+            assert!(merge.top() > design.bottom(), "wrapped");
+            let ui_right = 400.0;
+            for label in [
+                "Développement : Claude +1, 4 tâches",
+                "Tests : Codex, 1 tâche",
+                "Sécurité : 0 tâche",
+                "Fusion : Damien, 3 tâches",
+            ] {
+                let r = h.get_by_label(label).rect();
+                assert!(r.right() <= ui_right, "{label} {r:?}");
+                if r.left() < design.left() + 1.0 {
+                    assert!(r.width() > ARROW_W + 40.0, "{label} starts with its arrow");
+                }
+            }
         }
     }
 }
