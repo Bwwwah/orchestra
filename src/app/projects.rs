@@ -28,6 +28,7 @@ mod suggest;
 mod summary;
 mod sync_ui;
 mod tasks;
+mod team_steps;
 use assign::{
     FIELD_W, assignee_face, assignee_name, field_label, step_assign_pick, step_assignee_pick,
 };
@@ -1677,7 +1678,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     }
     let tabs_top = ui.cursor().min;
     let picked = if cx.new_ui {
-        new_tab_bar(ui, &tabs, tab)
+        new_tab_bar(ui, &tabs, tab, &team_steps::count(&cx.pr.steps))
     } else {
         tab_bar(ui, &tabs, tab, cx.t)
     };
@@ -1726,6 +1727,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
                 columns(ui, cx, &[act], gap);
             }
         }
+        ProjectTab::Steps if cx.new_ui => team_steps::steps_tab(ui, cx),
         ProjectTab::Steps => {
             columns(ui, cx, &[vec![Steps]], gap);
         }
@@ -1946,15 +1948,28 @@ fn tab_bar(
     picked
 }
 
-/// The new interface's tabs (`kit::tabs`); returns the one clicked.
-fn new_tab_bar(ui: &mut egui::Ui, tabs: &[ProjectTab], open: ProjectTab) -> Option<ProjectTab> {
+/// The new interface's tabs (`kit::tabs`); returns the one clicked. There the steps' tab is
+/// « Étapes », with `steps_count` (« 4/7 ») beside it.
+fn new_tab_bar(
+    ui: &mut egui::Ui,
+    tabs: &[ProjectTab],
+    open: ProjectTab,
+    steps_count: &str,
+) -> Option<ProjectTab> {
     use super::parts::kit;
     let items: Vec<kit::Tab<'_, ProjectTab>> = tabs
         .iter()
-        .map(|&k| kit::Tab {
-            value: k,
-            label: k.label(),
-            count: None,
+        .map(|&k| match k {
+            ProjectTab::Steps => kit::Tab {
+                value: k,
+                label: crate::tr!("Étapes", "Steps"),
+                count: Some(steps_count),
+            },
+            _ => kit::Tab {
+                value: k,
+                label: k.label(),
+                count: None,
+            },
         })
         .collect();
     let mut shown = open;

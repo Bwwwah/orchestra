@@ -596,7 +596,7 @@ fn filter_row(ui: &mut egui::Ui, label: &str, n: usize, on: bool, w: f32, t: &To
 
 /// The field of a new task, open with « + » (`add_button`): Enter adds it as `status` and
 /// keeps it open.
-fn add_row(
+pub(super) fn add_row(
     ui: &mut egui::Ui,
     page_id: &str,
     pr: &mut Project,
