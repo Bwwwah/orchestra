@@ -68,7 +68,7 @@ struct Bar {
 
 /// The team a step belongs to, by the team's id: none until steps carry their team (see the
 /// step « Équipes : rattacher une étape à une équipe »).
-fn step_team(_: &Step) -> Option<&str> {
+pub(super) fn step_team(_: &Step) -> Option<&str> {
     None
 }
 

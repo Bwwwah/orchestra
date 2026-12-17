@@ -60,6 +60,53 @@ pub fn open_path(path: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// The code editors looked for, by their macOS application's name, the first found first.
+const EDITORS: [&str; 4] = ["Cursor", "Visual Studio Code", "Zed", "Windsurf"];
+
+/// The first editor of `EDITORS` installed in `/Applications` or `~/Applications`, as
+/// `installed` says of an application's bundle.
+fn pick_editor(home: &Path, installed: impl Fn(&Path) -> bool) -> Option<&'static str> {
+    EDITORS.into_iter().find(|name| {
+        let app = format!("{name}.app");
+        installed(&Path::new("/Applications").join(&app))
+            || installed(&home.join("Applications").join(&app))
+    })
+}
+
+/// The code editor « Ouvrir dans l'éditeur » opens a folder with: on macOS the first of
+/// `EDITORS` installed; None elsewhere or when none is (the folder then opens in the file
+/// manager).
+pub fn editor() -> Option<&'static str> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let home = dirs::home_dir()?;
+    pick_editor(&home, |p| p.is_dir())
+}
+
+/// A project's folder in its code editor (`editor`), else in the file manager. Ok: the name
+/// of what opened it.
+pub fn open_in_editor(path: &Path) -> Result<String, String> {
+    match editor() {
+        Some(app) if path.is_absolute() && path.is_dir() => crate::proc::command("open")
+            .args(["-a", app])
+            .arg(path)
+            .spawn()
+            .map(|_| app.to_string())
+            .map_err(|e| e.to_string()),
+        _ => open_path(path).map(|_| file_manager().to_string()),
+    }
+}
+
+/// What opens a folder when no editor is found.
+pub fn file_manager() -> &'static str {
+    if cfg!(target_os = "macos") {
+        crate::tr!("le Finder", "the Finder")
+    } else {
+        crate::tr!("le gestionnaire de fichiers", "the file manager")
+    }
+}
+
 /// The system's "choose a folder" dialog (Finder, Explorer, GTK/KDE), opened on `start` when
 /// it is a folder. Blocks until the person picks a folder or cancels (`None`): call it off
 /// the interface thread.
@@ -246,6 +293,23 @@ mod tests {
         ] {
             assert!(!super::url_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_first_editor_installed_opens_a_folder() {
+        use std::path::Path;
+        let home = Path::new("/Users/moi");
+        // None installed: no editor.
+        assert_eq!(super::pick_editor(home, |_| false), None);
+        // Only VS Code, in the person's own Applications.
+        let vscode = |p: &Path| p == Path::new("/Users/moi/Applications/Visual Studio Code.app");
+        assert_eq!(super::pick_editor(home, vscode), Some("Visual Studio Code"));
+        // Cursor comes before VS Code.
+        let both = |p: &Path| {
+            p == Path::new("/Applications/Visual Studio Code.app")
+                || p == Path::new("/Applications/Cursor.app")
+        };
+        assert_eq!(super::pick_editor(home, both), Some("Cursor"));
     }
 
     #[test]

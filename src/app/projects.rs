@@ -37,7 +37,8 @@ use dashboard::template_picker;
 #[cfg(test)]
 use goal::goal_edit_id;
 use goal::{goal_card, lessons_card};
-use head::{answered_questions, project_head, waiting_band, waiting_questions};
+pub(super) use head::crumbs;
+use head::{answered_questions, new_project_head, project_head, waiting_band, waiting_questions};
 use launch::{
     LaunchBlock, LaunchSplit, MY_STEP_LAUNCH_W, STEP_LAUNCH_W, launch_block, launch_block_line,
     launch_split, launch_split_ui, step_launch_block,
@@ -1243,6 +1244,8 @@ pub(super) struct Cx<'a> {
     /// The skills of Orchestra for the « … › Skills » menu, as last read for this project
     /// (None: not read yet; the menu asks with `Action::ReadSkills`).
     pub skills: Option<super::skills_ui::ProjectSkills>,
+    /// The new interface is on (`Settings::new_ui`): the page's head is `new_project_head`.
+    pub new_ui: bool,
 }
 
 /// An autonomous session that is over, as a task's history lists it.
@@ -1538,9 +1541,24 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
             .data_mut(|d| d.insert_temp(appear_key(), (cx.page_id.to_string(), now_t)));
     }
     // ---- Head: the status, the folder's branch and the « … » menu of the project's actions.
-    let asks = project_head(ui, cx);
+    let asks = if cx.new_ui {
+        new_project_head(ui, cx)
+    } else {
+        project_head(ui, cx)
+    };
     ui.add_space(12.0);
     let add_step_asked = asks.add_step;
+    let folder = cx.pr.folder.trim();
+    if asks.terminal {
+        let title = crate::trf!("Terminal · {}", "Terminal · {}", short_folder(folder));
+        super::term_ui::request(ui.ctx(), &title, folder, None);
+    }
+    if asks.editor {
+        let path = crate::project::normalize_folder(folder);
+        if let Err(e) = crate::opener::open_in_editor(&path) {
+            cx.msg = Some(super::notices::Notice::Error(e));
+        }
+    }
     if asks.launch {
         cx.actions.push(Action::LaunchAuto(cx.page_id.to_string()));
     }
@@ -2651,6 +2669,138 @@ mod new_step_field_tests {
         h.run_steps(2);
         assert!(h.state().actions.iter().any(|a| matches!(a, Action::LaunchSettings(id) if id == "p1")));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The new interface's head: the folder, the branch, the last version and the status on
+    /// one line; « Terminal », « Ouvrir dans l'éditeur », « Nouvelle session » (the old
+    /// « Lancer une IA ») and « … », under it on a narrow page and right of it on a wide one;
+    /// then the teams' flow, up to the merge.
+    #[test]
+    fn the_new_head_shows_where_the_project_lives_its_actions_and_the_flow() {
+        let dir = std::env::temp_dir().join(format!("orch-new-head-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-b", "tronc"]);
+        git(&["commit", "--allow-empty", "-m", "x"]);
+        git(&["tag", "v1.2.0"]);
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            cx.pr.code = Some(true);
+            project_panel(ui, cx);
+        });
+        {
+            let s = h.state_mut();
+            s.new_ui = true;
+            s.pr.folder = dir.to_string_lossy().into_owned();
+            s.pr.set_module(Module::Terminal, Some(true));
+            s.pr.set_module(Module::Autonomous, Some(true));
+            s.pr.add_step("Relire", "moi");
+        }
+        for _ in 0..1500 {
+            h.run();
+            if h.query_by_label("·  v1.2.0").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // The folder's path, cut from its start when long (a temporary folder's is).
+        let path = head::path_end(&super::tilde(&dir.to_string_lossy()), 40);
+        assert!(path.ends_with(&*dir.file_name().unwrap().to_string_lossy()), "{path}");
+        let folder = h.get_by_label(&path).rect();
+        let branch = h.get_by_label("tronc").rect();
+        let version = h.get_by_label("·  v1.2.0").rect();
+        let status = h.get_by_label("Statut").rect();
+        assert!(
+            folder.max.x < branch.min.x && branch.max.x < version.min.x && version.max.x < status.min.x,
+            "{folder:?} {branch:?} {version:?} {status:?}"
+        );
+        for r in [branch, version, status] {
+            assert!((r.center().y - folder.center().y).abs() < 4.0, "{folder:?} {r:?}");
+        }
+        // The old head's button is gone, its start renamed.
+        assert!(h.query_by_label("Lancer une IA").is_none());
+        let names = ["Terminal", "Ouvrir dans l'éditeur", "Nouvelle session", "Actions du projet"];
+        let rects: Vec<egui::Rect> = names.iter().map(|n| h.get_by_label(n).rect()).collect();
+        for w in rects.windows(2) {
+            assert!(w[0].max.x < w[1].min.x, "{rects:?}");
+            assert!((w[0].center().y - w[1].center().y).abs() < 1.0, "{rects:?}");
+        }
+        // Narrow (700 px): the actions under the place.
+        assert!(rects[0].min.y > status.max.y, "{status:?} {rects:?}");
+        // The flow, under both.
+        for team in ["Design", "Développement", "Tests", "Sécurité", "Fusion"] {
+            let stage = h.get_by_label(&format!("{team} : 0 tâche")).rect();
+            assert!(stage.min.y > rects[2].max.y, "{team}");
+        }
+        // « Nouvelle session » starts the project's session.
+        h.get_by_label("Nouvelle session").click();
+        h.run();
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::LaunchAuto(id) if id == "p1")));
+        // Wide: the actions right of the place, on its line.
+        h.set_size(egui::vec2(1200.0, 700.0));
+        h.run();
+        let status = h.get_by_label("Statut").rect();
+        let terminal = h.get_by_label("Terminal").rect();
+        assert!(terminal.min.x > status.max.x, "{status:?} {terminal:?}");
+        assert!((terminal.center().y - status.center().y).abs() < 4.0, "{status:?} {terminal:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The flow's stages: the teams in their order, then the merge; a team counts its open
+    /// steps only, none while steps carry no team.
+    #[test]
+    fn the_flow_goes_through_the_teams_to_the_merge() {
+        let mut pr = Project::default();
+        pr.add_step("Relire", "moi");
+        let teams = super::super::nav_column::default_teams();
+        let stages = head::flow_stages(&pr.steps, &teams);
+        let names: Vec<&str> = stages.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Design", "Développement", "Tests", "Sécurité", "Fusion"]);
+        assert!(stages.iter().all(|s| s.tasks == 0 && s.who.is_empty()));
+        assert_eq!(stages[0].color, teams[0].color);
+        assert_eq!(stages[4].color, super::super::style::palette::ACCENT);
+    }
+
+    /// A long path in the new head keeps its end, the folder's own name.
+    #[test]
+    fn a_long_path_keeps_its_end() {
+        assert_eq!(head::path_end("~/Code/Orchestra", 40), "~/Code/Orchestra");
+        let cut = head::path_end("/Users/moi/Library/Application Support/orchestra/worktrees/x", 20);
+        assert_eq!(cut.chars().count(), 20);
+        assert_eq!(cut, "…chestra/worktrees/x");
+    }
+
+    /// « Projets › nom » above a project's title: « Projets » goes back to the projects.
+    #[test]
+    fn the_crumbs_go_back_to_the_projects() {
+        // Drawn only once the app's fonts are in.
+        let mut h = Harness::builder().with_size([500.0, 100.0]).build_ui_state(
+            |ui, (draw, back): &mut (bool, bool)| {
+                if *draw {
+                    ui.horizontal(|ui| *back |= crumbs(ui, "Orchestra"));
+                }
+            },
+            (false, false),
+        );
+        setup_fonts(&h.ctx);
+        h.state_mut().0 = true;
+        h.run();
+        let projects = h.get_by_label("Projets").rect();
+        assert!(projects.max.x < h.get_by_label("Orchestra").rect().min.x);
+        assert!(!h.state().1);
+        h.get_by_label("Projets").click();
+        h.run();
+        assert!(h.state().1);
     }
 
     /// « … › Skills » on a project's page: asks for the skills of Orchestra while open, lists
@@ -3766,6 +3916,8 @@ mod new_step_field_tests {
         recurring: Vec<crate::model::RecurringLesson>,
         skills: Option<super::super::skills_ui::ProjectSkills>,
         side_ask: Option<(crate::model::LiveKind, panel::SideAsk)>,
+        /// The new interface's head (`new_project_head`).
+        new_ui: bool,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
     }
@@ -3817,6 +3969,7 @@ mod new_step_field_tests {
                     lessons: s.lessons.clone(),
                     recurring: s.recurring.clone(),
                     skills: s.skills.clone(),
+                    new_ui: s.new_ui,
                 };
                 // The gutter a page keeps left of its blocks, where the tasks' handles are.
                 egui::Frame::new()

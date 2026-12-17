@@ -71,6 +71,8 @@ enum Action {
     LaunchStep(String, String),
     /// Show the Orchestration page.
     ShowOrchestra,
+    /// « Projets » in the path above a project's title (new interface): the projects.
+    ShowProjects,
     /// « Regarder » on a step's live line: the Orchestration page, on that session's terminal.
     WatchRun(String),
     /// Open a project's « Réglages de lancement ».
@@ -1204,6 +1206,7 @@ impl NotesApp {
                 | Action::LaunchPlan(_)
                 | Action::LaunchStep(..) => {}
                 Action::ShowOrchestra => self.view = View::Orchestra,
+                Action::ShowProjects => self.view = View::Projects,
                 Action::WatchRun(run) => self.watch_run(run),
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
                 Action::ReadSkills(id) => {
@@ -1464,6 +1467,7 @@ impl NotesApp {
                             .map(|r| r.id.clone());
                         let small_tasks = self.ws.settings.small_tasks_choice();
                         let skills_seen = self.project_skills_seen(&cur);
+                        let new_ui = self.ws.settings.new_ui;
                         let page = self.ws.page_mut(&cur).unwrap();
                         let header_key = egui::Id::unique(("page-header", &page.id));
                         let header_hovered = ui
@@ -1479,6 +1483,17 @@ impl NotesApp {
                         }
                         // A short gap from the page bar to the icon (the glyph already has room above it).
                         ui.add_space(if page.icon.is_empty() { head.top_bare } else { head.top_icon });
+                        // The new interface says where a project's page is: « Projets › nom »,
+                        // « Projets » going back to the choice of the project.
+                        if new_ui && page.project.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(gutter);
+                                if projects::crumbs(ui, &page.display_title()) {
+                                    actions.push(Action::ShowProjects);
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
                         // Icon, or "Ajouter une icône" shown on hover. A project's stands
                         // beside its title: the page starts with the work, not with its name.
                         let beside = page.project.is_some() && !page.icon.is_empty();
@@ -1616,6 +1631,7 @@ impl NotesApp {
                                 lessons: lessons.clone(),
                                 recurring: recurring.clone(),
                                 skills: skills_seen.clone(),
+                                new_ui,
                             }
                         });
                         if let Some(cx) = cx.as_mut() {

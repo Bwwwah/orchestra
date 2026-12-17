@@ -193,6 +193,16 @@ impl Versions {
         e.last.clone()
     }
 
+    /// The folder's last version (its latest tag), once its repository is read; None for a
+    /// folder that isn't a repository or has no version yet.
+    pub(super) fn last_version(&mut self, folder: &str, ctx: &egui::Context) -> Option<String> {
+        let folder = folder.trim();
+        if folder.is_empty() {
+            return None;
+        }
+        self.state(folder, ctx)?.ok()?.last_tag
+    }
+
     fn stale(&self, folder: &str) -> bool {
         self.repos.get(folder).is_some_and(|e| e.stale)
     }
