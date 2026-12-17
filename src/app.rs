@@ -3140,6 +3140,7 @@ mod notices;
 mod orch_ui;
 mod page_versions;
 mod parts;
+mod palette;
 mod previews_ui;
 mod projects;
 mod rich;

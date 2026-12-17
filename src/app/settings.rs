@@ -217,7 +217,7 @@ fn groups() -> [(&'static str, &'static [SettingsTab]); 3] {
 }
 
 /// Lower case and without French accents, so that « theme » finds « Thème ».
-fn fold(s: &str) -> String {
+pub(super) fn fold(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {

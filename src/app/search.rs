@@ -84,17 +84,14 @@ impl NotesApp {
         if !self.search_open {
             return;
         }
+        if self.ws.settings.new_ui {
+            self.palette_window(ctx, shown, close, actions);
+            return;
+        }
         let results = self.ws.search(&self.search_query);
         let n = results.len().min(40);
         let query = self.search_query.trim().to_string();
-        let plugged = self.ais.plugged();
-        let ai_name = if plugged.contains(&crate::setup::Ai::ClaudeCode) {
-            Some("Claude Code")
-        } else if plugged.contains(&crate::setup::Ai::Codex) {
-            Some("Codex")
-        } else {
-            None
-        };
+        let ai_name = self.ask_ai_name();
         // Keyboard: arrows move, Enter opens (or asks when the AI row is selected).
         let rows = n + usize::from(!query.is_empty());
         let (up, down, enter) = ctx.input(|i| {
@@ -263,40 +260,7 @@ impl NotesApp {
                     });
             });
         if ask_now {
-            let folder = self
-                .current
-                .as_ref()
-                .and_then(|c| self.ws.project_of(c))
-                .and_then(|p| p.project.as_ref())
-                .map(|x| x.folder.trim().to_string())
-                .filter(|f| !f.is_empty() && crate::project::normalize_folder(f).is_dir())
-                .unwrap_or_else(|| {
-                    dirs::home_dir()
-                        .map(|h| h.display().to_string())
-                        .unwrap_or_default()
-                });
-            let prefer = if ai_name == Some("Codex") {
-                Some(crate::sessions::Tool::Codex)
-            } else {
-                Some(crate::sessions::Tool::ClaudeCode)
-            };
-            self.search_ask.question = query.clone();
-            self.search_ask.folder = folder.clone();
-            self.search_ask.running = true;
-            self.search_ask.answer = None;
-            let (slot, c) = (self.search_ask.result.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                let r = crate::sync::ask(
-                    &folder,
-                    ask_prompt(&query, &folder),
-                    "mcp__orchestra,Read,Glob,Grep,WebSearch,WebFetch",
-                    20,
-                    prefer,
-                )
-                .map(|(a, tool)| (a, tool.label().to_string()));
-                *slot.lock_or_recover() = Some(r);
-                c.request_repaint();
-            });
+            self.start_ask(ctx, query, ai_name);
         }
         if std::mem::take(&mut self.search_ask.close) {
             self.search_ask.answer = None;
@@ -305,6 +269,62 @@ impl NotesApp {
         if close {
             self.search_open = false;
         }
+    }
+
+    /// The AI a question of the palette goes to: Claude Code first, else Codex, else none.
+    pub(super) fn ask_ai_name(&self) -> Option<&'static str> {
+        let plugged = self.ais.plugged();
+        if plugged.contains(&crate::setup::Ai::ClaudeCode) {
+            Some("Claude Code")
+        } else if plugged.contains(&crate::setup::Ai::Codex) {
+            Some("Codex")
+        } else {
+            None
+        }
+    }
+
+    /// Sends `query` to the AI, from the open project's folder (else home); the answer
+    /// arrives in `search_ask`.
+    pub(super) fn start_ask(
+        &mut self,
+        ctx: &egui::Context,
+        query: String,
+        ai_name: Option<&str>,
+    ) {
+        let folder = self
+            .current
+            .as_ref()
+            .and_then(|c| self.ws.project_of(c))
+            .and_then(|p| p.project.as_ref())
+            .map(|x| x.folder.trim().to_string())
+            .filter(|f| !f.is_empty() && crate::project::normalize_folder(f).is_dir())
+            .unwrap_or_else(|| {
+                dirs::home_dir()
+                    .map(|h| h.display().to_string())
+                    .unwrap_or_default()
+            });
+        let prefer = if ai_name == Some("Codex") {
+            Some(crate::sessions::Tool::Codex)
+        } else {
+            Some(crate::sessions::Tool::ClaudeCode)
+        };
+        self.search_ask.question = query.clone();
+        self.search_ask.folder = folder.clone();
+        self.search_ask.running = true;
+        self.search_ask.answer = None;
+        let (slot, c) = (self.search_ask.result.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = crate::sync::ask(
+                &folder,
+                ask_prompt(&query, &folder),
+                "mcp__orchestra,Read,Glob,Grep,WebSearch,WebFetch",
+                20,
+                prefer,
+            )
+            .map(|(a, tool)| (a, tool.label().to_string()));
+            *slot.lock_or_recover() = Some(r);
+            c.request_repaint();
+        });
     }
 }
 
@@ -445,7 +465,7 @@ fn ai_row(
     }
 }
 
-fn answer_view(ui: &mut egui::Ui, ask: &mut Ask, t: &Tone) {
+pub(super) fn answer_view(ui: &mut egui::Ui, ask: &mut Ask, t: &Tone) {
     egui::Frame::new()
         .inner_margin(egui::Margin {
             left: 22,

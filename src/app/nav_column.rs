@@ -74,7 +74,7 @@ impl Entry {
         }
     }
 
-    fn icon(self) -> Icon {
+    pub fn icon(self) -> Icon {
         match self {
             Entry::Dashboard => Icon::Home,
             Entry::Projects => Icon::Board,
@@ -885,6 +885,26 @@ impl NotesApp {
         }
     }
 
+    /// Shows the screen of entry `e` (the column's rows, the ⌘K palette's actions).
+    pub(super) fn go_to_entry(&mut self, e: Entry, actions: &mut Vec<Action>) {
+        match e {
+            Entry::Dashboard => {
+                self.view = View::Home;
+                self.dashboard_team = None;
+            }
+            Entry::Projects => self.view = View::Projects,
+            Entry::Tasks => self.view = View::Tasks,
+            Entry::Sessions => self.view = View::Orchestra,
+            Entry::Inbox => self.view = View::Inbox,
+            Entry::Debates => {}
+            Entry::Wiki => actions.push(match self.wiki_page() {
+                Some(id) => Action::Open(id),
+                None => Action::NewPage(None),
+            }),
+            Entry::Skills => self.open_settings(SettingsTab::Skills),
+        }
+    }
+
     /// The navigation column, beside the bar of spaces.
     pub(super) fn nav_column(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let state = self.nav_state(ui.ctx());
@@ -914,22 +934,7 @@ impl NotesApp {
             egui::Stroke::new(1.0, palette::BORDER),
         );
         match resp.inner {
-            Some(NavPick::Go(e)) => match e {
-                Entry::Dashboard => {
-                    self.view = View::Home;
-                    self.dashboard_team = None;
-                }
-                Entry::Projects => self.view = View::Projects,
-                Entry::Tasks => self.view = View::Tasks,
-                Entry::Sessions => self.view = View::Orchestra,
-                Entry::Inbox => self.view = View::Inbox,
-                Entry::Debates => {}
-                Entry::Wiki => actions.push(match self.wiki_page() {
-                    Some(id) => Action::Open(id),
-                    None => Action::NewPage(None),
-                }),
-                Entry::Skills => self.open_settings(SettingsTab::Skills),
-            },
+            Some(NavPick::Go(e)) => self.go_to_entry(e, actions),
             Some(NavPick::Search) => {
                 self.search_open = true;
                 self.search_focus = true;
