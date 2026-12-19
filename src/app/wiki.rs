@@ -26,6 +26,15 @@ pub(super) fn is_readme(p: &Page) -> bool {
     })
 }
 
+/// Whether page `id` is a project's mirrored README: in the new interface it is read-only,
+/// it is changed in the repository.
+pub(super) fn repo_readme(ws: &Workspace, id: &str) -> bool {
+    ws.page(id).is_some_and(|p| {
+        let parent = p.parent.as_deref().and_then(|q| ws.page(q));
+        is_readme(p) && parent.is_some_and(|q| q.project.is_some())
+    })
+}
+
 /// Whether page `id` is shown in the Wiki: a page outside the projects, or a repository's
 /// README (the projects' other pages stay on their project's screen).
 pub(super) fn in_wiki(ws: &Workspace, id: &str) -> bool {
@@ -544,7 +553,99 @@ pub(super) fn banner(ui: &mut egui::Ui, origin: &str) {
         });
 }
 
+/// What the README's strip asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ReadmeAct {
+    OpenRepo,
+    Revert,
+}
+
+/// The strip over a repository's README: green while the page follows its file, orange once
+/// it was changed in Orchestra (by an AI, or in an earlier version).
+pub(super) fn readme_banner(
+    ui: &mut egui::Ui,
+    src: &crate::docs::PageSource,
+    edited: bool,
+) -> Option<ReadmeAct> {
+    let stale = edited || src.conflict || src.missing;
+    let color = if stale {
+        palette::BLOCKED
+    } else {
+        palette::DONE
+    };
+    let says = if src.missing {
+        crate::tr!(
+            "Le README a été supprimé du dépôt : cette page, modifiée dans Orchestra, est gardée.",
+            "The README was deleted from the repository: this page, edited in Orchestra, is kept."
+        )
+    } else if stale {
+        crate::tr!(
+            "Modifiée dans Orchestra : cette page ne suit plus le fichier du dépôt.",
+            "Edited in Orchestra: this page no longer follows the repository's file."
+        )
+    } else {
+        crate::tr!(
+            "Synchronisé depuis le dépôt local, modifiable seulement dans le dépôt.",
+            "Synced from the local repository, editable only in the repository."
+        )
+    };
+    let mut act = None;
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.12))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(says).font(typo::text(13.0)).color(color));
+                ui.add_space(6.0);
+                if stale
+                    && !src.missing
+                    && super::style::secondary(
+                        ui,
+                        crate::tr!("Revenir au fichier", "Back to the file"),
+                    )
+                    .clicked()
+                {
+                    act = Some(ReadmeAct::Revert);
+                }
+                if super::style::secondary(ui, crate::tr!("Ouvrir le dépôt", "Open the repository"))
+                    .clicked()
+                {
+                    act = Some(ReadmeAct::OpenRepo);
+                }
+            });
+        });
+    act
+}
+
 impl NotesApp {
+    /// Whether page `id` can't be changed here: a project in « lecture seule », or in the
+    /// new interface a repository's README.
+    pub(super) fn page_locked(&self, id: &str) -> bool {
+        self.ws.is_locked(id) || (self.ws.settings.new_ui && repo_readme(&self.ws, id))
+    }
+
+    /// Does what the README's strip over page `id` asked for.
+    pub(super) fn readme_asked(&mut self, id: &str, act: ReadmeAct, actions: &mut Vec<Action>) {
+        match act {
+            ReadmeAct::Revert => actions.push(Action::RevertDoc(id.to_string())),
+            ReadmeAct::OpenRepo => {
+                let folder = self
+                    .ws
+                    .project_of(id)
+                    .and_then(|p| p.project.as_ref())
+                    .map(|pr| crate::project::normalize_folder(pr.folder.trim()));
+                if let Some(folder) = folder
+                    && let Err(e) = crate::opener::open_in_editor(&folder)
+                {
+                    self.fail(e);
+                }
+            }
+        }
+    }
+
     /// Whether the page shown is one of the Wiki's, in the new interface.
     pub(super) fn wiki_shown(&self) -> bool {
         self.ws.settings.new_ui
@@ -682,6 +783,49 @@ mod tests {
             origin(&ws, &notes),
             "Page de l'espace · modifiée à l'instant"
         );
+    }
+
+    #[test]
+    fn a_repository_readme_is_the_one_read_only_page() {
+        let (ws, [reports, notes, _sub, _base, proj, readme, plan]) = space();
+        assert!(repo_readme(&ws, &readme));
+        for id in [&reports, &notes, &proj, &plan] {
+            assert!(!repo_readme(&ws, id), "{id}");
+        }
+    }
+
+    /// The README's strip, the page edited here or not.
+    fn strip(edited: bool) -> Harness<'static, Option<ReadmeAct>> {
+        let mut ready = false;
+        let mut h = Harness::builder().with_size([700.0, 120.0]).build_ui_state(
+            move |ui, out: &mut Option<ReadmeAct>| {
+                // The fonts set on the first frame are there from the next one.
+                if !std::mem::replace(&mut ready, true) {
+                    crate::app::setup_fonts(ui.ctx());
+                } else if let Some(a) = readme_banner(ui, &Default::default(), edited) {
+                    *out = Some(a);
+                }
+            },
+            None,
+        );
+        h.run_steps(2);
+        h
+    }
+
+    #[test]
+    fn the_readme_strip_opens_the_repository_and_offers_the_file_once_edited() {
+        let mut h = strip(false);
+        h.get_by_label("Synchronisé depuis le dépôt local, modifiable seulement dans le dépôt.");
+        assert!(h.query_by_label("Revenir au fichier").is_none());
+        h.get_by_label("Ouvrir le dépôt").click();
+        h.run();
+        assert_eq!(*h.state(), Some(ReadmeAct::OpenRepo));
+
+        let mut h = strip(true);
+        h.get_by_label("Modifiée dans Orchestra : cette page ne suit plus le fichier du dépôt.");
+        h.get_by_label("Revenir au fichier").click();
+        h.run();
+        assert_eq!(*h.state(), Some(ReadmeAct::Revert));
     }
 
     fn harness(ws: Workspace, expanded: HashSet<String>) -> Harness<'static, (bool, Option<Pick>)> {

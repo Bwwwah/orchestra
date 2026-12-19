@@ -33,7 +33,7 @@ impl NotesApp {
             return;
         };
         let current = Content::of(page);
-        let locked = self.ws.is_locked(&id);
+        let locked = self.page_locked(&id);
         let dark = ctx.global_style().visuals.dark_mode;
         let t = tone(dark);
         let lk = super::settings::look(dark);

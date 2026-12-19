@@ -1334,7 +1334,9 @@ impl NotesApp {
         let full = self.ws.page(&cur).map(|p| p.full_width).unwrap_or(false);
         // Project pages get a wide column so their cards can sit side by side.
         let project_page = self.ws.page(&cur).is_some_and(|p| p.project.is_some());
-        let locked = self.ws.is_locked(&cur);
+        let locked = self.page_locked(&cur);
+        // A README mirrored in the Wiki says so in its own strip.
+        let readme = self.ws.settings.new_ui && wiki::repo_readme(&self.ws, &cur);
         // The new interface shows a project's cards in tabs under its head, as on a page in
         // « Lecture seule »: no side panel, no live blocks in its text.
         let project_tabs = project_page && self.ws.settings.new_ui;
@@ -1402,6 +1404,7 @@ impl NotesApp {
         // A Wiki page says where it comes from, over its title.
         let wiki_origin = self.wiki_shown().then(|| wiki::origin(&self.ws, &cur));
         let mut answered: Option<(String, String)> = None;
+        let mut readme_act = None;
         let who = self.comment_author(ui.ctx(), &cur);
         let focus = self.focus.take();
         let mut new_focus: Option<(String, Option<usize>)> = None;
@@ -1693,13 +1696,12 @@ impl NotesApp {
                                     bottom: 0,
                                 })
                                 .show(ui, |ui| {
-                                    projects::source_banner(
-                                        ui,
-                                        &page_id,
-                                        &src,
-                                        crate::docs::content_hash(page) != src.page_hash,
-                                        actions,
-                                    )
+                                    let edited = crate::docs::content_hash(page) != src.page_hash;
+                                    if readme {
+                                        readme_act = wiki::readme_banner(ui, &src, edited);
+                                    } else {
+                                        projects::source_banner(ui, &page_id, &src, edited, actions)
+                                    }
                                 });
                             ui.add_space(10.0);
                         }
@@ -1823,7 +1825,7 @@ impl NotesApp {
                         // Click below the last block to keep writing.
                         let h = ui.available_height().max(160.0);
                         let rest = ui.allocate_response(egui::vec2(width, h), egui::Sense::click());
-                        if rest.clicked() {
+                        if rest.clicked() && !locked {
                             let last_empty = page
                                 .blocks
                                 .last()
@@ -1846,6 +1848,9 @@ impl NotesApp {
             });
         if let Some((id, text)) = answered {
             self.save_answer_to(&id, text);
+        }
+        if let Some(act) = readme_act {
+            self.readme_asked(&cur, act, actions);
         }
         if let Some(id) = orch_ui::take_removed_question(ui.ctx())
             && let Some(i) = self.ws.inbox.iter().position(|m| m.id == id)
