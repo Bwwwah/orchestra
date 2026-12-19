@@ -391,7 +391,7 @@ impl NotesApp {
     }
 
     /// Does what the AIs' buttons asked for, once they are all drawn.
-    pub(super) fn apply_ai_acts(&mut self, ctx: &egui::Context, acts: AiActs) {
+    pub(in crate::app) fn apply_ai_acts(&mut self, ctx: &egui::Context, acts: AiActs) {
         if let Some((ai, on)) = acts.toggle {
             self.set_ai(ctx, ai, on);
         }
@@ -419,6 +419,16 @@ pub(in crate::app) struct AiActs {
     install: Option<crate::setup::Ai>,
     /// The sign-in of Claude Code's usual account was started: wait for it.
     sign_in: bool,
+}
+
+impl AiActs {
+    /// Whether a command was asked for the terminal, and if so whether Orchestra watches
+    /// it end by itself (an install, or the sign-in of Claude Code's usual account).
+    pub(in crate::app) fn terminal(&self) -> Option<bool> {
+        self.term
+            .as_ref()
+            .map(|_| self.install.is_some() || self.sign_in)
+    }
 }
 
 /// The buttons of an AI's row: the settings window's (old interface) or the kit's.

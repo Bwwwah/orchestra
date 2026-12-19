@@ -2193,7 +2193,7 @@ impl NotesApp {
     }
 
     /// The projects with a folder set (on this computer or not).
-    fn project_folders(&self) -> Vec<crate::skills::ProjectFolder> {
+    pub(super) fn project_folders(&self) -> Vec<crate::skills::ProjectFolder> {
         self.ws
             .projects()
             .into_iter()

@@ -11,7 +11,7 @@ use super::icons::{self, Icon};
 use super::*;
 
 mod about;
-mod ai;
+pub(super) mod ai;
 mod ai_cards;
 mod assistants;
 mod collab;

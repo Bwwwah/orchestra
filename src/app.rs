@@ -132,7 +132,7 @@ pub struct NotesApp {
     /// The tutorial in progress (see tutorial.rs).
     tour: Option<tutorial::Tour>,
     /// The first use's question about the AI to use, while it is on screen (first_run.rs).
-    first_run: Option<first_run::Choice>,
+    first_run: Option<first_run::FirstRun>,
     /// That question is answered: the tutorial starts as soon as the terminal is done.
     tour_waits: bool,
     /// Messages raised while the workspace is borrowed, shown at the end of the frame.
@@ -479,13 +479,13 @@ impl NotesApp {
             app.dirty_since = Some(Instant::now());
         }
         if app.ws.settings.ai_choice_pending && !unattended {
-            app.first_run = Some(Default::default());
+            app.first_run = Some(first_run::FirstRun::new(app.ws.settings.new_ui));
         }
         // Developer aid for screenshots:
         // ORCHESTRA_DEMO=first-run | settings | ai | skills | collab | slash[:text].
         if let Ok(demo) = std::env::var("ORCHESTRA_DEMO") {
             match demo.split(':').next().unwrap_or("") {
-                "first-run" => app.first_run = Some(Default::default()),
+                "first-run" => app.first_run = Some(first_run::FirstRun::new(app.ws.settings.new_ui)),
                 "settings" => app.settings_tab = Some(SettingsTab::Preferences),
                 "sidebar-settings" => app.settings_tab = Some(SettingsTab::Sidebar),
                 "ai" => app.settings_tab = Some(SettingsTab::Ai),
