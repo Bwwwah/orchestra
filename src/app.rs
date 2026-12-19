@@ -479,6 +479,8 @@ impl NotesApp {
                 "sessions" => app.settings_tab = Some(SettingsTab::Sessions),
                 "assistants" => app.settings_tab = Some(SettingsTab::Assistants),
                 "about" => app.settings_tab = Some(SettingsTab::About),
+                "updates" => app.settings_tab = Some(SettingsTab::Updates),
+                "craft" => app.settings_tab = Some(SettingsTab::Craft),
                 "general" => app.settings_tab = Some(SettingsTab::General),
                 "import" => app.settings_tab = Some(SettingsTab::ImportExport),
                 "shortcuts" => app.settings_tab = Some(SettingsTab::Shortcuts),
