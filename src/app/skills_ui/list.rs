@@ -11,6 +11,9 @@ pub(super) enum Tab {
     Yours,
     /// What to add or to tidy up, for one project.
     Ideas,
+    /// The lessons that keep coming back in a project's sessions, to make skills of (the new
+    /// interface only).
+    Lessons,
 }
 
 /// Which skills the list shows.
@@ -131,6 +134,34 @@ pub(super) fn tabs(ui: &mut egui::Ui, current: &mut Tab, t: &Tone, l: &Look) {
         .hline(ui.max_rect().x_range(), top.bottom() + 0.5, s);
 }
 
+/// The new interface's three tabs, from the kit: « Les tiens » with how many skills there are,
+/// « Idées pour un projet », « Leçons à garder » with how many lessons wait for an answer.
+pub(super) fn kit_tabs(ui: &mut egui::Ui, current: &mut Tab, yours: usize, lessons: usize) {
+    use crate::app::parts::kit;
+    let (yours, lessons) = (yours.to_string(), lessons.to_string());
+    fn count(n: &str) -> Option<&str> {
+        (n != "0").then_some(n)
+    }
+    let items = [
+        kit::Tab {
+            value: Tab::Yours,
+            label: crate::tr!("Les tiens", "Yours"),
+            count: count(&yours),
+        },
+        kit::Tab {
+            value: Tab::Ideas,
+            label: crate::tr!("Idées pour un projet", "Ideas for a project"),
+            count: None,
+        },
+        kit::Tab {
+            value: Tab::Lessons,
+            label: crate::tr!("Leçons à garder", "Lessons to keep"),
+            count: count(&lessons),
+        },
+    ];
+    kit::tabs(ui, current, &items);
+}
+
 /// The filters with their counts; one that keeps nothing isn't shown, except the current one.
 pub(super) fn filters(
     ui: &mut egui::Ui,
@@ -229,21 +260,25 @@ const NAME_W: f32 = 212.0;
 const ONE_LINE_W: f32 = 560.0;
 
 /// A skill on one line: a chevron, its name, what it does, and at the right `control` (its
-/// switch). A click anywhere else opens or closes its details (`open`).
+/// switch). `meta`, when there is any, goes on a line of its own under them (where it comes
+/// from, in the new interface). A click anywhere else opens or closes its details (`open`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn skill_row(
     ui: &mut egui::Ui,
     key: &std::path::Path,
     name: &str,
     desc: &str,
+    meta: &str,
     open: bool,
     t: &Tone,
     control: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
     let one_line = ui.available_width() >= ONE_LINE_W;
-    let h = if one_line || desc.is_empty() {
-        33.0
-    } else {
-        48.0
+    let lines = usize::from(!one_line && !desc.is_empty()) + 1 + usize::from(!meta.is_empty());
+    let h = match lines {
+        1 => 33.0,
+        2 => 48.0,
+        _ => 64.0,
     };
     let size = egui::vec2(ui.available_width(), h);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -284,11 +319,21 @@ pub(super) fn skill_row(
     let font = FontId::proportional(crate::app::style::SMALL);
     let desc = cut(desc, font, t.secondary, right - desc_at);
     let middle = inner.center().y;
-    let (name_y, desc_y) = if h < 40.0 {
-        (middle, middle)
-    } else {
-        (middle - 9.0, middle + 10.0)
+    // From the top: the name, what it does (beside the name on one line), `meta`.
+    let ys: &[f32] = match lines {
+        1 => &[middle],
+        2 => &[middle - 9.0, middle + 10.0],
+        _ => &[middle - 17.0, middle + 1.0, middle + 18.0],
     };
+    let name_y = ys[0];
+    let desc_y = if one_line { ys[0] } else { ys[1] };
+    if !meta.is_empty() {
+        let font = FontId::proportional(crate::app::style::SMALL);
+        let meta = cut(meta, font, t.tertiary, right - left);
+        let y = ys[ys.len() - 1];
+        ui.painter()
+            .galley(egui::pos2(left, y - meta.size().y / 2.0), meta, t.tertiary);
+    }
     let p = ui.painter();
     let at = egui::Rect::from_center_size(
         egui::pos2(inner.left() + 8.0, name_y),
@@ -382,7 +427,7 @@ mod tests {
                     let key = std::path::Path::new("/s/pdf");
                     let desc = "Lit et crée des PDF";
                     let on = &mut s.on;
-                    let r = skill_row(ui, key, "pdf", desc, false, &t, |ui| {
+                    let r = skill_row(ui, key, "pdf", desc, "", false, &t, |ui| {
                         skill_switch(ui, "pdf", on, true, &l);
                     });
                     s.opened += usize::from(r.clicked());
@@ -410,5 +455,69 @@ mod tests {
             h.run();
             assert_eq!(h.state().filter, Filter::On);
         }
+    }
+
+    /// Where a skill comes from takes a line of its own, wide or narrow, and still opens it.
+    #[test]
+    fn the_source_takes_a_line_under_the_skill() {
+        for (width, without, with) in [(760.0, 33.0, 48.0), (380.0, 48.0, 64.0)] {
+            let mut h = Harness::builder().with_size([width, 200.0]).build_ui_state(
+                |ui, (draw, heights): &mut (bool, Vec<f32>)| {
+                    if !*draw {
+                        return;
+                    }
+                    let t = tone(ui.visuals().dark_mode);
+                    let key = std::path::Path::new("/s/pdf");
+                    let desc = "Lit et crée des PDF";
+                    heights.clear();
+                    for meta in ["", "Source : acme/skills"] {
+                        let r = skill_row(ui, key, "pdf", desc, meta, false, &t, |_| {});
+                        heights.push(r.rect.height());
+                    }
+                },
+                (false, Vec::new()),
+            );
+            setup_style(&h.ctx);
+            setup_fonts(&h.ctx);
+            h.ctx
+                .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+            h.run();
+            h.state_mut().0 = true;
+            h.run();
+            assert_eq!(h.state().1, vec![without, with], "{width}");
+            assert!(
+                h.query_by_label("Source : acme/skills").is_none(),
+                "painted, not a widget"
+            );
+        }
+    }
+
+    /// The new interface's three tabs, with what each counts; a tab with nothing to count has
+    /// no counter.
+    #[test]
+    fn the_three_tabs_switch_the_page() {
+        let mut h = Harness::builder().with_size([760.0, 80.0]).build_ui_state(
+            |ui, (draw, tab): &mut (bool, Tab)| {
+                if *draw {
+                    kit_tabs(ui, tab, 12, 0);
+                }
+            },
+            (false, Tab::Yours),
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        h.state_mut().0 = true;
+        h.run();
+        assert!(h.query_by_label("Leçons à garder 0").is_none());
+        h.get_by_label("Leçons à garder").click();
+        h.run();
+        assert_eq!(h.state().1, Tab::Lessons);
+        h.get_by_label("Idées pour un projet").click();
+        h.run();
+        assert_eq!(h.state().1, Tab::Ideas);
+        h.get_by_label("Les tiens 12").click();
+        h.run();
+        assert_eq!(h.state().1, Tab::Yours);
     }
 }

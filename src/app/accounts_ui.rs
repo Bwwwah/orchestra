@@ -168,10 +168,17 @@ impl NotesApp {
                 act = add_row(ui, typed.map(|(_, name)| name), browser, t, l).or(act.take());
             }
         });
+        if let Some(act) = act {
+            self.account_act(ui.ctx(), agent, act);
+        }
+    }
+
+    /// Does what was asked in the accounts of `agent`.
+    fn account_act(&mut self, ctx: &egui::Context, agent: Agent, act: Act) {
         match act {
-            Some(Act::Open) => self.ais.added.form = Some((agent, String::new())),
-            Some(Act::Cancel) => self.ais.added.form = None,
-            Some(Act::Add(name)) => match crate::accounts::add(agent, &name) {
+            Act::Open => self.ais.added.form = Some((agent, String::new())),
+            Act::Cancel => self.ais.added.form = None,
+            Act::Add(name) => match crate::accounts::add(agent, &name) {
                 Ok(a) => {
                     self.ais.added.form = None;
                     self.ais
@@ -179,17 +186,109 @@ impl NotesApp {
                         .list
                         .lock_or_recover()
                         .push((a.clone(), None));
-                    self.plug_added(ui.ctx(), &a);
-                    self.sign_in_to(ui.ctx(), &a);
+                    self.plug_added(ctx, &a);
+                    self.sign_in_to(ctx, &a);
                 }
                 Err(e) => self.fail(crate::trf!(
                     "Compte non ajouté : {e}.",
                     "Account not added: {e}."
                 )),
             },
-            Some(Act::SignIn(a)) => self.sign_in_to(ui.ctx(), &a),
-            Some(Act::Default(id)) => self.choose_account(agent, None, Some(&id)),
-            None => {}
+            Act::SignIn(a) => self.sign_in_to(ctx, &a),
+            Act::Default(id) => self.choose_account(agent, None, Some(&id)),
+        }
+    }
+
+    /// On an AI's card (new interface): its usual account, `usual` saying who is signed in
+    /// and `usual_used` what it has used, with its sign-in button (`login`); then its added
+    /// accounts, one line each with what it has used; each with its role, « Par défaut », or
+    /// the button that makes it the default; then « Ajouter un compte » (`offer`: the AI is
+    /// there and can sign in to another account).
+    pub(super) fn kit_accounts(
+        &mut self,
+        ui: &mut egui::Ui,
+        ai: crate::setup::Ai,
+        usual: &str,
+        usual_used: &str,
+        offer: bool,
+        login: impl FnOnce(&mut egui::Ui),
+    ) {
+        use super::parts::kit;
+        // The card is dark whatever the theme: the old widgets reused in it take dark colours.
+        let (t, l) = (tone(true), super::settings::look(true));
+        let agent = Agent::ALL
+            .into_iter()
+            .find(|a| a.ai() == ai && crate::accounts::home_var(*a).is_some());
+        let list = agent.map(|a| self.ais.added.of(a)).unwrap_or_default();
+        // Only an AI with added accounts has a choice to show.
+        let default = agent
+            .filter(|_| !list.is_empty())
+            .and_then(|a| crate::accounts::choices(None).into_iter().find(|c| c.agent == a))
+            .map_or_else(|| USUAL.to_string(), |c| c.default);
+        let many = !list.is_empty();
+        let mut act = None;
+        let help = with_use(usual, usual_used);
+        let usual_name = crate::tr!("Compte habituel", "Usual account");
+        kit::setting_row(ui, usual_name, (!help.is_empty()).then_some(help.as_str()), |ui| {
+            login(ui);
+            if many && let Some(a) = role(ui, USUAL, default == USUAL) {
+                act = Some(a);
+            }
+        });
+        for (a, sign_in) in &list {
+            let used = self.ais.on_accounts.iter().find(|(x, _)| x.id == a.id);
+            let used = used
+                .and_then(|(_, u)| u.as_ref())
+                .map(super::ai_ui::figures_text)
+                .unwrap_or_default();
+            let is_default = default == a.id;
+            if a.login().is_some() {
+                let waiting = self.ais.added.waiting.as_ref().is_some_and(|w| w.id == a.id);
+                let (said, label) = sign_in_words(sign_in.as_ref(), waiting);
+                let help = with_use(said, &used);
+                kit::setting_row(ui, &a.name, (!help.is_empty()).then_some(help.as_str()), |ui| {
+                    if offer
+                        && kit::button(ui, label, false)
+                            .on_hover_text(browser_hint())
+                            .clicked()
+                    {
+                        act = Some(Act::SignIn(a.clone()));
+                    }
+                    if let Some(x) = role(ui, &a.id, is_default) {
+                        act = Some(x);
+                    }
+                });
+                continue;
+            }
+            let kept = a.key().is_ok();
+            let said = if kept {
+                crate::tr!("connecté", "signed in")
+            } else {
+                crate::tr!("clé à coller ci-dessous", "key to paste below")
+            };
+            let help = with_use(said, &used);
+            kit::setting_row(ui, &a.name, Some(help.as_str()), |ui| {
+                if let Some(x) = role(ui, &a.id, is_default) {
+                    act = Some(x);
+                }
+            });
+            let desc = crate::tr!(
+                "Gardée dans le trousseau.",
+                "Kept in the Keychain."
+            );
+            let name = crate::tr!("Clé Mistral de ce compte", "This account's Mistral key");
+            self.key_field(ui, &a.key_name(), kept, name, desc, &t, &l);
+        }
+        if let (true, Some(agent)) = (offer, agent) {
+            ui.add_space(4.0);
+            let typed = self.ais.added.form.as_mut().filter(|(a, _)| *a == agent);
+            let browser = agent != Agent::Vibe;
+            if let Some(a) = add_row(ui, typed.map(|(_, name)| name), browser, &t, &l) {
+                act = Some(a);
+            }
+        }
+        if let (Some(agent), Some(act)) = (agent, act) {
+            self.account_act(ui.ctx(), agent, act);
         }
     }
 
@@ -313,6 +412,20 @@ fn account_row(
     t: &Tone,
     l: &Look,
 ) -> bool {
+    let (desc, label) = sign_in_words(sign_in, waiting);
+    let mut clicked = false;
+    row(ui, &a.name, &with_use(desc, used), t, |ui| {
+        clicked = can
+            && button(ui, label, t, l)
+                .on_hover_text(browser_hint())
+                .clicked();
+    });
+    clicked
+}
+
+/// What is said of an added account's sign-in (who is signed in, or that it is under way:
+/// `waiting`), and its button's words.
+fn sign_in_words(sign_in: Option<&SignIn>, waiting: bool) -> (&str, &'static str) {
     let desc = match sign_in {
         _ if waiting => crate::tr!(
             "connexion en cours dans votre navigateur",
@@ -326,14 +439,31 @@ fn account_row(
     } else {
         crate::tr!("Se connecter", "Sign in")
     };
-    let mut clicked = false;
-    row(ui, &a.name, &with_use(desc, used), t, |ui| {
-        clicked = can
-            && button(ui, label, t, l)
-                .on_hover_text(browser_hint())
-                .clicked();
-    });
-    clicked
+    (desc, label)
+}
+
+/// An account's role on its AI's card: « Par défaut », or the button that makes it the
+/// default (then its id, `USUAL` for the usual one).
+fn role(ui: &mut egui::Ui, id: &str, is_default: bool) -> Option<Act> {
+    use super::style::palette;
+    let hover = crate::tr!(
+        "Les sessions, questions et terminaux de cette IA utilisent ce compte, sauf dans un projet qui en choisit un autre (menu « … » du projet).",
+        "This AI's sessions, questions and terminals use this account, except in a project that chooses another (the project's “…” menu)."
+    );
+    if is_default {
+        let word = crate::tr!("Par défaut", "Default");
+        let r = super::projects::chip(ui, word, palette::ACCENT_LIGHT, egui::Sense::hover());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, word));
+        r.on_hover_text(hover);
+        return None;
+    }
+    let label = crate::tr!("Choisir par défaut", "Make it the default");
+    let clicked = ui
+        .push_id(("make-default", id), |ui| {
+            super::parts::kit::button(ui, label, false).on_hover_text(hover).clicked()
+        })
+        .inner;
+    clicked.then(|| Act::Default(id.to_string()))
 }
 
 /// The ids an AI's accounts are chosen by: the usual one, then the added ones.
@@ -571,6 +701,33 @@ mod tests {
         h.get_by_label(crate::tr!("Annuler", "Cancel")).click();
         h.run();
         assert_eq!(h.state().1, Some(Act::Cancel));
+    }
+
+    /// On an AI's card, the default account says so; another can be made the default.
+    #[test]
+    fn an_accounts_role_is_the_default_or_a_button_to_make_it_so() {
+        let mut ready = false;
+        let mut h = Harness::builder().with_size([500.0, 120.0]).build_ui_state(
+            move |ui, (is_default, got): &mut (bool, Option<Act>)| {
+                if !std::mem::replace(&mut ready, true) {
+                    super::super::setup_fonts(ui.ctx());
+                    return;
+                }
+                if let Some(a) = role(ui, "a", *is_default) {
+                    *got = Some(a);
+                }
+            },
+            (true, None),
+        );
+        h.run();
+        let make = crate::tr!("Choisir par défaut", "Make it the default");
+        assert!(h.query_by_label(crate::tr!("Par défaut", "Default")).is_some());
+        assert!(h.query_by_label(make).is_none());
+        h.state_mut().0 = false;
+        h.run();
+        h.get_by_label(make).click();
+        h.run();
+        assert_eq!(h.state().1, Some(Act::Default("a".into())));
     }
 
     /// A project's menu says the account used, and gives another, the usual one or the default.

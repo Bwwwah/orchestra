@@ -1063,6 +1063,19 @@ impl Db {
         n
     }
 
+    /// The space's teams, as their Loro document (teams.rs); None before anyone sent them.
+    pub fn teams(&self) -> Option<String> {
+        self.meta("teams")
+    }
+
+    /// A member's teams document joined into the space's: the joined document when it
+    /// brought something new (to pass on), None otherwise.
+    pub fn absorb_teams(&self, doc: &str) -> Option<String> {
+        let joined = crate::teams::joined(self.teams().as_deref(), doc)?;
+        self.set_meta("teams", &joined).ok()?;
+        Some(joined)
+    }
+
     /// New discussion messages (never edited): those not stored yet.
     pub fn absorb_chat(&self, msgs: Vec<ChatMsg>) -> Vec<ChatMsg> {
         msgs.into_iter()
@@ -1504,6 +1517,9 @@ fn serve_one(id: u64, stream: Replay, db: &Arc<Mutex<Db>>, conns: &Conns) -> Res
         );
         let _ = tx.send(json(&LiveMsg::Pages { pages, deleted }));
         let _ = tx.send(json(&LiveMsg::Chat { msgs: chat }));
+        if let Some(doc) = d.teams() {
+            let _ = tx.send(json(&LiveMsg::Teams { doc }));
+        }
         let _ = tx.send(json(&Greeting::Seq {
             n: d.seq(),
             ack: false,
@@ -1558,6 +1574,15 @@ fn serve_one(id: u64, stream: Replay, db: &Arc<Mutex<Db>>, conns: &Conns) -> Res
                         n: d.seq(),
                         ack: true,
                     }));
+                }
+                // Sent whole, not acknowledged (the client counts no answer for it).
+                LiveMsg::Teams { doc } => {
+                    let Ok(d) = db.lock() else { return };
+                    if role != Role::Reader
+                        && let Some(doc) = d.absorb_teams(&doc)
+                    {
+                        pass_on(conns, id, &[json(&LiveMsg::Teams { doc })]);
+                    }
                 }
                 // Only an administrator (checked again: the role may have changed since).
                 LiveMsg::Admin { req } => {
@@ -2502,6 +2527,26 @@ mod tests {
         let ids: Vec<&str> = out.iter().map(|m| m.author_id.as_str()).collect();
         assert_eq!(ids, ["ana", "", ""]);
         assert!(out.iter().all(|m| m.author == "Ana"));
+    }
+
+    #[test]
+    fn the_space_keeps_the_teams_its_members_send() {
+        let d = db();
+        assert_eq!(d.teams(), None);
+        let mut a = crate::model::Workspace::default();
+        crate::teams::ensure_defaults(&mut a);
+        let doc = a.teams_crdt.clone().unwrap();
+        let kept = d.absorb_teams(&doc).expect("news to pass on");
+        assert_eq!(d.teams(), Some(kept));
+        assert_eq!(d.absorb_teams(&doc), None, "nothing new: not passed on");
+        // Another member's change joins what the space keeps.
+        let mut b = a.clone();
+        b.teams[0].skills.push("tdd".into());
+        crate::teams::reconcile(&mut b);
+        assert!(d.absorb_teams(b.teams_crdt.as_deref().unwrap()).is_some());
+        let mut c = crate::model::Workspace::default();
+        assert!(crate::teams::absorb(&mut c, &d.teams().unwrap()));
+        assert_eq!(c.teams, b.teams);
     }
 
     #[test]

@@ -502,6 +502,29 @@ impl Database {
             .find(|c| c.name.to_lowercase() == n || c.id == name)
     }
 
+    /// The column a Kanban groups by: the « Statut » (« Status ») selection, else the first
+    /// selection.
+    pub fn status_col(&self) -> Option<&Column> {
+        let select = |c: &&Column| c.kind == ColumnKind::Select;
+        self.columns
+            .iter()
+            .filter(select)
+            .find(|c| ["statut", "status"].contains(&c.name.trim().to_lowercase().as_str()))
+            .or_else(|| self.columns.iter().find(select))
+    }
+
+    /// What `row` holds in the first column named one of `names` (any case), if not empty.
+    pub fn cell_named<'a>(&self, row: &'a Row, names: &[&str]) -> Option<&'a str> {
+        let col = self.columns.iter().find(|c| {
+            let n = c.name.trim().to_lowercase();
+            names.iter().any(|w| n == *w)
+        })?;
+        row.cells
+            .get(&col.id)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+    }
+
     /// Rows after the filter text and sort setting are applied (indexes into `rows`).
     pub fn visible_rows(&self) -> Vec<usize> {
         let f = self.filter.trim().to_lowercase();
@@ -559,6 +582,12 @@ pub struct Page {
     pub favorite: bool,
     #[serde(default)]
     pub trashed: bool,
+    /// When the page went to the trash (0: not there, or put there by an older version),
+    /// and who put it there (on the page put there, not its sub-pages). See trash.rs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub trashed_at: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub trashed_by: String,
     #[serde(default)]
     pub full_width: bool,
     pub created: u64,
@@ -607,6 +636,8 @@ impl Page {
             database: None,
             favorite: false,
             trashed: false,
+            trashed_at: 0,
+            trashed_by: String::new(),
             full_width: false,
             created: t,
             updated: t,
@@ -1015,6 +1046,18 @@ pub struct Workspace {
     /// Pages deleted for good: id -> time, so a sync doesn't bring them back.
     #[serde(default)]
     pub deleted: BTreeMap<String, u64>,
+    /// Database rows and project steps in the trash (trash.rs), this computer's only. One
+    /// this version can't read is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub trash: Vec<crate::trash::TrashedItem>,
+    /// Rows and steps that left the trash here (restored or deleted for good), so that a
+    /// file written meanwhile by an AI doesn't bring them back (`merge_trash`). Never written.
+    #[serde(skip)]
+    pub trash_gone: std::collections::HashSet<String>,
     #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub settings: Settings,
     #[serde(default)]
@@ -1078,6 +1121,57 @@ pub struct Workspace {
     /// A team space: everything edited here before this time was taken by its server.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub server_pushed: u64,
+    /// The space's teams (teams.rs), in their order. A space that never had any gets the
+    /// four of `teams::defaults` when it is read (`Workspace::ensure_teams`). A team this
+    /// version can't read is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub teams: Vec<Team>,
+    /// The teams' Loro document (base64, teams.rs): what joins the copies of the teams of
+    /// two computers, or of the window and an AI. None: the teams were never recorded in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teams_crdt: Option<String>,
+}
+
+/// A team of the space: people and AIs who take the steps of one domain (design,
+/// development…), with the skills its AIs use.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct Team {
+    pub id: String,
+    pub name: String,
+    /// « #RRGGBB ».
+    #[serde(default)]
+    pub color: String,
+    /// The people and the AIs in it. One this version can't read is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub members: Vec<TeamMember>,
+    /// The names of the skills its AIs use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    /// Its place among the teams (smaller first; same place: by id).
+    #[serde(default)]
+    pub rank: u32,
+}
+
+/// A person or an AI in a team.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct TeamMember {
+    /// A person: the public half of their key (`ProjectMember::id`). Empty for an AI.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub person: String,
+    /// An AI: the agent it runs (`Ai::key`). Empty for a person.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ai: String,
+    /// An AI: the account it works on (empty: the AI's default one).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
 }
 
 
@@ -3269,6 +3363,8 @@ Cmd/Ctrl+P or K to search all pages.").into();
         let t = now_ms();
         for p in self.pages.iter_mut().filter(|p| ids.contains(&p.id)) {
             p.trashed = trashed;
+            p.trashed_at = if trashed { t } else { 0 };
+            p.trashed_by.clear();
             p.updated = t;
         }
         if !trashed {

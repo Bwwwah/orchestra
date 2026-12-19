@@ -753,10 +753,10 @@ impl NotesApp {
             View::Inbox => Some(Entry::Inbox),
             View::Trash => None,
             View::Page => self.current.as_deref().map(|id| {
-                if self.ws.project_of(id).is_some() {
-                    Entry::Projects
-                } else {
+                if super::wiki::in_wiki(&self.ws, id) {
                     Entry::Wiki
+                } else {
+                    Entry::Projects
                 }
             }),
         }

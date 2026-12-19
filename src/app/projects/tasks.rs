@@ -408,7 +408,11 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     });
     let me = c.me.to_string();
     for ch in changes {
-        apply(pr, ch, &me);
+        match ch {
+            // To the trash, where they can be brought back from for 30 days.
+            Change::Remove(ids) => actions.push(Action::TrashSteps(page_id.to_string(), ids)),
+            ch => apply(pr, ch, &me),
+        }
     }
     ui.ctx().data_mut(|d| d.insert_temp(view_id(page_id), v));
     // Arriving from « Ajouter des tâches »: the card glows green, then fades.

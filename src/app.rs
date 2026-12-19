@@ -44,6 +44,19 @@ enum Action {
     Trash(String),
     Restore(String),
     DeleteForever(String),
+    /// A row of the database of `page` (of its block `block`) or steps of the project of a
+    /// page, put in the trash (trash.rs).
+    TrashRow {
+        page: String,
+        block: Option<String>,
+        row: String,
+    },
+    TrashSteps(String, Vec<String>),
+    /// The trash screen of the new interface: a page, a row or a step brought back or
+    /// deleted for good, and the whole trash emptied.
+    RestoreTrashed(crate::trash::Ref),
+    DeleteTrashed(crate::trash::Ref),
+    EmptyTrash,
     Duplicate(String),
     OpenRow {
         page: String,
@@ -119,7 +132,7 @@ pub struct NotesApp {
     /// The tutorial in progress (see tutorial.rs).
     tour: Option<tutorial::Tour>,
     /// The first use's question about the AI to use, while it is on screen (first_run.rs).
-    first_run: Option<first_run::Choice>,
+    first_run: Option<first_run::FirstRun>,
     /// That question is answered: the tutorial starts as soon as the terminal is done.
     tour_waits: bool,
     /// Messages raised while the workspace is borrowed, shown at the end of the frame.
@@ -226,6 +239,9 @@ pub struct NotesApp {
     ai: ai_fill::AiJobs,
     /// Discussion messages already sent to the others (real time).
     chat_sent: HashSet<String>,
+    /// A team space: the teams and their document as last sent to its server (teams.rs);
+    /// None: not sent since the connection.
+    teams_sent: Option<(Vec<crate::model::Team>, Option<String>)>,
     /// Right-hand panel open, and what it shows: 0 the team discussion, 1 the AI conversation.
     side_open: bool,
     side_tab: u8,
@@ -393,6 +409,7 @@ impl NotesApp {
             reviews: HashMap::new(),
             ai: ai_fill::AiJobs::default(),
             chat_sent: HashSet::new(),
+            teams_sent: None,
             side_open: false,
             side_tab: 0,
             nav_fold_by_hand: None,
@@ -466,19 +483,21 @@ impl NotesApp {
             app.dirty_since = Some(Instant::now());
         }
         if app.ws.settings.ai_choice_pending && !unattended {
-            app.first_run = Some(Default::default());
+            app.first_run = Some(first_run::FirstRun::new(app.ws.settings.new_ui));
         }
         // Developer aid for screenshots:
         // ORCHESTRA_DEMO=first-run | settings | ai | skills | collab | slash[:text].
         if let Ok(demo) = std::env::var("ORCHESTRA_DEMO") {
             match demo.split(':').next().unwrap_or("") {
-                "first-run" => app.first_run = Some(Default::default()),
+                "first-run" => app.first_run = Some(first_run::FirstRun::new(app.ws.settings.new_ui)),
                 "settings" => app.settings_tab = Some(SettingsTab::Preferences),
                 "sidebar-settings" => app.settings_tab = Some(SettingsTab::Sidebar),
                 "ai" => app.settings_tab = Some(SettingsTab::Ai),
                 "sessions" => app.settings_tab = Some(SettingsTab::Sessions),
                 "assistants" => app.settings_tab = Some(SettingsTab::Assistants),
                 "about" => app.settings_tab = Some(SettingsTab::About),
+                "updates" => app.settings_tab = Some(SettingsTab::Updates),
+                "craft" => app.settings_tab = Some(SettingsTab::Craft),
                 "general" => app.settings_tab = Some(SettingsTab::General),
                 "import" => app.settings_tab = Some(SettingsTab::ImportExport),
                 "shortcuts" => app.settings_tab = Some(SettingsTab::Shortcuts),
@@ -496,6 +515,7 @@ impl NotesApp {
                 "follow" => app.demo_follow(),
                 "inbox" => app.view = View::Inbox,
                 "my-tasks" => app.view = View::Tasks,
+                "trash" => app.view = View::Trash,
                 "side" => app.side_open = true,
                 // The launch settings of the page open, else of the first project.
                 "launch" => {
@@ -636,6 +656,8 @@ impl NotesApp {
         // The « Screen Recording » permission, lost with an update: said at once.
         app.screen_at_launch();
         app.take_snapshot();
+        // What has been in the trash 30 days goes for good (after the snapshot: it is saved).
+        forget_versions(&app.ws.purge_trash(now_ms()));
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
         // Apply the chosen theme before the first frame (not the system's).
@@ -645,6 +667,13 @@ impl NotesApp {
         app
     }
 
+    /// What, besides the pages, asks for a save when it changes: the settings, the pages
+    /// deleted for good and the trash's rows and steps.
+    fn settings_key(&self) -> String {
+        serde_json::to_string(&(&self.ws.settings, &self.ws.deleted, &self.ws.trash))
+            .unwrap_or_default()
+    }
+
     fn take_snapshot(&mut self) {
         self.snapshot = self
             .ws
@@ -652,8 +681,7 @@ impl NotesApp {
             .iter()
             .map(|p| (p.id.clone(), page_key(p)))
             .collect();
-        self.settings_snapshot =
-            serde_json::to_string(&(&self.ws.settings, &self.ws.deleted)).unwrap_or_default();
+        self.settings_snapshot = self.settings_key();
     }
 
     /// Notice edits: pages whose content changed get a new `updated` time, and a save is scheduled.
@@ -702,8 +730,7 @@ impl NotesApp {
                 None => changed = true,
             }
         }
-        let s = serde_json::to_string(&(&self.ws.settings, &self.ws.deleted)).unwrap_or_default();
-        if s != self.settings_snapshot {
+        if self.settings_key() != self.settings_snapshot {
             changed = true;
         }
         if changed {
@@ -741,6 +768,8 @@ impl NotesApp {
             self.ws.inbox.sort_by_key(|m| m.at);
             self.take_snapshot();
         }
+        // The teams changed here go into their document before it is written (teams.rs).
+        crate::teams::reconcile(&mut self.ws);
         match store::save(&self.ws) {
             Ok(()) => {
                 self.known_mtime = store::modified(&store::workspace_path());
@@ -1098,7 +1127,8 @@ impl NotesApp {
                 }
                 Action::Trash(id) => {
                     let parent = self.ws.page(&id).and_then(|p| p.parent.clone());
-                    self.ws.set_trashed(&id, true);
+                    let me = self.my_name();
+                    self.ws.trash_page_by(&id, &me);
                     let gone = self
                         .current
                         .as_ref()
@@ -1128,10 +1158,41 @@ impl NotesApp {
                     let mut gone = self.ws.descendants(&id);
                     gone.push(id.clone());
                     self.ws.delete_forever(&id);
-                    let dir = crate::history::dir();
-                    for page in gone {
-                        crate::history::forget(&dir, &page);
+                    forget_versions(&gone);
+                }
+                Action::TrashRow { page, block, row } => {
+                    let me = self.my_name();
+                    if self.ws.trash_row(&page, block.as_deref(), &row, &me) {
+                        self.ack(crate::tr!(
+                            "Ligne placée dans la corbeille.",
+                            "Row moved to the trash."
+                        ));
                     }
+                }
+                Action::TrashSteps(page, ids) => {
+                    let me = self.my_name();
+                    let n = ids
+                        .iter()
+                        .filter(|id| self.ws.trash_step(&page, id, &me))
+                        .count();
+                    if n > 0 {
+                        self.ack(crate::trf!(
+                            "{n} étape(s) placée(s) dans la corbeille.",
+                            "{n} step(s) moved to the trash."
+                        ));
+                    }
+                }
+                Action::RestoreTrashed(what) => match self.ws.restore(&what) {
+                    Ok(()) => self.ack(crate::tr!("Restauré.", "Restored.")),
+                    Err(e) => self.fail(e),
+                },
+                Action::DeleteTrashed(what) => {
+                    let gone = self.ws.delete_for_good(&what);
+                    forget_versions(&gone);
+                }
+                Action::EmptyTrash => {
+                    let gone = self.ws.empty_trash();
+                    forget_versions(&gone);
                 }
                 Action::Duplicate(id) => {
                     if let Some(n) = self.ws.duplicate(&id) {
@@ -1326,13 +1387,30 @@ impl NotesApp {
                 .map(|p| (p.id.clone(), title_with_icon(p)))
                 .collect()
         };
+        let who = self.comment_author(ui.ctx(), &cur);
+        // The new interface shows the comments in a panel on the right, when it has room:
+        // drawn first, to take the whole height. Whether it has, None in the old interface.
+        let panel_room = self
+            .ws
+            .settings
+            .new_ui
+            .then(|| comments_ui::panel::fits(ui.available_width()));
+        if let Some(room) = panel_room {
+            self.page_panel(ui, &cur, &who, room);
+        }
         self.page_top_bar(ui, &cur, &path, &move_choices, actions);
         self.page_members_notice(ui, &cur);
+        // An old version chosen in the history takes the page's place.
+        if panel_room == Some(true) && self.version_view(ui, &cur) {
+            return;
+        }
 
         let full = self.ws.page(&cur).map(|p| p.full_width).unwrap_or(false);
         // Project pages get a wide column so their cards can sit side by side.
         let project_page = self.ws.page(&cur).is_some_and(|p| p.project.is_some());
-        let locked = self.ws.is_locked(&cur);
+        let locked = self.page_locked(&cur);
+        // A README mirrored in the Wiki says so in its own strip.
+        let readme = self.ws.settings.new_ui && wiki::repo_readme(&self.ws, &cur);
         // The new interface shows a project's cards in tabs under its head, as on a page in
         // « Lecture seule »: no side panel, no live blocks in its text.
         let project_tabs = project_page && self.ws.settings.new_ui;
@@ -1397,8 +1475,10 @@ impl NotesApp {
             && !project_tabs
             && projects::as_board(ui.ctx(), &cur)
             && self.ws.page(&cur).is_some_and(|p| p.has_live(LiveKind::Steps));
+        // A Wiki page says where it comes from, over its title.
+        let wiki_origin = self.wiki_shown().then(|| wiki::origin(&self.ws, &cur));
         let mut answered: Option<(String, String)> = None;
-        let who = self.comment_author(ui.ctx(), &cur);
+        let mut readme_act = None;
         let focus = self.focus.take();
         let mut new_focus: Option<(String, Option<usize>)> = None;
         let mut focus_used = false;
@@ -1426,6 +1506,17 @@ impl NotesApp {
                 // Between the column and the panel, room for a block's comment bubble.
                 let apart = if side_w > 0.0 { 22.0 } else { 0.0 };
                 let avail = whole.width() - side_w - apart;
+                // The new interface's numbers of the commented passages stand right of the
+                // column: a narrow window keeps room for them.
+                let numbered = panel_room.is_some()
+                    && self.ws.page(&cur).is_some_and(|p| {
+                        !p.threads().is_empty() || comments_ui::wants_margin(ui.ctx(), p, &who)
+                    });
+                let avail = if numbered {
+                    avail - comments_ui::NUMBER_ROOM
+                } else {
+                    avail
+                };
                 // One centred column of `PAGE_COLUMN` px, project pages included, plus the
                 // 44 px block gutter on the left. Full width keeps 96 px padding.
                 let gutter = BLOCK_GUTTER;
@@ -1439,10 +1530,11 @@ impl NotesApp {
                 };
                 let margin = ((avail - width - gutter) / 2.0).max(10.0);
                 // A page with comments leaves them room on the right when it can.
-                let commented = self
-                    .ws
-                    .page(&cur)
-                    .is_some_and(|p| comments_ui::wants_margin(ui.ctx(), p, &who));
+                let commented = panel_room.is_none()
+                    && self
+                        .ws
+                        .page(&cur)
+                        .is_some_and(|p| comments_ui::wants_margin(ui.ctx(), p, &who));
                 let (margin, width, comment_margin) = if commented {
                     let min = if project_page {
                         comments_ui::MIN_PROJECT
@@ -1452,6 +1544,12 @@ impl NotesApp {
                     comments_ui::place(avail, margin, width, min + gutter)
                 } else {
                     (margin, width, false)
+                };
+                let comments = match panel_room {
+                    Some(true) => comments_ui::Shown::Panel,
+                    Some(false) => comments_ui::Shown::Numbered,
+                    None if comment_margin => comments_ui::Shown::Margin,
+                    None => comments_ui::Shown::Bubbles,
                 };
                 let mut side_bottom = whole.top();
                 ui.horizontal_top(|ui| {
@@ -1513,6 +1611,13 @@ impl NotesApp {
                                 }
                             });
                             ui.add_space(6.0);
+                        }
+                        if let Some(o) = &wiki_origin {
+                            ui.horizontal(|ui| {
+                                ui.add_space(gutter);
+                                wiki::banner(ui, o);
+                            });
+                            ui.add_space(10.0);
                         }
                         // Icon, or "Ajouter une icône" shown on hover. A project's stands
                         // beside its title: the page starts with the work, not with its name.
@@ -1682,13 +1787,12 @@ impl NotesApp {
                                     bottom: 0,
                                 })
                                 .show(ui, |ui| {
-                                    projects::source_banner(
-                                        ui,
-                                        &page_id,
-                                        &src,
-                                        crate::docs::content_hash(page) != src.page_hash,
-                                        actions,
-                                    )
+                                    let edited = crate::docs::content_hash(page) != src.page_hash;
+                                    if readme {
+                                        readme_act = wiki::readme_banner(ui, &src, edited);
+                                    } else {
+                                        projects::source_banner(ui, &page_id, &src, edited, actions)
+                                    }
                                 });
                             ui.add_space(10.0);
                         }
@@ -1718,7 +1822,10 @@ impl NotesApp {
                                 });
                             ui.add_space(16.0);
                         }
-                        comments_ui::resolved_link(ui, page, gutter, &t);
+                        // The panel keeps the resolved threads in sight.
+                        if comments != comments_ui::Shown::Panel {
+                            comments_ui::resolved_link(ui, page, gutter, &t);
+                        }
                         let mut drawn: Vec<(LiveKind, egui::Rect)> = vec![];
                         // Lecture seule: the text is shown as usual but can't be changed.
                         let (nf, used) = ui
@@ -1812,7 +1919,7 @@ impl NotesApp {
                         // Click below the last block to keep writing.
                         let h = ui.available_height().max(160.0);
                         let rest = ui.allocate_response(egui::vec2(width, h), egui::Sense::click());
-                        if rest.clicked() {
+                        if rest.clicked() && !locked {
                             let last_empty = page
                                 .blocks
                                 .last()
@@ -1825,7 +1932,7 @@ impl NotesApp {
                         }
                         // Outside « Lecture seule »: a locked page is still commented.
                         let column = ui.max_rect().x_range();
-                        comments_ui::show(ui, page, &who, column, comment_margin, &t);
+                        comments_ui::show(ui, page, &who, column, comments, &t);
                     });
                 });
                 // The page scrolls to the end of the panel when it is the longer one.
@@ -1835,6 +1942,9 @@ impl NotesApp {
             });
         if let Some((id, text)) = answered {
             self.save_answer_to(&id, text);
+        }
+        if let Some(act) = readme_act {
+            self.readme_asked(&cur, act, actions);
         }
         if let Some(id) = orch_ui::take_removed_question(ui.ctx())
             && let Some(i) = self.ws.inbox.iter().position(|m| m.id == id)
@@ -1992,8 +2102,8 @@ impl NotesApp {
                 });
                 ui.label(
                     RichText::new(crate::tr!(
-                        "Les pages restent ici jusqu'à ce que vous les supprimiez définitivement.",
-                        "Pages stay here until you delete them for good."
+                        "Les pages restent ici 30 jours, puis sont supprimées définitivement.",
+                        "Pages stay here 30 days, then are deleted for good."
                     ))
                     .color(t.secondary),
                 );
@@ -2078,6 +2188,17 @@ impl NotesApp {
                 d.remove::<String>(confirm_id);
             }
         });
+    }
+}
+
+/// Forget the versions kept of pages deleted for good.
+fn forget_versions(pages: &[String]) {
+    if pages.is_empty() {
+        return;
+    }
+    let dir = crate::history::dir();
+    for page in pages {
+        crate::history::forget(&dir, page);
     }
 }
 
@@ -2312,12 +2433,16 @@ impl eframe::App for NotesApp {
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(page_fill))
             .show(ui, |ui| match self.view {
+                // The new interface's Wiki: its tree beside the page.
+                View::Page if self.wiki_shown() => self.wiki_screen(ui, &mut actions),
                 View::Page => self.page_view(ui, &mut actions),
                 View::Home => {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| self.home_view(ui, &mut actions));
                 }
+                // The new trash paints its background under its own ScrollArea.
+                View::Trash if self.ws.settings.new_ui => self.trash_screen(ui, &mut actions),
                 View::Trash => {
                     pad.show(ui, |ui| self.trash_view(ui, &mut actions));
                 }
@@ -3208,11 +3333,13 @@ mod slash;
 mod spaces_ui;
 mod style;
 mod term_ui;
+mod trash_screen;
 mod tutorial;
 pub mod unreadable;
 mod update_ui;
 mod versions;
 mod watch;
+mod wiki;
 use settings::SettingsTab;
 mod database;
 mod icons;
@@ -3226,13 +3353,15 @@ fn board_view(
     block_id: Option<&str>,
     db: &mut Database,
     actions: &mut Vec<Action>,
+    // The new interface's look: grouped by « Statut », cards with their team and author.
+    kit: bool,
 ) {
-    let Some(group) = db
-        .columns
-        .iter()
-        .find(|c| c.kind == ColumnKind::Select)
-        .cloned()
-    else {
+    let group = if kit {
+        db.status_col()
+    } else {
+        db.columns.iter().find(|c| c.kind == ColumnKind::Select)
+    };
+    let Some(group) = group.cloned() else {
         ui.label(
             RichText::new(crate::tr!(
                 "Ajoutez une colonne « Sélection » pour regrouper les lignes en Kanban.",
@@ -3270,10 +3399,37 @@ fn board_view(
                         } else {
                             g.as_str()
                         };
-                        ui.label(RichText::new(format!("{name}  {}", in_group.len())).strong());
+                        if kit {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(name)
+                                        .font(style::typo::semibold(13.0))
+                                        .color(style::palette::TEXT),
+                                );
+                                ui.label(
+                                    RichText::new(in_group.len().to_string())
+                                        .font(style::typo::medium(12.0))
+                                        .color(style::palette::TEXT_FAINT),
+                                );
+                            });
+                            ui.add_space(4.0);
+                        } else {
+                            ui.label(
+                                RichText::new(format!("{name}  {}", in_group.len())).strong(),
+                            );
+                        }
                         for r in in_group {
                             let rid = db.rows[r].id.clone();
-                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                            let frame = if kit {
+                                egui::Frame::new()
+                                    .fill(style::palette::CARD)
+                                    .stroke(egui::Stroke::new(1.0, style::palette::BORDER))
+                                    .corner_radius(10.0)
+                                    .inner_margin(egui::Margin::same(10))
+                            } else {
+                                egui::Frame::group(ui.style())
+                            };
+                            frame.show(ui, |ui| {
                                 ui.set_width(205.0);
                                 let t = db.rows[r].cells.entry(title_id.clone()).or_default();
                                 ui.push_id(("card", &rid), |ui| {
@@ -3284,6 +3440,9 @@ fn board_view(
                                             .desired_width(200.0),
                                     );
                                 });
+                                if kit {
+                                    database::card_meta(ui, db, &db.rows[r]);
+                                }
                                 ui.horizontal(|ui| {
                                     if gi > 1 && ui.small_button("◀").clicked() {
                                         moves.push((rid.clone(), groups[gi - 1].clone()));

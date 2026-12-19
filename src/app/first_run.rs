@@ -2,7 +2,9 @@
 //! Claude Code (the default: installed and signed in from here if needed), a model running on
 //! this computer (Ollama), or a service asking for an API key (Mistral or another
 //! OpenAI-compatible server). The last two set `Settings::text_model`; everything can be
-//! changed later in Settings › AI.
+//! changed later in Settings › AI. The new interface asks instead in five stages (wizard.rs).
+
+mod wizard;
 
 use super::settings::{Look, dropdown, field, look};
 use super::*;
@@ -20,6 +22,24 @@ pub(super) enum Pick {
     ClaudeCode,
     Local,
     ApiKey,
+}
+
+/// The first use on screen: the old interface's question, or the new one's five stages.
+#[derive(Clone, Debug)]
+pub(super) enum FirstRun {
+    Question(Choice),
+    Stages(Box<wizard::Wizard>),
+}
+
+impl FirstRun {
+    /// The one of the interface shown (`Settings::new_ui`).
+    pub(super) fn new(new_ui: bool) -> Self {
+        if new_ui {
+            FirstRun::Stages(Default::default())
+        } else {
+            FirstRun::Question(Default::default())
+        }
+    }
 }
 
 /// What the window holds while the person makes up their mind.
@@ -347,14 +367,21 @@ fn question(ui: &mut egui::Ui, c: &mut Choice, claude: &Claude, saved: &str, t: 
 impl NotesApp {
     /// Draw the question, if it is waiting for an answer.
     pub(super) fn first_run_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut c) = self.first_run.take() else {
-            // The tutorial waits for the install or the sign-in under way in the terminal,
-            // which its dimming would cover.
-            if self.tour_waits && self.ais.installing.is_none() && self.ais.signing_in.is_none() {
-                self.tour_waits = false;
-                self.start_tour();
+        let mut c = match self.first_run.take() {
+            Some(FirstRun::Question(c)) => c,
+            Some(FirstRun::Stages(w)) => return self.stages_ui(ctx, w),
+            None => {
+                // The tutorial waits for the install or the sign-in under way in the terminal,
+                // which its dimming would cover.
+                if self.tour_waits
+                    && self.ais.installing.is_none()
+                    && self.ais.signing_in.is_none()
+                {
+                    self.tour_waits = false;
+                    self.start_tour();
+                }
+                return;
             }
-            return;
         };
         let claude = claude_next(self.ais.states.lock_or_recover().as_deref());
         let key_var = match c.pick {
@@ -379,7 +406,7 @@ impl NotesApp {
                     "Clé API non enregistrée dans le trousseau : {e}",
                     "The API key couldn't be changed in the Keychain: {e}"
                 ));
-                self.first_run = Some(c);
+                self.first_run = Some(FirstRun::Question(c));
                 return;
             }
             self.ws.settings.text_model = c.text_model();
@@ -388,7 +415,134 @@ impl NotesApp {
             }
             self.close_first_run();
         } else {
-            self.first_run = Some(c);
+            self.first_run = Some(FirstRun::Question(c));
+        }
+    }
+
+    /// The new interface's five stages, or the small card left while they stand aside for
+    /// the terminal.
+    fn stages_ui(&mut self, ctx: &egui::Context, mut w: Box<wizard::Wizard>) {
+        use wizard::{Ask, Stage};
+        if let Some(watched) = w.away {
+            let over = watched && self.ais.installing.is_none() && self.ais.signing_in.is_none();
+            if wizard::away_card(ctx) || over {
+                w.away = None;
+                ctx.request_repaint();
+            }
+            self.first_run = Some(FirstRun::Stages(w));
+            return;
+        }
+        let states = self.ais.states.lock_or_recover().clone();
+        if w.stage == Stage::Repos && w.repos.is_none() {
+            w.repos = Some(self.code_repos());
+        }
+        if w.stage == Stage::Teams && w.teams.is_none() {
+            w.teams = Some(self.proposed_teams(states.as_deref().unwrap_or_default()));
+        }
+        // The AIs found after the teams were proposed go to those still without one.
+        if let (Some(teams), Some(states)) = (w.teams.as_mut(), &states) {
+            wizard::give_ais(teams, states);
+        }
+        let busy = self.ais.busy.lock_or_recover().clone();
+        let space = self.space_name();
+        let seen = wizard::Seen {
+            states: states.as_deref(),
+            busy: busy.as_deref(),
+            installing: self.ais.installing.map(|(a, ..)| a),
+            space: &space,
+            shared: crate::space::current().server().is_some(),
+            code_dir: "~/Code",
+        };
+        let mut acts = Default::default();
+        let before = w.stage;
+        let ask = wizard::window(ctx, &mut w, &seen, &mut acts);
+        if w.stage != before {
+            ctx.request_repaint();
+        }
+        if let Some(watched) = acts.terminal() {
+            w.away = Some(watched);
+        }
+        self.apply_ai_acts(ctx, acts);
+        match ask {
+            Some(Ask::Later) => return self.close_first_run(),
+            Some(Ask::Finish) => {
+                self.follow_repos(&w);
+                self.keep_teams(&w);
+                return self.close_first_run();
+            }
+            Some(Ask::NewSpace) => {
+                self.space_dialog = Some(super::spaces_ui::SpaceDialog::New(Default::default()))
+            }
+            Some(Ask::JoinSpace) => {
+                self.space_dialog = Some(super::spaces_ui::SpaceDialog::Join(String::new()))
+            }
+            None => {}
+        }
+        self.first_run = Some(FirstRun::Stages(w));
+    }
+
+    /// The repositories of `~/Code`, those that a project follows already marked.
+    fn code_repos(&self) -> Vec<wizard::Repo> {
+        let Some(home) = dirs::home_dir() else {
+            return Vec::new();
+        };
+        let followed: Vec<std::path::PathBuf> = self
+            .ws
+            .projects()
+            .into_iter()
+            .filter_map(|p| p.project.as_ref())
+            .filter(|pr| !pr.folder.trim().is_empty())
+            .map(|pr| crate::project::normalize_folder(&pr.folder))
+            .collect();
+        wizard::repos_in(&home.join("Code"), &followed)
+    }
+
+    /// The four teams with the AI and the skills proposed for each, from the AIs installed
+    /// (Claude Code first, as in `Ai::ALL`) and the skills of this computer.
+    fn proposed_teams(&mut self, states: &[AiState]) -> Vec<wizard::TeamDraft> {
+        if self.skills_seen.is_none() {
+            let projects = self.project_folders();
+            self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
+        }
+        let skills: Vec<(String, String)> = self
+            .skills_seen
+            .iter()
+            .flat_map(|(_, s)| s)
+            .map(|s| (s.name.clone(), s.description.clone()))
+            .collect();
+        wizard::propose_teams(&wizard::team_ais(states), &skills)
+    }
+
+    /// Makes a project of each repository ticked, as « Nouveau projet » does.
+    fn follow_repos(&mut self, w: &wizard::Wizard) {
+        let repos: Vec<(String, String)> = w
+            .to_follow()
+            .iter()
+            .map(|r| (r.name.clone(), r.folder.display().to_string()))
+            .collect();
+        if repos.is_empty() {
+            return;
+        }
+        for (name, folder) in &repos {
+            let id = self.ws.create_project(name, folder);
+            crate::docs::sync_project(&mut self.ws, &id);
+        }
+        self.dirty_since.get_or_insert_with(Instant::now);
+        let n = repos.len();
+        self.ack(if n == 1 {
+            crate::tr!("1 projet ajouté", "1 project added").to_string()
+        } else {
+            crate::trf!("{n} projets ajoutés", "{n} projects added")
+        });
+    }
+
+    /// The teams as chosen in their stage go to the space (when it showed).
+    fn keep_teams(&mut self, w: &wizard::Wizard) {
+        let Some(drafts) = &w.teams else { return };
+        let teams = wizard::chosen_teams(drafts, &self.ws.teams);
+        if teams != self.ws.teams {
+            self.ws.teams = teams;
+            self.dirty_since.get_or_insert_with(Instant::now);
         }
     }
 
