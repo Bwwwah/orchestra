@@ -192,6 +192,22 @@ pub(super) struct SkillAdd {
     compare_done: std::sync::Arc<std::sync::Mutex<Option<Compared>>>,
 }
 
+/// The key of `SkillAdd::compared` for the skills read in every project, compared from the
+/// orange notice of « Les tiens » (a project's page id is never empty).
+const ALL_PROJECTS: &str = "";
+
+/// A recurring lesson of a project, as the tab « Leçons à garder » lists it.
+struct LessonToKeep {
+    /// The project's page id and title.
+    project: String,
+    title: String,
+    /// The project is read only here: its answer can't be changed.
+    read_only: bool,
+    /// The person's answer to « En faire un skill ? » (`Project::lesson_skill`).
+    answer: Option<bool>,
+    lesson: crate::model::RecurringLesson,
+}
+
 /// Skills compared by an AI (`skills::overlap::compare`), and what it found.
 type Compared = (
     Vec<crate::skills::overlap::Active>,
@@ -796,6 +812,42 @@ fn scan_badge(ui: &mut egui::Ui, r: &crate::skills::scan::Report) -> egui::Respo
     let name = crate::trf!("Vérification de sécurité : {word}", "Security check: {word}");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
     resp.on_hover_text(scan_badge_hover(r))
+}
+
+/// The new interface's words for a scan's verdict: « Scan sûr », « À vérifier », « Bloqué ».
+fn kit_scan_label(r: &crate::skills::scan::Report) -> (&'static str, Color32) {
+    use crate::skills::scan::Verdict;
+    let word = match r.verdict() {
+        Verdict::Clean => crate::tr!("Scan sûr", "Safe scan"),
+        Verdict::Review => crate::tr!("À vérifier", "To check"),
+        Verdict::Danger => crate::tr!("Bloqué", "Blocked"),
+    };
+    (word, scan_color(r))
+}
+
+/// `scan_badge` with the new interface's words (`kit_scan_label`), shown for every verdict.
+fn kit_scan_badge(ui: &mut egui::Ui, r: &crate::skills::scan::Report) -> egui::Response {
+    let (word, color) = kit_scan_label(r);
+    let resp = super::projects::chip(ui, word, color, egui::Sense::hover());
+    let name = crate::trf!("Vérification de sécurité : {word}", "Security check: {word}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+    resp.on_hover_text(scan_badge_hover(r))
+}
+
+/// Where a skill of Orchestra comes from, on its line in the new interface: its repository
+/// (and its folder there), or the folder of this computer it was copied from.
+fn skill_source(f: &crate::skills::github::Fetched) -> String {
+    let from = if f.is_local() {
+        super::projects::tilde(&f.folder)
+    } else if f.path.is_empty() {
+        f.repo.clone()
+    } else {
+        format!("{} · {}", f.repo, f.path)
+    };
+    if from.trim().is_empty() {
+        return String::new();
+    }
+    crate::trf!("Source : {from}", "Source: {from}")
 }
 
 /// What a scan found, one line each, the dangers first, cut after `max` with « et n autres »:
@@ -2318,16 +2370,326 @@ impl NotesApp {
                 .request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));
         }
         self.skill_received(ui.ctx());
-        list::tabs(ui, &mut self.skill_add.page, t, l);
-        ui.add_space(14.0);
+        let new_ui = self.ws.settings.new_ui;
+        if new_ui {
+            let yours =
+                self.skill_add.added.len() + self.skills_seen.as_ref().map_or(0, |(_, s)| s.len());
+            let lessons = self.lessons_to_keep(ui.ctx());
+            let waiting = lessons.iter().filter(|k| k.answer.is_none()).count();
+            list::kit_tabs(ui, &mut self.skill_add.page, yours, waiting);
+            ui.add_space(14.0);
+            if self.skill_add.page == list::Tab::Lessons {
+                self.lessons_tab(ui, &lessons, t, l);
+            }
+        } else {
+            // The lessons are a tab of the new interface only.
+            if self.skill_add.page == list::Tab::Lessons {
+                self.skill_add.page = list::Tab::Yours;
+            }
+            list::tabs(ui, &mut self.skill_add.page, t, l);
+            ui.add_space(14.0);
+        }
         match self.skill_add.page {
-            list::Tab::Yours => self.your_skills(ui, t, l),
+            list::Tab::Yours => {
+                if new_ui {
+                    self.resembling_banner(ui, t, l);
+                }
+                self.your_skills(ui, t, l)
+            }
             list::Tab::Ideas => {
                 self.skill_recommendations(ui, t, l);
                 self.skill_packs(ui, t, l);
             }
+            list::Tab::Lessons => {}
         }
         self.skill_add_window(ui.ctx(), t, l);
+    }
+
+    /// The recurring lessons of every project (`recurring_lessons`), with each project and the
+    /// person's answer to « En faire un skill ? ».
+    fn lessons_to_keep(&self, ctx: &egui::Context) -> Vec<LessonToKeep> {
+        let mut out = Vec::new();
+        for p in self.ws.projects() {
+            let Some(pr) = p.project.as_ref() else {
+                continue;
+            };
+            let page = self.ws.lessons_page(&p.id);
+            for lesson in self.recurring_lessons(ctx, &p.id, page.as_deref()) {
+                out.push(LessonToKeep {
+                    project: p.id.clone(),
+                    title: p.title.clone(),
+                    read_only: pr.read_only,
+                    answer: pr.lesson_skill(&lesson.blocks),
+                    lesson,
+                });
+            }
+        }
+        out
+    }
+
+    /// The tab « Leçons à garder »: the lessons that keep coming back in a project's sessions,
+    /// by project, each with « Créer le skill » and « Non merci », or the answer given and how
+    /// to take it back, as under the project's Lessons block. Those waiting for an answer
+    /// first; those refused greyed.
+    fn lessons_tab(&mut self, ui: &mut egui::Ui, lessons: &[LessonToKeep], t: &Tone, l: &Look) {
+        let small = |text: &str, color: Color32| {
+            egui::Label::new(RichText::new(text).size(super::style::SMALL).color(color)).wrap()
+        };
+        ui.add(small(
+            crate::tr!(
+                "Les leçons qui reviennent dans plusieurs sessions d'un projet. En faire un skill du projet : ses sessions le liront au lieu de la réapprendre.",
+                "The lessons that come back in several sessions of a project. Make one a skill of the project: its sessions will read it instead of learning it again."
+            ),
+            t.secondary,
+        ));
+        if lessons.is_empty() {
+            ui.add_space(14.0);
+            ui.add(small(
+                &crate::trf!(
+                    "Aucune leçon ne revient encore. Une leçon est proposée ici dès qu'elle revient dans {} sessions d'un même projet.",
+                    "No lesson comes back yet. A lesson is offered here once it comes back in {} sessions of the same project.",
+                    crate::model::RECURRING_SESSIONS
+                ),
+                t.tertiary,
+            ));
+            return;
+        }
+        // (index in `lessons`, the answer to keep, the skill to write: true, to remove: false).
+        let mut chosen: Option<(usize, Option<bool>, Option<bool>)> = None;
+        let mut order: Vec<usize> = (0..lessons.len()).collect();
+        // By project; within one, waiting first, then accepted, then refused.
+        let rank = |k: &LessonToKeep| match k.answer {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        };
+        order.sort_by_key(|&i| {
+            let k = &lessons[i];
+            (k.title.to_lowercase(), k.project.clone(), rank(k))
+        });
+        let mut above: Option<&str> = None;
+        for &i in &order {
+            let k = &lessons[i];
+            if above.replace(k.project.as_str()) != Some(k.project.as_str()) {
+                let n = lessons.iter().filter(|j| j.project == k.project).count();
+                list::group_heading(ui, &k.title, n, t);
+            }
+            let faded = k.answer == Some(false);
+            let ink = if faded { t.tertiary } else { t.text };
+            ui.push_id(("lesson", &k.project, &k.lesson.blocks), |ui| {
+                egui::Frame::new()
+                    .stroke(egui::Stroke::new(1.0, t.border))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let text = RichText::new(&k.lesson.text)
+                            .size(super::style::BODY)
+                            .color(ink);
+                        ui.add(egui::Label::new(text).wrap());
+                        ui.add(small(
+                            &crate::trf!(
+                                "Revient dans {} sessions",
+                                "Back in {} sessions",
+                                k.lesson.sessions
+                            ),
+                            t.tertiary,
+                        ));
+                        ui.add_space(6.0);
+                        ui.add_enabled_ui(!k.read_only, |ui| {
+                            ui.horizontal_wrapped(|ui| match k.answer {
+                                None => {
+                                    let make = crate::tr!("Créer le skill", "Create the skill");
+                                    if super::style::primary(ui, make)
+                                        .on_hover_text(crate::tr!(
+                                            "Le skill sera écrit pour ce projet seulement, après la vérification de sécurité.",
+                                            "The skill will be written for this project only, after the security check."
+                                        ))
+                                        .clicked()
+                                    {
+                                        chosen = Some((i, Some(true), Some(true)));
+                                    }
+                                    let no = crate::tr!("Non merci", "No thanks");
+                                    if button(ui, no, t, l).clicked() {
+                                        chosen = Some((i, Some(false), None));
+                                    }
+                                }
+                                Some(accepted) => {
+                                    ui.add(small(
+                                        if accepted {
+                                            crate::tr!(
+                                                "Skill créé pour ce projet.",
+                                                "Skill created for this project."
+                                            )
+                                        } else {
+                                            crate::tr!(
+                                                "Pas de skill pour cette leçon.",
+                                                "No skill for this lesson."
+                                            )
+                                        },
+                                        t.secondary,
+                                    ));
+                                    let undo = if accepted {
+                                        crate::tr!("Annuler", "Undo")
+                                    } else {
+                                        crate::tr!("Proposer de nouveau", "Offer again")
+                                    };
+                                    if super::projects::quiet_link_flush(ui, undo, t).clicked() {
+                                        chosen = Some((i, None, accepted.then_some(false)));
+                                    }
+                                }
+                            })
+                        });
+                        if k.read_only {
+                            ui.add(small(
+                                crate::tr!(
+                                    "Projet en lecture seule : seuls ses responsables peuvent répondre.",
+                                    "Read-only project: only its owners can answer."
+                                ),
+                                t.tertiary,
+                            ));
+                        }
+                    });
+            });
+            ui.add_space(6.0);
+        }
+        ui.add_space(24.0);
+        let Some((i, answer, skill)) = chosen else {
+            return;
+        };
+        let k = &lessons[i];
+        if let Some(pr) = self
+            .ws
+            .page_mut(&k.project)
+            .and_then(|p| p.project.as_mut())
+        {
+            pr.choose_lesson_skill(&k.lesson.blocks, answer);
+        }
+        self.detect_changes();
+        if let Some(on) = skill {
+            self.lesson_skill(&k.project, &k.lesson, on);
+        }
+    }
+
+    /// At the top of « Les tiens », in the new interface: an orange notice when skills switched
+    /// on for all projects are in the same field and may do the same work, with « Comparer »,
+    /// which has the AI of the small tasks check them (`overlap::compare`), then what it found.
+    /// Nothing when no two of them look alike.
+    fn resembling_banner(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+        use crate::skills::overlap;
+        let theirs = self
+            .skills_seen
+            .as_ref()
+            .map(|(_, s)| s.clone())
+            .unwrap_or_default();
+        // No project: the skills read in every project.
+        let active = active_skills(&self.skill_add, &theirs, "");
+        if !overlap::comparable(&active) {
+            return;
+        }
+        self.take_compared();
+        let s = &self.skill_add;
+        let found = s.compared.get(ALL_PROJECTS);
+        let found = found
+            .filter(|(of, _)| *of == active)
+            .map(|(_, r)| r.clone());
+        let same = overlap::same_category(&active);
+        let text = match &found {
+            Some(Ok(list)) if list.is_empty() => return,
+            Some(Ok(list)) => {
+                let pairs: Vec<String> = list
+                    .iter()
+                    .map(|c| format!("{} : « {} » et « {} »", c.kind.label(), c.a, c.b))
+                    .collect();
+                crate::trf!(
+                    "D'après l'IA, des skills se gênent. À toi de voir lequel garder.\n{}",
+                    "According to the AI, some skills get in each other's way. Which one to keep is up to you.\n{}",
+                    pairs.join("\n")
+                )
+            }
+            Some(Err(e)) => crate::trf!("Comparaison impossible : {e}", "Couldn't compare: {e}"),
+            None if same.is_empty() => return,
+            None => {
+                let groups: Vec<String> = same
+                    .iter()
+                    .map(|(c, names)| {
+                        let names: Vec<String> = names.iter().map(|n| format!("« {n} »")).collect();
+                        format!("{} : {}", c.label(), joined(&names, 4))
+                    })
+                    .collect();
+                crate::trf!(
+                    "Des skills se ressemblent et font peut-être le même travail.\n{}",
+                    "Some skills look alike and may do the same work.\n{}",
+                    groups.join("\n")
+                )
+            }
+        };
+        let busy = s.comparing.is_some();
+        let orange = super::style::ORANGE;
+        let mut compare = false;
+        egui::Frame::new()
+            .fill(orange.gamma_multiply(0.12))
+            .stroke(egui::Stroke::new(1.0, orange.gamma_multiply(0.6)))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    let right = egui::Layout::right_to_left(egui::Align::Min);
+                    ui.with_layout(right, |ui| {
+                        if busy {
+                            ui.add(egui::Spinner::new().size(16.0));
+                        } else {
+                            compare = button(ui, crate::tr!("Comparer", "Compare"), t, l)
+                                .on_hover_text(crate::tr!(
+                                    "L'IA des petites tâches lit les consignes de ces skills et signale les doublons et les contradictions. Elle ne change rien.",
+                                    "The AI for small tasks reads these skills' instructions and reports duplicates and contradictions. It changes nothing."
+                                ))
+                                .clicked();
+                        }
+                        let left = egui::Layout::left_to_right(egui::Align::Min);
+                        ui.with_layout(left, |ui| {
+                            let text = RichText::new(text).size(super::style::SMALL).color(t.text);
+                            ui.add(egui::Label::new(text).wrap());
+                        });
+                    });
+                });
+            });
+        ui.add_space(10.0);
+        if compare {
+            let store = crate::skills::github::store_dir();
+            self.compare_skills(ui.ctx(), ALL_PROJECTS.into(), store, active);
+        }
+    }
+
+    /// Takes what the last comparison of skills gave, once it is done.
+    fn take_compared(&mut self) {
+        let s = &mut self.skill_add;
+        if let Some(got) = s.compare_done.lock_or_recover().take()
+            && let Some(id) = s.comparing.take()
+        {
+            s.compared.insert(id, got);
+        }
+    }
+
+    /// Has the AI of the small tasks compare `active` off the UI thread, from `folder`; what it
+    /// finds is kept under `key` (a project's id, or `ALL_PROJECTS`).
+    fn compare_skills(
+        &mut self,
+        ctx: &egui::Context,
+        key: String,
+        folder: std::path::PathBuf,
+        active: Vec<crate::skills::overlap::Active>,
+    ) {
+        let s = &mut self.skill_add;
+        s.comparing = Some(key);
+        let (done, c) = (s.compare_done.clone(), ctx.clone());
+        let prefer = self.ws.settings.small_tasks_agent(None);
+        std::thread::spawn(move || {
+            let found = crate::skills::overlap::compare(&folder, &active, prefer);
+            *done.lock_or_recover() = Some((active, found));
+            c.request_repaint();
+        });
     }
 
     /// The tab « Vos skills »: the search and « Ajouter un skill… », the filters, then the
@@ -2695,7 +3057,7 @@ impl NotesApp {
                 .unwrap_or_else(|| s.name.clone().into());
             let open = self.skill_add.open.contains(&key);
             let desc = cut_chars(&s.description, 180);
-            let line = list::skill_row(ui, &key, &s.name, &desc, open, t, |ui| {
+            let line = list::skill_row(ui, &key, &s.name, &desc, "", open, t, |ui| {
                 ui.label(
                     RichText::new(managed_by(s))
                         .size(super::style::SMALL)
@@ -2921,25 +3283,15 @@ impl NotesApp {
         t: &Tone,
         l: &Look,
     ) {
-        let s = &mut self.skill_add;
-        if let Some(got) = s.compare_done.lock_or_recover().take()
-            && let Some(id) = s.comparing.take()
-        {
-            s.compared.insert(id, got);
-        }
+        self.take_compared();
+        let s = &self.skill_add;
         let found = s.compared.get(&project.id);
         let found = found.filter(|(of, _)| *of == active).map(|(_, r)| r);
         if !overlap_row(ui, &active, found, s.comparing.is_some(), t, l) {
             return;
         }
-        s.comparing = Some(project.id.clone());
-        let (folder, done) = (project.folder.clone(), s.compare_done.clone());
-        let (prefer, c) = (self.ws.settings.small_tasks_agent(None), ui.ctx().clone());
-        std::thread::spawn(move || {
-            let found = crate::skills::overlap::compare(&folder, &active, prefer);
-            *done.lock_or_recover() = Some((active, found));
-            c.request_repaint();
-        });
+        let ctx = ui.ctx().clone();
+        self.compare_skills(&ctx, project.id.clone(), project.folder.clone(), active);
     }
 
     /// Takes what the last reading of a project's folder gave, and reads `folder` off the UI
@@ -3215,6 +3567,7 @@ impl NotesApp {
         let mut autonomous: Option<(usize, bool)> = None;
         let (mut autonomous_yes, mut autonomous_no) = (false, false);
         let no_spots = Vec::new();
+        let new_ui = self.ws.settings.new_ui;
         // Filed by category, a heading above each; in their usual order within it.
         let mut order: Vec<(crate::skills::category::Category, usize)> = self
             .skill_add
@@ -3260,7 +3613,13 @@ impl NotesApp {
                 .filter(|(_, _, s)| any_on(s))
                 .map(|(_, title, _)| title.clone())
                 .collect();
-            let line = list::skill_row(ui, &a.dir, &a.fetched.name, &desc, open, t, |ui| {
+            // The new interface says where each comes from, and always shows its scan.
+            let meta = if new_ui {
+                skill_source(&a.fetched)
+            } else {
+                String::new()
+            };
+            let line = list::skill_row(ui, &a.dir, &a.fetched.name, &desc, &meta, open, t, |ui| {
                 let mut on = global;
                 if skill_switch(ui, &a.fetched.name, &mut on, !busy, l)
                     .on_hover_text(crate::tr!(
@@ -3272,7 +3631,12 @@ impl NotesApp {
                     switch = Some((i, None, on));
                 }
                 use crate::skills::scan::Verdict;
-                if let Some(r) = a.fetched.scan.as_ref().filter(|r| match r.verdict() {
+                if new_ui {
+                    if let Some(r) = &a.fetched.scan {
+                        ui.add_space(8.0);
+                        kit_scan_badge(ui, r);
+                    }
+                } else if let Some(r) = a.fetched.scan.as_ref().filter(|r| match r.verdict() {
                     Verdict::Danger => true,
                     Verdict::Review => !global && in_projects.is_empty(),
                     Verdict::Clean => false,
@@ -4975,6 +5339,52 @@ mod skills_tests {
         assert!(hover.starts_with("Vérification de sécurité : 1 danger, 1 point à vérifier\n"));
         assert!(hover.contains("qu'après votre confirmation"));
         assert!(hover.contains("scripts/a.sh:5"));
+    }
+
+    /// The new interface says the verdict in its own words, and where a skill comes from.
+    #[test]
+    fn the_new_interface_names_the_scan_and_the_source() {
+        use super::super::style::{GREEN, ORANGE, RED};
+        use crate::skills::github::Fetched;
+        use crate::skills::scan::{Finding, Level, Report, Rule};
+        let mut r = Report {
+            rules: crate::skills::scan::RULES,
+            at: 0,
+            fingerprint: String::new(),
+            findings: vec![],
+            more: 0,
+        };
+        assert_eq!(super::kit_scan_label(&r), ("Scan sûr", GREEN));
+        r.more = 1;
+        assert_eq!(super::kit_scan_label(&r), ("À vérifier", ORANGE));
+        r.findings = vec![Finding {
+            rule: Rule::Network,
+            level: Level::Danger,
+            file: "a.sh".into(),
+            line: 1,
+            excerpt: "wget x".into(),
+        }];
+        assert_eq!(super::kit_scan_label(&r), ("Bloqué", RED));
+        let mut f = Fetched {
+            name: "pdf".into(),
+            repo: "acme/skills".into(),
+            path: "skills/pdf".into(),
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            reference: String::new(),
+            added_at: 0,
+            folder: String::new(),
+            scan: None,
+            autonomous: None,
+            facts: Default::default(),
+        };
+        assert_eq!(super::skill_source(&f), "Source : acme/skills · skills/pdf");
+        f.path.clear();
+        assert_eq!(super::skill_source(&f), "Source : acme/skills");
+        f.folder = "/tmp/mes-skills/pdf".into();
+        assert_eq!(super::skill_source(&f), "Source : /tmp/mes-skills/pdf");
+        f.folder.clear();
+        f.repo.clear();
+        assert_eq!(super::skill_source(&f), "", "nothing to say");
     }
 
     /// The scan's findings, one line each with where they are, cut with « et n autres ».
