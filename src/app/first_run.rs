@@ -467,6 +467,7 @@ impl NotesApp {
             Some(Ask::Later) => return self.close_first_run(),
             Some(Ask::Finish) => {
                 self.follow_repos(&w);
+                self.keep_teams(&w);
                 return self.close_first_run();
             }
             Some(Ask::NewSpace) => {
@@ -533,6 +534,16 @@ impl NotesApp {
         } else {
             crate::trf!("{n} projets ajoutés", "{n} projects added")
         });
+    }
+
+    /// The teams as chosen in their stage go to the space (when it showed).
+    fn keep_teams(&mut self, w: &wizard::Wizard) {
+        let Some(drafts) = &w.teams else { return };
+        let teams = wizard::chosen_teams(drafts, &self.ws.teams);
+        if teams != self.ws.teams {
+            self.ws.teams = teams;
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
     }
 
     /// Run in the terminal what Claude Code still needs, and watch it get done.

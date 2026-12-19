@@ -1121,6 +1121,57 @@ pub struct Workspace {
     /// A team space: everything edited here before this time was taken by its server.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub server_pushed: u64,
+    /// The space's teams (teams.rs), in their order. A space that never had any gets the
+    /// four of `teams::defaults` when it is read (`Workspace::ensure_teams`). A team this
+    /// version can't read is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub teams: Vec<Team>,
+    /// The teams' Loro document (base64, teams.rs): what joins the copies of the teams of
+    /// two computers, or of the window and an AI. None: the teams were never recorded in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teams_crdt: Option<String>,
+}
+
+/// A team of the space: people and AIs who take the steps of one domain (design,
+/// development…), with the skills its AIs use.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct Team {
+    pub id: String,
+    pub name: String,
+    /// « #RRGGBB ».
+    #[serde(default)]
+    pub color: String,
+    /// The people and the AIs in it. One this version can't read is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub members: Vec<TeamMember>,
+    /// The names of the skills its AIs use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    /// Its place among the teams (smaller first; same place: by id).
+    #[serde(default)]
+    pub rank: u32,
+}
+
+/// A person or an AI in a team.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct TeamMember {
+    /// A person: the public half of their key (`ProjectMember::id`). Empty for an AI.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub person: String,
+    /// An AI: the agent it runs (`Ai::key`). Empty for a person.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ai: String,
+    /// An AI: the account it works on (empty: the AI's default one).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
 }
 
 

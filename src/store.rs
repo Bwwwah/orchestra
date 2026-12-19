@@ -184,6 +184,8 @@ pub fn load() -> Workspace {
     // A team space: all its pages are the team's (see team.rs).
     ws.whole_shared =
         space_id() != crate::space::LOCAL && crate::space::current().server().is_some();
+    // A space that never had teams gets the four default ones (teams.rs).
+    crate::teams::ensure_defaults(&mut ws);
     ws
 }
 
@@ -228,7 +230,9 @@ fn keep_personal(settings: &crate::model::Settings) -> std::io::Result<()> {
 
 /// The workspace in file `path` (another space's, for instance).
 pub fn load_path(path: &Path) -> Workspace {
-    load_from(path)
+    let mut ws = load_from(path);
+    crate::teams::ensure_defaults(&mut ws);
+    ws
 }
 
 /// The workspace in file `path`: `Ok(None)` when there is no file yet (a first launch),

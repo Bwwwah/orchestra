@@ -239,6 +239,9 @@ pub struct NotesApp {
     ai: ai_fill::AiJobs,
     /// Discussion messages already sent to the others (real time).
     chat_sent: HashSet<String>,
+    /// A team space: the teams and their document as last sent to its server (teams.rs);
+    /// None: not sent since the connection.
+    teams_sent: Option<(Vec<crate::model::Team>, Option<String>)>,
     /// Right-hand panel open, and what it shows: 0 the team discussion, 1 the AI conversation.
     side_open: bool,
     side_tab: u8,
@@ -406,6 +409,7 @@ impl NotesApp {
             reviews: HashMap::new(),
             ai: ai_fill::AiJobs::default(),
             chat_sent: HashSet::new(),
+            teams_sent: None,
             side_open: false,
             side_tab: 0,
             nav_fold_by_hand: None,
@@ -764,6 +768,8 @@ impl NotesApp {
             self.ws.inbox.sort_by_key(|m| m.at);
             self.take_snapshot();
         }
+        // The teams changed here go into their document before it is written (teams.rs).
+        crate::teams::reconcile(&mut self.ws);
         match store::save(&self.ws) {
             Ok(()) => {
                 self.known_mtime = store::modified(&store::workspace_path());

@@ -175,10 +175,42 @@ impl NotesApp {
             self.live_sent.insert(p.id.clone(), p.updated);
         }
         self.chat_sent.extend(out.chat.keys().cloned());
+        self.send_teams(true);
         self.live_presence = None;
         self.team_marks.clear();
         self.team_mark();
         self.team_mark();
+    }
+
+    /// A team space: its teams go to the server when they changed since they were last sent
+    /// (with `again`, whatever was sent before: at each connection). Not acknowledged, so
+    /// no `team_mark`.
+    fn send_teams(&mut self, again: bool) {
+        if !self.ws.whole_shared || self.live.is_none() {
+            return;
+        }
+        if again {
+            self.teams_sent = None;
+        }
+        if self.teams_sent_now() {
+            return;
+        }
+        crate::teams::reconcile(&mut self.ws);
+        let before = self.teams_sent.take().and_then(|(_, d)| d);
+        if let Some(doc) = self.ws.teams_crdt.clone()
+            && before.as_ref() != Some(&doc)
+            && let Some(l) = &self.live
+        {
+            l.send(&LiveMsg::Teams { doc });
+        }
+        self.teams_sent = Some((self.ws.teams.clone(), self.ws.teams_crdt.clone()));
+    }
+
+    /// The teams as they are here were the last sent.
+    fn teams_sent_now(&self) -> bool {
+        self.teams_sent
+            .as_ref()
+            .is_some_and(|(t, d)| *t == self.ws.teams && *d == self.ws.teams_crdt)
     }
 
     /// Once per frame: merge what arrived, send what changed, keep presence fresh.
@@ -292,6 +324,18 @@ impl NotesApp {
                 LiveMsg::Pages { pages, deleted } => {
                     merged_any |= self.merge_remote(pages, deleted);
                 }
+                // The space's teams, joined with ours (teams.rs). Not sent back when all of
+                // ours had already left: the server has both.
+                LiveMsg::Teams { doc } => {
+                    let all_sent = self.teams_sent_now();
+                    if self.ws.whole_shared && crate::teams::absorb(&mut self.ws, &doc) {
+                        self.dirty_since.get_or_insert_with(Instant::now);
+                        if all_sent {
+                            self.teams_sent =
+                                Some((self.ws.teams.clone(), self.ws.teams_crdt.clone()));
+                        }
+                    }
+                }
                 LiveMsg::Chat { msgs } => {
                     // Not echoed back; only those of projects shared here come in.
                     self.chat_sent.extend(msgs.iter().map(|m| m.id.clone()));
@@ -366,6 +410,7 @@ impl NotesApp {
             self.team_mark();
             self.chat_sent.extend(new_msgs.into_iter().map(|m| m.id));
         }
+        self.send_teams(false);
         let deleted_now = self.ws.deleted.len();
         if !changed.is_empty() || deleted_now != self.live_deleted_sent {
             if let Some(l) = &self.live {

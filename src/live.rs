@@ -61,6 +61,9 @@ pub enum LiveMsg {
     Chat {
         msgs: Vec<crate::model::ChatMsg>,
     },
+    /// A team space only (team.rs): the space's teams, as their Loro document (teams.rs).
+    /// Not acknowledged by the server: it is sent whole, again at each connection.
+    Teams { doc: String },
     Bye {
         name: String,
     },
@@ -598,6 +601,8 @@ fn serve_peer(
                 | LiveMsg::Admin { .. }
                 | LiveMsg::AdminReply { .. }
                 | LiveMsg::Members { .. }
+                // A space's teams stay in their team space: never passed on here.
+                | LiveMsg::Teams { .. }
         ) {
             continue;
         }

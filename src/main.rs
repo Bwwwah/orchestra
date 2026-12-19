@@ -63,6 +63,7 @@ mod space;
 mod store;
 mod sync;
 mod team;
+mod teams;
 mod templates;
 mod terminal;
 mod test_copy;

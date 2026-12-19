@@ -23,7 +23,7 @@ const TEXT: &str = "t";
 /// and the text it is brought to. The same edit recorded twice (one copy of a block merged
 /// twice, before its document was kept) gets the same name, so Loro takes it once; two
 /// different edits never share a name.
-fn peer_for(id: &str, doc: &LoroDoc, text: &str) -> u64 {
+pub(crate) fn peer_for(id: &str, doc: &LoroDoc, text: &str) -> u64 {
     use sha2::{Digest, Sha256};
     let mut f: Vec<(u64, i32)> = doc
         .oplog_frontiers()

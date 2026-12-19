@@ -5,8 +5,8 @@
 //! Points at the top say where the person is; « Précédent », « Plus tard » and « Continuer »
 //! at the bottom. The old interface keeps its question (first_run.rs).
 //!
-//! The space keeps no teams yet: the teams' stage shows the proposal and keeps the person's
-//! changes in this window only (see `nav_column::default_teams`).
+//! The teams' choices go to the space's teams (`Workspace::teams`) when the person finishes
+//! (`chosen_teams`).
 
 use crate::app::parts::kit;
 use crate::app::settings::ai::{AiActs, Buttons, ai_state_text, login_button, plug_buttons};
@@ -185,6 +185,54 @@ pub(in crate::app) fn give_ais(teams: &mut [TeamDraft], states: &[AiState]) {
     for t in teams.iter_mut().filter(|t| t.ai.is_none()) {
         t.ai = Some(first);
     }
+}
+
+/// The space's teams with the choices of this window: each team proposed gets its AI (the
+/// AIs it had before give way, its people stay) and the skills ticked. A team proposed that
+/// the space doesn't have is added; the space's other teams stay as they are.
+pub(in crate::app) fn chosen_teams(
+    drafts: &[TeamDraft],
+    teams: &[crate::model::Team],
+) -> Vec<crate::model::Team> {
+    let mut out = teams.to_vec();
+    for d in drafts {
+        let i = match out.iter().position(|t| t.id == d.id) {
+            Some(i) => i,
+            None => {
+                let [r, g, b, _] = d.color.to_array();
+                out.push(crate::model::Team {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                    color: format!("#{r:02X}{g:02X}{b:02X}"),
+                    rank: out.iter().map(|t| t.rank + 1).max().unwrap_or(0),
+                    ..Default::default()
+                });
+                out.len() - 1
+            }
+        };
+        let t = &mut out[i];
+        if let Some(ai) = d.ai {
+            let account = t
+                .members
+                .iter()
+                .find(|m| m.ai == ai.key())
+                .map(|m| m.account.clone())
+                .unwrap_or_default();
+            t.members.retain(|m| m.ai.is_empty());
+            t.members.push(crate::model::TeamMember {
+                ai: ai.key().into(),
+                account,
+                ..Default::default()
+            });
+        }
+        t.skills = d
+            .skills
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(name, _)| name.clone())
+            .collect();
+    }
+    out
 }
 
 /// What the window holds while the person goes through it.
@@ -644,13 +692,6 @@ fn teams_stage(ui: &mut egui::Ui, w: &mut Wizard, seen: &Seen) {
         });
         ui.add_space(4.0);
     }
-    caption(
-        ui,
-        crate::tr!(
-            "Aperçu : l'espace ne garde pas encore ses équipes, ce choix n'est pas enregistré.",
-            "Preview: the space doesn't keep its teams yet, this choice isn't saved."
-        ),
-    );
 }
 
 /// What the first run gives, one line per stage.
@@ -820,6 +861,46 @@ mod tests {
                 Some(Ai::ClaudeCode)
             ]
         );
+    }
+
+    #[test]
+    fn the_teams_chosen_go_to_the_space() {
+        let mut space = crate::teams::defaults();
+        space[0].members = vec![
+            crate::model::TeamMember {
+                person: "cle".into(),
+                ..Default::default()
+            },
+            crate::model::TeamMember {
+                ai: "claude-code".into(),
+                account: "pro".into(),
+                ..Default::default()
+            },
+        ];
+        space.push(crate::model::Team {
+            id: "data".into(),
+            name: "Données".into(),
+            rank: 4,
+            ..Default::default()
+        });
+        let mut drafts = propose_teams(&[Ai::ClaudeCode], &[("tdd".into(), String::new())]);
+        drafts[2].skills.push(("brainstorming".into(), false));
+        drafts[3].ai = Some(Ai::Codex);
+        drafts[1].ai = None;
+        let out = chosen_teams(&drafts, &space);
+        assert_eq!(out.len(), 5, "the space's other team stays");
+        assert_eq!(out[4], space[4]);
+        // Design: its person stays, its AI keeps its account.
+        assert_eq!(out[0].members.len(), 2);
+        assert_eq!(out[0].members[0].person, "cle");
+        assert_eq!(out[0].members[1].account, "pro");
+        assert!(out[1].members.is_empty(), "no AI chosen: none given");
+        assert_eq!(out[2].skills, ["tdd"], "only the ticked skills");
+        assert_eq!(out[3].members[0].ai, "codex");
+        // A team proposed that the space doesn't have is added, with its colour.
+        let out = chosen_teams(&drafts[..1], &[]);
+        assert_eq!(out[0].id, "design");
+        assert_eq!(out[0].color, space[0].color);
     }
 
     #[test]
