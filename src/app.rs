@@ -44,6 +44,19 @@ enum Action {
     Trash(String),
     Restore(String),
     DeleteForever(String),
+    /// A row of the database of `page` (of its block `block`) or steps of the project of a
+    /// page, put in the trash (trash.rs).
+    TrashRow {
+        page: String,
+        block: Option<String>,
+        row: String,
+    },
+    TrashSteps(String, Vec<String>),
+    /// The trash screen of the new interface: a page, a row or a step brought back or
+    /// deleted for good, and the whole trash emptied.
+    RestoreTrashed(crate::trash::Ref),
+    DeleteTrashed(crate::trash::Ref),
+    EmptyTrash,
     Duplicate(String),
     OpenRow {
         page: String,
@@ -498,6 +511,7 @@ impl NotesApp {
                 "follow" => app.demo_follow(),
                 "inbox" => app.view = View::Inbox,
                 "my-tasks" => app.view = View::Tasks,
+                "trash" => app.view = View::Trash,
                 "side" => app.side_open = true,
                 // The launch settings of the page open, else of the first project.
                 "launch" => {
@@ -638,6 +652,8 @@ impl NotesApp {
         // The « Screen Recording » permission, lost with an update: said at once.
         app.screen_at_launch();
         app.take_snapshot();
+        // What has been in the trash 30 days goes for good (after the snapshot: it is saved).
+        forget_versions(&app.ws.purge_trash(now_ms()));
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
         // Apply the chosen theme before the first frame (not the system's).
@@ -647,6 +663,13 @@ impl NotesApp {
         app
     }
 
+    /// What, besides the pages, asks for a save when it changes: the settings, the pages
+    /// deleted for good and the trash's rows and steps.
+    fn settings_key(&self) -> String {
+        serde_json::to_string(&(&self.ws.settings, &self.ws.deleted, &self.ws.trash))
+            .unwrap_or_default()
+    }
+
     fn take_snapshot(&mut self) {
         self.snapshot = self
             .ws
@@ -654,8 +677,7 @@ impl NotesApp {
             .iter()
             .map(|p| (p.id.clone(), page_key(p)))
             .collect();
-        self.settings_snapshot =
-            serde_json::to_string(&(&self.ws.settings, &self.ws.deleted)).unwrap_or_default();
+        self.settings_snapshot = self.settings_key();
     }
 
     /// Notice edits: pages whose content changed get a new `updated` time, and a save is scheduled.
@@ -704,8 +726,7 @@ impl NotesApp {
                 None => changed = true,
             }
         }
-        let s = serde_json::to_string(&(&self.ws.settings, &self.ws.deleted)).unwrap_or_default();
-        if s != self.settings_snapshot {
+        if self.settings_key() != self.settings_snapshot {
             changed = true;
         }
         if changed {
@@ -1100,7 +1121,8 @@ impl NotesApp {
                 }
                 Action::Trash(id) => {
                     let parent = self.ws.page(&id).and_then(|p| p.parent.clone());
-                    self.ws.set_trashed(&id, true);
+                    let me = self.my_name();
+                    self.ws.trash_page_by(&id, &me);
                     let gone = self
                         .current
                         .as_ref()
@@ -1130,10 +1152,41 @@ impl NotesApp {
                     let mut gone = self.ws.descendants(&id);
                     gone.push(id.clone());
                     self.ws.delete_forever(&id);
-                    let dir = crate::history::dir();
-                    for page in gone {
-                        crate::history::forget(&dir, &page);
+                    forget_versions(&gone);
+                }
+                Action::TrashRow { page, block, row } => {
+                    let me = self.my_name();
+                    if self.ws.trash_row(&page, block.as_deref(), &row, &me) {
+                        self.ack(crate::tr!(
+                            "Ligne placée dans la corbeille.",
+                            "Row moved to the trash."
+                        ));
                     }
+                }
+                Action::TrashSteps(page, ids) => {
+                    let me = self.my_name();
+                    let n = ids
+                        .iter()
+                        .filter(|id| self.ws.trash_step(&page, id, &me))
+                        .count();
+                    if n > 0 {
+                        self.ack(crate::trf!(
+                            "{n} étape(s) placée(s) dans la corbeille.",
+                            "{n} step(s) moved to the trash."
+                        ));
+                    }
+                }
+                Action::RestoreTrashed(what) => match self.ws.restore(&what) {
+                    Ok(()) => self.ack(crate::tr!("Restauré.", "Restored.")),
+                    Err(e) => self.fail(e),
+                },
+                Action::DeleteTrashed(what) => {
+                    let gone = self.ws.delete_for_good(&what);
+                    forget_versions(&gone);
+                }
+                Action::EmptyTrash => {
+                    let gone = self.ws.empty_trash();
+                    forget_versions(&gone);
                 }
                 Action::Duplicate(id) => {
                     if let Some(n) = self.ws.duplicate(&id) {
@@ -2043,8 +2096,8 @@ impl NotesApp {
                 });
                 ui.label(
                     RichText::new(crate::tr!(
-                        "Les pages restent ici jusqu'à ce que vous les supprimiez définitivement.",
-                        "Pages stay here until you delete them for good."
+                        "Les pages restent ici 30 jours, puis sont supprimées définitivement.",
+                        "Pages stay here 30 days, then are deleted for good."
                     ))
                     .color(t.secondary),
                 );
@@ -2129,6 +2182,17 @@ impl NotesApp {
                 d.remove::<String>(confirm_id);
             }
         });
+    }
+}
+
+/// Forget the versions kept of pages deleted for good.
+fn forget_versions(pages: &[String]) {
+    if pages.is_empty() {
+        return;
+    }
+    let dir = crate::history::dir();
+    for page in pages {
+        crate::history::forget(&dir, page);
     }
 }
 
@@ -2371,6 +2435,8 @@ impl eframe::App for NotesApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| self.home_view(ui, &mut actions));
                 }
+                // The new trash paints its background under its own ScrollArea.
+                View::Trash if self.ws.settings.new_ui => self.trash_screen(ui, &mut actions),
                 View::Trash => {
                     pad.show(ui, |ui| self.trash_view(ui, &mut actions));
                 }
@@ -3261,6 +3327,7 @@ mod slash;
 mod spaces_ui;
 mod style;
 mod term_ui;
+mod trash_screen;
 mod tutorial;
 pub mod unreadable;
 mod update_ui;

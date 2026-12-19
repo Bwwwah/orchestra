@@ -66,6 +66,7 @@ mod team;
 mod templates;
 mod terminal;
 mod test_copy;
+mod trash;
 mod triage;
 mod update;
 mod usage;

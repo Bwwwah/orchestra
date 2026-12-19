@@ -311,7 +311,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "delete_database_row",
-            "Remove a row.",
+            "Move a row to the trash (the person can bring it back for 30 days).",
             json!({"page": page, "row_id":{"type":"string"}}),
             &["page", "row_id"],
         ),
@@ -841,7 +841,7 @@ fn update_page(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
 
 fn trash_page(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let id = page_id(&ws, need(args, "page")?)?;
-    ws.set_trashed(&id, true);
+    ws.trash_page_by(&id, &ai_name(args).unwrap_or_default());
     save(&ws)?;
     Ok(format!("page {id} moved to the trash"))
 }
@@ -932,6 +932,19 @@ fn query_database(args: &Value, ws: &Workspace) -> Result<String, ToolError> {
 /// `add_database_row`, `update_database_row` and `delete_database_row`, told apart by `name`.
 fn change_database_row(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let id = page_id(&ws, need(args, "page")?)?;
+    // To the trash, where the person can bring it back from: an AI never deletes for good.
+    if name == "delete_database_row" {
+        let row_id = need(args, "row_id")?.to_string();
+        if ws.page(&id).and_then(|p| p.database.as_ref()).is_none() {
+            return Err("this page holds no database".to_string().into());
+        }
+        let by = ai_name(args).unwrap_or_default();
+        if !ws.trash_row(&id, None, &row_id, &by) {
+            return Err(ToolError::Failed(format!("no row {row_id}")));
+        }
+        save(&ws)?;
+        return Ok(format!("row {row_id} moved to the trash"));
+    }
     let p = ws.page_mut(&id).unwrap();
     let db = p
         .database
@@ -947,13 +960,7 @@ fn change_database_row(name: &str, args: &Value, ws: &mut Workspace) -> Result<S
     } else {
         need(args, "row_id")?.to_string()
     };
-    if name == "delete_database_row" {
-        let before = db.rows.len();
-        db.rows.retain(|r| r.id != row_id);
-        if db.rows.len() == before {
-            return Err(ToolError::Failed(format!("no row {row_id}")));
-        }
-    } else if let Some(vals) = args.get("values").and_then(Value::as_object) {
+    if let Some(vals) = args.get("values").and_then(Value::as_object) {
         let mut sets = vec![];
         for (k, v) in vals {
             let col = db
@@ -2490,6 +2497,53 @@ mod tests {
         assert!(ws.page(&parent).unwrap().trashed);
         assert_eq!(ws.page(&child).unwrap().parent, None);
         assert!(tools().iter().any(|t| t["name"] == "restore_page"));
+    }
+
+    #[test]
+    fn an_ai_puts_rows_and_pages_in_the_trash_signed_never_for_good() {
+        let _g = fresh_workspace();
+        let db = call("create_database", json!({"title": "Idées"}))
+            .unwrap()
+            .strip_prefix("created database page ")
+            .unwrap()
+            .to_string();
+        let row = call(
+            "add_database_row",
+            json!({"page": db, "values": {"Nom": "Mode sombre"}}),
+        )
+        .unwrap()
+        .strip_prefix("row ")
+        .unwrap()
+        .strip_suffix(" saved")
+        .unwrap()
+        .to_string();
+        let out = call(
+            "delete_database_row",
+            json!({"page": db, "row_id": row, "source": "claude-code"}),
+        )
+        .unwrap();
+        assert!(out.contains("moved to the trash"), "{out}");
+        let ws = store::load();
+        let rows = &ws.page(&db).unwrap().database.as_ref().unwrap().rows;
+        assert!(!rows.iter().any(|r| r.id == row));
+        let e = &ws.trash_entries()[0];
+        assert_eq!(
+            (e.kind, e.name.as_str(), e.by.as_str()),
+            (crate::trash::Kind::Row, "Mode sombre", "claude-code")
+        );
+        assert!(
+            call("delete_database_row", json!({"page": db, "row_id": row}))
+                .unwrap_err()
+                .contains("no row")
+        );
+        call("trash_page", json!({"page": db, "source": "codex"})).unwrap();
+        assert_eq!(store::load().page(&db).unwrap().trashed_by, "codex");
+        // Nothing an AI calls empties the trash or deletes for good.
+        let names: Vec<String> = tools()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(!names.iter().any(|n| n.contains("empty") || n.contains("forever") || n.contains("purge")));
     }
 
     #[test]

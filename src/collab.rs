@@ -125,6 +125,7 @@ pub fn merge_disk(ours: &mut Workspace, disk: &Workspace) -> usize {
         }
     }
     changed += ours.accept_chat(disk.chat.values().cloned());
+    changed += ours.merge_trash(disk);
     changed
 }
 

@@ -52,7 +52,8 @@ pub(super) struct WikiTree {
     pub readmes: Vec<(String, String)>,
     /// The databases out of the projects, wherever they are.
     pub databases: Vec<String>,
-    /// How many pages are in the trash.
+    /// How many things are in the trash, as its screen lists them (a page with its
+    /// sub-pages once, rows and steps too).
     pub trashed: usize,
 }
 
@@ -93,7 +94,7 @@ pub(super) fn wiki_tree(ws: &Workspace) -> WikiTree {
         pages,
         readmes,
         databases,
-        trashed: ws.pages.iter().filter(|p| p.trashed).count(),
+        trashed: ws.trash_entries().len(),
     }
 }
 

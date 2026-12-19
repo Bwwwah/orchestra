@@ -511,8 +511,13 @@ fn table_view(
             db.sort = None;
         }
     }
-    if let Some(r) = remove_row {
-        db.rows.retain(|x| x.id != r);
+    // To the trash, where it can be brought back from for 30 days.
+    if let Some(row) = remove_row {
+        actions.push(Action::TrashRow {
+            page: page_id.to_string(),
+            block: block_id.map(str::to_string),
+            row,
+        });
     }
 }
 

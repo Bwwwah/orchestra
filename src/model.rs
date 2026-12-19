@@ -582,6 +582,12 @@ pub struct Page {
     pub favorite: bool,
     #[serde(default)]
     pub trashed: bool,
+    /// When the page went to the trash (0: not there, or put there by an older version),
+    /// and who put it there (on the page put there, not its sub-pages). See trash.rs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub trashed_at: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub trashed_by: String,
     #[serde(default)]
     pub full_width: bool,
     pub created: u64,
@@ -630,6 +636,8 @@ impl Page {
             database: None,
             favorite: false,
             trashed: false,
+            trashed_at: 0,
+            trashed_by: String::new(),
             full_width: false,
             created: t,
             updated: t,
@@ -1038,6 +1046,18 @@ pub struct Workspace {
     /// Pages deleted for good: id -> time, so a sync doesn't bring them back.
     #[serde(default)]
     pub deleted: BTreeMap<String, u64>,
+    /// Database rows and project steps in the trash (trash.rs), this computer's only. One
+    /// this version can't read is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub trash: Vec<crate::trash::TrashedItem>,
+    /// Rows and steps that left the trash here (restored or deleted for good), so that a
+    /// file written meanwhile by an AI doesn't bring them back (`merge_trash`). Never written.
+    #[serde(skip)]
+    pub trash_gone: std::collections::HashSet<String>,
     #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub settings: Settings,
     #[serde(default)]
@@ -3292,6 +3312,8 @@ Cmd/Ctrl+P or K to search all pages.").into();
         let t = now_ms();
         for p in self.pages.iter_mut().filter(|p| ids.contains(&p.id)) {
             p.trashed = trashed;
+            p.trashed_at = if trashed { t } else { 0 };
+            p.trashed_by.clear();
             p.updated = t;
         }
         if !trashed {
