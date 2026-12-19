@@ -640,9 +640,20 @@ fn call_tool(name: &str, args: &Value) -> Result<String, ToolError> {
     if done.is_ok()
         && let Some(before) = before
     {
-        crate::history::record_ai_write(&crate::history::dir(), &before, &ws);
+        let ai = ai_name(args).unwrap_or_default();
+        crate::history::record_ai_write(&crate::history::dir(), &before, &ws, &ai);
     }
     done
+}
+
+/// The AI behind a call: what it says it is (`source`), else the name it connected with.
+fn ai_name(args: &Value) -> Option<String> {
+    s(args, "source")
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .or_else(|| CLIENT.get().cloned())
+        .or_else(|| std::env::var("ORCHESTRA_HOLDER").ok())
+        .filter(|x| !x.is_empty())
 }
 
 /// Tools that never change a page's content: nothing to look for after them.
@@ -1283,13 +1294,7 @@ fn add_decision(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             .ok_or_else(|| format!("no project holds the folder {f}"))?,
         _ => return Err(ToolError::Failed("give `project` or `folder`".into())),
     };
-    let ai = s(args, "source")
-        .filter(|x| !x.is_empty())
-        .map(String::from)
-        .or_else(|| CLIENT.get().cloned())
-        .or_else(|| std::env::var("ORCHESTRA_HOLDER").ok())
-        .filter(|x| !x.is_empty())
-        .unwrap_or_else(|| "ia".into());
+    let ai = ai_name(args).unwrap_or_else(|| "ia".into());
     let author = decision_author(&ws.settings.collab.author);
     let p = ws.page_mut(&id).unwrap();
     let pr = p.project.as_mut().unwrap();

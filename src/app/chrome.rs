@@ -1489,7 +1489,8 @@ impl NotesApp {
                 more.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
                 // Gone meanwhile (deleted from another window or by an AI): nothing to show.
                 // A repository's README lives where its file is: not moved, copied nor trashed here.
-                let readme = self.ws.settings.new_ui && super::wiki::repo_readme(&self.ws, cur);
+                let new_ui = self.ws.settings.new_ui;
+                let readme = new_ui && super::wiki::repo_readme(&self.ws, cur);
                 let Some(page) = self.ws.page_mut(cur) else { return };
                 let words: usize = page.blocks.iter().map(|b| b.text.split_whitespace().count()).sum();
                 let mut reformatted = None;
@@ -1528,7 +1529,13 @@ impl NotesApp {
                             });
                         });
                     }
-                    if ui.button(crate::tr!("Versions de la page…", "Page versions…")).on_hover_text(crate::tr!("Les versions gardées sur cet ordinateur, à remettre en place", "The versions kept on this computer, to put back")).clicked() {
+                    // The new interface has them in the panel on the right.
+                    let versions = if new_ui {
+                        crate::tr!("Historique de la page", "Page history")
+                    } else {
+                        crate::tr!("Versions de la page…", "Page versions…")
+                    };
+                    if ui.button(versions).on_hover_text(crate::tr!("Les versions gardées sur cet ordinateur, à remettre en place", "The versions kept on this computer, to put back")).clicked() {
                         actions.push(Action::PageVersions(cur.to_string()));
                         ui.close();
                     }

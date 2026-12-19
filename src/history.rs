@@ -67,7 +67,8 @@ impl Content {
                 .all(|b| b.kind == BlockKind::Paragraph && b.text.is_empty())
     }
 
-    fn key(&self) -> String {
+    /// The content as one string: two versions with the same key hold the same.
+    pub fn key(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
     }
 
@@ -103,6 +104,9 @@ pub struct Snapshot {
     /// When it was taken (ms since 1970).
     pub at: u64,
     pub by: By,
+    /// The AI that wrote it (`By::Ai`); empty when it didn't say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
     pub content: Content,
 }
 
@@ -157,6 +161,10 @@ pub fn list(root: &Path, id: &str) -> Vec<Snapshot> {
 /// Keep `page` as it is now, unless it is blank or the same as its latest snapshot. True when
 /// one was written. `now`: the time (ms since 1970).
 pub fn record_at(root: &Path, page: &Page, by: By, now: u64) -> std::io::Result<bool> {
+    keep(root, page, by, "", now)
+}
+
+fn keep(root: &Path, page: &Page, by: By, author: &str, now: u64) -> std::io::Result<bool> {
     let Some(folder) = page_dir(root, &page.id) else {
         return Ok(false);
     };
@@ -174,7 +182,13 @@ pub fn record_at(root: &Path, page: &Page, by: By, now: u64) -> std::io::Result<
     }
     // Two in the same millisecond, or a clock set back: still after the latest.
     let at = latest.map_or(now, |(t, _)| now.max(t + 1));
-    let snapshot = Snapshot { at, by, content };
+    let author = author.to_string();
+    let snapshot = Snapshot {
+        at,
+        by,
+        author,
+        content,
+    };
     create_private_dir(&folder)?;
     let bytes = serde_json::to_vec(&snapshot)?;
     crate::store::write_atomic(&folder.join(format!("{at}.json")), &bytes)?;
@@ -198,23 +212,37 @@ fn create_private_dir(folder: &Path) -> std::io::Result<()> {
 
 /// `record_at`, now; a failure is only told: it must never stop the write it goes with.
 pub fn record(root: &Path, page: &Page, by: By) {
-    if let Err(e) = record_at(root, page, by, crate::model::wall_ms()) {
+    told(record_at(root, page, by, crate::model::wall_ms()));
+}
+
+/// `record`, of what the AI named `ai` wrote.
+pub fn record_ai(root: &Path, page: &Page, ai: &str) {
+    told(keep(root, page, By::Ai, ai, crate::model::wall_ms()));
+}
+
+fn told(kept: std::io::Result<bool>) {
+    if let Err(e) = kept {
         eprintln!("orchestra: page version not kept: {e}");
     }
 }
 
-/// After an AI's write: each page whose content it changed (or made) is kept as it was
-/// before, and as it is now.
-pub fn record_ai_write(root: &Path, before: &[Page], after: &Workspace) {
+/// Changes when a version of the page is added or removed.
+pub fn stamp(root: &Path, id: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(page_dir(root, id)?).ok()?.modified().ok()
+}
+
+/// After a write by the AI named `ai`: each page whose content it changed (or made) is kept
+/// as it was before (not the AI's doing), and as it is now.
+pub fn record_ai_write(root: &Path, before: &[Page], after: &Workspace, ai: &str) {
     let before: HashMap<&str, &Page> = before.iter().map(|p| (p.id.as_str(), p)).collect();
     for page in &after.pages {
         match before.get(page.id.as_str()) {
             Some(old) if Content::of(old).same(&Content::of(page)) => {}
             Some(old) => {
-                record(root, old, By::Ai);
-                record(root, page, By::Ai);
+                record(root, old, By::Edit);
+                record_ai(root, page, ai);
             }
-            None => record(root, page, By::Ai),
+            None => record_ai(root, page, ai),
         }
     }
 }
@@ -371,8 +399,14 @@ mod tests {
         changed.blocks[0].text = "après".into();
         let made = page("neuve");
         ws.pages = vec![changed, untouched.clone(), made.clone()];
-        record_ai_write(&d.0, &before, &ws);
+        record_ai_write(&d.0, &before, &ws, "claude-code");
         assert_eq!(versions(&d.0, &old.id), ["avant", "après"]);
+        // Only what the AI wrote is its own.
+        let by: Vec<(By, String)> = list(&d.0, &old.id)
+            .into_iter()
+            .map(|s| (s.by, s.author))
+            .collect();
+        assert_eq!(by, [(By::Ai, "claude-code".into()), (By::Edit, String::new())]);
         assert_eq!(versions(&d.0, &made.id), ["neuve"]);
         assert!(versions(&d.0, &untouched.id).is_empty());
     }

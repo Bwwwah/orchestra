@@ -359,9 +359,9 @@ impl NotesApp {
         if let Some(p) = self.ws.page_mut(page_id) {
             // An AI writes the page: kept as it was and as it is (history.rs).
             let history = crate::history::dir();
-            crate::history::record(&history, p, crate::history::By::Ai);
+            crate::history::record(&history, p, crate::history::By::Edit);
             put_plan(p, plan, by);
-            crate::history::record(&history, p, crate::history::By::Ai);
+            crate::history::record_ai(&history, p, by);
             self.dirty_since.get_or_insert_with(Instant::now);
         }
     }

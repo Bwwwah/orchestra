@@ -1336,13 +1336,15 @@ impl NotesApp {
             .settings
             .new_ui
             .then(|| comments_ui::panel::fits(ui.available_width()));
-        if panel_room == Some(true)
-            && let Some(page) = self.ws.page_mut(&cur)
-        {
-            comments_ui::panel::show(ui, page, &who);
+        if let Some(room) = panel_room {
+            self.page_panel(ui, &cur, &who, room);
         }
         self.page_top_bar(ui, &cur, &path, &move_choices, actions);
         self.page_members_notice(ui, &cur);
+        // An old version chosen in the history takes the page's place.
+        if panel_room == Some(true) && self.version_view(ui, &cur) {
+            return;
+        }
 
         let full = self.ws.page(&cur).map(|p| p.full_width).unwrap_or(false);
         // Project pages get a wide column so their cards can sit side by side.
