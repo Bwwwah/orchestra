@@ -12,6 +12,7 @@ use super::*;
 
 mod about;
 mod ai;
+mod ai_cards;
 mod assistants;
 mod collab;
 mod craft;

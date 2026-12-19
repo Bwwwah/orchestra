@@ -14,6 +14,10 @@ impl NotesApp {
             ),
             t,
         );
-        self.craft_settings(ui, t, l);
+        if self.ws.settings.new_ui {
+            self.craft_grid(ui, t);
+        } else {
+            self.craft_settings(ui, t, l);
+        }
     }
 }

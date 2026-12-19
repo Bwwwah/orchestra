@@ -14,7 +14,11 @@ impl NotesApp {
             ),
             t,
         );
-        self.ai_list(ui, t, l);
+        if self.ws.settings.new_ui {
+            self.ai_cards(ui, t, l);
+        } else {
+            self.ai_list(ui, t, l);
+        }
         let mcp = crate::tr!("Autre client MCP", "Other MCP client");
         folded_section(ui, crate::tr!("Avancé", "Advanced"), &[mcp], t, l, |ui| {
             self.mcp_client_settings(ui, t, l);
@@ -155,12 +159,9 @@ impl NotesApp {
         let states = self.ais.states.lock_or_recover().clone();
         let busy = self.ais.busy.lock_or_recover().clone();
         let ctx = ui.ctx().clone();
-        let mut toggle: Option<(Ai, bool)> = None;
-        let mut term: Option<(String, String, Option<String>)> = None;
-        let mut install: Option<Ai> = None;
+        let mut acts = AiActs::default();
         let installing = self.ais.installing.map(|(a, ..)| a);
         let signing_in = self.ais.signing_in.is_some();
-        let mut sign_in = false;
         let checking = states.is_none();
         if checking {
             ui.horizontal(|ui| {
@@ -182,29 +183,7 @@ impl NotesApp {
             let st = states
                 .as_ref()
                 .and_then(|s| s.iter().find(|x| x.ai == ai).cloned());
-            let state = match &st {
-                None => crate::tr!("vérification…", "checking…").to_string(),
-                Some(x) if x.plugged => match &x.elsewhere {
-                    Some(c) => crate::trf!(
-                        "branchée sur un autre programme Orchestra que cette app ({c})",
-                        "plugged into another Orchestra program than this app ({c})"
-                    ),
-                    None => crate::tr!("branchée", "plugged in").to_string(),
-                },
-                Some(x) if x.installed => {
-                    crate::tr!("installée, pas branchée", "installed, not plugged in").to_string()
-                }
-                Some(_) if installing == Some(ai) => crate::tr!(
-                    "installation en cours dans le terminal ; branchée dès qu'elle est là",
-                    "installing in the terminal; plugged in as soon as it is there"
-                )
-                .to_string(),
-                Some(_) => crate::tr!(
-                    "pas installée sur cette machine",
-                    "not installed on this computer"
-                )
-                .to_string(),
-            };
+            let state = ai_state_text(ai, st.as_ref(), installing);
             let mut desc = format!("{} · {state}", ai.what());
             if let Some(account) = st.as_ref().and_then(|x| x.account.as_ref()) {
                 desc.push_str(" · ");
@@ -227,82 +206,23 @@ impl NotesApp {
                     return;
                 }
                 let Some(x) = st else { return };
+                let b = Buttons::Settings(t, l);
+                plug_buttons(ui, &x, installing, &mut acts, &b);
                 if x.installed {
-                    if x.plugged {
-                        if x.elsewhere.is_some()
-                            && button(ui, crate::tr!("Rebrancher ici", "Plug in here"), t, l)
-                                .on_hover_text(crate::tr!(
-                                    "Fait lancer à cette IA le serveur MCP de cette app",
-                                    "Makes this AI start this app's MCP server"
-                                ))
-                                .clicked()
-                        {
-                            toggle = Some((ai, true));
-                        }
-                        if button(ui, crate::tr!("Débrancher", "Unplug"), t, l)
-                            .on_hover_text(crate::tr!(
-                                "Retire seulement l'entrée « orchestra » de sa configuration",
-                                "Only removes the « orchestra » entry from its configuration"
-                            ))
-                            .clicked()
-                        {
-                            toggle = Some((ai, false));
-                        }
-                    } else if button(ui, crate::tr!("Brancher", "Plug in"), t, l).clicked() {
-                        toggle = Some((ai, true));
-                    }
-                    if let Some((cmd, input)) = x.login() {
-                        let label = if x.account.as_ref().is_some_and(|a| a.signed_in()) {
-                            crate::tr!("Changer de compte", "Switch account")
-                        } else {
-                            crate::tr!("Se connecter", "Sign in")
-                        };
-                        let hover = if x.account.is_some() {
-                            crate::trf!("Lance « {cmd} » dans le terminal intégré : la connexion à votre compte se fait dans votre navigateur. Orchestra ne voit ni mot de passe ni jeton.", "Runs « {cmd} » in the built-in terminal: you sign in to your account in your browser. Orchestra sees no password or token.")
-                        } else {
-                            crate::tr!("Ouvre l'IA dans le terminal intégré pour vous connecter à votre compte", "Opens the AI in the built-in terminal so you can sign in to your account").to_string()
-                        };
-                        if button(ui, label, t, l).on_hover_text(hover).clicked() {
-                            sign_in = x.account.is_some();
-                            term = Some((ai.label().to_string(), cmd.to_string(), (!input.is_empty()).then(|| input.to_string())));
-                        }
-                    }
-                } else {
-                    match &x.install {
-                        Some(crate::setup::Install::Run(cmd, how)) => {
-                            let label = if installing == Some(ai) {
-                                crate::tr!("Relancer l'installation", "Run the install again")
-                            } else {
-                                crate::tr!("Installer", "Install")
-                            };
-                            if button(ui, label, t, l)
-                                .on_hover_text({
-                                    let mut hover = crate::trf!("Lance « {cmd} » dans le terminal intégré ({how}). Orchestra la branche dès qu'elle est installée.", "Runs « {cmd} » in the built-in terminal ({how}). Orchestra plugs it in as soon as it is installed.");
-                                    if ai == Ai::ClaudeCode {
-                                        hover.push(' ');
-                                        hover.push_str(crate::tr!("La connexion à votre compte s'ouvre ensuite dans votre navigateur.", "Signing in to your account then opens in your browser."));
-                                    }
-                                    hover
-                                })
-                                .clicked()
-                            {
-                                term = Some((crate::trf!("Installation · {}", "Installing · {}", ai.label()), cmd.clone(), None));
-                                install = Some(ai);
-                            }
-                        }
-                        Some(crate::setup::Install::Download(url, why))
-                            if button(ui, crate::tr!("Télécharger", "Download"), t, l)
-                                .on_hover_text(format!("{why} · {url}"))
-                                .clicked() =>
-                        {
-                            let _ = crate::opener::open_url(url);
-                        }
-                        _ => {}
-                    }
+                    login_button(ui, &x, &mut acts, &b);
                 }
             });
             self.added_accounts(ui, ai, more_accounts, t, l);
         }
+        self.ai_settings_rows(ui, t, l, false);
+        self.apply_ai_acts(&ctx, acts);
+    }
+
+    /// Under the AIs: plugging them at startup, looking for them again, the subscription or
+    /// API key of each, the Claude subscription's use and, for the old interface (`cards`
+    /// false), the other AIs' quotas, which the new one shows on each AI's card.
+    pub(super) fn ai_settings_rows(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look, cards: bool) {
+        let ctx = ui.ctx().clone();
         let mut auto =!self.ws.settings.no_auto_mcp;
         row(
             ui,
@@ -398,6 +318,7 @@ impl NotesApp {
             },
         );
         match &self.ais.usage {
+            _ if cards => {}
             Some(u) => {
                 ui.add_space(4.0);
                 crate::app::ai_ui::usage_strip(
@@ -414,7 +335,7 @@ impl NotesApp {
         }
         // The quota of the other plugged AIs: read when they tell it, else why not.
         let others = self.ais.others.clone();
-        if !others.is_empty() {
+        if !others.is_empty() && !cards {
             section(ui, crate::tr!("Quota des autres IA", "Quota of the other AIs"), t, l);
             for (agent, usage) in &others {
                 let title = crate::app::ai_ui::quota_title(*agent);
@@ -467,18 +388,179 @@ impl NotesApp {
             section(ui, crate::tr!("Économies RTK", "RTK savings"), t, l);
             crate::app::ai_ui::rtk_explanation(ui, t);
         }
-        if let Some((ai, on)) = toggle {
-            self.set_ai(&ctx, ai, on);
+    }
+
+    /// Does what the AIs' buttons asked for, once they are all drawn.
+    pub(super) fn apply_ai_acts(&mut self, ctx: &egui::Context, acts: AiActs) {
+        if let Some((ai, on)) = acts.toggle {
+            self.set_ai(ctx, ai, on);
         }
-        if let Some(ai) = install {
+        if let Some(ai) = acts.install {
             self.watch_install(ai);
         }
-        if sign_in {
+        if acts.sign_in {
             self.watch_sign_in();
         }
-        if let Some((title, cmd, input)) = term {
-            crate::app::term_ui::request_usual(&ctx, &title, cmd, input);
+        if let Some((title, cmd, input)) = acts.term {
+            crate::app::term_ui::request_usual(ctx, &title, cmd, input);
             self.settings_tab = None;
         }
+    }
+}
+
+/// What the AIs' buttons asked for, done once they are all drawn (`apply_ai_acts`).
+#[derive(Default)]
+pub(in crate::app) struct AiActs {
+    /// Plug the AI in (true) or unplug it.
+    toggle: Option<(crate::setup::Ai, bool)>,
+    /// A command for the built-in terminal: its title, the command, what to type in it.
+    term: Option<(String, String, Option<String>)>,
+    /// The AI whose install was started.
+    install: Option<crate::setup::Ai>,
+    /// The sign-in of Claude Code's usual account was started: wait for it.
+    sign_in: bool,
+}
+
+/// The buttons of an AI's row: the settings window's (old interface) or the kit's.
+pub(in crate::app) enum Buttons<'a> {
+    Settings(&'a Tone, &'a Look),
+    Kit,
+}
+
+impl Buttons<'_> {
+    fn add(&self, ui: &mut egui::Ui, text: &str) -> egui::Response {
+        match self {
+            Buttons::Settings(t, l) => button(ui, text, t, l),
+            Buttons::Kit => crate::app::parts::kit::button(ui, text, false),
+        }
+    }
+}
+
+/// Where an AI stands, in words: plugged in (here or into another Orchestra), installed only,
+/// being installed (`installing`), absent; « vérification… » while not known (`st` None).
+pub(in crate::app) fn ai_state_text(
+    ai: crate::setup::Ai,
+    st: Option<&crate::setup::AiState>,
+    installing: Option<crate::setup::Ai>,
+) -> String {
+    match st {
+        None => crate::tr!("vérification…", "checking…").to_string(),
+        Some(x) if x.plugged => match &x.elsewhere {
+            Some(c) => crate::trf!(
+                "branchée sur un autre programme Orchestra que cette app ({c})",
+                "plugged into another Orchestra program than this app ({c})"
+            ),
+            None => crate::tr!("branchée", "plugged in").to_string(),
+        },
+        Some(x) if x.installed => {
+            crate::tr!("installée, pas branchée", "installed, not plugged in").to_string()
+        }
+        Some(_) if installing == Some(ai) => crate::tr!(
+            "installation en cours dans le terminal ; branchée dès qu'elle est là",
+            "installing in the terminal; plugged in as soon as it is there"
+        )
+        .to_string(),
+        Some(_) => crate::tr!(
+            "pas installée sur cette machine",
+            "not installed on this computer"
+        )
+        .to_string(),
+    }
+}
+
+/// The buttons that plug an AI in or out, or install it (`installing`: the AI whose install
+/// runs in the terminal).
+pub(in crate::app) fn plug_buttons(
+    ui: &mut egui::Ui,
+    x: &crate::setup::AiState,
+    installing: Option<crate::setup::Ai>,
+    acts: &mut AiActs,
+    b: &Buttons,
+) {
+    use crate::setup::Ai;
+    let ai = x.ai;
+    if x.installed {
+        if x.plugged {
+            if x.elsewhere.is_some()
+                && b.add(ui, crate::tr!("Rebrancher ici", "Plug in here"))
+                    .on_hover_text(crate::tr!(
+                        "Fait lancer à cette IA le serveur MCP de cette app",
+                        "Makes this AI start this app's MCP server"
+                    ))
+                    .clicked()
+            {
+                acts.toggle = Some((ai, true));
+            }
+            if b.add(ui, crate::tr!("Débrancher", "Unplug"))
+                .on_hover_text(crate::tr!(
+                    "Retire seulement l'entrée « orchestra » de sa configuration",
+                    "Only removes the « orchestra » entry from its configuration"
+                ))
+                .clicked()
+            {
+                acts.toggle = Some((ai, false));
+            }
+        } else if b.add(ui, crate::tr!("Brancher", "Plug in")).clicked() {
+            acts.toggle = Some((ai, true));
+        }
+        return;
+    }
+    match &x.install {
+        Some(crate::setup::Install::Run(cmd, how)) => {
+            let label = if installing == Some(ai) {
+                crate::tr!("Relancer l'installation", "Run the install again")
+            } else {
+                crate::tr!("Installer", "Install")
+            };
+            if b.add(ui, label)
+                .on_hover_text({
+                    let mut hover = crate::trf!("Lance « {cmd} » dans le terminal intégré ({how}). Orchestra la branche dès qu'elle est installée.", "Runs « {cmd} » in the built-in terminal ({how}). Orchestra plugs it in as soon as it is installed.");
+                    if ai == Ai::ClaudeCode {
+                        hover.push(' ');
+                        hover.push_str(crate::tr!("La connexion à votre compte s'ouvre ensuite dans votre navigateur.", "Signing in to your account then opens in your browser."));
+                    }
+                    hover
+                })
+                .clicked()
+            {
+                acts.term = Some((crate::trf!("Installation · {}", "Installing · {}", ai.label()), cmd.clone(), None));
+                acts.install = Some(ai);
+            }
+        }
+        Some(crate::setup::Install::Download(url, why))
+            if b.add(ui, crate::tr!("Télécharger", "Download"))
+                .on_hover_text(format!("{why} · {url}"))
+                .clicked() =>
+        {
+            let _ = crate::opener::open_url(url);
+        }
+        _ => {}
+    }
+}
+
+/// « Se connecter » or « Changer de compte » for an installed AI's usual account, when it can
+/// sign in by a command.
+pub(in crate::app) fn login_button(
+    ui: &mut egui::Ui,
+    x: &crate::setup::AiState,
+    acts: &mut AiActs,
+    b: &Buttons,
+) {
+    let Some((cmd, input)) = x.login() else {
+        return;
+    };
+    let label = if x.account.as_ref().is_some_and(|a| a.signed_in()) {
+        crate::tr!("Changer de compte", "Switch account")
+    } else {
+        crate::tr!("Se connecter", "Sign in")
+    };
+    let hover = if x.account.is_some() {
+        crate::trf!("Lance « {cmd} » dans le terminal intégré : la connexion à votre compte se fait dans votre navigateur. Orchestra ne voit ni mot de passe ni jeton.", "Runs « {cmd} » in the built-in terminal: you sign in to your account in your browser. Orchestra sees no password or token.")
+    } else {
+        crate::tr!("Ouvre l'IA dans le terminal intégré pour vous connecter à votre compte", "Opens the AI in the built-in terminal so you can sign in to your account").to_string()
+    };
+    if b.add(ui, label).on_hover_text(hover).clicked() {
+        acts.sign_in = x.account.is_some();
+        acts.term = Some((x.ai.label().to_string(), cmd.to_string(), (!input.is_empty()).then(|| input.to_string())));
     }
 }
