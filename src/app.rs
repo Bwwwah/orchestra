@@ -1399,6 +1399,8 @@ impl NotesApp {
             && !project_tabs
             && projects::as_board(ui.ctx(), &cur)
             && self.ws.page(&cur).is_some_and(|p| p.has_live(LiveKind::Steps));
+        // A Wiki page says where it comes from, over its title.
+        let wiki_origin = self.wiki_shown().then(|| wiki::origin(&self.ws, &cur));
         let mut answered: Option<(String, String)> = None;
         let who = self.comment_author(ui.ctx(), &cur);
         let focus = self.focus.take();
@@ -1515,6 +1517,13 @@ impl NotesApp {
                                 }
                             });
                             ui.add_space(6.0);
+                        }
+                        if let Some(o) = &wiki_origin {
+                            ui.horizontal(|ui| {
+                                ui.add_space(gutter);
+                                wiki::banner(ui, o);
+                            });
+                            ui.add_space(10.0);
                         }
                         // Icon, or "Ajouter une icône" shown on hover. A project's stands
                         // beside its title: the page starts with the work, not with its name.
@@ -2314,6 +2323,8 @@ impl eframe::App for NotesApp {
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(page_fill))
             .show(ui, |ui| match self.view {
+                // The new interface's Wiki: its tree beside the page.
+                View::Page if self.wiki_shown() => self.wiki_screen(ui, &mut actions),
                 View::Page => self.page_view(ui, &mut actions),
                 View::Home => {
                     egui::ScrollArea::vertical()
@@ -3215,6 +3226,7 @@ pub mod unreadable;
 mod update_ui;
 mod versions;
 mod watch;
+mod wiki;
 use settings::SettingsTab;
 mod database;
 mod icons;
