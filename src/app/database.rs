@@ -77,13 +77,30 @@ pub(super) fn database_view(
     actions: &mut Vec<Action>,
 ) {
     let t = tone(ui.visuals().dark_mode);
-    // View tabs on the left (the active one underlined), tools on the right.
+    let kit = chrome::new_ui(ui.ctx());
+    // View tabs on the left (the active one underlined; in the new interface, a segmented
+    // group), tools on the right.
     let bar = ui.horizontal(|ui| {
+        if kit {
+            let r = parts::kit::segmented(
+                ui,
+                &mut db.view,
+                &[
+                    (DbView::Board, crate::tr!("Kanban", "Kanban")),
+                    (DbView::Table, crate::tr!("Tableau", "Table")),
+                    (DbView::List, crate::tr!("Liste", "List")),
+                ],
+            );
+            note_first_line(ui, r.rect.center().y);
+        }
         for (v, label) in [
             (DbView::Table, crate::tr!("▦  Tableau", "▦  Table")),
             (DbView::Board, crate::tr!("▥  Kanban", "▥  Kanban")),
             (DbView::List, crate::tr!("☰  Liste", "☰  List")),
-        ] {
+        ]
+        .into_iter()
+        .filter(|_| !kit)
+        {
             let active = db.view == v;
             let color = if active { t.text } else { t.secondary };
             let font = if active {
@@ -194,7 +211,7 @@ pub(super) fn database_view(
     ui.add_space(12.0);
     match db.view {
         DbView::Table => table_view(ui, page_id, block_id, db, actions),
-        DbView::Board => board_view(ui, page_id, block_id, db, actions),
+        DbView::Board => board_view(ui, page_id, block_id, db, actions, kit),
         DbView::List => list_view(ui, page_id, block_id, db, actions),
     }
 }
@@ -496,5 +513,121 @@ fn table_view(
     }
     if let Some(r) = remove_row {
         db.rows.retain(|x| x.id != r);
+    }
+}
+
+/// The columns a Kanban card reads its team and its author from, by name.
+const TEAM_COLS: [&str; 3] = ["équipe", "equipe", "team"];
+const AUTHOR_COLS: [&str; 6] = ["auteur", "author", "responsable", "owner", "par", "by"];
+
+/// A team's colour, by its name; the accent for a team of another name.
+fn team_color(name: &str) -> Color32 {
+    use style::palette;
+    let n = name.to_lowercase();
+    if n.starts_with("design") {
+        palette::TEAM_DESIGN
+    } else if n.starts_with("dév") || n.starts_with("dev") {
+        palette::TEAM_DEV
+    } else if n.starts_with("test") {
+        palette::TEAM_TESTS
+    } else if n.starts_with("sécu") || n.starts_with("secu") {
+        palette::TEAM_SECURITY
+    } else {
+        palette::ACCENT_LIGHT
+    }
+}
+
+/// The AI named in `who`, if any (« Claude Code », « codex »…).
+fn ai_named(who: &str) -> Option<crate::setup::Ai> {
+    let w = who.to_lowercase();
+    crate::setup::Ai::ALL.into_iter().find(|a| {
+        w.contains(a.key()) || w.contains(&a.label().to_lowercase()) || a.launch() == Some(&w)
+    })
+}
+
+/// Under a Kanban card's title, in the new interface: its team (a dot of the team's colour
+/// and its name) and its author (round for a person, a square of its colour for an AI),
+/// from the base's « Équipe » and « Auteur » columns. Nothing when the base has neither.
+pub(super) fn card_meta(ui: &mut egui::Ui, db: &Database, row: &Row) {
+    use style::{palette, typo};
+    let team = db.cell_named(row, &TEAM_COLS);
+    let author = db.cell_named(row, &AUTHOR_COLS);
+    if team.is_none() && author.is_none() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if let Some(team) = team {
+            parts::kit::status_dot(ui, team_color(team), team);
+            ui.label(
+                RichText::new(team)
+                    .font(typo::medium(12.0))
+                    .color(palette::TEXT_SECOND),
+            );
+        }
+        if let Some(who) = author {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let ai = ai_named(who).map(|a| {
+                    let (r, g, b) = a.accent();
+                    Color32::from_rgb(r, g, b)
+                });
+                parts::kit::member_chip(ui, &parts::kit::Member { name: who, ai }, 20.0);
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base(cols: &[(&str, ColumnKind)]) -> Database {
+        let mut db = Database::new_default();
+        db.columns = cols
+            .iter()
+            .map(|(n, k)| Column {
+                id: new_id(),
+                name: n.to_string(),
+                kind: *k,
+                options: vec!["A".into()],
+            })
+            .collect();
+        db
+    }
+
+    #[test]
+    fn the_kanban_groups_by_the_status_column() {
+        let db = base(&[
+            ("Nom", ColumnKind::Text),
+            ("Priorité", ColumnKind::Select),
+            ("Statut", ColumnKind::Select),
+        ]);
+        assert_eq!(db.status_col().unwrap().name, "Statut");
+        let db = base(&[("Nom", ColumnKind::Text), ("Priorité", ColumnKind::Select)]);
+        assert_eq!(db.status_col().unwrap().name, "Priorité");
+        // A text column named « Statut » does not group.
+        let db = base(&[("Statut", ColumnKind::Text)]);
+        assert!(db.status_col().is_none());
+    }
+
+    #[test]
+    fn a_card_reads_its_team_and_author_by_column_name() {
+        let mut db = base(&[
+            ("Nom", ColumnKind::Text),
+            ("Équipe", ColumnKind::Text),
+            ("Auteur", ColumnKind::Text),
+        ]);
+        let id = db.add_row("Idée");
+        let (team, author) = (db.columns[1].id.clone(), db.columns[2].id.clone());
+        let row = db.rows.iter_mut().find(|r| r.id == id).unwrap();
+        row.cells.insert(team, "Sécurité".into());
+        row.cells.insert(author, "  ".into());
+        let row = db.rows.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(db.cell_named(row, &TEAM_COLS), Some("Sécurité"));
+        assert_eq!(db.cell_named(row, &AUTHOR_COLS), None);
+        assert_eq!(team_color("Sécurité"), style::palette::TEAM_SECURITY);
+        assert_eq!(ai_named("Claude Code"), Some(crate::setup::Ai::ClaudeCode));
+        assert_eq!(ai_named("codex"), Some(crate::setup::Ai::Codex));
+        assert_eq!(ai_named("Damien"), None);
     }
 }

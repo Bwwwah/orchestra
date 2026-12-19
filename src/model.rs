@@ -502,6 +502,29 @@ impl Database {
             .find(|c| c.name.to_lowercase() == n || c.id == name)
     }
 
+    /// The column a Kanban groups by: the « Statut » (« Status ») selection, else the first
+    /// selection.
+    pub fn status_col(&self) -> Option<&Column> {
+        let select = |c: &&Column| c.kind == ColumnKind::Select;
+        self.columns
+            .iter()
+            .filter(select)
+            .find(|c| ["statut", "status"].contains(&c.name.trim().to_lowercase().as_str()))
+            .or_else(|| self.columns.iter().find(select))
+    }
+
+    /// What `row` holds in the first column named one of `names` (any case), if not empty.
+    pub fn cell_named<'a>(&self, row: &'a Row, names: &[&str]) -> Option<&'a str> {
+        let col = self.columns.iter().find(|c| {
+            let n = c.name.trim().to_lowercase();
+            names.iter().any(|w| n == *w)
+        })?;
+        row.cells
+            .get(&col.id)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+    }
+
     /// Rows after the filter text and sort setting are applied (indexes into `rows`).
     pub fn visible_rows(&self) -> Vec<usize> {
         let f = self.filter.trim().to_lowercase();

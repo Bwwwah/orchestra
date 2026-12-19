@@ -3280,13 +3280,15 @@ fn board_view(
     block_id: Option<&str>,
     db: &mut Database,
     actions: &mut Vec<Action>,
+    // The new interface's look: grouped by « Statut », cards with their team and author.
+    kit: bool,
 ) {
-    let Some(group) = db
-        .columns
-        .iter()
-        .find(|c| c.kind == ColumnKind::Select)
-        .cloned()
-    else {
+    let group = if kit {
+        db.status_col()
+    } else {
+        db.columns.iter().find(|c| c.kind == ColumnKind::Select)
+    };
+    let Some(group) = group.cloned() else {
         ui.label(
             RichText::new(crate::tr!(
                 "Ajoutez une colonne « Sélection » pour regrouper les lignes en Kanban.",
@@ -3324,10 +3326,37 @@ fn board_view(
                         } else {
                             g.as_str()
                         };
-                        ui.label(RichText::new(format!("{name}  {}", in_group.len())).strong());
+                        if kit {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(name)
+                                        .font(style::typo::semibold(13.0))
+                                        .color(style::palette::TEXT),
+                                );
+                                ui.label(
+                                    RichText::new(in_group.len().to_string())
+                                        .font(style::typo::medium(12.0))
+                                        .color(style::palette::TEXT_FAINT),
+                                );
+                            });
+                            ui.add_space(4.0);
+                        } else {
+                            ui.label(
+                                RichText::new(format!("{name}  {}", in_group.len())).strong(),
+                            );
+                        }
                         for r in in_group {
                             let rid = db.rows[r].id.clone();
-                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                            let frame = if kit {
+                                egui::Frame::new()
+                                    .fill(style::palette::CARD)
+                                    .stroke(egui::Stroke::new(1.0, style::palette::BORDER))
+                                    .corner_radius(10.0)
+                                    .inner_margin(egui::Margin::same(10))
+                            } else {
+                                egui::Frame::group(ui.style())
+                            };
+                            frame.show(ui, |ui| {
                                 ui.set_width(205.0);
                                 let t = db.rows[r].cells.entry(title_id.clone()).or_default();
                                 ui.push_id(("card", &rid), |ui| {
@@ -3338,6 +3367,9 @@ fn board_view(
                                             .desired_width(200.0),
                                     );
                                 });
+                                if kit {
+                                    database::card_meta(ui, db, &db.rows[r]);
+                                }
                                 ui.horizontal(|ui| {
                                     if gi > 1 && ui.small_button("◀").clicked() {
                                         moves.push((rid.clone(), groups[gi - 1].clone()));

@@ -31,6 +31,11 @@ pub fn set_rail_shown(ctx: &egui::Context, shown: bool) {
     ctx.data_mut(|d| d.insert_temp(rail_key(), shown));
 }
 
+/// Whether this frame draws the new interface: the bar of spaces shows with it only.
+pub fn new_ui(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(rail_key())).unwrap_or(false)
+}
+
 /// Rows in the sidebar: 47 of 2000 px on the reference, about 31 px.
 pub const SIDE_ROW: f32 = 30.0;
 
