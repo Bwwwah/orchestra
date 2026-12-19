@@ -2,10 +2,14 @@
 //! its block, with a field to answer and « Résoudre ». A window too narrow for the margin
 //! shows a bubble on each commented block instead, which opens its threads over the page.
 //! A comment is started with the bubble shown beside the block under the pointer, with
-//! « Commenter » in the block's menu, or with ⌘⇧M.
+//! « Commenter » in the block's menu, or with ⌘⇧M. The new interface shows the threads in a
+//! panel (`panel`), and its commented passages are highlighted and numbered in the text.
+
+pub(super) mod panel;
 
 use super::chrome::relative_time;
 use super::projects::quiet_link;
+use super::style::palette;
 use super::*;
 use crate::model::Comment;
 use crate::project::ProjectMember;
@@ -20,6 +24,24 @@ const MARGIN: f32 = GAP + CARD + 12.0;
 pub(super) const MIN_TEXT: f32 = 420.0;
 /// The same for a project page, whose cards need more room.
 pub(super) const MIN_PROJECT: f32 = 760.0;
+/// A passage's number, in the text and in the panel.
+const NUMBER: f32 = 20.0;
+/// What a column as wide as the window gives up for the numbers right of it.
+pub(super) const NUMBER_ROOM: f32 = 20.0;
+
+/// How the comments of a page show.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Shown {
+    /// Cards beside their blocks.
+    Margin,
+    /// A bubble on each commented block, which opens its threads over the page.
+    Bubbles,
+    /// The new interface in a narrow window: the passages are numbered, a number opens its
+    /// threads over the page.
+    Numbered,
+    /// The new interface with its panel: a number scrolls the panel to its passage.
+    Panel,
+}
 
 /// Who looks at the comments.
 #[derive(Clone, Debug, Default)]
@@ -80,7 +102,7 @@ pub(super) fn start(ctx: &egui::Context, page: &str, block: &str) {
         d.insert_temp(composing_key(page), block.to_string());
         d.insert_temp(focus_key(), true);
     });
-    ctx.request_repaint();
+    panel::reveal(ctx, page, block);
 }
 
 fn stop(ctx: &egui::Context, page: &str) {
@@ -153,6 +175,13 @@ struct Spot {
     row: egui::Rect,
     threads: Vec<(Comment, Vec<Comment>)>,
     composing: bool,
+}
+
+impl Spot {
+    /// A thread still to resolve, or a comment being written.
+    fn is_open(&self) -> bool {
+        self.composing || self.threads.iter().any(|th| !th.0.resolved)
+    }
 }
 
 /// Where each block of the page was drawn this frame (`blocks_view`).
@@ -325,6 +354,74 @@ fn card_frame(ui: &mut egui::Ui, t: &Tone, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
+/// A thread: its comments, then the answer and « Résoudre », or « Rouvrir ».
+fn thread_body(
+    ui: &mut egui::Ui,
+    first: &Comment,
+    replies: &[Comment],
+    who: &Who,
+    t: &Tone,
+    ops: &mut Vec<Op>,
+) {
+    comment_row(ui, first, who, true, t, ops);
+    for r in replies {
+        ui.push_id(&r.id, |ui| comment_row(ui, r, who, false, t, ops));
+    }
+    if first.resolved {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(crate::tr!("✓ Résolu", "✓ Resolved"))
+                    .size(12.0)
+                    .color(super::style::GREEN),
+            );
+            if who.can_write
+                && quiet_link(ui, crate::tr!("Rouvrir", "Reopen"), t).clicked()
+            {
+                ops.push(Op::Resolve {
+                    thread: first.id.clone(),
+                    resolved: false,
+                });
+            }
+        });
+    } else if who.can_write {
+        let hint = crate::tr!("Répondre…", "Reply…");
+        if let Some(text) = field(ui, &first.id, hint, false) {
+            ops.push(Op::Reply {
+                thread: first.id.clone(),
+                text,
+            });
+        }
+        if quiet_link(ui, crate::tr!("✓ Résoudre", "✓ Resolve"), t).clicked() {
+            ops.push(Op::Resolve {
+                thread: first.id.clone(),
+                resolved: true,
+            });
+        }
+    }
+}
+
+/// The field of a new comment on a block, and « Annuler ».
+fn new_field(ui: &mut egui::Ui, block: &str, t: &Tone, ops: &mut Vec<Op>) {
+    let take = ui.data_mut(|d| d.remove_temp::<bool>(focus_key())).is_some();
+    let hint = crate::tr!(
+        "Ajouter un commentaire… (Entrée pour envoyer)",
+        "Add a comment… (Enter to send)"
+    );
+    if let Some(text) = field(ui, block, hint, take) {
+        ops.push(Op::Add {
+            block: block.to_string(),
+            text,
+        });
+    }
+    // Échap, only from this field (it has let go of the keyboard by now).
+    let field_id = draft_key(block).with("field");
+    let esc = ui.input(|i| i.key_pressed(Key::Escape))
+        && ui.memory(|m| m.had_focus_last_frame(field_id));
+    if quiet_link(ui, crate::tr!("Annuler", "Cancel"), t).clicked() || esc {
+        ops.push(Op::Cancel);
+    }
+}
+
 /// The cards of one spot, one under the other.
 fn cards(ui: &mut egui::Ui, spot: &Spot, who: &Who, t: &Tone, ops: &mut Vec<Op>) {
     ui.spacing_mut().item_spacing.y = 8.0;
@@ -339,65 +436,12 @@ fn cards(ui: &mut egui::Ui, spot: &Spot, who: &Who, t: &Tone, ops: &mut Vec<Op>)
                             .color(t.tertiary),
                     );
                 }
-                comment_row(ui, first, who, true, t, ops);
-                for r in replies {
-                    ui.push_id(&r.id, |ui| comment_row(ui, r, who, false, t, ops));
-                }
-                if first.resolved {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(crate::tr!("✓ Résolu", "✓ Resolved"))
-                                .size(12.0)
-                                .color(super::style::GREEN),
-                        );
-                        if who.can_write
-                            && quiet_link(ui, crate::tr!("Rouvrir", "Reopen"), t).clicked()
-                        {
-                            ops.push(Op::Resolve {
-                                thread: first.id.clone(),
-                                resolved: false,
-                            });
-                        }
-                    });
-                } else if who.can_write {
-                    let hint = crate::tr!("Répondre…", "Reply…");
-                    if let Some(text) = field(ui, &first.id, hint, false) {
-                        ops.push(Op::Reply {
-                            thread: first.id.clone(),
-                            text,
-                        });
-                    }
-                    if quiet_link(ui, crate::tr!("✓ Résoudre", "✓ Resolve"), t).clicked() {
-                        ops.push(Op::Resolve {
-                            thread: first.id.clone(),
-                            resolved: true,
-                        });
-                    }
-                }
+                thread_body(ui, first, replies, who, t, ops);
             });
         });
     }
     if spot.composing {
-        card_frame(ui, t, |ui| {
-            let take = ui.data_mut(|d| d.remove_temp::<bool>(focus_key())).is_some();
-            let hint = crate::tr!(
-                "Ajouter un commentaire… (Entrée pour envoyer)",
-                "Add a comment… (Enter to send)"
-            );
-            if let Some(text) = field(ui, &spot.block, hint, take) {
-                ops.push(Op::Add {
-                    block: spot.block.clone(),
-                    text,
-                });
-            }
-            // Échap, only from this field (it has let go of the keyboard by now).
-            let field_id = draft_key(&spot.block).with("field");
-            let esc = ui.input(|i| i.key_pressed(Key::Escape))
-                && ui.memory(|m| m.had_focus_last_frame(field_id));
-            if quiet_link(ui, crate::tr!("Annuler", "Cancel"), t).clicked() || esc {
-                ops.push(Op::Cancel);
-            }
-        });
+        card_frame(ui, t, |ui| new_field(ui, &spot.block, t, ops));
     }
 }
 
@@ -456,14 +500,48 @@ fn bubble(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A passage's number: violet while something is open on it, grey once all is resolved.
+fn paint_number(p: &egui::Painter, rect: egui::Rect, n: usize, open: bool) {
+    let (fill, ink) = if open {
+        (palette::ACCENT, Color32::WHITE)
+    } else {
+        (palette::RAISED, palette::TEXT_FAINT)
+    };
+    p.circle_filled(rect.center(), NUMBER / 2.0, fill);
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        n.to_string(),
+        FontId::proportional(11.0),
+        ink,
+    );
+}
+
+/// A passage's number beside its block, where a bubble would be.
+fn number_bubble(
+    ui: &mut egui::Ui,
+    at: egui::Pos2,
+    id: egui::Id,
+    n: usize,
+    open: bool,
+) -> egui::Response {
+    let rect = egui::Rect::from_min_size(at + egui::vec2(3.0, 1.0), egui::Vec2::splat(NUMBER));
+    let resp = ui.interact(rect, id, egui::Sense::click());
+    paint_number(ui.painter(), rect, n, open);
+    let tip = crate::trf!("Commentaires du passage {n}", "Comments on passage {n}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+    resp.on_hover_text(&tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Draw the page's comments beside its blocks, once those are drawn. `column`: the left and
-/// right edges of the text column; `margin`: the margin has room for the cards.
+/// right edges of the text column.
 pub(super) fn show(
     ui: &mut egui::Ui,
     page: &mut Page,
     who: &Who,
     column: egui::Rangef,
-    margin: bool,
+    shown: Shown,
     t: &Tone,
 ) {
     let ctx = ui.ctx().clone();
@@ -481,7 +559,14 @@ pub(super) fn show(
         start(&ctx, &page.id, block);
     }
     let composing = composing(&ctx, page, who);
-    let mut spots = spots(page, &rows, composing.as_deref(), shows_resolved(&ctx, &page.id));
+    let resolved = shown == Shown::Panel || shows_resolved(&ctx, &page.id);
+    let mut spots = spots(page, &rows, composing.as_deref(), resolved);
+    let numbers = if matches!(shown, Shown::Numbered | Shown::Panel) {
+        panel::numbers(page, composing.as_deref())
+    } else {
+        vec![]
+    };
+    let number_of = |block: &str| numbers.iter().position(|b| b == block).map(|i| i + 1);
     // Down the page: the blocks in a project page's panel come among the others.
     spots.sort_by(|a, b| a.row.top().total_cmp(&b.row.top()));
     let mut ops = vec![];
@@ -499,7 +584,41 @@ pub(super) fn show(
         egui::pos2(bubble_x, row.top() + middle - 11.0)
     };
 
-    if margin {
+    // The new interface: a wash behind each passage with something open on it.
+    for spot in &spots {
+        if number_of(&spot.block).is_none() || !spot.is_open() {
+            continue;
+        }
+        // Not a block of the panel beside a project's page.
+        if spot.row.left() >= column.max || spot.row.height() <= 0.0 {
+            continue;
+        }
+        let indent = page
+            .blocks
+            .iter()
+            .find(|b| b.id == spot.block)
+            .map_or(0.0, |b| b.indent as f32 * 26.0);
+        let wash = egui::Rect::from_x_y_ranges(
+            column.min + super::BLOCK_GUTTER + indent - 4.0..=column.max,
+            spot.row.y_range(),
+        );
+        let a = palette::ACCENT;
+        let fill = Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 30);
+        ui.painter().rect_filled(wash, 4.0, fill);
+    }
+
+    if shown == Shown::Panel {
+        for spot in &spots {
+            let Some(n) = number_of(&spot.block) else {
+                continue;
+            };
+            let at = bubble_at(&spot.block, spot.row);
+            let id = egui::Id::unique(("comment-number", &page.id, &spot.block));
+            if number_bubble(ui, at, id, n, spot.is_open()).clicked() {
+                panel::reveal(&ctx, &page.id, &spot.block);
+            }
+        }
+    } else if shown == Shown::Margin {
         let x = column.max + GAP;
         let mut free = f32::NEG_INFINITY;
         for spot in &spots {
@@ -527,7 +646,11 @@ pub(super) fn show(
             let at = bubble_at(&spot.block, spot.row);
             let id = egui::Id::unique(("comment-bubble", &page.id, &spot.block));
             let tip = crate::tr!("Voir les commentaires", "See the comments");
-            let clicked = bubble(ui, at, id, count, t, tip).clicked();
+            let clicked = match number_of(&spot.block) {
+                Some(n) => number_bubble(ui, at, id, n, spot.is_open()),
+                None => bubble(ui, at, id, count, t, tip),
+            }
+            .clicked();
             if clicked {
                 if open.as_deref() == Some(spot.block.as_str()) || spot.composing {
                     open = None;
@@ -581,7 +704,7 @@ pub(super) fn show(
             // Not a block of the panel beside a project's page: its « … » comments it.
             .filter(|(_, r)| r.left() < column.max && r.height() > 0.0)
             .find(|(_, r)| p.y >= r.top() - 1.0 && p.y <= r.bottom() + 1.0)
-        && (margin || !spots.iter().any(|s| &s.block == block))
+        && (shown == Shown::Margin || !spots.iter().any(|s| &s.block == block))
     {
         let at = bubble_at(block, *row);
         let id = egui::Id::unique(("comment-add", &page.id));
@@ -683,7 +806,12 @@ mod tests {
                             &[],
                         );
                         let column = ui.max_rect().x_range();
-                        show(ui, &mut s.page, &s.who, column, s.margin, &t);
+                        let shown = if s.margin {
+                            Shown::Margin
+                        } else {
+                            Shown::Bubbles
+                        };
+                        show(ui, &mut s.page, &s.who, column, shown, &t);
                     });
                 });
             },

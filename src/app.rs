@@ -1328,6 +1328,19 @@ impl NotesApp {
                 .map(|p| (p.id.clone(), title_with_icon(p)))
                 .collect()
         };
+        let who = self.comment_author(ui.ctx(), &cur);
+        // The new interface shows the comments in a panel on the right, when it has room:
+        // drawn first, to take the whole height. Whether it has, None in the old interface.
+        let panel_room = self
+            .ws
+            .settings
+            .new_ui
+            .then(|| comments_ui::panel::fits(ui.available_width()));
+        if panel_room == Some(true)
+            && let Some(page) = self.ws.page_mut(&cur)
+        {
+            comments_ui::panel::show(ui, page, &who);
+        }
         self.page_top_bar(ui, &cur, &path, &move_choices, actions);
         self.page_members_notice(ui, &cur);
 
@@ -1405,7 +1418,6 @@ impl NotesApp {
         let wiki_origin = self.wiki_shown().then(|| wiki::origin(&self.ws, &cur));
         let mut answered: Option<(String, String)> = None;
         let mut readme_act = None;
-        let who = self.comment_author(ui.ctx(), &cur);
         let focus = self.focus.take();
         let mut new_focus: Option<(String, Option<usize>)> = None;
         let mut focus_used = false;
@@ -1433,6 +1445,17 @@ impl NotesApp {
                 // Between the column and the panel, room for a block's comment bubble.
                 let apart = if side_w > 0.0 { 22.0 } else { 0.0 };
                 let avail = whole.width() - side_w - apart;
+                // The new interface's numbers of the commented passages stand right of the
+                // column: a narrow window keeps room for them.
+                let numbered = panel_room.is_some()
+                    && self.ws.page(&cur).is_some_and(|p| {
+                        !p.threads().is_empty() || comments_ui::wants_margin(ui.ctx(), p, &who)
+                    });
+                let avail = if numbered {
+                    avail - comments_ui::NUMBER_ROOM
+                } else {
+                    avail
+                };
                 // One centred column of `PAGE_COLUMN` px, project pages included, plus the
                 // 44 px block gutter on the left. Full width keeps 96 px padding.
                 let gutter = BLOCK_GUTTER;
@@ -1446,10 +1469,11 @@ impl NotesApp {
                 };
                 let margin = ((avail - width - gutter) / 2.0).max(10.0);
                 // A page with comments leaves them room on the right when it can.
-                let commented = self
-                    .ws
-                    .page(&cur)
-                    .is_some_and(|p| comments_ui::wants_margin(ui.ctx(), p, &who));
+                let commented = panel_room.is_none()
+                    && self
+                        .ws
+                        .page(&cur)
+                        .is_some_and(|p| comments_ui::wants_margin(ui.ctx(), p, &who));
                 let (margin, width, comment_margin) = if commented {
                     let min = if project_page {
                         comments_ui::MIN_PROJECT
@@ -1459,6 +1483,12 @@ impl NotesApp {
                     comments_ui::place(avail, margin, width, min + gutter)
                 } else {
                     (margin, width, false)
+                };
+                let comments = match panel_room {
+                    Some(true) => comments_ui::Shown::Panel,
+                    Some(false) => comments_ui::Shown::Numbered,
+                    None if comment_margin => comments_ui::Shown::Margin,
+                    None => comments_ui::Shown::Bubbles,
                 };
                 let mut side_bottom = whole.top();
                 ui.horizontal_top(|ui| {
@@ -1731,7 +1761,10 @@ impl NotesApp {
                                 });
                             ui.add_space(16.0);
                         }
-                        comments_ui::resolved_link(ui, page, gutter, &t);
+                        // The panel keeps the resolved threads in sight.
+                        if comments != comments_ui::Shown::Panel {
+                            comments_ui::resolved_link(ui, page, gutter, &t);
+                        }
                         let mut drawn: Vec<(LiveKind, egui::Rect)> = vec![];
                         // Lecture seule: the text is shown as usual but can't be changed.
                         let (nf, used) = ui
@@ -1838,7 +1871,7 @@ impl NotesApp {
                         }
                         // Outside « Lecture seule »: a locked page is still commented.
                         let column = ui.max_rect().x_range();
-                        comments_ui::show(ui, page, &who, column, comment_margin, &t);
+                        comments_ui::show(ui, page, &who, column, comments, &t);
                     });
                 });
                 // The page scrolls to the end of the panel when it is the longer one.
