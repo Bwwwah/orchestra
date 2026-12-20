@@ -128,7 +128,17 @@ enum Change {
     Place(String, StepStatus, Option<String>),
 }
 
-fn apply(pr: &mut Project, change: Change, me: &str) {
+/// Step `id` set to `st`. Finished, a step of a team goes on to the next team of the
+/// project's route among the space's `teams` (`teams::finish`).
+pub(super) fn set_status(pr: &mut Project, id: &str, st: StepStatus, teams: &[crate::model::Team]) {
+    if st == StepStatus::Done {
+        crate::teams::finish(pr, id, teams);
+    } else {
+        pr.set_step_status(id, st);
+    }
+}
+
+fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team]) {
     match change {
         Change::Cycle(id) => {
             let cur = pr
@@ -142,11 +152,11 @@ fn apply(pr: &mut Project, change: Change, me: &str) {
                 StepStatus::Doing => StepStatus::Done,
                 StepStatus::Done => StepStatus::Todo,
             };
-            pr.set_step_status(&id, next);
+            set_status(pr, &id, next, teams);
         }
         Change::Status(ids, st) => {
             for id in ids {
-                pr.set_step_status(&id, st);
+                set_status(pr, &id, st, teams);
             }
         }
         Change::Remove(ids) => {
@@ -203,7 +213,7 @@ fn apply(pr: &mut Project, change: Change, me: &str) {
             }
         }
         Change::Place(id, st, before) => {
-            pr.set_step_status(&id, st);
+            set_status(pr, &id, st, teams);
             if st != StepStatus::Done {
                 pr.move_step(&id, before.as_deref());
             }
@@ -418,7 +428,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         match ch {
             // To the trash, where they can be brought back from for 30 days.
             Change::Remove(ids) => actions.push(Action::TrashSteps(page_id.to_string(), ids)),
-            ch => apply(pr, ch, &me),
+            ch => apply(pr, ch, &me, c.teams),
         }
     }
     ui.ctx().data_mut(|d| d.insert_temp(view_id(page_id), v));
@@ -1435,6 +1445,7 @@ fn task_panel(
             if team != s.team_id {
                 changes.push(Change::Team(id.to_string(), team));
             }
+            route_line(ui, pr, c.teams, s, t);
         }
     }
     if !ro && open {
@@ -1755,10 +1766,14 @@ fn team_pick(
     t: &Tone,
 ) {
     let none = crate::tr!("Aucune", "None");
-    let shown = teams
-        .iter()
-        .find(|x| team.as_deref() == Some(x.id.as_str()))
-        .map_or(none, |x| x.name.as_str());
+    let shown = match team.as_deref() {
+        // Through every team of its route (`teams::finish`); choosing a team sends it back.
+        Some(crate::teams::MERGE) => crate::tr!("Fusion", "Merge"),
+        _ => teams
+            .iter()
+            .find(|x| team.as_deref() == Some(x.id.as_str()))
+            .map_or(none, |x| x.name.as_str()),
+    };
     ui.horizontal(|ui| {
         field_label(ui, crate::tr!("Équipe", "Team"), t);
         egui::ComboBox::from_id_salt(key)
@@ -1776,6 +1791,40 @@ fn team_pick(
                 "The team of the space that takes care of this task."
             ));
     });
+}
+
+/// « Parcours »: the teams of the project's route, then « Fusion », the step's stage in
+/// bold; and, waiting for the merge, that it is the manager's. Nothing for a step of no
+/// team, or of a team out of the route.
+fn route_line(ui: &mut egui::Ui, pr: &Project, teams: &[crate::model::Team], s: &Step, t: &Tone) {
+    let (names, Some(at)) = crate::teams::stages(pr, teams, s) else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        field_label(ui, crate::tr!("Parcours", "Route"), t);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                ui.label(RichText::new("›").size(12.0).color(t.tertiary));
+            }
+            let word = RichText::new(name).size(12.0);
+            ui.label(if i == at {
+                word.strong().color(t.text)
+            } else {
+                word.color(t.tertiary)
+            });
+        }
+    });
+    if s.awaiting_merge() {
+        ui.label(
+            RichText::new(crate::tr!(
+                "Toutes les équipes du parcours l'ont finie : elle attend la fusion sur main, que seul le manager fait (« Terminé » quand c'est fait).",
+                "Every team of the route finished it: it waits for the merge on main, which only the manager does (« Done » once it is)."
+            ))
+            .size(12.0)
+            .color(t.secondary),
+        );
+    }
 }
 
 /// « Échéance »: a day typed « AAAA-MM-JJ », or today, or none. Some: the day to keep

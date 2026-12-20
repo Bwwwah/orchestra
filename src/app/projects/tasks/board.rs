@@ -844,7 +844,7 @@ mod tests {
         pr.set_step_status(&c, StepStatus::Doing);
         let doing = column(&pr.steps, StepStatus::Doing, |_| true);
         let ch = dropped(&b, StepStatus::Todo, StepStatus::Doing, &doing, Some(&c)).unwrap();
-        apply(&mut pr, ch, "");
+        apply(&mut pr, ch, "", &[]);
         assert_eq!(column(&pr.steps, StepStatus::Doing, |_| true), [b, c]);
         assert_eq!(column(&pr.steps, StepStatus::Todo, |_| true), [a]);
     }

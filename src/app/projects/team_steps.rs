@@ -1,7 +1,8 @@
 //! The « Étapes » tab of a project's page in the new interface (`Settings::new_ui`): a
 //! card per team, a line of the team's colour along its top, « 4 sur 7 » and its steps as
-//! boxes to tick (those finished in grey); the steps of no team in a « Sans équipe » card,
-//! and « + Ajouter des étapes » under the cards. « Détails » shows the full Tasks card
+//! boxes to tick (those finished in grey; ticked, a team's step goes on to the next team of
+//! the project's route, `teams::finish`); the steps through every team in a « Fusion » card,
+//! those of no team in a « Sans équipe » card, and « + Ajouter des étapes » under the cards. « Détails » shows the full Tasks card
 //! (filters, details, kanban), and so does a click on a step's title, with its details.
 
 use super::*;
@@ -137,8 +138,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         return;
     }
     let ro = cx.pr.read_only;
-    // Steps have no team yet: they all go in « Sans équipe ».
-    let asked = team_cards(ui, page_id, &cx.pr.steps, &default_teams(), |_| None, ro);
+    let asked = team_cards(ui, page_id, &cx.pr.steps, &cards(&cx.teams), |s| s.team_id.as_deref(), ro);
     // The field of a new step, open with « + Ajouter des étapes » or from elsewhere
     // (`open_new_step`), brought into view then.
     if ui
@@ -164,7 +164,8 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             } else {
                 StepStatus::Done
             };
-            cx.pr.set_step_status(&id, to);
+            // Finished by its team, a step goes on to the next team of the route.
+            tasks::set_status(cx.pr, &id, to, &cx.teams);
         }
         Some(Asked::Open(id)) => {
             select_task(ui.ctx(), page_id, &id);
@@ -173,6 +174,23 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         Some(Asked::Add) => open_new_step(ui.ctx(), page_id),
         None => {}
     }
+}
+
+/// The cards the tab can show: the space's `teams` (the four of a new space while it has
+/// none), then « Fusion » for the steps through every team of their route.
+fn cards(teams: &[crate::model::Team]) -> Vec<NavTeam> {
+    let mut out: Vec<NavTeam> = if teams.is_empty() {
+        default_teams()
+    } else {
+        teams.iter().map(NavTeam::of).collect()
+    };
+    out.push(NavTeam {
+        id: crate::teams::MERGE.into(),
+        name: crate::tr!("Fusion", "Merge").into(),
+        color: palette::ACCENT,
+        who: Vec::new(),
+    });
+    out
 }
 
 /// The cards of `steps`, two by two on a wide page, and « + Ajouter des étapes » under
@@ -434,6 +452,30 @@ mod tests {
         assert_eq!(g[2].id, None);
         assert_eq!(count(&steps), "1/5");
         assert!(groups(&[], &teams, |_| None).is_empty());
+    }
+
+    #[test]
+    fn the_space_s_teams_have_their_cards_and_the_merge_its_own() {
+        let mut steps = vec![
+            step("a", StepStatus::Todo),
+            step("b", StepStatus::Todo),
+            step("c", StepStatus::Todo),
+        ];
+        steps[0].team_id = Some("dev".into());
+        steps[1].team_id = Some(crate::teams::MERGE.into());
+        let mut teams = crate::teams::defaults();
+        teams[1].name = "Code".into();
+        let g = groups(&steps, &cards(&teams), |s| s.team_id.as_deref());
+        let names: Vec<(&str, Vec<&str>)> = g
+            .iter()
+            .map(|g| (g.name.as_str(), g.steps.iter().map(|s| s.id.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            names,
+            [("Code", vec!["a"]), ("Fusion", vec!["b"]), ("Sans équipe", vec!["c"])]
+        );
+        // A space without teams: the four of a new space.
+        assert_eq!(cards(&[]).len(), 5);
     }
 
     fn harness(steps: Vec<Step>, ro: bool) -> Harness<'static, Option<Asked>> {

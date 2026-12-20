@@ -128,6 +128,19 @@ pub(super) struct NavTeam {
     pub who: Vec<String>,
 }
 
+impl NavTeam {
+    /// A team of the space as the screens draw it (who works in it isn't said yet).
+    pub(super) fn of(t: &crate::model::Team) -> NavTeam {
+        NavTeam {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            color: crate::teams::rgb(&t.color)
+                .map_or(palette::TEXT_FAINT, |[r, g, b]| Color32::from_rgb(r, g, b)),
+            who: Vec::new(),
+        }
+    }
+}
+
 /// The space's teams until the space keeps its own: the four of every new space, nobody in
 /// them yet.
 pub(super) fn default_teams() -> Vec<NavTeam> {

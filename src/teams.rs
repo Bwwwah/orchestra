@@ -15,6 +15,7 @@
 //! same edit), so two computers that made them apart don't get them twice.
 
 use crate::model::{Team, TeamMember, Workspace};
+use crate::project::{Project, Step, StepStatus};
 use base64::Engine;
 use loro::{ExportMode, LoroDoc};
 use std::collections::BTreeMap;
@@ -267,6 +268,114 @@ impl Team {
     }
 }
 
+/// The stage after the last team of a project's route, kept in `Step::team_id`: the step
+/// waits for the merge on main, which is the manager's (`Step::awaiting_merge`). Not a team:
+/// a version that doesn't know it reads it as « no team ».
+pub const MERGE: &str = "merge";
+
+/// The teams a step of `pr` goes through, in order: the project's route (`team_route`)
+/// without the teams the space no longer has; all the space's `teams` when the route is
+/// empty or names none of them.
+pub fn route(pr: &Project, teams: &[Team]) -> Vec<String> {
+    let known = |id: &String| teams.iter().any(|t| t.id == *id);
+    let mut out: Vec<String> = Vec::new();
+    for id in pr.team_route.iter().filter(|id| known(id)) {
+        if !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    if out.is_empty() {
+        out = teams.iter().map(|t| t.id.clone()).collect();
+    }
+    out
+}
+
+/// The team `id` taken into the route of `pr`, or out of it (the route of a project then
+/// keeps its order: the space's). The last team of a route stays in. Returns true when the
+/// route changed.
+pub fn toggle_in_route(pr: &mut Project, teams: &[Team], id: &str) -> bool {
+    if !teams.iter().any(|t| t.id == id) {
+        return false;
+    }
+    let mut now = route(pr, teams);
+    if now.iter().any(|x| x == id) {
+        if now.len() == 1 {
+            return false;
+        }
+        now.retain(|x| x != id);
+    } else {
+        now.push(id.to_string());
+    }
+    let rank = |x: &String| teams.iter().position(|t| t.id == *x);
+    now.sort_by_key(rank);
+    // Every team, in the space's order: the same as no route of its own.
+    let all: Vec<String> = teams.iter().map(|t| t.id.clone()).collect();
+    let next = if now == all { Vec::new() } else { now };
+    if next == pr.team_route {
+        return false;
+    }
+    pr.team_route = next;
+    pr.touch();
+    true
+}
+
+/// What finishing a step did (`finish`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Handoff {
+    /// Done: a step of no team (or of a team out of the route), or merged.
+    Done,
+    /// Given to the next team of the route, to do.
+    Next(String),
+    /// Through the last team of the route: it waits for the merge (`MERGE`).
+    Merge,
+}
+
+/// Step `id` of `pr` is finished by its team: it goes to the next team of the project's
+/// route (to do again, for that team, without the AI and model chosen for this one), or,
+/// after the last, waits for the merge. A step of no team, of a team out of the route, or
+/// waiting for the merge (the manager merged it) is simply done. None: no such step.
+pub fn finish(pr: &mut Project, id: &str, teams: &[Team]) -> Option<Handoff> {
+    let s = pr.steps.iter().find(|s| s.id == id)?;
+    let route = route(pr, teams);
+    let at = s
+        .team_id
+        .as_ref()
+        .filter(|_| s.status != StepStatus::Done)
+        .and_then(|t| route.iter().position(|x| x == t));
+    let Some(at) = at else {
+        pr.set_step_status(id, StepStatus::Done);
+        return Some(Handoff::Done);
+    };
+    let (next, handoff) = match route.get(at + 1) {
+        Some(n) => (n.clone(), Handoff::Next(n.clone())),
+        None => (MERGE.to_string(), Handoff::Merge),
+    };
+    pr.set_step_status(id, StepStatus::Todo);
+    pr.set_step_agent(id, None);
+    pr.set_step_model(id, "");
+    pr.set_step_team(id, Some(&next));
+    Some(handoff)
+}
+
+/// Where a step stands on the route of `pr`, for the window: the route's team names, then
+/// « Fusion », with the index of the step's stage among them (None: a step of no team, or of
+/// a team out of the route, has no stage).
+pub fn stages(pr: &Project, teams: &[Team], step: &Step) -> (Vec<String>, Option<usize>) {
+    let route = route(pr, teams);
+    let mut names: Vec<String> = route
+        .iter()
+        .filter_map(|id| teams.iter().find(|t| t.id == *id))
+        .map(|t| t.name.clone())
+        .collect();
+    names.push(crate::tr!("Fusion", "Merge").to_string());
+    let at = match step.team_id.as_deref() {
+        Some(MERGE) => Some(route.len()),
+        Some(t) => route.iter().position(|x| x == t),
+        None => None,
+    };
+    (names, at)
+}
+
 /// The red, green and blue of a colour « #RRGGBB » (None for anything else).
 pub fn rgb(hex: &str) -> Option<[u8; 3]> {
     let h = hex.strip_prefix('#')?;
@@ -433,6 +542,105 @@ mod tests {
         let before = a.teams.clone();
         assert!(!merge(&mut a, &Workspace::default()));
         assert_eq!(a.teams, before);
+    }
+
+    fn team_step(pr: &mut Project, team: Option<&str>) -> String {
+        let id = pr.add_step("Équipe : faire un essai", "ia");
+        pr.set_step_team(&id, team);
+        id
+    }
+
+    fn at(pr: &Project, id: &str) -> (Option<String>, StepStatus) {
+        let s = pr.steps.iter().find(|s| s.id == id).unwrap();
+        (s.team_id.clone(), s.status)
+    }
+
+    #[test]
+    fn a_step_goes_from_team_to_team_then_waits_for_the_merge() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        let id = team_step(&mut pr, Some("design"));
+        pr.set_step_status(&id, StepStatus::Doing);
+        pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("dev".into())));
+        assert_eq!(at(&pr, &id), (Some("dev".into()), StepStatus::Todo));
+        // The AI chosen for the design isn't the developers'.
+        assert_eq!(pr.steps[0].agent, None);
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("tests".into())));
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("security".into())));
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Merge));
+        assert_eq!(at(&pr, &id), (Some(MERGE.into()), StepStatus::Todo));
+        let s = pr.steps[0].clone();
+        assert!(s.awaiting_merge());
+        assert_eq!(stages(&pr, &teams, &s).1, Some(4));
+        // No AI session takes it, nor any AI by MCP; the person does.
+        assert!(pr.next_step_for("pc#claude", 0).is_none());
+        assert!(pr.focused_on(&id, "pc", 0).is_none());
+        assert!(pr.launch_plan("pc", "", 0).is_empty());
+        let err = pr.claim_step(&id, "pc#claude").unwrap_err();
+        assert!(err.contains("manager"), "{err}");
+        assert_eq!(pr.next_step().map(|s| s.id.as_str()), Some(id.as_str()));
+        // The manager merged it: done.
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Done));
+        assert_eq!(at(&pr, &id), (Some(MERGE.into()), StepStatus::Done));
+        assert!(!pr.steps[0].awaiting_merge());
+        // Done already: it stays done.
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Done));
+        assert_eq!(finish(&mut pr, "nope", &teams), None);
+    }
+
+    #[test]
+    fn a_step_of_no_team_or_out_of_the_route_is_simply_done() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        let free = team_step(&mut pr, None);
+        let gone = team_step(&mut pr, Some("marketing"));
+        assert_eq!(finish(&mut pr, &free, &teams), Some(Handoff::Done));
+        assert_eq!(finish(&mut pr, &gone, &teams), Some(Handoff::Done));
+        assert_eq!(at(&pr, &free).1, StepStatus::Done);
+        assert_eq!(at(&pr, &gone), (Some("marketing".into()), StepStatus::Done));
+        // A space without teams (the old interface): every step is simply done.
+        let dev = team_step(&mut pr, Some("dev"));
+        assert_eq!(finish(&mut pr, &dev, &[]), Some(Handoff::Done));
+        assert_eq!(stages(&pr, &teams, &pr.steps[0]).1, None);
+    }
+
+    #[test]
+    fn a_projects_route_can_skip_the_design() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        assert_eq!(route(&pr, &teams), ["design", "dev", "tests", "security"]);
+        assert!(toggle_in_route(&mut pr, &teams, "design"));
+        assert_eq!(pr.team_route, ["dev", "tests", "security"]);
+        // Taken back in its place, the space's order: the same as no route of its own.
+        assert!(toggle_in_route(&mut pr, &teams, "design"));
+        assert!(pr.team_route.is_empty());
+        assert!(!toggle_in_route(&mut pr, &teams, "marketing"), "not a team of the space");
+        for id in ["design", "dev", "tests"] {
+            assert!(toggle_in_route(&mut pr, &teams, id));
+        }
+        assert_eq!(route(&pr, &teams), ["security"]);
+        assert!(!toggle_in_route(&mut pr, &teams, "security"), "the last stays in");
+        // A team gone from the space leaves the route; a route of only gone teams is all.
+        pr.team_route = vec!["gone".into(), "tests".into(), "dev".into(), "tests".into()];
+        assert_eq!(route(&pr, &teams), ["tests", "dev"]);
+        pr.team_route = vec!["gone".into()];
+        assert_eq!(route(&pr, &teams).len(), 4);
+        // Without the design nor the tests: Sécurité right after Développement, then the merge.
+        pr.team_route = vec!["dev".into(), "security".into()];
+        let id = team_step(&mut pr, Some("dev"));
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("security".into())));
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Merge));
+        let (names, stage) = stages(&pr, &teams, pr.steps.last().unwrap());
+        assert_eq!(names, ["Développement", "Sécurité", "Fusion"]);
+        assert_eq!(stage, Some(2));
+        // Read back from a file, and from a file without a route.
+        let json = serde_json::to_string(&pr).unwrap();
+        assert!(json.contains(r#""team_route":["dev","security"]"#), "{json}");
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.team_route, pr.team_route);
+        let old: Project = serde_json::from_str("{}").unwrap();
+        assert!(old.team_route.is_empty());
     }
 
     #[test]
