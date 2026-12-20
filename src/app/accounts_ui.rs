@@ -67,6 +67,11 @@ impl Added {
             .collect()
     }
 
+    /// The accounts added to `agent`, as last read.
+    pub(super) fn accounts_of(&self, agent: Agent) -> Vec<Account> {
+        self.of(agent).into_iter().map(|(a, _)| a).collect()
+    }
+
     fn find(&self, id: &str) -> Option<Known> {
         let all = self.list.lock_or_recover();
         all.iter().find(|(a, _)| a.id == id).cloned()

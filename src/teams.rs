@@ -14,7 +14,7 @@
 //! The four teams of a new space are recorded the same way on every computer (same names,
 //! same edit), so two computers that made them apart don't get them twice.
 
-use crate::model::{Team, Workspace};
+use crate::model::{Team, TeamMember, Workspace};
 use base64::Engine;
 use loro::{ExportMode, LoroDoc};
 use std::collections::BTreeMap;
@@ -177,10 +177,151 @@ pub fn merge(ws: &mut Workspace, theirs: &Workspace) -> bool {
     }
 }
 
+/// The colours a team can take in Réglages › Espace et membres: the four of the default
+/// teams first, then others that stay readable on the dark cards.
+pub const COLORS: [&str; 8] = [
+    "#F472B6", "#60A5FA", "#4ADE80", "#F5A524", "#8B7CF6", "#22D3EE", "#F87171", "#A3E635",
+];
+
+/// How a team is composed, as Réglages › Espace et membres changes it. Every change leaves
+/// the team as it was when there is nothing to do, and says whether it did something.
+impl Team {
+    /// The person of key `id` is in the team.
+    pub fn has_person(&self, id: &str) -> bool {
+        !id.is_empty() && self.members.iter().any(|m| m.person == id)
+    }
+
+    /// The AI `key` (`Ai::key`) is in the team, on whatever account.
+    pub fn has_ai(&self, key: &str) -> bool {
+        !key.is_empty() && self.members.iter().any(|m| m.ai == key)
+    }
+
+    /// Adds the person of key `id`, once.
+    pub fn add_person(&mut self, id: &str) -> bool {
+        if id.is_empty() || self.has_person(id) {
+            return false;
+        }
+        self.members.push(TeamMember {
+            person: id.into(),
+            ..Default::default()
+        });
+        true
+    }
+
+    /// Adds the AI `key` on its default account, once.
+    pub fn add_ai(&mut self, key: &str) -> bool {
+        if key.is_empty() || self.has_ai(key) {
+            return false;
+        }
+        self.members.push(TeamMember {
+            ai: key.into(),
+            ..Default::default()
+        });
+        true
+    }
+
+    /// Removes the member at `i` (a person or an AI).
+    pub fn remove_member(&mut self, i: usize) -> bool {
+        if i >= self.members.len() {
+            return false;
+        }
+        self.members.remove(i);
+        true
+    }
+
+    /// The account the AI `key` works on in the team (empty: its default one).
+    pub fn set_account(&mut self, key: &str, account: &str) -> bool {
+        match self.members.iter_mut().find(|m| !key.is_empty() && m.ai == key) {
+            Some(m) if m.account != account => {
+                m.account = account.into();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The skill `name` added to the team's, or taken out of them (whatever its case).
+    pub fn toggle_skill(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let before = self.skills.len();
+        self.skills.retain(|s| !s.eq_ignore_ascii_case(name));
+        if self.skills.len() == before {
+            self.skills.push(name.into());
+        }
+        true
+    }
+
+    /// The team's colour, « #RRGGBB »; anything else changes nothing.
+    pub fn set_color(&mut self, hex: &str) -> bool {
+        let ok = hex.len() == 7
+            && hex.starts_with('#')
+            && hex[1..].chars().all(|c| c.is_ascii_hexdigit());
+        if !ok || self.color.eq_ignore_ascii_case(hex) {
+            return false;
+        }
+        self.color = hex.to_ascii_uppercase();
+        true
+    }
+}
+
+/// The red, green and blue of a colour « #RRGGBB » (None for anything else).
+pub fn rgb(hex: &str) -> Option<[u8; 3]> {
+    let h = hex.strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let part = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([part(0)?, part(2)?, part(4)?])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::TeamMember;
+
+    #[test]
+    fn a_team_is_composed_person_by_person_and_ai_by_ai() {
+        let mut t = defaults().remove(1);
+        assert!(t.add_person("cle"));
+        assert!(!t.add_person("cle"), "once");
+        assert!(!t.add_person(""));
+        assert!(t.add_ai("claude"));
+        assert!(!t.add_ai("claude"), "once");
+        assert!(t.has_person("cle") && t.has_ai("claude") && !t.has_ai("codex"));
+        // The AI's account: its default one until chosen.
+        assert_eq!(t.members[1].account, "");
+        assert!(t.set_account("claude", "pro-2"));
+        assert!(!t.set_account("claude", "pro-2"));
+        assert!(!t.set_account("codex", "x"), "not in the team");
+        assert_eq!(t.members[1].account, "pro-2");
+        assert!(t.remove_member(0));
+        assert!(!t.remove_member(5));
+        assert!(!t.has_person("cle"));
+        assert_eq!(t.members.len(), 1);
+    }
+
+    #[test]
+    fn a_teams_skills_and_colour_change() {
+        let mut t = defaults().remove(0);
+        assert!(t.toggle_skill("tdd"));
+        assert!(t.toggle_skill(" code-review "));
+        assert_eq!(t.skills, ["tdd", "code-review"]);
+        assert!(t.toggle_skill("TDD"), "whatever its case");
+        assert_eq!(t.skills, ["code-review"]);
+        assert!(!t.toggle_skill("  "));
+        assert!(t.set_color("#22d3ee"));
+        assert_eq!(t.color, "#22D3EE");
+        assert!(!t.set_color("#22D3EE"), "the same");
+        for bad in ["22D3EE", "#22D3E", "#GGGGGG", "#ééé"] {
+            assert!(!t.set_color(bad), "{bad}");
+        }
+        assert_eq!(rgb("#22D3EE"), Some([0x22, 0xD3, 0xEE]));
+        assert_eq!(rgb("rouge"), None);
+        assert!(COLORS.iter().all(|c| rgb(c).is_some()));
+        assert_eq!(&COLORS[..4], defaults().iter().map(|t| t.color.as_str()).collect::<Vec<_>>());
+    }
 
     fn space() -> Workspace {
         let mut ws = Workspace::default();
