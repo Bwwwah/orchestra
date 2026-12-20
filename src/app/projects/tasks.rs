@@ -121,6 +121,7 @@ enum Change {
     Branch(Vec<String>, String),
     Priority(Vec<String>, StepPriority),
     Due(String, String),
+    Team(String, Option<String>),
     Reorder(Vec<String>),
     MoveTheme(Vec<String>, Option<String>),
     /// A card dropped in a column: its state, and the task it comes before (None: the end).
@@ -190,6 +191,9 @@ fn apply(pr: &mut Project, change: Change, me: &str) {
         Change::Due(id, day) => {
             pr.set_step_due(&id, &day);
         }
+        Change::Team(id, team) => {
+            pr.set_step_team(&id, team.as_deref());
+        }
         Change::Reorder(order) => {
             pr.reorder_steps(&order);
         }
@@ -218,6 +222,8 @@ struct Ctx<'a> {
     autonomous: bool,
     sessions: &'a [StepSession],
     runs: &'a [StepRun],
+    /// The space's teams, offered in a task's details (empty: no choice shown).
+    teams: &'a [crate::model::Team],
 }
 
 impl Ctx<'_> {
@@ -259,6 +265,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         autonomous: cx.pr.has_module(Module::Autonomous),
         sessions: cx.step_sessions.as_slice(),
         runs: cx.step_runs.as_slice(),
+        teams: cx.teams.as_slice(),
     };
     let pr = &mut *cx.pr;
     let new_step = &mut *cx.new_step;
@@ -1421,6 +1428,14 @@ fn task_panel(
                 changes.push(Change::Assignee(id.to_string(), who));
             }
         }
+        // The team: only where the space has some (the new interface).
+        if !c.teams.is_empty() {
+            let mut team = s.team_id.clone();
+            team_pick(ui, ("task-team", id), c.teams, &mut team, t);
+            if team != s.team_id {
+                changes.push(Change::Team(id.to_string(), team));
+            }
+        }
     }
     if !ro && open {
         // The branch: only for a project in a repository.
@@ -1726,6 +1741,39 @@ fn priority_pick(ui: &mut egui::Ui, key: (&str, &str), p: &mut StepPriority, t: 
             .on_hover_text(crate::tr!(
                 "Une tâche de priorité haute est signalée sur sa ligne et à l'IA.",
                 "A high-priority task is flagged on its row and to the AI."
+            ));
+    });
+}
+
+/// « Équipe »: one of the space's `teams`, or none. A team the space no longer has reads
+/// as none.
+fn team_pick(
+    ui: &mut egui::Ui,
+    key: (&str, &str),
+    teams: &[crate::model::Team],
+    team: &mut Option<String>,
+    t: &Tone,
+) {
+    let none = crate::tr!("Aucune", "None");
+    let shown = teams
+        .iter()
+        .find(|x| team.as_deref() == Some(x.id.as_str()))
+        .map_or(none, |x| x.name.as_str());
+    ui.horizontal(|ui| {
+        field_label(ui, crate::tr!("Équipe", "Team"), t);
+        egui::ComboBox::from_id_salt(key)
+            .selected_text(RichText::new(shown).size(12.0))
+            .width(FIELD_W)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(team, None, none);
+                for x in teams {
+                    ui.selectable_value(team, Some(x.id.clone()), x.name.as_str());
+                }
+            })
+            .response
+            .on_hover_text(crate::tr!(
+                "L'équipe de l'espace qui s'occupe de cette tâche.",
+                "The team of the space that takes care of this task."
             ));
     });
 }

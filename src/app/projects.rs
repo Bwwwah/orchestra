@@ -1274,6 +1274,9 @@ pub(super) struct Cx<'a> {
     pub answered: &'a mut Option<(String, String)>,
     /// The team space of a project with members (`Project::members`), for their card.
     pub team: super::members_ui::TeamCx,
+    /// The space's teams (`Workspace::teams`), offered for a task in the new interface
+    /// only (empty in the old one).
+    pub teams: Vec<crate::model::Team>,
     /// The cards the page shows in its live blocks (`live_card`): not drawn in the tabs
     /// above then (no « Tâches » tab for the steps, no state of play in the overview).
     pub in_page: Vec<crate::model::LiveKind>,
@@ -4034,6 +4037,27 @@ mod new_step_field_tests {
         h.run();
         h.get_by_label("Confiée à");
         assert!(h.query_by_label("Responsable").is_none());
+        // No teams given (the old interface): no team to choose.
+        assert!(h.query_by_label("Équipe").is_none());
+    }
+
+    #[test]
+    fn a_task_is_put_in_a_team_of_the_space() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        h.state_mut().teams = crate::teams::defaults();
+        let dev = h.state().teams.iter().find(|t| t.id == "dev").unwrap().name.clone();
+        h.state_mut().pr.add_step("Relire", "moi");
+        h.run();
+        h.get_by_label("Relire").click();
+        h.run();
+        h.get_by_label("Équipe");
+        h.get_by_label("L'équipe de l'espace qui s'occupe de cette tâche.").click();
+        h.run();
+        h.get_by_label(&dev).click();
+        h.run();
+        assert_eq!(h.state().pr.steps[0].team_id.as_deref(), Some("dev"));
     }
 
     #[derive(Default)]
@@ -4056,6 +4080,8 @@ mod new_step_field_tests {
         side_ask: Option<(crate::model::LiveKind, panel::SideAsk)>,
         /// The new interface's head (`new_project_head`).
         new_ui: bool,
+        /// The space's teams, offered for a task.
+        teams: Vec<crate::model::Team>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
     }
@@ -4097,6 +4123,7 @@ mod new_step_field_tests {
                     questions: &s.questions,
                     answered: &mut s.answered,
                     team: Default::default(),
+                    teams: s.teams.clone(),
                     in_page: vec![],
                     // The tabs, as on a page in « Lecture seule »: most tests below look
                     // for a card in its tab.

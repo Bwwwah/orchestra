@@ -323,6 +323,11 @@ pub struct Step {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub tier: Option<crate::catalog::Tier>,
+    /// The team of the space the step belongs to (`model::Team::id`; None: no team, as for
+    /// every step written before teams). Shared with the other copies, like the assignee.
+    /// It may name a team this space doesn't have: it then reads as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
 }
 
 /// How urgent a step is.
@@ -1058,6 +1063,7 @@ impl Project {
                     s.priority = ts.priority;
                     s.due = if is_day(&ts.due) { ts.due.clone() } else { String::new() };
                     s.tier = ts.tier;
+                    s.team_id = ts.team_id.clone();
                     changed = true;
                 }
                 Some(_) => {}
@@ -1207,6 +1213,7 @@ impl Project {
             priority: StepPriority::Normal,
             due: String::new(),
             tier: None,
+            team_id: None,
         };
         let id = s.id.clone();
         self.steps.push(s);
@@ -1351,6 +1358,21 @@ impl Project {
         };
         if s.due != due {
             s.due = due;
+            s.updated = now_ms();
+            self.last_activity = s.updated;
+        }
+        true
+    }
+
+    /// Put step `id` in team `team` (None or empty: no team). Shared like the assignee.
+    /// False: no such step.
+    pub fn set_step_team(&mut self, id: &str, team: Option<&str>) -> bool {
+        let team = team.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        if s.team_id != team {
+            s.team_id = team;
             s.updated = now_ms();
             self.last_activity = s.updated;
         }
@@ -2884,6 +2906,37 @@ mod tests {
         let mut fresh = Project::default();
         fresh.merge_steps(&sent.steps, &Default::default());
         assert!(fresh.steps[0].branch.is_empty() && fresh.steps[0].due.is_empty());
+    }
+
+    #[test]
+    fn a_steps_team_is_optional_and_shared() {
+        // A step written before teams has none, and none is written back.
+        let old: Step = serde_json::from_str(r#"{"id":"s1","title":"A : faire"}"#).unwrap();
+        assert_eq!(old.team_id, None);
+        let mut ours = Project::default();
+        let a = ours.add_step("Écran : refaire la liste", "moi");
+        assert_eq!(ours.steps[0].team_id, None);
+        assert!(!serde_json::to_string(&ours.steps[0]).unwrap().contains("team"));
+        let mut theirs = ours.clone();
+        ours.steps[0].updated = 1;
+        theirs.steps[0].updated = 1;
+        assert!(!ours.set_step_team("absente", Some("dev")));
+        assert!(ours.set_step_team(&a, Some(" dev ")));
+        assert_eq!(ours.steps[0].team_id.as_deref(), Some("dev"));
+        assert!(ours.steps[0].updated > 1);
+        let json = serde_json::to_string(&ours.steps[0]).unwrap();
+        assert!(json.contains(r#""team_id":"dev""#), "{json}");
+        // The other copy takes it, and takes it off again.
+        assert!(theirs.merge_steps(&ours.steps, &Default::default()));
+        assert_eq!(theirs.steps[0].team_id.as_deref(), Some("dev"));
+        let mut fresh = Project::default();
+        fresh.merge_steps(&ours.steps, &Default::default());
+        assert_eq!(fresh.steps[0].team_id.as_deref(), Some("dev"));
+        assert!(ours.set_step_team(&a, Some("")));
+        assert_eq!(ours.steps[0].team_id, None);
+        ours.steps[0].updated = theirs.steps[0].updated + 1;
+        assert!(theirs.merge_steps(&ours.steps, &Default::default()));
+        assert_eq!(theirs.steps[0].team_id, None);
     }
 
     #[test]
