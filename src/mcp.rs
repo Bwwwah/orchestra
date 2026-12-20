@@ -355,12 +355,13 @@ fn tools() -> Vec<Value> {
             "add_steps",
             "Add steps to follow to a project, in order. Each item is written « Theme: action » (in French « Thème : action à l'infinitif »): a short theme of 1 to 4 words, a colon, then ONE action with its verb first, e.g. « Sécurité : échapper le nom du dossier passé à git (src/git.rs) ». One action per step (no « ; », « puis », « then »), 400 characters at most, no Markdown, no numbering. Each step must stand on its own: it will be done later by an AI starting a new conversation that sees only the step's text, the project's state and the code, so name the place concerned (file, module or screen), the expected result and the details that matter (values, rules, names), and never refer to « the previous step », « above » or the text it came from. An item may also be an object {\"title\", \"description\"}: then keep the title short (about 80 characters, still « Theme: action ») and put the details in `description` (plain text, a few lines). If one item doesn't fit, nothing is added and the error says which to rewrite.",
             json!({"project": project, "steps":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"}},"required":["title"]}]}},"source":source,
-                "assignee": assignee("The person responsible for all the steps added")}),
+                "assignee": assignee("The person responsible for all the steps added"),
+                "team":{"type":"string","description":"The team of the space all the steps added belong to: its id or its name (e.g. Développement). Empty: no team"}}),
             &["project", "steps"],
         ),
         tool(
             "update_step",
-            "Change a step's status (todo, doing, done), title, description, priority, due day or responsible person. Steps are named by step_id (from get_project_state) or by their title. A new title is written « Theme: action », one action, like in add_steps.",
+            "Change a step's status (todo, doing, done), title, description, priority, due day or responsible person. Steps are named by step_id (from get_project_state) or by their title. A new title is written « Theme: action », one action, like in add_steps. A team's step set done goes on to the next team of the project's route (to do), and after the last one waits for the merge on main, which only the manager does.",
             json!({"project": project, "step":{"type":"string","description":"step_id or title"},"status":{"type":"string","enum":["todo","doing","done"]},"title":{"type":"string"},
                 "description":{"type":"string","description":"The step's details (empty: none)"},
                 "priority":{"type":"string","enum":["high","normal","low"]},
@@ -1207,11 +1208,17 @@ fn add_steps(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         )));
     }
     let steps: Vec<String> = steps.into_iter().filter_map(Result::ok).collect();
+    let team = team_of(args, ws)?;
     let p = ws.page_mut(&id).unwrap();
     let pr = p.project.as_mut().unwrap();
     // Checked before anything is added.
     let who = assignee(args, pr)?.unwrap_or_default();
     let ids: Vec<String> = steps.iter().map(|t| pr.add_step(t, &src)).collect();
+    if team.is_some() {
+        for sid in &ids {
+            pr.set_step_team(sid, team.as_deref());
+        }
+    }
     for (sid, d) in ids.iter().zip(&details) {
         if !d.trim().is_empty() {
             pr.set_step_description(sid, d);
@@ -1227,13 +1234,37 @@ fn add_steps(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     Ok(format!("{} step(s) added: {}", ids.len(), ids.join(", ")))
 }
 
+/// The `team` named in `args`, by id or by name whatever its case (None: not given, or
+/// empty). Err: no team of the space has that id or name, with the ones there are.
+fn team_of(args: &Value, ws: &Workspace) -> Result<Option<String>, ToolError> {
+    let Some(want) = s(args, "team").map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    let low = want.to_lowercase();
+    if let Some(t) = ws
+        .teams
+        .iter()
+        .find(|t| t.id == want || t.name.trim().to_lowercase() == low)
+    {
+        return Ok(Some(t.id.clone()));
+    }
+    let names: Vec<&str> = ws.teams.iter().map(|t| t.name.as_str()).collect();
+    Err(ToolError::Failed(if names.is_empty() {
+        format!("no team {want}: this space has no teams")
+    } else {
+        format!("no team {want} (teams: {})", names.join(", "))
+    }))
+}
+
 fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let id = project_id(&ws, need(args, "project")?)?;
+    let teams = ws.teams.clone();
     let p = ws.page_mut(&id).unwrap();
     let pr = p.project.as_mut().unwrap();
     let sid = find_step(pr, need(args, "step")?)?;
     // Checked before anything changes; applied once the rest went through.
     let who = assignee(args, pr)?;
+    let mut handoff = None;
     if let Some(st) = s(args, "status") {
         let st = project::StepStatus::from_name(st)
             .ok_or_else(|| format!("unknown step status {st}"))?;
@@ -1242,6 +1273,16 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             let me = crate::store::holder_id();
             let person = project::session_person(&me, pr);
             pr.claim_step_as(&sid, &me, person.as_deref())?;
+        } else if st == project::StepStatus::Done {
+            // The merge on main is the manager's, never an AI's.
+            if let Some(x) = pr.steps.iter().find(|x| x.id == sid && x.awaiting_merge()) {
+                return Err(ToolError::Failed(format!(
+                    "the step « {} » waits for the merge on main, which is the manager's: leave it, take another open step",
+                    x.title
+                )));
+            }
+            // A team's step goes on to the next team of the project's route.
+            handoff = crate::teams::finish(pr, &sid, &teams);
         } else {
             pr.set_step_status(&sid, st);
         }
@@ -1285,7 +1326,22 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     }
     p.touch();
     save(&ws)?;
-    Ok(format!("step {sid} updated"))
+    let name = |id: &str| {
+        teams
+            .iter()
+            .find(|t| t.id == id)
+            .map_or(id.to_string(), |t| t.name.clone())
+    };
+    Ok(match handoff {
+        Some(crate::teams::Handoff::Next(t)) => format!(
+            "step {sid} updated: its team finished, it goes to the team {} (to do)",
+            name(&t)
+        ),
+        Some(crate::teams::Handoff::Merge) => format!(
+            "step {sid} updated: every team of the route finished it, it waits for the merge on main by the manager"
+        ),
+        _ => format!("step {sid} updated"),
+    })
 }
 
 fn add_decision(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
@@ -2182,6 +2238,64 @@ mod tests {
         assert_eq!(s[0].priority, project::StepPriority::High);
         assert_eq!(s[0].due, "2026-12-24");
         assert!(s[0].description.is_empty());
+    }
+
+    #[test]
+    fn add_steps_puts_them_in_a_team_by_id_or_name() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let mut ws = store::load();
+        ws.teams = crate::teams::defaults();
+        let dev = ws.teams.iter().find(|t| t.id == "dev").unwrap().name.clone();
+        save(&ws).unwrap();
+        call(
+            "add_steps",
+            json!({"project": pid, "steps": ["Test : faire un", "Test : faire deux"], "team": dev.to_uppercase()}),
+        )
+        .unwrap();
+        call("add_steps", json!({"project": pid, "steps": ["Test : faire trois"], "team": "tests"})).unwrap();
+        call("add_steps", json!({"project": pid, "steps": ["Test : faire quatre"], "team": ""})).unwrap();
+        // An unknown team: nothing added, the error names the teams there are.
+        let err = call(
+            "add_steps",
+            json!({"project": pid, "steps": ["Test : faire cinq"], "team": "Marketing"}),
+        )
+        .unwrap_err();
+        assert!(err.contains("Marketing") && err.contains(&dev), "{err}");
+        let teams: Vec<Option<String>> = steps(&pid).into_iter().map(|s| s.team_id).collect();
+        let some = |t: &str| Some(t.to_string());
+        assert_eq!(teams, vec![some("dev"), some("dev"), some("tests"), None]);
+    }
+
+    #[test]
+    fn update_step_done_gives_a_teams_step_to_the_next_team_but_never_merges() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let mut ws = store::load();
+        ws.teams = crate::teams::defaults();
+        save(&ws).unwrap();
+        call("add_steps", json!({"project": pid, "steps": ["Test : faire un"], "team": "tests"})).unwrap();
+        call("add_steps", json!({"project": pid, "steps": ["Test : faire deux"]})).unwrap();
+        let ids: Vec<String> = steps(&pid).into_iter().map(|s| s.id).collect();
+        let done = |sid: &str| call("update_step", json!({"project": pid, "step": sid, "status": "done"}));
+        let said = done(&ids[0]).unwrap();
+        assert!(said.contains("Sécurité"), "{said}");
+        let s = &steps(&pid)[0];
+        assert_eq!((s.team_id.as_deref(), s.status), (Some("security"), project::StepStatus::Todo));
+        let said = done(&ids[0]).unwrap();
+        assert!(said.contains("merge"), "{said}");
+        assert!(steps(&pid)[0].awaiting_merge());
+        // The merge is the manager's: neither taken nor finished by an AI.
+        for st in ["done", "doing"] {
+            let err = call("update_step", json!({"project": pid, "step": ids[0], "status": st})).unwrap_err();
+            assert!(err.contains("manager"), "{st}: {err}");
+        }
+        assert!(steps(&pid)[0].awaiting_merge());
+        let md = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(md.contains("réservée au manager"), "{md}");
+        // A step of no team is simply done.
+        assert_eq!(done(&ids[1]).unwrap(), format!("step {} updated", ids[1]));
+        assert_eq!(steps(&pid)[1].status, project::StepStatus::Done);
     }
 
     #[test]

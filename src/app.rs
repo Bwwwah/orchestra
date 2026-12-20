@@ -1431,6 +1431,8 @@ impl NotesApp {
         } else {
             vec![]
         };
+        // The space's teams, offered for a task of the project.
+        let teams = if project_page { self.ws.teams.clone() } else { vec![] };
         // The AIs' questions about this project, and the answers given (inbox).
         let questions: Vec<crate::model::InboxMsg> = if project_page {
             let mine: Vec<crate::model::InboxMsg> = self
@@ -1726,6 +1728,7 @@ impl NotesApp {
                             };
                             projects::Cx {
                                 team,
+                                teams: if new_ui { teams.clone() } else { vec![] },
                                 page_id: &page_id,
                                 pr,
                                 new_step: &mut self.new_step,

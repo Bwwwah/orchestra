@@ -286,9 +286,15 @@ pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
         ui.horizontal_wrapped(|ui| actions(ui, false, &mut asks)).inner
     };
     head_tail(ui, cx, &more, launch, filling, &mut asks);
-    // The teams the project's steps go through, up to the merge.
+    // The teams the project's steps go through, up to the merge: its route among the
+    // space's teams (the four of a new space while it has none).
     ui.add_space(14.0);
-    let stages = flow_stages(&cx.pr.steps, &crate::app::nav_column::default_teams());
+    let flow = if cx.teams.is_empty() {
+        crate::app::nav_column::default_teams()
+    } else {
+        route_teams(cx.pr, &cx.teams)
+    };
+    let stages = flow_stages(&cx.pr.steps, &flow);
     let stages: Vec<crate::app::parts::kit::Stage> = stages
         .iter()
         .map(|s| crate::app::parts::kit::Stage {
@@ -298,8 +304,64 @@ pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
             tasks: s.tasks,
         })
         .collect();
-    crate::app::parts::kit::team_flow(ui, &stages);
+    ui.horizontal_wrapped(|ui| {
+        crate::app::parts::kit::team_flow(ui, &stages);
+        if !cx.teams.is_empty() && !cx.pr.read_only {
+            ui.add_space(12.0);
+            route_menu(ui, cx.pr, &cx.teams);
+        }
+    });
     asks
+}
+
+/// The teams of the route of `pr` among the space's `teams`, in the route's order, as the
+/// flow draws them.
+pub(super) fn route_teams(
+    pr: &crate::project::Project,
+    teams: &[crate::model::Team],
+) -> Vec<crate::app::nav_column::NavTeam> {
+    crate::teams::route(pr, teams)
+        .iter()
+        .filter_map(|id| teams.iter().find(|t| t.id == *id))
+        .map(crate::app::nav_column::NavTeam::of)
+        .collect()
+}
+
+/// « Régler le parcours »: a box per team of the space, ticked when the project's steps go
+/// through it (the last one can't be taken out), and what the route does.
+fn route_menu(ui: &mut egui::Ui, pr: &mut crate::project::Project, teams: &[crate::model::Team]) {
+    use crate::app::style::{palette, typo};
+    let label = crate::tr!("Régler le parcours", "Set the route");
+    ui.menu_button(RichText::new(label).font(typo::medium(typo::CAPTION)).color(palette::TEXT_SECOND), |ui| {
+        ui.set_min_width(260.0);
+        ui.set_max_width(320.0);
+        ui.label(
+            RichText::new(crate::tr!(
+                "Quand une équipe finit une étape, l'étape passe à l'équipe suivante du parcours. Après la dernière, elle attend la fusion sur main, que seul le manager fait.",
+                "When a team finishes a step, the step goes to the next team of the route. After the last one, it waits for the merge on main, which only the manager does."
+            ))
+            .font(typo::text(typo::CAPTION))
+            .color(palette::TEXT_FAINT),
+        );
+        ui.add_space(4.0);
+        let route = crate::teams::route(pr, teams);
+        for t in teams {
+            let mut on = route.contains(&t.id);
+            let last = on && route.len() == 1;
+            let r = ui.add_enabled(!last, egui::Checkbox::new(&mut on, &t.name));
+            let r = if last {
+                r.on_disabled_hover_text(crate::tr!(
+                    "Le parcours garde au moins une équipe.",
+                    "The route keeps at least one team."
+                ))
+            } else {
+                r
+            };
+            if r.changed() {
+                crate::teams::toggle_in_route(pr, teams, &t.id);
+            }
+        }
+    });
 }
 
 /// The most characters of the folder's path in the new head; the whole of it shows on hover.
@@ -327,9 +389,8 @@ pub(super) struct FlowStage {
 }
 
 /// The teams' flow of a project with `steps`: one stage per team of `teams`, in their order,
-/// with who works in it and its open steps, then « Fusion ». A step counts in its team only
-/// (none until steps carry their team, see `choice::step_team`); the merge holds none while
-/// nothing says a step waits for it.
+/// with who works in it and its open steps, then « Fusion » with the steps waiting for the
+/// merge (`teams::MERGE`). A step counts in its team only.
 pub(super) fn flow_stages(
     steps: &[crate::project::Step],
     teams: &[crate::app::nav_column::NavTeam],
@@ -337,7 +398,7 @@ pub(super) fn flow_stages(
     let open = |id: &str| {
         steps
             .iter()
-            .filter(|s| s.status != StepStatus::Done && super::choice::step_team(s) == Some(id))
+            .filter(|s| s.status != StepStatus::Done && s.team_id.as_deref() == Some(id))
             .count()
     };
     let mut out: Vec<FlowStage> = teams
@@ -353,7 +414,7 @@ pub(super) fn flow_stages(
         name: crate::tr!("Fusion", "Merge").into(),
         color: crate::app::style::palette::ACCENT,
         who: String::new(),
-        tasks: 0,
+        tasks: open(crate::teams::MERGE),
     });
     out
 }

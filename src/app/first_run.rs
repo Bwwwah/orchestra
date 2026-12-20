@@ -4,7 +4,7 @@
 //! OpenAI-compatible server). The last two set `Settings::text_model`; everything can be
 //! changed later in Settings › AI. The new interface asks instead in five stages (wizard.rs).
 
-mod wizard;
+pub(super) mod wizard;
 
 use super::settings::{Look, dropdown, field, look};
 use super::*;

@@ -323,6 +323,11 @@ pub struct Step {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub tier: Option<crate::catalog::Tier>,
+    /// The team of the space the step belongs to (`model::Team::id`; None: no team, as for
+    /// every step written before teams). Shared with the other copies, like the assignee.
+    /// It may name a team this space doesn't have: it then reads as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
 }
 
 /// How urgent a step is.
@@ -499,7 +504,13 @@ impl Step {
     pub fn kept_from(&self, holder: &str, person: Option<&str>) -> bool {
         self.entrusted_elsewhere(holder).is_some()
             || person.is_some_and(|p| self.ai_reserved_from(p))
-            || (holder.contains('#') && self.on_own_branch())
+            || (holder.contains('#') && (self.on_own_branch() || self.awaiting_merge()))
+    }
+
+    /// Every team of the project's route finished it (`teams::finish`): it waits for the
+    /// merge on main, the manager's to make (a person, in the window), never an AI's.
+    pub fn awaiting_merge(&self) -> bool {
+        self.status != StepStatus::Done && self.team_id.as_deref() == Some(crate::teams::MERGE)
     }
 
     /// Done on a branch of its own (`branch`): only a session sent on this step alone
@@ -669,6 +680,11 @@ pub struct Project {
         deserialize_with = "crate::lenient::vec"
     )]
     pub decisions: Vec<Decision>,
+    /// The teams a step of the project goes through, in order (`model::Team::id`), before it
+    /// waits for the merge (`teams::MERGE`); empty: all the space's teams, in their order
+    /// (read with `teams::route`). Set on the project's page; shared with the other copies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_route: Vec<String>,
 }
 
 /// A decision noted on a project: a short sentence and its reason, signed.
@@ -1058,6 +1074,7 @@ impl Project {
                     s.priority = ts.priority;
                     s.due = if is_day(&ts.due) { ts.due.clone() } else { String::new() };
                     s.tier = ts.tier;
+                    s.team_id = ts.team_id.clone();
                     changed = true;
                 }
                 Some(_) => {}
@@ -1207,6 +1224,7 @@ impl Project {
             priority: StepPriority::Normal,
             due: String::new(),
             tier: None,
+            team_id: None,
         };
         let id = s.id.clone();
         self.steps.push(s);
@@ -1357,6 +1375,21 @@ impl Project {
         true
     }
 
+    /// Put step `id` in team `team` (None or empty: no team). Shared like the assignee.
+    /// False: no such step.
+    pub fn set_step_team(&mut self, id: &str, team: Option<&str>) -> bool {
+        let team = team.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        if s.team_id != team {
+            s.team_id = team;
+            s.updated = now_ms();
+            self.last_activity = s.updated;
+        }
+        true
+    }
+
     /// Forget the AI and model chosen on this computer for step `id` when someone other
     /// than the person `me` is responsible for it (`Step::ai_reserved_from`), so that no
     /// session here follows a choice that isn't ours to make.
@@ -1404,6 +1437,13 @@ impl Project {
                 "the step « {} » is entrusted to {} by the person: don't do it, take another open step",
                 s.title,
                 a.label()
+            ));
+        }
+        if s.awaiting_merge() {
+            return Err(crate::trf!(
+                "l'étape « {} » attend la fusion sur main, réservée au manager : ne la fais pas, prends une autre étape ouverte",
+                "the step « {} » waits for the merge on main, which is the manager's: don't do it, take another open step",
+                s.title
             ));
         }
         if s.held_elsewhere(me, now) {
@@ -1601,6 +1641,7 @@ impl Project {
                 && !s.held_by_other_computer(computer, now)
                 && !s.ai_reserved_from(person)
                 && !s.on_own_branch()
+                && !s.awaiting_merge()
         }) {
             match plan.iter_mut().find(|(a, _)| *a == s.agent) {
                 Some((_, n)) => *n += 1,
@@ -1617,13 +1658,17 @@ impl Project {
 
     /// The project as a session sent on step `id` alone sees it: that step and no other, so
     /// that what is read from the next step (AI, model, difficulty) is read from it. None:
-    /// no such step, or not one an AI of computer `computer` can take at `now` (finished, or
-    /// reserved by another computer's AI). A reservation by an AI of this computer doesn't
-    /// count: starting a session on the step takes it over (`start_step`).
+    /// no such step, or not one an AI of computer `computer` can take at `now` (finished,
+    /// reserved by another computer's AI, or waiting for the merge). A reservation by an AI
+    /// of this computer doesn't count: starting a session on the step takes it over
+    /// (`start_step`).
     pub fn focused_on(&self, id: &str, computer: &str, now: u64) -> Option<Project> {
         let mut p = self.clone();
         p.steps.retain(|s| {
-            s.id == id && s.status != StepStatus::Done && !s.held_by_other_computer(computer, now)
+            s.id == id
+                && s.status != StepStatus::Done
+                && !s.awaiting_merge()
+                && !s.held_by_other_computer(computer, now)
         });
         for s in &mut p.steps {
             s.held_by.clear();
@@ -2375,6 +2420,12 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
         // another member: theirs (who it is is said just before).
         let entrusted = match s.entrusted_elsewhere(&me) {
             _ if s.status == StepStatus::Done => String::new(),
+            // Through every team of its route: the merge on main is the manager's.
+            _ if s.awaiting_merge() => crate::tr!(
+                " — attend la fusion sur main, réservée au manager : ne la prends pas",
+                " — waits for the merge on main, which is the manager's: don't take it"
+            )
+            .to_string(),
             Some(a) => crate::trf!(
                 " — confiée à {}, ne la prends pas",
                 " — entrusted to {}, don't take it",
@@ -2884,6 +2935,37 @@ mod tests {
         let mut fresh = Project::default();
         fresh.merge_steps(&sent.steps, &Default::default());
         assert!(fresh.steps[0].branch.is_empty() && fresh.steps[0].due.is_empty());
+    }
+
+    #[test]
+    fn a_steps_team_is_optional_and_shared() {
+        // A step written before teams has none, and none is written back.
+        let old: Step = serde_json::from_str(r#"{"id":"s1","title":"A : faire"}"#).unwrap();
+        assert_eq!(old.team_id, None);
+        let mut ours = Project::default();
+        let a = ours.add_step("Écran : refaire la liste", "moi");
+        assert_eq!(ours.steps[0].team_id, None);
+        assert!(!serde_json::to_string(&ours.steps[0]).unwrap().contains("team"));
+        let mut theirs = ours.clone();
+        ours.steps[0].updated = 1;
+        theirs.steps[0].updated = 1;
+        assert!(!ours.set_step_team("absente", Some("dev")));
+        assert!(ours.set_step_team(&a, Some(" dev ")));
+        assert_eq!(ours.steps[0].team_id.as_deref(), Some("dev"));
+        assert!(ours.steps[0].updated > 1);
+        let json = serde_json::to_string(&ours.steps[0]).unwrap();
+        assert!(json.contains(r#""team_id":"dev""#), "{json}");
+        // The other copy takes it, and takes it off again.
+        assert!(theirs.merge_steps(&ours.steps, &Default::default()));
+        assert_eq!(theirs.steps[0].team_id.as_deref(), Some("dev"));
+        let mut fresh = Project::default();
+        fresh.merge_steps(&ours.steps, &Default::default());
+        assert_eq!(fresh.steps[0].team_id.as_deref(), Some("dev"));
+        assert!(ours.set_step_team(&a, Some("")));
+        assert_eq!(ours.steps[0].team_id, None);
+        ours.steps[0].updated = theirs.steps[0].updated + 1;
+        assert!(theirs.merge_steps(&ours.steps, &Default::default()));
+        assert_eq!(theirs.steps[0].team_id, None);
     }
 
     #[test]

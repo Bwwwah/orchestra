@@ -121,13 +121,24 @@ enum Change {
     Branch(Vec<String>, String),
     Priority(Vec<String>, StepPriority),
     Due(String, String),
+    Team(String, Option<String>),
     Reorder(Vec<String>),
     MoveTheme(Vec<String>, Option<String>),
     /// A card dropped in a column: its state, and the task it comes before (None: the end).
     Place(String, StepStatus, Option<String>),
 }
 
-fn apply(pr: &mut Project, change: Change, me: &str) {
+/// Step `id` set to `st`. Finished, a step of a team goes on to the next team of the
+/// project's route among the space's `teams` (`teams::finish`).
+pub(super) fn set_status(pr: &mut Project, id: &str, st: StepStatus, teams: &[crate::model::Team]) {
+    if st == StepStatus::Done {
+        crate::teams::finish(pr, id, teams);
+    } else {
+        pr.set_step_status(id, st);
+    }
+}
+
+fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team]) {
     match change {
         Change::Cycle(id) => {
             let cur = pr
@@ -141,11 +152,11 @@ fn apply(pr: &mut Project, change: Change, me: &str) {
                 StepStatus::Doing => StepStatus::Done,
                 StepStatus::Done => StepStatus::Todo,
             };
-            pr.set_step_status(&id, next);
+            set_status(pr, &id, next, teams);
         }
         Change::Status(ids, st) => {
             for id in ids {
-                pr.set_step_status(&id, st);
+                set_status(pr, &id, st, teams);
             }
         }
         Change::Remove(ids) => {
@@ -190,6 +201,9 @@ fn apply(pr: &mut Project, change: Change, me: &str) {
         Change::Due(id, day) => {
             pr.set_step_due(&id, &day);
         }
+        Change::Team(id, team) => {
+            pr.set_step_team(&id, team.as_deref());
+        }
         Change::Reorder(order) => {
             pr.reorder_steps(&order);
         }
@@ -199,7 +213,7 @@ fn apply(pr: &mut Project, change: Change, me: &str) {
             }
         }
         Change::Place(id, st, before) => {
-            pr.set_step_status(&id, st);
+            set_status(pr, &id, st, teams);
             if st != StepStatus::Done {
                 pr.move_step(&id, before.as_deref());
             }
@@ -218,6 +232,8 @@ struct Ctx<'a> {
     autonomous: bool,
     sessions: &'a [StepSession],
     runs: &'a [StepRun],
+    /// The space's teams, offered in a task's details (empty: no choice shown).
+    teams: &'a [crate::model::Team],
 }
 
 impl Ctx<'_> {
@@ -259,6 +275,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         autonomous: cx.pr.has_module(Module::Autonomous),
         sessions: cx.step_sessions.as_slice(),
         runs: cx.step_runs.as_slice(),
+        teams: cx.teams.as_slice(),
     };
     let pr = &mut *cx.pr;
     let new_step = &mut *cx.new_step;
@@ -411,7 +428,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         match ch {
             // To the trash, where they can be brought back from for 30 days.
             Change::Remove(ids) => actions.push(Action::TrashSteps(page_id.to_string(), ids)),
-            ch => apply(pr, ch, &me),
+            ch => apply(pr, ch, &me, c.teams),
         }
     }
     ui.ctx().data_mut(|d| d.insert_temp(view_id(page_id), v));
@@ -1421,6 +1438,15 @@ fn task_panel(
                 changes.push(Change::Assignee(id.to_string(), who));
             }
         }
+        // The team: only where the space has some (the new interface).
+        if !c.teams.is_empty() {
+            let mut team = s.team_id.clone();
+            team_pick(ui, ("task-team", id), c.teams, &mut team, t);
+            if team != s.team_id {
+                changes.push(Change::Team(id.to_string(), team));
+            }
+            route_line(ui, pr, c.teams, s, t);
+        }
     }
     if !ro && open {
         // The branch: only for a project in a repository.
@@ -1728,6 +1754,77 @@ fn priority_pick(ui: &mut egui::Ui, key: (&str, &str), p: &mut StepPriority, t: 
                 "A high-priority task is flagged on its row and to the AI."
             ));
     });
+}
+
+/// « Équipe »: one of the space's `teams`, or none. A team the space no longer has reads
+/// as none.
+fn team_pick(
+    ui: &mut egui::Ui,
+    key: (&str, &str),
+    teams: &[crate::model::Team],
+    team: &mut Option<String>,
+    t: &Tone,
+) {
+    let none = crate::tr!("Aucune", "None");
+    let shown = match team.as_deref() {
+        // Through every team of its route (`teams::finish`); choosing a team sends it back.
+        Some(crate::teams::MERGE) => crate::tr!("Fusion", "Merge"),
+        _ => teams
+            .iter()
+            .find(|x| team.as_deref() == Some(x.id.as_str()))
+            .map_or(none, |x| x.name.as_str()),
+    };
+    ui.horizontal(|ui| {
+        field_label(ui, crate::tr!("Équipe", "Team"), t);
+        egui::ComboBox::from_id_salt(key)
+            .selected_text(RichText::new(shown).size(12.0))
+            .width(FIELD_W)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(team, None, none);
+                for x in teams {
+                    ui.selectable_value(team, Some(x.id.clone()), x.name.as_str());
+                }
+            })
+            .response
+            .on_hover_text(crate::tr!(
+                "L'équipe de l'espace qui s'occupe de cette tâche.",
+                "The team of the space that takes care of this task."
+            ));
+    });
+}
+
+/// « Parcours »: the teams of the project's route, then « Fusion », the step's stage in
+/// bold; and, waiting for the merge, that it is the manager's. Nothing for a step of no
+/// team, or of a team out of the route.
+fn route_line(ui: &mut egui::Ui, pr: &Project, teams: &[crate::model::Team], s: &Step, t: &Tone) {
+    let (names, Some(at)) = crate::teams::stages(pr, teams, s) else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        field_label(ui, crate::tr!("Parcours", "Route"), t);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                ui.label(RichText::new("›").size(12.0).color(t.tertiary));
+            }
+            let word = RichText::new(name).size(12.0);
+            ui.label(if i == at {
+                word.strong().color(t.text)
+            } else {
+                word.color(t.tertiary)
+            });
+        }
+    });
+    if s.awaiting_merge() {
+        ui.label(
+            RichText::new(crate::tr!(
+                "Toutes les équipes du parcours l'ont finie : elle attend la fusion sur main, que seul le manager fait (« Terminé » quand c'est fait).",
+                "Every team of the route finished it: it waits for the merge on main, which only the manager does (« Done » once it is)."
+            ))
+            .size(12.0)
+            .color(t.secondary),
+        );
+    }
 }
 
 /// « Échéance »: a day typed « AAAA-MM-JJ », or today, or none. Some: the day to keep

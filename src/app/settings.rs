@@ -22,6 +22,7 @@ mod sessions;
 mod shortcuts;
 mod sidebar;
 mod space;
+mod teams;
 mod updates;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -136,6 +137,10 @@ impl SettingsTab {
                 (tr!("Sauvegardes", "Backups"), "restaurer copie récupérer"),
                 (tr!("Changer de dossier", "Change folder"), "déplacer disque"),
                 (tr!("Zone de danger", "Danger zone"), "supprimer l'espace effacer"),
+                (
+                    tr!("Équipes", "Teams"),
+                    "membres ia compte skills couleur design développement tests sécurité",
+                ),
             ],
             SettingsTab::Sidebar => vec![
                 (tr!("Afficher la barre latérale", "Show the sidebar"), "masquer cacher"),
@@ -1823,6 +1828,7 @@ mod search_tests {
             include_str!("settings/sessions.rs"),
             include_str!("settings/assistants.rs"),
             include_str!("settings/space.rs"),
+            include_str!("settings/teams.rs"),
             include_str!("settings/collab.rs"),
             include_str!("settings/updates.rs"),
             include_str!("settings/about.rs"),

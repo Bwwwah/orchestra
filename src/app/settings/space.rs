@@ -25,6 +25,10 @@ impl NotesApp {
             t,
             |ui| self.space_name_field(ui, t, l),
         );
+        // The teams belong to the new interface, as their screens do.
+        if self.ws.settings.new_ui {
+            self.team_settings(ui, t, l);
+        }
         section(ui, crate::tr!("Données", "Data"), t, l);
         let dir = store::data_dir();
         let path = dir.display().to_string();
