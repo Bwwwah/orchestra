@@ -612,7 +612,7 @@ pub(super) fn nav(
                     )),
                 ),
             };
-            if nav_row(
+            let talk = nav_row(
                 ui,
                 Icon::People,
                 crate::tr!("Discussion", "Discussion"),
@@ -620,9 +620,9 @@ pub(super) fn nav(
                 s.discussion_on,
                 off,
                 folded,
-            )
-            .clicked()
-            {
+            );
+            super::tutorial::mark(ui, "nav:discussion", talk.rect);
+            if talk.clicked() {
                 pick = Some(NavPick::Discussion);
             }
             if nav_row(
@@ -948,6 +948,8 @@ impl NotesApp {
             r.y_range(),
             egui::Stroke::new(1.0, palette::BORDER),
         );
+        // Inside the window's edges, so the tour's outline around it stays on screen.
+        super::tutorial::mark(ui, "nav:column", r.shrink(8.0));
         match resp.inner {
             Some(NavPick::Go(e)) => self.go_to_entry(e, actions),
             Some(NavPick::Search) => {
