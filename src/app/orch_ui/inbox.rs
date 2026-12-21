@@ -160,6 +160,7 @@ impl NotesApp {
                         "erreur" => (super::style::RED, crate::tr!("Erreur", "Error")),
                         crate::mentions::KIND => (super::projects::ORANGE, "Mention"),
                         crate::assignments::KIND => (super::projects::BLUE, crate::tr!("Tâche", "Task")),
+                        crate::teams::SENT_BACK_KIND => (super::style::RED, crate::tr!("Renvoi", "Sent back")),
                         _ => (t.tertiary, crate::tr!("Info", "Info")),
                     };
                     let project = (!m.project.is_empty()).then(|| self.ws.page(&m.project).map(|p| p.display_title())).flatten();
