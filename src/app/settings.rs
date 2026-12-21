@@ -22,7 +22,7 @@ mod sessions;
 mod shortcuts;
 mod sidebar;
 mod space;
-mod teams;
+pub(in crate::app) mod teams;
 mod updates;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

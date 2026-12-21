@@ -2439,6 +2439,8 @@ impl eframe::App for NotesApp {
                 // The new interface's Wiki: its tree beside the page.
                 View::Page if self.wiki_shown() => self.wiki_screen(ui, &mut actions),
                 View::Page => self.page_view(ui, &mut actions),
+                // The new home paints its background under its own ScrollArea.
+                View::Home if self.ws.settings.new_ui => self.morning_screen(ui, &mut actions),
                 View::Home => {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -3316,6 +3318,7 @@ mod lan_ui;
 mod live_ui;
 mod members_ui;
 mod messaging_ui;
+mod morning;
 mod my_tasks;
 mod nav_column;
 mod notices;
