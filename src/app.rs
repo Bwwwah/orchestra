@@ -236,6 +236,8 @@ pub struct NotesApp {
     docs_checked: Option<Instant>,
     /// "Regard extérieur" asked to an AI, per project page, while it runs.
     reviews: HashMap<String, projects::ReviewJob>,
+    /// The summary of the day before being written for « Tableau du matin ».
+    morning_digest: morning::DigestJob,
     ai: ai_fill::AiJobs,
     /// Discussion messages already sent to the others (real time).
     chat_sent: HashSet<String>,
@@ -407,6 +409,7 @@ impl NotesApp {
             versions: Default::default(),
             docs_checked: None,
             reviews: HashMap::new(),
+            morning_digest: Default::default(),
             ai: ai_fill::AiJobs::default(),
             chat_sent: HashSet::new(),
             teams_sent: None,

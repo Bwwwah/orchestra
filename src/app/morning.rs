@@ -249,6 +249,247 @@ fn yesterday<'a>(
     y
 }
 
+/// The most teams the summary of the day before speaks of, one sentence each.
+const DIGEST_TEAMS: usize = 3;
+/// The longest sentence kept from the AI's summary (characters).
+const DIGEST_LINE_MAX: usize = 280;
+/// The most steps, sent back steps and checks of one team given to the AI.
+const DIGEST_FACTS: usize = 8;
+
+/// « 2026-12-20 » for local day `days`, as `dates::local_day` writes it.
+fn day_string(days: i64) -> String {
+    let (y, m, d) = crate::dates::civil(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// What one team did on a day, given to the AI that sums the day up.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TeamDay {
+    id: String,
+    name: String,
+    /// Steps it finished or passed on to the next team: « title · project ».
+    passed: Vec<String>,
+    /// Steps it sent back: « title · project — reason ».
+    sent_back: Vec<String>,
+    /// The checks (build, tests) of the sessions that finished its steps, first line each.
+    checks: Vec<String>,
+}
+
+impl TeamDay {
+    fn moved(&self) -> usize {
+        self.passed.len() + self.sent_back.len()
+    }
+}
+
+/// The team that moved step `s` on along `route`: the one that finished it, or the one just
+/// before the team it waits at (the last one when it waits for the merge). None: a step
+/// without a team of the route, at the route's first team, sent back, or merged.
+fn mover<'a>(s: &Step, route: &'a [String]) -> Option<&'a str> {
+    let k = place(s, route)?;
+    if s.status == StepStatus::Done {
+        route.get(k).map(String::as_str)
+    } else if k > 0 && s.status == StepStatus::Todo && s.sent_back.is_none() {
+        route.get(k - 1).map(String::as_str)
+    } else {
+        None
+    }
+}
+
+/// What each of `teams` did on local day `day` in `projects`, with the sessions `runs` that
+/// ended that day: the teams that moved, at most `DIGEST_TEAMS` (the busiest), in the
+/// space's order. A step sent back counts for the Security team.
+fn team_days(
+    teams: &[crate::model::Team],
+    projects: &[ProjectIn],
+    runs: &[RunRecord],
+    day: i64,
+) -> Vec<TeamDay> {
+    let on_day = |ms: u64| ms > 0 && local_days(ms) == day;
+    let mut out: Vec<TeamDay> = teams
+        .iter()
+        .map(|t| TeamDay {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let push = |out: &mut Vec<TeamDay>, id: &str, f: &dyn Fn(&mut TeamDay)| {
+        if let Some(t) = out.iter_mut().find(|t| t.id == id) {
+            f(t);
+        }
+    };
+    for p in projects {
+        let route = crate::teams::route(p.pr, teams);
+        for s in &p.pr.steps {
+            if on_day(s.updated)
+                && let Some(id) = mover(s, &route)
+            {
+                let line = format!("{} · {}", s.title, p.name);
+                push(&mut out, id, &|t| t.passed.push(line.clone()));
+            }
+            if let Some(b) = s.sent_back.as_ref().filter(|b| on_day(b.at)) {
+                let line = format!("{} · {} — {}", s.title, p.name, b.reason.trim());
+                push(&mut out, crate::teams::VETO, &|t| {
+                    t.sent_back.push(line.clone())
+                });
+            }
+        }
+    }
+    for r in runs
+        .iter()
+        .filter(|r| on_day(r.ended) && !r.checks.is_empty())
+    {
+        let Some(p) = projects.iter().find(|p| p.id == r.project) else {
+            continue;
+        };
+        let route = crate::teams::route(p.pr, teams);
+        let mut ids: Vec<&str> = r
+            .steps_done
+            .iter()
+            .filter_map(|title| p.pr.steps.iter().find(|s| s.title == *title))
+            .filter_map(|s| mover(s, &route))
+            .collect();
+        ids.dedup();
+        for id in ids {
+            for c in &r.checks {
+                let first = c.lines().next().unwrap_or("").trim().to_string();
+                push(&mut out, id, &|t| {
+                    if !first.is_empty() && !t.checks.contains(&first) {
+                        t.checks.push(first.clone());
+                    }
+                });
+            }
+        }
+    }
+    let mut moved: Vec<(usize, TeamDay)> = out
+        .into_iter()
+        .enumerate()
+        .filter(|(_, t)| t.moved() > 0)
+        .collect();
+    moved.sort_by_key(|(_, t)| std::cmp::Reverse(t.moved()));
+    moved.truncate(DIGEST_TEAMS);
+    moved.sort_by_key(|(i, _)| *i);
+    moved.into_iter().map(|(_, t)| t).collect()
+}
+
+/// What the AI is asked: one sentence per team of `teams` on day `day`, from what each did
+/// and the day's overall report (`auto::daily_report`), when sessions ended that day.
+fn digest_prompt(day: &str, teams: &[TeamDay], report: &str) -> String {
+    let mut s = crate::trf!(
+        "Résume la journée du {day} d'un espace de travail, pour le tableau du matin.\n\
+         Écris une seule phrase par équipe ci-dessous ({} au plus), chacune sur sa ligne, sous \
+         la forme « Nom de l'équipe : phrase ». Une phrase courte et concrète (25 mots au plus) \
+         sur ce que l'équipe a fini, renvoyé ou vérifié. N'invente rien, ne parle d'aucune \
+         autre équipe. Pas de titre, pas de liste, pas de Markdown, rien d'autre.\n\n## Par équipe\n",
+        "Sum up the day of {day} in a workspace, for the morning dashboard.\n\
+         Write one sentence per team below ({} at most), each on its own line, as « Team \
+         name: sentence ». A short, concrete sentence (25 words at most) on what the team \
+         finished, sent back or checked. Make nothing up, speak of no other team. No title, \
+         no list, no Markdown, nothing else.\n\n## By team\n",
+        teams.len()
+    );
+    let facts = |s: &mut String, label: &str, items: &[String]| {
+        if items.is_empty() {
+            return;
+        }
+        s.push_str(&format!("- {label}\n"));
+        for i in items.iter().take(DIGEST_FACTS) {
+            s.push_str(&format!("  - {}\n", crate::richtext::one_line(i, 200)));
+        }
+        if items.len() > DIGEST_FACTS {
+            s.push_str(&crate::trf!(
+                "  - et {} de plus\n",
+                "  - and {} more\n",
+                items.len() - DIGEST_FACTS
+            ));
+        }
+    };
+    for t in teams {
+        s.push_str(&format!("\n### {}\n", t.name));
+        facts(
+            &mut s,
+            crate::tr!(
+                "Finies ou passées à l'équipe suivante :",
+                "Finished or passed on:"
+            ),
+            &t.passed,
+        );
+        facts(
+            &mut s,
+            crate::tr!("Renvoyées (et pourquoi) :", "Sent back (and why):"),
+            &t.sent_back,
+        );
+        facts(&mut s, crate::tr!("Vérifications :", "Checks:"), &t.checks);
+    }
+    if !report.trim().is_empty() {
+        s.push_str(crate::tr!(
+            "\n## Bilan de la journée\n\n",
+            "\n## Daily summary\n\n"
+        ));
+        s.push_str(report.trim());
+        s.push('\n');
+    }
+    s
+}
+
+/// The sentences of the AI's `answer`, one per team of `teams` named at the start of its
+/// line (« Design : … »), in the AI's order, at most `DIGEST_TEAMS`; a line naming no team
+/// of the day, or one already said, is dropped.
+fn parse_digest(answer: &str, teams: &[TeamDay]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in answer.lines() {
+        let line = crate::richtext::one_line(line, 10_000);
+        let Some((name, text)) = line.split_once([':', '：']) else {
+            continue;
+        };
+        let name = name.trim().trim_matches(['«', '»', '"', '*']).trim();
+        let Some(t) = teams
+            .iter()
+            .find(|t| t.name.trim().eq_ignore_ascii_case(name))
+        else {
+            continue;
+        };
+        let text = crate::richtext::one_line(text, DIGEST_LINE_MAX);
+        if text.is_empty() || out.iter().any(|(id, _)| *id == t.id) {
+            continue;
+        }
+        out.push((t.id.clone(), text));
+        if out.len() == DIGEST_TEAMS {
+            break;
+        }
+    }
+    out
+}
+
+/// The AI's answer and the AI, or why it failed: filled by the background thread.
+type DigestSlot =
+    std::sync::Arc<std::sync::Mutex<Option<Result<(String, crate::sessions::Tool), String>>>>;
+
+/// The summary of the day before being written, kept on the app.
+#[derive(Default)]
+pub(super) struct DigestJob {
+    /// The day being summed up, its teams and the AI's answer once it comes.
+    running: Option<(String, Vec<TeamDay>, DigestSlot)>,
+    /// The day last asked for while Orchestra runs: not asked again after a failure.
+    tried: String,
+    /// Why the last summary couldn't be written.
+    failed: Option<String>,
+}
+
+/// What « Hier en résumé » says in words.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Digest {
+    /// Nothing to say: no summary, or no team moved.
+    #[default]
+    None,
+    /// An AI is writing it.
+    Writing,
+    /// Why it couldn't be written.
+    Failed(String),
+    /// (team name, its colour, its sentence), and the AI that wrote them.
+    Lines(Vec<(String, Color32, String)>, String),
+}
+
 /// Where a task stands on its card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum TaskState {
@@ -323,6 +564,20 @@ struct ProjectIn<'a> {
     id: &'a str,
     name: String,
     pr: &'a Project,
+}
+
+/// The projects among `pages`, as the screen reads them.
+fn projects_in<'a>(pages: &[&'a Page]) -> Vec<ProjectIn<'a>> {
+    pages
+        .iter()
+        .filter_map(|p| {
+            Some(ProjectIn {
+                id: &p.id,
+                name: p.display_title(),
+                pr: p.project.as_ref()?,
+            })
+        })
+        .collect()
 }
 
 /// Where step `s` stands on `route`: its team's place, the route's length when it waits for
@@ -457,6 +712,8 @@ struct Morning {
     scope: String,
     pending: Vec<Pending>,
     yesterday: Yesterday,
+    /// The day before in words, one sentence per team, written by an AI.
+    digest: Digest,
     flow: Vec<(String, Color32, String, usize)>,
     columns: Vec<Column>,
     /// The space has no team at all.
@@ -696,8 +953,31 @@ fn figure(ui: &mut egui::Ui, n: usize, label: &str, color: Color32) {
     });
 }
 
+/// One team's sentence of the day before: its colour, its name, what it did.
+fn digest_line(ui: &mut egui::Ui, team: &str, color: Color32, text: &str) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 18.0), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(egui::pos2(dot.center().x, dot.top() + 9.0), 4.0, color);
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            &format!("{team} · "),
+            0.0,
+            egui::TextFormat::simple(typo::semibold(13.0), palette::TEXT),
+        );
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat::simple(typo::text(13.0), palette::TEXT_SECOND),
+        );
+        job.wrap.max_width = ui.available_width();
+        ui.add(egui::Label::new(job).wrap());
+    });
+}
+
 /// The card « Hier en résumé ».
-fn yesterday_card(ui: &mut egui::Ui, y: &Yesterday) {
+fn yesterday_card(ui: &mut egui::Ui, y: &Yesterday, digest: &Digest) {
     kit::card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
         card_head(ui, crate::tr!("Hier en résumé", "Yesterday in short"), "");
@@ -731,6 +1011,37 @@ fn yesterday_card(ui: &mut egui::Ui, y: &Yesterday) {
                 palette::SENT_BACK,
             );
         });
+        match digest {
+            Digest::Lines(lines, by) if !lines.is_empty() => {
+                for (team, color, text) in lines {
+                    digest_line(ui, team, *color, text);
+                }
+                ui.label(
+                    RichText::new(crate::trf!(
+                        "Résumé écrit par {by}",
+                        "Summary written by {by}"
+                    ))
+                    .font(typo::text(typo::CAPTION))
+                    .color(palette::TEXT_FAINT),
+                );
+                return;
+            }
+            Digest::Writing => faint(
+                ui,
+                crate::tr!(
+                    "Une IA écrit le résumé d'hier, équipe par équipe…",
+                    "An AI is writing yesterday's summary, team by team…"
+                ),
+            ),
+            Digest::Failed(e) => faint(
+                ui,
+                &crate::trf!(
+                    "Le résumé d'hier n'a pas pu être écrit : {e}",
+                    "Yesterday's summary couldn't be written: {e}"
+                ),
+            ),
+            _ => {}
+        }
         for (project, step) in &y.named {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -951,12 +1262,12 @@ fn screen(ui: &mut egui::Ui, m: &Morning, usage: impl FnOnce(&mut egui::Ui)) -> 
                     });
                     ui.vertical(|ui| {
                         ui.set_width(right);
-                        yesterday_card(ui, &m.yesterday);
+                        yesterday_card(ui, &m.yesterday, &m.digest);
                     });
                 });
             } else {
                 pending_card(ui, &m.pending, &mut asked);
-                yesterday_card(ui, &m.yesterday);
+                yesterday_card(ui, &m.yesterday, &m.digest);
             }
             if m.team_only.is_none() {
                 flow_card(ui, &m.flow);
@@ -1022,16 +1333,7 @@ impl NotesApp {
         let space = crate::space::current();
         let shared = space.server().is_some();
         let pages = self.ws.projects();
-        let projects: Vec<ProjectIn> = pages
-            .iter()
-            .filter_map(|p| {
-                Some(ProjectIn {
-                    id: &p.id,
-                    name: p.display_title(),
-                    pr: p.project.as_ref()?,
-                })
-            })
-            .collect();
+        let projects = projects_in(&pages);
         let n = projects.len();
         let count = match n {
             0 => crate::tr!("aucun projet", "no project").to_string(),
@@ -1080,11 +1382,137 @@ impl NotesApp {
                 &self.ws.runs,
                 now,
             ),
+            digest: self.digest(now, only),
             flow,
             columns,
             no_teams: self.ws.teams.is_empty(),
             team_only: only.map(str::to_string),
         }
+    }
+
+    /// What « Hier en résumé » says in words at `now` (only `only`'s sentence when the
+    /// dashboard is filtered on that team).
+    fn digest(&self, now: u64, only: Option<&str>) -> Digest {
+        let day = day_string(local_days(now) - 1);
+        if self.morning_digest.running.is_some() {
+            return Digest::Writing;
+        }
+        if let Some(d) = self
+            .ws
+            .settings
+            .orch
+            .morning_digest
+            .as_ref()
+            .filter(|d| d.day == day)
+        {
+            let lines = d
+                .lines
+                .iter()
+                .filter(|(id, _)| only.is_none_or(|o| o == id))
+                .filter_map(|(id, text)| {
+                    let t = NavTeam::of(self.ws.teams.iter().find(|t| t.id == *id)?);
+                    Some((t.name, t.color, text.clone()))
+                })
+                .collect();
+            return Digest::Lines(lines, d.by.clone());
+        }
+        match &self.morning_digest.failed {
+            Some(e) => Digest::Failed(e.clone()),
+            None => Digest::None,
+        }
+    }
+
+    /// At the first opening of the day, have an AI write the summary of the day before (one
+    /// sentence per team that moved), kept with its day so as not to write it again; collect
+    /// its answer once it comes. A day where no team moved is kept without asking any AI. A
+    /// failure is said on the card and asked again at the next launch.
+    fn digest_tick(&mut self, ctx: &egui::Context, now: u64) {
+        if let Some((day, teams, slot)) = self.morning_digest.running.take() {
+            let res = slot.lock_or_recover().take();
+            match res {
+                None => {
+                    self.morning_digest.running = Some((day, teams, slot));
+                    ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                }
+                Some(Ok((text, tool))) => {
+                    let lines = parse_digest(&text, &teams);
+                    if lines.is_empty() {
+                        self.morning_digest.failed = Some(
+                            crate::tr!(
+                                "la réponse de l'IA n'a pas pu être lue",
+                                "the AI's answer couldn't be read"
+                            )
+                            .into(),
+                        );
+                    } else {
+                        self.ws.settings.orch.morning_digest = Some(crate::model::MorningDigest {
+                            day,
+                            lines,
+                            by: tool.label().to_string(),
+                        });
+                        self.detect_changes();
+                    }
+                }
+                Some(Err(e)) => self.morning_digest.failed = Some(e),
+            }
+            return;
+        }
+        let yesterday = local_days(now) - 1;
+        let day = day_string(yesterday);
+        let kept = self
+            .ws
+            .settings
+            .orch
+            .morning_digest
+            .as_ref()
+            .is_some_and(|d| d.day == day);
+        if kept || self.morning_digest.tried == day {
+            return;
+        }
+        self.morning_digest.tried = day.clone();
+        self.morning_digest.failed = None;
+        let (teams, prompt) = {
+            let pages = self.ws.projects();
+            let projects = projects_in(&pages);
+            let teams = team_days(&self.ws.teams, &projects, &self.ws.runs, yesterday);
+            let runs: Vec<&RunRecord> = self
+                .ws
+                .runs
+                .iter()
+                .filter(|r| r.ended > 0 && local_days(r.ended) == yesterday)
+                .collect();
+            let report = if runs.is_empty() {
+                String::new()
+            } else {
+                crate::auto::daily_report(&day, &runs)
+            };
+            let prompt = digest_prompt(&day, &teams, &report);
+            (teams, prompt)
+        };
+        if teams.is_empty() {
+            self.ws.settings.orch.morning_digest = Some(crate::model::MorningDigest {
+                day,
+                ..Default::default()
+            });
+            self.detect_changes();
+            return;
+        }
+        // Never a real AI from the tests.
+        if cfg!(test) {
+            return;
+        }
+        let slot: DigestSlot = std::sync::Arc::default();
+        let (s2, c2) = (slot.clone(), ctx.clone());
+        let folder = dirs::home_dir()
+            .map(|h| h.display().to_string())
+            .unwrap_or_default();
+        std::thread::spawn(move || {
+            // Putting given facts into words: a lighter model is enough, and no tool.
+            let res = crate::sync::ask_light(&folder, prompt, "", 3, None);
+            *s2.lock_or_recover() = Some(res);
+            c2.request_repaint();
+        });
+        self.morning_digest.running = Some((day, teams, slot));
     }
 
     /// « Tableau du matin », the new interface's home.
@@ -1094,6 +1522,7 @@ impl NotesApp {
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let ctx = ui.ctx().clone();
         let now = crate::model::wall_ms();
+        self.digest_tick(&ctx, now);
         let m = self.morning(&ctx, now);
         let asked = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1351,6 +1780,7 @@ mod tests {
             scope: "Atelier · Privé · 1 membre · 1 projet".into(),
             pending: pending(&[q], Vec::new(), &|_| "Atelier".into()),
             yesterday: Yesterday::default(),
+            digest: Digest::None,
             flow,
             columns,
             no_teams: false,
@@ -1426,5 +1856,162 @@ mod tests {
         h.get_by_label("Composer les équipes").click();
         h.run();
         assert_eq!(h.state().2, Some(Asked::Teams));
+    }
+
+    #[test]
+    fn the_day_before_is_told_by_the_teams_that_moved() {
+        let now = crate::model::now_ms();
+        let day = 86_400_000;
+        let teams = crate::teams::defaults();
+        let at = |mut s: Step, when: u64| {
+            s.updated = when;
+            s
+        };
+        let mut back = step("e", StepStatus::Todo, Some("dev"));
+        back.sent_back = Some(crate::project::SentBack {
+            reason: "faille XSS".into(),
+            by: "Claude".into(),
+            at: now - day,
+            to: "dev".into(),
+        });
+        let mut pr = Project::default();
+        pr.steps = vec![
+            // Finished by Développement.
+            at(step("a", StepStatus::Done, Some("dev")), now - day),
+            // Passed on by Développement to Tests.
+            at(step("b", StepStatus::Todo, Some("tests")), now - day),
+            // Passed on by Design.
+            at(step("c", StepStatus::Todo, Some("dev")), now - day),
+            // Passed on by Sécurité, the last team, to the merge.
+            at(
+                step("d", StepStatus::Todo, Some(crate::teams::MERGE)),
+                now - day,
+            ),
+            // Sent back by Sécurité: not passed on by anyone.
+            at(back, now - day),
+            // Not yesterday, or not moved.
+            at(step("old", StepStatus::Done, Some("dev")), now - 3 * day),
+            at(step("first", StepStatus::Todo, Some("design")), now - day),
+            at(step("free", StepStatus::Done, None), now - day),
+        ];
+        let projects = vec![ProjectIn {
+            id: "p1",
+            name: "Atelier".into(),
+            pr: &pr,
+        }];
+        let runs = vec![RunRecord {
+            project: "p1".into(),
+            ended: now - day,
+            steps_done: vec!["a".into()],
+            checks: vec!["✓ cargo test".into(), "✗ cargo build\nerror[E0425]".into()],
+            ..Default::default()
+        }];
+        let yesterday = local_days(now) - 1;
+        let days = team_days(&teams, &projects, &runs, yesterday);
+        let ids: Vec<&str> = days.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["design", "dev", "security"]);
+        assert_eq!(days[0].passed, ["c · Atelier"]);
+        assert_eq!(days[1].passed, ["a · Atelier", "b · Atelier"]);
+        assert_eq!(days[1].checks, ["✓ cargo test", "✗ cargo build"]);
+        assert_eq!(days[2].passed, ["d · Atelier"]);
+        assert_eq!(days[2].sent_back, ["e · Atelier — faille XSS"]);
+        // Nothing the day after.
+        assert!(team_days(&teams, &projects, &runs, yesterday + 2).is_empty());
+        // A fourth team moving: the three busiest are kept, in the space's order.
+        pr.steps
+            .push(at(step("g", StepStatus::Todo, Some("security")), now - day));
+        let projects = vec![ProjectIn {
+            id: "p1",
+            name: "Atelier".into(),
+            pr: &pr,
+        }];
+        let days = team_days(&teams, &projects, &runs, yesterday);
+        let ids: Vec<&str> = days.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["design", "dev", "security"]);
+
+        // The prompt gives each team's facts and the day's overall report.
+        let p = digest_prompt("2026-12-20", &days, "# Bilan de la journée · 2026-12-20");
+        assert!(p.contains("une seule phrase par équipe ci-dessous (3 au plus)"));
+        assert!(p.contains(
+            "### Développement\n- Finies ou passées à l'équipe suivante :\n  - a · Atelier\n"
+        ));
+        assert!(p.contains("  - e · Atelier — faille XSS\n"));
+        assert!(p.contains("- Vérifications :\n  - ✓ cargo test\n"));
+        assert!(p.contains("## Bilan de la journée\n\n# Bilan de la journée · 2026-12-20\n"));
+        assert!(!p.contains("### Tests"));
+    }
+
+    #[test]
+    fn the_ai_answer_gives_one_sentence_per_team_of_the_day() {
+        let days: Vec<TeamDay> = [
+            ("design", "Design"),
+            ("dev", "Développement"),
+            ("security", "Sécurité"),
+        ]
+        .into_iter()
+        .map(|(id, name)| TeamDay {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        })
+        .collect();
+        let answer = "Voici le résumé :\n\
+                      - **Design** : a fini la maquette de l'accueil.\n\
+                      Développement : deux étapes passées aux tests.\n\
+                      Inconnue : rien\n\
+                      Design : une deuxième phrase\n\
+                      sécurité: un renvoi pour une faille.\n";
+        assert_eq!(
+            parse_digest(answer, &days),
+            vec![
+                (
+                    "design".to_string(),
+                    "a fini la maquette de l'accueil.".to_string()
+                ),
+                (
+                    "dev".to_string(),
+                    "deux étapes passées aux tests.".to_string()
+                ),
+                (
+                    "security".to_string(),
+                    "un renvoi pour une faille.".to_string()
+                ),
+            ]
+        );
+        assert!(parse_digest("Rien à dire.", &days).is_empty());
+        // A long sentence is cut.
+        let long = format!("Design : {}", "mot ".repeat(200));
+        assert!(parse_digest(&long, &days)[0].1.chars().count() <= DIGEST_LINE_MAX + 1);
+    }
+
+    #[test]
+    fn the_card_says_the_day_before_in_words() {
+        let mut m = morning();
+        m.yesterday = Yesterday {
+            done: 2,
+            named: vec![("Atelier".into(), "Écrire la doc".into())],
+            ..Default::default()
+        };
+        m.digest = Digest::Lines(
+            vec![(
+                "Développement".into(),
+                palette::TEAM_DEV,
+                "deux étapes passées aux tests.".into(),
+            )],
+            "Claude Code".into(),
+        );
+        let h = harness(m, 1280.0);
+        h.get_by_label("Développement · deux étapes passées aux tests.");
+        h.get_by_label("Résumé écrit par Claude Code");
+        // The sentences take the place of the steps' titles.
+        assert!(h.query_by_label("Écrire la doc · Atelier").is_none());
+
+        let mut m = morning();
+        m.yesterday.done = 1;
+        m.yesterday.named = vec![("Atelier".into(), "Écrire la doc".into())];
+        m.digest = Digest::Writing;
+        let h = harness(m, 1280.0);
+        h.get_by_label("Une IA écrit le résumé d'hier, équipe par équipe…");
+        h.get_by_label("Écrire la doc · Atelier");
     }
 }

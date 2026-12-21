@@ -1874,6 +1874,22 @@ pub struct OrchSettings {
     /// there falls back on `global_limit` and `week_limit`.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub per_agent: std::collections::BTreeMap<String, AgentLimits>,
+    /// The summary of the day before an AI wrote for « Tableau du matin », kept with its day
+    /// so as not to write it again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub morning_digest: Option<MorningDigest>,
+}
+
+/// « Hier en résumé » in words: at most one sentence per team that moved on `day`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MorningDigest {
+    /// The day summed up (YYYY-MM-DD, local).
+    pub day: String,
+    /// (team id, its sentence), in the order the AI wrote them; empty: no team moved.
+    pub lines: Vec<(String, String)>,
+    /// The AI that wrote it; empty when there was nothing to write.
+    pub by: String,
 }
 
 /// One AI's limits on its subscription, each unset (None) until chosen for it.
@@ -1917,6 +1933,7 @@ impl Default for OrchSettings {
             pause_for_answer: false,
             budget_usd: 5.0,
             per_agent: Default::default(),
+            morning_digest: None,
         }
     }
 }
