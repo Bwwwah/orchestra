@@ -356,6 +356,30 @@ pub fn back_to(pr: &Project, teams: &[Team]) -> Option<String> {
         .cloned()
 }
 
+/// Whether the AI of an MCP session may use the Security team's veto (`send_back`). `holder`
+/// is the AI Orchestra started the session for (ORCHESTRA_HOLDER), never what the caller
+/// says of itself (`source`, `clientInfo`): it must be an AI member of the Security team.
+/// Err: why not (said to the AI as it is).
+pub fn may_veto(teams: &[Team], holder: &str) -> Result<(), String> {
+    let holder = holder.trim();
+    if holder.is_empty() {
+        return Err(
+            "only an AI of the Security team, started by Orchestra for it, sends a step back: this session wasn't".into(),
+        );
+    }
+    let security = teams
+        .iter()
+        .find(|t| t.id == VETO)
+        .ok_or("this space has no Security team: nobody can send a step back")?;
+    if security.members.iter().any(|m| m.person.is_empty() && m.ai == holder) {
+        Ok(())
+    } else {
+        Err(format!(
+            "only the Security team sends a step back, and the AI {holder} isn't one of its members"
+        ))
+    }
+}
+
 /// The Security team's veto: step `id` of `pr` goes back to Développement (`back_to`), to
 /// do, without the AI and model chosen for the previous team, with `reason` said by `by`.
 /// It can't be merged until that team finishes it again (`finish`). Err: why it can't be
@@ -794,6 +818,28 @@ mod tests {
         assert_eq!(back.steps[0].sent_back, pr.steps[0].sent_back);
         let old: Project = serde_json::from_str(r#"{"steps":[{"id":"a","title":"A","sent_back":7}]}"#).unwrap();
         assert_eq!(old.steps[0].sent_back, None);
+    }
+
+    #[test]
+    fn only_an_ai_member_of_the_security_team_may_veto() {
+        let mut teams = defaults();
+        let member = |ai: &str| TeamMember {
+            ai: ai.into(),
+            ..Default::default()
+        };
+        // Nobody in Security yet, or a session Orchestra didn't start: no veto.
+        assert!(may_veto(&teams, "codex").is_err());
+        assert!(may_veto(&teams, "").is_err());
+        let sec = teams.iter_mut().find(|t| t.id == VETO).unwrap();
+        sec.members.push(member("codex"));
+        assert_eq!(may_veto(&teams, "codex"), Ok(()));
+        // An AI of another team only: no veto.
+        teams.iter_mut().find(|t| t.id == BACK_TO).unwrap().members.push(member("claude-code"));
+        let err = may_veto(&teams, "claude-code").unwrap_err();
+        assert!(err.contains("claude-code"), "{err}");
+        // No Security team at all.
+        teams.retain(|t| t.id != VETO);
+        assert!(may_veto(&teams, "codex").is_err());
     }
 
     #[test]

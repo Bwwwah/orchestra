@@ -367,7 +367,7 @@ fn tools() -> Vec<Value> {
                 "priority":{"type":"string","enum":["high","normal","low"]},
                 "due":{"type":"string","description":"YYYY-MM-DD (empty: no date)"},
                 "assignee": assignee("The person responsible for the step (empty: nobody)"),
-                "send_back":{"type":"string","description":"The Security team's veto, with why: a step at the Security team's stage or waiting for the merge goes back to the Development team (to do, shown « Renvoyée »), and can't be merged until that team finishes it again. Not with `status`."}}),
+                "send_back":{"type":"string","description":"The Security team's veto, with why: a step at the Security team's stage or waiting for the merge goes back to the Development team (to do, shown « Renvoyée »), and can't be merged until that team finishes it again. Only for an AI of the Security team, in a session Orchestra started for it. Not with `status`."}}),
             &["project", "step"],
         ),
         tool(
@@ -656,6 +656,17 @@ fn ai_name(args: &Value) -> Option<String> {
         .or_else(|| CLIENT.get().cloned())
         .or_else(|| std::env::var("ORCHESTRA_HOLDER").ok())
         .filter(|x| !x.is_empty())
+}
+
+/// The AI Orchestra started this session for (ORCHESTRA_HOLDER, set in the MCP server's
+/// environment when it launches the session); empty for a session it didn't start. Tests
+/// set it for their own thread (`HOLDER`).
+fn session_holder() -> String {
+    #[cfg(test)]
+    if let Some(h) = tests::HOLDER.with(|h| h.borrow().clone()) {
+        return h;
+    }
+    std::env::var("ORCHESTRA_HOLDER").unwrap_or_default()
 }
 
 /// Tools that never change a page's content: nothing to look for after them.
@@ -1273,8 +1284,11 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                 "`send_back` sets the step to do for the team it goes back to: don't give `status` with it".into(),
             ));
         }
-        let by = ai_name(args).unwrap_or_default();
-        sent_back = Some(crate::teams::send_back(pr, &sid, &teams, why, &by)?);
+        // Who vetoes is the AI Orchestra started this session for, not what the caller
+        // says of itself (`source`): it must be one of the Security team's AIs.
+        let holder = session_holder();
+        crate::teams::may_veto(&teams, &holder)?;
+        sent_back = Some(crate::teams::send_back(pr, &sid, &teams, why, &holder)?);
     }
     if let Some(st) = s(args, "status") {
         let st = project::StepStatus::from_name(st)
@@ -1720,6 +1734,11 @@ fn next_step_seen(pr: &project::Project) -> Option<String> {
 mod tests {
     use super::*;
     use std::sync::{Mutex, MutexGuard};
+
+    thread_local! {
+        /// This thread's ORCHESTRA_HOLDER (`session_holder`), None: the environment's.
+        pub(super) static HOLDER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
 
     /// call_tool reads and writes the workspace file: every test here runs alone, against a
     /// workspace of its own in a temporary folder (never the real one).
@@ -2341,6 +2360,15 @@ mod tests {
                 json!({"project": pid, "step": sid, "send_back": why, "source": "codex"}),
             )
         };
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        // Codex is the Security team's AI; Claude Code is the developers'.
+        let mut ws = store::load();
+        for (team, ai) in [("security", "codex"), ("dev", "claude-code")] {
+            let t = ws.teams.iter_mut().find(|t| t.id == team).unwrap();
+            t.members.push(crate::model::TeamMember { ai: ai.into(), ..Default::default() });
+        }
+        save(&ws).unwrap();
+        holder(Some("codex"));
         // At the Tests' stage: not Security's to send back.
         assert!(back("Fuite").unwrap_err().contains("Security"));
         call("update_step", json!({"project": pid, "step": sid, "status": "done"})).unwrap();
@@ -2350,6 +2378,16 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("status"), "{err}");
+        // Another AI, even one saying it is Codex (`source`), or a session Orchestra didn't
+        // start: no veto, nothing changes.
+        for h in [Some("claude-code"), Some("")] {
+            holder(h);
+            let err = back("Je bloque la fusion").unwrap_err();
+            assert!(err.contains("Security team"), "{err}");
+            assert_eq!(steps(&pid)[0].team_id.as_deref(), Some("security"));
+            assert!(steps(&pid)[0].sent_back.is_none());
+        }
+        holder(Some("codex"));
         let said = back("Le jeton est écrit dans les journaux").unwrap();
         assert!(said.contains("Développement"), "{said}");
         let s = &steps(&pid)[0];
@@ -2360,6 +2398,7 @@ mod tests {
         assert!(m.text.contains("journaux") && m.project == pid, "{m:?}");
         let md = call("get_project_state", json!({"project": pid})).unwrap();
         assert!(md.contains("motif : « Le jeton est écrit dans les journaux »"), "{md}");
+        holder(None);
     }
 
     #[test]
