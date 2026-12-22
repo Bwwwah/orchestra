@@ -356,10 +356,23 @@ impl NotesApp {
                 // The team discussion, joined with ours; not sent back either.
                 LiveMsg::Discussion { doc } => {
                     let all_sent = self.discussion_sent == self.ws.discussion_crdt;
+                    let had: std::collections::HashSet<String> =
+                        self.ws.discussion.iter().map(|m| m.id.clone()).collect();
                     if self.ws.whole_shared && crate::discussion::absorb(&mut self.ws, &doc) {
                         self.dirty_since.get_or_insert_with(Instant::now);
                         if all_sent {
                             self.discussion_sent = self.ws.discussion_crdt.clone();
+                        }
+                        let new = self
+                            .ws
+                            .discussion
+                            .iter()
+                            .map(|m| m.id.clone())
+                            .filter(|id| !had.contains(id))
+                            .collect();
+                        if let Some(me) = self.mention_me() {
+                            self.ws
+                                .notify_discussion_mentions(&new, &me, &self.inbox_removed);
                         }
                     }
                 }

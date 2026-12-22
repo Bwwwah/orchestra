@@ -236,6 +236,42 @@ impl Workspace {
             .count()
     }
 
+    /// The same for the messages `ids` of the space's team discussion (discussion.rs).
+    pub fn notify_discussion_mentions(
+        &mut self,
+        ids: &HashSet<String>,
+        me: &Me,
+        removed: &HashSet<String>,
+    ) -> usize {
+        let channels = crate::discussion::channels(&self.teams);
+        let found: Vec<Found> = self
+            .discussion
+            .iter()
+            .filter(|m| ids.contains(&m.id) && !m.is_by(&me.id) && me.is_named_in(&m.text))
+            .map(|m| {
+                let who = &m.author;
+                let channel = channels
+                    .iter()
+                    .find(|(id, _)| *id == m.channel)
+                    .map_or("", |(_, name)| name.as_str());
+                Found {
+                    source: m.id.clone(),
+                    project: String::new(),
+                    page: None,
+                    title: crate::trf!(
+                        "{who} vous a mentionné dans la discussion, canal « {channel} »",
+                        "{who} mentioned you in the discussion, channel « {channel} »"
+                    ),
+                    text: excerpt(&m.text),
+                }
+            })
+            .collect();
+        found
+            .into_iter()
+            .filter(|f| self.push_mention(f, removed))
+            .count()
+    }
+
     /// One message per block, comment or message, whose id comes from it: not told again
     /// while it is in the inbox, nor once deleted from it.
     fn push_mention(&mut self, f: &Found, removed: &HashSet<String>) -> bool {
@@ -365,6 +401,34 @@ mod tests {
         let removed: HashSet<String> = ws.inbox.drain(..).map(|x| x.id).collect();
         assert_eq!(ws.notify_page_mentions(&id, &before, &m, &removed), 0);
         assert!(ws.inbox.is_empty());
+    }
+
+    #[test]
+    fn a_team_message_naming_the_person_reaches_their_inbox_once() {
+        let mut ws = Workspace::default();
+        crate::teams::ensure_defaults(&mut ws);
+        let mut say = |person: &str, text: &str| {
+            let msg = crate::discussion::TeamMsg {
+                channel: "dev".into(),
+                person: person.into(),
+                author: person.into(),
+                text: text.into(),
+                ..Default::default()
+            };
+            crate::discussion::post(&mut ws, msg).unwrap()
+        };
+        let ids: HashSet<String> = [
+            say("bob", "@Zoé tu regardes ?"),
+            say("bob", "Rien pour elle"),
+            say("moi", "@Zoé, note à moi-même"),
+        ]
+        .into();
+        // Naming her too, but not among those just received.
+        say("bob", "@Zoé déjà dit");
+        let m = me("Zoé", &["Bob"]);
+        assert_eq!(ws.notify_discussion_mentions(&ids, &m, &HashSet::new()), 1);
+        assert!(ws.inbox[0].title.contains("Développement"), "{}", ws.inbox[0].title);
+        assert_eq!(ws.notify_discussion_mentions(&ids, &m, &HashSet::new()), 0);
     }
 
     #[test]

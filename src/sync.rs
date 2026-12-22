@@ -1460,7 +1460,8 @@ fn ask_full(
 }
 
 /// A question asked of `tool` only, never answered by another AI in its place (no fallback
-/// as in `ask_first`): for the cross review, which picks its reviewer itself.
+/// as in `ask_first`): for the cross review, which picks its reviewer itself, and for the AI
+/// mentioned in the team discussion.
 pub fn ask_only(
     folder: &str,
     prompt: String,
@@ -1469,7 +1470,7 @@ pub fn ask_only(
     tool: Tool,
     weight: Weight,
 ) -> Result<String, String> {
-    let agents: Vec<Agent> = detect(&shell_path())
+    let agents: Vec<Agent> = detect_headless(&shell_path())
         .into_iter()
         .filter(|a| a.tool == tool)
         .collect();

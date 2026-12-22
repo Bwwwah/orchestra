@@ -812,6 +812,10 @@ pub struct Settings {
     /// default of a file without it is « on ».
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nav_keep_unfolded: bool,
+    /// The team discussion (discussion.rs): for each channel, how many messages of the others
+    /// the person has seen here (`discussion::unread`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub discussion_read: std::collections::BTreeMap<String, usize>,
 }
 
 impl Settings {

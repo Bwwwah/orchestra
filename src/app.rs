@@ -127,6 +127,8 @@ pub struct NotesApp {
     search_sel: usize,
     /// The AI bubble of the new interface (see ai_bubble.rs).
     bubble: ai_bubble::Bubble,
+    /// The team discussion's panel of the new interface (see team_talk.rs).
+    team_talk: team_talk::TeamTalk,
     /// Popups on screen (see notices.rs); the messages themselves go to the inbox.
     toasts: Vec<notices::Toast>,
     /// The tutorial in progress (see tutorial.rs).
@@ -342,6 +344,7 @@ impl NotesApp {
             search_focus: false,
             search_ask: Default::default(),
             bubble: Default::default(),
+            team_talk: Default::default(),
             search_sel: 0,
             toasts: vec![],
             tour: None,
@@ -524,6 +527,8 @@ impl NotesApp {
                 "my-tasks" => app.view = View::Tasks,
                 "trash" => app.view = View::Trash,
                 "side" => app.side_open = true,
+                // The team discussion's panel (new interface).
+                "discussion" => app.team_talk.open = true,
                 // The launch settings of the page open, else of the first project.
                 "launch" => {
                     app.launch_settings = app
@@ -2436,6 +2441,9 @@ impl eframe::App for NotesApp {
         self.dock_h = 0.0;
         self.terminal_dock(ui, page_fill);
         self.side_panel(ui, page_fill);
+        if self.ws.settings.new_ui {
+            self.team_talk_panel(ui, &mut actions);
+        }
         let pad = egui::Frame::new().inner_margin(egui::Margin::symmetric(32, 16));
         let _p = Section::start("page entière");
         // What the sidebar, the terminal and the side panel leave to the page.
@@ -3347,6 +3355,7 @@ mod spaces_ui;
 mod style;
 mod term_ui;
 mod trash_screen;
+mod team_talk;
 mod tutorial;
 pub mod unreadable;
 mod update_ui;

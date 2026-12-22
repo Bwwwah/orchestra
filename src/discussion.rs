@@ -59,6 +59,18 @@ pub struct TeamMsg {
     pub card: Option<MsgCard>,
 }
 
+impl TeamMsg {
+    /// Written by the person `me` (its member id; empty outside a team space), not by an AI.
+    pub fn is_by(&self, me: &str) -> bool {
+        self.ai.is_empty() && self.person == me
+    }
+
+    /// Written by the same person or AI as `other`.
+    pub fn same_author(&self, other: &TeamMsg) -> bool {
+        (&self.ai, &self.person, &self.author) == (&other.ai, &other.person, &other.author)
+    }
+}
+
 /// Something of a project attached to a message.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct MsgCard {
@@ -109,6 +121,43 @@ pub fn team_of_ai(teams: &[Team], key: &str, channel: &str) -> String {
         .or_else(|| teams.iter().find(|t| t.has_ai(key)))
         .map(|t| t.id.clone())
         .unwrap_or_default()
+}
+
+/// The team the person of key `id` speaks for in `channel`: as `team_of_ai`.
+pub fn team_of_person(teams: &[Team], id: &str, channel: &str) -> String {
+    teams
+        .iter()
+        .find(|t| t.id == channel && t.has_person(id))
+        .or_else(|| teams.iter().find(|t| t.has_person(id)))
+        .map(|t| t.id.clone())
+        .unwrap_or_default()
+}
+
+/// How many messages of `channel` the person `me` (its member id; empty outside a team
+/// space) didn't write. Messages are only ever added: the ones read are a count of these
+/// (`Settings::discussion_read`), which a message written earlier and received late, or
+/// another computer's clock, can't fool.
+pub fn from_others(ws: &Workspace, channel: &str, me: &str) -> usize {
+    ws.discussion
+        .iter()
+        .filter(|m| m.channel == channel && !m.is_by(me))
+        .count()
+}
+
+/// The messages of `channel` the person `me` hasn't seen yet.
+pub fn unread(ws: &Workspace, channel: &str, me: &str) -> usize {
+    let read = ws.settings.discussion_read.get(channel).copied();
+    from_others(ws, channel, me).saturating_sub(read.unwrap_or(0))
+}
+
+/// The person `me` has seen all of `channel`. Returns true when something was unread.
+pub fn mark_read(ws: &mut Workspace, channel: &str, me: &str) -> bool {
+    if unread(ws, channel, me) == 0 {
+        return false;
+    }
+    let n = from_others(ws, channel, me);
+    ws.settings.discussion_read.insert(channel.to_string(), n);
+    true
 }
 
 /// Post `msg` in its channel: its secrets masked, its id and its time given here. Returns the
@@ -480,6 +529,34 @@ mod tests {
         let t = taken(Some(&t.doc), &save(&doc).unwrap(), "bob").unwrap();
         assert!(t.corrected);
         assert_eq!(messages_of(&load(Some(&t.doc))).len(), 2);
+    }
+
+    #[test]
+    fn what_the_others_wrote_is_unread_until_seen() {
+        let mut ws = space();
+        say(&mut ws, "dev", "À moi");
+        assert_eq!(unread(&ws, "dev", "ana"), 0, "one's own message is read");
+        let mut ai = TeamMsg {
+            channel: "dev".into(),
+            person: "ana".into(),
+            ai: "codex".into(),
+            text: "Fini.".into(),
+            ..Default::default()
+        };
+        post(&mut ws, ai.clone()).unwrap();
+        assert_eq!((unread(&ws, "dev", "ana"), unread(&ws, "dev", "bob")), (1, 2));
+        assert_eq!(unread(&ws, GENERAL, "ana"), 0);
+        assert!(mark_read(&mut ws, "dev", "ana"));
+        assert!(!mark_read(&mut ws, "dev", "ana"));
+        // Written before the last one read, received after it: still unread.
+        ai.id = "tard".into();
+        ai.at = 1;
+        ws.discussion.insert(0, ai);
+        assert_eq!(unread(&ws, "dev", "ana"), 1);
+        // Kept with the settings; a file without it still reads.
+        let back: Workspace = serde_json::from_str(&serde_json::to_string(&ws).unwrap()).unwrap();
+        assert_eq!(back.settings.discussion_read.get("dev"), Some(&1));
+        assert!(!serde_json::to_string(&Workspace::default()).unwrap().contains("discussion_read"));
     }
 
     #[test]
