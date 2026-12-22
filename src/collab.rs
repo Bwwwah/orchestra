@@ -243,15 +243,20 @@ mod tests {
 
     #[test]
     fn two_people_editing_different_blocks_keep_both_edits() {
-        let base = page_with(&["un", "deux", "trois"]);
+        // Fixed times: `now_ms` may give the same one twice when many tests ask for it.
+        let mut base = page_with(&["un", "deux", "trois"]);
+        base.updated = 10;
+        for x in &mut base.blocks {
+            x.updated = 10;
+        }
         let mut a = base.clone();
         let mut b = base.clone();
         a.blocks[0].text = "un (A)".into();
-        a.blocks[0].updated = crate::model::now_ms();
-        a.updated = a.blocks[0].updated;
+        a.blocks[0].updated = 20;
+        a.updated = 20;
         b.blocks[2].text = "trois (B)".into();
-        b.blocks[2].updated = crate::model::now_ms();
-        b.updated = b.blocks[2].updated;
+        b.blocks[2].updated = 30;
+        b.updated = 30;
         let mut merged = a.clone();
         assert!(merge_page(&mut merged, &b));
         let texts: Vec<&str> = merged.blocks.iter().map(|x| x.text.as_str()).collect();
@@ -322,18 +327,24 @@ mod tests {
         let a = p.add_step("A", "moi");
         let b = p.add_step("B", "moi");
         let c = p.add_step("C", "moi");
+        // Fixed times: `now_ms` may give the same one twice when many tests ask for it.
+        for s in &mut p.steps {
+            s.updated = 10;
+        }
         base.project = Some(p);
         base.updated = 10;
         let (mut here, mut there) = (base.clone(), base.clone());
         // Here: A done, C deleted. There: B renamed, D added, and it claims D isn't received.
         let hp = here.project.as_mut().unwrap();
         hp.set_step_status(&a, StepStatus::Done);
+        hp.steps.iter_mut().find(|s| s.id == a).unwrap().updated = 20;
         hp.remove_step(&c);
+        hp.deleted_steps.insert(c.clone(), 20);
         here.updated = 20;
         let tp = there.project.as_mut().unwrap();
         let s = tp.steps.iter_mut().find(|s| s.id == b).unwrap();
         s.title = "B renommée".into();
-        s.updated = crate::model::now_ms() + 5;
+        s.updated = 30;
         let d = tp.add_step("D", "autre");
         there.updated = 30;
         let mut merged = here.clone();
@@ -372,12 +383,20 @@ mod tests {
         let a = p.add_step("A", "moi");
         base.project = Some(p);
         let (mut here, mut there) = (base.clone(), base.clone());
+        // The time is read once (a reservation expires, so it has to be recent) and the rest
+        // set from it: `now_ms` may give the same one twice when many tests ask for it.
+        let t0 = crate::model::now_ms();
+        let at = |pg: &mut Page, held: u64, updated: u64| {
+            let s = &mut pg.project.as_mut().unwrap().steps[0];
+            (s.held_at, s.updated) = (held, updated);
+            pg.updated = updated;
+        };
         here.project
             .as_mut()
             .unwrap()
             .claim_step(&a, "ordi-ici")
             .unwrap();
-        here.updated = crate::model::now_ms();
+        at(&mut here, t0 - 20, t0 - 20);
         // There takes it later: a later edit, yet it must not win.
         there
             .project
@@ -385,7 +404,7 @@ mod tests {
             .unwrap()
             .claim_step(&a, "ordi-la")
             .unwrap();
-        there.updated = crate::model::now_ms();
+        at(&mut there, t0 - 10, t0 - 10);
         let (h, t) = (here.clone(), there.clone());
         merge_page(&mut here, &t);
         merge_page(&mut there, &h);
@@ -408,6 +427,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .set_step_status(&a, StepStatus::Done);
+        at(&mut here, 0, t0);
         merge_page(&mut there, &here);
         let s = &there.project.as_ref().unwrap().steps[0];
         assert_eq!(s.status, StepStatus::Done);
