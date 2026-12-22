@@ -1201,7 +1201,7 @@ impl Ai {
     pub fn models(self) -> &'static [&'static str] {
         match self {
             // Claude Code's aliases follow the latest model of each family.
-            Ai::ClaudeCode => &["opus", "sonnet", "haiku"],
+            Ai::ClaudeCode => &["fable", "opus", "sonnet", "haiku"],
             Ai::Codex => &["gpt-5-codex", "gpt-5"],
             // To check against `agy models` once it can be run.
             Ai::Antigravity => &["gemini-2.5-pro", "gemini-2.5-flash"],

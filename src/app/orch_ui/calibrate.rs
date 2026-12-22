@@ -672,6 +672,24 @@ mod tests {
         }
     }
 
+    /// Fable, twice dearer than Opus, is only calibrated once the person has seen its price.
+    #[test]
+    fn the_confirmation_names_fable_with_its_price() {
+        let targets = calib::targets(&[Agent::ClaudeCode], crate::catalog::builtin);
+        let cost = |model: &str| {
+            let target = targets.iter().find(|t| t.model == model).unwrap();
+            calib::estimate(target, &[]).cost_micro
+        };
+        assert!(cost("opus") > 0);
+        assert_eq!(cost("fable"), 2 * cost("opus"));
+        let (lines, _) = estimate_lines(&targets, &[]);
+        let price = crate::pricing::dollars(cost("fable"));
+        assert!(
+            lines.iter().any(|l| l.contains("Claude Fable") && l.contains(&price)),
+            "{lines:?}"
+        );
+    }
+
     #[test]
     fn the_table_shows_success_speed_cost_and_date() {
         let log = vec![

@@ -141,6 +141,7 @@ impl ModelInfo {
 pub fn builtin(agent: Agent) -> Vec<ModelInfo> {
     let list: &[(&str, &str)] = match agent {
         Agent::ClaudeCode => &[
+            ("fable", "Claude Fable"),
             ("opus", "Claude Opus"),
             ("sonnet", "Claude Sonnet"),
             ("haiku", "Claude Haiku"),
