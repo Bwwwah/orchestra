@@ -4082,6 +4082,39 @@ mod new_step_field_tests {
         assert_eq!(h.state().pr.steps[0].team_id.as_deref(), Some("dev"));
     }
 
+    #[test]
+    fn security_sends_a_task_back_with_a_reason() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        h.state_mut().teams = crate::teams::defaults();
+        let id = h.state_mut().pr.add_step("Relire", "moi");
+        h.state_mut().pr.set_step_team(&id, Some("tests"));
+        h.run();
+        h.get_by_label("Relire").click();
+        h.run();
+        // At the Tests' stage: no veto.
+        assert!(h.query_by_label("Renvoyer à Développement…").is_none());
+        h.state_mut().pr.set_step_team(&id, Some("security"));
+        h.run();
+        h.get_by_label("Renvoyer à Développement…").click();
+        h.run();
+        h.ctx.memory_mut(|m| m.request_focus(tasks::veto_why_id(&id).with("field")));
+        h.run();
+        type_text(&mut h, "Le jeton est écrit dans les journaux");
+        for _ in 0..24 {
+            h.step();
+        }
+        h.get_by_label("Renvoyer à Développement").click();
+        h.run();
+        let s = h.state().pr.steps[0].clone();
+        assert_eq!((s.team_id.as_deref(), s.status), (Some("dev"), StepStatus::Todo));
+        assert_eq!(s.sent_back.unwrap().reason, "Le jeton est écrit dans les journaux");
+        // Shown red, with why; no veto at the developers' stage.
+        h.get_by_label("Renvoyée par la Sécurité : Le jeton est écrit dans les journaux");
+        assert!(h.query_by_label("Renvoyer à Développement…").is_none());
+    }
+
     #[derive(Default)]
     struct S {
         pr: Project,

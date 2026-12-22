@@ -366,7 +366,8 @@ fn tools() -> Vec<Value> {
                 "description":{"type":"string","description":"The step's details (empty: none)"},
                 "priority":{"type":"string","enum":["high","normal","low"]},
                 "due":{"type":"string","description":"YYYY-MM-DD (empty: no date)"},
-                "assignee": assignee("The person responsible for the step (empty: nobody)")}),
+                "assignee": assignee("The person responsible for the step (empty: nobody)"),
+                "send_back":{"type":"string","description":"The Security team's veto, with why: a step at the Security team's stage or waiting for the merge goes back to the Development team (to do, shown « Renvoyée »), and can't be merged until that team finishes it again. Not with `status`."}}),
             &["project", "step"],
         ),
         tool(
@@ -1265,6 +1266,16 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     // Checked before anything changes; applied once the rest went through.
     let who = assignee(args, pr)?;
     let mut handoff = None;
+    let mut sent_back = None;
+    if let Some(why) = s(args, "send_back") {
+        if s(args, "status").is_some() {
+            return Err(ToolError::Failed(
+                "`send_back` sets the step to do for the team it goes back to: don't give `status` with it".into(),
+            ));
+        }
+        let by = ai_name(args).unwrap_or_default();
+        sent_back = Some(crate::teams::send_back(pr, &sid, &teams, why, &by)?);
+    }
     if let Some(st) = s(args, "status") {
         let st = project::StepStatus::from_name(st)
             .ok_or_else(|| format!("unknown step status {st}"))?;
@@ -1325,6 +1336,14 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         }
     }
     p.touch();
+    // The veto is told to the manager, in the inbox.
+    let told = sent_back.as_ref().and_then(|_| {
+        let st = p.project.as_ref()?.steps.iter().find(|x| x.id == sid)?;
+        crate::teams::sent_back_msg(&id, &p.display_title(), st, &teams)
+    });
+    if let Some(m) = told {
+        ws.push_inbox(m);
+    }
     save(&ws)?;
     let name = |id: &str| {
         teams
@@ -1332,7 +1351,16 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             .find(|t| t.id == id)
             .map_or(id.to_string(), |t| t.name.clone())
     };
+    if let Some(t) = sent_back {
+        return Ok(format!(
+            "step {sid} sent back to the team {} (to do), with your reason; the manager is told, and it can't be merged until that team finishes it again",
+            name(&t)
+        ));
+    }
     Ok(match handoff {
+        Some(crate::teams::Handoff::SentBack) => format!(
+            "step {sid} not merged: the Security team sent it back, and the team it went back to hasn't finished it since"
+        ),
         Some(crate::teams::Handoff::Next(t)) => format!(
             "step {sid} updated: its team finished, it goes to the team {} (to do)",
             name(&t)
@@ -2296,6 +2324,42 @@ mod tests {
         // A step of no team is simply done.
         assert_eq!(done(&ids[1]).unwrap(), format!("step {} updated", ids[1]));
         assert_eq!(steps(&pid)[1].status, project::StepStatus::Done);
+    }
+
+    #[test]
+    fn update_step_send_back_is_the_security_teams_veto() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let mut ws = store::load();
+        ws.teams = crate::teams::defaults();
+        save(&ws).unwrap();
+        call("add_steps", json!({"project": pid, "steps": ["Test : faire un"], "team": "tests"})).unwrap();
+        let sid = steps(&pid)[0].id.clone();
+        let back = |why: &str| {
+            call(
+                "update_step",
+                json!({"project": pid, "step": sid, "send_back": why, "source": "codex"}),
+            )
+        };
+        // At the Tests' stage: not Security's to send back.
+        assert!(back("Fuite").unwrap_err().contains("Security"));
+        call("update_step", json!({"project": pid, "step": sid, "status": "done"})).unwrap();
+        let err = call(
+            "update_step",
+            json!({"project": pid, "step": sid, "send_back": "x", "status": "todo"}),
+        )
+        .unwrap_err();
+        assert!(err.contains("status"), "{err}");
+        let said = back("Le jeton est écrit dans les journaux").unwrap();
+        assert!(said.contains("Développement"), "{said}");
+        let s = &steps(&pid)[0];
+        assert_eq!((s.team_id.as_deref(), s.status), (Some("dev"), project::StepStatus::Todo));
+        assert_eq!(s.sent_back.as_ref().unwrap().by, "codex");
+        // The manager is told; the developers' AI reads why.
+        let m = store::load().inbox.into_iter().find(|m| m.kind == crate::teams::SENT_BACK_KIND).unwrap();
+        assert!(m.text.contains("journaux") && m.project == pid, "{m:?}");
+        let md = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(md.contains("motif : « Le jeton est écrit dans les journaux »"), "{md}");
     }
 
     #[test]

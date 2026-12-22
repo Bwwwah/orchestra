@@ -627,6 +627,19 @@ fn card_state(ui: &mut egui::Ui, c: &Ctx, s: &Step, actions: &mut Vec<Action>) {
         ui.add(egui::Label::new(job).selectable(false))
             .on_hover_text(&s.blocked);
     }
+    if let Some(b) = s.sent_back.as_ref().filter(|_| s.status != StepStatus::Done) {
+        ui.add_space(6.0);
+        let font = FontId::proportional(crate::app::style::SMALL);
+        let mut job = egui::text::LayoutJob::default();
+        let word = egui::TextFormat::simple(semibold(crate::app::style::SMALL), RED);
+        job.append(crate::tr!("Renvoyée", "Sent back"), 0.0, word);
+        let why = egui::TextFormat::simple(font, c.t.secondary);
+        job.append(&format!(" · {}", b.reason), 0.0, why);
+        job.wrap.max_width = ui.available_width();
+        job.wrap.max_rows = 2;
+        ui.add(egui::Label::new(job).selectable(false))
+            .on_hover_text(&b.reason);
+    }
     for live in c.sessions.iter().filter(|x| x.step == s.id) {
         ui.add_space(4.0);
         if step_session_line(ui, live, 0.0, c.t) {
@@ -646,7 +659,7 @@ fn card_tags(
 ) {
     let mut tags = row_tag_list(s, c);
     // Said above, with why.
-    tags.retain(|tag| *tag != RowTag::Blocked);
+    tags.retain(|tag| !matches!(tag, RowTag::Blocked | RowTag::SentBack));
     tags.reverse();
     let launch = c.launch(s);
     if tags.is_empty() && launch.is_none() {

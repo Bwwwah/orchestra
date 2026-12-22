@@ -324,6 +324,11 @@ fn step_row(ui: &mut egui::Ui, s: &Step, ro: bool) -> Option<Asked> {
         if s.status == StepStatus::Doing {
             kit::status_dot(ui, palette::ACCENT, crate::tr!("En cours", "In progress"));
         }
+        // Sent back by the Security team (`teams::send_back`): red, with why.
+        if let Some(b) = s.sent_back.as_ref().filter(|_| !done) {
+            let says = crate::trf!("Renvoyée : {}", "Sent back: {}", b.reason);
+            kit::status_dot(ui, palette::SENT_BACK, &says);
+        }
         let ink = if done {
             palette::TEXT_FAINT
         } else {

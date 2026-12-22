@@ -84,6 +84,11 @@ pub(super) fn description_id(step: &str) -> egui::Id {
     egui::Id::unique(("task-description", step)).with("field")
 }
 
+/// The field of the reason task `step` is sent back with (`veto_field`).
+pub(super) fn veto_why_id(step: &str) -> egui::Id {
+    egui::Id::unique(("task-veto-why", step))
+}
+
 fn view_id(page_id: &str) -> egui::Id {
     egui::Id::unique(("tasks-view", page_id))
 }
@@ -122,6 +127,8 @@ enum Change {
     Priority(Vec<String>, StepPriority),
     Due(String, String),
     Team(String, Option<String>),
+    /// The Security team's veto, with why (`teams::send_back`).
+    SendBack(String, String),
     Reorder(Vec<String>),
     MoveTheme(Vec<String>, Option<String>),
     /// A card dropped in a column: its state, and the task it comes before (None: the end).
@@ -203,6 +210,16 @@ fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team
         }
         Change::Team(id, team) => {
             pr.set_step_team(&id, team.as_deref());
+        }
+        Change::SendBack(id, why) => {
+            // Signed with the person's name in the project, when they have one.
+            let by = pr
+                .members
+                .iter()
+                .find(|m| !me.is_empty() && m.id == me && m.ai.is_empty())
+                .map(|m| m.name.clone())
+                .unwrap_or_default();
+            let _ = crate::teams::send_back(pr, &id, teams, &why, &by);
         }
         Change::Reorder(order) => {
             pr.reorder_steps(&order);
@@ -1074,6 +1091,8 @@ enum RowTag {
     Ai(crate::auto::Agent),
     /// The last session sent on it stopped blocked.
     Blocked,
+    /// The Security team sent it back (`teams::send_back`).
+    SentBack,
     /// Its due day; `true` once it is past.
     Due(bool),
     /// High (`true`) or low priority.
@@ -1097,6 +1116,9 @@ fn row_tag_list(s: &Step, c: &Ctx) -> Vec<RowTag> {
     if open && !s.blocked.is_empty() {
         tags.push(RowTag::Blocked);
     }
+    if open && s.sent_back.is_some() {
+        tags.push(RowTag::SentBack);
+    }
     if open && !s.due.is_empty() {
         let late = s.due.as_str() < crate::auto::local_day(crate::model::now_ms()).as_str();
         tags.push(RowTag::Due(late));
@@ -1117,6 +1139,7 @@ fn row_tag_text(tag: RowTag, s: &Step) -> String {
         RowTag::Face => String::new(),
         RowTag::Ai(ag) => ag.short_name().to_string(),
         RowTag::Blocked => crate::tr!("Bloquée", "Blocked").to_string(),
+        RowTag::SentBack => crate::tr!("Renvoyée", "Sent back").to_string(),
         RowTag::Due(_) => day_short(&s.due),
         RowTag::Priority(high) => if high { "↑" } else { "↓" }.to_string(),
         RowTag::Branch => format!("⎇ {}", short_branch(&s.branch)),
@@ -1154,6 +1177,10 @@ fn row_tag(ui: &mut egui::Ui, tag: RowTag, s: &Step, pr: &Project, c: &Ctx) {
         // Why, on hover.
         RowTag::Blocked => {
             quiet_tag(ui, &text, ORANGE, t).on_hover_text(&s.blocked);
+        }
+        RowTag::SentBack => {
+            let why = s.sent_back.as_ref().map_or("", |b| b.reason.as_str());
+            quiet_tag(ui, &text, RED, t).on_hover_text(why);
         }
         RowTag::Due(late) => {
             let color = if late { RED } else { t.secondary };
@@ -1446,6 +1473,11 @@ fn task_panel(
                 changes.push(Change::Team(id.to_string(), team));
             }
             route_line(ui, pr, c.teams, s, t);
+            if crate::teams::can_send_back(s)
+                && let Some(why) = veto_field(ui, pr, c.teams, id, t)
+            {
+                changes.push(Change::SendBack(id.to_string(), why));
+            }
         }
     }
     if !ro && open {
@@ -1479,6 +1511,20 @@ fn task_panel(
         ui.add_space(4.0);
         let why = crate::trf!("Bloquée : {}", "Blocked: {}", s.blocked);
         ui.add(egui::Label::new(RichText::new(why).size(12.5).color(ORANGE)).wrap());
+    }
+    if let Some(b) = s.sent_back.as_ref().filter(|_| open) {
+        ui.add_space(4.0);
+        let by = if b.by.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", b.by)
+        };
+        let why = crate::trf!(
+            "Renvoyée par la Sécurité{by} : {}",
+            "Sent back by Security{by}: {}",
+            b.reason
+        );
+        ui.add(egui::Label::new(RichText::new(why).size(12.5).color(RED)).wrap());
     }
     // The details.
     ui.add_space(8.0);
@@ -1815,7 +1861,16 @@ fn route_line(ui: &mut egui::Ui, pr: &Project, teams: &[crate::model::Team], s: 
             });
         }
     });
-    if s.awaiting_merge() {
+    if s.awaiting_merge() && s.sent_back.is_some() {
+        ui.label(
+            RichText::new(crate::tr!(
+                "Renvoyée par la Sécurité : pas de fusion tant que l'équipe à qui elle a été renvoyée ne l'a pas reprise et finie.",
+                "Sent back by Security: no merge until the team it went back to has taken it up and finished it."
+            ))
+            .size(12.0)
+            .color(RED),
+        );
+    } else if s.awaiting_merge() {
         ui.label(
             RichText::new(crate::tr!(
                 "Toutes les équipes du parcours l'ont finie : elle attend la fusion sur main, que seul le manager fait (« Terminé » quand c'est fait).",
@@ -1825,6 +1880,66 @@ fn route_line(ui: &mut egui::Ui, pr: &Project, teams: &[crate::model::Team], s: 
             .color(t.secondary),
         );
     }
+}
+
+/// The Security team's veto (`teams::send_back`), for a task at its stage or waiting for
+/// the merge: « Renvoyer à <équipe>… » opens a field for why; Some: the reason, sent.
+fn veto_field(
+    ui: &mut egui::Ui,
+    pr: &Project,
+    teams: &[crate::model::Team],
+    id: &str,
+    t: &Tone,
+) -> Option<String> {
+    let to = crate::teams::back_to(pr, teams)?;
+    let team = teams.iter().find(|x| x.id == to).map_or(to.as_str(), |x| x.name.as_str());
+    let key = ("task-veto", id);
+    if !flag(ui, key) {
+        let label = crate::trf!("Renvoyer à {team}…", "Send back to {team}…");
+        ui.horizontal(|ui| {
+            if quiet_link(ui, &label, t)
+                .on_hover_text(crate::tr!(
+                    "Le droit de veto de l'équipe Sécurité : la tâche revient à faire, avec le motif, et ne peut pas être fusionnée avant d'être reprise.",
+                    "The Security team's veto: the task goes back to do, with the reason, and can't be merged before it is taken up again."
+                ))
+                .clicked()
+            {
+                toggle_flag(ui, key);
+            }
+        });
+        return None;
+    }
+    let draft_id = veto_why_id(id);
+    let mut draft: String = ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_default();
+    let mut sent = None;
+    ui.add_space(4.0);
+    ui.add(
+        egui::TextEdit::multiline(&mut draft)
+            .id(draft_id.with("field"))
+            .desired_rows(2)
+            .hint_text(crate::tr!(
+                "Le motif : ce qui ne va pas, ce qu'il faut corriger…",
+                "The reason: what is wrong, what to fix…"
+            ))
+            .font(FontId::proportional(12.5))
+            .desired_width(f32::INFINITY),
+    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let ok = !draft.trim().is_empty();
+        let send = crate::trf!("Renvoyer à {team}", "Send back to {team}");
+        let word = RichText::new(send).size(12.5).color(if ok { RED } else { t.tertiary });
+        let r = ui.add_enabled(ok, egui::Label::new(word).sense(egui::Sense::click()));
+        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            sent = Some(draft.trim().to_string());
+        }
+        if quiet_link(ui, crate::tr!("Annuler", "Cancel"), t).clicked() || sent.is_some() {
+            toggle_flag(ui, key);
+            draft.clear();
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft));
+    sent
 }
 
 /// « Échéance »: a day typed « AAAA-MM-JJ », or today, or none. Some: the day to keep

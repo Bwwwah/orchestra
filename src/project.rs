@@ -328,6 +328,44 @@ pub struct Step {
     /// It may name a team this space doesn't have: it then reads as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_id: Option<String>,
+    /// The Security team's veto (`teams::send_back`): the step went back to a team, with
+    /// why. Shown red (« Renvoyée ») until that team finishes it again; meanwhile it can't
+    /// be merged. Shared with the other copies, like the team. Unreadable: none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub sent_back: Option<SentBack>,
+}
+
+/// A step sent back by the Security team before the merge (`Step::sent_back`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SentBack {
+    /// Why, as the Security team said it (one line).
+    pub reason: String,
+    /// Who sent it back: an AI's name, or a person's.
+    pub by: String,
+    /// When (ms): with the step's id, names the veto (the inbox tells each once).
+    pub at: u64,
+    /// The team it went back to (`model::Team::id`).
+    pub to: String,
+}
+
+/// Longest reason kept in `SentBack::reason`.
+pub const SENT_BACK_MAX: usize = 300;
+
+impl SentBack {
+    /// As received from another copy: one line each, cut.
+    fn cleaned(&self) -> SentBack {
+        SentBack {
+            reason: crate::richtext::one_line(&self.reason, SENT_BACK_MAX),
+            by: crate::richtext::one_line(&self.by, 80),
+            at: self.at,
+            to: crate::richtext::one_line(&self.to, 80),
+        }
+    }
 }
 
 /// How urgent a step is.
@@ -1075,6 +1113,7 @@ impl Project {
                     s.due = if is_day(&ts.due) { ts.due.clone() } else { String::new() };
                     s.tier = ts.tier;
                     s.team_id = ts.team_id.clone();
+                    s.sent_back = ts.sent_back.as_ref().map(SentBack::cleaned);
                     changed = true;
                 }
                 Some(_) => {}
@@ -1086,6 +1125,7 @@ impl Project {
                     s.blocked = crate::richtext::one_line(&ts.blocked, BLOCKED_MAX);
                     s.description = clean_description(&ts.description);
                     s.branch = received_branch(&ts.branch);
+                    s.sent_back = ts.sent_back.as_ref().map(SentBack::cleaned);
                     if !is_day(&s.due) {
                         s.due.clear();
                     }
@@ -1225,6 +1265,7 @@ impl Project {
             due: String::new(),
             tier: None,
             team_id: None,
+            sent_back: None,
         };
         let id = s.id.clone();
         self.steps.push(s);
@@ -1384,6 +1425,20 @@ impl Project {
         };
         if s.team_id != team {
             s.team_id = team;
+            s.updated = now_ms();
+            self.last_activity = s.updated;
+        }
+        true
+    }
+
+    /// The Security team's veto on step `id` (None: lifted). Shared like the team. False:
+    /// no such step.
+    pub fn set_step_sent_back(&mut self, id: &str, back: Option<SentBack>) -> bool {
+        let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        if s.sent_back != back {
+            s.sent_back = back;
             s.updated = now_ms();
             self.last_activity = s.updated;
         }
@@ -2463,6 +2518,15 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
         } else {
             crate::trf!(" — bloquée : « {} »", " — blocked: « {} »", s.blocked)
         };
+        // Sent back by the Security team: what to fix, quoted, it is information.
+        let back = match &s.sent_back {
+            Some(b) if s.status != StepStatus::Done => crate::trf!(
+                " — renvoyée par l'équipe Sécurité, motif : « {} »",
+                " — sent back by the Security team, reason: « {} »",
+                b.reason
+            ),
+            _ => String::new(),
+        };
         // How urgent and by when, when the person said so.
         let urgency = match (s.priority, s.due.as_str()) {
             _ if s.status == StepStatus::Done => String::new(),
@@ -2481,7 +2545,7 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
             }
         };
         out.push_str(&format!(
-            "- [{mark}] {} (step_id: {}){src}{from}{who}{held}{entrusted}{blocked}{urgency}\n",
+            "- [{mark}] {} (step_id: {}){src}{from}{who}{held}{entrusted}{blocked}{back}{urgency}\n",
             s.title, s.id
         ));
         // Its details, quoted under it, for the open steps (a done one needs only its title).

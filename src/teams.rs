@@ -14,11 +14,11 @@
 //! The four teams of a new space are recorded the same way on every computer (same names,
 //! same edit), so two computers that made them apart don't get them twice.
 
-use crate::model::{Team, TeamMember, Workspace};
+use crate::model::{InboxMsg, Page, Team, TeamMember, Workspace};
 use crate::project::{Project, Step, StepStatus};
 use base64::Engine;
 use loro::{ExportMode, LoroDoc};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const TEAMS: &str = "teams";
 
@@ -328,13 +328,98 @@ pub enum Handoff {
     Next(String),
     /// Through the last team of the route: it waits for the merge (`MERGE`).
     Merge,
+    /// Not merged: the Security team sent it back (`send_back`) and the team it went back to
+    /// hasn't finished it since. Nothing changed.
+    SentBack,
+}
+
+/// The team that has the veto before the merge (`send_back`), by its id.
+pub const VETO: &str = "security";
+/// The team a step is sent back to, by its id (when the project's route has it).
+pub const BACK_TO: &str = "dev";
+
+/// The Security team can send step `s` of `pr` back: it is open and at Security's stage,
+/// or waiting for the merge.
+pub fn can_send_back(s: &Step) -> bool {
+    s.status != StepStatus::Done
+        && matches!(s.team_id.as_deref(), Some(VETO) | Some(MERGE))
+}
+
+/// The team of the route of `pr` a vetoed step goes back to: Développement when the route
+/// has it, else the route's first team.
+pub fn back_to(pr: &Project, teams: &[Team]) -> Option<String> {
+    let route = route(pr, teams);
+    route
+        .iter()
+        .find(|t| *t == BACK_TO)
+        .or_else(|| route.first())
+        .cloned()
+}
+
+/// The Security team's veto: step `id` of `pr` goes back to Développement (`back_to`), to
+/// do, without the AI and model chosen for the previous team, with `reason` said by `by`.
+/// It can't be merged until that team finishes it again (`finish`). Err: why it can't be
+/// sent back (said to an AI as it is). Ok: the team it went to.
+pub fn send_back(
+    pr: &mut Project,
+    id: &str,
+    teams: &[Team],
+    reason: &str,
+    by: &str,
+) -> Result<String, String> {
+    // Its lines joined: the reason is shown on one.
+    let joined: Vec<&str> = reason.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let reason = crate::richtext::one_line(&joined.join(" "), crate::project::SENT_BACK_MAX);
+    if reason.is_empty() {
+        return Err("say why the step is sent back (`send_back` is empty)".into());
+    }
+    let s = pr
+        .steps
+        .iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| format!("no step {id}"))?;
+    if !can_send_back(s) {
+        return Err(format!(
+            "the step « {} » isn't at the Security team's stage nor waiting for the merge: only the Security team sends a step back, before the merge",
+            s.title
+        ));
+    }
+    let to = back_to(pr, teams).ok_or("this space has no teams")?;
+    pr.set_step_status(id, StepStatus::Todo);
+    pr.set_step_agent(id, None);
+    pr.set_step_model(id, "");
+    pr.set_step_team(id, Some(&to));
+    pr.set_step_sent_back(
+        id,
+        Some(crate::project::SentBack {
+            reason,
+            by: crate::richtext::one_line(by, 80),
+            at: crate::model::now_ms(),
+            to: to.clone(),
+        }),
+    );
+    Ok(to)
 }
 
 /// Step `id` of `pr` is finished by its team: it goes to the next team of the project's
 /// route (to do again, for that team, without the AI and model chosen for this one), or,
 /// after the last, waits for the merge. A step of no team, of a team out of the route, or
 /// waiting for the merge (the manager merged it) is simply done. None: no such step.
+///
+/// A step the Security team sent back (`send_back`): finished by the team it went back to,
+/// the veto is dealt with (lifted); until then it can't be merged (`Handoff::SentBack`).
 pub fn finish(pr: &mut Project, id: &str, teams: &[Team]) -> Option<Handoff> {
+    let s = pr.steps.iter().find(|s| s.id == id)?;
+    if let Some(b) = &s.sent_back
+        && s.status != StepStatus::Done
+    {
+        if s.team_id.as_deref() == Some(MERGE) {
+            return Some(Handoff::SentBack);
+        }
+        if s.team_id.as_deref() == Some(b.to.as_str()) {
+            pr.set_step_sent_back(id, None);
+        }
+    }
     let s = pr.steps.iter().find(|s| s.id == id)?;
     let route = route(pr, teams);
     let at = s
@@ -355,6 +440,88 @@ pub fn finish(pr: &mut Project, id: &str, teams: &[Team]) -> Option<Handoff> {
     pr.set_step_model(id, "");
     pr.set_step_team(id, Some(&next));
     Some(handoff)
+}
+
+/// The kind of an inbox message about a step the Security team sent back.
+pub const SENT_BACK_KIND: &str = "renvoi";
+
+/// The inbox message telling the manager that step `s` of project `title` (page `page`) was
+/// sent back. Its id names the veto: told once, even received again.
+pub fn sent_back_msg(page: &str, title: &str, s: &Step, teams: &[Team]) -> Option<InboxMsg> {
+    let b = s.sent_back.as_ref()?;
+    let team = teams
+        .iter()
+        .find(|t| t.id == b.to)
+        .map_or(b.to.as_str(), |t| t.name.as_str());
+    let by = if b.by.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", b.by)
+    };
+    Some(InboxMsg {
+        id: format!("{SENT_BACK_KIND}-{}-{}", s.id, b.at),
+        at: crate::model::now_ms(),
+        kind: SENT_BACK_KIND.into(),
+        project: page.to_string(),
+        title: crate::trf!(
+            "Étape renvoyée par la Sécurité{by} dans « {title} »",
+            "Step sent back by Security{by} in « {title} »"
+        ),
+        text: crate::trf!(
+            "« {} » revient à l'équipe {team}, la fusion attend. Motif : {}",
+            "« {} » goes back to the {team} team, the merge waits. Reason: {}",
+            s.title,
+            b.reason
+        ),
+        ..Default::default()
+    })
+}
+
+/// The vetoes on the steps of `page` (step id, when): `notify_sent_back` tells those that
+/// weren't there before.
+pub fn vetoes_in(page: &Page) -> BTreeSet<(String, u64)> {
+    page.project
+        .iter()
+        .flat_map(|p| &p.steps)
+        .filter_map(|s| Some((s.id.clone(), s.sent_back.as_ref()?.at)))
+        .collect()
+}
+
+impl Workspace {
+    /// After page `id` was received: tell in the inbox the steps sent back by the Security
+    /// team that weren't in `before` (`vetoes_in` of our copy before). `removed`: the inbox
+    /// messages the person deleted. Returns how many were told.
+    pub fn notify_sent_back(
+        &mut self,
+        id: &str,
+        before: &BTreeSet<(String, u64)>,
+        removed: &HashSet<String>,
+    ) -> usize {
+        let Some(page) = self.page(id).filter(|p| !p.trashed) else {
+            return 0;
+        };
+        let title = page.display_title();
+        let found: Vec<InboxMsg> = page
+            .project
+            .iter()
+            .flat_map(|p| &p.steps)
+            .filter(|s| s.status != StepStatus::Done)
+            .filter(|s| {
+                s.sent_back
+                    .as_ref()
+                    .is_some_and(|b| !before.contains(&(s.id.clone(), b.at)))
+            })
+            .filter_map(|s| sent_back_msg(id, &title, s, &self.teams))
+            .collect();
+        let mut told = 0;
+        for msg in found {
+            if !removed.contains(&msg.id) && self.inbox.iter().all(|m| m.id != msg.id) {
+                self.push_inbox(msg);
+                told += 1;
+            }
+        }
+        told
+    }
 }
 
 /// Where a step stands on the route of `pr`, for the window: the route's team names, then
@@ -587,6 +754,86 @@ mod tests {
         // Done already: it stays done.
         assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Done));
         assert_eq!(finish(&mut pr, "nope", &teams), None);
+    }
+
+    #[test]
+    fn security_sends_a_step_back_to_development_and_the_merge_waits() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        let id = team_step(&mut pr, Some("tests"));
+        // Not at Security's stage: no veto.
+        let err = send_back(&mut pr, &id, &teams, "fuite", "codex").unwrap_err();
+        assert!(err.contains("Security"), "{err}");
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("security".into())));
+        assert!(send_back(&mut pr, &id, &teams, "  ", "codex").is_err(), "a reason");
+        pr.set_step_status(&id, StepStatus::Doing);
+        pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
+        assert_eq!(
+            send_back(&mut pr, &id, &teams, "Le jeton est écrit\ndans les journaux", "codex"),
+            Ok("dev".into())
+        );
+        let s = pr.steps[0].clone();
+        assert_eq!((s.team_id.as_deref(), s.status, s.agent), (Some("dev"), StepStatus::Todo, None));
+        let b = s.sent_back.clone().unwrap();
+        assert_eq!((b.reason.as_str(), b.by.as_str(), b.to.as_str()), ("Le jeton est écrit dans les journaux", "codex", "dev"));
+        // The developers finish it: the veto is dealt with; then Tests, Security, the merge.
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("tests".into())));
+        assert_eq!(pr.steps[0].sent_back, None);
+        finish(&mut pr, &id, &teams);
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Merge));
+        // Waiting for the merge: Security can still send it back.
+        assert_eq!(send_back(&mut pr, &id, &teams, "Encore", "Ana"), Ok("dev".into()));
+        // Put back at the merge by hand without Développement: the merge stays refused.
+        pr.set_step_team(&id, Some(MERGE));
+        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::SentBack));
+        assert!(pr.steps[0].awaiting_merge() && pr.steps[0].sent_back.is_some());
+        // Read back from a file, and from one without a veto.
+        let json = serde_json::to_string(&pr).unwrap();
+        assert!(json.contains(r#""sent_back":{"reason":"Encore""#), "{json}");
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.steps[0].sent_back, pr.steps[0].sent_back);
+        let old: Project = serde_json::from_str(r#"{"steps":[{"id":"a","title":"A","sent_back":7}]}"#).unwrap();
+        assert_eq!(old.steps[0].sent_back, None);
+    }
+
+    #[test]
+    fn a_route_without_development_sends_back_to_its_first_team() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        pr.team_route = vec!["design".into(), "security".into()];
+        let id = team_step(&mut pr, Some("security"));
+        assert_eq!(send_back(&mut pr, &id, &teams, "Revoir", "Ana"), Ok("design".into()));
+        // Done already, or of another team: no veto.
+        let other = team_step(&mut pr, Some("design"));
+        assert!(send_back(&mut pr, &other, &teams, "x", "y").is_err());
+        assert!(send_back(&mut pr, "nope", &teams, "x", "y").is_err());
+    }
+
+    #[test]
+    fn a_step_sent_back_is_told_once_in_the_inbox() {
+        let mut ws = space();
+        let page = ws.create_project("Site", "");
+        let pr = ws.page_mut(&page).unwrap().project.as_mut().unwrap();
+        let id = pr.add_step("Connexion : vérifier le jeton", "ia");
+        pr.set_step_team(&id, Some("security"));
+        let before = vetoes_in(ws.page(&page).unwrap());
+        let teams = ws.teams.clone();
+        let pr = ws.page_mut(&page).unwrap().project.as_mut().unwrap();
+        send_back(pr, &id, &teams, "Le jeton fuit", "Claude Code").unwrap();
+        let removed = HashSet::new();
+        assert_eq!(ws.notify_sent_back(&page, &before, &removed), 1);
+        let m = ws.inbox.last().unwrap().clone();
+        assert_eq!(m.kind, SENT_BACK_KIND);
+        assert!(m.title.contains("Claude Code") && m.title.contains("Site"), "{}", m.title);
+        assert!(m.text.contains("Le jeton fuit") && m.text.contains("Développement"), "{}", m.text);
+        // Received again: not told twice; deleted by the person: not again.
+        assert_eq!(ws.notify_sent_back(&page, &before, &removed), 0);
+        let gone: HashSet<String> = [m.id.clone()].into();
+        ws.inbox.clear();
+        assert_eq!(ws.notify_sent_back(&page, &before, &gone), 0);
+        // Known before: nothing to tell.
+        let now = vetoes_in(ws.page(&page).unwrap());
+        assert_eq!(ws.notify_sent_back(&page, &now, &removed), 0);
     }
 
     #[test]

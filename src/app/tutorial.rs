@@ -75,9 +75,91 @@ impl Tour {
 /// Frames a stop's area gets to appear after its screen opens, before the stop is skipped.
 const ARRIVAL_PASSES: u64 = 6;
 
-/// The guided tour: one walk through the app, from a project to the dashboard, the inbox
-/// and the subscriptions, each stop on its own screen.
-pub(super) fn tour_stops() -> Vec<Stop> {
+/// The guided tour of the interface in use: the new one walks the morning board
+/// (`new_tour_stops`), the old one its project, dashboard and inbox (`old_tour_stops`).
+pub(super) fn tour_stops(new_ui: bool) -> Vec<Stop> {
+    if new_ui {
+        new_tour_stops()
+    } else {
+        old_tour_stops()
+    }
+}
+
+/// The new interface's tour, seven stops on the morning board (`morning.rs`): « À traiter »,
+/// the task flow, the team columns, the subscriptions, then the left column, its
+/// « Discussion » entry and the AI bubble.
+pub(super) fn new_tour_stops() -> Vec<Stop> {
+    let home = Place::View(View::Home);
+    vec![
+        Stop {
+            target: "morning:todo",
+            place: home,
+            title: crate::tr!("À traiter", "To deal with"),
+            text: crate::tr!(
+                "Ce qui attend votre décision : les questions des IA, les plans à valider et les échecs, chacun avec son bouton. Répondez ici : une session en pause reprend.",
+                "What waits for your decision: the AIs' questions, the plans to validate and the failures, each with its button. Answer here: a paused session goes on."
+            ),
+        },
+        Stop {
+            target: "morning:flow",
+            place: home,
+            title: crate::tr!("Flux des tâches", "Task flow"),
+            text: crate::tr!(
+                "Les tâches ouvertes de tous les projets, comptées chez chaque équipe de leur parcours, jusqu'à la fusion.",
+                "The open tasks of every project, counted at each team along their way, up to the merge."
+            ),
+        },
+        Stop {
+            target: "morning:teams",
+            place: home,
+            title: crate::tr!("Les équipes", "The teams"),
+            text: crate::tr!(
+                "Une colonne par équipe : qui y travaille, personnes et IA, ses tâches en cours, bloquées et finies, ses skills. Choisissez une équipe dans le volet de gauche pour ne garder que sa colonne.",
+                "One column per team: who works in it, people and AIs, its tasks in progress, blocked and finished, its skills. Pick a team in the left column to keep its column alone."
+            ),
+        },
+        Stop {
+            target: "morning:usage",
+            place: home,
+            title: crate::tr!("Vos abonnements", "Your subscriptions"),
+            text: crate::tr!(
+                "Ce que vos IA ont consommé de chaque abonnement cette semaine, d'un coup d'œil. Le détail et la part gardée pour vous sont dans l'écran Sessions IA.",
+                "What your AIs used of each subscription this week, at a glance. The details and the share kept for you are on the AI sessions screen."
+            ),
+        },
+        Stop {
+            target: "nav:column",
+            place: home,
+            title: crate::tr!("Le volet de gauche", "The left column"),
+            text: crate::tr!(
+                "Tous les écrans, du tableau de bord aux skills, sous la recherche. Dessous, vos équipes ; tout en bas, la discussion et les réglages.",
+                "Every screen, from the dashboard to the skills, under the search. Below them, your teams; at the very bottom, the discussion and the settings."
+            ),
+        },
+        Stop {
+            target: "nav:discussion",
+            place: home,
+            title: crate::tr!("Discussion", "Discussion"),
+            text: crate::tr!(
+                "La discussion du projet ouvert, avec vos IA, dans un volet à droite. Elle s'ouvre et se ferme ici, depuis n'importe quel écran.",
+                "The open project's discussion, with your AIs, in a panel on the right. It opens and closes here, from any screen."
+            ),
+        },
+        Stop {
+            target: "bubble:ai",
+            place: home,
+            title: crate::tr!("La bulle IA", "The AI bubble"),
+            text: crate::tr!(
+                "Une question rapide à une IA sur l'écran affiché. La réponse reste pour vous ; un bouton la partage dans la discussion du projet.",
+                "A quick question to an AI about the screen shown. The answer stays yours; a button shares it in the project's discussion."
+            ),
+        },
+    ]
+}
+
+/// The old interface's tour: one walk through the app, from a project to the dashboard, the
+/// inbox and the subscriptions, each stop on its own screen.
+pub(super) fn old_tour_stops() -> Vec<Stop> {
     vec![
         Stop {
             target: "side:projects",
@@ -227,9 +309,9 @@ pub fn bubble_pos(target: egui::Rect, size: egui::Vec2, screen: egui::Rect) -> e
 }
 
 impl NotesApp {
-    /// Begin the guided tour, from the tutorial's example project.
+    /// Begin the guided tour of the interface in use.
     pub(super) fn start_tour(&mut self) {
-        self.tour = Some(Tour::new(tour_stops()));
+        self.tour = Some(Tour::new(tour_stops(self.ws.settings.new_ui)));
     }
 
     /// Open the screen of the tour's current stop.
@@ -242,7 +324,13 @@ impl NotesApp {
                 }
                 self.view = View::Page;
             }
-            Place::View(v) => self.view = v,
+            Place::View(v) => {
+                // The morning board shows every team's column, not one team's alone.
+                if v == View::Home {
+                    self.dashboard_team = None;
+                }
+                self.view = v;
+            }
         }
     }
 
@@ -291,6 +379,14 @@ impl NotesApp {
             return;
         };
         let t = tone(ctx.global_style().visuals.dark_mode);
+        // The new interface: a violet outline and its own card colours (mock-up « Visite guidée »).
+        let new_ui = self.ws.settings.new_ui;
+        let (outline, card, border) = if new_ui {
+            use super::style::palette;
+            (palette::ACCENT, palette::CARD, palette::BORDER)
+        } else {
+            (t.accent_text, t.card, t.border)
+        };
         let screen = ctx.content_rect();
         let hole = target.expand(6.0);
         // The dimming: four bands around the presented area, which also catch the clicks.
@@ -319,7 +415,7 @@ impl NotesApp {
                 ui.painter().rect_stroke(
                     hole,
                     8.0,
-                    egui::Stroke::new(2.0, t.accent_text),
+                    egui::Stroke::new(2.0, outline),
                     egui::StrokeKind::Outside,
                 );
             });
@@ -332,8 +428,8 @@ impl NotesApp {
             .fixed_pos(pos)
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(t.card)
-                    .stroke(egui::Stroke::new(1.0, t.border))
+                    .fill(card)
+                    .stroke(egui::Stroke::new(1.0, border))
                     .corner_radius(12.0)
                     .inner_margin(egui::Margin::symmetric(16, 14))
                     .show(ui, |ui| {
@@ -351,9 +447,18 @@ impl NotesApp {
                                 } else {
                                     crate::tr!("Suivant", "Next")
                                 };
-                                go_next = super::style::primary(ui, label).clicked();
-                                if !first {
-                                    go_prev = super::style::secondary(ui, crate::tr!("Précédent", "Back")).clicked();
+                                let back = crate::tr!("Précédent", "Back");
+                                if new_ui {
+                                    use super::parts::kit;
+                                    go_next = kit::button(ui, label, true).clicked();
+                                    if !first {
+                                        go_prev = kit::button(ui, back, false).clicked();
+                                    }
+                                } else {
+                                    go_next = super::style::primary(ui, label).clicked();
+                                    if !first {
+                                        go_prev = super::style::secondary(ui, back).clicked();
+                                    }
                                 }
                                 if !last {
                                     stop_tour = super::style::quiet(ui, crate::tr!("Passer", "Skip")).clicked();
@@ -377,7 +482,7 @@ mod tests {
     use super::*;
 
     fn three() -> Tour {
-        Tour::new(tour_stops().into_iter().take(3).collect())
+        Tour::new(tour_stops(false).into_iter().take(3).collect())
     }
 
     #[test]
@@ -397,7 +502,7 @@ mod tests {
     /// screen's stops come together (the tour doesn't go back and forth between screens).
     #[test]
     fn the_tour_walks_each_screen_once() {
-        let s = tour_stops();
+        let s = tour_stops(false);
         let mut names: Vec<_> = s.iter().map(|s| s.target).collect();
         names.sort();
         names.dedup();
@@ -412,10 +517,31 @@ mod tests {
         }
     }
 
+    /// The new interface's tour: seven stops on the morning board, in the mock-up's order.
+    #[test]
+    fn the_new_tour_walks_the_morning_board() {
+        let s = tour_stops(true);
+        let names: Vec<_> = s.iter().map(|s| s.target).collect();
+        assert_eq!(
+            names,
+            [
+                "morning:todo",
+                "morning:flow",
+                "morning:teams",
+                "morning:usage",
+                "nav:column",
+                "nav:discussion",
+                "bubble:ai",
+            ]
+        );
+        assert!(s.iter().all(|st| st.place == Place::View(View::Home)));
+        assert_eq!(Tour::new(s).counter(), "1/7");
+    }
+
     /// The marks the tour points at in a project's cards each show their tab.
     #[test]
     fn the_cards_the_tour_presents_are_on_the_overview() {
-        for st in tour_stops().iter().filter(|s| s.target.starts_with("card:")) {
+        for st in tour_stops(false).iter().filter(|s| s.target.starts_with("card:")) {
             let tab = if st.target == "card:steps" {
                 super::super::projects::ProjectTab::Steps
             } else {

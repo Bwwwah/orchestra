@@ -293,6 +293,7 @@ fn bubble_button(
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(spot.size(), egui::Sense::click());
+            super::tutorial::mark(ui, "bubble:ai", rect);
             let (p, c, r) = (ui.painter(), rect.center(), SIZE / 2.0);
             p.circle_filled(c + egui::vec2(0.0, 4.0), r, Color32::from_black_alpha(120));
             p.circle_filled(c, r, palette::ACCENT);

@@ -957,6 +957,16 @@ impl NotesApp {
         out
     }
 
+    /// The subscriptions' rows of « Réserve des abonnements », for another screen (the
+    /// morning's dashboard); gives how many were drawn.
+    pub(in crate::app) fn subscription_rows(&self, ui: &mut egui::Ui, now: u64) -> usize {
+        let subs = self.subscriptions();
+        for s in &subs {
+            subscription_row(ui, s, now);
+        }
+        subs.len()
+    }
+
     /// The « Sessions IA » screen of the new interface.
     pub(super) fn sessions_board(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         // The new interface is dark only, whatever the theme.

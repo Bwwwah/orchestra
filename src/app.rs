@@ -236,6 +236,8 @@ pub struct NotesApp {
     docs_checked: Option<Instant>,
     /// "Regard extérieur" asked to an AI, per project page, while it runs.
     reviews: HashMap<String, projects::ReviewJob>,
+    /// The summary of the day before being written for « Tableau du matin ».
+    morning_digest: morning::DigestJob,
     ai: ai_fill::AiJobs,
     /// Discussion messages already sent to the others (real time).
     chat_sent: HashSet<String>,
@@ -407,6 +409,7 @@ impl NotesApp {
             versions: Default::default(),
             docs_checked: None,
             reviews: HashMap::new(),
+            morning_digest: Default::default(),
             ai: ai_fill::AiJobs::default(),
             chat_sent: HashSet::new(),
             teams_sent: None,
@@ -2439,6 +2442,8 @@ impl eframe::App for NotesApp {
                 // The new interface's Wiki: its tree beside the page.
                 View::Page if self.wiki_shown() => self.wiki_screen(ui, &mut actions),
                 View::Page => self.page_view(ui, &mut actions),
+                // The new home paints its background under its own ScrollArea.
+                View::Home if self.ws.settings.new_ui => self.morning_screen(ui, &mut actions),
                 View::Home => {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -3316,6 +3321,7 @@ mod lan_ui;
 mod live_ui;
 mod members_ui;
 mod messaging_ui;
+mod morning;
 mod my_tasks;
 mod nav_column;
 mod notices;

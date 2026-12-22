@@ -128,6 +128,7 @@ pub(in crate::app) fn kind_look(kind: &str) -> (Color32, &'static str) {
         "erreur" => (palette::SENT_BACK, crate::tr!("Erreur", "Error")),
         crate::mentions::KIND => (palette::BLOCKED, "Mention"),
         crate::assignments::KIND => (palette::TEAM_DEV, crate::tr!("Tâche", "Task")),
+        crate::teams::SENT_BACK_KIND => (palette::SENT_BACK, crate::tr!("Renvoi", "Sent back")),
         _ => (palette::TEXT_FAINT, crate::tr!("Info", "Info")),
     }
 }

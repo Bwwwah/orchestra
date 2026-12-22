@@ -562,6 +562,7 @@ impl NotesApp {
                     .unwrap_or_default(),
                 ours.map(|p| crate::assignments::in_page(p, &my_id))
                     .unwrap_or_default(),
+                ours.map(crate::teams::vetoes_in).unwrap_or_default(),
             ));
             match self.ws.pages.iter_mut().find(|p| p.id == incoming.id) {
                 Some(ours) => {
@@ -591,13 +592,15 @@ impl NotesApp {
             }
         }
         // Once all are in: a new page's project may have come after it.
-        for (id, mentioned, mine) in received {
+        for (id, mentioned, mine, vetoes) in received {
             if let Some(me) = &me {
                 self.ws
                     .notify_page_mentions(&id, &mentioned, me, &self.inbox_removed);
             }
             self.ws
                 .notify_assigned_steps(&id, &mine, &my_id, &self.inbox_removed);
+            // A step the Security team sent back on another computer: told to the manager.
+            self.ws.notify_sent_back(&id, &vetoes, &self.inbox_removed);
         }
         if let Some(c) = &self.current
             && self.ws.page(c).is_none()
