@@ -22,7 +22,7 @@ const HEAD_ONE_ROW_W: f32 = 760.0;
 const DOCK_SHARE: f32 = 0.6;
 const DOCK_MIN_H: f32 = 180.0;
 /// The conversation's least height.
-const TALK_MIN_H: f32 = 160.0;
+const TALK_MIN_H: f32 = 172.0;
 /// The end of the session file read for the conversation and the plan.
 const TAIL: u64 = 2 << 20;
 /// The conversation's lines kept.
@@ -288,6 +288,7 @@ fn conversation(
             egui::TextEdit::singleline(draft)
                 .hint_text(hint)
                 .desired_width(field_w)
+                .align(egui::Align2::LEFT_CENTER)
                 .min_size(egui::vec2(0.0, kit::BUTTON_H)),
         );
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

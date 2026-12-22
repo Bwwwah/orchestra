@@ -138,6 +138,9 @@ pub mod palette {
     pub const BORDER: Color32 = Color32::from_rgb(0x26, 0x27, 0x2D);
     /// Raised over a card: a person's chip, the chosen part of a segmented group.
     pub const RAISED: Color32 = Color32::from_rgb(0x2A, 0x2B, 0x31);
+    /// A button that isn't the main action, and its border.
+    pub const BUTTON: Color32 = Color32::from_rgb(0x1E, 0x1F, 0x24);
+    pub const BUTTON_BORDER: Color32 = Color32::from_rgb(0x2E, 0x2F, 0x36);
 
     /// Titles and body text.
     pub const TEXT: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xEF);
@@ -148,6 +151,8 @@ pub mod palette {
 
     /// The accent: main action, selection, counters, AI content.
     pub const ACCENT: Color32 = Color32::from_rgb(0x8B, 0x7C, 0xF6);
+    /// The words of the main button, on the accent.
+    pub const ON_ACCENT: Color32 = Color32::from_rgb(0x0F, 0x10, 0x12);
     /// The accent as text or an icon on a dark fill.
     pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0xB4, 0xA9, 0xFF);
     /// Behind what an AI says or asks, full width: a question waiting, a recommendation.
@@ -295,6 +300,9 @@ mod palette_tests {
             (CARD_HOVER, "#1A1B20"),
             (BORDER, "#26272D"),
             (RAISED, "#2A2B31"),
+            (BUTTON, "#1E1F24"),
+            (BUTTON_BORDER, "#2E2F36"),
+            (ON_ACCENT, "#0F1012"),
             (TEXT, "#ECECEF"),
             (TEXT_SECOND, "#A1A1AA"),
             (TEXT_FAINT, "#8A8A93"),

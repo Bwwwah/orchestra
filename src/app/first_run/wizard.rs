@@ -964,7 +964,8 @@ mod tests {
     #[test]
     fn the_five_stages_follow_each_other() {
         let mut h = harness([1000.0, 800.0], states());
-        h.run_steps(3);
+        // The window finds its place in its first frames: a click before that would miss.
+        h.run_steps(8);
         h.get_by_label(crate::tr!("Branchez vos IA", "Plug in your AIs"));
         h.get_by_label(crate::tr!("Étape 1 sur 5", "Step 1 of 5"));
         assert!(h.query_by_label(crate::tr!("Précédent", "Back")).is_none());

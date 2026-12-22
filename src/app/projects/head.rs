@@ -262,7 +262,7 @@ pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
                 2 => launch_button(ui, &launch, crate::app::style::Kind::Primary, true, asks),
                 3 => {
                     let name = crate::tr!("Actions du projet", "Project actions");
-                    let r = icons::button(ui, icons::Icon::More, 32.0, t.text, t.hover, name);
+                    let r = icons::button(ui, icons::Icon::More, crate::app::parts::kit::BUTTON_H, t.text, t.hover, name);
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
                     more = Some(r.clone());
                     Some(r)
