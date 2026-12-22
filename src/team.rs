@@ -1112,6 +1112,29 @@ impl Db {
         Some(taken)
     }
 
+    /// The space's debates (debate.rs). One this version can't read is left out.
+    pub fn debates(&self) -> Vec<crate::debate::Debate> {
+        let text = self.meta("debates").unwrap_or_default();
+        crate::lenient::vec(&mut serde_json::Deserializer::from_str(&text)).unwrap_or_default()
+    }
+
+    /// A member's debates joined into the space's: those that changed, to pass on, and those
+    /// the member doesn't have as they are now, to send back.
+    pub fn absorb_debates(&self, list: Vec<crate::debate::Debate>) -> crate::debate::share::Taken {
+        let mut ours = self.debates();
+        let taken = crate::debate::share::take(&mut ours, list);
+        if !taken.news.is_empty() {
+            let kept = serde_json::to_string(&ours)
+                .map_err(|e| e.to_string())
+                .and_then(|t| self.set_meta("debates", &t).map_err(|e| e.to_string()));
+            if let Err(e) = kept {
+                eprintln!("orchestra: débats non enregistrés : {e}");
+                return Default::default();
+            }
+        }
+        taken
+    }
+
     /// New discussion messages (never edited): those not stored yet.
     pub fn absorb_chat(&self, msgs: Vec<ChatMsg>) -> Vec<ChatMsg> {
         msgs.into_iter()
@@ -1222,6 +1245,14 @@ fn signed_by(mut msgs: Vec<ChatMsg>, key: &str) -> Vec<ChatMsg> {
         }
     }
     msgs
+}
+
+/// The messages that carry `debates`.
+fn debates_json(debates: Vec<crate::debate::Debate>) -> Vec<String> {
+    crate::debate::share::batches(debates)
+        .into_iter()
+        .map(|debates| json(&LiveMsg::Debates { debates }))
+        .collect()
 }
 
 /// Queue `texts` for every connection but `from`, in order.
@@ -1559,6 +1590,9 @@ fn serve_one(id: u64, stream: Replay, db: &Arc<Mutex<Db>>, conns: &Conns) -> Res
         if let Some(doc) = d.discussion() {
             let _ = tx.send(json(&LiveMsg::Discussion { doc }));
         }
+        for text in debates_json(d.debates()) {
+            let _ = tx.send(text);
+        }
         let _ = tx.send(json(&Greeting::Seq {
             n: d.seq(),
             ack: false,
@@ -1634,6 +1668,17 @@ fn serve_one(id: u64, stream: Replay, db: &Arc<Mutex<Db>>, conns: &Conns) -> Res
                             let _ = tx.send(news.clone());
                         }
                         pass_on(conns, id, &[news]);
+                    }
+                }
+                // Not acknowledged either; back to its sender too what it doesn't have.
+                LiveMsg::Debates { debates } => {
+                    let Ok(d) = db.lock() else { return };
+                    if role != Role::Reader {
+                        let t = d.absorb_debates(debates);
+                        for text in debates_json(t.back) {
+                            let _ = tx.send(text);
+                        }
+                        pass_on(conns, id, &debates_json(t.news));
                     }
                 }
                 // Only an administrator (checked again: the role may have changed since).
@@ -2649,6 +2694,84 @@ mod tests {
         let people: Vec<&str> = c.discussion.iter().map(|m| m.person.as_str()).collect();
         assert_eq!(c.discussion.len(), 2);
         assert_eq!(people.iter().filter(|p| **p == "ana").count(), 1, "{people:?}");
+    }
+
+    /// Through a real server: a member's debate reaches the others, now and when they come
+    /// later; what a reader sends goes nowhere.
+    #[test]
+    fn a_debate_reaches_the_other_members_and_a_reader_sends_none() {
+        use crate::debate::{Debate, Side};
+        type Client = WebSocket<TcpStream>;
+        let dir = std::env::temp_dir().join(format!("orchestra-debats-{}", crate::model::new_id()));
+        let server = start(&dir, 0).unwrap();
+        let port = server.port();
+        let enter = |seed: u8, role: Role| -> Client {
+            let k = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+            let invite = server.with_db(|d| d.invite(role)).unwrap();
+            let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let url = format!("ws://127.0.0.1:{port}/");
+            let (mut ws, _) = tungstenite::client(url, tcp).unwrap();
+            let Greeting::Challenge { space, nonce } = read_json(&mut ws).unwrap() else {
+                panic!("no challenge");
+            };
+            send_json(&mut ws, &auth(&k, &space, &nonce, &invite)).unwrap();
+            let hello: Greeting = read_json(&mut ws).unwrap();
+            assert!(matches!(hello, Greeting::Welcome { role: r, .. } if r == role));
+            ws
+        };
+        // The next message of the connection that `pick` wants.
+        fn next<T>(ws: &mut Client, pick: impl Fn(&serde_json::Value) -> Option<T>) -> T {
+            loop {
+                if let Some(t) = pick(&read_json(ws).unwrap()) {
+                    return t;
+                }
+            }
+        }
+        let debates = |v: &serde_json::Value| match serde_json::from_value(v.clone()) {
+            Ok(LiveMsg::Debates { debates }) => Some(debates),
+            _ => None,
+        };
+        // Sent after the space's content: from there on the connection is told the news.
+        let settled = |v: &serde_json::Value| {
+            matches!(serde_json::from_value(v.clone()), Ok(Greeting::Seq { .. })).then_some(())
+        };
+        let (mut ana, mut bob) = (enter(1, Role::Admin), enter(2, Role::Member));
+        let mut reader = enter(3, Role::Reader);
+        for ws in [&mut ana, &mut bob, &mut reader] {
+            next(ws, settled);
+        }
+        let say = |ws: &mut Client, d: &Debate| {
+            let debates = vec![d.clone()];
+            send_json(ws, &LiveMsg::Debates { debates }).unwrap();
+        };
+        // The reader first: were it taken, it would come before Ana's.
+        say(&mut reader, &Debate::new("Du lecteur", ""));
+        // Its next message is answered once the first was read.
+        let nothing = LiveMsg::Chat { msgs: vec![] };
+        send_json(&mut reader, &nothing).unwrap();
+        next(&mut reader, settled);
+        let mut d = Debate::new("Un thème clair ?", "");
+        say(&mut ana, &d);
+        assert_eq!(next(&mut bob, debates), [d.clone()]);
+        assert_eq!(next(&mut reader, debates), [d.clone()]);
+        // Bob goes on with it, and Ana is told.
+        d.argue(Side::First, "Oui", "codex").unwrap();
+        say(&mut bob, &d);
+        assert_eq!(next(&mut ana, debates), [d.clone()]);
+        // Ana sends an older copy: she gets back what she lacks.
+        let old = Debate {
+            arguments: vec![],
+            ..d.clone()
+        };
+        say(&mut ana, &old);
+        assert_eq!(next(&mut ana, debates), [d.clone()]);
+        // Someone new gets them all on arriving.
+        let mut chloe = enter(4, Role::Member);
+        assert_eq!(next(&mut chloe, debates), [d.clone()]);
+        assert_eq!(server.with_db(|s| s.debates()), [d]);
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

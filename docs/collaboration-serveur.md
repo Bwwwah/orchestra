@@ -141,6 +141,9 @@ accès au code). La documentation d'hébergement doit le dire.
   * [x] Discussion d'équipe par canal (`src/discussion.rs`) : un document Loro, envoyé entier à
     la connexion puis seulement ce qui est nouveau. Le serveur retire l'identifiant d'un autre
     membre sur un message reçu, et remet un message existant qui a été changé ou supprimé.
+  * [x] Débats (`src/debate/share.rs`) : tous envoyés à la connexion, puis ceux qui ont changé.
+    Le serveur les joint aux siens, passe aux autres ce qui a changé et rend à l'expéditeur ce
+    qui lui manque. Les textes reçus sont bornés ; ce qu'envoie un lecteur est ignoré.
   * [x] Vérifié avec le vrai programme : un serveur, deux personnes ; la page d'Ana arrive chez
     Bob, le bloc de Bob arrive chez Ana en direct.
   * [x] `wss://` : TLS dans l'appli (rustls, autorités de la liste Mozilla, plus celle d'une

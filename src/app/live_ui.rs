@@ -178,6 +178,8 @@ impl NotesApp {
         self.send_teams(true);
         self.discussion_sent = None;
         self.send_discussion();
+        self.debates_sent.clear();
+        self.send_debates();
         self.live_presence = None;
         self.team_marks.clear();
         self.team_mark();
@@ -228,6 +230,21 @@ impl NotesApp {
             l.send(&LiveMsg::Discussion { doc });
         }
         self.discussion_sent = Some(doc.clone());
+    }
+
+    /// A team space: its debates that its server doesn't have as they are here (not for a
+    /// reader, whose changes stay on this computer). Not acknowledged, so no `team_mark`.
+    fn send_debates(&mut self) {
+        let Some(l) = &self.live else { return };
+        if !self.ws.whole_shared
+            || self.ws.debates.is_empty()
+            || crate::space::current().role == "reader"
+        {
+            return;
+        }
+        for debates in self.debates_sent.news(&self.ws.debates) {
+            l.send(&LiveMsg::Debates { debates });
+        }
     }
 
     /// Once per frame: merge what arrived, send what changed, keep presence fresh.
@@ -376,6 +393,12 @@ impl NotesApp {
                         }
                     }
                 }
+                // The space's debates, joined with ours (debate/share.rs).
+                LiveMsg::Debates { debates } => {
+                    if self.ws.whole_shared && self.debates_sent.receive(&mut self.ws, debates) {
+                        self.dirty_since.get_or_insert_with(Instant::now);
+                    }
+                }
                 LiveMsg::Chat { msgs } => {
                     // Not echoed back; only those of projects shared here come in.
                     self.chat_sent.extend(msgs.iter().map(|m| m.id.clone()));
@@ -452,6 +475,7 @@ impl NotesApp {
         }
         self.send_teams(false);
         self.send_discussion();
+        self.send_debates();
         let deleted_now = self.ws.deleted.len();
         if !changed.is_empty() || deleted_now != self.live_deleted_sent {
             if let Some(l) = &self.live {
