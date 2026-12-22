@@ -1416,8 +1416,9 @@ mod tests {
             Tokens {
                 billed: 35,
                 cached: 1000,
-                // Opus ($4 in, $20 out per million): 10 in, 20 out, 5 written, 1000 read.
-                cost_micro: 865
+                // Opus 5.5 ($4 in, $20 out per million): 10 in, 20 out, 5 written, 1000 read at
+                // 5 % of the input price.
+                cost_micro: 665
             }
         );
         assert_eq!(s.model, "claude-opus-5-5");
