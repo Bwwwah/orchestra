@@ -22,8 +22,9 @@ const MESSAGES: &str = "messages";
 /// The channel of the whole space; the others are the teams', by their id.
 pub const GENERAL: &str = "general";
 
-/// A card about a step of a project (`MsgCard::kind`). « debate » is kept for the debates.
+/// What a card is about (`MsgCard::kind`): a step of a project, a debate of the space.
 pub const CARD_STEP: &str = "step";
+pub const CARD_DEBATE: &str = "debate";
 
 /// One message of the team discussion.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
@@ -493,7 +494,9 @@ mod tests {
         let new = news(a.discussion_crdt.as_deref().unwrap(), Some(&sent)).unwrap();
         assert!(new.len() * 4 < sent.len(), "{} / {}", new.len(), sent.len());
         assert!(absorb(&mut b, &new));
-        assert_eq!(b.discussion, a.discussion);
+        // Read from A's document: messages of the same millisecond are in the order of their ids.
+        let all = messages_of(&load(a.discussion_crdt.as_deref()));
+        assert_eq!((all.len(), &b.discussion), (51, &all));
         assert!(!absorb(&mut b, "pas du base64 !"));
     }
 

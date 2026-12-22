@@ -24,7 +24,8 @@ vient d'écrire par MCP, une synchronisation est passée).
 - La **boîte de réception** (`Workspace::inbox`) et les **sessions autonomes**
   (`Workspace::runs`) vivent aussi dans l'espace de travail.
 - `debate.rs` : les débats sur une proposition (`Workspace::debates`) : deux rôles opposés, leurs
-  arguments tour par tour, la synthèse, la décision, et la fusion de deux copies
+  arguments tour par tour, la synthèse, la décision, et la fusion de deux copies ; `debate/ask.rs` :
+  ce qui est demandé aux IA d'un débat et la lecture de la synthèse
 - `store.rs` : emplacement des données (`$ORCHESTRA_DIR`), chargement, enregistrement
   atomique, export / import Markdown.
 - `data_folder.rs` : le dossier des données choisi dans les réglages, appliqué au lancement
@@ -50,6 +51,7 @@ découpé par zone :
 | `app/search.rs`, `app/slash.rs`, `app/database.rs`, `app/rich.rs` | recherche, menu `/`, bases, texte riche |
 | `app/live_ui.rs`, `app/side.rs` | travail en direct, panneau latéral d'une page (discussion du projet, conversation IA) |
 | `app/team_talk.rs` | le volet « Discussion » de la nouvelle interface, sur tous les écrans : canaux de l'espace, cartes d'étape, mention d'une IA (demande en lecture seule, réponse publiée dans le canal), `/tâche` |
+| `app/debate_ui.rs` | l'écran « Débats » de la nouvelle interface : la liste, puis un débat en deux colonnes (une par rôle), sa synthèse et ce que la personne en fait |
 | `app/side_chat.rs`, `sync/talk.rs` | la conversation d'un projet sans code avec une IA : l'historique sur cet ordinateur et la demande envoyée |
 | `app/icons.rs` | les icônes, dessinées en traits (pas de police d'icônes) |
 

@@ -16,7 +16,7 @@ use super::settings::fold;
 use super::settings::teams::{space_people, team_color};
 use super::style::{palette, typo};
 use super::*;
-use crate::discussion::{self, CARD_STEP, GENERAL, MsgCard, TeamMsg};
+use crate::discussion::{self, CARD_DEBATE, CARD_STEP, GENERAL, MsgCard, TeamMsg};
 use crate::mentions::Me;
 use crate::project::{Step, StepStatus};
 use crate::sessions::Tool;
@@ -43,6 +43,9 @@ const CONTEXT_CHARS: usize = 400;
 const TOOLS: &str = "mcp__orchestra__search_pages,mcp__orchestra__read_page,mcp__orchestra__list_projects,mcp__orchestra__get_project_state";
 const FILE_TOOLS: &str = "Read,Glob,Grep";
 const MAX_TURNS: u32 = 20;
+
+/// What an AI asked in the background answers, or why it didn't, once done.
+pub(super) type Answer = Arc<Mutex<Option<Result<String, String>>>>;
 
 /// The panel's state.
 #[derive(Default)]
@@ -73,7 +76,7 @@ struct Asked {
     ai: Ai,
     /// The message, to ask again.
     text: String,
-    slot: Arc<Mutex<Option<Result<String, String>>>>,
+    slot: Answer,
     /// Why there was no answer.
     failed: Option<String>,
 }
@@ -101,6 +104,7 @@ pub(super) enum Act {
         project: String,
         step: String,
     },
+    OpenDebate(String),
     /// Ask again the request at this place of `TeamTalk::asked`.
     Retry(usize),
 }
@@ -414,9 +418,54 @@ fn prompt(
     p
 }
 
+/// The folder of `project` that an AI asked here may read; None without one.
+pub(super) fn readable_folder(ws: &Workspace, project: Option<&str>) -> Option<String> {
+    let pr = ws.page(project?)?.project.as_ref()?;
+    let folder = pr.folder.trim();
+    (!folder.is_empty() && crate::project::normalize_folder(folder).is_dir())
+        .then(|| folder.to_string())
+}
+
+/// Asks `tool` in the background, read-only: where it runs and what it may use depend on
+/// `folder` (see `readable_folder`).
+pub(super) fn ask_reading(
+    ctx: &egui::Context,
+    tool: Tool,
+    prompt: String,
+    folder: Option<String>,
+) -> Answer {
+    let tools = match folder {
+        Some(_) => format!("{FILE_TOOLS},{TOOLS}"),
+        None => TOOLS.to_string(),
+    };
+    let folder = folder.unwrap_or_else(|| {
+        dirs::home_dir()
+            .map(|h| h.display().to_string())
+            .unwrap_or_default()
+    });
+    let slot = Answer::default();
+    let (out, ctx) = (slot.clone(), ctx.clone());
+    std::thread::spawn(move || {
+        let full = crate::sync::Weight::Full;
+        let r = crate::sync::ask_only(&folder, prompt, &tools, MAX_TURNS, tool, full);
+        *out.lock_or_recover() = Some(r);
+        ctx.request_repaint();
+    });
+    slot
+}
+
+/// Why an AI didn't answer, in words for the person.
+pub(super) fn why_not(e: String) -> String {
+    if e == crate::sync::AUTH_ERROR {
+        crate::sync::auth_error_text().to_string()
+    } else {
+        e
+    }
+}
+
 /// The AIs among `plugged` that can be handed a request: those that answer a question on
 /// their own, and that the space allows.
-fn askable(plugged: &[Ai], allowed: impl Fn(&str) -> bool) -> Vec<Ai> {
+pub(super) fn askable(plugged: &[Ai], allowed: impl Fn(&str) -> bool) -> Vec<Ai> {
     plugged
         .iter()
         .copied()
@@ -444,7 +493,7 @@ fn step_state(s: &Step) -> (&'static str, Color32) {
     }
 }
 
-fn ai_color(key: &str) -> Color32 {
+pub(super) fn ai_color(key: &str) -> Color32 {
     Ai::ALL
         .into_iter()
         .find(|a| a.key() == key)
@@ -523,13 +572,20 @@ fn pill(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// The card of what a message is about. True when it is clicked to open it.
-fn msg_card(ui: &mut egui::Ui, c: &MsgCard, ws: &Workspace) -> bool {
+/// The card of what a message is about. What opens it, when it is clicked.
+fn msg_card(ui: &mut egui::Ui, c: &MsgCard, ws: &Workspace) -> Option<Act> {
     let page = ws.page(&c.project).filter(|p| !p.trashed);
     let step = page
         .and_then(|p| p.project.as_ref())
         .and_then(|pr| pr.steps.iter().find(|s| s.id == c.id));
-    let title = step.map_or(c.title.as_str(), |s| s.title.as_str());
+    let debate = ws
+        .debates
+        .iter()
+        .find(|d| c.kind == CARD_DEBATE && d.id == c.id);
+    let title = step
+        .map(|s| s.title.as_str())
+        .or(debate.map(|d| d.subject.as_str()))
+        .unwrap_or(&c.title);
     let body = |ui: &mut egui::Ui, line: &str, dot: Color32| {
         ui.spacing_mut().item_spacing.y = 4.0;
         // Rows as high as their words, not as a button.
@@ -559,29 +615,38 @@ fn msg_card(ui: &mut egui::Ui, c: &MsgCard, ws: &Workspace) -> bool {
             );
         });
     };
+    if let Some(d) = debate {
+        let line = crate::trf!("Débat · {}", "Debate · {}", d.status.label());
+        let name = crate::trf!("Ouvrir le débat « {title} »", "Open the debate “{title}”");
+        let color = debate_ui::status_color(d.status);
+        let card = kit::card_button(ui, &name, |ui| body(ui, &line, color));
+        return card
+            .response
+            .clicked()
+            .then(|| Act::OpenDebate(d.id.clone()));
+    }
     match (step, page) {
         (Some(s), Some(p)) if c.kind == CARD_STEP => {
             let (state, color) = step_state(s);
             let line = format!("{state} · {}", p.display_title());
             let name = crate::trf!("Ouvrir la tâche « {title} »", "Open the task “{title}”");
-            kit::card_button(ui, &name, |ui| body(ui, &line, color))
-                .response
-                .clicked()
+            let card = kit::card_button(ui, &name, |ui| body(ui, &line, color));
+            card.response.clicked().then(|| Act::OpenStep {
+                project: c.project.clone(),
+                step: c.id.clone(),
+            })
         }
         _ => {
             let line = match c.kind.as_str() {
                 CARD_STEP => crate::tr!("Tâche introuvable", "Task not found"),
-                "debate" => crate::tr!(
-                    "Débat · son écran arrive bientôt",
-                    "Debate · its screen is coming soon"
-                ),
+                CARD_DEBATE => crate::tr!("Débat introuvable", "Debate not found"),
                 _ => crate::tr!(
                     "À ouvrir avec une version plus récente",
                     "To open with a newer version"
                 ),
             };
             kit::card(ui, |ui| body(ui, line, palette::TEXT_FAINT));
-            false
+            None
         }
     }
 }
@@ -661,12 +726,7 @@ fn message(ui: &mut egui::Ui, m: &TeamMsg, grouped: bool, d: &Data) -> Option<Ac
             super::rich::markdown(ui, &m.text, 13.0, &tone(true));
             if let Some(c) = &m.card {
                 ui.add_space(3.0);
-                if msg_card(ui, c, d.ws) {
-                    act = Some(Act::OpenStep {
-                        project: c.project.clone(),
-                        step: c.id.clone(),
-                    });
-                }
+                act = msg_card(ui, c, d.ws);
             }
         });
     });
@@ -674,7 +734,7 @@ fn message(ui: &mut egui::Ui, m: &TeamMsg, grouped: bool, d: &Data) -> Option<Ac
 }
 
 /// A small text button.
-fn small_button(ui: &mut egui::Ui, label: &str) -> bool {
+pub(super) fn small_button(ui: &mut egui::Ui, label: &str) -> bool {
     ui.add(
         egui::Button::new(
             RichText::new(label)
@@ -1208,6 +1268,10 @@ impl NotesApp {
                 super::projects::show_step_details(&ctx, &project, &step);
                 actions.push(Action::Open(project));
             }
+            Some(Act::OpenDebate(id)) => {
+                self.settings_tab = None;
+                self.show_debate(id);
+            }
             Some(Act::Retry(i)) if i < self.team_talk.asked.len() => {
                 let a = self.team_talk.asked.remove(i);
                 self.entrust(&ctx, a.ai, a.channel, a.text);
@@ -1298,13 +1362,7 @@ impl NotesApp {
         };
         let here = self.bubble_here();
         // The folder of the project shown, and only that one, can be read.
-        let folder = here
-            .as_ref()
-            .and_then(|h| h.project.as_deref())
-            .and_then(|id| self.ws.page(id))
-            .and_then(|p| p.project.as_ref())
-            .map(|pr| pr.folder.trim().to_string())
-            .filter(|f| !f.is_empty() && crate::project::normalize_folder(f).is_dir());
+        let folder = readable_folder(&self.ws, here.as_ref().and_then(|h| h.project.as_deref()));
         let name = discussion::channels(&self.ws.teams)
             .into_iter()
             .find(|(id, _)| *id == channel)
@@ -1335,29 +1393,12 @@ impl NotesApp {
             &before,
             folder.as_deref(),
         );
-        let tools = match folder {
-            Some(_) => format!("{FILE_TOOLS},{TOOLS}"),
-            None => TOOLS.to_string(),
-        };
-        let folder = folder.unwrap_or_else(|| {
-            dirs::home_dir()
-                .map(|h| h.display().to_string())
-                .unwrap_or_default()
-        });
-        let slot: Arc<Mutex<Option<Result<String, String>>>> = Default::default();
         self.team_talk.asked.push(Asked {
             channel,
             ai,
             text,
-            slot: slot.clone(),
+            slot: ask_reading(ctx, tool, prompt, folder),
             failed: None,
-        });
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let full = crate::sync::Weight::Full;
-            let r = crate::sync::ask_only(&folder, prompt, &tools, MAX_TURNS, tool, full);
-            *slot.lock_or_recover() = Some(r);
-            ctx.request_repaint();
         });
     }
 
@@ -1376,26 +1417,18 @@ impl NotesApp {
             let Some(r) = a.slot.lock_or_recover().take() else {
                 return true;
             };
-            let sent = r
-                .map_err(|e| {
-                    if e == crate::sync::AUTH_ERROR {
-                        crate::sync::auth_error_text().to_string()
-                    } else {
-                        e
-                    }
-                })
-                .and_then(|text| {
-                    let msg = TeamMsg {
-                        channel: a.channel.clone(),
-                        person: me.clone(),
-                        ai: a.ai.key().into(),
-                        author: a.ai.label().into(),
-                        team: discussion::team_of_ai(&ws.teams, a.ai.key(), &a.channel),
-                        text,
-                        ..Default::default()
-                    };
-                    discussion::post(ws, msg)
-                });
+            let sent = r.map_err(why_not).and_then(|text| {
+                let msg = TeamMsg {
+                    channel: a.channel.clone(),
+                    person: me.clone(),
+                    ai: a.ai.key().into(),
+                    author: a.ai.label().into(),
+                    team: discussion::team_of_ai(&ws.teams, a.ai.key(), &a.channel),
+                    text,
+                    ..Default::default()
+                };
+                discussion::post(ws, msg)
+            });
             match sent {
                 Ok(_) => {
                     posted = true;

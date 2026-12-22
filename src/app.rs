@@ -23,6 +23,8 @@ enum View {
     Tasks,
     Orchestra,
     Inbox,
+    /// The debates of the new interface, or the one open (debate_ui.rs).
+    Debates,
 }
 
 const INBOX_BADGE_DELAY: Duration = Duration::from_secs(3);
@@ -129,6 +131,8 @@ pub struct NotesApp {
     bubble: ai_bubble::Bubble,
     /// The team discussion's panel of the new interface (see team_talk.rs).
     team_talk: team_talk::TeamTalk,
+    /// The debates' screen of the new interface (see debate_ui.rs).
+    debates: debate_ui::Debates,
     /// Popups on screen (see notices.rs); the messages themselves go to the inbox.
     toasts: Vec<notices::Toast>,
     /// The tutorial in progress (see tutorial.rs).
@@ -345,6 +349,7 @@ impl NotesApp {
             search_ask: Default::default(),
             bubble: Default::default(),
             team_talk: Default::default(),
+            debates: Default::default(),
             search_sel: 0,
             toasts: vec![],
             tour: None,
@@ -525,6 +530,7 @@ impl NotesApp {
                 "follow" => app.demo_follow(),
                 "inbox" => app.view = View::Inbox,
                 "my-tasks" => app.view = View::Tasks,
+                "debates" => app.view = View::Debates,
                 "trash" => app.view = View::Trash,
                 "side" => app.side_open = true,
                 // The team discussion's panel (new interface).
@@ -2297,6 +2303,7 @@ impl eframe::App for NotesApp {
         self.review_tick(&ctx);
         self.ai_tick(&ctx);
         self.talk_tick(&ctx);
+        self.debate_tick(&ctx);
         self.ais_tick();
         self.orch_tick(&ctx, true);
         self.install_tick(&ctx);
@@ -2489,6 +2496,7 @@ impl eframe::App for NotesApp {
                         .id_salt("orchestra")
                         .show(ui, |ui| self.orchestra_view(ui, &mut actions));
                 }
+                View::Debates => self.debates_screen(ui, &mut actions),
                 // The new inbox's list and message scroll on their own.
                 View::Inbox if self.ws.settings.new_ui => self.inbox_screen(ui, &mut actions),
                 View::Inbox => {
@@ -3326,6 +3334,7 @@ mod comments_ui;
 mod conductor;
 mod conversation;
 mod craft_ui;
+mod debate_ui;
 mod first_run;
 mod host_ui;
 mod invite_ui;

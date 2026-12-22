@@ -8,10 +8,11 @@
 //! A debate only ever moves forward and none is removed, so two copies written apart (the
 //! window's and the file an AI wrote) are joined without a history (`merge`): the arguments of
 //! both, the most advanced status, and for the rest the copy changed last.
-#![allow(dead_code)] // the debates' screen and what starts one come next
 
 use crate::model::{Workspace, new_id, now_ms};
 use serde::{Deserialize, Serialize};
+
+pub mod ask;
 
 /// Rounds of a new debate, and the most one can have.
 pub const ROUNDS: u32 = 3;
@@ -19,6 +20,8 @@ pub const ROUNDS_MAX: u32 = 10;
 /// Longest subject, argument and point of a synthesis kept (characters).
 const SUBJECT_MAX: usize = 300;
 const TEXT_MAX: usize = 6000;
+/// Longest role's name (characters).
+pub const ROLE_MAX: usize = 60;
 
 fn rounds() -> u32 {
     ROUNDS
@@ -186,6 +189,20 @@ impl Debate {
             created: now,
             updated: now,
             ..Default::default()
+        }
+    }
+
+    /// A new debate on the same proposal between two other roles, held by the same AIs.
+    pub fn again(&self, first: &str, second: &str) -> Debate {
+        let role = |name: &str, side: Side| Role {
+            name: crate::richtext::one_line(&kept(name), ROLE_MAX),
+            ai: self.role(side).ai.clone(),
+        };
+        Debate {
+            first: role(first, Side::First),
+            second: role(second, Side::Second),
+            rounds: self.rounds,
+            ..Debate::new(&self.subject, &self.project)
         }
     }
 
@@ -465,6 +482,28 @@ mod tests {
         d.decide(false).unwrap();
         assert_eq!(d.status, Status::Dropped);
         assert!(d.argue(Side::First, "Oui", "codex").is_err());
+    }
+
+    #[test]
+    fn a_debate_starts_again_with_other_roles_and_leaves_the_first_as_it_is() {
+        let mut d = argued();
+        d.decide(false).unwrap();
+        let again = d.again(" Client ", "Exploitation");
+        assert_ne!(again.id, d.id);
+        assert_eq!(
+            (&again.subject, &again.project, again.rounds),
+            (&d.subject, &d.project, d.rounds)
+        );
+        assert_eq!(
+            (again.first.name.as_str(), again.first.ai.as_str()),
+            ("Client", "claude-code")
+        );
+        assert_eq!(again.second.name, "Exploitation");
+        assert_eq!(
+            (again.status, again.turn()),
+            (Status::Debating, Some((1, Side::First)))
+        );
+        assert!(again.arguments.is_empty() && again.synthesis.is_none());
     }
 
     #[test]

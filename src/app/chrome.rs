@@ -363,6 +363,7 @@ fn view_label(v: View, new_ui: bool) -> Option<&'static str> {
         View::Orchestra if new_ui => Some(crate::tr!("Sessions IA", "AI sessions")),
         View::Orchestra => Some(crate::tr!("Orchestration", "Orchestration")),
         View::Inbox => Some(crate::tr!("Boîte de réception", "Inbox")),
+        View::Debates => Some(crate::tr!("Débats", "Debates")),
     }
 }
 

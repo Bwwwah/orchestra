@@ -754,6 +754,7 @@ impl NotesApp {
             View::Tasks => Some(Entry::Tasks),
             View::Orchestra => Some(Entry::Sessions),
             View::Inbox => Some(Entry::Inbox),
+            View::Debates => Some(Entry::Debates),
             View::Trash => None,
             View::Page => self.current.as_deref().map(|id| {
                 if super::wiki::in_wiki(&self.ws, id) {
@@ -782,13 +783,14 @@ impl NotesApp {
     }
 
     /// Whether the screen shown is on the second level of navigation: a page (a project's, a
-    /// wiki page, a database), the trash, the settings, a session followed. The first level is
-    /// the column's own entries (dashboard, projects, tasks, sessions, inbox); a screen of the
-    /// second level is where one works, so the column leaves it room.
+    /// wiki page, a database), the trash, the settings, a session followed, a debate. The first
+    /// level is the column's own entries (dashboard, projects, tasks, sessions, inbox, debates);
+    /// a screen of the second level is where one works, so the column leaves it room.
     fn nav_second_level(&self) -> bool {
         self.settings_tab.is_some()
             || matches!(self.view, View::Page | View::Trash)
             || self.follows_session()
+            || self.debate_shown().is_some()
     }
 
     /// Whether the column is folded to its icons: what the screen asks for (folded on the
@@ -846,11 +848,8 @@ impl NotesApp {
                     off: None,
                 },
                 Entry::Debates => Row {
-                    count: Count::None,
-                    off: Some(crate::tr!(
-                        "Les débats arrivent bientôt.",
-                        "Debates are coming soon."
-                    )),
+                    count: Count::plain(super::debate_ui::open_count(&self.ws)),
+                    off: None,
                 },
                 Entry::Dashboard | Entry::Wiki | Entry::Skills => Row::default(),
             })
@@ -895,7 +894,7 @@ impl NotesApp {
             Entry::Tasks => self.view = View::Tasks,
             Entry::Sessions => self.view = View::Orchestra,
             Entry::Inbox => self.view = View::Inbox,
-            Entry::Debates => {}
+            Entry::Debates => self.show_debates(),
             Entry::Wiki => actions.push(match self.wiki_page() {
                 Some(id) => Action::Open(id),
                 None => Action::NewPage(None),

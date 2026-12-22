@@ -31,6 +31,7 @@ pub(super) enum Screen {
     Sessions,
     Inbox,
     Trash,
+    Debates,
     /// A project's page.
     Project,
     /// A page outside the projects.
@@ -39,13 +40,14 @@ pub(super) enum Screen {
 
 impl Screen {
     #[cfg(test)]
-    pub const ALL: [Screen; 8] = [
+    pub const ALL: [Screen; 9] = [
         Screen::Dashboard,
         Screen::Projects,
         Screen::Tasks,
         Screen::Sessions,
         Screen::Inbox,
         Screen::Trash,
+        Screen::Debates,
         Screen::Project,
         Screen::Wiki,
     ];
@@ -59,6 +61,7 @@ impl Screen {
             Screen::Sessions => crate::tr!("Sessions IA", "AI sessions"),
             Screen::Inbox => crate::tr!("Boîte de réception", "Inbox"),
             Screen::Trash => crate::tr!("Corbeille", "Trash"),
+            Screen::Debates => crate::tr!("Débats", "Debates"),
             Screen::Project => crate::tr!("Projet", "Project"),
             Screen::Wiki => crate::tr!("Wiki", "Wiki"),
         }
@@ -119,6 +122,17 @@ impl Screen {
                 crate::tr!(
                     "Une page de la corbeille est-elle encore utile ?",
                     "Is a page in the trash still useful?"
+                ),
+            ],
+            // The AI reads the projects, not the debates: questions it can answer.
+            Screen::Debates => [
+                crate::tr!(
+                    "Quelle fonctionnalité mériterait un débat ?",
+                    "Which feature would be worth a debate?"
+                ),
+                crate::tr!(
+                    "Quelles décisions ont été prises récemment ?",
+                    "Which decisions were made lately?"
                 ),
             ],
             Screen::Project => [
@@ -437,6 +451,15 @@ impl NotesApp {
             View::Orchestra => space(Screen::Sessions),
             View::Inbox => space(Screen::Inbox),
             View::Trash => space(Screen::Trash),
+            View::Debates => match self.debate_shown() {
+                Some(d) => Here {
+                    screen: Screen::Debates,
+                    place: d.subject.clone(),
+                    page: None,
+                    project: self.ws.project_of(&d.project).map(|p| p.id.clone()),
+                },
+                None => space(Screen::Debates),
+            },
             View::Page => {
                 let cur = self.current.as_deref()?;
                 let page = self.ws.page(cur)?;

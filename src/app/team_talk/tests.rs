@@ -223,23 +223,40 @@ fn a_step_card_opens_its_task_and_says_its_state() {
         title: "Perdue".into(),
         ..card.clone()
     };
-    let debate = MsgCard {
-        kind: "debate".into(),
-        title: "Un thème clair ?".into(),
-        ..Default::default()
-    };
     say(&mut ws, GENERAL, "", "Nouvelle tâche", Some(card));
     say(&mut ws, GENERAL, "", "Et", Some(lost));
-    say(&mut ws, GENERAL, "", "Puis", Some(debate));
     let mut h = harness(ws, TeamTalk::default());
     h.get_by_label("À faire · Site");
     h.get_by_label("Tâche introuvable");
     assert!(h.query_by_label("Ouvrir la tâche « Perdue »").is_none());
-    h.get_by_label("Débat · son écran arrive bientôt");
     h.get_by_label("Ouvrir la tâche « Accueil : revoir »")
         .click();
     h.run_steps(3);
     assert_eq!(h.state().act, Some(Act::OpenStep { project: id, step }));
+}
+
+#[test]
+fn a_debate_card_opens_its_debate_and_says_its_state() {
+    let (mut ws, _) = space();
+    let debate = crate::debate::Debate::new("Un thème clair ?", "");
+    let id = debate.id.clone();
+    ws.debates.push(debate);
+    for (id, title) in [(id.as_str(), "Un thème clair ?"), ("absent", "Perdu")] {
+        let card = MsgCard {
+            kind: CARD_DEBATE.into(),
+            id: id.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        say(&mut ws, GENERAL, "", title, Some(card));
+    }
+    let mut h = harness(ws, TeamTalk::default());
+    h.get_by_label("Débat · En débat");
+    h.get_by_label("Débat introuvable");
+    h.get_by_label("Ouvrir le débat « Un thème clair ? »")
+        .click();
+    h.run_steps(3);
+    assert_eq!(h.state().act, Some(Act::OpenDebate(id)));
 }
 
 #[test]
