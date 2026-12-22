@@ -701,6 +701,7 @@ impl NotesApp {
         forget_versions(&app.ws.purge_trash(now_ms()));
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
+        set_page_fill(&cc.egui_ctx, app.ws.settings.new_ui);
         // Apply the chosen theme before the first frame (not the system's).
         let pref = app.theme_preference();
         cc.egui_ctx.set_theme(pref);
@@ -2318,6 +2319,7 @@ impl eframe::App for NotesApp {
             ctx.set_theme(pref);
             self.applied_theme = Some(pref);
         }
+        set_page_fill(&ctx, self.ws.settings.new_ui);
         self.poll_file();
         self.messaging_tick();
         if let Some(w) = &self.watcher {
@@ -2408,11 +2410,7 @@ impl eframe::App for NotesApp {
         }
         let dark = ctx.global_style().visuals.dark_mode;
         let side_fill = chrome::side_fill(dark);
-        let page_fill = rgb(if dark {
-            original::dark::BACKGROUND
-        } else {
-            original::light::BACKGROUND
-        });
+        let page_fill = page_fill(dark, self.ws.settings.new_ui);
         // The new interface's bar of spaces before all: down the window's left edge, with
         // the window buttons at its top.
         chrome::set_rail_shown(&ctx, self.ws.settings.new_ui);
@@ -3790,6 +3788,28 @@ fn setup_style(ctx: &egui::Context) {
     }
 }
 
+/// Behind a page, the tab strip and the docks. The new interface has its own dark one, that of
+/// its screens; its light theme is still the old interface's.
+fn page_fill(dark: bool, new_ui: bool) -> Color32 {
+    match (dark, new_ui) {
+        (true, true) => style::palette::BG,
+        (true, false) => rgb(original::dark::BACKGROUND),
+        (false, _) => rgb(original::light::BACKGROUND),
+    }
+}
+
+/// Gives the dark theme the page's fill of the interface shown, for what blends into the page
+/// (the open tab, a field). Called each frame: the interface can change in the settings.
+fn set_page_fill(ctx: &egui::Context, new_ui: bool) {
+    let fill = page_fill(true, new_ui);
+    if ctx.style_of(egui::Theme::Dark).visuals.panel_fill != fill {
+        ctx.style_mut_of(egui::Theme::Dark, |s| {
+            s.visuals.panel_fill = fill;
+            s.visuals.extreme_bg_color = fill;
+        });
+    }
+}
+
 /// Notion's font stack starts with the system font (`ui-sans-serif, -apple-system,
 /// BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", Helvetica…`, renderer/tabs
 /// @0x398af). Load it (regular, and semi-bold for titles) in front of egui's fonts, which stay as
@@ -4015,6 +4035,27 @@ mod tests {
         assert_eq!(page_column_width(100.0, false, g), 240.0);
         // Full width keeps 96 px on each side.
         assert_eq!(page_column_width(2400.0, true, g), 2400.0 - 192.0 + g);
+    }
+
+    /// The new interface's dark pages are on its screens' background, back and forth with the
+    /// old interface; the light theme is the same in both.
+    #[test]
+    fn the_page_fill_follows_the_interface() {
+        let ctx = egui::Context::default();
+        setup_style(&ctx);
+        let fills = |theme| {
+            let v = ctx.style_of(theme).visuals.clone();
+            (v.panel_fill, v.extreme_bg_color)
+        };
+        let old = rgb(original::dark::BACKGROUND);
+        let light = rgb(original::light::BACKGROUND);
+        for (new_ui, dark) in [(false, old), (true, style::palette::BG), (false, old)] {
+            set_page_fill(&ctx, new_ui);
+            assert_eq!(fills(egui::Theme::Dark), (dark, dark));
+            assert_eq!(fills(egui::Theme::Light), (light, light));
+            assert_eq!(page_fill(true, new_ui), dark);
+            assert_eq!(page_fill(false, new_ui), light);
+        }
     }
 
     #[test]
