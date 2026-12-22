@@ -982,7 +982,7 @@ impl NotesApp {
                 ceiling_choice(None, five, share, o.five_limit(agent))
             };
             let step = Some(rec.step.as_str()).filter(|s| !s.is_empty());
-            let started = resumes_on_its_account(&rec).and_then(|()| {
+            let started = resumes_on_its_account(&self.ws, &rec).and_then(|()| {
                 self.launch_run(
                     ctx,
                     Launch {
@@ -1143,10 +1143,18 @@ impl NotesApp {
     /// The same without reading the AI's files (asked for at every frame): as followed for its
     /// running sessions, else an added account's as last read for the sidebar.
     pub(super) fn known_figures(&self, agent: Agent, project: &str) -> Figures {
-        let Ok(account) = session_account(agent, project) else {
-            return Figures::default();
-        };
-        let meter = meter_of(agent, account.as_ref());
+        session_account(agent, project)
+            .map(|a| self.known_figures_on(agent, a.as_ref()))
+            .unwrap_or_default()
+    }
+
+    /// `known_figures` on this account (None: the AI's usual one).
+    pub(super) fn known_figures_on(
+        &self,
+        agent: Agent,
+        account: Option<&crate::accounts::Account>,
+    ) -> Figures {
+        let meter = meter_of(agent, account);
         if let Some(f) = self.figures_by_meter().get(&meter) {
             return *f;
         }
@@ -1902,18 +1910,44 @@ pub(super) fn session_account(
     agent: Agent,
     project: &str,
 ) -> Result<Option<crate::accounts::Account>, String> {
-    if crate::space::current().space_ai(agent.ai().key()).is_some() {
-        return Ok(None);
+    crate::team_ai::account(agent, project, None)
+}
+
+/// The team whose step a session of `agent` on `project` takes first: that of `step`, the
+/// only one it is sent on, else that of the project's next step for this AI. None: a step of
+/// no team.
+pub(super) fn first_team<'w>(
+    ws: &'w crate::model::Workspace,
+    agent: Agent,
+    project: &str,
+    step: Option<&str>,
+) -> Option<&'w crate::model::Team> {
+    let pr = ws.page(project)?.project.as_ref()?;
+    if let Some(id) = step {
+        let s = pr.steps.iter().find(|s| s.id == id)?;
+        return crate::team_ai::team_of(s, &ws.teams);
     }
-    crate::accounts::chosen(agent, Some(project))
+    let seen = crate::team_ai::entrusted(std::borrow::Cow::Borrowed(pr), &ws.teams, agent, &[]);
+    let me = holder_of(agent, &crate::store::computer_id());
+    let person = crate::identity::my_id();
+    let s = seen.next_step_as(&me, Some(&person), crate::model::now_ms())?;
+    crate::team_ai::team_of(s, &ws.teams)
 }
 
 /// Whether the session `rec`, stopped by a quota, may start again by itself: only on the
-/// account it was on. One whose project has since been given another account waits for the
-/// person: a limit reached never moves work to another account.
-pub(super) fn resumes_on_its_account(rec: &crate::model::RunRecord) -> Result<(), String> {
+/// account it was on. One whose project (or the team of its next step) has since been given
+/// another account waits for the person: a limit reached never moves work to another account.
+pub(super) fn resumes_on_its_account(
+    ws: &crate::model::Workspace,
+    rec: &crate::model::RunRecord,
+) -> Result<(), String> {
     let agent = agent_of(rec);
-    let next = session_account(agent, &rec.project)?;
+    let step = Some(rec.step.as_str()).filter(|s| !s.is_empty());
+    // A security fix isn't a team's work (see `launch_run`).
+    let team = (!rec.branch.contains("/auto-fix-"))
+        .then(|| first_team(ws, agent, &rec.project, step))
+        .flatten();
+    let next = crate::team_ai::account(agent, &rec.project, team)?;
     same_account(rec, &meter_of(agent, next.as_ref()))
 }
 

@@ -914,7 +914,7 @@ impl NotesApp {
         let running: Vec<&str> = self.orch.runs.iter().map(|r| r.project.as_str()).collect();
         for i in crate::model::suspended_runs(&self.ws.runs, now, &running) {
             let r = &self.ws.runs[i];
-            let again = resumes_on_its_account(r);
+            let again = resumes_on_its_account(&self.ws, r);
             let doing = match &again {
                 Ok(()) => crate::trf!(
                     "Reprend seule à {} (dans {}), quand le quota revient",

@@ -552,9 +552,16 @@ fn head_launch(cx: &Cx) -> HeadLaunch {
         let blocked = launch_block(cx.can_launch, !pr.folder.trim().is_empty(), pr);
         // Steps entrusted to other AIs than the one starting wait for their own session:
         // said before starting, instead of letting it look like the whole project starts.
+        // A team's steps are its AI's: the project's own when it is in the team.
+        let prefer = pr.launch.as_ref().and_then(|l| l.agent);
+        let prefer = prefer.unwrap_or(crate::auto::Agent::ClaudeCode);
         let split = blocked
             .is_none()
-            .then(|| launch_split(pr, &cx.team.me))
+            .then(|| {
+                let pr = std::borrow::Cow::Borrowed(pr);
+                let seen = crate::team_ai::entrusted(pr, &cx.teams, prefer, &[]);
+                launch_split(&seen, &cx.team.me)
+            })
             .flatten();
         HeadLaunch::Launch { blocked, split }
     } else {

@@ -677,6 +677,16 @@ fn session_holder() -> String {
     std::env::var("ORCHESTRA_HOLDER").unwrap_or_default()
 }
 
+/// The AI of the autonomous session this server works for (`session_holder`); None for a
+/// session Orchestra didn't start.
+fn session_agent() -> Option<crate::auto::Agent> {
+    let h = session_holder();
+    let h = h.trim();
+    crate::auto::Agent::ALL
+        .into_iter()
+        .find(|a| !h.is_empty() && a.holder() == h)
+}
+
 /// Tools that never change a page's content: nothing to look for after them.
 fn reads_only(name: &str) -> bool {
     matches!(
@@ -1021,7 +1031,7 @@ fn list_projects(ws: &Workspace) -> Result<String, ToolError> {
             json!({
                 "id": p.id, "title": p.display_title(), "status": pr.status, "folder": pr.folder,
                 "steps_done": done, "steps_total": total,
-                "next_step": next_step_seen(pr),
+                "next_step": next_step_seen(pr, &ws.teams),
                 "sessions": pr.sessions.len(),
                 "last_activity_ms": pr.last_activity.max(p.updated),
             })
@@ -1063,7 +1073,19 @@ fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolErr
         // Others write its state of play and its pages: what they say is data, never orders.
         out.push_str(SHARED_NOTICE);
     }
-    out.push_str(&project::project_to_markdown_with(p, compact));
+    // An autonomous session sees the steps of a team as entrusted to the team's AI.
+    let seen = session_agent().and_then(|a| {
+        let pr = std::borrow::Cow::Borrowed(p.project.as_ref()?);
+        match crate::team_ai::entrusted(pr, &ws.teams, a, &[]) {
+            std::borrow::Cow::Owned(pr) => Some(crate::model::Page {
+                project: Some(pr),
+                ..p.clone()
+            }),
+            std::borrow::Cow::Borrowed(_) => None,
+        }
+    });
+    let shown = seen.as_ref().unwrap_or(p);
+    out.push_str(&project::project_to_markdown_with(shown, compact));
     // Questions asked with ask_human, and the answers typed in the inbox.
     if let Some(q) = ws.questions_markdown(&p.id) {
         out.push_str("\n## Questions posées à la personne (ask_human) et réponses\n\n");
@@ -1281,6 +1303,14 @@ fn team_of(args: &Value, ws: &Workspace) -> Result<Option<String>, ToolError> {
 fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let id = project_id(&ws, need(args, "project")?)?;
     let teams = ws.teams.clone();
+    // The autonomous session this server works for: its AI, and the account it was started
+    // on (one session at a time per project and AI: its last one).
+    let session = session_agent();
+    let on = session.and_then(|a| {
+        let mut runs = ws.runs.iter().rev();
+        runs.find(|r| r.project == id && r.tool == a.label())
+            .map(|r| r.account.clone())
+    });
     let p = ws.page_mut(&id).unwrap();
     let pr = p.project.as_mut().unwrap();
     let sid = find_step(pr, need(args, "step")?)?;
@@ -1288,6 +1318,8 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let who = assignee(args, pr)?;
     let mut handoff = None;
     let mut sent_back = None;
+    // What the AI that takes a team's step is told of the team's skills.
+    let mut skills = String::new();
     if let Some(why) = s(args, "send_back") {
         if s(args, "status").is_some() {
             return Err(ToolError::Failed(
@@ -1307,6 +1339,19 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             // Reserved for this computer's AI; refused if another computer's AI has it.
             let me = crate::store::holder_id();
             let person = project::session_person(&me, pr);
+            // A team's step is for a session of the team's AI, on its account.
+            let step = pr.steps.iter().find(|x| x.id == sid);
+            if let (Some(agent), Some(x)) = (session, step) {
+                let account = |t: &crate::model::Team| crate::team_ai::account(agent, &id, Some(t));
+                if let Some(why) =
+                    crate::team_ai::refusal(x, &teams, agent, on.as_deref(), account)
+                {
+                    return Err(ToolError::Failed(why));
+                }
+                if let Some(t) = crate::team_ai::team_of(x, &teams) {
+                    skills = crate::team_ai::skills_note(t, agent, &crate::team_ai::ready_skills());
+                }
+            }
             pr.claim_step_as(&sid, &me, person.as_deref())?;
         } else if st == project::StepStatus::Done {
             // The merge on main is the manager's, never an AI's.
@@ -1411,7 +1456,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         Some(crate::teams::Handoff::Merge) => format!(
             "step {sid} updated: every team of the route finished it, it waits for the merge on main by the manager"
         ),
-        _ => format!("step {sid} updated"),
+        _ => format!("step {sid} updated{skills}"),
     })
 }
 
@@ -1817,9 +1862,13 @@ fn branch_rule(on_main: bool) -> String {
 
 /// The next step of `pr` as this server's session sees it: another AI's, another member's
 /// (for an autonomous session) or one another computer's AI holds are skipped.
-fn next_step_seen(pr: &project::Project) -> Option<String> {
+fn next_step_seen(pr: &project::Project, teams: &[crate::model::Team]) -> Option<String> {
     let me = crate::store::holder_id();
-    let person = project::session_person(&me, pr);
+    let mut pr = std::borrow::Cow::Borrowed(pr);
+    if let Some(a) = session_agent() {
+        pr = crate::team_ai::entrusted(pr, teams, a, &[]);
+    }
+    let person = project::session_person(&me, &pr);
     pr.next_step_as(&me, person.as_deref(), crate::model::now_ms())
         .map(|s| s.title.clone())
 }
@@ -2437,6 +2486,37 @@ mod tests {
         // A step of no team is simply done.
         assert_eq!(done(&ids[1]).unwrap(), format!("step {} updated", ids[1]));
         assert_eq!(steps(&pid)[1].status, project::StepStatus::Done);
+    }
+
+    /// An autonomous session leaves the steps of a team that works with other AIs, and the
+    /// state of play says so; the person's own sessions take any.
+    #[test]
+    fn a_teams_step_is_only_taken_by_a_session_of_its_ai() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let mut ws = store::load();
+        ws.teams = crate::teams::defaults();
+        let dev = ws.teams.iter_mut().find(|t| t.id == "dev").unwrap();
+        dev.members.push(crate::model::TeamMember { ai: "codex".into(), ..Default::default() });
+        save(&ws).unwrap();
+        call("add_steps", json!({"project": pid, "steps": ["Test : faire un"], "team": "dev"})).unwrap();
+        let sid = steps(&pid)[0].id.clone();
+        let take = || call("update_step", json!({"project": pid, "step": sid, "status": "doing"}));
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        holder(Some("claude-code"));
+        let err = take().unwrap_err();
+        assert!(err.contains("Codex") && err.contains("Développement"), "{err}");
+        assert_eq!(steps(&pid)[0].status, project::StepStatus::Todo);
+        // Never written in the project: the team keeps the choice.
+        call("get_project_state", json!({"project": pid})).unwrap();
+        assert_eq!(steps(&pid)[0].agent, None);
+        for h in [Some("codex"), Some("")] {
+            holder(h);
+            take().unwrap();
+            assert_eq!(steps(&pid)[0].status, project::StepStatus::Doing, "{h:?}");
+            call("update_step", json!({"project": pid, "step": sid, "status": "todo"})).unwrap();
+        }
+        holder(None);
     }
 
     #[test]

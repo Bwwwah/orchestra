@@ -65,6 +65,7 @@ mod space;
 mod store;
 mod sync;
 mod team;
+mod team_ai;
 mod teams;
 mod templates;
 mod terminal;
