@@ -340,6 +340,7 @@ impl Editor<'_, '_> {
                     Some(&b.id),
                     db,
                     self.new_col,
+                    false,
                     self.actions,
                 );
                 return Drawn::default();

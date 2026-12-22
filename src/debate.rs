@@ -13,6 +13,7 @@ use crate::model::{Workspace, new_id, now_ms};
 use serde::{Deserialize, Serialize};
 
 pub mod ask;
+pub mod start;
 
 /// Rounds of a new debate, and the most one can have.
 pub const ROUNDS: u32 = 3;
@@ -130,6 +131,20 @@ pub struct Debate {
     /// The project's page; empty: about the whole space.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub project: String,
+    /// What the subject doesn't say, given to the AIs too (Markdown): the whole question, the
+    /// idea's other cells.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub details: String,
+    /// The idea it comes from, whose status follows the decision (start.rs).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub idea: Option<start::Idea>,
+    /// The question of the inbox it comes from (`InboxMsg::id`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
     #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub first: Role,
     #[serde(default, deserialize_with = "crate::lenient::or_default")]
@@ -202,8 +217,15 @@ impl Debate {
             first: role(first, Side::First),
             second: role(second, Side::Second),
             rounds: self.rounds,
+            details: self.details.clone(),
+            idea: self.idea.clone(),
+            question: self.question.clone(),
             ..Debate::new(&self.subject, &self.project)
         }
+    }
+
+    fn set_details(&mut self, text: &str) {
+        self.details = kept(text);
     }
 
     pub fn role(&self, side: Side) -> &Role {

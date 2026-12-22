@@ -74,10 +74,14 @@ pub(super) fn database_view(
     block_id: Option<&str>,
     db: &mut Database,
     new_col: &mut (String, ColumnKind),
+    // The page is a base of ideas (`debate::start::is_ideas`): its rows can be debated.
+    ideas: bool,
     actions: &mut Vec<Action>,
 ) {
     let t = tone(ui.visuals().dark_mode);
     let kit = chrome::new_ui(ui.ctx());
+    // The debates' screen is the new interface's.
+    let ideas = ideas && kit;
     // View tabs on the left (the active one underlined; in the new interface, a segmented
     // group), tools on the right.
     let bar = ui.horizontal(|ui| {
@@ -210,9 +214,9 @@ pub(super) fn database_view(
     );
     ui.add_space(12.0);
     match db.view {
-        DbView::Table => table_view(ui, page_id, block_id, db, actions),
-        DbView::Board => board_view(ui, page_id, block_id, db, actions, kit),
-        DbView::List => list_view(ui, page_id, block_id, db, actions),
+        DbView::Table => table_view(ui, page_id, block_id, db, ideas, actions),
+        DbView::Board => board_view(ui, page_id, block_id, db, actions, kit, ideas),
+        DbView::List => list_view(ui, page_id, block_id, db, ideas, actions),
     }
 }
 
@@ -289,6 +293,7 @@ fn table_view(
     page_id: &str,
     block_id: Option<&str>,
     db: &mut Database,
+    ideas: bool,
     actions: &mut Vec<Action>,
 ) {
     let t = tone(ui.visuals().dark_mode);
@@ -389,7 +394,7 @@ fn table_view(
                         let value = db.rows[ri].cells.entry(col.id.clone()).or_default();
                         let inner = rect.shrink2(egui::vec2(8.0, 6.0));
                         let edit_w = if ci == 0 {
-                            inner.width() - 64.0
+                            inner.width() - if ideas { 144.0 } else { 64.0 }
                         } else {
                             inner.width()
                         };
@@ -416,26 +421,34 @@ fn table_view(
                         }
                         // "OUVRIR" appears in the title cell on hover,
                         if ci == 0 && hovered {
-                            let b = egui::Rect::from_min_size(
-                                egui::pos2(rect.right() - 62.0, rect.top() + 6.0),
-                                egui::vec2(54.0, 22.0),
-                            );
-                            let r = ui.interact(
-                                b,
-                                ui.scope_id().with(("open", &row_id)),
-                                egui::Sense::click(),
-                            );
-                            ui.painter().rect_filled(b, 4.0, ui.visuals().panel_fill);
-                            ui.painter()
-                                .rect_stroke(b, 4.0, stroke, egui::StrokeKind::Inside);
-                            ui.painter().text(
-                                b.center(),
-                                egui::Align2::CENTER_CENTER,
-                                crate::tr!("OUVRIR", "OPEN"),
-                                semibold(11.0),
-                                t.secondary,
-                            );
-                            if r.clicked() {
+                            let button = |right: f32, w: f32, id: &str, name: &str| {
+                                let b = egui::Rect::from_min_size(
+                                    egui::pos2(rect.right() - right - w, rect.top() + 6.0),
+                                    egui::vec2(w, 22.0),
+                                );
+                                let r = ui.interact(
+                                    b,
+                                    ui.scope_id().with((id, &row_id)),
+                                    egui::Sense::click(),
+                                );
+                                ui.painter().rect_filled(b, 4.0, ui.visuals().panel_fill);
+                                ui.painter()
+                                    .rect_stroke(b, 4.0, stroke, egui::StrokeKind::Inside);
+                                ui.painter().text(
+                                    b.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    name,
+                                    semibold(11.0),
+                                    t.secondary,
+                                );
+                                r.clicked()
+                            };
+                            if ideas
+                                && button(66.0, 74.0, "debate", crate::tr!("DÉBATTRE", "DEBATE"))
+                            {
+                                actions.push(Action::DebateIdea(page_id.into(), row_id.clone()));
+                            }
+                            if button(8.0, 54.0, "open", crate::tr!("OUVRIR", "OPEN")) {
                                 actions.push(Action::OpenRow {
                                     page: page_id.to_string(),
                                     block: block_id.map(str::to_string),
@@ -450,6 +463,10 @@ fn table_view(
                 row.response
                     .interact(egui::Sense::click())
                     .context_menu(|ui| {
+                        if ideas && ui.button(debate_label()).clicked() {
+                            actions.push(Action::DebateIdea(page_id.into(), row_id.clone()));
+                            ui.close();
+                        }
                         if ui
                             .button(crate::tr!("Ouvrir comme page", "Open as page"))
                             .clicked()
@@ -519,6 +536,11 @@ fn table_view(
             row,
         });
     }
+}
+
+/// On an idea: its debate, started or opened again.
+pub(super) fn debate_label() -> &'static str {
+    crate::tr!("Débattre", "Debate")
 }
 
 /// The columns a Kanban card reads its team and its author from, by name.

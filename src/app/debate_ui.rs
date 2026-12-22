@@ -14,6 +14,7 @@ use super::team_talk::{
     Answer, ai_color, ask_reading, askable, readable_folder, small_button, why_not,
 };
 use super::*;
+use crate::debate::start;
 use crate::debate::{Argument, Debate, ROLE_MAX, Side, Status, Synthesis, ask};
 use crate::sessions::Tool;
 use crate::setup::Ai;
@@ -70,6 +71,8 @@ struct Data<'a> {
 enum Act {
     Open(String),
     Back,
+    /// « Idées de fonctionnalités »: the base of ideas.
+    Ideas,
     SetAi(Side, Ai),
     /// « Tour suivant », « Écrire la synthèse ».
     Next,
@@ -220,35 +223,73 @@ fn receive(ws: &mut Workspace, state: &mut Debates) -> (bool, Vec<String>) {
     (changed, go_on)
 }
 
-/// Accepts the debate and notes its recommendation as a decision of its project. Err: why not.
-fn accept(ws: &mut Workspace, id: &str, author: &str) -> Result<(), String> {
+/// Accepts the debate, or gives its proposal up; notes it as a decision of its project, and
+/// brings the idea it comes from up to date. Err: why not.
+fn settle(ws: &mut Workspace, id: &str, accept: bool, author: &str) -> Result<(), String> {
     let d = ws
         .debates
         .iter_mut()
         .find(|d| d.id == id)
         .ok_or_else(|| crate::tr!("Débat introuvable.", "Debate not found.").to_string())?;
-    let mut accepted = d.clone();
-    accepted.decide(true)?;
+    let mut settled = d.clone();
+    settled.decide(accept)?;
     if let Some(p) = ws
         .pages
         .iter_mut()
-        .find(|p| p.id == accepted.project && !p.trashed)
+        .find(|p| p.id == settled.project && !p.trashed)
         && let Some(pr) = p.project.as_mut()
     {
-        if pr.read_only {
+        if accept && pr.read_only {
             return Err(crate::tr!(
                 "Ce projet est en lecture seule.",
                 "This project is read-only."
             )
             .into());
         }
-        let s = accepted.synthesis.clone().unwrap_or_default();
-        let text = format!("**{}**\n\n{}", accepted.subject, s.recommendation);
-        chat_actions::add_decision(pr, &text, author, ai_name(&s.ai));
-        p.touch();
+        // Giving up is always possible, noted where it can be.
+        if !pr.read_only {
+            let s = settled.synthesis.clone().unwrap_or_default();
+            let text = if accept {
+                format!("**{}**\n\n{}", settled.subject, s.recommendation)
+            } else {
+                crate::trf!(
+                    "Proposition abandonnée après débat : **{}**",
+                    "Proposal given up after a debate: **{}**",
+                    settled.subject
+                )
+            };
+            // Giving up is the person's own choice, whatever the arbiter advised.
+            let by = if accept { ai_name(&s.ai) } else { "" };
+            chat_actions::add_decision(pr, &text, author, by);
+            p.touch();
+        }
     }
-    *d = accepted;
+    let idea = settled.idea.clone();
+    *d = settled;
+    if let Some(idea) = idea {
+        start::follow_idea(ws, &idea);
+    }
     Ok(())
+}
+
+/// Debate `d` accepted: its recommendation becomes the draft of the answer to the question it
+/// comes from. False when there is none waiting, or when an answer is already started.
+fn draft_answer(ctx: &egui::Context, ws: &Workspace, d: &Debate) -> bool {
+    let question = ws
+        .inbox
+        .iter()
+        .find(|m| !d.question.is_empty() && m.id == d.question && m.waits_for_person());
+    let (Some(m), Some(s)) = (question, &d.synthesis) else {
+        return false;
+    };
+    ctx.data_mut(|data| {
+        let draft = data.get_temp_mut_or_default::<String>(orch_ui::answer_draft(&m.id));
+        let free = draft.trim().is_empty();
+        if free {
+            *draft = s.recommendation.clone();
+        }
+        free
+    })
 }
 
 /// The text the tasks are made from: the proposal, the recommendation and the risks.
@@ -324,6 +365,16 @@ fn list(ui: &mut egui::Ui, ws: &Workspace) -> Option<Act> {
         typo::text(typo::TEXT),
         palette::TEXT_SECOND,
     );
+    caption(
+        ui,
+        crate::tr!(
+            "Un débat se lance depuis une idée, une question de la boîte de réception, ou avec « /débat » dans la discussion.",
+            "A debate starts from an idea, a question of the inbox, or with “/debate” in the discussion."
+        ),
+    );
+    if small_button(ui, crate::tr!("Idées de fonctionnalités", "Feature ideas")) {
+        act = Some(Act::Ideas);
+    }
     ui.add_space(12.0);
     if ws.debates.is_empty() {
         kit::card(ui, |ui| {
@@ -802,6 +853,20 @@ fn debate(ui: &mut egui::Ui, d: &Debate, state: &mut Debates, data: &Data) -> Op
     ui.add_space(4.0);
     label(ui, &d.subject, typo::title(24.0), palette::TEXT);
     facts(ui, d, data.ws);
+    if !d.details.is_empty() {
+        egui::CollapsingHeader::new(
+            RichText::new(crate::tr!(
+                "Précisions données aux IA",
+                "Details given to the AIs"
+            ))
+            .font(typo::text(13.0))
+            .color(palette::TEXT_SECOND),
+        )
+        .id_salt(("debate-details", &d.id))
+        .show(ui, |ui| {
+            super::rich::markdown(ui, &d.details, 13.5, &tone(true));
+        });
+    }
     ui.add_space(12.0);
     let fixed = job.is_some() || d.turn().is_none() || d.status != Status::Debating;
     pair(ui, wide, |ui, side| {
@@ -874,6 +939,17 @@ impl NotesApp {
     pub(super) fn show_debate(&mut self, id: String) {
         self.view = View::Debates;
         self.debates.show(Some(id));
+    }
+
+    /// Shows the debate just started (`debate::start`), or says why there is none.
+    pub(super) fn show_started(&mut self, made: Result<String, String>) {
+        match made {
+            Ok(id) => {
+                self.dirty_since.get_or_insert_with(Instant::now);
+                self.show_debate(id);
+            }
+            Err(why) => self.fail(why),
+        }
     }
 
     /// « Débats » in the navigation column: the list.
@@ -996,6 +1072,14 @@ impl NotesApp {
         match (act, shown) {
             (Some(Act::Open(id)), _) => self.debates.show(Some(id)),
             (Some(Act::Back), _) => self.debates.show(None),
+            (Some(Act::Ideas), _) => {
+                let there = start::ideas_page(&self.ws).map(|p| p.id.clone());
+                let id = there.unwrap_or_else(|| {
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                    start::create_ideas(&mut self.ws)
+                });
+                actions.push(Action::Open(id));
+            }
             (Some(act), Some(d)) => self.debate_act(&ctx, act, &d, actions),
             _ => {}
         }
@@ -1004,13 +1088,18 @@ impl NotesApp {
     /// What a click on debate `d` does.
     fn debate_act(&mut self, ctx: &egui::Context, act: Act, d: &Debate, actions: &mut Vec<Action>) {
         let done = match act {
-            Act::Open(_) | Act::Back => return,
+            Act::Open(_) | Act::Back | Act::Ideas => return,
             Act::Next => return self.debate_next(ctx, &d.id),
             Act::Tasks => return self.debate_tasks(ctx, d, actions),
             Act::Accept => {
                 let author = self.my_name();
-                accept(&mut self.ws, &d.id, &author).map(|()| {
-                    if project_of(d, &self.ws).is_some() {
+                settle(&mut self.ws, &d.id, true, &author).map(|()| {
+                    if draft_answer(ctx, &self.ws, d) {
+                        self.ack(crate::tr!(
+                            "Proposition acceptée. La réponse à la question est prête dans la boîte de réception : relis-la et envoie-la.",
+                            "Proposal accepted. The answer to the question is ready in the inbox: read it over and send it."
+                        ));
+                    } else if project_of(d, &self.ws).is_some() {
                         let said = crate::tr!(
                             "Décision notée dans le projet.",
                             "Decision noted in the project."
@@ -1023,6 +1112,9 @@ impl NotesApp {
                 let again = d.again(&first, &second);
                 self.debates.show(Some(again.id.clone()));
                 self.ws.debates.push(again);
+                if let Some(idea) = &d.idea {
+                    start::follow_idea(&mut self.ws, idea);
+                }
                 Ok(())
             }
             Act::SetAi(side, ai) => self.change_debate(&d.id, |d| {
@@ -1032,7 +1124,8 @@ impl NotesApp {
             }),
             Act::Drop => {
                 self.debates.dropping = false;
-                self.change_debate(&d.id, |d| d.decide(false))
+                let author = self.my_name();
+                settle(&mut self.ws, &d.id, false, &author)
             }
         };
         match done {

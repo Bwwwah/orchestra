@@ -65,6 +65,8 @@ enum Action {
         block: Option<String>,
         row: String,
     },
+    /// « Débattre » on a row of a base of ideas (its page, the row).
+    DebateIdea(String, String),
     InsertSubpage {
         page: String,
         at: usize,
@@ -1237,6 +1239,11 @@ impl NotesApp {
                         ));
                     }
                 }
+                Action::DebateIdea(page, row) => {
+                    let idea = crate::debate::start::Idea { page, row };
+                    let made = crate::debate::start::from_idea(&mut self.ws, &idea);
+                    self.show_started(made);
+                }
                 Action::OpenRow { page, block, row } => {
                     let found = self
                         .ws
@@ -1828,6 +1835,7 @@ impl NotesApp {
                                 .show(ui, |ui| projects::folder_view(ui, rel, rows, &t, actions));
                             ui.add_space(10.0);
                         }
+                        let ideas = !locked && crate::debate::start::is_ideas(&page.title);
                         if let Some(db) = page.database.as_mut() {
                             // Indent to the text column with a margin frame (keeps a finite width
                             // for the horizontal scroll area inside).
@@ -1839,7 +1847,7 @@ impl NotesApp {
                                     bottom: 0,
                                 })
                                 .show(ui, |ui| {
-                                    database_view(ui, &page_id, None, db, &mut self.new_col, actions)
+                                    database_view(ui, &page_id, None, db, &mut self.new_col, ideas, actions)
                                 });
                             ui.add_space(16.0);
                         }
@@ -3386,6 +3394,7 @@ fn board_view(
     actions: &mut Vec<Action>,
     // The new interface's look: grouped by « Statut », cards with their team and author.
     kit: bool,
+    ideas: bool,
 ) {
     let group = if kit {
         db.status_col()
@@ -3495,6 +3504,12 @@ fn board_view(
                                             row: rid.clone(),
                                         });
                                     }
+                                    if ideas
+                                        && ui.small_button(database::debate_label()).clicked()
+                                    {
+                                        actions
+                                            .push(Action::DebateIdea(page_id.into(), rid.clone()));
+                                    }
                                 });
                             });
                         }
@@ -3533,6 +3548,7 @@ fn list_view(
     page_id: &str,
     block_id: Option<&str>,
     db: &mut Database,
+    ideas: bool,
     actions: &mut Vec<Action>,
 ) {
     for r in db.visible_rows() {
@@ -3572,6 +3588,9 @@ fn list_view(
                 });
             }
             ui.label(RichText::new(rest.join("  ·  ")).weak());
+            if ideas && ui.small_button(database::debate_label()).clicked() {
+                actions.push(Action::DebateIdea(page_id.into(), row.id.clone()));
+            }
         });
     }
     if ui

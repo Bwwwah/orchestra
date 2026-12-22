@@ -25,7 +25,9 @@ vient d'écrire par MCP, une synchronisation est passée).
   (`Workspace::runs`) vivent aussi dans l'espace de travail.
 - `debate.rs` : les débats sur une proposition (`Workspace::debates`) : deux rôles opposés, leurs
   arguments tour par tour, la synthèse, la décision, et la fusion de deux copies ; `debate/ask.rs` :
-  ce qui est demandé aux IA d'un débat et la lecture de la synthèse
+  ce qui est demandé aux IA d'un débat et la lecture de la synthèse ; `debate/start.rs` : d'où vient
+  un débat (une idée de la base « Idées de fonctionnalités », reconnue à son nom, une question de la
+  boîte de réception, ou « /débat » dans la discussion) et le statut de l'idée, qui suit la décision
 - `store.rs` : emplacement des données (`$ORCHESTRA_DIR`), chargement, enregistrement
   atomique, export / import Markdown.
 - `data_folder.rs` : le dossier des données choisi dans les réglages, appliqué au lancement

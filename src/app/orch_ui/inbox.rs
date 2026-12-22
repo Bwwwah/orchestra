@@ -1060,6 +1060,11 @@ pub(super) fn filter_chip(ui: &mut egui::Ui, text: &str, count: usize, on: bool,
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Where the answer being written to question `msg` is kept, on every screen that shows it.
+pub(in crate::app) fn answer_draft(msg: &str) -> egui::Id {
+    egui::Id::unique(("inbox-draft", msg))
+}
+
 /// Under a question of the inbox: the answer given, in its own tinted box (when, and where
 /// it goes), or a box to type one.
 /// Returns the answer when the person sends it (button, or Cmd/Ctrl+Enter).
@@ -1069,7 +1074,7 @@ pub(super) fn answer_box(
     accent: Color32,
     t: &Tone,
 ) -> Option<String> {
-    let draft_id = egui::Id::unique(("inbox-draft", &m.id));
+    let draft_id = answer_draft(&m.id);
     let edit_id = egui::Id::unique(("inbox-edit", &m.id));
     let editing = ui.data(|d| d.get_temp::<bool>(edit_id)).unwrap_or(false);
     let mut out = None;
@@ -1317,7 +1322,7 @@ pub(in crate::app) fn waiting_list(
             analysis_box(ui, &m.id, a, true, super::style::PURPLE, t);
             ui.add_space(8.0);
         }
-        let draft_id = egui::Id::unique(("inbox-draft", &m.id));
+        let draft_id = answer_draft(&m.id);
         let pick_id = egui::Id::unique(("inbox-pick", &m.id));
         let mut draft: String = ui.data(|d| d.get_temp(draft_id)).unwrap_or_default();
         let mut pick = ui

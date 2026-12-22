@@ -26,8 +26,8 @@ use inbox::*;
 use overview::*;
 use sessions::*;
 pub(super) use inbox::{
-    orch_questions, question_list, questions_count, show_message, take_removed_question,
-    waiting_list,
+    answer_draft, orch_questions, question_list, questions_count, show_message,
+    take_removed_question, waiting_list,
 };
 
 enum Phase {

@@ -8,7 +8,8 @@
 //! AI hands it the request: it is asked in the background, read-only, and what it answers is
 //! posted in the channel under its name. Only a message sent from this field does that, never
 //! one received. « /tâche » adds a step to a project (for the AI or the person mentioned, in
-//! the channel's team) and posts its card. « /débat » waits for the debates.
+//! the channel's team) and posts its card; « /débat » does the same with a debate, held by the
+//! AIs mentioned.
 
 use super::icons::{self, Icon};
 use super::parts::kit;
@@ -115,7 +116,8 @@ enum Typed {
     Say(String),
     /// « /tâche … »: what follows.
     Task(String),
-    Debate,
+    /// « /débat … »: what follows.
+    Debate(String),
 }
 
 /// A command of the field.
@@ -138,7 +140,10 @@ impl Command {
     fn what(self) -> &'static str {
         match self {
             Command::Task => crate::tr!("Ajouter une tâche à un projet", "Add a task to a project"),
-            Command::Debate => crate::tr!("Bientôt", "Coming soon"),
+            Command::Debate => crate::tr!(
+                "Faire débattre deux IA d'une proposition",
+                "Have two AIs debate a proposal"
+            ),
         }
     }
 
@@ -157,7 +162,7 @@ fn typed(text: &str) -> Typed {
     let word = text.split_whitespace().next().unwrap_or("");
     match Command::of(word) {
         Some(Command::Task) => Typed::Task(text[word.len()..].trim().to_string()),
-        Some(Command::Debate) => Typed::Debate,
+        Some(Command::Debate) => Typed::Debate(text[word.len()..].trim().to_string()),
         None => Typed::Say(text.to_string()),
     }
 }
@@ -238,11 +243,6 @@ impl Suggestion {
             Suggestion::Ai(a) => format!("@{} ", a.label()),
             Suggestion::Command(c) => format!("{} ", c.word()),
         }
-    }
-
-    /// Can be chosen (« /débat » is only announced).
-    fn ready(&self) -> bool {
-        *self != Suggestion::Command(Command::Debate)
     }
 }
 
@@ -360,6 +360,41 @@ fn add_task(
         project: project.into(),
         id,
         title: said,
+    })
+}
+
+/// Starts the debate typed after « /débat » about `project` (empty: none): its first line is the
+/// subject. The first two AIs mentioned hold the roles. Its card, or why not.
+fn add_debate(
+    ws: &mut Workspace,
+    project: &str,
+    text: &str,
+    ais: &[Ai],
+) -> Result<MsgCard, String> {
+    let names: Vec<&str> = ais.iter().map(|a| a.label()).collect();
+    let who = mentioned(text, &names);
+    let called: Vec<&str> = who.iter().map(|i| names[*i]).collect();
+    let text = without_mentions(text, &called);
+    if text.is_empty() {
+        return Err(crate::tr!(
+            "Écris la proposition après « /débat ».",
+            "Write the proposal after “/debate”."
+        )
+        .into());
+    }
+    let id = crate::debate::start::from_text(ws, &text, project)?;
+    let mut title = String::new();
+    if let Some(d) = ws.debates.iter_mut().find(|d| d.id == id) {
+        for (side, i) in crate::debate::Side::ALL.into_iter().zip(who) {
+            d.role_mut(side).ai = ais[i].key().into();
+        }
+        title = d.subject.clone();
+    }
+    Ok(MsgCard {
+        kind: CARD_DEBATE.into(),
+        project: project.into(),
+        id,
+        title,
     })
 }
 
@@ -753,7 +788,7 @@ fn field_id() -> egui::Id {
     egui::Id::unique("team-talk-field")
 }
 
-/// The project a « /tâche » goes to: the one chosen, else the one open, else the most recent.
+/// The project a « /tâche » or a « /débat » goes to: the one chosen, else the one open, else the most recent.
 fn task_project(talk: &TeamTalk, d: &Data) -> Option<String> {
     let projects = d.ws.projects();
     let there = |id: &&String| projects.iter().any(|p| p.id == **id);
@@ -781,30 +816,19 @@ fn suggestion_list(ui: &mut egui::Ui, list: &[Suggestion], pick: usize) -> Optio
                     Suggestion::Ai(a) => (a.label(), crate::tr!("IA", "AI")),
                     Suggestion::Command(c) => (c.word(), c.what()),
                 };
-                let ready = s.ready();
-                let sense = if ready {
-                    egui::Sense::click()
-                } else {
-                    egui::Sense::hover()
-                };
                 let size = egui::vec2(ui.available_width(), 28.0);
-                let (rect, resp) = ui.allocate_exact_size(size, sense);
+                let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
                 let p = ui.painter().with_clip_rect(rect);
-                if ready && (i == pick || resp.hovered()) {
+                if i == pick || resp.hovered() {
                     p.rect_filled(rect, 6.0, palette::RAISED);
                 }
-                let ink = if ready {
-                    palette::TEXT
-                } else {
-                    palette::TEXT_FAINT
-                };
                 let left = rect.left_center() + egui::vec2(8.0, 0.0);
                 let r = p.text(
                     left,
                     egui::Align2::LEFT_CENTER,
                     name,
                     typo::medium(13.0),
-                    ink,
+                    palette::TEXT,
                 );
                 p.text(
                     egui::pos2(r.right() + 8.0, left.y),
@@ -815,7 +839,7 @@ fn suggestion_list(ui: &mut egui::Ui, list: &[Suggestion], pick: usize) -> Optio
                 );
                 let said = format!("{name} {what}");
                 resp.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, ready, said.trim())
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, said.trim())
                 });
                 if resp.clicked() {
                     clicked = Some(i);
@@ -838,11 +862,10 @@ fn composer(ui: &mut egui::Ui, talk: &mut TeamTalk, d: &Data) -> Option<String> 
     } else {
         suggestions(&talk.draft, caret, &d.people, &d.ais)
     };
-    let ready = list.iter().filter(|s| s.ready()).count();
-    talk.pick = talk.pick.min(ready.saturating_sub(1));
+    talk.pick = talk.pick.min(list.len().saturating_sub(1));
     let mut chosen = None;
     // The keys the list takes, before the field sees them.
-    if focused && ready > 0 {
+    if focused && !list.is_empty() {
         let none = egui::Modifiers::NONE;
         let (down, up, ok, esc) = ui.input_mut(|i| {
             let plain = !i.modifiers.shift;
@@ -854,10 +877,10 @@ fn composer(ui: &mut egui::Ui, talk: &mut TeamTalk, d: &Data) -> Option<String> 
             )
         });
         if down {
-            talk.pick = (talk.pick + 1) % ready;
+            talk.pick = (talk.pick + 1) % list.len();
         }
         if up {
-            talk.pick = (talk.pick + ready - 1) % ready;
+            talk.pick = (talk.pick + list.len() - 1) % list.len();
         }
         if ok {
             chosen = Some(talk.pick);
@@ -879,7 +902,7 @@ fn composer(ui: &mut egui::Ui, talk: &mut TeamTalk, d: &Data) -> Option<String> 
     }
 
     let what = typed(&talk.draft);
-    if let Typed::Task(_) = what {
+    if let Typed::Task(_) | Typed::Debate(_) = what {
         let current = task_project(talk, d);
         ui.horizontal(|ui| {
             text(
@@ -905,10 +928,15 @@ fn composer(ui: &mut egui::Ui, talk: &mut TeamTalk, d: &Data) -> Option<String> 
                         }
                     }
                 });
-            let said = crate::trf!(
-                "Projet de la tâche : {shown}",
-                "The task's project: {shown}"
-            );
+            let said = match what {
+                Typed::Debate(_) => {
+                    crate::trf!("Projet du débat : {shown}", "The debate's project: {shown}")
+                }
+                _ => crate::trf!(
+                    "Projet de la tâche : {shown}",
+                    "The task's project: {shown}"
+                ),
+            };
             r.response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &said));
         });
@@ -1291,23 +1319,24 @@ impl NotesApp {
         open_project: Option<String>,
     ) -> Result<(), String> {
         let channel = self.team_talk.channel.clone();
+        let data = Data {
+            ws: &self.ws,
+            me: me.into(),
+            shared: false,
+            people: vec![],
+            ais: vec![],
+            project: open_project,
+        };
+        let project = task_project(&self.team_talk, &data);
         let (say, card) = match typed(text) {
             Typed::Say(t) => (t, None),
-            Typed::Debate => {
-                return Err(
-                    crate::tr!("Les débats arrivent bientôt.", "Debates are coming soon.").into(),
-                );
+            Typed::Debate(t) => {
+                let card = add_debate(&mut self.ws, &project.unwrap_or_default(), &t, ais)?;
+                let said = crate::tr!("Nouveau débat", "New debate").to_string();
+                (said, Some(card))
             }
             Typed::Task(t) => {
-                let data = Data {
-                    ws: &self.ws,
-                    me: me.into(),
-                    shared: false,
-                    people: vec![],
-                    ais: vec![],
-                    project: open_project,
-                };
-                let project = task_project(&self.team_talk, &data).ok_or_else(|| {
+                let project = project.ok_or_else(|| {
                     crate::tr!(
                         "Crée d'abord un projet pour y ajouter une tâche.",
                         "Create a project first to add a task to it."
@@ -1319,7 +1348,7 @@ impl NotesApp {
                 (said, Some(card))
             }
         };
-        let is_task = card.is_some();
+        let is_command = card.is_some();
         // Under the member's name when the space knows this person.
         let author = self
             .ws
@@ -1342,8 +1371,8 @@ impl NotesApp {
         };
         discussion::post(&mut self.ws, msg)?;
         self.dirty_since.get_or_insert_with(Instant::now);
-        // A task carries its AI: a session will take it.
-        if !is_task {
+        // A task or a debate carries its AIs.
+        if !is_command {
             let mut names: Vec<&str> = ais.iter().map(|a| a.label()).collect();
             names.extend(people.iter().map(|(_, n)| n.as_str()));
             for i in mentioned(&say, &names) {

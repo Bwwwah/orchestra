@@ -201,10 +201,10 @@ fn accepting_notes_the_decision_in_the_project() {
         pr.decisions.clone()
     };
     project(&mut ws, true);
-    assert!(accept(&mut ws, &id, "Ana").is_err());
+    assert!(settle(&mut ws, &id, true, "Ana").is_err());
     assert_eq!(ws.debates[0].status, Status::ToDecide, "nothing half done");
     assert!(project(&mut ws, false).is_empty());
-    accept(&mut ws, &id, "Ana").unwrap();
+    settle(&mut ws, &id, true, "Ana").unwrap();
     assert_eq!(ws.debates[0].status, Status::Accepted);
     let noted = project(&mut ws, false);
     assert_eq!(noted.len(), 1);
@@ -216,11 +216,11 @@ fn accepting_notes_the_decision_in_the_project() {
         (noted[0].author.as_str(), noted[0].ai.as_str()),
         ("Ana", "Mistral Vibe")
     );
-    assert!(accept(&mut ws, &id, "Ana").is_err(), "once");
+    assert!(settle(&mut ws, &id, true, "Ana").is_err(), "once");
     // Without a project, it is only accepted.
     let (mut ws, id) = concluded();
     ws.debates[0].project.clear();
-    accept(&mut ws, &id, "Ana").unwrap();
+    settle(&mut ws, &id, true, "Ana").unwrap();
     assert_eq!(ws.debates[0].status, Status::Accepted);
 }
 
@@ -394,4 +394,82 @@ fn tasks_need_a_project_that_can_change() {
         text,
         "Un thème clair\n\nLe faire en deux temps.\n\nRisques à couvrir :\n- Le contraste"
     );
+}
+
+#[test]
+fn a_decision_brings_the_idea_up_to_date_and_is_noted_both_ways() {
+    for (accept, said, noted) in [
+        (
+            true,
+            "Acceptée",
+            "**Un thème clair**\n\nLe faire en deux temps.",
+        ),
+        (
+            false,
+            "Refusée",
+            "Proposition abandonnée après débat : **Un thème clair**",
+        ),
+    ] {
+        let (mut ws, id) = concluded();
+        let page = start::create_ideas(&mut ws);
+        let db = ws.page_mut(&page).unwrap().database.as_mut().unwrap();
+        let row = db.add_row("Un thème clair");
+        ws.debates[0].idea = Some(start::Idea {
+            page: page.clone(),
+            row,
+        });
+        settle(&mut ws, &id, accept, "Ana").unwrap();
+        let db = ws.page(&page).unwrap().database.as_ref().unwrap();
+        assert_eq!(db.cell_named(&db.rows[0], &["statut"]), Some(said));
+        let site = ws.debates[0].project.clone();
+        let pr = ws.page(&site).unwrap().project.as_ref().unwrap();
+        assert_eq!(pr.decisions.len(), 1);
+        assert_eq!(pr.decisions[0].text, noted);
+    }
+    // Given up in a read-only project: nothing noted there, but given up all the same.
+    let (mut ws, id) = concluded();
+    let site = ws.debates[0].project.clone();
+    let project = |ws: &mut Workspace| ws.page_mut(&site).unwrap().project.clone().unwrap();
+    ws.page_mut(&site)
+        .unwrap()
+        .project
+        .as_mut()
+        .unwrap()
+        .read_only = true;
+    settle(&mut ws, &id, false, "Ana").unwrap();
+    assert_eq!(ws.debates[0].status, Status::Dropped);
+    assert!(project(&mut ws).decisions.is_empty());
+}
+
+#[test]
+fn the_list_leads_to_the_ideas_and_a_debate_shows_its_details() {
+    let mut h = harness_of(Workspace::default(), Debates::default(), &AIS, 1100.0);
+    assert_eq!(click(&mut h, "Idées de fonctionnalités"), Some(Act::Ideas));
+    let (mut ws, id) = space(0);
+    ws.debates[0].details = "Auteur : Ana".into();
+    let mut h = harness(ws, &id);
+    assert!(h.query_by_label("Auteur : Ana").is_none(), "folded");
+    h.get_by_label("Précisions données aux IA").click();
+    h.run_steps(24);
+    h.get_by_label("Auteur : Ana");
+}
+
+#[test]
+fn an_accepted_debate_drafts_the_answer_to_its_question() {
+    let (mut ws, _) = concluded();
+    let ctx = egui::Context::default();
+    assert!(!draft_answer(&ctx, &ws, &ws.debates[0]), "no question");
+    ws.notify("question", "", "Question", "Un thème clair ?", None);
+    let id = ws.inbox[0].id.clone();
+    ws.debates[0].question = id.clone();
+    let draft = || ctx.data(|d| d.get_temp::<String>(orch_ui::answer_draft(&id)));
+    assert!(draft_answer(&ctx, &ws, &ws.debates[0]));
+    assert_eq!(draft().as_deref(), Some("Le faire en deux temps."));
+    // An answer being written is left as it is.
+    ctx.data_mut(|d| d.insert_temp(orch_ui::answer_draft(&id), "Non".to_string()));
+    assert!(!draft_answer(&ctx, &ws, &ws.debates[0]));
+    assert_eq!(draft().as_deref(), Some("Non"));
+    // Answered meanwhile.
+    ws.inbox[0].answer = "Oui".into();
+    assert!(!draft_answer(&ctx, &ws, &ws.debates[0]));
 }

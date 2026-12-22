@@ -80,7 +80,10 @@ fn the_commands_are_read_with_or_without_accents() {
         Typed::Task("Écrire le titre".into())
     );
     assert_eq!(typed("/tache"), Typed::Task(String::new()));
-    assert_eq!(typed("/débat Un thème clair"), Typed::Debate);
+    assert_eq!(
+        typed("/débat Un thème clair"),
+        Typed::Debate("Un thème clair".into())
+    );
     for plain in ["Bonjour /tâche", "/tâcheron", "/usr/bin", "/"] {
         assert_eq!(typed(plain), Typed::Say(plain.into()));
     }
@@ -343,4 +346,32 @@ fn an_ai_that_fails_says_why_and_can_be_asked_again() {
     h.get_by_label("Ignorer").click();
     h.run_steps(3);
     assert_eq!(h.state().talk.asked.len(), 1);
+}
+
+#[test]
+fn a_typed_debate_is_held_by_the_ais_mentioned() {
+    let (mut ws, id) = space();
+    let card = add_debate(&mut ws, &id, "@Codex Un thème clair\nPour l'été", &AIS).unwrap();
+    let d = &ws.debates[0];
+    assert_eq!((&card.id, card.title.as_str()), (&d.id, "Un thème clair"));
+    assert_eq!((card.kind.as_str(), &d.project), (CARD_DEBATE, &id));
+    assert_eq!((d.first.ai.as_str(), d.second.ai.as_str()), ("codex", ""));
+    assert_eq!(d.details, "Un thème clair\nPour l'été");
+    // Without a project, and with nothing to debate.
+    add_debate(&mut ws, "", "Un mode hors ligne", &AIS).unwrap();
+    assert!(add_debate(&mut ws, "", " @Codex ", &AIS).is_err());
+    assert_eq!(ws.debates.len(), 2);
+}
+
+#[test]
+fn a_debate_being_typed_says_its_project() {
+    let (ws, _) = space();
+    let h = harness(
+        ws,
+        TeamTalk {
+            draft: "/débat Un thème clair".into(),
+            ..Default::default()
+        },
+    );
+    h.get_by_label("Projet du débat : Site");
 }
