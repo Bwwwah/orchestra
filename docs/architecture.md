@@ -31,7 +31,9 @@ vient d'écrire par MCP, une synchronisation est passée).
   `debate/share.rs` : leur partage entre les membres d'un espace d'équipe
 - `changes.rs` : ce qu'une session a changé dans sa copie, fichier par fichier et ligne par ligne ;
   `changes/comments.rs` : les commentaires de la personne sur ces lignes
-  (`Workspace::diff_comments`), qui retrouvent leur ligne quand l'IA modifie encore le fichier
+  (`Workspace::diff_comments`), qui retrouvent leur ligne quand l'IA modifie encore le fichier ;
+  « Envoyer à … » les donne à l'IA en un seul message, tout de suite pendant un tour, sinon avec
+  la consigne du tour suivant (`Tick::comments_note`), et l'IA répond avec `resolve_comment`
 - `store.rs` : emplacement des données (`$ORCHESTRA_DIR`), chargement, enregistrement
   atomique, export / import Markdown.
 - `data_folder.rs` : le dossier des données choisi dans les réglages, appliqué au lancement

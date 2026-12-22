@@ -450,7 +450,8 @@ impl Tick<'_> {
                 let left =
                     crate::model::question_pending(&self.ws.inbox, &r.project, r.started_wall);
                 if r.answered(&s.screen, s.idle, left) {
-                    r.resume();
+                    r.resume(self.ws);
+                    self.dirty_since.get_or_insert_with(Instant::now);
                 }
             }
             Phase::Verifying => self.verifying(r),
@@ -505,7 +506,8 @@ impl Tick<'_> {
                 }
                 _ => {
                     if let Some(text) = r.next.take() {
-                        r.send(&text);
+                        let comments = self.comments_note(r);
+                        r.send(&format!("{comments}{text}"));
                         r.phase = Phase::Typed(self.now);
                     }
                 }
@@ -710,6 +712,11 @@ impl Tick<'_> {
         if sig == Signal::Done && !fresh.is_empty() {
             sig = Signal::Continue;
         }
+        // Nor has it seen the comments on its diff that wait for the next turn: they are
+        // work, even for an AI that had nothing left or was blocked.
+        if self.ws.has_queued_comments(&r.id) {
+            sig = Signal::Continue;
+        }
         // A failed check: what the AI said before it (done, blocked) no
         // longer holds; it gets the error first.
         if r.redo.is_some() {
@@ -849,7 +856,8 @@ impl Tick<'_> {
             // In the same conversation, which knows the work to repair.
             None if r.redo.is_some() => {
                 let redo = r.redo.take().unwrap_or_default();
-                r.send(&format!("{note}{redo}"));
+                let comments = self.comments_note(r);
+                r.send(&format!("{comments}{note}{redo}"));
             }
             None if step_finished => {
                 self.choose_model(r);
@@ -862,10 +870,21 @@ impl Tick<'_> {
                 } else {
                     auto::continue_prompt()
                 };
-                r.send(&format!("{note}{next}"));
+                let comments = self.comments_note(r);
+                r.send(&format!("{comments}{note}{next}"));
             }
         }
         r.phase = Phase::Typed(self.now);
+    }
+
+    /// The person's comments on the diff that waited for this turn, put before its prompt
+    /// and sent from now on.
+    fn comments_note(&mut self, r: &LiveRun) -> String {
+        let note = comments_note(self.ws, &r.id);
+        if !note.is_empty() {
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+        note
     }
 
     /// The next step's model, chosen again for it.
@@ -2120,8 +2139,8 @@ impl LiveRun {
 
     /// Leave the pause (« Reprendre »). A question still on the screen is refused, as
     /// without the pause. One by hand, reached or only asked, is lifted: the loop then goes
-    /// on (`Tick::end_hold`).
-    pub fn resume(&mut self) {
+    /// on (`Tick::end_hold`). The comments waiting in `ws` go with the turn it begins.
+    pub fn resume(&mut self, ws: &mut crate::model::Workspace) {
         let Some(why) = self.asks() else {
             self.hold.asked = false;
             return;
@@ -2171,14 +2190,13 @@ impl LiveRun {
             // Never here: `asks` leaves it out.
             Wait::Hand => {}
             Wait::Question => {
-                match (self.redo.take(), &self.endless) {
-                    (Some(redo), _) => self.send(&redo),
-                    (None, Some(c)) => {
-                        let p = auto::endless_prompt(!c.when_done);
-                        self.send(p)
-                    }
-                    (None, None) => self.send(auto::continue_prompt()),
-                }
+                let next = match (self.redo.take(), &self.endless) {
+                    (Some(redo), _) => redo,
+                    (None, Some(c)) => auto::endless_prompt(!c.when_done).to_string(),
+                    (None, None) => auto::continue_prompt().to_string(),
+                };
+                let comments = comments_note(ws, &self.id);
+                self.send(&format!("{comments}{next}"));
                 self.phase = Phase::Typed(now);
             }
         }
@@ -2727,6 +2745,13 @@ pub(super) fn new_steps_note(fresh: &[String]) -> String {
         fresh.len(),
         list.join(", ")
     )
+}
+
+/// The comments on the diff waiting for the next turn of the session `run`, to put before
+/// its prompt: they are sent from now on. Empty when there are none.
+fn comments_note(ws: &mut crate::model::Workspace, run: &str) -> String {
+    let text = ws.take_queued_comments(run);
+    text.map(|t| format!("{t}\n\n")).unwrap_or_default()
 }
 
 /// How long a failed reading of the subscription goes unsaid (readings are taken every 3 s,

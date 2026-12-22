@@ -579,7 +579,8 @@ impl NotesApp {
                             ))
                             .clicked()
                     {
-                        r.resume();
+                        r.resume(&mut self.ws);
+                        self.dirty_since.get_or_insert_with(Instant::now);
                     }
                     let open = watching.as_deref() == Some(r.id.as_str());
                     if super::projects::quiet_link(

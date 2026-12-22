@@ -2,7 +2,8 @@
 //! column folded: on the left the files its copy changed, new ones included, with their
 //! lines added and removed; beside them the unified diff of the one chosen, against the
 //! commit the copy started from. Read again every few seconds while the AI works. A click on
-//! a line opens a comment under it; the comments show there in a thread, with their stage.
+//! a line opens a comment under it; the comments show there in a thread, with their stage and
+//! the AI's answer. « Envoyer à … » hands it the whole batch.
 
 use super::follow::caption;
 use super::*;
@@ -97,12 +98,26 @@ pub(super) enum Edit {
     Add(DiffComment),
     /// « Retirer », by the comment's id.
     Remove(String),
+    /// « Envoyer à … »: the whole batch.
+    Send,
+}
+
+/// The AI the batch goes to.
+#[derive(Clone, Copy)]
+pub(super) struct To<'a> {
+    pub ai: &'a str,
+    /// It works on a turn and can be written to: the batch goes at once, else with its next
+    /// turn.
+    pub now: bool,
+    /// The session is stopping: it has no turn left for the batch.
+    pub stopping: bool,
 }
 
 /// The session's comments, those being written, and what was just done to them.
 struct Notes<'a> {
     run: &'a str,
     base: &'a str,
+    to: To<'a>,
     comments: &'a [DiffComment],
     drafts: &'a mut Vec<Draft>,
     edit: Option<Edit>,
@@ -130,7 +145,7 @@ fn is_twin(files: &[&File], f: &File) -> bool {
 fn stage_color(s: Stage) -> Color32 {
     match s {
         Stage::Batch => palette::BLOCKED,
-        Stage::Sent => palette::SENT,
+        Stage::Queued | Stage::Sent => palette::SENT,
         Stage::Done => palette::DONE,
     }
 }
@@ -144,6 +159,7 @@ pub(super) fn screen(
     worktree: &str,
     base: &str,
     comments: &[DiffComment],
+    to: To,
 ) -> Option<Edit> {
     let full = ui.available_rect_before_wrap();
     ui.painter().rect_filled(full, 0.0, palette::BG);
@@ -164,6 +180,7 @@ pub(super) fn screen(
     let mut notes = Notes {
         run,
         base,
+        to,
         comments,
         drafts: &mut drafts,
         edit: None,
@@ -212,11 +229,26 @@ fn view(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(crate::tr!("Revenir à la session", "Back to the session"))
         .clicked();
-    ui.label(
-        RichText::new(crate::tr!("Changements", "Changes"))
-            .font(typo::title(24.0))
-            .color(palette::TEXT),
-    );
+    let batch = notes.comments.iter();
+    let batch = batch.filter(|c| c.stage == Stage::Batch).count();
+    // As high with the button as without: what is under it doesn't move.
+    let row = egui::vec2(ui.available_width(), kit::BUTTON_H);
+    let right = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(row, right, |ui| {
+        if batch > 0 && send_button(ui, &notes.to, batch) {
+            notes.edit = Some(Edit::Send);
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(crate::tr!("Changements", "Changes"))
+                        .font(typo::title(24.0))
+                        .color(palette::TEXT),
+                )
+                .truncate(),
+            );
+        });
+    });
     let from: String = notes.base.chars().take(8).collect();
     let files: &[File] = match read {
         Some(Ok(files)) => files,
@@ -255,8 +287,6 @@ fn view(
                 &crate::trf!("depuis {from}", "since {from}"),
                 palette::TEXT_FAINT,
             );
-            let batch = notes.comments.iter();
-            let batch = batch.filter(|c| c.stage == Stage::Batch).count();
             if batch > 0 {
                 let s = crate::i18n::plural(batch);
                 caption(
@@ -328,6 +358,36 @@ fn view(
     let twin = is_twin(&listed, listed[at]);
     card(ui, right, &mut |ui| file_diff(ui, listed[at], twin, notes));
     back
+}
+
+/// « Envoyer à Claude Code (2) »: true when the batch goes.
+fn send_button(ui: &mut egui::Ui, to: &To, batch: usize) -> bool {
+    let ai = to.ai;
+    let label = crate::trf!("Envoyer à {ai} ({batch})", "Send to {ai} ({batch})");
+    let button = ui
+        .add_enabled_ui(!to.stopping, |ui| kit::button(ui, &label, true))
+        .inner;
+    let why = if to.stopping {
+        crate::tr!(
+            "La session s'arrête : l'IA n'a plus de tour pour les traiter.",
+            "The session is stopping: the AI has no turn left to treat them."
+        )
+    } else if to.now {
+        crate::tr!(
+            "Tout le lot part en un message, sans arrêter l'IA",
+            "The whole batch goes in one message, without stopping the AI"
+        )
+    } else {
+        crate::tr!(
+            "Tout le lot part en un message, au début du prochain tour de l'IA",
+            "The whole batch goes in one message, when the AI's next turn begins"
+        )
+    };
+    !to.stopping
+        && button
+            .on_hover_text(why)
+            .on_disabled_hover_text(why)
+            .clicked()
 }
 
 /// « src/app » and « follow.rs ».
@@ -551,7 +611,7 @@ fn quiet_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
 }
 
 /// A line's comments, then the field of the one being written.
-fn thread(ui: &mut egui::Ui, t: &Thread, drafts: &mut [Draft]) -> Option<Said> {
+fn thread(ui: &mut egui::Ui, t: &Thread, ai: &str, drafts: &mut [Draft]) -> Option<Said> {
     let mut out = None;
     let frame = egui::Frame::new()
         .fill(palette::CARD_HOVER)
@@ -572,7 +632,7 @@ fn thread(ui: &mut egui::Ui, t: &Thread, drafts: &mut [Draft]) -> Option<Said> {
                         .font(typo::semibold(typo::CAPTION))
                         .color(color),
                 );
-                if c.stage == Stage::Batch
+                if c.stage <= Stage::Queued
                     && quiet_link(ui, crate::tr!("Retirer", "Remove")).clicked()
                 {
                     out = Some(Said::Remove(c.id.clone()));
@@ -591,6 +651,10 @@ fn thread(ui: &mut egui::Ui, t: &Thread, drafts: &mut [Draft]) -> Option<Said> {
                 );
             }
             words(ui, &c.text, typo::text(13.5), palette::TEXT);
+            if !c.reply.is_empty() {
+                let reply = crate::trf!("{ai} : {}", "{ai}: {}", c.reply);
+                words(ui, &reply, typo::text(13.5), palette::TEXT_SECOND);
+            }
         }
         for i in &t.drafts {
             let d = &mut drafts[*i];
@@ -685,7 +749,7 @@ fn file_diff(ui: &mut egui::Ui, f: &File, twin: bool, notes: &mut Notes) {
                             .max_rect(egui::Rect::from_min_size(at, room))
                             .layout(egui::Layout::top_down(egui::Align::Min)),
                     );
-                    said = thread(&mut under, t, notes.drafts).or(said.take());
+                    said = thread(&mut under, t, notes.to.ai, notes.drafts).or(said.take());
                     drawn.insert(i, under.min_rect().height().ceil());
                     y += heights.get(&i).copied().unwrap_or(0.0);
                 }
@@ -846,6 +910,9 @@ mod tests {
         read: Option<Read>,
         chosen: Option<Chosen>,
         back: bool,
+        stopping: bool,
+        /// How many times the batch was sent.
+        sent: usize,
         comments: Vec<DiffComment>,
         drafts: Vec<Draft>,
     }
@@ -862,6 +929,11 @@ mod tests {
                 let mut notes = Notes {
                     run: "r1",
                     base: "0123456789abcdef",
+                    to: To {
+                        ai: "Claude Code",
+                        now: true,
+                        stopping: s.stopping,
+                    },
                     comments: &s.comments,
                     drafts: &mut s.drafts,
                     edit: None,
@@ -871,6 +943,7 @@ mod tests {
                 match notes.edit {
                     Some(Edit::Add(c)) => s.comments.push(c),
                     Some(Edit::Remove(id)) => s.comments.retain(|c| c.id != id),
+                    Some(Edit::Send) => s.sent += 1,
                     None => {}
                 }
             },
@@ -879,6 +952,8 @@ mod tests {
                 read,
                 chosen: None,
                 back: false,
+                stopping: false,
+                sent: 0,
                 comments: vec![],
                 drafts: vec![],
             },
@@ -1085,6 +1160,56 @@ mod tests {
         h.get_by_label("src/board.rs, +1 −1, 3 commentaires");
         // The ones of a line are in the order they were written.
         assert!(h.get_by_label("un").rect().bottom() < h.get_by_label("deux").rect().top());
+    }
+
+    #[test]
+    fn the_batch_is_sent_from_the_top_of_the_screen() {
+        let mut h = harness(Some(Ok(Arc::new(two()))));
+        let f = &two()[0];
+        let line = h.get_by_label("- fn board() {}").rect();
+        assert!(h.query_by_label_contains("Envoyer à").is_none());
+        h.state_mut().comments = vec![
+            comment(f, 1, "un", Stage::Batch),
+            comment(f, 2, "deux", Stage::Batch),
+            comment(f, 2, "trois", Stage::Sent),
+        ];
+        h.run();
+        // The button takes no room from the diff.
+        assert_eq!(h.get_by_label("- fn board() {}").rect().top(), line.top());
+        click(&mut h, "Envoyer à Claude Code (2)");
+        assert_eq!(h.state().sent, 1);
+        // Stopping: no turn left for them.
+        h.state_mut().stopping = true;
+        h.run();
+        click(&mut h, "Envoyer à Claude Code (2)");
+        assert_eq!(h.state().sent, 1);
+        // All sent: the button goes away.
+        for c in &mut h.state_mut().comments {
+            c.stage = Stage::Queued;
+        }
+        h.run();
+        assert!(h.query_by_label_contains("Envoyer à").is_none());
+        // One waiting for the next turn can still leave.
+        h.state_mut().comments.truncate(1);
+        h.run();
+        // Its dot, and the words beside it.
+        assert_eq!(h.get_all_by_label("Part au prochain tour").count(), 2);
+        click(&mut h, "Retirer");
+        assert!(h.state().comments.is_empty());
+    }
+
+    #[test]
+    fn the_answer_of_the_ai_is_under_the_comment() {
+        let mut h = harness(Some(Ok(Arc::new(two()))));
+        h.state_mut().comments = vec![DiffComment {
+            reply: "Renommé.".into(),
+            ..comment(&two()[0], 1, "Renomme", Stage::Done)
+        }];
+        h.run();
+        let said = h.get_by_label("Renomme").rect();
+        let reply = h.get_by_label("Claude Code : Renommé.").rect();
+        assert!(said.bottom() < reply.top());
+        assert!(reply.bottom() < h.get_by_label("+ fn board() { follow() }").rect().top());
     }
 
     #[test]

@@ -570,9 +570,28 @@ impl NotesApp {
                 .filter(|c| c.run == id)
                 .cloned()
                 .collect();
-            match changes::screen(ui, &id, &card.title, &f.worktree, &f.base, &comments) {
+            let r = &self.orch.runs[i];
+            let to = changes::To {
+                ai: card.agent.label(),
+                // A turn already over is about to get its next prompt: they go with it.
+                now: f.write.is_ok() && !r.reader.turn_over,
+                stopping: r.stop.is_some(),
+            };
+            match changes::screen(ui, &id, &card.title, &f.worktree, &f.base, &comments, to) {
                 Some(changes::Edit::Add(c)) => self.ws.diff_comments.push(c),
                 Some(changes::Edit::Remove(c)) => self.ws.remove_diff_comment(&c),
+                Some(changes::Edit::Send) => {
+                    self.ws.queue_diff_comments(&id);
+                    let term = &mut self.orch.runs[i].term;
+                    // Never over a question of the AI: Enter would answer it.
+                    if to.now
+                        && auto::read_screen(&term.text()) == Screen::Other
+                        && let Some(text) = self.ws.take_queued_comments(&id)
+                    {
+                        term.paste(&text);
+                        term.write(b"\r");
+                    }
+                }
                 None => return,
             }
             self.dirty_since.get_or_insert_with(Instant::now);

@@ -1286,7 +1286,8 @@ impl NotesApp {
             }
             Click::Resume(id) => {
                 if let Some(i) = index(self, &id) {
-                    self.orch.runs[i].resume();
+                    self.orch.runs[i].resume(&mut self.ws);
+                    self.dirty_since.get_or_insert_with(Instant::now);
                 }
             }
             Click::Stop(id) => {

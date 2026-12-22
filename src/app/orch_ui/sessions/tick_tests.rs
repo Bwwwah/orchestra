@@ -203,6 +203,57 @@ fn an_endless_session_ends_on_its_steps() {
     assert!(end(0, most + 1).unwrap().contains(&too_many));
 }
 
+/// A comment on the diff of the session « r », sent between two turns.
+fn queue_comment(ws: &mut crate::model::Workspace) {
+    ws.diff_comments = vec![crate::changes::comments::DiffComment {
+        id: "c1".into(),
+        run: "r".into(),
+        text: "Renomme".into(),
+        ..Default::default()
+    }];
+    ws.queue_diff_comments("r");
+}
+
+/// The comments sent between two turns go with the next one, even when the AI had nothing
+/// left or was blocked; a session that stops leaves them.
+#[test]
+fn comments_on_the_diff_go_with_the_next_turn() {
+    for said in ["[[CONTINUER]]", "[[FINI]]", "[[BLOQUÉ]]"] {
+        let (mut ws, p) = workspace();
+        queue_comment(&mut ws);
+        let mut r = session(&p, said);
+        frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+        assert!(matches!(r.phase, Phase::Typed(_)), "{said}");
+        assert!(!r.summarizing && r.stop.is_none(), "{said}");
+        assert!(!ws.has_queued_comments("r"), "{said}");
+    }
+
+    let (mut ws, p) = workspace();
+    queue_comment(&mut ws);
+    let mut r = session(&p, "[[CONTINUER]]");
+    r.stop = Some("arrêtée à la main".into());
+    frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert!(r.summarizing && ws.has_queued_comments("r"));
+}
+
+/// In a new conversation they wait for its prompt; after a question, they go with the answer.
+#[test]
+fn comments_on_the_diff_go_with_a_new_conversation_or_an_answer() {
+    let (mut ws, p) = workspace();
+    queue_comment(&mut ws);
+    let mut r = session(&p, "");
+    r.new_conversation("", "", ago(5));
+    assert!(ws.has_queued_comments("r"));
+    frame(&mut ws, true, |t| t.starting(&mut r, &seen(""), ago(5)));
+    assert!(matches!(r.phase, Phase::Typed(_)) && !ws.has_queued_comments("r"));
+
+    queue_comment(&mut ws);
+    let mut r = session(&p, "");
+    r.pause(Wait::Question);
+    r.resume(&mut ws);
+    assert!(matches!(r.phase, Phase::Typed(_)) && !ws.has_queued_comments("r"));
+}
+
 /// After a failed check the AI gets the error, even if it said it was done.
 #[test]
 fn a_failed_check_goes_back_to_the_ai() {
@@ -260,7 +311,7 @@ fn a_pause_by_hand_waits_for_resume() {
     frame(&mut ws, true, |t| t.advance(&mut r, &seen("autre chose")));
     assert_eq!(r.waiting, Some(Wait::Hand));
 
-    r.resume();
+    r.resume(&mut ws);
     frame(&mut ws, true, |t| t.advance(&mut r, &seen("")));
     assert!(matches!(r.phase, Phase::Typed(_)));
     assert_eq!((r.waiting, r.hold.asked, r.summarizing), (None, false, false));
@@ -272,7 +323,7 @@ fn a_pause_called_off_changes_nothing() {
     let (mut ws, p) = workspace();
     let mut r = session(&p, "[[CONTINUER]]");
     r.hold();
-    r.resume();
+    r.resume(&mut ws);
     frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
     assert!(r.waiting.is_none() && matches!(r.phase, Phase::Typed(_)));
 }
@@ -315,7 +366,7 @@ fn a_pause_by_hand_loses_nothing() {
     r.hold();
     frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
     assert!(r.next.is_none());
-    r.resume();
+    r.resume(&mut ws);
     frame(&mut ws, true, |t| t.advance(&mut r, &seen("")));
     assert!(matches!(r.phase, Phase::Starting(_)));
     assert_eq!(
@@ -327,7 +378,7 @@ fn a_pause_by_hand_loses_nothing() {
     let mut r = held(&mut ws, &p);
     r.redo = Some("réparer".into());
     r.paused_wall -= CACHE_LIFE_MS + 1000;
-    r.resume();
+    r.resume(&mut ws);
     frame(&mut ws, true, |t| t.advance(&mut r, &seen("")));
     assert!(r.redo.is_none() && r.paused_ms > CACHE_LIFE_MS);
     assert!(r.next.unwrap().contains("réparer"));
@@ -335,7 +386,7 @@ fn a_pause_by_hand_loses_nothing() {
     // A question asked meanwhile, or during the turn, still waits for its answer.
     let mut r = held(&mut ws, &p);
     ws.notify("question", &p, "?", "A ou B ?", None);
-    r.resume();
+    r.resume(&mut ws);
     let (paused, _) = frame(&mut ws, true, |t| t.advance(&mut r, &seen("")));
     assert_eq!(paused.len(), 1);
     assert_eq!(r.waiting, Some(Wait::Question));
