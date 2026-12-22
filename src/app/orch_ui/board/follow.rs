@@ -18,10 +18,9 @@ const SIDE_W: f32 = 300.0;
 const SIDE_MIN_W: f32 = 860.0;
 /// Below this width, the head's buttons go under its title.
 const HEAD_ONE_ROW_W: f32 = 760.0;
-/// The terminal's part of the height, within these bounds.
-const DOCK_SHARE: f32 = 0.38;
+/// The terminal's part of the height, and its least height.
+const DOCK_SHARE: f32 = 0.6;
 const DOCK_MIN_H: f32 = 180.0;
-const DOCK_MAX_H: f32 = 320.0;
 /// The conversation's least height.
 const TALK_MIN_H: f32 = 160.0;
 /// The end of the session file read for the conversation and the plan.
@@ -417,6 +416,14 @@ fn checks_view(ui: &mut egui::Ui, c: &Checks) {
         });
 }
 
+/// The height of the terminal's card out of the `room` under the head: most of it, once the
+/// conversation has its least height.
+fn dock_height(room: f32) -> f32 {
+    (room * DOCK_SHARE)
+        .min(room - TALK_MIN_H - GAP)
+        .max(DOCK_MIN_H)
+}
+
 impl NotesApp {
     /// Whether « Sessions IA » follows one session now: the new interface, and a session
     /// watched that still runs.
@@ -577,9 +584,7 @@ impl NotesApp {
         }
         let below_top = head.min_rect().bottom() + 16.0;
         let below = egui::Rect::from_min_max(egui::pos2(inner.left(), below_top), inner.max);
-        let dock_h = (below.height() * DOCK_SHARE)
-            .clamp(DOCK_MIN_H, DOCK_MAX_H)
-            .min((below.height() - TALK_MIN_H - GAP).max(DOCK_MIN_H));
+        let dock_h = dock_height(below.height());
         let dock = egui::Rect::from_min_max(
             egui::pos2(
                 below.left(),
@@ -1350,6 +1355,17 @@ mod tests {
         assert_eq!(send("", Ok(())).0, None);
         // Paused: the button does nothing.
         assert_eq!(send("Bonjour", Err("En pause".into())).0, None);
+    }
+
+    #[test]
+    fn the_terminal_takes_most_of_the_height_and_leaves_the_conversation_its_least() {
+        // It grows with the window, with no ceiling.
+        for room in [700.0, 1000.0, 1400.0] {
+            assert!(dock_height(room) > room / 2.0, "{room}");
+        }
+        // A low window: the conversation keeps its least height, then the terminal its own.
+        assert_eq!(dock_height(400.0), 400.0 - TALK_MIN_H - GAP);
+        assert_eq!(dock_height(200.0), DOCK_MIN_H);
     }
 
     #[test]
