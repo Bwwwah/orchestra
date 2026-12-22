@@ -2,10 +2,8 @@
 //! the command that signs in. Signing in happens in the person's browser, run by Claude Code
 //! itself: Orchestra never sees nor keeps a password or a token.
 
-use std::io::Read;
 use std::path::Path;
-use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Signs in to one's Claude account: Claude Code opens the browser and waits for the answer.
 pub const LOGIN_COMMAND: &str = "claude auth login";
@@ -128,10 +126,7 @@ pub fn read(bin: &Path, path: &str, home: Option<&Path>) -> Option<Account> {
 fn read_within(bin: &Path, path: &str, home: Option<&Path>, limit: Duration) -> Option<Account> {
     let mut cmd = crate::proc::command(bin);
     cmd.args(["auth", "status"])
-        .env("PATH", path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .env("PATH", path);
     // The account the person signed in with, not a stray API key's.
     for k in crate::sync::API_KEY_VARS
         .iter()
@@ -145,25 +140,8 @@ fn read_within(bin: &Path, path: &str, home: Option<&Path>, limit: Duration) -> 
     if let Some(user) = dirs::home_dir() {
         cmd.current_dir(user);
     }
-    let mut child = cmd.spawn().ok()?;
-    let mut pipe = child.stdout.take()?;
-    let (send, receive) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut out = String::new();
-        let _ = pipe.read_to_string(&mut out);
-        let _ = send.send(out);
-    });
-    let start = Instant::now();
     // The exit code is left aside: it isn't 0 when nobody is signed in.
-    while child.try_wait().ok()?.is_none() {
-        if start.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    parse_status(&receive.recv_timeout(Duration::from_secs(2)).ok()?)
+    parse_status(&crate::proc::output_within(cmd, limit)?)
 }
 
 #[cfg(test)]
@@ -259,7 +237,7 @@ mod tests {
     #[test]
     fn a_claude_that_does_not_end_is_stopped() {
         let (dir, bin) = fake("exec sleep 30");
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         assert_eq!(
             read_within(&bin, "/usr/bin:/bin", None, Duration::from_millis(300)),
             None

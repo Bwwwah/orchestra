@@ -6,18 +6,23 @@
 //! - Mistral Vibe: `$VIBE_HOME/model_catalog_cache.json` (the catalog of the account, fetched
 //!   by Vibe itself; one entry per account, the newest is read), plus the `[[models]]` the
 //!   person added to `config.toml`;
-//! - Codex: `$CODEX_HOME/models_cache.json` (the models of the account, fetched by Codex).
+//! - Codex: `$CODEX_HOME/models_cache.json` (the models of the account, fetched by Codex);
+//! - Antigravity: what `agy models` prints for the account, asked in the background and kept
+//!   in memory (`agy_current`).
 //!
-//! Claude Code and Gemini CLI keep none: their names are the ones their `--model` option takes,
-//! written here (`builtin`). The same goes for Codex while its list isn't there yet; Vibe
+//! Claude Code keeps none: its names are the ones its `--model` option takes, written here
+//! (`builtin`). The same goes for Codex and Antigravity while their list isn't there yet; Vibe
 //! then has none, and keeps the person's default model.
 
 // Some of it is only read by the tests until the next steps (display, imposed models).
 #![allow(dead_code)]
 
+use crate::LockOrRecover;
 use crate::auto::Agent;
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// One model an AI can be started with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,13 +186,123 @@ pub fn available(agent: Agent) -> Vec<ModelInfo> {
                 vibe_config_models(&read(crate::setup::vibe_config())),
             )
         }
-        Agent::ClaudeCode | Agent::Antigravity | Agent::Copilot => Vec::new(),
+        Agent::Antigravity => agy_current(),
+        Agent::ClaudeCode | Agent::Copilot => Vec::new(),
     };
     if found.is_empty() {
         builtin(agent)
     } else {
         found
     }
+}
+
+/// How long `agy models` may take, and how long its list is kept; a run that gave none (not
+/// signed in, no network) is tried again sooner.
+const AGY_LIMIT: Duration = Duration::from_secs(20);
+const AGY_KEPT: Duration = Duration::from_secs(60 * 60);
+const AGY_RETRY: Duration = Duration::from_secs(60);
+
+/// The list of `agy models`, as last read.
+struct AgyList {
+    models: Vec<ModelInfo>,
+    /// When it was last asked for, and whether that run gave a list.
+    asked: Option<Instant>,
+    good: bool,
+    busy: bool,
+}
+
+impl AgyList {
+    const fn new() -> AgyList {
+        AgyList {
+            models: Vec::new(),
+            asked: None,
+            good: false,
+            busy: false,
+        }
+    }
+
+    /// Whether it is time to ask again; then the caller does, and gives the answer to `got`.
+    fn ask(&mut self, now: Instant) -> bool {
+        let kept = if self.good { AGY_KEPT } else { AGY_RETRY };
+        let due = self
+            .asked
+            .is_none_or(|t| now.saturating_duration_since(t) >= kept);
+        if self.busy || !due {
+            return false;
+        }
+        (self.busy, self.asked) = (true, Some(now));
+        true
+    }
+
+    /// An empty answer keeps the list there was.
+    fn got(&mut self, models: Vec<ModelInfo>) {
+        (self.busy, self.good) = (false, !models.is_empty());
+        if self.good {
+            self.models = models;
+        }
+    }
+}
+
+static AGY: Mutex<AgyList> = Mutex::new(AgyList::new());
+
+/// Antigravity's models as last read, empty before the first answer. Never waits: the command
+/// runs on a thread, and its answer is there for a later call. Tests never ask this computer.
+fn agy_current() -> Vec<ModelInfo> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let mut list = AGY.lock_or_recover();
+    if list.ask(Instant::now()) {
+        std::thread::spawn(|| {
+            let models = agy_read(&crate::sync::shell_path(), AGY_LIMIT);
+            AGY.lock_or_recover().got(models);
+        });
+    }
+    list.models.clone()
+}
+
+/// Runs the `agy models` found on `path`; empty without it, or when it gives no list in time.
+fn agy_read(path: &str, limit: Duration) -> Vec<ModelInfo> {
+    let Some(bin) = crate::sync::which("agy", path) else {
+        return Vec::new();
+    };
+    let mut cmd = crate::proc::command(bin);
+    cmd.arg("models").env("PATH", path);
+    if let Some(home) = dirs::home_dir() {
+        cmd.current_dir(home);
+    }
+    agy_models(&crate::proc::output_within(cmd, limit).unwrap_or_default())
+}
+
+/// What `agy models` prints (agy 1.6.2): one model a line, « id<tab>label », once per thinking
+/// level (`gemini-helium-high`, « Gemini Helium (High) »). The levels are brought back to one
+/// model: `--model gemini-helium` takes any `--effort`, and `--model gemini-helium-high` with
+/// another one is refused, which would stop a session at once. The other lines (« Fetching
+/// available models... », « Please sign in to view available models ») hold no tab.
+fn agy_models(text: &str) -> Vec<ModelInfo> {
+    let mut out: Vec<ModelInfo> = Vec::new();
+    for line in text.lines() {
+        let Some((id, label)) = line.split_once('\t') else {
+            continue;
+        };
+        let (id, label) = without_level(id.trim(), label.trim());
+        if plain(id) && !id.starts_with('-') && !out.iter().any(|m| m.id == id) {
+            out.push(ModelInfo::new(id, if label.is_empty() { id } else { label }));
+        }
+    }
+    out
+}
+
+/// `id` and `label` without the thinking level both end with; as they are when they don't.
+fn without_level<'a>(id: &'a str, label: &'a str) -> (&'a str, &'a str) {
+    let split = || {
+        let (base, level) = id.rsplit_once('-')?;
+        let (name, said) = label.strip_suffix(')')?.rsplit_once('(')?;
+        let known = ["none", "low", "medium", "high", "xhigh", "max"].contains(&level);
+        (known && !base.is_empty() && said.eq_ignore_ascii_case(level))
+            .then(|| (base, name.trim_end()))
+    };
+    split().unwrap_or((id, label))
 }
 
 /// Seconds since 1970, as Vibe stamps its cache.
@@ -1143,6 +1258,81 @@ mod tests {
             ]
         );
         assert!(codex_models("").is_empty() && codex_models("{\"models\":3}").is_empty());
+    }
+
+    /// What agy 1.6.2 prints, signed in.
+    const AGY_SAID: &str = "Fetching available models...\n\
+        gemini-helium-high\tGemini Helium (High)\n\
+        gemini-helium-xhigh\tGemini Helium (XHigh)\n\
+        gemini-helium-low\tGemini Helium (Low)\n\
+        gemini-4-hydrogen-high\tGemini Hydrogen (High)\n\
+        gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)\n";
+
+    #[test]
+    fn agy_gives_each_model_once_whatever_its_thinking_levels() {
+        let want = vec![
+            ModelInfo::new("gemini-helium", "Gemini Helium"),
+            ModelInfo::new("gemini-4-hydrogen", "Gemini Hydrogen"),
+        ];
+        assert_eq!(agy_models(AGY_SAID), want);
+        assert_eq!(agy_models(&AGY_SAID.replace('\n', "\r\n")), want);
+        // A level only when the name and the label both say it; nothing unsafe on a command line.
+        let odd = "gemini-5-max\tGemini 5 Max\nbad; rm\tX\n--model\tX\ngemini-lone\t\n";
+        assert_eq!(
+            agy_models(odd),
+            [
+                ModelInfo::new("gemini-5-max", "Gemini 5 Max"),
+                ModelInfo::new("gemini-lone", "gemini-lone")
+            ]
+        );
+        // Not signed in, or nothing at all: no list.
+        assert!(agy_models("Please sign in to view available models\n").is_empty());
+        assert!(agy_models("").is_empty());
+    }
+
+    /// A list is asked for once at a time, kept an hour, and outlives a failed run.
+    #[test]
+    fn the_list_of_agy_is_asked_again_when_old_and_kept_when_it_fails() {
+        let mut l = AgyList::new();
+        let t = Instant::now();
+        assert!(l.ask(t));
+        assert!(!l.ask(t + AGY_KEPT), "one run at a time");
+        // A failed run: tried again soon.
+        l.got(Vec::new());
+        assert!(!l.ask(t + AGY_RETRY / 2));
+        assert!(l.ask(t + AGY_RETRY));
+        l.got(agy_models(AGY_SAID));
+        assert_eq!(l.models.len(), 2);
+        let t = t + AGY_RETRY;
+        assert!(!l.ask(t + AGY_RETRY));
+        assert!(l.ask(t + AGY_KEPT));
+        l.got(Vec::new());
+        assert_eq!(l.models.len(), 2, "the last good list stays");
+        // Before any list: the names written here.
+        assert_eq!(available(Agent::Antigravity), builtin(Agent::Antigravity));
+    }
+
+    /// The real command, played by a script: its list, then one that never ends.
+    #[cfg(unix)]
+    #[test]
+    fn agy_is_run_and_stopped_when_it_does_not_end() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("orchestra-agy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = format!("{}:/usr/bin:/bin", dir.display());
+        let play = |body: &str, limit: Duration| {
+            let bin = dir.join("agy");
+            std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            agy_read(&path, limit)
+        };
+        let said = "[ \"$*\" = models ] || exit 2\nprintf 'gemini-x-low\\tGemini X (Low)\\n'\nexit 1";
+        assert_eq!(play(said, AGY_LIMIT), [ModelInfo::new("gemini-x", "Gemini X")]);
+        let start = Instant::now();
+        assert!(play("exec sleep 30", Duration::from_millis(300)).is_empty());
+        assert!(start.elapsed() < Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(agy_read(&dir.display().to_string(), AGY_LIMIT).is_empty(), "not installed");
     }
 
     #[test]

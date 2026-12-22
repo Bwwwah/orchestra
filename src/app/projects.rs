@@ -2146,7 +2146,7 @@ mod session_pick_tests {
             (p.label, p.cmd, p.model.as_str()),
             ("Claude Code", Some("claude"), "")
         );
-        assert!(p.models.contains(&"opus"));
+        assert!(p.models.iter().any(|m| m == "opus"));
         // A model it offers is kept; another AI's model goes back to « par défaut ».
         assert_eq!(
             new_session_pick(&l, "Claude Code", "sonnet").model,

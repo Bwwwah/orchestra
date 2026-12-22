@@ -71,8 +71,8 @@ pub(super) fn new_session_line(
                     .width(150.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut model, String::new(), crate::tr!("Par défaut", "Default"));
-                        for m in pick.models {
-                            ui.selectable_value(&mut model, m.to_string(), *m);
+                        for m in &pick.models {
+                            ui.selectable_value(&mut model, m.clone(), m);
                         }
                     })
                     .response
@@ -123,7 +123,7 @@ pub(super) struct SessionPick {
     pub(super) cmd: Option<&'static str>,
     accent: Color32,
     /// The models offered for it (empty: only « par défaut »).
-    pub(super) models: &'static [&'static str],
+    pub(super) models: Vec<String>,
     /// The model chosen; empty for « par défaut ».
     pub(super) model: String,
 }
@@ -141,10 +141,18 @@ pub(super) fn new_session_pick(
         .or(launchers.first())
         .copied()
         .unwrap_or(("Terminal", None, Color32::GRAY));
-    let models = crate::setup::Ai::from_label(label)
-        .map(|a| a.models())
-        .unwrap_or(&[]);
-    let model = if models.contains(&model) {
+    let models: Vec<String> = match crate::setup::Ai::from_label(label) {
+        // Its own list, kept in memory: it refuses the names of older models.
+        Some(crate::setup::Ai::Antigravity) => {
+            crate::catalog::available(crate::auto::Agent::Antigravity)
+                .into_iter()
+                .map(|m| m.id)
+                .collect()
+        }
+        Some(a) => a.models().iter().map(|m| m.to_string()).collect(),
+        None => Vec::new(),
+    };
+    let model = if models.iter().any(|m| m == model) {
         model.to_string()
     } else {
         String::new()
