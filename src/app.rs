@@ -4620,6 +4620,25 @@ mod tests {
     }
 
     #[test]
+    fn shift_tab_takes_the_nesting_of_tab_back() {
+        let untab = |h: &mut Harness<Page>| {
+            h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Tab);
+            h.run_steps(3);
+        };
+        let mut h = writing(&["Alpha", "Beta"], 2);
+        press(&mut h, Key::Enter);
+        press(&mut h, Key::Tab);
+        assert_eq!(h.state().blocks[1].indent, 1);
+        untab(&mut h);
+        assert_eq!(h.state().blocks[1].indent, 0);
+        untab(&mut h);
+        assert_eq!(h.state().blocks[1].indent, 0);
+        // The block keeps the keyboard.
+        write(&mut h, "X");
+        assert_eq!(texts(&h), ["Al", "Xpha", "Beta"]);
+    }
+
+    #[test]
     fn a_list_goes_on_with_enter_and_ends_on_an_empty_line() {
         use BlockKind::{Bullet, Divider, Paragraph};
         let mut h = writing(&[""], 0);
