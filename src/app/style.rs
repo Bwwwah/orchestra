@@ -128,6 +128,8 @@ pub mod palette {
 
     /// Behind everything.
     pub const BG: Color32 = Color32::from_rgb(0x0F, 0x10, 0x12);
+    /// Behind the navigation column.
+    pub const SIDE: Color32 = Color32::from_rgb(0x12, 0x13, 0x16);
     /// A card, a panel, a field.
     pub const CARD: Color32 = Color32::from_rgb(0x17, 0x18, 0x1C);
     /// A card under the pointer.
@@ -288,6 +290,7 @@ mod palette_tests {
     fn the_palette_matches_the_mockup() {
         let want = [
             (BG, "#0F1012"),
+            (SIDE, "#121316"),
             (CARD, "#17181C"),
             (CARD_HOVER, "#1A1B20"),
             (BORDER, "#26272D"),

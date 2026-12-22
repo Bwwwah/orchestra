@@ -302,7 +302,7 @@ fn nav_row(
         // What waits for the person is one violet dot on the icon's corner.
         if let Count::Badge(_) = count {
             let at = egui::pos2(icon_x + 9.0, rect.center().y - 8.0);
-            p.circle_filled(at, 5.0, palette::BG);
+            p.circle_filled(at, 5.0, palette::SIDE);
             p.circle_filled(at, 3.5, palette::ACCENT);
         }
         let name = said(label, count);
@@ -912,7 +912,7 @@ impl NotesApp {
         let resp = egui::Panel::left("nav-column")
             .exact_size(nav_width(state.folded))
             .resizable(false)
-            .frame(egui::Frame::new().fill(palette::BG))
+            .frame(egui::Frame::new().fill(palette::SIDE))
             .show(ui, |ui| {
                 // Its top moves the window, like the tab strip beside it.
                 let top = ui.max_rect().min;
