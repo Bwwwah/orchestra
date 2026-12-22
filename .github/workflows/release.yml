@@ -1,14 +1,22 @@
 # Builds Orchestra for macOS, Windows and Linux when a version tag (v1.2.3) is pushed —
 # which is what "Publier une version" does — and attaches the three files to the GitHub
-# release of that tag. Also runs the tests on every push to main (Linux and Windows),
-# checks the app's terminal on Windows, and compiles the Mac programs to fill the cache.
+# release of that tag. Also runs the tests (Linux and Windows) and checks the app's terminal
+# on Windows, on every push to main or to a branch of an autonomous session (orchestra/…)
+# and on pull requests. On main only, compiles the Mac programs to fill the cache.
 name: Versions
 
 on:
   push:
-    branches: [main]
+    branches: [main, "orchestra/**"]
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
+
+# A new push to a branch or a pull request stops the run of the one before. Runs on main and
+# on tags each have their own group: none is stopped.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write

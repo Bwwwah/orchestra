@@ -967,6 +967,13 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
+    /// The search field's name, with the shortcut as this computer writes it.
+    const SEARCH: &str = if cfg!(target_os = "macos") {
+        "Rechercher (⌘K)"
+    } else {
+        "Rechercher (Ctrl+K)"
+    };
+
     fn state() -> NavState {
         let mut rows = vec![Row::default(); Entry::ALL.len()];
         rows[1].count = Count::Plain(3);
@@ -1020,7 +1027,7 @@ mod tests {
         assert_eq!(space_line(true, 4), "Partagé · 4 membres");
         let h = harness(state(), 700.0);
         h.get_by_label("Atelier, Privé · 1 membre");
-        h.get_by_label("Rechercher (⌘K)");
+        h.get_by_label(SEARCH);
     }
 
     #[test]
@@ -1083,7 +1090,7 @@ mod tests {
         h.get_by_label("Discussion, 4 non lus").click();
         h.run();
         assert_eq!(h.state().2, Some(NavPick::Discussion));
-        h.get_by_label("Rechercher (⌘K)").click();
+        h.get_by_label(SEARCH).click();
         h.run();
         assert_eq!(h.state().2, Some(NavPick::Search));
     }
@@ -1158,7 +1165,7 @@ mod tests {
         h.get_by_label("Sessions IA").click();
         h.run();
         assert_eq!(h.state().2, Some(NavPick::Go(Entry::Sessions)));
-        h.get_by_label("Rechercher (⌘K)").click();
+        h.get_by_label(SEARCH).click();
         h.run();
         assert_eq!(h.state().2, Some(NavPick::Search));
     }
@@ -1277,7 +1284,7 @@ mod tests {
         let me = h.get_by_label("Camille Martin, ton profil").rect();
         assert!(me.bottom() <= 380.0, "the person stays on screen");
         // The screens scroll under the search field rather than run into the bottom.
-        let search = h.get_by_label("Rechercher (⌘K)").rect();
+        let search = h.get_by_label(SEARCH).rect();
         assert!(gear.top() > search.bottom());
     }
 }
