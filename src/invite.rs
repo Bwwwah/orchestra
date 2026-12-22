@@ -1,8 +1,25 @@
 //! The one invitation link a person copies and another pastes in « Rejoindre », whichever way
 //! the sharing works: a computer hosting live (live.rs) or a team server (team.rs).
+//!
+//! A team server's invitation leaves the app sealed: the link holds the server's address and
+//! the one-time token encrypted (ChaCha20-Poly1305) with a code given apart, so the link
+//! alone, forwarded or read by someone else, says nothing and lets nobody in. The code is
+//! drawn at random (64 bits, far beyond what can be tried in the invitation's 24 hours) and
+//! seals one link only. A plain `ws://…/?invitation=…` link (`orchestra equipe inviter`, older
+//! versions) is still read.
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 
 /// How a live invitation starts: `orchestra://invitation/192.168.1.20:7878?code=…`.
 const LIVE_PREFIX: &str = "orchestra://invitation/";
+
+/// How a sealed team invitation starts: `orchestra://equipe/<sealed>`.
+const SEALED_PREFIX: &str = "orchestra://equipe/";
+/// The digits of a code, without its dashes.
+const CODE_LEN: usize = 16;
 
 /// What a pasted link asks to join.
 #[derive(Debug, PartialEq)]
@@ -11,6 +28,52 @@ pub enum Invitation {
     Live { address: String, code: String },
     /// A team server: its address and the one-time token.
     Team { url: String, token: String },
+    /// A team server's invitation still sealed: `open` reads it with its code.
+    Sealed(Vec<u8>),
+}
+
+/// A new code to seal a link with: « 3f9a-1c07-b2e4-88d1 ».
+pub fn new_code() -> String {
+    let hex = crate::identity::random_hex(CODE_LEN / 2);
+    let groups: Vec<&str> = (0..CODE_LEN).step_by(4).map(|i| &hex[i..i + 4]).collect();
+    groups.join("-")
+}
+
+/// The cipher of `code`, however it was typed (capitals, spaces, dashes or none). None: it
+/// isn't a whole code.
+fn cipher(code: &str) -> Option<ChaCha20Poly1305> {
+    let digits: String = code
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if digits.len() != CODE_LEN || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(b"orchestra"), digits.as_bytes())
+        .expand(b"invitation", &mut key)
+        .ok()?;
+    Some(ChaCha20Poly1305::new(Key::from_slice(&key)))
+}
+
+/// The link of the team invitation `plain` (`ws://…/?invitation=…`) sealed with `code`, which
+/// must be new (`new_code`): the nonce is fixed, so a code never seals two links.
+pub fn seal(plain: &str, code: &str) -> Option<String> {
+    let sealed = cipher(code)?.encrypt(&Nonce::default(), plain.as_bytes()).ok()?;
+    Some(format!("{SEALED_PREFIX}{}", URL_SAFE_NO_PAD.encode(sealed)))
+}
+
+/// `code` is a whole code: one that doesn't open a link is then a wrong one.
+pub fn whole_code(code: &str) -> bool {
+    cipher(code).is_some()
+}
+
+/// What the invitation `sealed` holds; None when `code` isn't its own.
+pub fn open(sealed: &[u8], code: &str) -> Option<Invitation> {
+    let plain = cipher(code)?.decrypt(&Nonce::default(), sealed).ok()?;
+    let (url, token) = crate::team::parse_invitation(std::str::from_utf8(&plain).ok()?)?;
+    Some(Invitation::Team { url, token })
 }
 
 /// The link to join the host at `address` with `code`. The code is escaped, so the link stays
@@ -57,6 +120,14 @@ pub fn remote_address(typed: &str, port: u16) -> Option<String> {
 /// What `link` invites to, if it is an invitation.
 pub fn parse(link: &str) -> Option<Invitation> {
     let link = link.trim();
+    if let Some(sealed) = link.strip_prefix(SEALED_PREFIX) {
+        // Shorter than the seal's own mark: a link cut in two.
+        return URL_SAFE_NO_PAD
+            .decode(sealed)
+            .ok()
+            .filter(|s| s.len() > 16)
+            .map(Invitation::Sealed);
+    }
     let Some(rest) = link.strip_prefix(LIVE_PREFIX) else {
         return crate::team::parse_invitation(link)
             .map(|(url, token)| Invitation::Team { url, token });
@@ -144,6 +215,37 @@ mod tests {
                 token: token.into()
             })
         );
+    }
+
+    #[test]
+    fn a_sealed_link_says_nothing_and_opens_only_with_its_code() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let code = new_code();
+        let link = seal(&format!("wss://equipe.example/?invitation={token}"), &code).unwrap();
+        assert!(!link.contains("equipe.example") && !link.contains(token), "{link}");
+        let Some(Invitation::Sealed(sealed)) = parse(&format!(" {link}\n")) else {
+            panic!("{link}");
+        };
+        let team = Some(Invitation::Team {
+            url: "wss://equipe.example".into(),
+            token: token.into(),
+        });
+        // As shown, or as someone may type it.
+        assert_eq!(open(&sealed, &code), team);
+        assert_eq!(open(&sealed, &code.to_uppercase().replace('-', " ")), team);
+        // Another code, one cut short, none; a link changed on its way.
+        assert_ne!(new_code(), code);
+        assert_eq!(open(&sealed, &new_code()), None);
+        assert!(!whole_code(&code[..12]) && whole_code(&code));
+        assert_eq!(open(&sealed, &code[..12]), None);
+        assert_eq!(open(&sealed, ""), None);
+        let mut changed = sealed.clone();
+        changed[0] ^= 1;
+        assert_eq!(open(&changed, &code), None);
+        // Cut in two.
+        assert_eq!(parse("orchestra://equipe/"), None);
+        assert_eq!(parse("orchestra://equipe/abcd"), None);
+        assert_eq!(parse("orchestra://equipe/pas du base64"), None);
     }
 
     #[test]

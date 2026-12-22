@@ -1315,6 +1315,17 @@ impl Project {
         true
     }
 
+    /// The role of the person `me` (their key) in the project's space. Outside a team space
+    /// nobody else is there: they are its manager. In one, a person its server doesn't list
+    /// is a plain member.
+    pub fn role_of(&self, me: &str) -> crate::team::Role {
+        let mut people = self.members.iter().filter(|m| m.ai.is_empty()).peekable();
+        if people.peek().is_none() {
+            return crate::team::Role::Admin;
+        }
+        people.find(|m| m.id == me).map(|m| m.role).unwrap_or_default()
+    }
+
     /// Make the person `member` responsible for step `id` (empty: nobody). An edit of the
     /// step, so the other copies of a shared project take it. False: no such step, or
     /// `member` isn't a person among the project's members.

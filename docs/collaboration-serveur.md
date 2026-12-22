@@ -155,8 +155,21 @@ accès au code). La documentation d'hébergement doit le dire.
     Pas de tokio : à ce volume, des fils suffisent ; le goulot serait la base (une écriture à
     la fois), pas les connexions.
   * [x] Administration : `orchestra equipe membres`, `retirer` (coupé en moins de 5 s),
-    `reintegrer`, `role <admin|membre|lecteur>`, `inviter … lecteur`. Un lecteur voit tout ;
+    `reintegrer`, `role <manager|membre|veto|lecteur>`, `inviter … lecteur`. Un lecteur voit tout ;
     ses modifications ne sont pas prises (il en est prévenu). Vérifié en vrai.
+  * [x] Rôles : **manager** (l'administrateur, clé `admin`) gère l'espace, termine une étape
+    qui attend la fusion et publie une version ; **membre** ; **veto sécurité** (clé
+    `security`), un membre qui peut aussi renvoyer une étape avant la fusion ; **lecteur**. Le
+    serveur vérifie qui administre et refuse les modifications d'un lecteur. La fusion, la
+    publication et le renvoi sont tenus par l'appli de chacun, comme la règle d'IA : le
+    serveur ne les contrôle pas dans les pages reçues. Une version d'avant le rôle « veto
+    sécurité » ne sait pas le lire et n'arrive pas à se connecter pour un membre qui l'a :
+    mettre l'appli à jour avant de le donner.
+  * [x] Réglages › Espace et membres (nouvelle interface) : les membres, leurs équipes, leur
+    rôle, et le lien d'invitation. Une invitation vaut 24 h. L'appli chiffre le lien (adresse
+    et jeton, `src/invite.rs`) avec un code à donner autrement que le lien : le lien seul ne
+    sert à rien. `orchestra equipe inviter` donne encore un lien en clair. Le code protège le
+    lien, pas la connexion : `ws://` reste réservé à un réseau privé.
   * [x] Administration depuis l'appli : « Cet espace › Administrer l'espace… » (administrateurs
     seulement, vérifié par le serveur à chaque demande) : nom et règle d'IA, membres (rôle,
     retirer, réintégrer), invitation copiée, IA de l'espace (ajout, clé pour tous, quota,

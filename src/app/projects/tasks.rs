@@ -136,9 +136,20 @@ enum Change {
 }
 
 /// Step `id` set to `st`. Finished, a step of a team goes on to the next team of the
-/// project's route among the space's `teams` (`teams::finish`).
-pub(super) fn set_status(pr: &mut Project, id: &str, st: StepStatus, teams: &[crate::model::Team]) {
+/// project's route among the space's `teams` (`teams::finish`). One waiting for the merge
+/// is finished by a manager only (`me`: the person's key): nothing changes for the others.
+pub(in crate::app) fn set_status(
+    pr: &mut Project,
+    id: &str,
+    st: StepStatus,
+    me: &str,
+    teams: &[crate::model::Team],
+) {
     if st == StepStatus::Done {
+        let merge = pr.steps.iter().any(|s| s.id == id && s.awaiting_merge());
+        if merge && !pr.role_of(me).may_merge() {
+            return;
+        }
         crate::teams::finish(pr, id, teams);
     } else {
         pr.set_step_status(id, st);
@@ -159,11 +170,11 @@ fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team
                 StepStatus::Doing => StepStatus::Done,
                 StepStatus::Done => StepStatus::Todo,
             };
-            set_status(pr, &id, next, teams);
+            set_status(pr, &id, next, me, teams);
         }
         Change::Status(ids, st) => {
             for id in ids {
-                set_status(pr, &id, st, teams);
+                set_status(pr, &id, st, me, teams);
             }
         }
         Change::Remove(ids) => {
@@ -208,9 +219,14 @@ fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team
         Change::Due(id, day) => {
             pr.set_step_due(&id, &day);
         }
+        // Taken out of every team, a step waiting for the merge would skip it.
+        Change::Team(id, None)
+            if pr.steps.iter().any(|s| s.id == id && s.awaiting_merge())
+                && !pr.role_of(me).may_merge() => {}
         Change::Team(id, team) => {
             pr.set_step_team(&id, team.as_deref());
         }
+        Change::SendBack(_, _) if !pr.role_of(me).may_veto() => {}
         Change::SendBack(id, why) => {
             // Signed with the person's name in the project, when they have one.
             let by = pr
@@ -230,7 +246,7 @@ fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team
             }
         }
         Change::Place(id, st, before) => {
-            set_status(pr, &id, st, teams);
+            set_status(pr, &id, st, me, teams);
             if st != StepStatus::Done {
                 pr.move_step(&id, before.as_deref());
             }
@@ -1472,8 +1488,10 @@ fn task_panel(
             if team != s.team_id {
                 changes.push(Change::Team(id.to_string(), team));
             }
-            route_line(ui, pr, c.teams, s, t);
+            let role = pr.role_of(c.me);
+            route_line(ui, pr, c.teams, s, role, t);
             if crate::teams::can_send_back(s)
+                && role.may_veto()
                 && let Some(why) = veto_field(ui, pr, c.teams, id, t)
             {
                 changes.push(Change::SendBack(id.to_string(), why));
@@ -1842,7 +1860,14 @@ fn team_pick(
 /// « Parcours »: the teams of the project's route, then « Fusion », the step's stage in
 /// bold; and, waiting for the merge, that it is the manager's. Nothing for a step of no
 /// team, or of a team out of the route.
-fn route_line(ui: &mut egui::Ui, pr: &Project, teams: &[crate::model::Team], s: &Step, t: &Tone) {
+fn route_line(
+    ui: &mut egui::Ui,
+    pr: &Project,
+    teams: &[crate::model::Team],
+    s: &Step,
+    role: crate::team::Role,
+    t: &Tone,
+) {
     let (names, Some(at)) = crate::teams::stages(pr, teams, s) else {
         return;
     };
@@ -1872,10 +1897,17 @@ fn route_line(ui: &mut egui::Ui, pr: &Project, teams: &[crate::model::Team], s: 
         );
     } else if s.awaiting_merge() {
         ui.label(
-            RichText::new(crate::tr!(
-                "Toutes les équipes du parcours l'ont finie : elle attend la fusion sur main, que seul le manager fait (« Terminé » quand c'est fait).",
-                "Every team of the route finished it: it waits for the merge on main, which only the manager does (« Done » once it is)."
-            ))
+            RichText::new(if role.may_merge() {
+                crate::tr!(
+                    "Toutes les équipes du parcours l'ont finie : elle attend la fusion sur main, que seul le manager fait (« Terminé » quand c'est fait).",
+                    "Every team of the route finished it: it waits for the merge on main, which only the manager does (« Done » once it is)."
+                )
+            } else {
+                crate::tr!(
+                    "Toutes les équipes du parcours l'ont finie : elle attend la fusion sur main. Seul un manager de l'espace la termine.",
+                    "Every team of the route finished it: it waits for the merge on main. Only a manager of the space finishes it."
+                )
+            })
             .size(12.0)
             .color(t.secondary),
         );
@@ -2183,6 +2215,55 @@ fn clear_done(ui: &mut egui::Ui, page_id: &str, pr: &mut Project, ro: bool, t: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In a team space the merge is a manager's, the veto a manager's or « Veto sécurité »'s;
+    /// alone on this computer, everything is the person's.
+    #[test]
+    fn the_role_decides_who_merges_and_who_sends_back() {
+        use crate::team::Role;
+        let teams = crate::teams::defaults();
+        let waiting = |role: Option<Role>| {
+            let mut pr = Project::default();
+            let id = pr.add_step("Publier", "moi");
+            pr.set_step_team(&id, Some(crate::teams::MERGE));
+            if let Some(role) = role {
+                pr.members.push(crate::project::ProjectMember {
+                    id: "k".into(),
+                    name: "Ana".into(),
+                    role,
+                    ai: String::new(),
+                });
+            }
+            (pr, id)
+        };
+        for (role, merges, vetoes) in [
+            (None, true, true),
+            (Some(Role::Admin), true, true),
+            (Some(Role::Security), false, true),
+            (Some(Role::Member), false, false),
+            (Some(Role::Reader), false, false),
+        ] {
+            let (mut pr, id) = waiting(role);
+            for change in [
+                Change::Status(vec![id.clone()], StepStatus::Done),
+                Change::Place(id.clone(), StepStatus::Done, None),
+            ] {
+                let mut pr = pr.clone();
+                apply(&mut pr, change, "k", &teams);
+                assert_eq!(pr.steps[0].status == StepStatus::Done, merges, "{role:?}");
+            }
+            // Nor around the merge, by taking it out of every team.
+            let mut out = pr.clone();
+            apply(&mut out, Change::Team(id.clone(), None), "k", &teams);
+            assert_eq!(out.steps[0].team_id.is_none(), merges, "{role:?}");
+            apply(&mut pr, Change::SendBack(id, "faille".into()), "k", &teams);
+            assert_eq!(pr.steps[0].sent_back.is_some(), vetoes, "{role:?}");
+        }
+        // Someone the server doesn't list is a plain member.
+        let (mut pr, id) = waiting(Some(Role::Admin));
+        apply(&mut pr, Change::Status(vec![id], StepStatus::Done), "autre", &teams);
+        assert_ne!(pr.steps[0].status, StepStatus::Done);
+    }
 
     #[test]
     fn the_filters_keep_their_tasks() {

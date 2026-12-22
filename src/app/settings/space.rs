@@ -27,6 +27,7 @@ impl NotesApp {
         );
         // The teams belong to the new interface, as their screens do.
         if self.ws.settings.new_ui {
+            self.member_settings(ui, t, l);
             self.team_settings(ui, t, l);
         }
         section(ui, crate::tr!("Données", "Data"), t, l);

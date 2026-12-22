@@ -281,7 +281,7 @@ impl NotesApp {
         match resp.inner {
             Some(RailPick::Open(id)) => self.switch_space(&id),
             Some(RailPick::New) => self.space_dialog = Some(SpaceDialog::New(NewSpace::default())),
-            Some(RailPick::Join) => self.space_dialog = Some(SpaceDialog::Join(String::new())),
+            Some(RailPick::Join) => self.space_dialog = Some(SpaceDialog::Join(Default::default())),
             None => {}
         }
     }

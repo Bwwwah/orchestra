@@ -474,7 +474,7 @@ impl NotesApp {
                 self.space_dialog = Some(super::spaces_ui::SpaceDialog::New(Default::default()))
             }
             Some(Ask::JoinSpace) => {
-                self.space_dialog = Some(super::spaces_ui::SpaceDialog::Join(String::new()))
+                self.space_dialog = Some(super::spaces_ui::SpaceDialog::Join(Default::default()))
             }
             None => {}
         }

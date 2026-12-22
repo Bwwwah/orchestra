@@ -28,6 +28,7 @@ mod suggest;
 mod summary;
 mod sync_ui;
 mod tasks;
+pub(super) use tasks::set_status;
 mod team_steps;
 use assign::{
     FIELD_W, assignee_face, assignee_name, field_label, step_assign_pick, step_assignee_pick,
@@ -1521,6 +1522,7 @@ fn draw_card(ui: &mut egui::Ui, cx: &mut Cx, k: CardKind, extra: f32) -> f32 {
             let folder = cx.pr.folder.trim().to_string();
             let prefer = cx.small_tasks.or(cx.live.first().map(|s| s.tool));
             let title = cx.title.clone();
+            cx.vers.manager_only = !cx.pr.role_of(&cx.team.me).may_merge();
             super::versions::versions_card(
                 ui, cx.vers, cx.page_id, &folder, &title, prefer, cx.t, extra,
             )
@@ -1789,6 +1791,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
             let prefer = cx.small_tasks.or(cx.live.first().map(|s| s.tool));
             let title = cx.title.clone();
             as_kit_cards(|| {
+                cx.vers.manager_only = !cx.pr.role_of(&cx.team.me).may_merge();
                 super::versions::versions_tab(ui, cx.vers, cx.page_id, &folder, &title, prefer, cx.t)
             });
         }
@@ -4278,7 +4281,7 @@ mod new_step_field_tests {
         let people = h.get_by_label("Humains").rect();
         let ais = h.get_by_label("IA de l'espace").rect();
         assert!(people.max.x < ais.min.x, "{people:?} {ais:?}");
-        h.get_by_label("administrateur");
+        h.get_by_label("manager");
         h.get_by_label("Codex");
         assert!(h.query_by_label("Gérer les membres…").is_none());
     }

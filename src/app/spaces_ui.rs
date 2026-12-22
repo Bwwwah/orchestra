@@ -629,7 +629,7 @@ impl NotesApp {
         )
         .clicked()
         {
-            self.space_dialog = Some(SpaceDialog::Join(String::new()));
+            self.space_dialog = Some(SpaceDialog::Join(Default::default()));
             ui.close();
         }
         ui.add_space(GROUP_GAP);
@@ -676,8 +676,8 @@ impl NotesApp {
                         let taken = || self.served_space_taken();
                         done = new_space_form(ui, draft, taken, &t, &lk).map(DialogEnd::New);
                     }
-                    SpaceDialog::Join(link) => {
-                        done = join_form(ui, link, &t, &lk);
+                    SpaceDialog::Join(draft) => {
+                        done = join_form(ui, draft, &t, &lk);
                         ui.add_space(GROUP_GAP);
                         self.lan_section(ui, &t);
                     }
@@ -1148,8 +1148,15 @@ fn allowed_summary(allowed: &[String]) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum SpaceDialog {
     New(NewSpace),
-    /// The invitation link being pasted.
-    Join(String),
+    /// The invitation being pasted.
+    Join(JoinDraft),
+}
+
+/// The invitation link being pasted, and the code that opens a sealed one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct JoinDraft {
+    link: String,
+    code: String,
 }
 
 /// How the window of a new space or of a link was left.
@@ -1241,8 +1248,17 @@ fn dialog_buttons(ui: &mut egui::Ui, main: &str, ready: bool) -> Option<bool> {
     .inner
 }
 
-/// « Rejoindre un espace »: the invitation link, what is wrong with it, and « Rejoindre ».
-fn join_form(ui: &mut egui::Ui, link: &mut String, t: &Tone, lk: &Look) -> Option<DialogEnd> {
+/// « Rejoindre un espace »: the invitation link, the code of a sealed one, what is wrong
+/// with them, and « Rejoindre ».
+fn join_form(ui: &mut egui::Ui, draft: &mut JoinDraft, t: &Tone, lk: &Look) -> Option<DialogEnd> {
+    let JoinDraft { link, code } = draft;
+    let wrong = |ui: &mut egui::Ui, text: &str| {
+        ui.label(
+            RichText::new(text)
+                .size(super::style::SMALL)
+                .color(super::style::RED),
+        );
+    };
     let label = field_label(
         ui,
         crate::tr!("Lien d'invitation", "Invitation link"),
@@ -1258,17 +1274,40 @@ fn join_form(ui: &mut egui::Ui, link: &mut String, t: &Tone, lk: &Look) -> Optio
         ))
         .labelled_by(label);
     focus_once(ui, &r);
-    let parsed = crate::invite::parse(link);
-    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut parsed = crate::invite::parse(link);
+    let mut enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     if !link.trim().is_empty() && parsed.is_none() {
-        ui.label(
-            RichText::new(crate::tr!(
+        wrong(
+            ui,
+            crate::tr!(
                 "Collez le lien d'invitation en entier.",
                 "Paste the whole invitation link."
-            ))
-            .size(super::style::SMALL)
-            .color(super::style::RED),
+            ),
         );
+    }
+    if let Some(crate::invite::Invitation::Sealed(sealed)) = &parsed {
+        let label = field_label(ui, crate::tr!("Code de l'invitation", "Invitation code"), t);
+        let r = ui
+            .add(field(
+                code,
+                crate::tr!("Donné par la personne qui invite", "Given by the person who invites"),
+                ui.available_width(),
+                t,
+                lk,
+            ))
+            .labelled_by(label);
+        enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let opened = crate::invite::open(sealed, code);
+        if opened.is_none() && crate::invite::whole_code(code) {
+            wrong(
+                ui,
+                crate::tr!(
+                    "Ce code n'ouvre pas ce lien.",
+                    "This code doesn't open this link."
+                ),
+            );
+        }
+        parsed = opened;
     }
     if matches!(parsed, Some(crate::invite::Invitation::Live { .. })) {
         ui.add(
@@ -1487,7 +1526,7 @@ impl NotesApp {
         let view = self.team_admin.clone().unwrap_or_default();
         let mut ops: Vec<AdminOp> = vec![];
         let mut close = false;
-        let roles = [Role::Admin, Role::Member, Role::Reader];
+        let roles = Role::ALL;
         let role_names: Vec<&str> = roles.iter().map(|r| r.label()).collect();
         let role_index = |r: Role| roles.iter().position(|x| *x == r).unwrap_or(1);
         // A section's title: the app's card titles, not egui's bold.
@@ -1814,6 +1853,48 @@ mod tests {
         h.state_mut().draw = true;
         h.run();
         h
+    }
+
+    #[test]
+    fn a_sealed_invitation_is_joined_once_its_code_is_typed() {
+        type S = (bool, JoinDraft, Option<crate::invite::Invitation>);
+        let code = crate::invite::new_code();
+        let plain = "ws://192.168.1.20:7879/?invitation=0123456789abcdef0123456789abcdef";
+        let link = crate::invite::seal(plain, &code).unwrap();
+        let mut h = Harness::builder().with_size([420.0, 300.0]).build_ui_state(
+            |ui, s: &mut S| {
+                if !s.0 {
+                    return;
+                }
+                let (t, lk) = (tone(false), look(false));
+                if let Some(DialogEnd::Join(i)) = join_form(ui, &mut s.1, &t, &lk) {
+                    s.2 = Some(i);
+                }
+            },
+            (false, JoinDraft { link: plain.into(), code: String::new() }, None),
+        );
+        setup_style(&h.ctx);
+        setup_fonts(&h.ctx);
+        h.run();
+        h.state_mut().0 = true;
+        h.run();
+        // A plain link needs no code.
+        assert!(h.query_by_label("Code de l'invitation").is_none());
+        h.state_mut().1.link = link;
+        h.run();
+        h.get_by_label("Code de l'invitation");
+        h.get_by_label("Rejoindre").click();
+        h.run();
+        assert_eq!(h.state().2, None, "no code yet");
+        assert!(h.query_by_label("Ce code n'ouvre pas ce lien.").is_none());
+        h.state_mut().1.code = crate::invite::new_code();
+        h.run();
+        h.get_by_label("Ce code n'ouvre pas ce lien.");
+        h.state_mut().1.code = code;
+        h.run();
+        h.get_by_label("Rejoindre").click();
+        h.run();
+        assert_eq!(h.state().2, crate::invite::parse(plain));
     }
 
     #[test]

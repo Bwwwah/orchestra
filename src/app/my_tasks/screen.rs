@@ -237,8 +237,10 @@ impl NotesApp {
         ctx.data_mut(|d| d.insert_temp(mode_key(), mode));
         match asked {
             Some(Asked::Tick(project, step)) => {
+                let teams = self.ws.teams.clone();
                 if let Some(pr) = self.ws.page_mut(&project).and_then(|p| p.project.as_mut()) {
-                    pr.set_step_status(&step, StepStatus::Done);
+                    // A team's step goes on to the next one, and only a manager merges.
+                    crate::app::projects::set_status(pr, &step, StepStatus::Done, &me, &teams);
                 }
             }
             Some(Asked::Open(project, step)) => {

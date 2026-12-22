@@ -138,7 +138,8 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         return;
     }
     let ro = cx.pr.read_only;
-    let asked = team_cards(ui, page_id, &cx.pr.steps, &cards(&cx.teams), |s| s.team_id.as_deref(), ro);
+    let merges = cx.pr.role_of(&cx.team.me).may_merge();
+    let asked = team_cards(ui, page_id, &cx.pr.steps, &cards(&cx.teams), |s| s.team_id.as_deref(), ro, merges);
     // The field of a new step, open with « + Ajouter des étapes » or from elsewhere
     // (`open_new_step`), brought into view then.
     if ui
@@ -165,7 +166,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
                 StepStatus::Done
             };
             // Finished by its team, a step goes on to the next team of the route.
-            tasks::set_status(cx.pr, &id, to, &cx.teams);
+            tasks::set_status(cx.pr, &id, to, &cx.team.me, &cx.teams);
         }
         Some(Asked::Open(id)) => {
             select_task(ui.ctx(), page_id, &id);
@@ -194,7 +195,8 @@ fn cards(teams: &[crate::model::Team]) -> Vec<NavTeam> {
 }
 
 /// The cards of `steps`, two by two on a wide page, and « + Ajouter des étapes » under
-/// them (not on a read-only project); returns what a click asked.
+/// them (not on a read-only project); returns what a click asked. `merges`: the person may
+/// finish the steps of the « Fusion » card, whose boxes are locked otherwise.
 fn team_cards(
     ui: &mut egui::Ui,
     page_id: &str,
@@ -202,7 +204,9 @@ fn team_cards(
     teams: &[NavTeam],
     team_of: impl Fn(&Step) -> Option<&str>,
     ro: bool,
+    merges: bool,
 ) -> Option<Asked> {
+    let locked = |g: &Group| !merges && g.id.as_deref() == Some(crate::teams::MERGE);
     let groups = groups(steps, teams, team_of);
     let mut asked = None;
     if groups.is_empty() {
@@ -221,7 +225,7 @@ fn team_cards(
                 for g in pair {
                     ui.vertical(|ui| {
                         ui.set_width(cw);
-                        asked = asked.take().or(team_card(ui, page_id, g, ro));
+                        asked = asked.take().or(team_card(ui, page_id, g, ro || locked(g)));
                     });
                 }
             });
@@ -229,7 +233,7 @@ fn team_cards(
         }
     } else {
         for g in &groups {
-            asked = asked.take().or(team_card(ui, page_id, g, ro));
+            asked = asked.take().or(team_card(ui, page_id, g, ro || locked(g)));
             ui.add_space(GAP);
         }
     }
@@ -487,7 +491,7 @@ mod tests {
         Harness::builder().with_size([800.0, 900.0]).build_ui_state(
             move |ui, asked: &mut Option<Asked>| {
                 crate::app::setup_fonts(ui.ctx());
-                let a = team_cards(ui, "p", &steps, &default_teams(), |_| None, ro);
+                let a = team_cards(ui, "p", &steps, &default_teams(), |_| None, ro, true);
                 if a.is_some() {
                     *asked = a;
                 }
