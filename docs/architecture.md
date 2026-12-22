@@ -23,6 +23,8 @@ vient d'écrire par MCP, une synchronisation est passée).
   projet se sauve, se synchronise et s'exporte comme n'importe quelle page.
 - La **boîte de réception** (`Workspace::inbox`) et les **sessions autonomes**
   (`Workspace::runs`) vivent aussi dans l'espace de travail.
+- `debate.rs` : les débats sur une proposition (`Workspace::debates`) : deux rôles opposés, leurs
+  arguments tour par tour, la synthèse, la décision, et la fusion de deux copies
 - `store.rs` : emplacement des données (`$ORCHESTRA_DIR`), chargement, enregistrement
   atomique, export / import Markdown.
 - `data_folder.rs` : le dossier des données choisi dans les réglages, appliqué au lancement

@@ -1149,6 +1149,14 @@ pub struct Workspace {
     /// The discussion's Loro document (base64, discussion.rs), which joins its copies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discussion_crdt: Option<String>,
+    /// The debates on feature proposals (debate.rs), oldest first. One this version can't read
+    /// is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub debates: Vec<crate::debate::Debate>,
 }
 
 /// A team of the space: people and AIs who take the steps of one domain (design,
