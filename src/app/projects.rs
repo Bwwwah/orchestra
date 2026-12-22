@@ -4258,6 +4258,26 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Transformer en étapes").is_none());
     }
 
+    /// A review in the three sections asked for now: one card each, « À faire en premier »
+    /// alone with the button, whose points become steps.
+    #[test]
+    fn the_new_review_tab_shows_the_three_blocks() {
+        let mut h = new_tab_harness(ProjectTab::Review);
+        h.state_mut().pr.review = Some(crate::project::Review {
+            text: "### Points forts\n- Solide, plus simple que Notion\n### Points faibles\n- Pas d'export\n### À faire en premier\n- Export : ajouter le CSV\n".into(),
+            by: "Claude Code".into(),
+            at: crate::model::now_ms(),
+        });
+        h.run_steps(4);
+        h.get_by_label("Points forts");
+        h.get_by_label("Points faibles");
+        h.get_by_label("À faire en premier");
+        h.get_by_label("Transformer en étapes").click();
+        h.run_steps(3);
+        let titles: Vec<&str> = h.state().pr.steps.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Export : ajouter le CSV"]);
+    }
+
     /// « Membres » in the new interface: the people with their role, the AIs with their
     /// agent, in two cards.
     #[test]

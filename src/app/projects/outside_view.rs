@@ -76,7 +76,8 @@ impl NotesApp {
     }
 }
 
-/// "### Avis / ### Projets similaires / ### Suggestions": side by side when there is room
+/// "### Points forts / ### Points faibles / ### À faire en premier" (older reviews: "### Avis /
+/// ### Projets similaires / ### Suggestions", shown as written): side by side when there is room
 /// (each in a soft tile with its accent), one under the other otherwise.
 fn review_sections(ui: &mut egui::Ui, text: &str, t: &Tone) {
     let mut parts: Vec<(String, String)> = vec![];
@@ -472,5 +473,12 @@ mod tests {
         assert_eq!(todo_items(text), ["Un", "Deux", "Trois"]);
         assert_eq!(todo_items("### À faire en premier\n- A\n"), ["A"]);
         assert!(todo_items("### Avis\n- Solide\n").is_empty());
+        // The three sections asked for now (`sync::review_prompt`), in both languages.
+        for text in [
+            "### Points forts\n- Solide\n### Points faibles\n- Lent\n### À faire en premier\n- A\n- B\n",
+            "### Strengths\n- Solid\n### Weaknesses\n- Slow\n### Do first\n- A\n- B\n",
+        ] {
+            assert_eq!(todo_items(text), ["A", "B"]);
+        }
     }
 }

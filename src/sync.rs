@@ -695,7 +695,8 @@ pub fn resumed_session(cmd: &str) -> Option<&str> {
 
 /// What the agent is asked for the "Regard extérieur" card. `code`: a code project
 /// (similar products, features); otherwise documents — school work, paperwork or anything
-/// else — where useful resources and next actions replace similar projects.
+/// else — where useful resources and next actions replace similar projects. Three sections
+/// either way, the last one read by « Transformer en étapes » (`outside_view::is_todo`).
 pub fn review_prompt(folder: &str, code: bool) -> String {
     if !code {
         return crate::trf!(
@@ -706,9 +707,11 @@ pub fn review_prompt(folder: &str, code: bool) -> String {
              officiels, guides, modèles, échéances).\n\
              Réponds UNIQUEMENT avec ce Markdown, en français, avec des mots simples et sans jargon technique, condensé \
              (900 caractères au plus en tout, pas de tableau, pas d'introduction ni de conclusion) :\n\
-             ### Avis\n- 2 ou 3 puces : ce qui est bien avancé et ce qui manque ou risque de coincer, sans complaisance\n\
-             ### Ressources utiles\n- 2 ou 3 puces : nom — à quoi elle sert ici (écris « rien de notable » si tu n'en vois pas)\n\
-             ### Suggestions\n- 3 ou 4 puces : prochaines actions concrètes, la plus utile ou la plus urgente d'abord",
+             ### Points forts\n- 2 ou 3 puces : ce qui est bien avancé\n\
+             ### Points faibles\n- 2 ou 3 puces : ce qui manque ou risque de coincer, sans complaisance\n\
+             ### À faire en premier\n- 3 ou 4 puces : prochaines actions concrètes, la plus utile ou la plus urgente d'abord\n\
+             Pas d'autre section : cite dans ces puces les ressources utiles que tu as trouvées, par leur nom et à quoi \
+             elles servent ici, seulement quand c'est pertinent.",
             "Give an outside view of the project in the folder « {folder} »: a project without code (school work, \
              paperwork or anything else). Look quickly through its documents WITHOUT CHANGING ANYTHING; if the orchestra \
              server's get_project_state tool is available, call it with folder = « {folder} » to know the current state. \
@@ -716,9 +719,11 @@ pub fn review_prompt(folder: &str, code: bool) -> String {
              deadlines).\n\
              Answer ONLY with this Markdown, in English, in plain words without technical jargon, condensed (900 \
              characters at most in all, no table, no introduction or conclusion):\n\
-             ### Opinion\n- 2 or 3 bullets: what is well under way and what is missing or may get stuck, frankly\n\
-             ### Useful resources\n- 2 or 3 bullets: name — what it is for here (write « nothing notable » if you see none)\n\
-             ### Suggestions\n- 3 or 4 bullets: concrete next actions, the most useful or urgent first"
+             ### Strengths\n- 2 or 3 bullets: what is well under way\n\
+             ### Weaknesses\n- 2 or 3 bullets: what is missing or may get stuck, frankly\n\
+             ### Do first\n- 3 or 4 bullets: concrete next actions, the most useful or urgent first\n\
+             No other section: name in these bullets the useful resources you found, with what they are for here, \
+             only when relevant."
         );
     }
     crate::trf!(
@@ -727,17 +732,21 @@ pub fn review_prompt(folder: &str, code: bool) -> String {
          appelle-le avec folder = « {folder} » pour connaître l'état des lieux. Si tu peux chercher sur le web, regarde \
          quels projets ou produits similaires existent ou sont apparus récemment.\n\
          Réponds UNIQUEMENT avec ce Markdown, en français, condensé (900 caractères au plus en tout, pas de tableau, pas d'introduction ni de conclusion) :\n\
-         ### Avis\n- 2 ou 3 puces : forces et faiblesses, sans complaisance\n\
-         ### Projets similaires\n- 2 ou 3 puces : nom — en quoi il ressemble ou diffère (écris « rien de notable » si tu n'en vois pas)\n\
-         ### Suggestions\n- 3 ou 4 puces : fonctionnalités ou actions concrètes pour la suite, la plus utile d'abord",
+         ### Points forts\n- 2 ou 3 puces : ce qui est réussi\n\
+         ### Points faibles\n- 2 ou 3 puces : ce qui manque ou pose problème, sans complaisance\n\
+         ### À faire en premier\n- 3 ou 4 puces : fonctionnalités ou actions concrètes pour la suite, la plus utile d'abord\n\
+         Pas d'autre section : cite dans ces puces les projets similaires que tu as trouvés, par leur nom et en quoi ils \
+         ressemblent ou diffèrent, seulement quand c'est pertinent.",
         "Give an outside view of the project in the folder « {folder} ». Read it quickly WITHOUT CHANGING ANYTHING \
          (README, structure, `git log --oneline -15`); if the orchestra server's get_project_state tool is available, \
          call it with folder = « {folder} » to know the current state. If you can search the web, look at \
          which similar projects or products exist or appeared recently.\n\
          Answer ONLY with this Markdown, in English, condensed (900 characters at most in all, no table, no introduction or conclusion):\n\
-         ### Opinion\n- 2 or 3 bullets: strengths and weaknesses, frankly\n\
-         ### Similar projects\n- 2 or 3 bullets: name — how it is alike or different (write « nothing notable » if you see none)\n\
-         ### Suggestions\n- 3 or 4 bullets: concrete features or actions for what's next, the most useful first"
+         ### Strengths\n- 2 or 3 bullets: what works well\n\
+         ### Weaknesses\n- 2 or 3 bullets: what is missing or is a problem, frankly\n\
+         ### Do first\n- 3 or 4 bullets: concrete features or actions for what's next, the most useful first\n\
+         No other section: name in these bullets the similar projects you found, with how they are alike or different, \
+         only when relevant."
     )
 }
 
@@ -762,13 +771,13 @@ pub fn fill_prompt(folder: &str, code: bool) -> String {
     }
     base + crate::tr!(
         "\nCe projet n'est pas du code (travail scolaire, démarche administrative ou autre) : parcours ses documents plutôt \
-         que l'historique git, écris avec des mots simples sans jargon technique, et dans review remplace « ### Projets similaires » \
-         par « ### Ressources utiles » (2 ou 3 puces « nom — à quoi elle sert ici » : sites officiels, guides, modèles), \
-         les suggestions étant les prochaines actions concrètes.",
+         que l'historique git, écris avec des mots simples sans jargon technique, et dans review, au lieu des projets similaires, \
+         cite dans les mêmes sections les ressources utiles (sites officiels, guides, modèles), par leur nom et à quoi elles \
+         servent ici, « ### À faire en premier » donnant les prochaines actions concrètes.",
         "\nThis project isn't code (school work, paperwork or anything else): look through its documents rather than the git \
-         history, write in plain words without technical jargon, and in review replace « ### Similar projects » with \
-         « ### Useful resources » (2 or 3 bullets « name — what it is for here »: official sites, guides, templates), \
-         the suggestions being the concrete next actions."
+         history, write in plain words without technical jargon, and in review, instead of similar projects, name in the same \
+         sections the useful resources (official sites, guides, templates), with what they are for here, \
+         « ### Do first » giving the concrete next actions."
     )
 }
 
@@ -781,8 +790,9 @@ fn fill_prompt_code(folder: &str) -> String {
          {{\"status\": \"idea|active|paused|done\", \"done\": [\"…\"], \"in_progress\": [\"…\"], \"blockers\": [\"…\"], \"notes\": \"…\", \"review\": \"…\"}}\n\
          - done / in_progress / blockers : l'état des lieux, 0 à 6 éléments chacun, une phrase courte par élément, sans Markdown ;\n\
          - notes : une ou deux phrases sur ce qu'est le projet (peut être vide) ;\n\
-         - review : un regard extérieur en Markdown, 900 caractères au plus, avec exactement ces sections : « ### Avis » (2 ou 3 puces, forces et faiblesses, sans complaisance), \
-         « ### Projets similaires » (2 ou 3 puces « nom — en quoi il ressemble ou diffère », ou « rien de notable »), « ### Suggestions » (3 ou 4 puces, la plus utile d'abord).\n\
+         - review : un regard extérieur en Markdown, 900 caractères au plus, avec exactement ces sections : « ### Points forts » (2 ou 3 puces), \
+         « ### Points faibles » (2 ou 3 puces, sans complaisance), « ### À faire en premier » (3 ou 4 puces, la plus utile d'abord) ; \
+         cite dans ces puces les projets similaires que tu as trouvés, par leur nom et en quoi ils ressemblent ou diffèrent, seulement quand c'est pertinent.\n\
          Ne propose pas de liste de tâches.",
         "Fill in the card of the project in the folder « {folder} » in a dashboard. Read it quickly WITHOUT CHANGING ANYTHING \
          (README, folder structure, `git log --oneline -20`, `git status`). If you can search the web, look at which \
@@ -791,8 +801,9 @@ fn fill_prompt_code(folder: &str) -> String {
          {{\"status\": \"idea|active|paused|done\", \"done\": [\"…\"], \"in_progress\": [\"…\"], \"blockers\": [\"…\"], \"notes\": \"…\", \"review\": \"…\"}}\n\
          - done / in_progress / blockers: the current state, 0 to 6 items each, one short sentence per item, no Markdown;\n\
          - notes: one or two sentences on what the project is (may be empty);\n\
-         - review: an outside view in Markdown, 900 characters at most, with exactly these sections: « ### Opinion » (2 or 3 bullets, strengths and weaknesses, frankly), \
-         « ### Similar projects » (2 or 3 bullets « name — how it is alike or different », or « nothing notable »), « ### Suggestions » (3 or 4 bullets, the most useful first).\n\
+         - review: an outside view in Markdown, 900 characters at most, with exactly these sections: « ### Strengths » (2 or 3 bullets), \
+         « ### Weaknesses » (2 or 3 bullets, frankly), « ### Do first » (3 or 4 bullets, the most useful first); \
+         name in these bullets the similar projects you found, with how they are alike or different, only when relevant.\n\
          Don't propose a task list."
     )
 }
@@ -2407,19 +2418,33 @@ mod tests {
             let (r, f) = (review_prompt("/tmp/x", code), fill_prompt("/tmp/x", code));
             assert!(r.contains("/tmp/x") && f.contains("/tmp/x"));
             assert!(r.contains("RIEN") || r.contains("NOTHING"));
-            assert!(r.contains("Suggestions"));
+            // The three sections, in this order, and no other.
+            for p in [&r, &f] {
+                let heads: Vec<usize> = ["### Points forts", "### Points faibles", "### À faire en premier"]
+                    .iter()
+                    .zip(["### Strengths", "### Weaknesses", "### Do first"])
+                    .map(|(fr, en)| p.find(fr).or_else(|| p.find(en)).expect(p))
+                    .collect();
+                assert!(heads.is_sorted(), "{p}");
+                for old in ["### Avis", "### Opinion", "### Projets", "### Similar", "### Ressources", "### Useful", "### Suggestions"] {
+                    assert!(!p.contains(old), "{old}: {p}");
+                }
+            }
         }
+        let similar = |p: &str| p.contains("cite dans ces puces les projets similaires") || p.contains("name in these bullets the similar projects");
+        assert!(similar(&review_prompt("/tmp/x", true)) && similar(&fill_prompt("/tmp/x", true)));
         let (r, f) = (review_prompt("/tmp/x", false), fill_prompt("/tmp/x", false));
-        assert!(r.contains("Ressources utiles") || r.contains("Useful resources"));
+        assert!(!similar(&r));
+        assert!(r.contains("ressources utiles") || r.contains("useful resources"));
         assert!(
             !r.contains("git log"),
             "no git history for a project of documents"
         );
-        assert!(f.contains("Ressources utiles") || f.contains("Useful resources"));
+        assert!(f.contains("ressources utiles") || f.contains("useful resources"));
         assert!(review_prompt("/tmp/x", true).contains("git log"));
         assert!(
-            !fill_prompt("/tmp/x", true).contains("Ressources utiles")
-                && !fill_prompt("/tmp/x", true).contains("Useful resources")
+            !fill_prompt("/tmp/x", true).contains("ressources utiles")
+                && !fill_prompt("/tmp/x", true).contains("useful resources")
         );
     }
 
