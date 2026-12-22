@@ -8,6 +8,7 @@ use super::*;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
 
+mod changes;
 mod follow;
 
 /// The screen's widest.

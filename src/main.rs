@@ -18,6 +18,7 @@ mod browser;
 mod calib;
 mod cargo_share;
 mod catalog;
+mod changes;
 mod claude_account;
 mod clip;
 mod collab;

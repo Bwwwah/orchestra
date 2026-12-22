@@ -95,7 +95,7 @@ struct Facts {
 #[derive(Clone, Debug, PartialEq)]
 enum Do {
     Board(Click),
-    /// « Voir les changements »: the copy's diff in the console.
+    /// « Voir les changements »: the copy's diff, on its own screen (see `changes`).
     Changes,
     Send(String),
     OpenCopy,
@@ -113,7 +113,7 @@ fn tool_of(a: Agent) -> Option<crate::sessions::Tool> {
     }
 }
 
-/// A commit's hash, fit to be put in a shell command.
+/// A commit's hash: what git can compare the copy with.
 fn safe_rev(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -180,7 +180,7 @@ fn changed_files(
 }
 
 /// A small caption.
-fn caption(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+pub(super) fn caption(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
     ui.label(
         RichText::new(text)
             .font(typo::text(typo::CAPTION))
@@ -555,6 +555,10 @@ impl NotesApp {
             return;
         };
         let f = self.follow_facts(i);
+        if safe_rev(&f.base) && changes::is_open(ui.ctx(), &id) {
+            changes::screen(ui, &id, &card.title, &f.worktree, &f.base);
+            return;
+        }
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let inner = egui::Rect::from_min_max(
@@ -729,15 +733,7 @@ impl NotesApp {
                 r.term.paste(&text);
                 r.term.write(b"\r");
             }
-            Some(Do::Changes) => {
-                let cmd = format!("git diff {}", f.base);
-                crate::app::term_ui::request(
-                    ui.ctx(),
-                    &crate::trf!("Changements · {}", "Changes · {}", card.title),
-                    &f.worktree,
-                    Some(cmd),
-                );
-            }
+            Some(Do::Changes) => changes::open(ui.ctx(), &id),
             Some(Do::OpenCopy) => {
                 if let Err(e) = crate::opener::open_path(Path::new(&f.worktree)) {
                     self.info(e);
@@ -1020,8 +1016,8 @@ fn follow_head(ui: &mut egui::Ui, c: &SessionCard, f: &Facts, now: u64) -> Optio
                 false,
             )
             .on_hover_text(crate::tr!(
-                "Ce que l'IA a changé dans sa copie, dans la console",
-                "What the AI changed in its copy, in the console"
+                "Ce que l'IA a changé dans sa copie, fichier par fichier",
+                "What the AI changed in its copy, file by file"
             ))
             .clicked()
         {
