@@ -1076,6 +1076,20 @@ impl Db {
         Some(joined)
     }
 
+    /// The space's team discussion, as its Loro document (discussion.rs); None before
+    /// anyone wrote in it.
+    pub fn discussion(&self) -> Option<String> {
+        self.meta("discussion")
+    }
+
+    /// What the member of key `member` sent of the team discussion, checked and joined into
+    /// the space's (`discussion::taken`); None when it brought nothing new.
+    pub fn absorb_discussion(&self, doc: &str, member: &str) -> Option<crate::discussion::Taken> {
+        let taken = crate::discussion::taken(self.discussion().as_deref(), doc, member)?;
+        self.set_meta("discussion", &taken.doc).ok()?;
+        Some(taken)
+    }
+
     /// New discussion messages (never edited): those not stored yet.
     pub fn absorb_chat(&self, msgs: Vec<ChatMsg>) -> Vec<ChatMsg> {
         msgs.into_iter()
@@ -1520,6 +1534,9 @@ fn serve_one(id: u64, stream: Replay, db: &Arc<Mutex<Db>>, conns: &Conns) -> Res
         if let Some(doc) = d.teams() {
             let _ = tx.send(json(&LiveMsg::Teams { doc }));
         }
+        if let Some(doc) = d.discussion() {
+            let _ = tx.send(json(&LiveMsg::Discussion { doc }));
+        }
         let _ = tx.send(json(&Greeting::Seq {
             n: d.seq(),
             ack: false,
@@ -1582,6 +1599,19 @@ fn serve_one(id: u64, stream: Replay, db: &Arc<Mutex<Db>>, conns: &Conns) -> Res
                         && let Some(doc) = d.absorb_teams(&doc)
                     {
                         pass_on(conns, id, &[json(&LiveMsg::Teams { doc })]);
+                    }
+                }
+                // Not acknowledged either; back to its sender too when it was corrected.
+                LiveMsg::Discussion { doc } => {
+                    let Ok(d) = db.lock() else { return };
+                    if role != Role::Reader
+                        && let Some(t) = d.absorb_discussion(&doc, &key)
+                    {
+                        let news = json(&LiveMsg::Discussion { doc: t.news });
+                        if t.corrected {
+                            let _ = tx.send(news.clone());
+                        }
+                        pass_on(conns, id, &[news]);
                     }
                 }
                 // Only an administrator (checked again: the role may have changed since).
@@ -2547,6 +2577,32 @@ mod tests {
         let mut c = crate::model::Workspace::default();
         assert!(crate::teams::absorb(&mut c, &d.teams().unwrap()));
         assert_eq!(c.teams, b.teams);
+    }
+
+    #[test]
+    fn the_space_keeps_the_team_discussion_its_members_write() {
+        let d = db();
+        assert_eq!(d.discussion(), None);
+        let mut a = crate::model::Workspace::default();
+        let msg = |text: &str| crate::discussion::TeamMsg {
+            channel: crate::discussion::GENERAL.into(),
+            person: "ana".into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        crate::discussion::post(&mut a, msg("Bonjour")).unwrap();
+        let doc = a.discussion_crdt.clone().unwrap();
+        assert!(!d.absorb_discussion(&doc, "ana").expect("news to pass on").corrected);
+        assert!(d.absorb_discussion(&doc, "ana").is_none(), "nothing new: not passed on");
+        // Another member can't write as Ana: the server takes her id off.
+        crate::discussion::post(&mut a, msg("Signé Ana")).unwrap();
+        let news = crate::discussion::news(a.discussion_crdt.as_deref().unwrap(), Some(&doc));
+        assert!(d.absorb_discussion(&news.unwrap(), "bob").unwrap().corrected);
+        let mut c = crate::model::Workspace::default();
+        assert!(crate::discussion::absorb(&mut c, &d.discussion().unwrap()));
+        let people: Vec<&str> = c.discussion.iter().map(|m| m.person.as_str()).collect();
+        assert_eq!(c.discussion.len(), 2);
+        assert_eq!(people.iter().filter(|p| **p == "ana").count(), 1, "{people:?}");
     }
 
     #[test]

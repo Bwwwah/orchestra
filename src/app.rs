@@ -244,6 +244,9 @@ pub struct NotesApp {
     /// A team space: the teams and their document as last sent to its server (teams.rs);
     /// None: not sent since the connection.
     teams_sent: Option<(Vec<crate::model::Team>, Option<String>)>,
+    /// A team space: the team discussion's document as its server last had it from here
+    /// (discussion.rs); None: not sent since the connection.
+    discussion_sent: Option<String>,
     /// Right-hand panel open, and what it shows: 0 the team discussion, 1 the AI conversation.
     side_open: bool,
     side_tab: u8,
@@ -413,6 +416,7 @@ impl NotesApp {
             ai: ai_fill::AiJobs::default(),
             chat_sent: HashSet::new(),
             teams_sent: None,
+            discussion_sent: None,
             side_open: false,
             side_tab: 0,
             nav_fold_by_hand: None,

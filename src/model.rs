@@ -1134,6 +1134,17 @@ pub struct Workspace {
     /// two computers, or of the window and an AI. None: the teams were never recorded in one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teams_crdt: Option<String>,
+    /// The space's team discussion (discussion.rs), oldest message first: a channel for
+    /// everybody and one per team. A message this version can't read is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub discussion: Vec<crate::discussion::TeamMsg>,
+    /// The discussion's Loro document (base64, discussion.rs), which joins its copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discussion_crdt: Option<String>,
 }
 
 /// A team of the space: people and AIs who take the steps of one domain (design,

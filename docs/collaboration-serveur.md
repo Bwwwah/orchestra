@@ -138,6 +138,9 @@ accès au code). La documentation d'hébergement doit le dire.
     d'équipe se connecte tout seul (au lancement, au changement d'espace), toutes ses pages
     sont partagées, le nom et la règle d'IA viennent du serveur. Pages, discussion et présence
     passent par le même chemin que le mode en direct.
+  * [x] Discussion d'équipe par canal (`src/discussion.rs`) : un document Loro, envoyé entier à
+    la connexion puis seulement ce qui est nouveau. Le serveur retire l'identifiant d'un autre
+    membre sur un message reçu, et remet un message existant qui a été changé ou supprimé.
   * [x] Vérifié avec le vrai programme : un serveur, deux personnes ; la page d'Ana arrive chez
     Bob, le bloc de Bob arrive chez Ana en direct.
   * [x] `wss://` : TLS dans l'appli (rustls, autorités de la liste Mozilla, plus celle d'une

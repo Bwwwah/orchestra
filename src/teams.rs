@@ -52,11 +52,11 @@ pub fn ensure_defaults(ws: &mut Workspace) {
     }
 }
 
-fn decode(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode(s: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(s).ok()
 }
 
-fn load(s: Option<&str>) -> LoroDoc {
+pub(crate) fn load(s: Option<&str>) -> LoroDoc {
     s.and_then(decode)
         .and_then(|bytes| {
             let d = LoroDoc::new();
@@ -65,15 +65,18 @@ fn load(s: Option<&str>) -> LoroDoc {
         .unwrap_or_default()
 }
 
-fn save(doc: &LoroDoc) -> Option<String> {
-    doc.export(ExportMode::Snapshot)
-        .ok()
-        .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+pub(crate) fn encode(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// The document's entries: team id -> the team as JSON.
-fn entries(doc: &LoroDoc) -> BTreeMap<String, String> {
-    match doc.get_map(TEAMS).get_deep_value() {
+pub(crate) fn save(doc: &LoroDoc) -> Option<String> {
+    doc.export(ExportMode::Snapshot).ok().map(|b| encode(&b))
+}
+
+/// The entries of the document's map `name`: id -> the team (or the message, discussion.rs)
+/// as JSON.
+pub(crate) fn entries(doc: &LoroDoc, name: &str) -> BTreeMap<String, String> {
+    match doc.get_map(name).get_deep_value() {
         loro::LoroValue::Map(m) => m
             .iter()
             .filter_map(|(k, v)| match v {
@@ -87,7 +90,7 @@ fn entries(doc: &LoroDoc) -> BTreeMap<String, String> {
 
 /// The teams a document holds, in their order. One this version can't read is left out.
 fn teams_of(doc: &LoroDoc) -> Vec<Team> {
-    let mut out: Vec<Team> = entries(doc)
+    let mut out: Vec<Team> = entries(doc, TEAMS)
         .values()
         .filter_map(|j| serde_json::from_str(j).ok())
         .collect();
@@ -109,7 +112,7 @@ pub fn reconcile(ws: &mut Workspace) -> bool {
         .iter()
         .map(|t| (t.id.clone(), serde_json::to_string(t).unwrap_or_default()))
         .collect();
-    let now = entries(&doc);
+    let now = entries(&doc, TEAMS);
     if now == target && had {
         return false;
     }
@@ -136,8 +139,9 @@ pub fn reconcile(ws: &mut Workspace) -> bool {
     }
 }
 
-/// Two teams documents joined: None when `theirs` can't be read or brings nothing `ours`
-/// doesn't have. Used by the space's server too, for the document it keeps.
+/// Two documents joined (the teams', or the discussion's): None when `theirs` can't be read
+/// or brings nothing `ours` doesn't have. Used by the space's server too, for the teams it
+/// keeps.
 pub fn joined(ours: Option<&str>, theirs: &str) -> Option<String> {
     let bytes = decode(theirs)?;
     let doc = load(ours);
