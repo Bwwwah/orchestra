@@ -713,7 +713,9 @@ impl NotesApp {
                             let action = Unblock::of_wait(why, &r.id);
                             ui.add_space(4.0);
                             let open = watching.as_deref() == Some(r.id.as_str());
-                            if blocked_box(ui, why.label(), questions.get(&r.id), (!(open && action != Unblock::Answer)).then(|| action.label()), t) {
+                            // By hand, « Reprendre » is all there is to do.
+                            let button = why != Wait::Hand && !(open && action != Unblock::Answer);
+                            if blocked_box(ui, why.label(), questions.get(&r.id), button.then(|| action.label()), t) {
                                 match action {
                                     Unblock::Terminal(id) => open_terminal = Some(id),
                                     _ => to_inbox = true,

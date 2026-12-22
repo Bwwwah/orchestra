@@ -75,11 +75,28 @@ pub enum Wait {
     Silent,
     /// The AI asked the person a question (ask_human) and has nothing else to do.
     Question,
+    /// The person paused it (« Mettre en pause »): the AI asks nothing, « Reprendre » sends it on.
+    Hand,
+}
+
+/// A pause asked by the person: the turn under way ends, then nothing is sent until
+/// « Reprendre ».
+#[derive(Default)]
+struct Hold {
+    asked: bool,
+    /// Once paused, what the next prompt needs (see `Tick::next_prompt`): the turn finished a
+    /// step, and the steps the person added during it.
+    step_finished: bool,
+    note: String,
 }
 
 impl Wait {
     pub fn label(self) -> &'static str {
         match self {
+            Wait::Hand => crate::tr!(
+                "En pause à la main : l'IA a fini son tour, « Reprendre » lui envoie la suite.",
+                "Paused by hand: the AI finished its turn, « Resume » sends it on."
+            ),
             Wait::Trust => crate::tr!(
                 "En pause : Claude Code demande si le dossier est sûr. Répondez dans le terminal (« Regarder ») : la session repart ensuite.",
                 "Paused: Claude Code asks whether the folder is safe. Answer in the terminal (« Watch »): the session goes on afterwards."
@@ -158,6 +175,8 @@ pub struct LiveRun {
     steps_at_turn: Vec<String>,
     /// Paused, waiting for the person (with `Phase::Waiting`).
     pub waiting: Option<Wait>,
+    /// The pause asked by the person, reached (`Wait::Hand`) or still to come.
+    hold: Hold,
     /// The screen when the pause began: the answer given in the terminal changes it.
     paused_screen: u64,
     /// The session's first prompt (mission and rules), given again to each new conversation.
@@ -194,6 +213,11 @@ impl LiveRun {
     /// The AI it runs.
     pub(in crate::app) fn agent(&self) -> Agent {
         self.agent
+    }
+
+    /// What the AI asks of the person, when paused; None too for a pause by hand.
+    fn asks(&self) -> Option<Wait> {
+        self.waiting.filter(|w| *w != Wait::Hand)
     }
 }
 

@@ -502,6 +502,12 @@ impl NotesApp {
             ))
         } else if r.stop.is_some() {
             Err(crate::tr!("La session s'arrête.", "The session is stopping.").into())
+        } else if r.waiting == Some(Wait::Hand) {
+            Err(crate::tr!(
+                "En pause à la main : « Reprendre » relance l'IA.",
+                "Paused by hand: « Resume » sends the AI on."
+            )
+            .into())
         } else if r.waiting.is_some() {
             Err(crate::tr!(
                 "En pause : réponds dans le terminal en bas, ou « Reprendre ».",
@@ -981,13 +987,7 @@ fn follow_head(ui: &mut egui::Ui, c: &SessionCard, f: &Facts, now: u64) -> Optio
             }
         }
         if let State::Paused(w) = &c.state {
-            if kit::button(ui, crate::tr!("Reprendre", "Resume"), false)
-                .on_hover_text(crate::tr!(
-                    "L'IA repart ; une question restée à l'écran est refusée",
-                    "The AI goes on; a question still on the screen is refused"
-                ))
-                .clicked()
-            {
+            if resume_button(ui, *w) {
                 *todo = Some(Do::Board(Click::Resume(c.run.clone())));
             }
             if matches!(Unblock::of_wait(*w, &c.run), Unblock::Answer)
@@ -995,15 +995,8 @@ fn follow_head(ui: &mut egui::Ui, c: &SessionCard, f: &Facts, now: u64) -> Optio
             {
                 *todo = Some(Do::Board(Click::Answer));
             }
-        } else {
-            ui.add_enabled_ui(false, |ui| {
-                kit::button(ui, crate::tr!("Mettre en pause", "Pause"), false)
-            })
-            .inner
-            .on_disabled_hover_text(crate::tr!(
-                "Pas encore possible : une session ne se met en pause que quand l'IA attend. « Arrêter » finit le tour en cours.",
-                "Not possible yet: a session only pauses when the AI waits. « Stop » finishes the current turn."
-            ));
+        } else if let Some(k) = pause_button(ui, c) {
+            *todo = Some(Do::Board(k));
         }
         if safe_rev(&f.base)
             && kit::button(
@@ -1258,6 +1251,7 @@ impl NotesApp {
             done_streak: 0,
             steps_at_turn: vec![],
             waiting: None,
+            hold: Default::default(),
             paused_screen: 0,
             first_prompt: String::new(),
             steps_done: 0,

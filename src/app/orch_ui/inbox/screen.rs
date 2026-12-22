@@ -567,7 +567,7 @@ impl NotesApp {
             .orch
             .runs
             .iter()
-            .filter_map(|r| Some((r.id.clone(), r.title.clone(), r.waiting?)))
+            .filter_map(|r| Some((r.id.clone(), r.title.clone(), r.asks()?)))
             .collect();
         let unblock = inbox_unblock(m, &self.ws.inbox, &self.ws.runs, run, &paused);
         let asking = run.and_then(|r| {

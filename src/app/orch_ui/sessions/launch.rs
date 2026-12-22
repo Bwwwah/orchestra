@@ -610,6 +610,7 @@ impl Start<'_> {
             endless: self.l.endless,
             done_streak: 0,
             waiting: None,
+            hold: Default::default(),
             paused_screen: 0,
             budget_micro: o.budget_micro(settings.api_mode(self.agent.ai().key())),
             check: None,

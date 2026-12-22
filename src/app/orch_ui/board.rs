@@ -34,6 +34,8 @@ const CHIP: f32 = 22.0;
 enum State {
     /// At work: « Tour 3 », « Démarre »…
     Working(String),
+    /// At work, paused by hand once its turn is over.
+    Pausing,
     /// Waiting for the person.
     Paused(Wait),
     /// Asked to stop: it finishes its turn and writes its summary.
@@ -49,7 +51,7 @@ impl State {
     fn color(&self) -> Color32 {
         match self {
             State::Working(_) => palette::DONE,
-            State::Paused(_) | State::Suspended { .. } => palette::BLOCKED,
+            State::Pausing | State::Paused(_) | State::Suspended { .. } => palette::BLOCKED,
             State::Stopping => palette::TEXT_FAINT,
         }
     }
@@ -57,6 +59,7 @@ impl State {
     fn label(&self) -> String {
         match self {
             State::Working(s) => capitalized(s),
+            State::Pausing => crate::tr!("Pause après ce tour", "Pausing after this turn").into(),
             State::Paused(_) => crate::tr!("En pause", "Paused").into(),
             State::Stopping => crate::tr!("S'arrête", "Stopping").into(),
             State::Suspended { .. } => crate::tr!("Suspendue", "Suspended").into(),
@@ -104,6 +107,9 @@ struct SessionCard {
 enum Click {
     Watch(String),
     Hide,
+    /// « Mettre en pause », once the turn under way is over.
+    Pause(String),
+    /// Out of a pause, or the pause asked for no longer is.
     Resume(String),
     Stop(String),
     ForceStop(String),
@@ -173,6 +179,50 @@ fn wait_short(w: Wait) -> &'static str {
             "Attend ta réponse à sa question",
             "Waits for your answer to its question"
         ),
+        Wait::Hand => crate::tr!(
+            "Tu l'as mise en pause : « Reprendre » relance l'IA",
+            "You paused it: « Resume » sends the AI on"
+        ),
+    }
+}
+
+/// « Reprendre », the main button when the pause is by hand: nothing else to answer.
+fn resume_button(ui: &mut egui::Ui, w: Wait) -> bool {
+    let by_hand = w == Wait::Hand;
+    kit::button(ui, crate::tr!("Reprendre", "Resume"), by_hand)
+        .on_hover_text(if by_hand {
+            crate::tr!(
+                "L'IA repart où elle en était",
+                "The AI goes on from where it was"
+            )
+        } else {
+            crate::tr!(
+                "L'IA repart ; une question restée à l'écran est refusée",
+                "The AI goes on; a question still on the screen is refused"
+            )
+        })
+        .clicked()
+}
+
+/// « Mettre en pause » for a session at work, « Annuler la pause » while its turn ends;
+/// nothing in the other states.
+fn pause_button(ui: &mut egui::Ui, c: &SessionCard) -> Option<Click> {
+    match c.state {
+        State::Working(_) => kit::button(ui, crate::tr!("Mettre en pause", "Pause"), false)
+            .on_hover_text(crate::tr!(
+                "Finit le tour en cours, puis attend « Reprendre »",
+                "Finishes the current turn, then waits for « Resume »"
+            ))
+            .clicked()
+            .then(|| Click::Pause(c.run.clone())),
+        State::Pausing => kit::button(ui, crate::tr!("Annuler la pause", "Cancel the pause"), false)
+            .on_hover_text(crate::tr!(
+                "La session continue après ce tour",
+                "The session goes on after this turn"
+            ))
+            .clicked()
+            .then(|| Click::Resume(c.run.clone())),
+        _ => None,
     }
 }
 
@@ -450,16 +500,13 @@ fn session_card(
                                 Click::Watch(c.run.clone()),
                             ),
                         };
-                        if !(watched && what != Click::Answer) && kit::button(ui, text, true).clicked() {
+                        if *w != Wait::Hand
+                            && !(watched && what != Click::Answer)
+                            && kit::button(ui, text, true).clicked()
+                        {
                             click = Some(what);
                         }
-                        if kit::button(ui, crate::tr!("Reprendre", "Resume"), false)
-                            .on_hover_text(crate::tr!(
-                                "L'IA repart ; une question restée à l'écran est refusée",
-                                "The AI goes on; a question still on the screen is refused"
-                            ))
-                            .clicked()
-                        {
+                        if resume_button(ui, *w) {
                             click = Some(Click::Resume(c.run.clone()));
                         }
                     }
@@ -468,13 +515,18 @@ fn session_card(
                     } else {
                         crate::tr!("Regarder", "Watch")
                     };
-                    let paused_unwatched = matches!(state, State::Paused(_)) && !watched;
+                    // « Ouvrir le terminal » or « Répondre » is there instead.
+                    let paused_unwatched =
+                        matches!(state, State::Paused(w) if *w != Wait::Hand) && !watched;
                     if !paused_unwatched && kit::button(ui, watch, false).clicked() {
                         click = Some(if watched {
                             Click::Hide
                         } else {
                             Click::Watch(c.run.clone())
                         });
+                    }
+                    if let Some(k) = pause_button(ui, c) {
+                        click = Some(k);
                     }
                     if *state == State::Stopping {
                         if kit::button(ui, crate::tr!("Forcer l'arrêt", "Force stop"), false)
@@ -804,6 +856,7 @@ impl NotesApp {
                 let state = match (r.waiting, &r.stop) {
                     (Some(w), _) => State::Paused(w),
                     (None, Some(_)) => State::Stopping,
+                    (None, None) if r.hold.asked => State::Pausing,
                     (None, None) => State::Working(r.state_text()),
                 };
                 let (doing, more) = match (&state, r.waiting) {
@@ -1007,7 +1060,7 @@ impl NotesApp {
                     settings |= settings_button(ui);
                 }
                 let count = |f: fn(&State) -> bool| cards.iter().filter(|c| f(&c.state)).count();
-                let working = count(|s| matches!(s, State::Working(_) | State::Stopping));
+                let working = count(|s| matches!(s, State::Working(_) | State::Pausing | State::Stopping));
                 let paused = count(|s| matches!(s, State::Paused(_)));
                 let suspended = count(|s| matches!(s, State::Suspended { .. }));
                 let mut glance = vec![crate::trf!("{working} au travail", "{working} at work")];
@@ -1225,6 +1278,11 @@ impl NotesApp {
         match c {
             Click::Watch(id) => self.orch.watching = Some(id),
             Click::Hide => self.orch.watching = None,
+            Click::Pause(id) => {
+                if let Some(i) = index(self, &id) {
+                    self.orch.runs[i].hold();
+                }
+            }
             Click::Resume(id) => {
                 if let Some(i) = index(self, &id) {
                     self.orch.runs[i].resume();
@@ -1385,6 +1443,22 @@ mod tests {
             click_on(card(State::Paused(Wait::Permission)), false, "Reprendre"),
             Some(Click::Resume("r1".into()))
         );
+    }
+
+    /// Asked while it works, called off while its turn ends, then left with « Reprendre »
+    /// only: nothing to answer, and its terminal can still be watched.
+    #[test]
+    fn a_session_is_paused_by_hand_from_its_card() {
+        let working = card(State::Working("tour 2".into()));
+        assert_eq!(click_on(working, false, "Mettre en pause"), Some(Click::Pause("r1".into())));
+        assert_eq!(
+            click_on(card(State::Pausing), false, "Annuler la pause"),
+            Some(Click::Resume("r1".into()))
+        );
+        assert_eq!(click_on(card(State::Pausing), false, "Arrêter"), Some(Click::Stop("r1".into())));
+        let paused = || card(State::Paused(Wait::Hand));
+        assert_eq!(click_on(paused(), false, "Reprendre"), Some(Click::Resume("r1".into())));
+        assert_eq!(click_on(paused(), false, "Regarder"), Some(Click::Watch("r1".into())));
     }
 
     #[test]

@@ -47,7 +47,7 @@ impl NotesApp {
             .orch
             .runs
             .iter()
-            .filter_map(|r| Some((r.id.clone(), r.title.clone(), r.waiting?)))
+            .filter_map(|r| Some((r.id.clone(), r.title.clone(), r.asks()?)))
             .collect();
         let mut unblock: Option<Unblock> = None;
         ui.add_space(50.0);
@@ -597,7 +597,10 @@ impl Unblock {
     pub(super) fn of_wait(why: Wait, id: &str) -> Self {
         match why {
             Wait::Question => Unblock::Answer,
-            Wait::Trust | Wait::Permission | Wait::Silent => Unblock::Terminal(id.to_string()),
+            // By hand, nothing is asked: its terminal can still be looked at.
+            Wait::Trust | Wait::Permission | Wait::Silent | Wait::Hand => {
+                Unblock::Terminal(id.to_string())
+            }
         }
     }
 }

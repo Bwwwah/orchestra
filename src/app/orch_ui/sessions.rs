@@ -439,6 +439,12 @@ impl Tick<'_> {
             Phase::Typed(t) => self.typed(r, s, t),
             Phase::Denied(t) => self.denied(r, t),
             Phase::Working(t) | Phase::Summary(t) => self.running(r, s, t),
+            // Paused by hand: until « Reprendre », or « Arrêter » (the summary follows).
+            Phase::Waiting if r.waiting == Some(Wait::Hand) => {
+                if !r.hold.asked || r.stop.is_some() {
+                    self.end_hold(r);
+                }
+            }
             // Paused: nothing moves until the person answers, then the AI goes on.
             Phase::Waiting => {
                 let left =
@@ -758,16 +764,49 @@ impl Tick<'_> {
             _ => {}
         }
         let reason = stop.map(|s| s.text());
+        // The person asked for a pause: a limit or the end of the mission still stops the
+        // session. Not told in the inbox: they know.
+        if r.hold.asked && reason.is_none() {
+            r.hold.step_finished = step_finished;
+            r.hold.note = new_steps_note(&fresh);
+            r.pause(Wait::Hand);
+            return;
+        }
         // A question to the person still unanswered: wait for it rather
         // than send the AI on.
-        let asked = self.pause
-            && reason.is_none()
-            && crate::model::question_pending(&self.ws.inbox, &r.project, r.started_wall);
-        if asked {
+        if reason.is_none() && self.question_left(r) {
             self.pause(r, Wait::Question);
             return;
         }
         self.next_prompt(r, reason, step_finished, &new_steps_note(&fresh));
+    }
+
+    /// A question to the person holds the session: still unanswered, and the setting says to
+    /// wait for it.
+    fn question_left(&self, r: &LiveRun) -> bool {
+        self.pause && crate::model::question_pending(&self.ws.inbox, &r.project, r.started_wall)
+    }
+
+    /// The pause by hand is over (« Reprendre » or « Arrêter »): what the end of the turn
+    /// would have done without it.
+    fn end_hold(&mut self, r: &mut LiveRun) {
+        let away = crate::model::wall_ms().saturating_sub(r.paused_wall);
+        r.paused_ms += away;
+        r.waiting = None;
+        let hold = std::mem::take(&mut r.hold);
+        if r.stop.is_none() {
+            if self.question_left(r) {
+                self.pause(r, Wait::Question);
+                return;
+            }
+            // Past the cache's life, a new conversation costs less, as after a question
+            // (a finished step opens one anyway).
+            if fresh_after_pause(away) && (r.redo.is_some() || !hold.step_finished) {
+                r.conversation_after_pause(&hold.note, self.now);
+                return;
+            }
+        }
+        self.next_prompt(r, r.stop.clone(), hold.step_finished, &hold.note);
     }
 
     /// Endless mode: its own end conditions replace [[FINI]] and the turn limit.
@@ -2021,16 +2060,39 @@ impl LiveRun {
                 moved && auto::read_screen(screen) != Screen::Permission
             }
             Some(Wait::Question) => !question_left,
-            None => false,
+            // Only « Reprendre » ends it.
+            Some(Wait::Hand) | None => false,
         }
     }
 
+    /// « Mettre en pause »: the turn under way ends, then the session waits for « Reprendre ».
+    pub(super) fn hold(&mut self) {
+        self.hold.asked = true;
+    }
+
+    /// After a pause longer than the cache's life: a new conversation, from get_project_state.
+    /// The error of a failed check isn't lost with the old one.
+    fn conversation_after_pause(&mut self, note: &str, now: Instant) {
+        let redo = self.redo.take();
+        let redo = redo.map(|r| format!("{r}\n\n")).unwrap_or_default();
+        let note = format!("{note}{redo}");
+        self.new_conversation(auto::fresh_conversation_note(true), &note, now);
+        self.last_line = crate::tr!(
+            "Longue pause : nouvelle conversation…",
+            "Long pause: new conversation…"
+        )
+        .into();
+    }
+
     /// Leave the pause (« Reprendre »). A question still on the screen is refused, as
-    /// without the pause.
+    /// without the pause. One by hand, reached or only asked, is lifted: the loop then goes
+    /// on (`Tick::end_hold`).
     pub fn resume(&mut self) {
-        let Some(why) = self.waiting.take() else {
+        let Some(why) = self.asks() else {
+            self.hold.asked = false;
             return;
         };
+        self.waiting = None;
         self.paused_ms += crate::model::wall_ms().saturating_sub(self.paused_wall);
         let now = Instant::now();
         let still = auto::read_screen(&self.term.text());
@@ -2069,17 +2131,11 @@ impl LiveRun {
             Wait::Question
                 if fresh_after_pause(crate::model::wall_ms().saturating_sub(self.paused_wall)) =>
             {
-                // The error of a failed check isn't lost with the conversation.
-                let redo = self.redo.take();
-                let redo = redo.map(|r| format!("{r}\n\n")).unwrap_or_default();
-                self.new_conversation(auto::fresh_conversation_note(true), &redo, now);
-                self.last_line = crate::tr!(
-                    "Longue pause : nouvelle conversation…",
-                    "Long pause: new conversation…"
-                )
-                .into();
+                self.conversation_after_pause("", now);
                 return;
             }
+            // Never here: `asks` leaves it out.
+            Wait::Hand => {}
             Wait::Question => {
                 match (self.redo.take(), &self.endless) {
                     (Some(redo), _) => self.send(&redo),
