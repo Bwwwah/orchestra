@@ -132,7 +132,7 @@ pub struct LiveRun {
     reader: auto::Reader,
     since: std::time::SystemTime,
     base: String,
-    worktree: String,
+    pub worktree: String,
     /// The project's repository (the copy's origin), for its trust in Claude Code.
     root: String,
     /// Started from the maestro's plan: its copy isn't sent to GitHub (`RunRecord::person_ships`).

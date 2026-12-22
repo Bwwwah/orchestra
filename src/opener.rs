@@ -33,6 +33,19 @@ pub fn open_url(url: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// A page of « Aperçu » in the browser: one it opens itself for a project whose declared
+/// addresses are `sites` (a server of this computer, in http too), else as `open_url`.
+pub fn open_preview(url: &str, sites: &[String]) -> Result<(), String> {
+    if !crate::browser::allows(url, sites) {
+        return open_url(url);
+    }
+    crate::proc::command(opener())
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 fn url_ok(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;

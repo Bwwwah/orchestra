@@ -433,7 +433,7 @@ struct Out {
 
 impl NotesApp {
     /// The screen shown, as the panel tells it. None where the bubble isn't drawn: the
-    /// settings.
+    /// settings, and « Aperçu », whose web view it would hide.
     pub(super) fn bubble_here(&self) -> Option<Here> {
         if self.settings_tab.is_some() {
             return None;
@@ -445,6 +445,7 @@ impl NotesApp {
             project: None,
         };
         Some(match self.view {
+            View::Browser => return None,
             View::Home => space(Screen::Dashboard),
             View::Projects => space(Screen::Projects),
             View::Tasks => space(Screen::Tasks),

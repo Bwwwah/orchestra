@@ -14,6 +14,7 @@ mod assignments;
 mod audit;
 mod auto;
 mod awake;
+mod browser;
 mod calib;
 mod cargo_share;
 mod catalog;

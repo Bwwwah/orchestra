@@ -1,0 +1,1352 @@
+//! « Aperçu » (`View::Browser`, new interface): the app of a project, in a web view inside
+//! Orchestra. Opened from the project's page or from a session followed live, with the
+//! navigation column folded: the address, the state of its server, the page as a computer, a
+//! tablet or a phone shows it. What it may open is decided in src/browser.rs.
+//!
+//! The web view is the system's own (`wry`: WebKit, WebView2), a native view laid over the
+//! window: egui can't draw above it, so it is hidden as soon as a menu or a window needs its
+//! place. It belongs to the window's thread, while `NotesApp` is shared with the conductor's:
+//! `NotesApp` only says where the page goes (`Placement`), and `Shell` holds the view
+//! (`Native`), moves it there and brings back what happened in it (`Event`). Leaving the
+//! screen closes the page: nothing runs unseen. On Linux there is no web view (see
+//! Cargo.toml): the page opens in the system's browser.
+
+use super::parts::kit;
+use super::style::{palette, typo};
+use super::*;
+use crate::browser::{self, Server, Size, Watch};
+use crate::project::Preview;
+use std::sync::{Arc, Mutex};
+use url::Url;
+
+/// Whether this system has the web view.
+const BUILT_IN: bool = cfg!(any(target_os = "macos", windows));
+
+/// Around the screen.
+const PAD: f32 = 24.0;
+/// Below this width, the address has a row of its own.
+const ONE_ROW_W: f32 = 900.0;
+/// The line around the page.
+const EDGE: f32 = 1.0;
+
+/// What is asked of the page shown.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Ask {
+    Go(String),
+    Previous,
+    Next,
+    Reload,
+}
+
+/// Where the page goes this frame, and which one.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Placement {
+    /// The project's page id: another project is another web view.
+    project: String,
+    /// What a new web view opens.
+    address: String,
+    sites: Vec<String>,
+    /// In the window's logical points (egui's own times its zoom).
+    rect: egui::Rect,
+    zoom: f32,
+    /// Nothing is drawn over it.
+    visible: bool,
+    asks: Vec<Ask>,
+}
+
+/// What happened in the web view.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Event {
+    /// The page shown now, and whether there is one before and after it.
+    At {
+        url: String,
+        back: bool,
+        forward: bool,
+    },
+    Loading(bool),
+    /// The page wanted to go to an address the project didn't declare.
+    Refused(String),
+    /// The system gave no web view.
+    Failed(String),
+}
+
+/// Why an address isn't open.
+#[derive(Clone, Debug, PartialEq)]
+enum Note {
+    /// No web address.
+    Unreadable(String),
+    /// Not this computer, not declared.
+    Outside(String),
+}
+
+/// The screen's state.
+#[derive(Default)]
+pub(super) struct Browser {
+    /// The project's page id.
+    project: String,
+    /// The session followed live it was opened from.
+    session: Option<String>,
+    /// The page shown; empty: none yet.
+    address: String,
+    typed: String,
+    back: bool,
+    forward: bool,
+    loading: bool,
+    size: Size,
+    note: Option<Note>,
+    failed: Option<String>,
+    watch: Watch,
+    /// The usual ports where a server answers, looked for while there is no address.
+    found: Arc<Mutex<Option<Vec<u16>>>>,
+    looked: bool,
+    asks: Vec<Ask>,
+    /// Where this frame puts the page, in egui's points, and its zoom.
+    spot: Option<(egui::Rect, f32)>,
+    /// A menu or a window is over it.
+    covered: bool,
+}
+
+/// What the screen shows besides its own state.
+struct Data<'a> {
+    project: &'a str,
+    /// The folder a terminal opens in; empty: none.
+    folder: &'a str,
+    sites: &'a [String],
+}
+
+/// What a click asks, done once the screen is drawn.
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Leave,
+    Open(String),
+    Page(Ask),
+    /// The page in the system's browser.
+    Outside(String),
+    /// Declare the site of this address, then open it.
+    Declare(String),
+    Forget(String),
+    Terminal,
+    Again,
+}
+
+impl Browser {
+    /// Shows project `project`, whose app was last at `address`.
+    fn show(&mut self, project: String, session: Option<String>, address: String) {
+        *self = Browser {
+            typed: address.clone(),
+            project,
+            session,
+            address,
+            size: self.size,
+            ..Default::default()
+        };
+    }
+
+    /// Opens `url`, checked already.
+    fn go(&mut self, url: &str) {
+        self.address = url.into();
+        self.typed = url.into();
+        self.note = None;
+        self.failed = None;
+        self.asks.push(Ask::Go(url.into()));
+    }
+
+    /// The address typed is opened when `p` allows it, and kept there; true when `p` changed.
+    fn open(&mut self, typed: String, p: &mut Preview) -> bool {
+        let Some(url) = browser::read(&typed).map(|u| u.to_string()) else {
+            self.note = (!typed.trim().is_empty()).then_some(Note::Unreadable(typed));
+            return false;
+        };
+        if !browser::allows(&url, &p.sites) {
+            self.note = Some(Note::Outside(url));
+            return false;
+        }
+        p.address = url.clone();
+        self.go(&url);
+        true
+    }
+
+    /// The site of `url` is allowed for the project from now on, then `url` opens.
+    fn declare(&mut self, url: String, p: &mut Preview) -> bool {
+        let Some(site) = browser::site_of(&url) else {
+            return false;
+        };
+        if !p.sites.contains(&site) {
+            p.sites.push(site);
+        }
+        self.open(url, p)
+    }
+
+    /// `site` is no longer allowed; the page shown closes when it is one of its own.
+    fn forget(&mut self, site: &str, p: &mut Preview) {
+        p.sites.retain(|s| s != site);
+        if !browser::allows(&p.address, &p.sites) {
+            p.address.clear();
+        }
+        if !browser::allows(&self.address, &p.sites) {
+            let (project, session) = (self.project.clone(), self.session.clone());
+            self.show(project, session, p.address.clone());
+        }
+    }
+
+    pub(super) fn receive(&mut self, events: Vec<Event>) {
+        for e in events {
+            match e {
+                Event::At { url, back, forward } => {
+                    // What is being typed isn't replaced under the person's hands.
+                    if self.typed == self.address {
+                        self.typed = url.clone();
+                    }
+                    if let Ok(u) = Url::parse(&url) {
+                        self.watch.went_to(&u);
+                    }
+                    (self.address, self.back, self.forward) = (url, back, forward);
+                }
+                Event::Loading(on) => self.loading = on,
+                Event::Refused(url) => self.note = Some(Note::Outside(url)),
+                Event::Failed(why) => self.failed = Some(why),
+            }
+        }
+    }
+
+    /// The web view of this frame, if there is one to show. `zoom`: egui's own.
+    fn placement(&mut self, sites: Vec<String>, zoom: f32) -> Option<Placement> {
+        let asks = std::mem::take(&mut self.asks);
+        let (rect, page_zoom) = self.spot?;
+        Some(Placement {
+            project: self.project.clone(),
+            address: self.address.clone(),
+            sites,
+            rect: rect * zoom,
+            zoom: page_zoom,
+            visible: !self.covered,
+            asks,
+        })
+    }
+}
+
+/// Whether a menu, a window or a message is drawn over `rect`. Not a tooltip: the page would
+/// blink each time the pointer rests on a button.
+fn covered(ctx: &egui::Context, rect: egui::Rect) -> bool {
+    ctx.memory(|m| {
+        m.areas().visible_layer_ids().iter().any(|l| {
+            !matches!(l.order, egui::Order::Background | egui::Order::Tooltip)
+                && m.area_rect(l.id).is_some_and(|r| r.intersects(rect))
+        })
+    })
+}
+
+fn say(ui: &mut egui::Ui, text: &str, font: FontId, color: Color32) -> egui::Response {
+    ui.add(egui::Label::new(RichText::new(text).font(font).color(color)).wrap())
+}
+
+/// The state of the server, in a dot and in words.
+fn state(b: &Browser, server: Server) -> (Color32, &'static str) {
+    match server {
+        Server::Checking => (palette::TEXT_FAINT, crate::tr!("Connexion…", "Connecting…")),
+        Server::Up if b.loading => (palette::ACCENT_LIGHT, crate::tr!("Chargement…", "Loading…")),
+        Server::Up => (
+            palette::DONE,
+            crate::tr!("Le serveur répond", "The server answers"),
+        ),
+        Server::Down => (
+            palette::SENT_BACK,
+            crate::tr!("Le serveur ne répond pas", "The server doesn't answer"),
+        ),
+    }
+}
+
+/// The address and the buttons that move the page.
+fn address_row(ui: &mut egui::Ui, b: &mut Browser, open: bool) -> Option<Act> {
+    let mut act = None;
+    ui.spacing_mut().item_spacing.x = 6.0;
+    for (icon, on, name, ask) in [
+        (
+            icons::Icon::ChevronLeft,
+            open && b.back,
+            crate::tr!("Page précédente", "Previous page"),
+            Ask::Previous,
+        ),
+        (
+            icons::Icon::ChevronRight,
+            open && b.forward,
+            crate::tr!("Page suivante", "Next page"),
+            Ask::Next,
+        ),
+    ] {
+        ui.add_enabled_ui(on, |ui| {
+            let ink = if on {
+                palette::TEXT
+            } else {
+                palette::TEXT_FAINT
+            };
+            let r = icons::button(ui, icon, kit::BUTTON_H, ink, palette::RAISED, name);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name));
+            if on && r.clicked() {
+                act = Some(Act::Page(ask));
+            }
+        });
+    }
+    let reload = ui
+        .add_enabled_ui(open, |ui| {
+            kit::button(ui, crate::tr!("Recharger", "Reload"), false)
+        })
+        .inner;
+    if reload.clicked() {
+        act = Some(Act::Page(Ask::Reload));
+    }
+    egui::Frame::new()
+        .fill(palette::CARD)
+        .stroke(egui::Stroke::new(1.0, palette::BORDER))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(10, 0))
+        .show(ui, |ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut b.typed)
+                    // As high as the buttons beside it, its edge included.
+                    .min_size(egui::vec2(0.0, kit::BUTTON_H - 2.0))
+                    .align(egui::Align2::LEFT_CENTER)
+                    .id_salt("browser-address")
+                    .hint_text(crate::tr!(
+                        "Adresse de l'appli, ex. localhost:3000",
+                        "The app's address, e.g. localhost:3000"
+                    ))
+                    .font(typo::code(12.5))
+                    .text_color(palette::TEXT)
+                    .frame(egui::Frame::NONE)
+                    .char_limit(2000)
+                    .desired_width(f32::INFINITY),
+            );
+            r.widget_info(|| {
+                let mut i = egui::WidgetInfo::labeled(
+                    egui::Role::TextInput,
+                    true,
+                    crate::tr!("Adresse", "Address"),
+                );
+                i.current_text_value = Some(b.typed.clone());
+                i
+            });
+            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                act = Some(Act::Open(b.typed.clone()));
+            }
+        });
+    act
+}
+
+/// « Adresses »: what the preview may open for this project.
+fn sites_menu(ui: &mut egui::Ui, sites: &[String]) -> Option<Act> {
+    let mut act = None;
+    let name = RichText::new(crate::tr!("Adresses", "Addresses"))
+        .font(typo::medium(13.0))
+        .color(palette::TEXT_SECOND);
+    ui.menu_button(name, |ui| {
+        ui.set_width(300.0);
+        // Left-aligned: the menu's justified layout would stretch the words apart.
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            say(
+                ui,
+                crate::tr!(
+                    "L'aperçu ouvre les serveurs de cet ordinateur (localhost) et les adresses autorisées ici pour ce projet.",
+                    "The preview opens this computer's servers (localhost) and the addresses allowed here for this project."
+                ),
+                typo::text(typo::CAPTION),
+                palette::TEXT_FAINT,
+            );
+            ui.add_space(4.0);
+            if sites.is_empty() {
+                say(
+                    ui,
+                    crate::tr!(
+                        "Aucune autre adresse. Pour en autoriser une, tape-la dans la barre d'adresse.",
+                        "No other address. To allow one, type it in the address bar."
+                    ),
+                    typo::text(13.0),
+                    palette::TEXT_SECOND,
+                );
+            }
+        });
+        for s in sites {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.button(crate::tr!("Retirer", "Remove"));
+                    let said = crate::trf!("Retirer {s}", "Remove {s}");
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
+                    if r.clicked() {
+                        act = Some(Act::Forget(s.clone()));
+                        ui.close();
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(s).font(typo::code(12.0)).color(palette::TEXT),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+            });
+        }
+    });
+    act
+}
+
+/// The size, the server and what else can be done; `rtl`: from the right.
+fn tools(
+    ui: &mut egui::Ui,
+    b: &mut Browser,
+    data: &Data,
+    server: Option<Server>,
+    rtl: bool,
+) -> Option<Act> {
+    let mut act = None;
+    ui.spacing_mut().item_spacing.x = 10.0;
+    let mut order = [0, 1, 2, 3];
+    if rtl {
+        order.reverse();
+    }
+    for i in order {
+        match i {
+            0 => {
+                if let Some(s) = server {
+                    let (color, words) = state(b, s);
+                    // One piece, the dot first whatever the row's direction.
+                    let g = ui.painter().layout_no_wrap(
+                        words.into(),
+                        typo::text(typo::CAPTION),
+                        palette::TEXT_SECOND,
+                    );
+                    let size = egui::vec2(kit::DOT + 6.0 + g.size().x, kit::BUTTON_H);
+                    let (r, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    let dot = r.left_center() + egui::vec2(kit::DOT / 2.0, 0.0);
+                    ui.painter().circle_filled(dot, kit::DOT / 2.0, color);
+                    let at = egui::pos2(r.left() + kit::DOT + 6.0, r.center().y - g.size().y / 2.0);
+                    ui.painter().galley(at, g, palette::TEXT_SECOND);
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, words));
+                }
+            }
+            1 => {
+                kit::segmented(ui, &mut b.size, &Size::ALL.map(|s| (s, s.label())));
+            }
+            2 => act = act.or(sites_menu(ui, data.sites)),
+            _ => {
+                if !b.address.is_empty()
+                    && kit::button(ui, crate::tr!("Navigateur", "Browser"), false)
+                        .on_hover_text(crate::tr!(
+                            "Ouvre cette page dans ton navigateur",
+                            "Opens this page in your browser"
+                        ))
+                        .clicked()
+                {
+                    act = Some(Act::Outside(b.address.clone()));
+                }
+            }
+        }
+    }
+    act
+}
+
+/// Why the address asked for isn't open, and what can be done about it.
+fn note_band(ui: &mut egui::Ui, note: &Note) -> (Option<Act>, bool) {
+    let (mut act, mut close) = (None, false);
+    let line = match note {
+        Note::Unreadable(s) => crate::trf!(
+            "« {} » n'est pas une adresse web.",
+            "“{}” is not a web address.",
+            crate::richtext::one_line(s, 80)
+        ),
+        Note::Outside(url) => crate::trf!(
+            "{} n'est pas une adresse de ce projet : l'aperçu ne l'ouvre pas.",
+            "{} is not an address of this project: the preview doesn't open it.",
+            crate::richtext::one_line(url, 80)
+        ),
+    };
+    egui::Frame::new()
+        .fill(palette::BLOCKED.gamma_multiply(0.08))
+        .stroke(egui::Stroke::new(1.0, palette::BLOCKED.gamma_multiply(0.4)))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(14, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                say(ui, &line, typo::text(13.0), palette::TEXT);
+                if let Note::Outside(url) = note {
+                    if let Some(site) = browser::site_of(url) {
+                        let words = crate::trf!("Autoriser {site}", "Allow {site}");
+                        if kit::button(ui, &words, false)
+                            .on_hover_text(crate::tr!(
+                                "Pour ce projet, sur cet ordinateur seulement",
+                                "For this project, on this computer only"
+                            ))
+                            .clicked()
+                        {
+                            act = Some(Act::Declare(url.clone()));
+                        }
+                    }
+                    if url.starts_with("https://")
+                        && kit::button(
+                            ui,
+                            crate::tr!("Ouvrir dans le navigateur", "Open in the browser"),
+                            false,
+                        )
+                        .clicked()
+                    {
+                        act = Some(Act::Outside(url.clone()));
+                    }
+                }
+                close = kit::button(ui, crate::tr!("Fermer", "Close"), false).clicked();
+            });
+        });
+    (act, close)
+}
+
+/// In place of the page: a title, a sentence, then `more`.
+fn instead<R>(
+    ui: &mut egui::Ui,
+    room: egui::Rect,
+    title: &str,
+    text: &str,
+    more: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let w = 460.0f32.min(room.width());
+    let at = egui::Rect::from_min_size(
+        egui::pos2(
+            room.center().x - w / 2.0,
+            room.top() + (room.height() * 0.22).max(8.0),
+        ),
+        egui::vec2(w, room.height() * 0.7),
+    );
+    let mut ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(at)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    kit::card(&mut ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        say(ui, title, typo::semibold(typo::CARD_TITLE), palette::TEXT);
+        say(ui, text, typo::text(typo::TEXT), palette::TEXT_SECOND);
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            more(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// The page, or what is said while there is none.
+fn body(
+    ui: &mut egui::Ui,
+    b: &mut Browser,
+    data: &Data,
+    server: Option<Server>,
+    room: egui::Rect,
+) -> Option<Act> {
+    let mut act = None;
+    let Some(server) = server else {
+        if !b.looked {
+            b.looked = true;
+            let (slot, ctx) = (b.found.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let ports = browser::usual_servers();
+                *slot.lock_or_recover() = Some(ports);
+                ctx.request_repaint();
+            });
+        }
+        let found = b.found.lock_or_recover().clone();
+        let text = match &found {
+            None => crate::tr!(
+                "Recherche des serveurs de cet ordinateur…",
+                "Looking for this computer's servers…"
+            ),
+            Some(v) if v.is_empty() => crate::tr!(
+                "Lance le serveur de ton appli, puis tape son adresse ci-dessus, par exemple localhost:3000.",
+                "Start your app's server, then type its address above, for example localhost:3000."
+            ),
+            Some(_) => crate::tr!(
+                "Ces serveurs répondent sur cet ordinateur. Choisis celui du projet, ou tape son adresse ci-dessus.",
+                "These servers answer on this computer. Choose the project's, or type its address above."
+            ),
+        };
+        let title = crate::tr!("Où est l'appli du projet ?", "Where is the project's app?");
+        instead(ui, room, title, text, |ui| {
+            for port in found.iter().flatten() {
+                if kit::button(ui, &format!("localhost:{port}"), false).clicked() {
+                    act = Some(Act::Open(port.to_string()));
+                }
+            }
+        });
+        return act;
+    };
+    let outside = |ui: &mut egui::Ui| {
+        kit::button(
+            ui,
+            crate::tr!("Ouvrir dans le navigateur", "Open in the browser"),
+            true,
+        )
+        .clicked()
+        .then(|| Act::Outside(b.address.clone()))
+    };
+    match server {
+        Server::Checking => {
+            let c = egui::Rect::from_center_size(room.center(), egui::Vec2::splat(22.0));
+            egui::Spinner::new()
+                .color(palette::ACCENT_LIGHT)
+                .paint_at(ui, c);
+        }
+        Server::Down => {
+            let host = Url::parse(&b.address)
+                .map(|u| browser::shown_host(&u))
+                .unwrap_or_default();
+            let title = crate::trf!("{host} ne répond pas", "{host} doesn't answer");
+            let text = crate::tr!(
+                "Lance le serveur de l'appli : la page s'affiche dès qu'il répond.",
+                "Start the app's server: the page shows as soon as it answers."
+            );
+            instead(ui, room, &title, text, |ui| {
+                if !data.folder.is_empty()
+                    && kit::button(
+                        ui,
+                        crate::tr!("Ouvrir un terminal", "Open a terminal"),
+                        true,
+                    )
+                    .clicked()
+                {
+                    act = Some(Act::Terminal);
+                }
+                if kit::button(ui, crate::tr!("Réessayer", "Try again"), false).clicked() {
+                    act = Some(Act::Again);
+                }
+            });
+        }
+        Server::Up if !BUILT_IN => {
+            let title = crate::tr!("Pas de vue web ici", "No web view here");
+            let text = crate::tr!(
+                "Sous Linux, Orchestra n'embarque pas de vue web : la page s'ouvre dans ton navigateur.",
+                "On Linux, Orchestra has no web view: the page opens in your browser."
+            );
+            act = instead(ui, room, title, text, outside);
+        }
+        Server::Up if b.failed.is_some() => {
+            let title = crate::tr!("La vue web ne s'ouvre pas", "The web view doesn't open");
+            let why = b.failed.clone().unwrap_or_default();
+            act = instead(ui, room, title, &why, outside);
+        }
+        Server::Up => {
+            // Its size under it, the page above, centred.
+            let caption = 22.0;
+            let page_room = egui::Rect::from_min_max(
+                room.min + egui::Vec2::splat(EDGE),
+                room.max - egui::vec2(EDGE, caption + EDGE),
+            );
+            // The page's own points are the window's, not egui's, which may be zoomed.
+            let z = ui.ctx().zoom_factor();
+            let fit = b.size.fit(page_room.width() * z, page_room.height() * z);
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(page_room.center().x - fit.w / z / 2.0, page_room.top()),
+                egui::vec2(fit.w, fit.h) / z,
+            );
+            ui.painter().rect(
+                rect.expand(EDGE),
+                0.0,
+                palette::CARD,
+                egui::Stroke::new(EDGE, palette::BORDER),
+                egui::StrokeKind::Inside,
+            );
+            if b.covered {
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    crate::tr!(
+                        "La page revient quand le menu ou la fenêtre se ferme.",
+                        "The page comes back when the menu or the window closes."
+                    ),
+                    typo::text(13.0),
+                    palette::TEXT_FAINT,
+                );
+            }
+            let (w, h) = fit.page;
+            let mut size = format!("{w} × {h}");
+            if fit.zoom < 0.995 {
+                size = format!("{size} · {} %", (fit.zoom * 100.0).round());
+            }
+            ui.painter().text(
+                egui::pos2(rect.center().x, rect.bottom() + EDGE + caption / 2.0),
+                egui::Align2::CENTER_CENTER,
+                size,
+                typo::text(typo::CAPTION),
+                palette::TEXT_FAINT,
+            );
+            b.spot = Some((rect, fit.zoom));
+        }
+    }
+    act
+}
+
+/// The whole screen.
+fn screen(ui: &mut egui::Ui, b: &mut Browser, data: &Data) -> Option<Act> {
+    let mut act = None;
+    let full = ui.available_rect_before_wrap();
+    let inner = egui::Rect::from_min_max(
+        full.min + egui::vec2(PAD, 16.0),
+        full.max - egui::vec2(PAD, 12.0),
+    );
+    let ctx = ui.ctx().clone();
+    let server = Url::parse(&b.address)
+        .ok()
+        .map(|u| b.watch.look(&u, move || ctx.request_repaint()));
+    if server.is_some() {
+        // The server is looked at again even when nothing moves in the window.
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+    let open = BUILT_IN && server == Some(Server::Up) && b.failed.is_none();
+    let mut top = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    {
+        let ui = &mut top;
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let from = if b.session.is_some() {
+                crate::tr!("‹ Session en direct", "‹ Live session").to_string()
+            } else {
+                format!("‹ {}", data.project)
+            };
+            let back = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(&from)
+                            .font(typo::medium(13.0))
+                            .color(palette::TEXT_SECOND),
+                    )
+                    .sense(egui::Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if back.clicked() {
+                act = Some(Act::Leave);
+            }
+            say(
+                ui,
+                crate::tr!("· Aperçu", "· Preview"),
+                typo::text(13.0),
+                palette::TEXT_FAINT,
+            );
+        });
+        if ui.available_width() >= ONE_ROW_W {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    act = act.take().or(tools(ui, b, data, server, true));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        act = act.take().or(address_row(ui, b, open));
+                    });
+                });
+            });
+        } else {
+            ui.horizontal(|ui| act = act.take().or(address_row(ui, b, open)));
+            ui.horizontal_wrapped(|ui| act = act.take().or(tools(ui, b, data, server, false)));
+        }
+        if let Some(note) = b.note.clone() {
+            let (asked, close) = note_band(ui, &note);
+            act = act.or(asked);
+            if close {
+                b.note = None;
+            }
+        }
+    }
+    let room = egui::Rect::from_min_max(
+        egui::pos2(inner.left(), top.min_rect().bottom() + 12.0),
+        inner.max,
+    );
+    b.spot = None;
+    if room.height() > 60.0 {
+        act = act.or(body(ui, b, data, server, room));
+    }
+    ui.allocate_rect(full, egui::Sense::hover());
+    act
+}
+
+impl NotesApp {
+    /// « Aperçu » of project `id`; `session`: the live session it is opened from.
+    pub(super) fn open_browser(&mut self, id: String, session: Option<String>) {
+        let Some(pr) = self.ws.page(&id).and_then(|p| p.project.as_ref()) else {
+            return;
+        };
+        // Kept by the person earlier, checked again: the file may have been changed since.
+        let address = Some(pr.preview.address.clone())
+            .filter(|a| browser::allows(a, &pr.preview.sites))
+            .unwrap_or_default();
+        self.browser.show(id, session, address);
+        self.view = View::Browser;
+    }
+
+    /// Whether « Aperçu » was opened from a live session.
+    pub(super) fn browser_from_session(&self) -> bool {
+        self.browser.session.is_some()
+    }
+
+    fn preview(&self) -> Option<&Preview> {
+        let page = self.ws.page(&self.browser.project)?;
+        Some(&page.project.as_ref()?.preview)
+    }
+
+    pub(super) fn browser_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        // The new interface is dark only, whatever the theme.
+        let full = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(full, 0.0, palette::BG);
+        let page = self
+            .ws
+            .page(&self.browser.project)
+            .filter(|p| !p.trashed)
+            .and_then(|p| Some((p.display_title(), p.project.as_ref()?)));
+        let Some((title, pr)) = page else {
+            // Deleted meanwhile, or another space shown.
+            self.view = View::Projects;
+            return;
+        };
+        // From a session, its own copy: that is where its server is started.
+        let folder = match &self.browser.session {
+            Some(run) => self
+                .orch
+                .runs
+                .iter()
+                .find(|r| &r.id == run)
+                .map(|r| r.worktree.clone()),
+            None => None,
+        }
+        .unwrap_or_else(|| pr.folder.trim().to_string());
+        let sites = pr.preview.sites.clone();
+        let data = Data {
+            project: &title,
+            folder: &folder,
+            sites: &sites,
+        };
+        let act = screen(ui, &mut self.browser, &data);
+        if let Some(act) = act {
+            self.browser_act(ui.ctx(), act, &title, &folder, actions);
+        }
+    }
+
+    fn browser_act(
+        &mut self,
+        ctx: &egui::Context,
+        act: Act,
+        title: &str,
+        folder: &str,
+        actions: &mut Vec<Action>,
+    ) {
+        match act {
+            Act::Leave => match self.browser.session.clone() {
+                Some(run) => actions.push(Action::WatchRun(run)),
+                None => actions.push(Action::Open(self.browser.project.clone())),
+            },
+            Act::Open(_) | Act::Declare(_) | Act::Forget(_) => {
+                let b = &mut self.browser;
+                let page = self.ws.page_mut(&b.project);
+                let Some(pr) = page.and_then(|p| p.project.as_mut()) else {
+                    return;
+                };
+                let changed = match act {
+                    Act::Open(typed) => b.open(typed, &mut pr.preview),
+                    Act::Declare(url) => b.declare(url, &mut pr.preview),
+                    Act::Forget(site) => {
+                        b.forget(&site, &mut pr.preview);
+                        true
+                    }
+                    _ => false,
+                };
+                if changed {
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                }
+            }
+            Act::Page(ask) => self.browser.asks.push(ask),
+            Act::Outside(url) => {
+                let sites = self.preview().map(|p| p.sites.clone());
+                if let Err(e) = crate::opener::open_preview(&url, &sites.unwrap_or_default()) {
+                    self.fail(e);
+                }
+            }
+            Act::Terminal => {
+                let title = crate::trf!("Terminal · {title}", "Terminal · {title}");
+                term_ui::request(ctx, &title, folder, None);
+            }
+            Act::Again => self.browser.watch.again(),
+        }
+        ctx.request_repaint();
+    }
+
+    /// Once everything is drawn: where the web view goes this frame (None: no page to show).
+    pub(super) fn browser_placement(&mut self, ctx: &egui::Context) -> Option<Placement> {
+        if self.view != View::Browser {
+            self.browser.spot = None;
+            return None;
+        }
+        let over = self.browser.spot.is_some_and(|(r, _)| covered(ctx, r));
+        if over != self.browser.covered {
+            self.browser.covered = over;
+            ctx.request_repaint();
+        }
+        let sites = self.preview()?.sites.clone();
+        self.browser.placement(sites, ctx.zoom_factor())
+    }
+
+    pub(super) fn browser_events(&mut self, events: Vec<Event>) {
+        self.browser.receive(events);
+    }
+}
+
+/// The web view itself, on the window's thread.
+#[cfg(any(target_os = "macos", windows))]
+mod native {
+    use super::{Ask, Event, Placement};
+    use crate::browser;
+    use eframe::egui;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wry::dpi::{LogicalPosition, LogicalSize};
+
+    /// Shared with the web view's own callbacks, all on this thread.
+    #[derive(Default)]
+    struct Talk {
+        sites: RefCell<Vec<String>>,
+        said: RefCell<Vec<Event>>,
+        /// A page asked for in a new window: it opens in this one.
+        go: RefCell<Option<String>>,
+    }
+
+    struct Open {
+        view: wry::WebView,
+        /// Kept as long as the view (its data folder, on Windows).
+        _context: wry::WebContext,
+        talk: Rc<Talk>,
+        project: String,
+        rect: egui::Rect,
+        zoom: f32,
+        visible: bool,
+        at: (String, bool, bool),
+    }
+
+    #[derive(Default)]
+    pub struct Native {
+        open: Option<Open>,
+        /// The project whose view couldn't be made: not tried again at each frame.
+        failed: Option<String>,
+    }
+
+    fn bounds(r: egui::Rect) -> wry::Rect {
+        wry::Rect {
+            position: LogicalPosition::new(f64::from(r.left()), f64::from(r.top())).into(),
+            size: LogicalSize::new(f64::from(r.width()), f64::from(r.height())).into(),
+        }
+    }
+
+    fn make(ctx: &egui::Context, frame: &eframe::Frame, p: &Placement) -> wry::Result<Open> {
+        let talk = Rc::new(Talk::default());
+        *talk.sites.borrow_mut() = p.sites.clone();
+        // Next to the workspace: by default WebView2 writes next to the program, where it may
+        // have no right to.
+        let mut context = wry::WebContext::new(Some(crate::store::data_dir().join("apercu")));
+        let (nav, win, load) = (talk.clone(), talk.clone(), talk.clone());
+        let (nav_ctx, win_ctx, load_ctx) = (ctx.clone(), ctx.clone(), ctx.clone());
+        let view = wry::WebViewBuilder::new_with_web_context(&mut context)
+            .with_bounds(bounds(p.rect))
+            .with_visible(p.visible)
+            // The window keeps the keyboard until the person clicks in the page.
+            .with_focused(false)
+            .with_devtools(false)
+            // Every address the page goes to, by a link, a script or a redirect.
+            .with_navigation_handler(move |url| {
+                let ok = browser::is_blank(&url) || browser::allows(&url, &nav.sites.borrow());
+                if !ok {
+                    nav.said.borrow_mut().push(Event::Refused(url));
+                    nav_ctx.request_repaint();
+                }
+                ok
+            })
+            .with_new_window_req_handler(move |url, _| {
+                if browser::allows(&url, &win.sites.borrow()) {
+                    *win.go.borrow_mut() = Some(url);
+                } else {
+                    win.said.borrow_mut().push(Event::Refused(url));
+                }
+                win_ctx.request_repaint();
+                wry::NewWindowResponse::Deny
+            })
+            // A page looked at gets no file on the disk, no camera, no microphone, no place.
+            .with_download_started_handler(|_, _| false)
+            .with_permission_handler(|_| wry::PermissionResponse::Deny)
+            .with_on_page_load_handler(move |e, _| {
+                let on = matches!(e, wry::PageLoadEvent::Started);
+                load.said.borrow_mut().push(Event::Loading(on));
+                load_ctx.request_repaint();
+            })
+            .with_url(&p.address)
+            .build_as_child(frame)?;
+        view.zoom(f64::from(p.zoom))?;
+        Ok(Open {
+            view,
+            _context: context,
+            talk,
+            project: p.project.clone(),
+            rect: p.rect,
+            zoom: p.zoom,
+            visible: p.visible,
+            at: Default::default(),
+        })
+    }
+
+    impl Open {
+        fn follow(&mut self, ctx: &egui::Context, p: Placement) -> wry::Result<()> {
+            *self.talk.sites.borrow_mut() = p.sites;
+            if self.rect != p.rect {
+                self.rect = p.rect;
+                self.view.set_bounds(bounds(p.rect))?;
+            }
+            if self.zoom != p.zoom {
+                self.zoom = p.zoom;
+                self.view.zoom(f64::from(p.zoom))?;
+            }
+            if self.visible != p.visible {
+                self.visible = p.visible;
+                self.view.set_visible(p.visible)?;
+                if !p.visible {
+                    self.view.focus_parent()?;
+                }
+            }
+            // A click in the window takes the keyboard back from the page.
+            if ctx.input(|i| i.pointer.any_pressed()) {
+                self.view.focus_parent()?;
+            }
+            let popup = self.talk.go.borrow_mut().take().map(Ask::Go);
+            for ask in p.asks.into_iter().chain(popup) {
+                match ask {
+                    Ask::Go(url) => self.view.load_url(&url)?,
+                    Ask::Previous => self.view.go_back()?,
+                    Ask::Next => self.view.go_forward()?,
+                    Ask::Reload => self.view.reload()?,
+                }
+            }
+            Ok(())
+        }
+
+        /// What happened since the last frame. The address is read again each time: a page
+        /// changes it without loading anything.
+        fn events(&mut self) -> Vec<Event> {
+            let mut out = std::mem::take(&mut *self.talk.said.borrow_mut());
+            if let Ok(url) = self.view.url()
+                && browser::allows(&url, &self.talk.sites.borrow())
+            {
+                let back = self.view.can_go_back().unwrap_or(false);
+                let forward = self.view.can_go_forward().unwrap_or(false);
+                let at = (url, back, forward);
+                if at != self.at {
+                    self.at = at.clone();
+                    out.push(Event::At {
+                        url: at.0,
+                        back,
+                        forward,
+                    });
+                }
+            }
+            out
+        }
+    }
+
+    impl Native {
+        /// Puts the web view where `place` says (None: closes it), and says what happened in it.
+        pub fn sync(
+            &mut self,
+            ctx: &egui::Context,
+            frame: &eframe::Frame,
+            place: Option<Placement>,
+        ) -> Vec<Event> {
+            let Some(p) = place else {
+                *self = Native::default();
+                return vec![];
+            };
+            if self.failed.as_deref() == Some(p.project.as_str()) {
+                return vec![];
+            }
+            let done = match self.open.as_mut().filter(|o| o.project == p.project) {
+                Some(o) => o.follow(ctx, p),
+                None => {
+                    // The other project's page closes before this one opens.
+                    self.open = None;
+                    let project = p.project.clone();
+                    match make(ctx, frame, &p) {
+                        Ok(o) => {
+                            self.open = Some(o);
+                            Ok(())
+                        }
+                        Err(e) => {
+                            self.failed = Some(project);
+                            return vec![Event::Failed(e.to_string())];
+                        }
+                    }
+                }
+            };
+            if let Err(e) = done {
+                eprintln!("orchestra: preview: {e}");
+            }
+            self.open.as_mut().map(Open::events).unwrap_or_default()
+        }
+    }
+}
+
+/// No web view on this system.
+#[cfg(not(any(target_os = "macos", windows)))]
+mod native {
+    use super::{Event, Placement};
+
+    #[derive(Default)]
+    pub struct Native;
+
+    impl Native {
+        pub fn sync(
+            &mut self,
+            _: &eframe::egui::Context,
+            _: &eframe::Frame,
+            _: Option<Placement>,
+        ) -> Vec<Event> {
+            vec![]
+        }
+    }
+}
+
+pub(super) use native::Native;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    struct Shown {
+        ready: bool,
+        b: Browser,
+        sites: Vec<String>,
+        act: Option<Act>,
+    }
+
+    /// The screen of a project whose preview is `b`; the first frame only loads the fonts.
+    fn shown(b: Browser, sites: &[&str], size: [f32; 2]) -> Harness<'static, Shown> {
+        let mut h = Harness::builder().with_size(size).build_ui_state(
+            |ui, s: &mut Shown| {
+                if !s.ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    s.ready = true;
+                    return;
+                }
+                let data = Data {
+                    project: "Site",
+                    folder: "/tmp",
+                    sites: &s.sites,
+                };
+                if let Some(a) = screen(ui, &mut s.b, &data) {
+                    s.act = Some(a);
+                }
+            },
+            Shown {
+                ready: false,
+                b,
+                sites: sites.iter().map(|s| s.to_string()).collect(),
+                act: None,
+            },
+        );
+        h.run_steps(3);
+        h
+    }
+
+    fn at(address: &str) -> Browser {
+        let mut b = Browser::default();
+        b.show("p".into(), None, address.into());
+        // No look for this computer's servers in the tests.
+        b.looked = true;
+        *b.found.lock_or_recover() = Some(vec![3000]);
+        b
+    }
+
+    /// Waits for the server's state, asked on a thread.
+    fn settle(h: &mut Harness<Shown>, label: &str) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while h.query_by_label(label).is_none() {
+            assert!(Instant::now() < end, "« {label} » never shown");
+            std::thread::sleep(Duration::from_millis(20));
+            h.run_steps(1);
+        }
+    }
+
+    #[test]
+    fn without_an_address_it_offers_the_servers_found() {
+        let mut h = shown(at(""), &[], [1100.0, 700.0]);
+        h.get_by_label("Où est l'appli du projet ?");
+        assert!(h.state().b.spot.is_none());
+        h.get_by_label("localhost:3000").click();
+        h.run_steps(2);
+        assert_eq!(h.state().act, Some(Act::Open("3000".into())));
+    }
+
+    /// The page has its place while the server answers, none once it stops.
+    #[test]
+    fn the_page_shows_only_while_its_server_answers() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/", server.local_addr().unwrap().port());
+        let mut h = shown(at(&url), &[], [1100.0, 700.0]);
+        settle(&mut h, "Le serveur répond");
+        if BUILT_IN {
+            let (rect, zoom) = h.state().b.spot.expect("the page's place");
+            assert!(rect.width() > 1000.0 && rect.height() > 450.0, "{rect:?}");
+            // 1100 px of window: still a computer's page.
+            assert!(zoom < 1.0, "{zoom}");
+            // As a phone shows it: narrow, in its proportions.
+            h.get_by_label("Téléphone").click();
+            h.run_steps(3);
+            let (phone, _) = h.state().b.spot.unwrap();
+            assert!((phone.width() / phone.height() - 390.0 / 844.0).abs() < 0.01);
+            assert!(
+                rect.contains_rect(phone.shrink(1.0)),
+                "{phone:?} in {rect:?}"
+            );
+        }
+        drop(server);
+        h.state_mut().b.watch.again();
+        settle(&mut h, "Le serveur ne répond pas");
+        assert!(h.state().b.spot.is_none());
+        h.get_by_label("Ouvrir un terminal").click();
+        h.run_steps(2);
+        assert_eq!(h.state().act, Some(Act::Terminal));
+    }
+
+    /// An address the page wanted, refused: said, with a way to allow its site.
+    #[test]
+    fn a_refused_address_is_said_and_can_be_allowed() {
+        let mut h = shown(at(""), &[], [1100.0, 700.0]);
+        let url = "https://demo.exemple.fr/a?b".to_string();
+        h.state_mut().b.receive(vec![Event::Refused(url.clone())]);
+        h.run_steps(2);
+        h.get_by_label("Autoriser https://demo.exemple.fr").click();
+        h.run_steps(2);
+        assert_eq!(h.state().act, Some(Act::Declare(url)));
+        // Out there without protection: it can't be allowed.
+        let url = "http://exemple.fr/".to_string();
+        h.state_mut().b.receive(vec![Event::Refused(url)]);
+        h.run_steps(2);
+        assert!(h.query_by_label("Autoriser http://exemple.fr").is_none());
+        h.get_by_label("Fermer").click();
+        h.run_steps(2);
+        assert_eq!(h.state().b.note, None);
+    }
+
+    /// The address follows the page, but never replaces what the person is typing.
+    #[test]
+    fn the_address_follows_the_page() {
+        let mut b = at("http://localhost:3000/");
+        let to = |url: &str| Event::At {
+            url: url.into(),
+            back: true,
+            forward: false,
+        };
+        b.receive(vec![to("http://localhost:3000/a")]);
+        assert_eq!(b.typed, "http://localhost:3000/a");
+        assert!(b.back && !b.forward);
+        b.typed = "local".into();
+        b.receive(vec![to("http://localhost:3000/b")]);
+        assert_eq!(
+            (b.typed.as_str(), b.address.as_str()),
+            ("local", "http://localhost:3000/b")
+        );
+    }
+
+    /// A page that goes from one server of this computer to another stays open meanwhile.
+    #[test]
+    fn a_page_that_changes_server_stays_open() {
+        let one = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let two = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = |l: &std::net::TcpListener| {
+            format!("http://127.0.0.1:{}/", l.local_addr().unwrap().port())
+        };
+        let mut h = shown(at(&url(&one)), &[], [1100.0, 700.0]);
+        settle(&mut h, "Le serveur répond");
+        h.state_mut().b.receive(vec![Event::At {
+            url: url(&two),
+            back: true,
+            forward: false,
+        }]);
+        h.run_steps(1);
+        assert_eq!(h.state().b.spot.is_some(), BUILT_IN);
+        assert_eq!(h.state().b.typed, url(&two));
+    }
+
+    /// An outside address opens only once its site is allowed, and closes with it.
+    #[test]
+    fn a_site_is_allowed_then_removed() {
+        let mut b = at("http://localhost:3000/");
+        let mut p = Preview {
+            address: "http://localhost:3000/".into(),
+            sites: vec![],
+        };
+        let url = "https://demo.exemple.fr/a".to_string();
+        assert!(!b.open("demo.exemple.fr/a".into(), &mut p));
+        assert_eq!(b.note, Some(Note::Outside(url.clone())));
+        assert_eq!(p.address, "http://localhost:3000/");
+        assert!(b.asks.is_empty());
+
+        assert!(b.declare(url.clone(), &mut p));
+        assert_eq!(p.sites, ["https://demo.exemple.fr"]);
+        assert_eq!((&p.address, &b.address), (&url, &url));
+        assert_eq!((b.note.clone(), b.asks.clone()), (None, vec![Ask::Go(url)]));
+
+        b.forget("https://demo.exemple.fr", &mut p);
+        assert!(p.sites.is_empty() && p.address.is_empty());
+        assert!(b.address.is_empty() && b.asks.is_empty());
+
+        // No page: nothing opens, nothing is kept.
+        assert!(!b.open("deux mots".into(), &mut p));
+        assert_eq!(b.note, Some(Note::Unreadable("deux mots".into())));
+        assert_eq!(p, Preview::default());
+    }
+
+    /// egui's zoom counts in the web view's place; without a place, there is no web view, and
+    /// what was asked of the page is forgotten.
+    #[test]
+    fn the_placement_is_in_the_window_s_points() {
+        let mut b = at("http://localhost:3000/");
+        b.asks.push(Ask::Reload);
+        assert_eq!(b.placement(vec![], 1.0), None);
+        let r = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(400.0, 300.0));
+        b.spot = Some((r, 0.5));
+        b.covered = true;
+        let p = b.placement(vec![], 1.25).unwrap();
+        assert_eq!(p.rect.min, egui::pos2(125.0, 62.5));
+        assert_eq!(p.rect.size(), egui::vec2(500.0, 375.0));
+        assert!(!p.visible && p.asks.is_empty() && p.zoom == 0.5);
+    }
+
+    /// A window over the page hides it; one beside it, or a tooltip, doesn't.
+    #[test]
+    fn a_window_over_the_page_hides_it() {
+        let page = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 200.0));
+        let over = |order: egui::Order, x: f32| {
+            let ctx = egui::Context::default();
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    egui::Area::new(egui::Id::unique("test"))
+                        .order(order)
+                        .fixed_pos(egui::pos2(x, 150.0))
+                        .show(ui.ctx(), |ui| {
+                            ui.allocate_space(egui::vec2(50.0, 50.0));
+                        });
+                });
+                out.textures_delta.clear();
+            }
+            covered(&ctx, page)
+        };
+        assert!(over(egui::Order::Foreground, 150.0));
+        assert!(over(egui::Order::Middle, 80.0));
+        assert!(!over(egui::Order::Foreground, 400.0));
+        assert!(!over(egui::Order::Tooltip, 150.0));
+    }
+}

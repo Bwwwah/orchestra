@@ -100,6 +100,8 @@ enum Do {
     Send(String),
     OpenCopy,
     CopyTerminal,
+    /// « Aperçu »: the project's app in a web view.
+    Preview,
 }
 
 /// The session file's AI, when Orchestra reads its conversation.
@@ -747,6 +749,10 @@ impl NotesApp {
                 &f.worktree,
                 None,
             ),
+            Some(Do::Preview) => {
+                let r = &self.orch.runs[i];
+                actions.push(Action::Preview(r.project.clone(), Some(r.id.clone())));
+            }
             None => {}
         }
         // The duration and the AI's lines move: keep them fresh.
@@ -926,6 +932,15 @@ impl NotesApp {
                                 .clicked()
                             {
                                 todo = Some(Do::CopyTerminal);
+                            }
+                            if kit::button(ui, crate::tr!("Aperçu", "Preview"), false)
+                                .on_hover_text(crate::tr!(
+                                    "L'appli du projet dans Orchestra : lance son serveur depuis la copie pour voir ce que fait l'IA",
+                                    "The project's app inside Orchestra: start its server from the copy to see what the AI does"
+                                ))
+                                .clicked()
+                            {
+                                todo = Some(Do::Preview);
                             }
                         });
                     },

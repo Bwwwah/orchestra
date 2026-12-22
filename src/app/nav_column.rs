@@ -755,6 +755,8 @@ impl NotesApp {
             View::Orchestra => Some(Entry::Sessions),
             View::Inbox => Some(Entry::Inbox),
             View::Debates => Some(Entry::Debates),
+            View::Browser if self.browser_from_session() => Some(Entry::Sessions),
+            View::Browser => Some(Entry::Projects),
             View::Trash => None,
             View::Page => self.current.as_deref().map(|id| {
                 if super::wiki::in_wiki(&self.ws, id) {
@@ -783,12 +785,12 @@ impl NotesApp {
     }
 
     /// Whether the screen shown is on the second level of navigation: a page (a project's, a
-    /// wiki page, a database), the trash, the settings, a session followed, a debate. The first
+    /// wiki page, a database), its « Aperçu », the trash, the settings, a session followed, a debate. The first
     /// level is the column's own entries (dashboard, projects, tasks, sessions, inbox, debates);
     /// a screen of the second level is where one works, so the column leaves it room.
     fn nav_second_level(&self) -> bool {
         self.settings_tab.is_some()
-            || matches!(self.view, View::Page | View::Trash)
+            || matches!(self.view, View::Page | View::Trash | View::Browser)
             || self.follows_session()
             || self.debate_shown().is_some()
     }

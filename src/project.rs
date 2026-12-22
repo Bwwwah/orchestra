@@ -723,6 +723,31 @@ pub struct Project {
     /// (read with `teams::route`). Set on the project's page; shared with the other copies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team_route: Vec<String>,
+    /// « Aperçu »: the app's address and the other addresses it may open. This computer's own:
+    /// another member never chooses what opens here.
+    #[serde(
+        default,
+        skip_serializing_if = "Preview::is_empty",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub preview: Preview,
+}
+
+/// What « Aperçu » (src/browser.rs) knows of a project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Preview {
+    /// The address last opened by the person; empty: none yet.
+    #[serde(default)]
+    pub address: String,
+    /// The sites declared by the person besides this computer (« https://demo.exemple.fr »).
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
+    pub sites: Vec<String>,
+}
+
+impl Preview {
+    fn is_empty(&self) -> bool {
+        self.address.is_empty() && self.sites.is_empty()
+    }
 }
 
 /// A decision noted on a project: a short sentence and its reason, signed.
@@ -995,6 +1020,7 @@ impl Project {
         self.cve_watch = false;
         self.cve_seen = 0;
         self.members.clear();
+        self.preview = Preview::default();
     }
 
     /// A project received from another person, with what only this computer decides put
@@ -1022,6 +1048,7 @@ impl Project {
                 self.cve_watch = o.cve_watch;
                 self.cve_seen = o.cve_seen;
                 self.members = o.members.clone();
+                self.preview = o.preview.clone();
                 // Never changes; theirs lacks it when it went through an older version.
                 self.template = o.template.or(self.template);
                 // Each copy counts its own sessions: the most either saw.

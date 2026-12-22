@@ -1638,6 +1638,10 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
             cx.msg = Some(super::notices::Notice::Error(e));
         }
     }
+    if asks.preview {
+        cx.actions
+            .push(Action::Preview(cx.page_id.to_string(), None));
+    }
     if asks.launch {
         cx.actions.push(Action::LaunchAuto(cx.page_id.to_string()));
     }

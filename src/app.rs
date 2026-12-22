@@ -25,6 +25,8 @@ enum View {
     Inbox,
     /// The debates of the new interface, or the one open (debate_ui.rs).
     Debates,
+    /// « Aperçu »: a project's app in a web view (browser_ui.rs).
+    Browser,
 }
 
 const INBOX_BADGE_DELAY: Duration = Duration::from_secs(3);
@@ -94,6 +96,8 @@ enum Action {
     ShowInbox,
     /// « Regarder » on a step's live line: the Orchestration page, on that session's terminal.
     WatchRun(String),
+    /// « Aperçu » of a project (its page id), from the live session given, if any.
+    Preview(String, Option<String>),
     /// Open a project's « Réglages de lancement ».
     LaunchSettings(String),
     /// The « … › Skills » menu of a project's page is open: read the skills of Orchestra for
@@ -135,6 +139,8 @@ pub struct NotesApp {
     team_talk: team_talk::TeamTalk,
     /// The debates' screen of the new interface (see debate_ui.rs).
     debates: debate_ui::Debates,
+    /// « Aperçu », the app of a project (see browser_ui.rs).
+    browser: browser_ui::Browser,
     /// Popups on screen (see notices.rs); the messages themselves go to the inbox.
     toasts: Vec<notices::Toast>,
     /// The tutorial in progress (see tutorial.rs).
@@ -352,6 +358,7 @@ impl NotesApp {
             bubble: Default::default(),
             team_talk: Default::default(),
             debates: Default::default(),
+            browser: Default::default(),
             search_sel: 0,
             toasts: vec![],
             tour: None,
@@ -533,6 +540,17 @@ impl NotesApp {
                 "inbox" => app.view = View::Inbox,
                 "my-tasks" => app.view = View::Tasks,
                 "debates" => app.view = View::Debates,
+                // « Aperçu » of the page open, else of the first project.
+                "browser" => {
+                    let id = app
+                        .current
+                        .clone()
+                        .filter(|c| app.ws.page(c).is_some_and(|p| p.project.is_some()))
+                        .or_else(|| app.ws.projects().first().map(|p| p.id.clone()));
+                    if let Some(id) = id {
+                        app.open_browser(id, None);
+                    }
+                }
                 "trash" => app.view = View::Trash,
                 "side" => app.side_open = true,
                 // The team discussion's panel (new interface).
@@ -1300,6 +1318,7 @@ impl NotesApp {
                 Action::ShowProjects => self.view = View::Projects,
                 Action::ShowInbox => self.view = View::Inbox,
                 Action::WatchRun(run) => self.watch_run(run),
+                Action::Preview(id, session) => self.open_browser(id, session),
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
                 Action::ReadSkills(id) => {
                     self.project_skills(&id);
@@ -2505,6 +2524,7 @@ impl eframe::App for NotesApp {
                         .show(ui, |ui| self.orchestra_view(ui, &mut actions));
                 }
                 View::Debates => self.debates_screen(ui, &mut actions),
+                View::Browser => self.browser_screen(ui, &mut actions),
                 // The new inbox's list and message scroll on their own.
                 View::Inbox if self.ws.settings.new_ui => self.inbox_screen(ui, &mut actions),
                 View::Inbox => {
@@ -2614,6 +2634,8 @@ pub struct Shell(
     std::sync::Arc<conductor::Shared<NotesApp>>,
     /// ORCHESTRA_DRIVE: clicks and keys read from a file (developer aid, see drive.rs).
     Option<crate::drive::Drive>,
+    /// The web view of « Aperçu », which can't leave the window's thread.
+    browser_ui::Native,
 );
 
 impl Shell {
@@ -2623,13 +2645,23 @@ impl Shell {
         shared.spawn(conductor::EVERY, conductor::STALE, move |app| {
             app.conductor_tick(&ctx)
         });
-        Shell(shared, crate::drive::Drive::from_env())
+        Shell(shared, crate::drive::Drive::from_env(), Default::default())
     }
 }
 
 impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        eframe::App::ui(&mut *self.0.frame(), ui, frame);
+        let place = {
+            let mut app = self.0.frame();
+            eframe::App::ui(&mut *app, ui, frame);
+            app.browser_placement(ui.ctx())
+        };
+        // Without the lock: the system may call back while the web view is made or moved.
+        let events = self.2.sync(ui.ctx(), frame, place);
+        if !events.is_empty() {
+            self.0.frame().browser_events(events);
+            ui.ctx().request_repaint();
+        }
         if let Some(d) = self.1.as_mut() {
             d.tick(ui.ctx());
         }
@@ -3334,6 +3366,7 @@ mod ai_bubble;
 mod ai_fill;
 mod ai_ui;
 mod blocks;
+mod browser_ui;
 mod chat_actions;
 mod chat_context;
 mod chat_history;
