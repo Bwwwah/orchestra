@@ -713,7 +713,9 @@ impl NotesApp {
                             let action = Unblock::of_wait(why, &r.id);
                             ui.add_space(4.0);
                             let open = watching.as_deref() == Some(r.id.as_str());
-                            if blocked_box(ui, why.label(), questions.get(&r.id), (!(open && action != Unblock::Answer)).then(|| action.label()), t) {
+                            // By hand, « Reprendre » is all there is to do.
+                            let button = why != Wait::Hand && !(open && action != Unblock::Answer);
+                            if blocked_box(ui, why.label(), questions.get(&r.id), button.then(|| action.label()), t) {
                                 match action {
                                     Unblock::Terminal(id) => open_terminal = Some(id),
                                     _ => to_inbox = true,
@@ -845,7 +847,7 @@ impl NotesApp {
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(20.0);
-                        let when = match resumes_on_its_account(r) {
+                        let when = match resumes_on_its_account(&self.ws, r) {
                             Ok(()) => crate::trf!(
                                 "Reprend toute seule à {} (dans {}), quand le quota de l'abonnement revient.",
                                 "Starts again by itself at {} (in {}), when the subscription's quota is back.",
@@ -884,6 +886,20 @@ impl NotesApp {
         true
     }
 
+    /// The AIs that can run a session on this computer, in this space.
+    pub(super) fn agents_here(&self) -> Vec<Agent> {
+        let plugged = self.ais.plugged();
+        let space = crate::space::current();
+        Agent::ALL
+            .into_iter()
+            .filter(|a| {
+                plugged.contains(&a.ai())
+                    && agent_unavailable(*a).is_none()
+                    && space.may_run(a.ai().key())
+            })
+            .collect()
+    }
+
     /// The AI a project's next session starts with: the one chosen, or with « Automatique »
     /// the one Orchestra picks now (see `pick_auto`), with the reason to tell the person.
     /// `aim`: for a session on one step, the project as it sees it (`Project::focused_on`).
@@ -896,6 +912,14 @@ impl NotesApp {
         let Some(pr) = aim.or_else(|| self.ws.page(id).and_then(|p| p.project.as_ref())) else {
             return (d.agent, None);
         };
+        // A team's step is entrusted to the team's AI.
+        let here = self.agents_here();
+        let pr = crate::team_ai::entrusted(
+            std::borrow::Cow::Borrowed(pr),
+            &self.ws.teams,
+            d.agent,
+            &here,
+        );
         // The step taken first is entrusted to an AI: that one, whatever the project's.
         // Another member's steps aren't taken: they don't count.
         let me = crate::store::computer_id();
@@ -917,15 +941,8 @@ impl NotesApp {
             return (d.agent, None);
         }
         let o = &self.ws.settings.orch;
-        let plugged = self.ais.plugged();
-        let space = crate::space::current();
-        let cands: Vec<AutoCandidate> = Agent::ALL
+        let cands: Vec<AutoCandidate> = here
             .into_iter()
-            .filter(|a| {
-                plugged.contains(&a.ai())
-                    && agent_unavailable(*a).is_none()
-                    && space.may_run(a.ai().key())
-            })
             .map(|a| {
                 let f = self.known_figures(a, id);
                 AutoCandidate {
@@ -939,7 +956,7 @@ impl NotesApp {
             })
             .collect();
         let need = crate::catalog::estimate_session(
-            pr,
+            &pr,
             &d.mission,
             false,
             &crate::store::computer_id(),
@@ -1012,11 +1029,19 @@ impl NotesApp {
             return said;
         }
         let (computer, now) = (crate::store::computer_id(), crate::model::now_ms());
+        // A team's steps are its AI's: the one just started when it is in the team.
+        let started = self.orch.runs.iter().rev().find(|r| r.project == id);
+        let started = started.map_or(Agent::ClaudeCode, |r| r.agent);
+        let here = self.agents_here();
         let others: Vec<Agent> = self
             .ws
             .page(id)
             .and_then(|p| p.project.as_ref())
-            .map(|pr| pr.launch_plan(&computer, &crate::identity::my_id(), now))
+            .map(|pr| {
+                let pr = std::borrow::Cow::Borrowed(pr);
+                crate::team_ai::entrusted(pr, &self.ws.teams, started, &here)
+                    .launch_plan(&computer, &crate::identity::my_id(), now)
+            })
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(a, _)| a)
@@ -1094,7 +1119,13 @@ impl NotesApp {
             ..d
         };
         let global = self.ws.settings.orch.five_limit(d.agent);
-        let five = self.known_figures(d.agent, id).five;
+        // Measured on the account it will work on: the first step's team may name one. None:
+        // it can't be used, which the start says.
+        let team = first_team(&self.ws, d.agent, id, step);
+        let account = crate::team_ai::account(d.agent, id, team).ok();
+        let five = account
+            .as_ref()
+            .and_then(|a| self.known_figures_on(d.agent, a.as_ref()).five);
         if !room_left(five, global) {
             return Some(super::notices::Notice::Error(crate::trf!(
                 "La fenêtre de 5 h de {} a atteint sa limite ({global:.0} %) : attendez qu'elle reparte à zéro.",
@@ -1102,7 +1133,8 @@ impl NotesApp {
                 d.agent.label()
             )));
         }
-        let want = draft_ceiling(&d, self.running_ceiling_beside(d.agent, id));
+        let beside = account.and_then(|a| self.running_ceiling_on(d.agent, a.as_ref()));
+        let want = draft_ceiling(&d, beside);
         let ceiling = ceiling_choice(want, five, self.ws.settings.orch.default_limit, global);
         let endless = if d.endless { Some(d.end.clone()) } else { None };
         let l = Launch {
@@ -1134,13 +1166,22 @@ impl NotesApp {
     /// this AI works on (see `running_ceiling_of`).
     fn running_ceiling_beside(&self, agent: Agent, project: &str) -> Option<f32> {
         let account = session_account(agent, project).ok()?;
+        self.running_ceiling_on(agent, account.as_ref())
+    }
+
+    /// `running_ceiling_beside` on this account (None: the AI's usual one).
+    fn running_ceiling_on(
+        &self,
+        agent: Agent,
+        account: Option<&crate::accounts::Account>,
+    ) -> Option<f32> {
         let runs: Vec<(Meter, Option<f32>)> = self
             .orch
             .runs
             .iter()
             .map(|r| (r.meter(), r.ceiling))
             .collect();
-        running_ceiling_of(&runs, &meter_of(agent, account.as_ref()))
+        running_ceiling_of(&runs, &meter_of(agent, account))
     }
 
     /// « Réglages de lancement » of one project, in a window: the AI, its model and economy,

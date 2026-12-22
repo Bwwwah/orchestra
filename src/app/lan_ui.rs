@@ -121,7 +121,7 @@ fn lan_list(
                             "To get in, ask the person sharing for their invitation link (“Invite” button), then paste it above."
                         ),
                         Kind::Team => crate::tr!(
-                            "Pour y entrer, demandez une invitation à un administrateur de l'espace, puis collez son lien ci-dessus.",
+                            "Pour y entrer, demandez une invitation à un manager de l'espace, puis collez son lien ci-dessus.",
                             "To get in, ask an administrator of the space for an invitation, then paste its link above."
                         ),
                     };

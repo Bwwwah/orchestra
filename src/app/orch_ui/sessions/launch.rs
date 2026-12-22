@@ -384,6 +384,8 @@ struct Start<'a> {
     commits: bool,
     /// None unless the project's Craft module is on.
     craft: Vec<crate::catalog::CraftLaunch>,
+    /// The team of the step it takes first.
+    team: Option<crate::model::Team>,
 }
 
 impl Start<'_> {
@@ -484,12 +486,14 @@ impl Start<'_> {
         );
         out += &auto::craft_copy_rule(self.agent, &self.craft);
         out += auto::craft_off_rule(self.pr.has_module(crate::project::Module::Craft));
-        let skills: Vec<String> =
-            crate::skills::autonomous::ready(&crate::skills::github::store_dir())
-                .into_iter()
-                .map(|r| r.name)
-                .collect();
+        let skills = crate::team_ai::ready_skills();
         out += &auto::skills_rule(self.agent, &skills);
+        // On the whole project, each step's team is said when the AI takes it (`update_step`).
+        if self.l.step.is_some()
+            && let Some(team) = &self.team
+        {
+            out += &crate::team_ai::skills_note(team, self.agent, &skills);
+        }
         if let Some(c) = endless {
             out += &auto::endless_rule(project, !c.when_done);
         }
@@ -610,6 +614,7 @@ impl Start<'_> {
             endless: self.l.endless,
             done_streak: 0,
             waiting: None,
+            hold: Default::default(),
             paused_screen: 0,
             budget_micro: o.budget_micro(settings.api_mode(self.agent.ai().key())),
             check: None,
@@ -641,12 +646,18 @@ impl NotesApp {
         ))?;
         let title = page.display_title();
         let folder = folder_of(pr)?;
-        let aim = l.aim(pr)?;
+        // A team's step is entrusted to the team's AI, unless the person chose one for it.
+        let here = self.agents_here();
+        let aim = crate::team_ai::entrusted(l.aim(pr)?, &self.ws.teams, l.agent, &here);
         let (agent, me) = l.ai(&aim)?;
         l.not_running(pr, agent, &self.orch.runs, &self.ws.runs)?;
         usable(agent, &self.ais.plugged())?;
         // Looked at before anything is made: an account that can't be used stops here.
-        let account = session_account(agent, l.project)?;
+        // A security fix isn't a team's work.
+        let team = (!l.fix)
+            .then(|| first_team(&self.ws, agent, l.project, l.step).cloned())
+            .flatten();
+        let account = crate::team_ai::account(agent, l.project, team.as_ref())?;
         let fig = self.agent_figures(agent, account.as_ref());
         let (ceiling, limit) = room(agent, fig, &self.ws.settings.orch, l.ceiling)?;
         // The limits are checked with Claude Code's own figures: they come through the status line.
@@ -686,12 +697,17 @@ impl NotesApp {
             ceiling,
             limit,
             copy,
+            team,
         };
         let term = start.terminal(ctx, &self.ws.settings, key)?;
         // A problem found in the project is only a warning: the session goes on.
         let scan_warning =
             crate::preflight::warning(&crate::preflight::scan(Path::new(&start.copy.worktree)));
         let craft_proposal = crate::catalog::craft_module_proposal(pr);
+        let skills_left_out = start
+            .team
+            .as_ref()
+            .and_then(|t| crate::team_ai::skills_left_out(t, &crate::team_ai::ready_skills()));
         let id = crate::model::new_id();
         let (kept, mission) = start.l.missions();
         let first_prompt = start.prompt(&self.ws, &mission);
@@ -706,6 +722,10 @@ impl NotesApp {
         for (title, text) in [
             ("Sécurité : à vérifier avant la session", scan_warning),
             ("Apps Craft : activer le module ?", craft_proposal),
+            (
+                crate::tr!("Skills de l'équipe non utilisés", "Team skills not used"),
+                skills_left_out,
+            ),
         ] {
             if let Some(text) = text {
                 self.ws.notify("info", project, title, &text, None);

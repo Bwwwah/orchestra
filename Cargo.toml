@@ -36,6 +36,13 @@ qrcodegen = "1.8"
 # Announces the spaces served here on the local network, as Bonjour does (src/discovery.rs);
 # pure Rust: no system service needed on Windows or Linux.
 mdns-sd = "0.22.0"
+# Reads the addresses of « Aperçu » as browsers do, to refuse the others (src/browser.rs).
+url = "2.5"
+
+# The web view of « Aperçu » (src/app/browser_ui.rs): the system's own (WebKit, WebView2). Not on
+# Linux, where it would bring GTK and WebKitGTK into the package: the browser opens instead.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+wry = "0.58"
 
 [target.'cfg(windows)'.dependencies]
 # The user and system PATH, read again for each new terminal (src/sync.rs, terminal_path);

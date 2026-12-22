@@ -23,6 +23,10 @@ enum View {
     Tasks,
     Orchestra,
     Inbox,
+    /// The debates of the new interface, or the one open (debate_ui.rs).
+    Debates,
+    /// « Aperçu »: a project's app in a web view (browser_ui.rs).
+    Browser,
 }
 
 const INBOX_BADGE_DELAY: Duration = Duration::from_secs(3);
@@ -63,6 +67,8 @@ enum Action {
         block: Option<String>,
         row: String,
     },
+    /// « Débattre » on a row of a base of ideas (its page, the row).
+    DebateIdea(String, String),
     InsertSubpage {
         page: String,
         at: usize,
@@ -90,6 +96,8 @@ enum Action {
     ShowInbox,
     /// « Regarder » on a step's live line: the Orchestration page, on that session's terminal.
     WatchRun(String),
+    /// « Aperçu » of a project (its page id), from the live session given, if any.
+    Preview(String, Option<String>),
     /// Open a project's « Réglages de lancement ».
     LaunchSettings(String),
     /// The « … › Skills » menu of a project's page is open: read the skills of Orchestra for
@@ -127,6 +135,12 @@ pub struct NotesApp {
     search_sel: usize,
     /// The AI bubble of the new interface (see ai_bubble.rs).
     bubble: ai_bubble::Bubble,
+    /// The team discussion's panel of the new interface (see team_talk.rs).
+    team_talk: team_talk::TeamTalk,
+    /// The debates' screen of the new interface (see debate_ui.rs).
+    debates: debate_ui::Debates,
+    /// « Aperçu », the app of a project (see browser_ui.rs).
+    browser: browser_ui::Browser,
     /// Popups on screen (see notices.rs); the messages themselves go to the inbox.
     toasts: Vec<notices::Toast>,
     /// The tutorial in progress (see tutorial.rs).
@@ -244,6 +258,9 @@ pub struct NotesApp {
     /// A team space: the teams and their document as last sent to its server (teams.rs);
     /// None: not sent since the connection.
     teams_sent: Option<(Vec<crate::model::Team>, Option<String>)>,
+    /// A team space: the team discussion's document as its server last had it from here
+    /// (discussion.rs); None: not sent since the connection.
+    discussion_sent: Option<String>,
     /// Right-hand panel open, and what it shows: 0 the team discussion, 1 the AI conversation.
     side_open: bool,
     side_tab: u8,
@@ -339,6 +356,9 @@ impl NotesApp {
             search_focus: false,
             search_ask: Default::default(),
             bubble: Default::default(),
+            team_talk: Default::default(),
+            debates: Default::default(),
+            browser: Default::default(),
             search_sel: 0,
             toasts: vec![],
             tour: None,
@@ -413,6 +433,7 @@ impl NotesApp {
             ai: ai_fill::AiJobs::default(),
             chat_sent: HashSet::new(),
             teams_sent: None,
+            discussion_sent: None,
             side_open: false,
             side_tab: 0,
             nav_fold_by_hand: None,
@@ -518,8 +539,22 @@ impl NotesApp {
                 "follow" => app.demo_follow(),
                 "inbox" => app.view = View::Inbox,
                 "my-tasks" => app.view = View::Tasks,
+                "debates" => app.view = View::Debates,
+                // « Aperçu » of the page open, else of the first project.
+                "browser" => {
+                    let id = app
+                        .current
+                        .clone()
+                        .filter(|c| app.ws.page(c).is_some_and(|p| p.project.is_some()))
+                        .or_else(|| app.ws.projects().first().map(|p| p.id.clone()));
+                    if let Some(id) = id {
+                        app.open_browser(id, None);
+                    }
+                }
                 "trash" => app.view = View::Trash,
                 "side" => app.side_open = true,
+                // The team discussion's panel (new interface).
+                "discussion" => app.team_talk.open = true,
                 // The launch settings of the page open, else of the first project.
                 "launch" => {
                     app.launch_settings = app
@@ -1222,6 +1257,11 @@ impl NotesApp {
                         ));
                     }
                 }
+                Action::DebateIdea(page, row) => {
+                    let idea = crate::debate::start::Idea { page, row };
+                    let made = crate::debate::start::from_idea(&mut self.ws, &idea);
+                    self.show_started(made);
+                }
                 Action::OpenRow { page, block, row } => {
                     let found = self
                         .ws
@@ -1278,6 +1318,7 @@ impl NotesApp {
                 Action::ShowProjects => self.view = View::Projects,
                 Action::ShowInbox => self.view = View::Inbox,
                 Action::WatchRun(run) => self.watch_run(run),
+                Action::Preview(id, session) => self.open_browser(id, session),
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
                 Action::ReadSkills(id) => {
                     self.project_skills(&id);
@@ -1813,6 +1854,7 @@ impl NotesApp {
                                 .show(ui, |ui| projects::folder_view(ui, rel, rows, &t, actions));
                             ui.add_space(10.0);
                         }
+                        let ideas = !locked && crate::debate::start::is_ideas(&page.title);
                         if let Some(db) = page.database.as_mut() {
                             // Indent to the text column with a margin frame (keeps a finite width
                             // for the horizontal scroll area inside).
@@ -1824,7 +1866,7 @@ impl NotesApp {
                                     bottom: 0,
                                 })
                                 .show(ui, |ui| {
-                                    database_view(ui, &page_id, None, db, &mut self.new_col, actions)
+                                    database_view(ui, &page_id, None, db, &mut self.new_col, ideas, actions)
                                 });
                             ui.add_space(16.0);
                         }
@@ -2288,6 +2330,7 @@ impl eframe::App for NotesApp {
         self.review_tick(&ctx);
         self.ai_tick(&ctx);
         self.talk_tick(&ctx);
+        self.debate_tick(&ctx);
         self.ais_tick();
         self.orch_tick(&ctx, true);
         self.install_tick(&ctx);
@@ -2432,6 +2475,9 @@ impl eframe::App for NotesApp {
         self.dock_h = 0.0;
         self.terminal_dock(ui, page_fill);
         self.side_panel(ui, page_fill);
+        if self.ws.settings.new_ui {
+            self.team_talk_panel(ui, &mut actions);
+        }
         let pad = egui::Frame::new().inner_margin(egui::Margin::symmetric(32, 16));
         let _p = Section::start("page entière");
         // What the sidebar, the terminal and the side panel leave to the page.
@@ -2477,6 +2523,8 @@ impl eframe::App for NotesApp {
                         .id_salt("orchestra")
                         .show(ui, |ui| self.orchestra_view(ui, &mut actions));
                 }
+                View::Debates => self.debates_screen(ui, &mut actions),
+                View::Browser => self.browser_screen(ui, &mut actions),
                 // The new inbox's list and message scroll on their own.
                 View::Inbox if self.ws.settings.new_ui => self.inbox_screen(ui, &mut actions),
                 View::Inbox => {
@@ -2586,6 +2634,8 @@ pub struct Shell(
     std::sync::Arc<conductor::Shared<NotesApp>>,
     /// ORCHESTRA_DRIVE: clicks and keys read from a file (developer aid, see drive.rs).
     Option<crate::drive::Drive>,
+    /// The web view of « Aperçu », which can't leave the window's thread.
+    browser_ui::Native,
 );
 
 impl Shell {
@@ -2595,13 +2645,23 @@ impl Shell {
         shared.spawn(conductor::EVERY, conductor::STALE, move |app| {
             app.conductor_tick(&ctx)
         });
-        Shell(shared, crate::drive::Drive::from_env())
+        Shell(shared, crate::drive::Drive::from_env(), Default::default())
     }
 }
 
 impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        eframe::App::ui(&mut *self.0.frame(), ui, frame);
+        let place = {
+            let mut app = self.0.frame();
+            eframe::App::ui(&mut *app, ui, frame);
+            app.browser_placement(ui.ctx())
+        };
+        // Without the lock: the system may call back while the web view is made or moved.
+        let events = self.2.sync(ui.ctx(), frame, place);
+        if !events.is_empty() {
+            self.0.frame().browser_events(events);
+            ui.ctx().request_repaint();
+        }
         if let Some(d) = self.1.as_mut() {
             d.tick(ui.ctx());
         }
@@ -3306,6 +3366,7 @@ mod ai_bubble;
 mod ai_fill;
 mod ai_ui;
 mod blocks;
+mod browser_ui;
 mod chat_actions;
 mod chat_context;
 mod chat_history;
@@ -3314,6 +3375,7 @@ mod comments_ui;
 mod conductor;
 mod conversation;
 mod craft_ui;
+mod debate_ui;
 mod first_run;
 mod host_ui;
 mod invite_ui;
@@ -3343,6 +3405,7 @@ mod spaces_ui;
 mod style;
 mod term_ui;
 mod trash_screen;
+mod team_talk;
 mod tutorial;
 pub mod unreadable;
 mod update_ui;
@@ -3364,6 +3427,7 @@ fn board_view(
     actions: &mut Vec<Action>,
     // The new interface's look: grouped by « Statut », cards with their team and author.
     kit: bool,
+    ideas: bool,
 ) {
     let group = if kit {
         db.status_col()
@@ -3473,6 +3537,12 @@ fn board_view(
                                             row: rid.clone(),
                                         });
                                     }
+                                    if ideas
+                                        && ui.small_button(database::debate_label()).clicked()
+                                    {
+                                        actions
+                                            .push(Action::DebateIdea(page_id.into(), rid.clone()));
+                                    }
                                 });
                             });
                         }
@@ -3511,6 +3581,7 @@ fn list_view(
     page_id: &str,
     block_id: Option<&str>,
     db: &mut Database,
+    ideas: bool,
     actions: &mut Vec<Action>,
 ) {
     for r in db.visible_rows() {
@@ -3550,6 +3621,9 @@ fn list_view(
                 });
             }
             ui.label(RichText::new(rest.join("  ·  ")).weak());
+            if ideas && ui.small_button(database::debate_label()).clicked() {
+                actions.push(Action::DebateIdea(page_id.into(), row.id.clone()));
+            }
         });
     }
     if ui
@@ -4576,6 +4650,25 @@ mod tests {
         press(&mut h, Key::ArrowDown);
         write(&mut h, "Y");
         assert_eq!(texts(&h), ["AlX", "Ypha", "Beta"]);
+    }
+
+    #[test]
+    fn shift_tab_takes_the_nesting_of_tab_back() {
+        let untab = |h: &mut Harness<Page>| {
+            h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Tab);
+            h.run_steps(3);
+        };
+        let mut h = writing(&["Alpha", "Beta"], 2);
+        press(&mut h, Key::Enter);
+        press(&mut h, Key::Tab);
+        assert_eq!(h.state().blocks[1].indent, 1);
+        untab(&mut h);
+        assert_eq!(h.state().blocks[1].indent, 0);
+        untab(&mut h);
+        assert_eq!(h.state().blocks[1].indent, 0);
+        // The block keeps the keyboard.
+        write(&mut h, "X");
+        assert_eq!(texts(&h), ["Al", "Xpha", "Beta"]);
     }
 
     #[test]

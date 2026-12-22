@@ -141,8 +141,8 @@ pub(super) fn new_tour_stops() -> Vec<Stop> {
             place: home,
             title: crate::tr!("Discussion", "Discussion"),
             text: crate::tr!(
-                "La discussion du projet ouvert, avec vos IA, dans un volet à droite. Elle s'ouvre et se ferme ici, depuis n'importe quel écran.",
-                "The open project's discussion, with your AIs, in a panel on the right. It opens and closes here, from any screen."
+                "Un canal pour tout l'espace et un par équipe, où les personnes et les IA s'écrivent. Mentionnez une IA avec « @ » pour lui confier une demande. Le volet s'ouvre et se ferme ici, depuis n'importe quel écran.",
+                "One channel for the whole space and one per team, where people and AIs write. Mention an AI with “@” to hand it a request. The panel opens and closes here, from any screen."
             ),
         },
         Stop {

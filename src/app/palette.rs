@@ -209,7 +209,6 @@ fn actions(q: &str, cx: &Cx) -> Vec<Hit> {
     all.extend(
         Entry::ALL
             .into_iter()
-            .filter(|e| *e != Entry::Debates)
             .map(|e| action(Command::Go(e), e.label(), e.icon(), String::new())),
     );
     all.push(action(

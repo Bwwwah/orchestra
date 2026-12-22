@@ -64,6 +64,7 @@ pub(super) fn session(project: &str, text: &str) -> LiveRun {
         done_streak: 0,
         steps_at_turn: vec![],
         waiting: None,
+        hold: Default::default(),
         paused_screen: 0,
         first_prompt: "MISSION".into(),
         steps_done: 0,
@@ -229,6 +230,115 @@ fn an_open_question_pauses_only_when_set_so() {
     let (paused, _) = frame(&mut ws, false, |t| t.running(&mut r, &seen(""), ago(20)));
     assert_eq!(paused, vec![]);
     assert!(matches!(r.phase, Phase::Typed(_)));
+}
+
+/// A session whose turn ended with a pause asked by the person, and paused for it.
+fn held(ws: &mut crate::model::Workspace, p: &str) -> LiveRun {
+    let mut r = session(p, "[[CONTINUER]]");
+    r.hold();
+    let out = frame(ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    // Nothing for the inbox: the person asked for it.
+    assert_eq!(out, (vec![], vec![]));
+    assert_eq!((r.waiting, r.turns), (Some(Wait::Hand), 1));
+    assert!(matches!(r.phase, Phase::Waiting));
+    r
+}
+
+/// « Mettre en pause »: the turn under way goes to its end, then nothing is sent until
+/// « Reprendre », whatever the screen shows.
+#[test]
+fn a_pause_by_hand_waits_for_resume() {
+    let (mut ws, p) = workspace();
+    let mut r = session(&p, "");
+    r.hold();
+    r.reader.turn_over = false;
+    frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert!(matches!(r.phase, Phase::Working(_)));
+
+    let mut r = held(&mut ws, &p);
+    r.screen_hash = 7;
+    frame(&mut ws, true, |t| t.advance(&mut r, &seen("autre chose")));
+    assert_eq!(r.waiting, Some(Wait::Hand));
+
+    r.resume();
+    frame(&mut ws, true, |t| t.advance(&mut r, &seen("")));
+    assert!(matches!(r.phase, Phase::Typed(_)));
+    assert_eq!((r.waiting, r.hold.asked, r.summarizing), (None, false, false));
+}
+
+/// Called off before the turn ends: the session goes on as if never asked.
+#[test]
+fn a_pause_called_off_changes_nothing() {
+    let (mut ws, p) = workspace();
+    let mut r = session(&p, "[[CONTINUER]]");
+    r.hold();
+    r.resume();
+    frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert!(r.waiting.is_none() && matches!(r.phase, Phase::Typed(_)));
+}
+
+/// The pause never keeps a session from stopping: its mission done, a limit, or « Arrêter »
+/// during the pause, which goes straight to the summary.
+#[test]
+fn a_pause_by_hand_never_holds_back_a_stop() {
+    let (mut ws, p) = workspace();
+    let mut r = session(&p, "[[FINI]]");
+    r.hold();
+    frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert!(r.waiting.is_none() && r.summarizing);
+
+    let mut r = session(&p, "[[CONTINUER]]");
+    r.hold();
+    let mut s = seen("");
+    s.fig.five = Some(85.0);
+    frame(&mut ws, true, |t| t.running(&mut r, &s, ago(20)));
+    assert!(r.waiting.is_none() && r.summarizing);
+
+    let mut r = held(&mut ws, &p);
+    r.stop = Some("arrêtée à la main".into());
+    frame(&mut ws, true, |t| t.advance(&mut r, &seen("")));
+    assert!(r.waiting.is_none() && r.summarizing);
+    assert_eq!(r.stop.as_deref(), Some("arrêtée à la main"));
+}
+
+/// What the turn's end had to do is done on « Reprendre »: the new conversation after a
+/// finished step, the error of a failed check, the wait for an answer.
+#[test]
+fn a_pause_by_hand_loses_nothing() {
+    let (mut ws, p) = workspace();
+    let pr = ws.page_mut(&p).unwrap().project.as_mut().unwrap();
+    let step = pr.add_step("Technique : une étape", "claude-code");
+    pr.set_step_status(&step, StepStatus::Done);
+    let mut r = session(&p, "[[CONTINUER]]");
+    r.steps_at_start = vec![(step.clone(), false)];
+    r.steps_at_turn = vec![step];
+    r.hold();
+    frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(20)));
+    assert!(r.next.is_none());
+    r.resume();
+    frame(&mut ws, true, |t| t.advance(&mut r, &seen("")));
+    assert!(matches!(r.phase, Phase::Starting(_)));
+    assert_eq!(
+        r.next,
+        Some(format!("{}MISSION", auto::fresh_conversation_note(false)))
+    );
+
+    // Paused past the cache's life with an error to repair: both in a new conversation.
+    let mut r = held(&mut ws, &p);
+    r.redo = Some("réparer".into());
+    r.paused_wall -= CACHE_LIFE_MS + 1000;
+    r.resume();
+    frame(&mut ws, true, |t| t.advance(&mut r, &seen("")));
+    assert!(r.redo.is_none() && r.paused_ms > CACHE_LIFE_MS);
+    assert!(r.next.unwrap().contains("réparer"));
+
+    // A question asked meanwhile, or during the turn, still waits for its answer.
+    let mut r = held(&mut ws, &p);
+    ws.notify("question", &p, "?", "A ou B ?", None);
+    r.resume();
+    let (paused, _) = frame(&mut ws, true, |t| t.advance(&mut r, &seen("")));
+    assert_eq!(paused.len(), 1);
+    assert_eq!(r.waiting, Some(Wait::Question));
 }
 
 #[test]

@@ -403,7 +403,7 @@ impl NotesApp {
                         let mut new_col = (String::new(), ColumnKind::Text);
                         if let Some(db) = old.database.as_mut() {
                             indented.show(ui, |ui| {
-                                database_view(ui, &old.id, None, db, &mut new_col, &mut vec![])
+                                database_view(ui, &old.id, None, db, &mut new_col, false, &mut vec![])
                             });
                             ui.add_space(16.0);
                         }

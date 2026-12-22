@@ -4,10 +4,13 @@
 //! * **Who may connect**: members are known by the public half of their key (identity.rs).
 //!   The server sends a fresh challenge; the app answers with its key and a signature of it.
 //!   A key the server doesn't know comes in only with an unused invitation (one use each,
-//!   valid for 7 days), which makes it a member. No password, no shared code. A member taken off the space is
+//!   valid for 24 hours), which makes it a member. No password, no shared code. A member taken off the space is
 //!   cut off within seconds, and refused after.
-//! * **Roles**: administrator (the first person in), member, reader. A reader's changes are
-//!   not taken.
+//! * **Roles**: manager (`Role::Admin`; the first person in), member, security veto, reader.
+//!   A reader's changes are not taken, and only a manager administers the space: the server
+//!   checks both. Who merges, publishes and sends a step back (`Role::may_merge`,
+//!   `Role::may_veto`) is kept to by the app, like the AI rule: the server doesn't read it
+//!   in the pages it receives.
 //! * **Wire**: WebSocket, one JSON message per frame. After the greeting, the messages are
 //!   those of live collaboration (`live::LiveMsg`), so the window merges, sends and shows
 //!   presence exactly as in live mode, plus `Seq` marks (below).
@@ -41,7 +44,7 @@ use std::time::{Duration, Instant};
 use tungstenite::{Message, WebSocket};
 
 /// How long an unused invitation stays good, counted from its `created` column.
-const INVITE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+const INVITE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
 pub const DEFAULT_PORT: u16 = 7879;
 /// Connections the server keeps at once.
@@ -62,33 +65,51 @@ const RECHECK: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
+    /// The manager: administers the space, merges and publishes.
     Admin,
     #[default]
     Member,
+    /// A member who can also send a step back before the merge (`teams::send_back`).
+    Security,
     /// Sees everything, changes nothing.
     Reader,
 }
 
 impl Role {
+    /// Every role, as the menus list them.
+    pub const ALL: [Role; 4] = [Role::Admin, Role::Member, Role::Security, Role::Reader];
+
+    /// Merges a step every team finished, and publishes a version.
+    pub fn may_merge(self) -> bool {
+        self == Role::Admin
+    }
+    /// Sends a step back to the developers before the merge. The manager too: the merge
+    /// is theirs to refuse.
+    pub fn may_veto(self) -> bool {
+        matches!(self, Role::Admin | Role::Security)
+    }
     pub fn key(self) -> &'static str {
         match self {
             Role::Admin => "admin",
             Role::Member => "member",
+            Role::Security => "security",
             Role::Reader => "reader",
         }
     }
     pub fn from_key(k: &str) -> Option<Role> {
         match k.trim() {
-            "admin" | "administrateur" => Some(Role::Admin),
+            "admin" | "administrateur" | "manager" => Some(Role::Admin),
             "member" | "membre" => Some(Role::Member),
+            "security" | "veto" => Some(Role::Security),
             "reader" | "lecteur" => Some(Role::Reader),
             _ => None,
         }
     }
     pub fn label(self) -> &'static str {
         match self {
-            Role::Admin => crate::tr!("administrateur", "administrator"),
+            Role::Admin => crate::tr!("manager", "manager"),
             Role::Member => crate::tr!("membre", "member"),
+            Role::Security => crate::tr!("veto sécurité", "security veto"),
             Role::Reader => crate::tr!("lecteur", "reader"),
         }
     }
@@ -115,7 +136,7 @@ pub enum Greeting {
     Welcome {
         space: SpaceInfo,
         name: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "crate::lenient::or_default")]
         role: Role,
         /// The AIs the space provides to this member, with their key.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -203,6 +224,7 @@ pub struct AdminView {
 pub struct MemberView {
     pub key: String,
     pub name: String,
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub role: Role,
     pub revoked: bool,
     /// The administrator looking.
@@ -899,8 +921,8 @@ impl Db {
         let own = |k: &str| {
             (k == me).then(|| {
                 crate::tr!(
-                    "pas sur vous-même : demandez à un autre administrateur",
-                    "not on yourself: ask another administrator"
+                    "pas sur vous-même : demandez à un autre manager",
+                    "not on yourself: ask another manager"
                 )
                 .to_string()
             })
@@ -1076,6 +1098,20 @@ impl Db {
         Some(joined)
     }
 
+    /// The space's team discussion, as its Loro document (discussion.rs); None before
+    /// anyone wrote in it.
+    pub fn discussion(&self) -> Option<String> {
+        self.meta("discussion")
+    }
+
+    /// What the member of key `member` sent of the team discussion, checked and joined into
+    /// the space's (`discussion::taken`); None when it brought nothing new.
+    pub fn absorb_discussion(&self, doc: &str, member: &str) -> Option<crate::discussion::Taken> {
+        let taken = crate::discussion::taken(self.discussion().as_deref(), doc, member)?;
+        self.set_meta("discussion", &taken.doc).ok()?;
+        Some(taken)
+    }
+
     /// New discussion messages (never edited): those not stored yet.
     pub fn absorb_chat(&self, msgs: Vec<ChatMsg>) -> Vec<ChatMsg> {
         msgs.into_iter()
@@ -1162,8 +1198,8 @@ fn admit(db: &Db, space: &str, nonce: &str, auth: &Greeting) -> Result<(String, 
         return Ok((name, role));
     }
     Err(crate::tr!(
-        "invitation inconnue ou déjà utilisée",
-        "unknown or already used invitation"
+        "invitation inconnue, déjà utilisée ou expirée (elle vaut 24 h)",
+        "unknown, already used or expired invitation (it is good for 24 hours)"
     )
     .into())
 }
@@ -1520,6 +1556,9 @@ fn serve_one(id: u64, stream: Replay, db: &Arc<Mutex<Db>>, conns: &Conns) -> Res
         if let Some(doc) = d.teams() {
             let _ = tx.send(json(&LiveMsg::Teams { doc }));
         }
+        if let Some(doc) = d.discussion() {
+            let _ = tx.send(json(&LiveMsg::Discussion { doc }));
+        }
         let _ = tx.send(json(&Greeting::Seq {
             n: d.seq(),
             ack: false,
@@ -1584,6 +1623,19 @@ fn serve_one(id: u64, stream: Replay, db: &Arc<Mutex<Db>>, conns: &Conns) -> Res
                         pass_on(conns, id, &[json(&LiveMsg::Teams { doc })]);
                     }
                 }
+                // Not acknowledged either; back to its sender too when it was corrected.
+                LiveMsg::Discussion { doc } => {
+                    let Ok(d) = db.lock() else { return };
+                    if role != Role::Reader
+                        && let Some(t) = d.absorb_discussion(&doc, &key)
+                    {
+                        let news = json(&LiveMsg::Discussion { doc: t.news });
+                        if t.corrected {
+                            let _ = tx.send(news.clone());
+                        }
+                        pass_on(conns, id, &[news]);
+                    }
+                }
                 // Only an administrator (checked again: the role may have changed since).
                 LiveMsg::Admin { req } => {
                     let Ok(d) = db.lock() else { return };
@@ -1596,8 +1648,8 @@ fn serve_one(id: u64, stream: Replay, db: &Arc<Mutex<Db>>, conns: &Conns) -> Res
                         },
                         _ => AdminView {
                             error: crate::tr!(
-                                "réservé aux administrateurs de l'espace",
-                                "for the space's administrators only"
+                                "réservé aux managers de l'espace",
+                                "for the space's managers only"
                             )
                             .into(),
                             ..Default::default()
@@ -2218,7 +2270,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unused_invitation_runs_out_after_seven_days() {
+    fn an_unused_invitation_runs_out_after_a_day() {
         let d = db();
         let space = d.info().id;
         let ana = ed25519_dalek::SigningKey::from_bytes(&[1u8; 32]);
@@ -2231,14 +2283,14 @@ mod tests {
             )
             .unwrap();
         };
-        // Eight days old: refused, and still unused.
+        // Two days old: refused, and still unused.
         let old = d.invite(Role::Member).unwrap();
-        age(&old, 8 * day);
+        age(&old, 2 * day);
         assert!(admit(&d, &space, "n1", &auth(&ana, &space, "n1", &old)).is_err());
         assert_eq!(d.members(), 0);
-        // Six days old: still good.
+        // Twenty-three hours old: still good.
         let recent = d.invite(Role::Member).unwrap();
-        age(&recent, 6 * day);
+        age(&recent, day - 60 * 60 * 1000);
         assert!(admit(&d, &space, "n2", &auth(&ana, &space, "n2", &recent)).is_ok());
         // Just past the limit: refused.
         let edge = d.invite(Role::Member).unwrap();
@@ -2294,6 +2346,30 @@ mod tests {
         );
         d.set_role(&key, Role::Reader).unwrap();
         assert_eq!(d.find_member("Ana").unwrap().role, Role::Reader);
+        d.set_role(&key, Role::Security).unwrap();
+        assert_eq!(d.find_member("Ana").unwrap().role, Role::Security);
+    }
+
+    #[test]
+    fn each_role_has_its_rights_and_one_unknown_reads_as_a_member() {
+        let rights = |r: Role| (r.may_merge(), r.may_veto());
+        assert_eq!(rights(Role::Admin), (true, true));
+        assert_eq!(rights(Role::Security), (false, true));
+        assert_eq!(rights(Role::Member), (false, false));
+        assert_eq!(rights(Role::Reader), (false, false));
+        for r in Role::ALL {
+            // The stored key, the wire's word and the one typed in a terminal agree.
+            assert_eq!(Role::from_key(r.key()), Some(r));
+            assert_eq!(serde_json::to_string(&r).unwrap(), format!("\"{}\"", r.key()));
+        }
+        let member = |role: &str| {
+            let json = format!(r#"{{"key":"k","name":"Ana"{role},"revoked":false,"me":false}}"#);
+            serde_json::from_str::<MemberView>(&json).unwrap().role
+        };
+        // Written before roles, or by a newer version.
+        assert_eq!(member(""), Role::Member);
+        assert_eq!(member(r#","role":"archiviste""#), Role::Member);
+        assert_eq!(member(r#","role":"security""#), Role::Security);
     }
 
     /// Started in the background and stopped: it answers meanwhile; stopping cuts the
@@ -2547,6 +2623,32 @@ mod tests {
         let mut c = crate::model::Workspace::default();
         assert!(crate::teams::absorb(&mut c, &d.teams().unwrap()));
         assert_eq!(c.teams, b.teams);
+    }
+
+    #[test]
+    fn the_space_keeps_the_team_discussion_its_members_write() {
+        let d = db();
+        assert_eq!(d.discussion(), None);
+        let mut a = crate::model::Workspace::default();
+        let msg = |text: &str| crate::discussion::TeamMsg {
+            channel: crate::discussion::GENERAL.into(),
+            person: "ana".into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        crate::discussion::post(&mut a, msg("Bonjour")).unwrap();
+        let doc = a.discussion_crdt.clone().unwrap();
+        assert!(!d.absorb_discussion(&doc, "ana").expect("news to pass on").corrected);
+        assert!(d.absorb_discussion(&doc, "ana").is_none(), "nothing new: not passed on");
+        // Another member can't write as Ana: the server takes her id off.
+        crate::discussion::post(&mut a, msg("Signé Ana")).unwrap();
+        let news = crate::discussion::news(a.discussion_crdt.as_deref().unwrap(), Some(&doc));
+        assert!(d.absorb_discussion(&news.unwrap(), "bob").unwrap().corrected);
+        let mut c = crate::model::Workspace::default();
+        assert!(crate::discussion::absorb(&mut c, &d.discussion().unwrap()));
+        let people: Vec<&str> = c.discussion.iter().map(|m| m.person.as_str()).collect();
+        assert_eq!(c.discussion.len(), 2);
+        assert_eq!(people.iter().filter(|p| **p == "ana").count(), 1, "{people:?}");
     }
 
     #[test]

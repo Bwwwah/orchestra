@@ -109,8 +109,8 @@ pub(super) fn members_card(
                     )
                 } else {
                     crate::tr!(
-                        "Les membres sont ceux de l'espace, les mêmes dans tous ses projets. Un administrateur de l'espace les gère.",
-                        "Members are the space's, the same in all its projects. An administrator of the space manages them."
+                        "Les membres sont ceux de l'espace, les mêmes dans tous ses projets. Un manager de l'espace les gère.",
+                        "Members are the space's, the same in all its projects. A manager of the space manages them."
                     )
                 })
                 .size(12.0)
@@ -260,8 +260,8 @@ pub(super) fn members_tab(ui: &mut egui::Ui, members: &[ProjectMember], team: &T
                 )
             } else {
                 crate::tr!(
-                    "Les membres sont ceux de l'espace, les mêmes dans tous ses projets. Un administrateur de l'espace les gère.",
-                    "Members are the space's, the same in all its projects. An administrator of the space manages them."
+                    "Les membres sont ceux de l'espace, les mêmes dans tous ses projets. Un manager de l'espace les gère.",
+                    "Members are the space's, the same in all its projects. A manager of the space manages them."
                 )
             })
             .font(typo::text(typo::CAPTION))

@@ -41,7 +41,74 @@ fn start<'a>(l: Launch<'a>, pr: &'a Project, branch: &str) -> Start<'a> {
             base: "abc".into(),
         },
         craft: vec![],
+        team: None,
     }
+}
+
+/// The team `dev` of a space, with the AI `agent` on the account `account`.
+fn dev(agent: Agent, account: &str) -> crate::model::Team {
+    crate::model::Team {
+        id: "dev".into(),
+        name: "Développement".into(),
+        members: vec![crate::model::TeamMember {
+            ai: agent.ai().key().into(),
+            account: account.into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+/// A team's step starts the team's AI, on the step alone as on the whole project; the AI
+/// the person chose for the step still wins.
+#[test]
+fn a_teams_step_takes_the_ai_of_the_team() {
+    let teams = [dev(Agent::Codex, "")];
+    let mut pr = project(&["A"]);
+    pr.steps[0].team_id = Some("dev".into());
+    let id = pr.steps[0].id.clone();
+    let seen = |l: &Launch, pr: &Project| {
+        let aim = l.aim(pr).unwrap();
+        let aim = crate::team_ai::entrusted(aim, &teams, l.agent, &[]);
+        l.ai(&aim).map(|(a, _)| a)
+    };
+    let one = Launch {
+        step: Some(&id),
+        ..launch(Agent::ClaudeCode)
+    };
+    assert_eq!(seen(&one, &pr), Ok(Agent::Codex));
+    // On the whole project, another AI finds nothing of its own to do.
+    assert!(seen(&launch(Agent::ClaudeCode), &pr).is_err());
+    assert_eq!(seen(&launch(Agent::Codex), &pr), Ok(Agent::Codex));
+    pr.steps[0].agent = Some(Agent::ClaudeCode);
+    assert_eq!(seen(&one, &pr), Ok(Agent::ClaudeCode));
+}
+
+/// The team is the one of the step taken first by this AI, even on a branch of its own.
+#[test]
+fn the_first_team_is_the_one_of_the_step_taken() {
+    let mut ws = crate::model::Workspace {
+        teams: vec![dev(Agent::Codex, "travail")],
+        ..Default::default()
+    };
+    let mut pr = project(&["A", "B"]);
+    pr.steps[1].team_id = Some("dev".into());
+    let (a, b) = (pr.steps[0].id.clone(), pr.steps[1].id.clone());
+    let mut page = crate::model::Page::new("Site", None);
+    page.id = "p".into();
+    page.project = Some(pr);
+    ws.pages.push(page);
+    let team = |ws: &crate::model::Workspace, step: Option<&str>| {
+        first_team(ws, Agent::Codex, "p", step).map(|t| t.id.clone())
+    };
+    assert_eq!(team(&ws, None), None, "A comes first");
+    assert_eq!(team(&ws, Some(&a)), None);
+    assert_eq!(team(&ws, Some(&b)).as_deref(), Some("dev"));
+    let steps = &mut ws.pages[0].project.as_mut().unwrap().steps;
+    steps[0].status = StepStatus::Done;
+    assert_eq!(team(&ws, None).as_deref(), Some("dev"));
+    ws.pages[0].project.as_mut().unwrap().steps[1].branch = "essai".into();
+    assert_eq!(team(&ws, Some(&b)).as_deref(), Some("dev"));
 }
 
 #[test]

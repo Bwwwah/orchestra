@@ -97,7 +97,7 @@ fn ai_of(key: &str) -> Option<Ai> {
     Ai::ALL.into_iter().find(|a| a.key() == key)
 }
 
-fn caption(ui: &mut egui::Ui, text: &str) {
+pub(super) fn caption(ui: &mut egui::Ui, text: &str) {
     ui.add(
         egui::Label::new(
             RichText::new(text)
@@ -141,7 +141,7 @@ fn swatches(ui: &mut egui::Ui, current: &str, act: &mut Option<TeamAct>) {
 }
 
 /// A menu's name for the screen readers (a `ComboBox` only has the text it shows).
-fn named(r: &egui::Response, name: &str) {
+pub(super) fn named(r: &egui::Response, name: &str) {
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
 }
 

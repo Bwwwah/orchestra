@@ -340,6 +340,7 @@ impl Editor<'_, '_> {
                     Some(&b.id),
                     db,
                     self.new_col,
+                    false,
                     self.actions,
                 );
                 return Drawn::default();
@@ -908,10 +909,11 @@ fn select_all_again(ui: &egui::Ui, text: &str, edit_id: egui::Id) -> bool {
 
 /// Tab nests the block under the one above (at most one level deeper), Shift+Tab un-nests.
 fn nest_with_tab(ui: &egui::Ui, b: &mut Block, limit: u8) {
-    let (tab, untab) = ui.input_mut(|inp| {
+    // Shift+Tab first: consume_key(NONE, Tab) takes it too.
+    let (untab, tab) = ui.input_mut(|inp| {
         (
-            inp.consume_key(egui::Modifiers::NONE, Key::Tab),
             inp.consume_key(egui::Modifiers::SHIFT, Key::Tab),
+            inp.consume_key(egui::Modifiers::NONE, Key::Tab),
         )
     });
     if tab && b.indent < limit {

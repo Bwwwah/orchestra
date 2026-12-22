@@ -69,6 +69,9 @@ pub struct Versions {
     jobs: HashMap<String, Job>,
     drafts: HashMap<String, Draft>,
     pub status: Option<super::notices::Notice>,
+    /// The person isn't a manager of the project's space: publishing a version is not theirs.
+    /// Set each time the card is drawn.
+    pub manager_only: bool,
     /// gh: (installed, signed in), checked in the background every 30 s while needed.
     gh: Slot<(bool, bool)>,
     gh_last: Option<(bool, bool)>,
@@ -1157,14 +1160,19 @@ fn merge_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState, bas
 
 fn release_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
     let r = ui.add_enabled(
-        c.idle() && s.changes.is_empty() && s.since_tag > 0,
+        c.idle() && !v.manager_only && s.changes.is_empty() && s.since_tag > 0,
         action_button(crate::tr!("Publier une version", "Publish a version")),
     );
     let tip = crate::tr!(
         "Un numéro de version et ses notes, proposés par l'IA ; puis l'étiquette et la page de version sur GitHub",
         "A version number and its notes, proposed by the AI; then the tag and the release page on GitHub"
     );
-    let why = if !c.idle() {
+    let why = if v.manager_only {
+        crate::tr!(
+            "Seul un manager de l'espace publie une version",
+            "Only a manager of the space publishes a version"
+        )
+    } else if !c.idle() {
         crate::tr!("Une action est en cours", "An action is running")
     } else if !s.changes.is_empty() {
         crate::tr!(

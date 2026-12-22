@@ -176,6 +176,8 @@ impl NotesApp {
         }
         self.chat_sent.extend(out.chat.keys().cloned());
         self.send_teams(true);
+        self.discussion_sent = None;
+        self.send_discussion();
         self.live_presence = None;
         self.team_marks.clear();
         self.team_mark();
@@ -211,6 +213,21 @@ impl NotesApp {
         self.teams_sent
             .as_ref()
             .is_some_and(|(t, d)| *t == self.ws.teams && *d == self.ws.teams_crdt)
+    }
+
+    /// A team space: what its team discussion has that its server wasn't sent yet, written
+    /// here or by an AI through MCP. Not acknowledged, so no `team_mark`.
+    fn send_discussion(&mut self) {
+        if !self.ws.whole_shared || self.discussion_sent == self.ws.discussion_crdt {
+            return;
+        }
+        let (Some(l), Some(doc)) = (&self.live, &self.ws.discussion_crdt) else {
+            return;
+        };
+        if let Some(doc) = crate::discussion::news(doc, self.discussion_sent.as_deref()) {
+            l.send(&LiveMsg::Discussion { doc });
+        }
+        self.discussion_sent = Some(doc.clone());
     }
 
     /// Once per frame: merge what arrived, send what changed, keep presence fresh.
@@ -336,6 +353,29 @@ impl NotesApp {
                         }
                     }
                 }
+                // The team discussion, joined with ours; not sent back either.
+                LiveMsg::Discussion { doc } => {
+                    let all_sent = self.discussion_sent == self.ws.discussion_crdt;
+                    let had: std::collections::HashSet<String> =
+                        self.ws.discussion.iter().map(|m| m.id.clone()).collect();
+                    if self.ws.whole_shared && crate::discussion::absorb(&mut self.ws, &doc) {
+                        self.dirty_since.get_or_insert_with(Instant::now);
+                        if all_sent {
+                            self.discussion_sent = self.ws.discussion_crdt.clone();
+                        }
+                        let new = self
+                            .ws
+                            .discussion
+                            .iter()
+                            .map(|m| m.id.clone())
+                            .filter(|id| !had.contains(id))
+                            .collect();
+                        if let Some(me) = self.mention_me() {
+                            self.ws
+                                .notify_discussion_mentions(&new, &me, &self.inbox_removed);
+                        }
+                    }
+                }
                 LiveMsg::Chat { msgs } => {
                     // Not echoed back; only those of projects shared here come in.
                     self.chat_sent.extend(msgs.iter().map(|m| m.id.clone()));
@@ -411,6 +451,7 @@ impl NotesApp {
             self.chat_sent.extend(new_msgs.into_iter().map(|m| m.id));
         }
         self.send_teams(false);
+        self.send_discussion();
         let deleted_now = self.ws.deleted.len();
         if !changed.is_empty() || deleted_now != self.live_deleted_sent {
             if let Some(l) = &self.live {

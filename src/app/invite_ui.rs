@@ -88,6 +88,8 @@ pub(super) struct InviteCard {
     link: String,
     /// Where the link leads, as it holds it.
     address: String,
+    /// The code that opens a team space's link, to give apart (empty: the link needs none).
+    code: String,
     kind: CardKind,
     /// The link was put on the clipboard again from the window.
     copied_again: bool,
@@ -106,6 +108,7 @@ impl InviteCard {
         InviteCard {
             link,
             address: address.into(),
+            code: String::new(),
             kind,
             copied_again: false,
         }
@@ -183,8 +186,8 @@ fn invite_card_ui(ui: &mut egui::Ui, card: &mut InviteCard) -> bool {
             "Away. The other person pastes this link in “Join” (spaces menu). Keep Orchestra open."
         ),
         CardKind::Team => crate::tr!(
-            "L'autre personne colle ce lien dans « Rejoindre » (menu des espaces). Il ne sert qu'une fois.",
-            "The other person pastes this link in “Join” (spaces menu). It works once."
+            "L'autre personne colle ce lien dans « Rejoindre » (menu des espaces), puis tape le code. Il ne sert qu'une fois, pendant 24 h.",
+            "The other person pastes this link in “Join” (spaces menu), then types the code. It works once, for 24 hours."
         ),
     };
     note(ui, how, t.secondary);
@@ -216,6 +219,24 @@ fn invite_card_ui(ui: &mut egui::Ui, card: &mut InviteCard) -> bool {
             ui.set_width(ui.available_width());
             ui.add(egui::Label::new(RichText::new(&card.link).monospace().size(12.0)).wrap());
         });
+    if !card.code.is_empty() {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(crate::tr!("Code :", "Code:"));
+            ui.add(egui::Label::new(RichText::new(&card.code).monospace().strong()));
+            if ui.button(crate::tr!("Copier le code", "Copy the code")).clicked() {
+                ui.ctx().copy_text(card.code.clone());
+            }
+        });
+        note(
+            ui,
+            crate::tr!(
+                "Le lien est chiffré : il ne s'ouvre qu'avec ce code. Donnez-le autrement que le lien, par exemple de vive voix.",
+                "The link is encrypted: it only opens with this code. Give it another way than the link, for example by voice."
+            ),
+            t.tertiary,
+        );
+    }
     ui.add_space(6.0);
     let mut close = false;
     ui.horizontal(|ui| {
@@ -266,8 +287,8 @@ impl NotesApp {
                 note(
                     ui,
                     crate::tr!(
-                        "La personne verra toutes les pages de cet espace. Le lien ne sert qu'une fois.",
-                        "The person will see every page of this space. The link works once."
+                        "La personne verra toutes les pages de cet espace. Le lien est chiffré et ne sert qu'une fois, pendant 24 h.",
+                        "The person will see every page of this space. The link is encrypted and works once, for 24 hours."
                     ),
                     t.tertiary,
                 );
@@ -313,8 +334,8 @@ impl NotesApp {
                 note(
                     ui,
                     crate::tr!(
-                        "Dans cet espace d'équipe, seul un administrateur peut inviter.",
-                        "In this team space, only an administrator can invite."
+                        "Dans cet espace d'équipe, seul un manager peut inviter.",
+                        "In this team space, only a manager can invite."
                     ),
                     t.tertiary,
                 );
@@ -488,7 +509,7 @@ impl NotesApp {
     /// Same network or away: which address the link will hold, to reach `port` here. True
     /// once a link can be made. `encrypted`: the live sharing is; the team server run here
     /// isn't, so away it is only advised over a private network.
-    fn where_choice(&mut self, ui: &mut egui::Ui, port: u16, encrypted: bool) -> bool {
+    pub(super) fn where_choice(&mut self, ui: &mut egui::Ui, port: u16, encrypted: bool) -> bool {
         let t = tone(ui.visuals().dark_mode);
         let c = &mut self.ws.settings.collab;
         let mut changed = false;
@@ -676,18 +697,29 @@ impl NotesApp {
             ));
             return;
         };
-        let link = format!("{base}/?invitation={token}");
+        let code = invite::new_code();
+        let Some(link) = invite::seal(&format!("{base}/?invitation={token}"), &code) else {
+            self.fail(crate::tr!(
+                "Invitation non créée : le lien n'a pas pu être chiffré.",
+                "Invitation not created: the link couldn't be encrypted."
+            ));
+            return;
+        };
         let address = base
             .split_once("://")
             .map_or(base.as_str(), |(_, a)| a)
             .to_string();
-        self.show_invitation(InviteCard::new(link, address, CardKind::Team));
+        let mut card = InviteCard::new(link, address, CardKind::Team);
+        card.code = code;
+        self.show_invitation(card);
     }
 
     /// Join what a pasted link invites to: a team server becomes a space of its own; a live
     /// invitation is joined from « Mon espace ».
     pub(super) fn join_invitation(&mut self, invitation: Invitation) {
         match invitation {
+            // Opened with its code before it comes here (`join_form`).
+            Invitation::Sealed(_) => {}
             Invitation::Team { url, token } => {
                 let mut list = space::load();
                 let id = list.add(
@@ -834,6 +866,27 @@ mod tests {
     }
 
     #[test]
+    fn a_team_invitation_shows_its_code_apart_from_the_link() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut card = InviteCard::new("orchestra://equipe/abc".into(), "a:1", CardKind::Team);
+        card.code = "3f9a-1c07-b2e4-88d1".into();
+        let mut h = Harness::builder().with_size([420.0, 720.0]).build_ui_state(
+            |ui, s: &mut (InviteCard, bool)| s.1 |= invite_card_ui(ui, &mut s.0),
+            (card, false),
+        );
+        h.run();
+        h.get_by_label("3f9a-1c07-b2e4-88d1");
+        h.get_by_label(crate::tr!("Copier le code", "Copy the code")).click();
+        h.step();
+        let copied = |h: &Harness<(InviteCard, bool)>, text: &str| {
+            let sent = &h.output().platform_output.commands;
+            sent.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == text))
+        };
+        assert!(copied(&h, "3f9a-1c07-b2e4-88d1"));
+    }
+
+    #[test]
     fn invite_does_what_the_place_allows() {
         assert_eq!(way(None, false, false), Way::Host);
         assert_eq!(way(None, true, false), Way::Host);
@@ -847,7 +900,7 @@ mod tests {
             Way::TeamAdmin { connected: false }
         );
         // A member, a reader, and a role not yet told by the server.
-        for role in ["member", "reader", ""] {
+        for role in ["member", "security", "reader", ""] {
             assert_eq!(way(Some(role), true, true), Way::TeamMember, "{role}");
         }
     }

@@ -78,8 +78,8 @@ impl NotesApp {
             egui::Label::new(
                 RichText::new(if here.server().is_some() && !team_admin {
                     crate::tr!(
-                        "Dans cet espace d'équipe, seul un administrateur peut inviter. Chaque bloc garde sa modification la plus récente ; ce qui est supprimé le reste chez tous.",
-                        "In this team space, only an administrator can invite. Each block keeps its latest change; what is deleted stays deleted for everyone."
+                        "Dans cet espace d'équipe, seul un manager peut inviter. Chaque bloc garde sa modification la plus récente ; ce qui est supprimé le reste chez tous.",
+                        "In this team space, only a manager can invite. Each block keeps its latest change; what is deleted stays deleted for everyone."
                     )
                 } else {
                     crate::tr!(
@@ -103,7 +103,7 @@ impl NotesApp {
         }
         if join {
             self.settings_tab = None;
-            self.space_dialog = Some(crate::app::spaces_ui::SpaceDialog::Join(String::new()));
+            self.space_dialog = Some(crate::app::spaces_ui::SpaceDialog::Join(Default::default()));
         }
         if crate::space::current().server().is_none()
             && self.ws.settings.collab.connector == ConnectorKind::Live

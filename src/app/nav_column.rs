@@ -192,8 +192,8 @@ pub(super) struct NavState {
     pub current: Option<Entry>,
     /// In `Entry::ALL`'s order.
     pub rows: Vec<Row>,
-    /// The team's unread messages; None while no discussion can be opened.
-    pub discussion: Option<usize>,
+    /// The unread messages of the team discussion, all channels together.
+    pub discussion: usize,
     pub discussion_on: bool,
     pub settings_on: bool,
     pub me: String,
@@ -602,23 +602,13 @@ pub(super) fn nav(
                 egui::Stroke::new(1.0, palette::BORDER),
             );
             ui.add_space(8.0);
-            let (count, off) = match s.discussion {
-                Some(n) => (Count::badge(n), None),
-                None => (
-                    Count::None,
-                    Some(crate::tr!(
-                        "Ouvre un projet pour voir sa discussion.",
-                        "Open a project to see its discussion."
-                    )),
-                ),
-            };
             let talk = nav_row(
                 ui,
                 Icon::People,
                 crate::tr!("Discussion", "Discussion"),
-                count,
+                Count::badge(s.discussion),
                 s.discussion_on,
-                off,
+                None,
                 folded,
             );
             super::tutorial::mark(ui, "nav:discussion", talk.rect);
@@ -744,7 +734,7 @@ fn folded_by(auto: bool, by_hand: Option<(bool, bool)>) -> bool {
 }
 
 /// « administrateur » → « Administrateur ».
-fn capitalized(s: &str) -> String {
+pub(super) fn capitalized(s: &str) -> String {
     let mut c = s.chars();
     c.next()
         .map(|f| f.to_uppercase().chain(c).collect())
@@ -764,6 +754,9 @@ impl NotesApp {
             View::Tasks => Some(Entry::Tasks),
             View::Orchestra => Some(Entry::Sessions),
             View::Inbox => Some(Entry::Inbox),
+            View::Debates => Some(Entry::Debates),
+            View::Browser if self.browser_from_session() => Some(Entry::Sessions),
+            View::Browser => Some(Entry::Projects),
             View::Trash => None,
             View::Page => self.current.as_deref().map(|id| {
                 if super::wiki::in_wiki(&self.ws, id) {
@@ -792,13 +785,14 @@ impl NotesApp {
     }
 
     /// Whether the screen shown is on the second level of navigation: a page (a project's, a
-    /// wiki page, a database), the trash, the settings, a session followed. The first level is
-    /// the column's own entries (dashboard, projects, tasks, sessions, inbox); a screen of the
-    /// second level is where one works, so the column leaves it room.
+    /// wiki page, a database), its « Aperçu », the trash, the settings, a session followed, a debate. The first
+    /// level is the column's own entries (dashboard, projects, tasks, sessions, inbox, debates);
+    /// a screen of the second level is where one works, so the column leaves it room.
     fn nav_second_level(&self) -> bool {
         self.settings_tab.is_some()
-            || matches!(self.view, View::Page | View::Trash)
+            || matches!(self.view, View::Page | View::Trash | View::Browser)
             || self.follows_session()
+            || self.debate_shown().is_some()
     }
 
     /// Whether the column is folded to its icons: what the screen asks for (folded on the
@@ -856,21 +850,12 @@ impl NotesApp {
                     off: None,
                 },
                 Entry::Debates => Row {
-                    count: Count::None,
-                    off: Some(crate::tr!(
-                        "Les débats arrivent bientôt.",
-                        "Debates are coming soon."
-                    )),
+                    count: Count::plain(super::debate_ui::open_count(&self.ws)),
+                    off: None,
                 },
                 Entry::Dashboard | Entry::Wiki | Entry::Skills => Row::default(),
             })
             .collect();
-        // The team discussion is a project's, beside its page.
-        let in_project = self.view == View::Page
-            && self
-                .current
-                .as_deref()
-                .is_some_and(|id| self.ws.project_of(id).is_some());
         // The dashboard filtered on a team lights the team's row, not « Tableau de bord ».
         let current = self.nav_current();
         let team_on = self
@@ -886,8 +871,8 @@ impl NotesApp {
             team_on,
             folded: self.nav_folded(),
             rows,
-            discussion: in_project.then_some(0),
-            discussion_on: in_project && self.side_open && self.side_tab == 0,
+            discussion: self.team_talk_unread(ctx),
+            discussion_on: self.team_talk.open,
             settings_on: self.settings_tab.is_some_and(|t| t != SettingsTab::Skills),
             me: self.my_name(),
             role: if shared {
@@ -911,7 +896,7 @@ impl NotesApp {
             Entry::Tasks => self.view = View::Tasks,
             Entry::Sessions => self.view = View::Orchestra,
             Entry::Inbox => self.view = View::Inbox,
-            Entry::Debates => {}
+            Entry::Debates => self.show_debates(),
             Entry::Wiki => actions.push(match self.wiki_page() {
                 Some(id) => Action::Open(id),
                 None => Action::NewPage(None),
@@ -957,7 +942,7 @@ impl NotesApp {
                 self.search_focus = true;
             }
             Some(NavPick::Discussion) => {
-                (self.side_open, self.side_tab) = (!(self.side_open && self.side_tab == 0), 0);
+                self.toggle_team_talk();
             }
             Some(NavPick::Settings) => self.open_settings(SettingsTab::General),
             Some(NavPick::Profile) => self.open_settings(SettingsTab::Collab),
@@ -993,7 +978,7 @@ mod tests {
             members: 1,
             current: Some(Entry::Projects),
             rows,
-            discussion: None,
+            discussion: 0,
             me: "Camille Martin".into(),
             ..Default::default()
         }
@@ -1078,13 +1063,13 @@ mod tests {
         assert_eq!(h.state().2, None);
         h.get_by_label("Discussion").click();
         h.run();
-        assert_eq!(h.state().2, None, "no project open: no discussion");
+        assert_eq!(h.state().2, Some(NavPick::Discussion), "from any screen");
     }
 
     #[test]
     fn the_bottom_holds_discussion_settings_and_the_person() {
         let mut s = state();
-        s.discussion = Some(4);
+        s.discussion = 4;
         s.role = "Administrateur".into();
         let mut h = harness(s, 700.0);
         let talk = h.get_by_label("Discussion, 4 non lus").rect();
@@ -1138,7 +1123,7 @@ mod tests {
     fn folded_only_the_icons_are_left_with_a_dot_for_what_waits() {
         let mut s = state();
         s.folded = true;
-        s.discussion = Some(4);
+        s.discussion = 4;
         let mut h = folded_harness(s, 700.0);
         // Every entry is still there, by name, on one icon each.
         for said in [

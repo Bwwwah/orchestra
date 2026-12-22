@@ -28,6 +28,7 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 | `list_members` | les membres d'un projet d'équipe (personnes et IA de l'espace ; seule une personne peut être responsable) |
 | `link_session` | rattacher une session de travail au projet |
 | `ask_human` | poser une question dans la boîte de réception |
+| `post_message` | écrire dans la discussion d'équipe de l'espace (`src/discussion.rs`) : canal Général ou celui d'une équipe, avec une étape attachée si besoin. Signé du nom de l'IA ; les secrets reconnus sont masqués avant l'enregistrement |
 | `take_screenshot` | capture de l'écran entier ou de la fenêtre d'une app (`app` = « Orchestra », « Safari »…), pour vérifier une interface. Sur macOS, l'app qui lance l'IA (Terminal, Orchestra…) doit avoir la permission « Enregistrement de l'écran », et System Events la permission « Accessibilité » pour ne capturer qu'une fenêtre |
 | `copy_document` | sessions autonomes seulement (`ORCHESTRA_HOLDER`) : copie un document existant à côté de l'original (« nom (copie IA).ext », sans jamais écraser un fichier ; ni fichier caché, ni rien hors du dossier de la session). La consigne d'une session qui reçoit des apps Craft demande à l'IA de travailler sur cette copie (`src/doc_copy.rs`) ; c'est une consigne, rien n'empêche techniquement d'écrire sur l'original |
 

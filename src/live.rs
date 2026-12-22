@@ -64,6 +64,9 @@ pub enum LiveMsg {
     /// A team space only (team.rs): the space's teams, as their Loro document (teams.rs).
     /// Not acknowledged by the server: it is sent whole, again at each connection.
     Teams { doc: String },
+    /// A team space only: its team discussion (discussion.rs), as a Loro document: whole at
+    /// each connection, then only what is new. Not acknowledged, like the teams.
+    Discussion { doc: String },
     Bye {
         name: String,
     },
@@ -601,8 +604,10 @@ fn serve_peer(
                 | LiveMsg::Admin { .. }
                 | LiveMsg::AdminReply { .. }
                 | LiveMsg::Members { .. }
-                // A space's teams stay in their team space: never passed on here.
+                // A space's teams and its discussion stay in their team space: never passed
+                // on here.
                 | LiveMsg::Teams { .. }
+                | LiveMsg::Discussion { .. }
         ) {
             continue;
         }

@@ -17,6 +17,7 @@ mod assistants;
 mod collab;
 mod craft;
 mod import_export;
+mod members;
 mod preferences;
 mod sessions;
 mod shortcuts;
@@ -137,6 +138,10 @@ impl SettingsTab {
                 (tr!("Sauvegardes", "Backups"), "restaurer copie récupérer"),
                 (tr!("Changer de dossier", "Change folder"), "déplacer disque"),
                 (tr!("Zone de danger", "Danger zone"), "supprimer l'espace effacer"),
+                (
+                    tr!("Membres", "Members"),
+                    "inviter invitation lien rôle manager veto lecteur",
+                ),
                 (
                     tr!("Équipes", "Teams"),
                     "membres ia compte skills couleur design développement tests sécurité",

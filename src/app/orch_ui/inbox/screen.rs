@@ -9,6 +9,7 @@
 use super::*;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
+use crate::debate::start;
 use crate::model::{InboxMsg, RunRecord};
 
 /// Around the screen (less on a narrow window).
@@ -234,6 +235,8 @@ enum Do {
     Back,
     Answer(usize, String),
     Later(usize),
+    /// « En faire un débat », « Voir le débat ».
+    Debate(usize),
     /// Its page, or its project's.
     Open(usize),
     OpenProject(String),
@@ -564,7 +567,7 @@ impl NotesApp {
             .orch
             .runs
             .iter()
-            .filter_map(|r| Some((r.id.clone(), r.title.clone(), r.waiting?)))
+            .filter_map(|r| Some((r.id.clone(), r.title.clone(), r.asks()?)))
             .collect();
         let unblock = inbox_unblock(m, &self.ws.inbox, &self.ws.runs, run, &paused);
         let asking = run.and_then(|r| {
@@ -614,10 +617,12 @@ impl NotesApp {
                             if let Some(a) = analysis.filter(|a| !a.is_empty()) {
                                 analysis_card(ui, a, t);
                             }
-                            if let Some(d) = question_answer(ui, m, t) {
+                            let debated = start::of_question(&self.ws, &m.id).is_some();
+                            if let Some(d) = question_answer(ui, m, debated, t) {
                                 todo = Some(match d {
                                     Reply::Send(text) => Do::Answer(i, text),
                                     Reply::Later => Do::Later(i),
+                                    Reply::Debate => Do::Debate(i),
                                 });
                             }
                         } else {
@@ -702,6 +707,13 @@ impl NotesApp {
                 if let Some(k) = after_later(&self.ws.inbox, list, i) {
                     select(&ctx, &self.ws.inbox[k].id);
                 }
+            }
+            Do::Debate(i) => {
+                let m = &mut self.ws.inbox[i];
+                m.read = true;
+                let id = m.id.clone();
+                let made = start::from_question(&mut self.ws, &id);
+                self.show_started(made);
             }
             Do::Open(i) => {
                 let m = &mut self.ws.inbox[i];
@@ -998,13 +1010,15 @@ fn analysis_card(ui: &mut egui::Ui, analysis: &str, t: &Tone) {
 enum Reply {
     Send(String),
     Later,
+    Debate,
 }
 
 /// Under a question: the answer given (with « Modifier »), or the options a row each, the
 /// field, « Envoyer », « En faire un débat » and « Plus tard ». The drafts are those of the
 /// old inbox and of the project's page, so a started answer follows the question.
-fn question_answer(ui: &mut egui::Ui, m: &InboxMsg, t: &Tone) -> Option<Reply> {
-    let draft_id = egui::Id::unique(("inbox-draft", &m.id));
+/// `debated`: the question has its debate already.
+fn question_answer(ui: &mut egui::Ui, m: &InboxMsg, debated: bool, t: &Tone) -> Option<Reply> {
+    let draft_id = answer_draft(&m.id);
     let edit_id = egui::Id::unique(("inbox-edit", &m.id));
     let pick_id = egui::Id::unique(("inbox-pick", &m.id));
     let editing = ui.data(|d| d.get_temp::<bool>(edit_id)).unwrap_or(false);
@@ -1063,19 +1077,20 @@ fn question_answer(ui: &mut egui::Ui, m: &InboxMsg, t: &Tone) -> Option<Reply> {
             .inner
             .clicked()
             || (ok && send_key);
-        // Debates come with their own step: shown, not usable yet.
-        ui.add_enabled_ui(false, |ui| {
-            kit::button(
-                ui,
-                crate::tr!("En faire un débat", "Make it a debate"),
-                false,
-            )
-        })
-        .response
-        .on_disabled_hover_text(crate::tr!(
-            "Bientôt : deux IA en débattront avant que tu tranches.",
-            "Soon: two AIs will debate it before you decide."
-        ));
+        let debate = if debated {
+            crate::tr!("Voir le débat", "See the debate")
+        } else {
+            crate::tr!("En faire un débat", "Make it a debate")
+        };
+        if kit::button(ui, debate, false)
+            .on_hover_text(crate::tr!(
+                "Deux IA en débattent avant que tu tranches ; la question reste en attente",
+                "Two AIs debate it before you decide; the question keeps waiting"
+            ))
+            .clicked()
+        {
+            out = Some(Reply::Debate);
+        }
         if editing {
             if kit::button(ui, crate::tr!("Annuler", "Cancel"), false).clicked() {
                 ui.data_mut(|d| d.insert_temp(edit_id, false));
@@ -1341,7 +1356,7 @@ fn run_lists(ui: &mut egui::Ui, r: &RunRecord, t: &Tone) {
 mod tests {
     use super::*;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     fn msg(id: &str, kind: &str, at: u64) -> InboxMsg {
         InboxMsg {
@@ -1470,6 +1485,10 @@ mod tests {
 
     /// Draws the answer part of `m`; what it asked for, by its kind and text.
     fn answer_harness(m: InboxMsg) -> Harness<'static, (bool, Option<String>)> {
+        debated_harness(m, false)
+    }
+
+    fn debated_harness(m: InboxMsg, debated: bool) -> Harness<'static, (bool, Option<String>)> {
         let t = tone(true);
         let mut h = Harness::builder().with_size([640.0, 600.0]).build_ui_state(
             move |ui, (ready, out): &mut (bool, Option<String>)| {
@@ -1481,9 +1500,10 @@ mod tests {
                     *ready = true;
                     return;
                 }
-                match question_answer(ui, &m, &t) {
+                match question_answer(ui, &m, debated, &t) {
                     Some(Reply::Send(s)) => *out = Some(s),
                     Some(Reply::Later) => *out = Some("<plus tard>".into()),
+                    Some(Reply::Debate) => *out = Some("<débat>".into()),
                     None => {}
                 }
             },
@@ -1511,13 +1531,18 @@ mod tests {
     }
 
     #[test]
-    fn later_keeps_the_question_and_a_debate_is_not_offered_yet() {
+    fn a_question_starts_a_debate_or_opens_its_own() {
+        for (debated, label) in [(false, "En faire un débat"), (true, "Voir le débat")] {
+            let mut h = debated_harness(msg("q1", "question", 1), debated);
+            h.get_by_label(label).click();
+            h.run_steps(2);
+            assert_eq!(h.state().1.as_deref(), Some("<débat>"));
+        }
+    }
+
+    #[test]
+    fn later_keeps_the_question() {
         let mut h = answer_harness(msg("q1", "question", 1));
-        assert!(
-            h.get_by_label("En faire un débat")
-                .accesskit_node()
-                .is_disabled()
-        );
         h.get_by_label("Plus tard").click();
         h.run_steps(2);
         assert_eq!(h.state().1.as_deref(), Some("<plus tard>"));

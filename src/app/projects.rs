@@ -28,6 +28,7 @@ mod suggest;
 mod summary;
 mod sync_ui;
 mod tasks;
+pub(super) use tasks::set_status;
 mod team_steps;
 use assign::{
     FIELD_W, assignee_face, assignee_name, field_label, step_assign_pick, step_assignee_pick,
@@ -1521,6 +1522,7 @@ fn draw_card(ui: &mut egui::Ui, cx: &mut Cx, k: CardKind, extra: f32) -> f32 {
             let folder = cx.pr.folder.trim().to_string();
             let prefer = cx.small_tasks.or(cx.live.first().map(|s| s.tool));
             let title = cx.title.clone();
+            cx.vers.manager_only = !cx.pr.role_of(&cx.team.me).may_merge();
             super::versions::versions_card(
                 ui, cx.vers, cx.page_id, &folder, &title, prefer, cx.t, extra,
             )
@@ -1635,6 +1637,10 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         if let Err(e) = crate::opener::open_in_editor(&path) {
             cx.msg = Some(super::notices::Notice::Error(e));
         }
+    }
+    if asks.preview {
+        cx.actions
+            .push(Action::Preview(cx.page_id.to_string(), None));
     }
     if asks.launch {
         cx.actions.push(Action::LaunchAuto(cx.page_id.to_string()));
@@ -1789,6 +1795,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
             let prefer = cx.small_tasks.or(cx.live.first().map(|s| s.tool));
             let title = cx.title.clone();
             as_kit_cards(|| {
+                cx.vers.manager_only = !cx.pr.role_of(&cx.team.me).may_merge();
                 super::versions::versions_tab(ui, cx.vers, cx.page_id, &folder, &title, prefer, cx.t)
             });
         }
@@ -4255,6 +4262,26 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Transformer en étapes").is_none());
     }
 
+    /// A review in the three sections asked for now: one card each, « À faire en premier »
+    /// alone with the button, whose points become steps.
+    #[test]
+    fn the_new_review_tab_shows_the_three_blocks() {
+        let mut h = new_tab_harness(ProjectTab::Review);
+        h.state_mut().pr.review = Some(crate::project::Review {
+            text: "### Points forts\n- Solide, plus simple que Notion\n### Points faibles\n- Pas d'export\n### À faire en premier\n- Export : ajouter le CSV\n".into(),
+            by: "Claude Code".into(),
+            at: crate::model::now_ms(),
+        });
+        h.run_steps(4);
+        h.get_by_label("Points forts");
+        h.get_by_label("Points faibles");
+        h.get_by_label("À faire en premier");
+        h.get_by_label("Transformer en étapes").click();
+        h.run_steps(3);
+        let titles: Vec<&str> = h.state().pr.steps.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Export : ajouter le CSV"]);
+    }
+
     /// « Membres » in the new interface: the people with their role, the AIs with their
     /// agent, in two cards.
     #[test]
@@ -4278,7 +4305,7 @@ mod new_step_field_tests {
         let people = h.get_by_label("Humains").rect();
         let ais = h.get_by_label("IA de l'espace").rect();
         assert!(people.max.x < ais.min.x, "{people:?} {ais:?}");
-        h.get_by_label("administrateur");
+        h.get_by_label("manager");
         h.get_by_label("Codex");
         assert!(h.query_by_label("Gérer les membres…").is_none());
     }

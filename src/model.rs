@@ -812,6 +812,10 @@ pub struct Settings {
     /// default of a file without it is « on ».
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nav_keep_unfolded: bool,
+    /// The team discussion (discussion.rs): for each channel, how many messages of the others
+    /// the person has seen here (`discussion::unread`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub discussion_read: std::collections::BTreeMap<String, usize>,
 }
 
 impl Settings {
@@ -1134,6 +1138,25 @@ pub struct Workspace {
     /// two computers, or of the window and an AI. None: the teams were never recorded in one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teams_crdt: Option<String>,
+    /// The space's team discussion (discussion.rs), oldest message first: a channel for
+    /// everybody and one per team. A message this version can't read is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub discussion: Vec<crate::discussion::TeamMsg>,
+    /// The discussion's Loro document (base64, discussion.rs), which joins its copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discussion_crdt: Option<String>,
+    /// The debates on feature proposals (debate.rs), oldest first. One this version can't read
+    /// is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub debates: Vec<crate::debate::Debate>,
 }
 
 /// A team of the space: people and AIs who take the steps of one domain (design,

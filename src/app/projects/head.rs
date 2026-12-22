@@ -23,6 +23,8 @@ pub(super) struct HeadAsks {
     pub(super) terminal: bool,
     /// « Ouvrir dans l'éditeur » (new interface): the project's folder in the code editor.
     pub(super) editor: bool,
+    /// « Aperçu » (new interface): the project's app, in a web view.
+    pub(super) preview: bool,
 }
 
 /// « Skills ▸ » in the « … » menu of a project's page: each skill of Orchestra, ticked when it
@@ -168,12 +170,12 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
 
 /// Wide enough for the new head's place and its buttons on one row; narrower, the buttons
 /// go under the place.
-const NEW_HEAD_ONE_ROW_W: f32 = 720.0;
+const NEW_HEAD_ONE_ROW_W: f32 = 810.0;
 
 /// The new interface's head of a project's page (`Settings::new_ui`), under its title: where
 /// the project lives (its folder, its branch, its last version, its status), its actions
-/// « Terminal », « Ouvrir dans l'éditeur » and « Nouvelle session » (violet, the old « Lancer
-/// une IA »), the « … » menu; then the teams' flow.
+/// « Terminal », « Ouvrir dans l'éditeur », « Aperçu » (a code project) and « Nouvelle
+/// session » (violet, the old « Lancer une IA »), the « … » menu; then the teams' flow.
 pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     use crate::app::style::{palette, typo};
     let mut asks = HeadAsks::default();
@@ -189,6 +191,7 @@ pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     };
     let terminal = !folder.is_empty() && cx.pr.has_module(Module::Terminal);
     let editor = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();
+    let preview = (editor && cx.pr.is_code()) || !cx.pr.preview.address.is_empty();
     // Where the project lives, on one wrapping line.
     let place = |ui: &mut egui::Ui, cx: &mut Cx| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -231,12 +234,18 @@ pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
         ui.spacing_mut().item_spacing.x = 8.0;
         let mut more = None;
         let mut marked: Option<egui::Rect> = None;
-        let mut order = [0, 1, 2, 3];
+        let mut order = [0, 1, 4, 2, 3];
         if rtl {
             order.reverse();
         }
         for i in order {
             let r = match i {
+                4 if preview => {
+                    let r = crate::app::parts::kit::button(ui, crate::tr!("Aperçu", "Preview"), false)
+                        .on_hover_text(crate::tr!("L'appli du projet, servie par cet ordinateur, dans Orchestra", "The project's app, served by this computer, inside Orchestra"));
+                    asks.preview |= r.clicked();
+                    Some(r)
+                }
                 0 if terminal => {
                     let r = crate::app::parts::kit::button(ui, crate::tr!("Terminal", "Terminal"), false)
                         .on_hover_text(crate::tr!("Un terminal dans le dossier du projet, dans le terminal intégré", "A terminal in the project's folder, in the built-in terminal"));
@@ -552,9 +561,16 @@ fn head_launch(cx: &Cx) -> HeadLaunch {
         let blocked = launch_block(cx.can_launch, !pr.folder.trim().is_empty(), pr);
         // Steps entrusted to other AIs than the one starting wait for their own session:
         // said before starting, instead of letting it look like the whole project starts.
+        // A team's steps are its AI's: the project's own when it is in the team.
+        let prefer = pr.launch.as_ref().and_then(|l| l.agent);
+        let prefer = prefer.unwrap_or(crate::auto::Agent::ClaudeCode);
         let split = blocked
             .is_none()
-            .then(|| launch_split(pr, &cx.team.me))
+            .then(|| {
+                let pr = std::borrow::Cow::Borrowed(pr);
+                let seen = crate::team_ai::entrusted(pr, &cx.teams, prefer, &[]);
+                launch_split(&seen, &cx.team.me)
+            })
             .flatten();
         HeadLaunch::Launch { blocked, split }
     } else {

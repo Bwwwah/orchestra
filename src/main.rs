@@ -14,6 +14,7 @@ mod assignments;
 mod audit;
 mod auto;
 mod awake;
+mod browser;
 mod calib;
 mod cargo_share;
 mod catalog;
@@ -25,6 +26,8 @@ mod crdt;
 mod data_folder;
 mod dates;
 mod discovery;
+mod debate;
+mod discussion;
 mod doc_copy;
 mod docs;
 mod drive;
@@ -63,6 +66,7 @@ mod space;
 mod store;
 mod sync;
 mod team;
+mod team_ai;
 mod teams;
 mod templates;
 mod terminal;
@@ -97,11 +101,11 @@ Utilisation :
   orchestra import <fichier.md>  importe un fichier Markdown comme page
   orchestra serveur [port] [code]  point de rencontre en direct, sans fenêtre (port 7878 par défaut)
   orchestra equipe [port]   serveur d'équipe : un espace partagé par ses membres (port 7879)
-  orchestra equipe inviter [ws://adresse:port] [lecteur]  une invitation à usage unique
+  orchestra equipe inviter [ws://adresse:port] [manager|membre|veto|lecteur]  une invitation à usage unique, valable 24 h
   orchestra equipe membres  les membres, leur rôle, leur clé
   orchestra equipe retirer <nom|clé>  retire un membre (coupé dans les secondes qui suivent)
   orchestra equipe reintegrer <nom|clé>  lui rend l'accès
-  orchestra equipe role <nom|clé> <admin|membre|lecteur>
+  orchestra equipe role <nom|clé> <manager|membre|veto|lecteur>
   orchestra equipe ia-espace ajouter <nom> <claude-code|codex> <url> [modèle] [chat]
   orchestra equipe ia-espace cle <nom> <membre|tous> <clé>
   orchestra equipe ia-espace retirer <nom> | liste
@@ -512,7 +516,7 @@ fn run_team(args: &[String]) -> i32 {
             println!("Espace « {} » sur {} ", info.name, here(port));
             println!("Données : {}", dir.display());
             if db.members() == 0 {
-                print!("Première invitation (elle fera de vous l'administrateur) : ");
+                print!("Première invitation (elle fera de vous le manager) : ");
                 if link(&here(port), team::Role::Member) != 0 {
                     return 1;
                 }

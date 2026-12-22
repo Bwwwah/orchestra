@@ -356,6 +356,17 @@ fn content_left_out() -> &'static str {
 /// out). It errs on the side of hiding too much: the whole text stays in Orchestra's inbox.
 /// Masked before it is cut: half a key would no longer be recognised.
 pub fn safe_text(text: &str) -> String {
+    filtered(text, true)
+}
+
+/// `text` without the secrets recognised in it, for what stays in Orchestra (the team
+/// discussion): the same masks as `safe_text`, its paths and its code kept.
+pub fn without_secrets(text: &str) -> String {
+    filtered(text, false)
+}
+
+/// `safe_text` when it goes `outside` Orchestra, else `without_secrets`.
+fn filtered(text: &str, outside: bool) -> String {
     let mut lines: Vec<String> = Vec::new();
     // The fence (« ``` », « ~~~ ») of the block being left out, or the end of a private key.
     let mut inside: Option<&str> = None;
@@ -367,7 +378,7 @@ pub fn safe_text(text: &str) -> String {
             }
             continue;
         }
-        if let Some(fence) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+        if outside && let Some(fence) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
             inside = Some(fence);
             lines.push(content_left_out().to_string());
             continue;
@@ -376,16 +387,16 @@ pub fn safe_text(text: &str) -> String {
             if !line[at..].contains("-----END") {
                 inside = Some("-----END");
             }
-            lines.push(format!("{}{}", safe_line(&line[..at]), crate::risk::MASK));
+            lines.push(format!("{}{}", safe_line(&line[..at], outside), crate::risk::MASK));
             continue;
         }
-        lines.push(safe_line(line));
+        lines.push(safe_line(line, outside));
     }
     lines.join("\n")
 }
 
-/// One line of `safe_text`: its full paths shortened, its secrets masked.
-fn safe_line(line: &str) -> String {
+/// One line of `filtered`: its secrets masked and, `outside`, its full paths shortened.
+fn safe_line(line: &str, outside: bool) -> String {
     let runs = runs(line);
     let mut out = String::new();
     // The word before was a secret's name followed by « : » (« token: », « mot de passe : »).
@@ -400,7 +411,7 @@ fn safe_line(line: &str) -> String {
             continue;
         }
         let (lead, core, mut trail) = punct(w);
-        if full_path(core) {
+        if outside && full_path(core) {
             // A name with spaces (« Application Support/orchestra ») goes on in the next word.
             let mut path = core.to_string();
             while runs.get(i) == Some(&" ")
@@ -1233,6 +1244,18 @@ mod tests {
         ] {
             assert_eq!(safe_text(text), text);
         }
+    }
+
+    #[test]
+    fn what_stays_in_orchestra_keeps_its_paths_and_its_code_but_no_secret() {
+        let text = "Voir /Users/dupont/app/main.rs :\n```rust\nfn main() {}\nlet password=hunter2\n```";
+        assert_eq!(
+            without_secrets(text),
+            text.replace("hunter2", crate::risk::MASK)
+        );
+        let pem = "Clé :\n```\n-----BEGIN PRIVATE KEY-----\nb3BlbnNzaC1\n-----END PRIVATE KEY-----\n```\nOK ?";
+        let safe = without_secrets(pem);
+        assert!(!safe.contains("b3BlbnNzaC1") && safe.ends_with("OK ?"), "{safe}");
     }
 
     #[test]
