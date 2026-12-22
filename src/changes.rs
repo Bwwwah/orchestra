@@ -6,6 +6,8 @@
 use std::io::Read;
 use std::path::Path;
 
+pub mod comments;
+
 /// The lines kept per file, and the characters kept per line.
 const ROWS_MAX: usize = 5_000;
 const LINE_MAX: usize = 2_000;
@@ -34,6 +36,8 @@ pub enum Note {
     /// A merge left it in conflict.
     Unmerged,
     Unreadable,
+    /// No longer changed: listed for its comments only.
+    Same,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +83,14 @@ impl File {
             rows: vec![],
             note: None,
             widest: 0,
+        }
+    }
+
+    /// A file that has comments and no change any more.
+    pub fn unchanged(path: &str) -> File {
+        File {
+            note: Some(Note::Same),
+            ..File::new(path, State::Changed)
         }
     }
 

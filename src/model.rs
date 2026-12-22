@@ -1157,6 +1157,19 @@ pub struct Workspace {
         deserialize_with = "crate::lenient::vec"
     )]
     pub debates: Vec<crate::debate::Debate>,
+    /// The person's comments on the lines of the sessions' diffs (changes/comments.rs), in
+    /// the order they were written. This computer's only, like `runs`. One this version
+    /// can't read is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub diff_comments: Vec<crate::changes::comments::DiffComment>,
+    /// Those removed here, so that a file written meanwhile by an AI doesn't bring them back.
+    /// Never written.
+    #[serde(skip)]
+    pub diff_comments_gone: std::collections::HashSet<String>,
 }
 
 /// A team of the space: people and AIs who take the steps of one domain (design,

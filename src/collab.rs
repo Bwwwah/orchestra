@@ -129,6 +129,7 @@ pub fn merge_disk(ours: &mut Workspace, disk: &Workspace) -> usize {
     changed += crate::teams::merge(ours, disk) as usize;
     changed += crate::discussion::merge(ours, disk) as usize;
     changed += crate::debate::merge(ours, disk) as usize;
+    changed += crate::changes::comments::merge(ours, disk) as usize;
     changed
 }
 

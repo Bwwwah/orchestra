@@ -1,11 +1,14 @@
 //! « Changements », opened by « Voir les changements » over the session followed, with the
 //! column folded: on the left the files its copy changed, new ones included, with their
 //! lines added and removed; beside them the unified diff of the one chosen, against the
-//! commit the copy started from. Read again every few seconds while the AI works.
+//! commit the copy started from. Read again every few seconds while the AI works. A click on
+//! a line opens a comment under it; the comments show there in a thread, with their stage.
 
 use super::follow::caption;
 use super::*;
+use crate::changes::comments::{DiffComment, Stage};
 use crate::changes::{File, Kind, Note, Row, State as FileState, shown};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// Around the screen.
@@ -79,8 +82,69 @@ fn latest(ctx: &egui::Context, run: &str, worktree: &str, base: &str) -> Option<
     s.read.clone()
 }
 
-/// The screen, for the session `run` on « title ».
-pub(super) fn screen(ui: &mut egui::Ui, run: &str, title: &str, worktree: &str, base: &str) {
+/// A comment being written, under its line.
+#[derive(Clone)]
+struct Draft {
+    note: DiffComment,
+    /// Just opened: its field takes the keyboard.
+    fresh: bool,
+}
+
+/// What the person did to the comments.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Edit {
+    /// « Ajouter au lot ».
+    Add(DiffComment),
+    /// « Retirer », by the comment's id.
+    Remove(String),
+}
+
+/// The session's comments, those being written, and what was just done to them.
+struct Notes<'a> {
+    run: &'a str,
+    base: &'a str,
+    comments: &'a [DiffComment],
+    drafts: &'a mut Vec<Draft>,
+    edit: Option<Edit>,
+}
+
+impl Notes<'_> {
+    /// Every comment, those being written too.
+    fn all(&self) -> impl Iterator<Item = &DiffComment> {
+        self.comments
+            .iter()
+            .chain(self.drafts.iter().map(|d| &d.note))
+    }
+}
+
+/// Whether `c` is on `f`. `twin`: the path is there twice, deleted for git (its lines are
+/// the old ones) and new on the disk.
+fn is_on(c: &DiffComment, f: &File, twin: bool) -> bool {
+    c.file == f.path && (!twin || c.old == (f.state != FileState::New))
+}
+
+fn is_twin(files: &[&File], f: &File) -> bool {
+    files.iter().filter(|x| x.path == f.path).count() > 1
+}
+
+fn stage_color(s: Stage) -> Color32 {
+    match s {
+        Stage::Batch => palette::BLOCKED,
+        Stage::Sent => palette::SENT,
+        Stage::Done => palette::DONE,
+    }
+}
+
+/// The screen, for the session `run` on « title » and its `comments`: what the person did to
+/// them, if anything.
+pub(super) fn screen(
+    ui: &mut egui::Ui,
+    run: &str,
+    title: &str,
+    worktree: &str,
+    base: &str,
+    comments: &[DiffComment],
+) -> Option<Edit> {
     let full = ui.available_rect_before_wrap();
     ui.painter().rect_filled(full, 0.0, palette::BG);
     let inner = egui::Rect::from_min_max(
@@ -95,14 +159,28 @@ pub(super) fn screen(ui: &mut egui::Ui, run: &str, title: &str, worktree: &str, 
             .max_rect(inner)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    if view(&mut page, title, base, read.as_ref(), &mut chosen) {
+    let drafts_key = egui::Id::unique(("follow-changes-drafts", run));
+    let mut drafts: Vec<Draft> = ui.data(|d| d.get_temp(drafts_key)).unwrap_or_default();
+    let mut notes = Notes {
+        run,
+        base,
+        comments,
+        drafts: &mut drafts,
+        edit: None,
+    };
+    if view(&mut page, title, read.as_ref(), &mut chosen, &mut notes) {
         close(ui.ctx());
     }
-    if let Some(c) = chosen {
-        ui.data_mut(|d| d.insert_temp(key, c));
-    }
+    let edit = notes.edit;
+    ui.data_mut(|d| {
+        d.insert_temp(drafts_key, drafts);
+        if let Some(c) = chosen {
+            d.insert_temp(key, c);
+        }
+    });
     ui.allocate_rect(full, egui::Sense::hover());
     ui.ctx().request_repaint_after(READ_EVERY);
+    edit
 }
 
 /// The file chosen: a path may be there twice, deleted for git and new on the disk.
@@ -116,9 +194,9 @@ fn key_of(f: &File) -> Chosen {
 fn view(
     ui: &mut egui::Ui,
     title: &str,
-    base: &str,
     read: Option<&Read>,
     chosen: &mut Option<Chosen>,
+    notes: &mut Notes,
 ) -> bool {
     ui.spacing_mut().item_spacing.y = 6.0;
     let back = ui
@@ -139,12 +217,22 @@ fn view(
             .font(typo::title(24.0))
             .color(palette::TEXT),
     );
-    let from: String = base.chars().take(8).collect();
+    let from: String = notes.base.chars().take(8).collect();
     let files: &[File] = match read {
         Some(Ok(files)) => files,
         _ => &[],
     };
-    if !files.is_empty() {
+    // A commented file whose changes were undone stays listed, after the others.
+    let mut undone: Vec<File> = vec![];
+    if matches!(read, Some(Ok(_))) {
+        for c in notes.all() {
+            if !files.iter().chain(&undone).any(|f| f.path == c.file) {
+                undone.push(File::unchanged(&c.file));
+            }
+        }
+    }
+    let listed: Vec<&File> = files.iter().chain(&undone).collect();
+    if !listed.is_empty() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let n = files.len();
@@ -167,6 +255,19 @@ fn view(
                 &crate::trf!("depuis {from}", "since {from}"),
                 palette::TEXT_FAINT,
             );
+            let batch = notes.comments.iter();
+            let batch = batch.filter(|c| c.stage == Stage::Batch).count();
+            if batch > 0 {
+                let s = crate::i18n::plural(batch);
+                caption(
+                    ui,
+                    &crate::trf!(
+                        "{batch} commentaire{s} dans le lot",
+                        "{batch} comment{s} in the batch"
+                    ),
+                    stage_color(Stage::Batch),
+                );
+            }
         });
     }
     ui.add_space(10.0);
@@ -182,7 +283,7 @@ fn view(
             ),
             palette::BLOCKED,
         )),
-        Some(Ok(f)) if f.is_empty() => Some((
+        Some(Ok(_)) if listed.is_empty() => Some((
             crate::trf!(
                 "Rien de changé depuis {from}.",
                 "Nothing changed since {from}."
@@ -198,7 +299,7 @@ fn view(
     // The one chosen may be gone from the list since: the first one then.
     let at = chosen
         .as_ref()
-        .and_then(|c| files.iter().position(|f| key_of(f) == *c))
+        .and_then(|c| listed.iter().position(|f| key_of(f) == *c))
         .unwrap_or(0);
     let room = ui.available_rect_before_wrap();
     let split = room.left() + (room.width() * FILES_SHARE).clamp(FILES_MIN_W, FILES_MAX_W);
@@ -220,11 +321,12 @@ fn view(
             });
     };
     card(ui, left, &mut |ui| {
-        if let Some(i) = file_list(ui, files, at) {
-            *chosen = Some(key_of(&files[i]));
+        if let Some(i) = file_list(ui, &listed, at, notes.comments) {
+            *chosen = Some(key_of(listed[i]));
         }
     });
-    card(ui, right, &mut |ui| file_diff(ui, &files[at]));
+    let twin = is_twin(&listed, listed[at]);
+    card(ui, right, &mut |ui| file_diff(ui, listed[at], twin, notes));
     back
 }
 
@@ -242,8 +344,14 @@ fn one_line(ui: &egui::Ui, text: &str, font: FontId, color: Color32, w: f32) -> 
     ui.painter().layout_job(job)
 }
 
-/// The changed files, the one at `at` raised: the one clicked, if any.
-fn file_list(ui: &mut egui::Ui, files: &[File], at: usize) -> Option<usize> {
+/// The changed files, the one at `at` raised, each with how many `comments` it has: the one
+/// clicked, if any.
+fn file_list(
+    ui: &mut egui::Ui,
+    files: &[&File],
+    at: usize,
+    comments: &[DiffComment],
+) -> Option<usize> {
     let mut picked = None;
     ui.spacing_mut().item_spacing.y = 2.0;
     egui::ScrollArea::vertical()
@@ -251,7 +359,7 @@ fn file_list(ui: &mut egui::Ui, files: &[File], at: usize) -> Option<usize> {
         .auto_shrink([false, false])
         .show_rows(ui, FILE_H, files.len(), |ui, range| {
             for i in range {
-                let f = &files[i];
+                let f = files[i];
                 let size = egui::vec2(ui.available_width(), FILE_H);
                 let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
                 if i == at || resp.hovered() {
@@ -297,8 +405,25 @@ fn file_list(ui: &mut egui::Ui, files: &[File], at: usize) -> Option<usize> {
                     .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>()
                     .join(" · ");
+                // Its comments on the right of that line, in the colour of the least advanced.
+                let twin = is_twin(files, f);
+                let stages = comments.iter().filter(|c| is_on(c, f, twin));
+                let stages: Vec<Stage> = stages.map(|c| c.stage).collect();
+                let mut under_w = inner.width();
+                if let Some(least) = stages.iter().min() {
+                    let color = stage_color(*least);
+                    let n = kit::badge_text(stages.len());
+                    let g = one_line(ui, &n, typo::semibold(11.0), color, 40.0);
+                    let x = inner.right() - g.size().x;
+                    let mid = inner.bottom() - g.size().y / 2.0;
+                    let dot = egui::pos2(x - 7.0, mid);
+                    ui.painter().circle_filled(dot, 3.0, color);
+                    let top = mid - g.size().y / 2.0;
+                    ui.painter().galley(egui::pos2(x, top), g, color);
+                    under_w = dot.x - 9.0 - inner.left();
+                }
                 let faint = palette::TEXT_FAINT;
-                let g = one_line(ui, &under, typo::text(11.5), faint, inner.width());
+                let g = one_line(ui, &under, typo::text(11.5), faint, under_w);
                 let y = inner.bottom() - g.size().y;
                 ui.painter().galley(egui::pos2(inner.left(), y), g, faint);
                 let mut said = path.clone();
@@ -307,6 +432,11 @@ fn file_list(ui: &mut egui::Ui, files: &[File], at: usize) -> Option<usize> {
                 }
                 if let Some((a, r)) = f.counts {
                     said.push_str(&format!(", +{a} −{r}"));
+                }
+                if !stages.is_empty() {
+                    let n = stages.len();
+                    let s = crate::i18n::plural(n);
+                    said.push_str(&crate::trf!(", {n} commentaire{s}", ", {n} comment{s}"));
                 }
                 resp.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, i == at, &said)
@@ -354,6 +484,10 @@ fn note_text(f: &File) -> Option<String> {
                 "Ce fichier n'a pas pu être lu.",
                 "This file couldn't be read."
             ),
+            Some(Note::Same) => crate::tr!(
+                "Ce fichier n'a plus de changement : seuls ses commentaires restent.",
+                "This file has no change any more: only its comments are left."
+            ),
             None if f.rows.is_empty() => crate::tr!(
                 "Aucune ligne changée : le fichier est vide, ou seuls ses droits ont changé.",
                 "No line changed: the file is empty, or only its permissions changed."
@@ -364,8 +498,141 @@ fn note_text(f: &File) -> Option<String> {
     )
 }
 
-/// The unified diff of one file, under its path.
-fn file_diff(ui: &mut egui::Ui, f: &File) {
+/// What is under one line: its comments, each with whether its line changed since, and the
+/// ones being written (their place in `Notes::drafts`).
+#[derive(Default)]
+struct Thread<'a> {
+    said: Vec<(&'a DiffComment, bool)>,
+    drafts: Vec<usize>,
+}
+
+/// The threads of `f` by the number of rows above them: 0 for the comments whose line is no
+/// longer in the diff.
+fn threads<'a>(
+    f: &File,
+    twin: bool,
+    comments: &'a [DiffComment],
+    drafts: &[Draft],
+) -> BTreeMap<usize, Thread<'a>> {
+    let mut out: BTreeMap<usize, Thread> = BTreeMap::new();
+    for c in comments.iter().filter(|c| is_on(c, f, twin)) {
+        let p = c.place(&f.rows);
+        let under = out.entry(p.row.map_or(0, |i| i + 1)).or_default();
+        under.said.push((c, p.changed));
+    }
+    for (i, d) in drafts.iter().enumerate() {
+        if is_on(&d.note, f, twin) {
+            let row = d.note.place(&f.rows).row;
+            let under = out.entry(row.map_or(0, |i| i + 1)).or_default();
+            under.drafts.push(i);
+        }
+    }
+    out
+}
+
+/// What a click in a thread asks for.
+enum Said {
+    Add(usize),
+    Cancel(usize),
+    Remove(String),
+}
+
+/// Words that act, on a comment's line.
+fn quiet_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .font(typo::medium(typo::CAPTION))
+                .color(palette::TEXT_SECOND),
+        )
+        .sense(egui::Sense::click()),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A line's comments, then the field of the one being written.
+fn thread(ui: &mut egui::Ui, t: &Thread, drafts: &mut [Draft]) -> Option<Said> {
+    let mut out = None;
+    let frame = egui::Frame::new()
+        .fill(palette::CARD_HOVER)
+        .stroke(egui::Stroke::new(1.0, palette::BORDER))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .outer_margin(egui::Margin::symmetric(8, 6));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+        for (c, changed) in &t.said {
+            ui.horizontal(|ui| {
+                let color = stage_color(c.stage);
+                // The words beside it say the stage already.
+                kit::status_dot(ui, color, c.stage.label());
+                ui.label(
+                    RichText::new(c.stage.label())
+                        .font(typo::semibold(typo::CAPTION))
+                        .color(color),
+                );
+                if c.stage == Stage::Batch
+                    && quiet_link(ui, crate::tr!("Retirer", "Remove")).clicked()
+                {
+                    out = Some(Said::Remove(c.id.clone()));
+                }
+            });
+            if *changed {
+                let was = crate::richtext::one_line(&c.quote, 160);
+                caption(
+                    ui,
+                    &crate::trf!(
+                        "Ligne {} changée depuis : {was}",
+                        "Line {} changed since: {was}",
+                        c.line
+                    ),
+                    palette::TEXT_FAINT,
+                );
+            }
+            words(ui, &c.text, typo::text(13.5), palette::TEXT);
+        }
+        for i in &t.drafts {
+            let d = &mut drafts[*i];
+            let field = ui.add(
+                egui::TextEdit::multiline(&mut d.note.text)
+                    .id(egui::Id::unique(("changes-draft", &d.note.id)))
+                    .font(typo::text(13.5))
+                    .hint_text(crate::tr!(
+                        "Ce que l'IA doit changer ici…",
+                        "What the AI should change here…"
+                    ))
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            );
+            let fresh = std::mem::take(&mut d.fresh);
+            if fresh {
+                field.request_focus();
+            }
+            let buttons = ui.horizontal(|ui| {
+                if kit::button(ui, crate::tr!("Annuler", "Cancel"), false).clicked() {
+                    out = Some(Said::Cancel(*i));
+                }
+                let can = !d.note.text.trim().is_empty();
+                let add = ui
+                    .add_enabled_ui(can, |ui| {
+                        kit::button(ui, crate::tr!("Ajouter au lot", "Add to the batch"), true)
+                    })
+                    .inner;
+                if can && add.clicked() {
+                    out = Some(Said::Add(*i));
+                }
+            });
+            if fresh {
+                buttons.response.scroll_to_me(None);
+            }
+        }
+    });
+    out
+}
+
+/// The unified diff of one file, under its path, each line's thread under it.
+fn file_diff(ui: &mut egui::Ui, f: &File, twin: bool, notes: &mut Notes) {
     ui.add(
         egui::Label::new(
             RichText::new(shown(&f.path))
@@ -377,7 +644,8 @@ fn file_diff(ui: &mut egui::Ui, f: &File) {
     if let Some(note) = note_text(f) {
         words(ui, &note, typo::text(13.0), palette::TEXT_FAINT);
     }
-    if f.rows.is_empty() {
+    let threads = threads(f, twin, notes.comments, notes.drafts);
+    if f.rows.is_empty() && threads.is_empty() {
         return;
     }
     let cell = ui
@@ -389,20 +657,98 @@ fn file_diff(ui: &mut egui::Ui, f: &File) {
     // Every line as wide as the longest, so the fills line up when it scrolls sideways.
     let view = ui.available_width() - ui.spacing().scroll.allocated_width();
     let w = (2.0 * number_w + (f.widest + 4) as f32 * cell).max(view);
-    ui.spacing_mut().item_spacing.y = 0.0;
+    // The threads' heights, as last drawn: the lines under them are placed from these.
+    let heights_key = egui::Id::unique(("changes-threads", notes.run, key_of(f)));
+    let mut heights: BTreeMap<usize, f32> =
+        ui.data(|d| d.get_temp(heights_key)).unwrap_or_default();
+    heights.retain(|at, _| threads.contains_key(at));
+    let mut drawn: BTreeMap<usize, f32> = BTreeMap::new();
+    let mut said = None;
+    let mut clicked = None;
     egui::ScrollArea::both()
         .id_salt(("changes-diff", &f.path))
         .auto_shrink([false, false])
-        .show_rows(ui, LINE_H, f.rows.len(), |ui, range| {
-            for r in &f.rows[range] {
-                diff_line(ui, r, w, number_w, cell);
+        .show_viewport(ui, |ui, seen| {
+            let top = ui.max_rect().min;
+            let rows_h = f.rows.len() as f32 * LINE_H;
+            ui.set_min_size(egui::vec2(w, rows_h + heights.values().sum::<f32>()));
+            let mut y = 0.0;
+            for i in 0..=f.rows.len() {
+                // Only the lines in sight are drawn, but every thread is, to know its height.
+                if let Some(t) = threads.get(&i) {
+                    // As wide as the view, and still when the code scrolls sideways.
+                    let at = egui::pos2(top.x + seen.left(), top.y + y);
+                    let room = egui::vec2(seen.width(), 1000.0);
+                    let mut under = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt(("thread", i))
+                            .max_rect(egui::Rect::from_min_size(at, room))
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    said = thread(&mut under, t, notes.drafts).or(said.take());
+                    drawn.insert(i, under.min_rect().height().ceil());
+                    y += heights.get(&i).copied().unwrap_or(0.0);
+                }
+                let Some(r) = f.rows.get(i) else {
+                    break;
+                };
+                if y + LINE_H >= seen.top() && y <= seen.bottom() {
+                    let at = egui::pos2(top.x, top.y + y);
+                    let rect = egui::Rect::from_min_size(at, egui::vec2(w, LINE_H));
+                    if diff_line(ui, r, rect, i, number_w, cell) {
+                        clicked = Some(i);
+                    }
+                }
+                y += LINE_H;
             }
         });
+    if drawn != heights {
+        // Drawn again at once with the right heights, before anything shows.
+        ui.ctx().request_discard("a thread's height changed");
+        ui.ctx().request_repaint();
+        ui.data_mut(|d| d.insert_temp(heights_key, drawn));
+    }
+    if let Some(i) = clicked {
+        match threads.get(&(i + 1)).and_then(|t| t.drafts.first()) {
+            Some(d) => notes.drafts[*d].fresh = true,
+            None => {
+                // One left empty elsewhere goes away.
+                notes.drafts.retain(|d| !d.note.text.trim().is_empty());
+                let note = DiffComment::on(notes.run, notes.base, &f.path, &f.rows[i]);
+                notes
+                    .drafts
+                    .extend(note.map(|note| Draft { note, fresh: true }));
+            }
+        }
+        return;
+    }
+    match said {
+        Some(Said::Remove(id)) => notes.edit = Some(Edit::Remove(id)),
+        Some(Said::Cancel(i)) => {
+            notes.drafts.remove(i);
+        }
+        Some(Said::Add(i)) => notes.edit = notes.drafts.remove(i).note.written().map(Edit::Add),
+        None => {}
+    }
 }
 
-/// One line: its number before, its number after, its sign, its text.
-fn diff_line(ui: &mut egui::Ui, r: &Row, w: f32, number_w: f32, cell: f32) {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, LINE_H), egui::Sense::hover());
+/// One line: its number before, its number after, its sign, its text. True when it is
+/// clicked, to comment it.
+fn diff_line(
+    ui: &mut egui::Ui,
+    r: &Row,
+    rect: egui::Rect,
+    i: usize,
+    number_w: f32,
+    cell: f32,
+) -> bool {
+    let takes = r.old.or(r.new).is_some();
+    let sense = if takes {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let resp = ui.interact(rect, ui.scope_id().with(("line", i)), sense);
     let (fill, sign, sign_ink, ink) = match r.kind {
         Kind::Added => (Some(ADDED_BG), "+", palette::DONE, palette::TEXT),
         Kind::Removed => (Some(REMOVED_BG), "-", palette::SENT_BACK, palette::TEXT),
@@ -458,13 +804,35 @@ fn diff_line(ui: &mut egui::Ui, r: &Row, w: f32, number_w: f32, cell: f32) {
         font,
         ink,
     );
+    let role = if takes {
+        egui::Role::Button
+    } else {
+        egui::Role::Label
+    };
     resp.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Label,
-            true,
-            format!("{sign} {text}").trim_start(),
-        )
+        egui::WidgetInfo::labeled(role, true, format!("{sign} {text}").trim_start())
     });
+    if !takes {
+        return false;
+    }
+    // Under the pointer or the keyboard: the mark that says it can be commented.
+    if resp.hovered() || resp.has_focus() {
+        let mark = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + LINE_H / 2.0, mid),
+            egui::Vec2::splat(LINE_H - 4.0),
+        );
+        let p = ui.painter();
+        p.rect_filled(mark, 4.0, palette::ACCENT);
+        p.text(
+            mark.center(),
+            egui::Align2::CENTER_CENTER,
+            "+",
+            typo::semibold(13.0),
+            Color32::WHITE,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 #[cfg(test)]
@@ -478,6 +846,8 @@ mod tests {
         read: Option<Read>,
         chosen: Option<Chosen>,
         back: bool,
+        comments: Vec<DiffComment>,
+        drafts: Vec<Draft>,
     }
 
     fn harness(read: Option<Read>) -> Harness<'static, S> {
@@ -489,19 +859,28 @@ mod tests {
                     return;
                 }
                 let read = s.read.clone();
-                s.back |= view(
-                    ui,
-                    "Écrire l'écran",
-                    "0123456789abcdef",
-                    read.as_ref(),
-                    &mut s.chosen,
-                );
+                let mut notes = Notes {
+                    run: "r1",
+                    base: "0123456789abcdef",
+                    comments: &s.comments,
+                    drafts: &mut s.drafts,
+                    edit: None,
+                };
+                let title = "Écrire l'écran";
+                s.back |= view(ui, title, read.as_ref(), &mut s.chosen, &mut notes);
+                match notes.edit {
+                    Some(Edit::Add(c)) => s.comments.push(c),
+                    Some(Edit::Remove(id)) => s.comments.retain(|c| c.id != id),
+                    None => {}
+                }
             },
             S {
                 ready: false,
                 read,
                 chosen: None,
                 back: false,
+                comments: vec![],
+                drafts: vec![],
             },
         );
         h.run();
@@ -613,6 +992,139 @@ mod tests {
         let h = harness(Some(Ok(Arc::new(vec![long]))));
         h.get_by_label("+ ligne 1");
         assert!(fills(&h, ADDED_BG).len() < 40);
+    }
+
+    /// Clicks « label », then lets time pass: two clicks in a row would make a double one.
+    fn click(h: &mut Harness<'_, S>, label: &str) {
+        h.get_by_label(label).click();
+        h.run();
+        h.run_steps(24);
+    }
+
+    fn comment(f: &File, row: usize, text: &str, stage: Stage) -> DiffComment {
+        let mut c = DiffComment::on("r1", "0123456789abcdef", &f.path, &f.rows[row]).unwrap();
+        c.text = text.into();
+        DiffComment {
+            stage,
+            ..c.written().unwrap()
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_line_comments_it() {
+        let mut h = harness(Some(Ok(Arc::new(two()))));
+        let below = h.get_by_label("+ fn board() { follow() }").rect();
+        click(&mut h, "- fn board() {}");
+        // The field is under its line, over the next one, and has the keyboard.
+        let removed = h.get_by_label("- fn board() {}").rect();
+        let cancel = h.get_by_label("Annuler").rect();
+        let added = h.get_by_label("+ fn board() { follow() }").rect();
+        assert!(removed.bottom() < cancel.top() && cancel.bottom() < added.top());
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .type_text("Pourquoi ?");
+        h.run();
+        assert_eq!(h.state().drafts[0].note.text, "Pourquoi ?");
+        // A click on another line keeps what is written.
+        click(&mut h, "+ fn board() { follow() }");
+        assert_eq!(h.state().drafts.len(), 2);
+        // That one is still empty: a third click takes its place.
+        click(&mut h, "- fn board() {}");
+        assert_eq!(h.state().drafts.len(), 2);
+        h.state_mut().drafts.truncate(1);
+        h.run();
+        click(&mut h, "Ajouter au lot");
+        assert!(h.state().drafts.is_empty());
+        let c = h.state().comments[0].clone();
+        assert_eq!((c.old, c.line, c.text.as_str()), (true, 1, "Pourquoi ?"));
+        assert_eq!((c.run.as_str(), c.stage), ("r1", Stage::Batch));
+        h.get_by_label("Pourquoi ?");
+        h.get_by_label("1 commentaire dans le lot");
+        h.get_by_label("src/board.rs, +1 −1, 1 commentaire");
+        // Taken out: the lines are back where they were.
+        click(&mut h, "Retirer");
+        assert!(h.state().comments.is_empty());
+        assert_eq!(
+            h.get_by_label("+ fn board() { follow() }").rect().top(),
+            below.top()
+        );
+    }
+
+    #[test]
+    fn a_comment_can_be_cancelled_and_a_hunk_takes_none() {
+        let mut h = harness(Some(Ok(Arc::new(two()))));
+        click(&mut h, "@@ -1 +1 @@");
+        assert!(h.state().drafts.is_empty());
+        click(&mut h, "- fn board() {}");
+        click(&mut h, "Annuler");
+        assert!(h.state().drafts.is_empty() && h.state().comments.is_empty());
+        assert!(h.query_by_label("Ajouter au lot").is_none());
+    }
+
+    #[test]
+    fn each_comment_says_its_stage_in_its_colour() {
+        let mut h = harness(Some(Ok(Arc::new(two()))));
+        let f = &two()[0];
+        h.state_mut().comments = vec![
+            comment(f, 1, "un", Stage::Batch),
+            comment(f, 1, "deux", Stage::Sent),
+            comment(f, 2, "trois", Stage::Done),
+        ];
+        h.run();
+        let dots: Vec<Color32> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Circle(c) if c.radius == kit::DOT / 2.0 => Some(c.fill),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dots, [palette::BLOCKED, palette::SENT, palette::DONE]);
+        // Only the one not sent yet can leave.
+        h.get_by_label("Retirer");
+        h.get_by_label("src/board.rs, +1 −1, 3 commentaires");
+        // The ones of a line are in the order they were written.
+        assert!(h.get_by_label("un").rect().bottom() < h.get_by_label("deux").rect().top());
+    }
+
+    #[test]
+    fn a_comment_outlives_its_line_and_its_file() {
+        let mut files = two();
+        let mut h = harness(Some(Ok(Arc::new(files.clone()))));
+        h.state_mut().comments = vec![comment(&files[0], 2, "Renomme", Stage::Batch)];
+        files[0].rows[2].text = "fn other() {}".into();
+        h.state_mut().read = Some(Ok(Arc::new(files.clone())));
+        h.run();
+        h.get_by_label("Ligne 1 changée depuis : fn board() { follow() }");
+        // The file is as it was before the session: it stays for its comment.
+        files.remove(0);
+        h.state_mut().read = Some(Ok(Arc::new(files)));
+        h.run();
+        click(&mut h, "src/board.rs, 1 commentaire");
+        h.get_by_label("Ce fichier n'a plus de changement : seuls ses commentaires restent.");
+        h.get_by_label("Renomme");
+        h.get_by_label("1 fichier");
+    }
+
+    #[test]
+    fn a_path_there_twice_keeps_each_side_s_comments() {
+        let gone = file(
+            "a",
+            FileState::Deleted,
+            Some((0, 1)),
+            vec![row(Kind::Removed, Some(1), None, "x")],
+        );
+        let new = file(
+            "a",
+            FileState::New,
+            Some((1, 0)),
+            vec![row(Kind::Added, None, Some(1), "x")],
+        );
+        let mut h = harness(Some(Ok(Arc::new(vec![gone.clone(), new]))));
+        h.state_mut().comments = vec![comment(&gone, 0, "c", Stage::Batch)];
+        h.run();
+        h.get_by_label("a, supprimé, +0 −1, 1 commentaire");
+        h.get_by_label("a, nouveau, +1 −0");
     }
 
     #[test]

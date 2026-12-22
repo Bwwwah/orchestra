@@ -563,7 +563,19 @@ impl NotesApp {
         };
         let f = self.follow_facts(i);
         if safe_rev(&f.base) && changes::is_open(ui.ctx(), &id) {
-            changes::screen(ui, &id, &card.title, &f.worktree, &f.base);
+            let comments: Vec<_> = self
+                .ws
+                .diff_comments
+                .iter()
+                .filter(|c| c.run == id)
+                .cloned()
+                .collect();
+            match changes::screen(ui, &id, &card.title, &f.worktree, &f.base, &comments) {
+                Some(changes::Edit::Add(c)) => self.ws.diff_comments.push(c),
+                Some(changes::Edit::Remove(c)) => self.ws.remove_diff_comment(&c),
+                None => return,
+            }
+            self.dirty_since.get_or_insert_with(Instant::now);
             return;
         }
         let full = ui.available_rect_before_wrap();

@@ -29,6 +29,9 @@ vient d'écrire par MCP, une synchronisation est passée).
   un débat (une idée de la base « Idées de fonctionnalités », reconnue à son nom, une question de la
   boîte de réception, ou « /débat » dans la discussion) et le statut de l'idée, qui suit la décision ;
   `debate/share.rs` : leur partage entre les membres d'un espace d'équipe
+- `changes.rs` : ce qu'une session a changé dans sa copie, fichier par fichier et ligne par ligne ;
+  `changes/comments.rs` : les commentaires de la personne sur ces lignes
+  (`Workspace::diff_comments`), qui retrouvent leur ligne quand l'IA modifie encore le fichier
 - `store.rs` : emplacement des données (`$ORCHESTRA_DIR`), chargement, enregistrement
   atomique, export / import Markdown.
 - `data_folder.rs` : le dossier des données choisi dans les réglages, appliqué au lancement

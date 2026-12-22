@@ -161,6 +161,8 @@ pub mod palette {
     pub const DONE: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
     pub const BLOCKED: Color32 = Color32::from_rgb(0xF5, 0xA5, 0x24);
     pub const SENT_BACK: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+    /// Gone to an AI, which hasn't dealt with it yet.
+    pub const SENT: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -302,6 +304,7 @@ mod palette_tests {
             (DONE, "#4ADE80"),
             (BLOCKED, "#F5A524"),
             (SENT_BACK, "#F87171"),
+            (SENT, "#60A5FA"),
         ];
         for (c, h) in want {
             assert_eq!(hex(c), h);
