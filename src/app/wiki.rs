@@ -9,7 +9,7 @@ use super::style::{palette, typo};
 use super::*;
 
 /// The tree's width, beside the folded column.
-pub(super) const TREE_WIDTH: f32 = 260.0;
+pub(super) const TREE_WIDTH: f32 = 240.0;
 /// A row of the tree.
 const ROW_H: f32 = 30.0;
 /// How far a sub-page moves right.
@@ -207,6 +207,19 @@ struct RowOut {
     arrow: Option<egui::Response>,
 }
 
+/// A row's name on one line, ending in « … » when it is wider than `room`.
+fn name_galley(
+    p: &egui::Painter,
+    name: &str,
+    color: Color32,
+    room: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(name.to_string(), typo::text(13.0), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(1.0));
+    p.layout_job(job)
+}
+
 fn row(
     ui: &mut egui::Ui,
     mark: Mark,
@@ -276,21 +289,13 @@ fn row(
         right -= 8.0;
     }
     let left = mark_c.x + 14.0;
-    let g = p.layout(
-        name.to_string(),
-        typo::text(13.0),
-        if selected {
-            palette::TEXT
-        } else {
-            palette::TEXT_SECOND
-        },
-        f32::INFINITY,
-    );
-    let text = egui::Rect::from_min_max(
-        egui::pos2(left, rect.top()),
-        egui::pos2(right, rect.bottom()),
-    );
-    p.with_clip_rect(text).galley(
+    let color = if selected {
+        palette::TEXT
+    } else {
+        palette::TEXT_SECOND
+    };
+    let g = name_galley(p, name, color, right - left);
+    p.galley(
         egui::pos2(left, rect.center().y - g.size().y / 2.0),
         g,
         palette::TEXT,
@@ -376,7 +381,10 @@ pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option
     ui.add_space(14.0);
     ui.add(
         egui::TextEdit::singleline(filter)
-            .hint_text(faces::hint(ui, crate::tr!("Chercher une page", "Find a page")))
+            .hint_text(faces::hint(
+                ui,
+                crate::tr!("Chercher une page", "Find a page"),
+            ))
             .font(typo::text(13.0))
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(10, 7)),
@@ -856,6 +864,32 @@ mod tests {
             );
         h.run_steps(2);
         h
+    }
+
+    #[test]
+    fn a_long_title_ends_with_dots_within_the_tree() {
+        assert_eq!(TREE_WIDTH, 240.0);
+        let (mut ws, [_reports, notes, ..]) = space();
+        ws.page_mut(&notes).unwrap().title =
+            "Compte rendu de la réunion de lancement du printemps".into();
+        let h = harness(ws, HashSet::new());
+        let names: Vec<(String, bool, f32)> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => {
+                    let shown = t.galley.rows.iter().map(|r| r.text()).collect();
+                    Some((shown, t.galley.elided, t.pos.x + t.galley.size().x))
+                }
+                _ => None,
+            })
+            .collect();
+        let long = names.iter().find(|n| n.0.starts_with("Compte")).unwrap();
+        assert!(long.1 && long.0.ends_with('…'), "{long:?}");
+        assert!(long.2 <= TREE_WIDTH - 10.0, "{long:?}");
+        let short = names.iter().find(|n| n.0.starts_with("Rapports")).unwrap();
+        assert!(!short.1 && short.0 == "Rapports des IA", "{short:?}");
     }
 
     #[test]
