@@ -3,6 +3,7 @@
 //! ("Privée", "Inviter", link, star, •••), the home and library views and the round AI button.
 
 use super::icons::{self, Icon};
+use super::page_menu::PageFacts;
 use super::*;
 
 /// Sidebar width measured on the reference picture (408 of 2000 px at 2626 px / 2x).
@@ -1499,6 +1500,7 @@ impl NotesApp {
                 // A repository's README lives where its file is: not moved, copied nor trashed here.
                 let new_ui = self.ws.settings.new_ui;
                 let readme = new_ui && super::wiki::repo_readme(&self.ws, cur);
+                let locked = self.ws.is_locked(cur);
                 // Gone meanwhile (deleted from another window or by an AI): nothing to show.
                 let Some(page) = self.ws.page_mut(cur) else { return };
                 // The new interface has one menu for a project, on its head (`project_menu`).
@@ -1512,7 +1514,12 @@ impl NotesApp {
                 let mut share = None;
                 let mut local_copy = false;
                 let mut account = None;
-                more.as_ref().map(egui::Popup::menu).and_then(|popup| popup.show(|ui| {
+                let mut asked = None;
+                if let Some(more) = more.as_ref().filter(|_| new_ui) {
+                    let f = PageFacts { page, locked, readme, move_to: move_choices };
+                    asked = super::parts::kit::menu::show(more, |m| super::page_menu::rows(m, &f)).and_then(|r| r.inner);
+                }
+                more.as_ref().filter(|_| !new_ui).map(egui::Popup::menu).and_then(|popup| popup.show(|ui| {
                     ui.set_min_width(230.0);
                     if let Some(pr) = page.project.as_mut() {
                         super::projects::project_menu(ui, pr, &mut share, &mut local_copy);
@@ -1524,33 +1531,25 @@ impl NotesApp {
                         ui.separator();
                     }
                     ui.checkbox(&mut page.full_width, crate::tr!("Pleine largeur", "Full width"));
-                    if !readme && ui.button(crate::tr!("Dupliquer", "Duplicate")).clicked() {
+                    if ui.button(crate::tr!("Dupliquer", "Duplicate")).clicked() {
                         actions.push(Action::Duplicate(cur.to_string()));
                         ui.close();
                     }
-                    if !readme {
-                        ui.menu_button(crate::tr!("Déplacer vers…", "Move to…"), |ui| {
-                            if ui.button(crate::tr!("Niveau principal", "Top level")).clicked() {
-                                page.parent = None;
-                                ui.close();
-                            }
-                            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                                for (id, title) in move_choices {
-                                    if ui.button(title).clicked() {
-                                        page.parent = Some(id.clone());
-                                        ui.close();
-                                    }
+                    ui.menu_button(crate::tr!("Déplacer vers…", "Move to…"), |ui| {
+                        if ui.button(crate::tr!("Niveau principal", "Top level")).clicked() {
+                            page.parent = None;
+                            ui.close();
+                        }
+                        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                            for (id, title) in move_choices {
+                                if ui.button(title).clicked() {
+                                    page.parent = Some(id.clone());
+                                    ui.close();
                                 }
-                            });
+                            }
                         });
-                    }
-                    // The new interface has them in the panel on the right.
-                    let versions = if new_ui {
-                        crate::tr!("Historique de la page", "Page history")
-                    } else {
-                        crate::tr!("Versions de la page…", "Page versions…")
-                    };
-                    if ui.button(versions).on_hover_text(crate::tr!("Les versions gardées sur cet ordinateur, à remettre en place", "The versions kept on this computer, to put back")).clicked() {
+                    });
+                    if ui.button(crate::tr!("Versions de la page…", "Page versions…")).on_hover_text(crate::tr!("Les versions gardées sur cet ordinateur, à remettre en place", "The versions kept on this computer, to put back")).clicked() {
                         actions.push(Action::PageVersions(cur.to_string()));
                         ui.close();
                     }
@@ -1558,23 +1557,24 @@ impl NotesApp {
                         actions.push(Action::Export(cur.to_string()));
                         ui.close();
                     }
-                    if !readme && ui.button(crate::tr!("Remettre en forme le texte des IA", "Reformat the AIs' text")).on_hover_text(crate::tr!("Tableaux, listes et titres écrits en Markdown brut redeviennent des blocs propres", "Tables, lists and headings written in raw Markdown become clean blocks again")).clicked() {
+                    if ui.button(crate::tr!("Remettre en forme le texte des IA", "Reformat the AIs' text")).on_hover_text(crate::tr!("Tableaux, listes et titres écrits en Markdown brut redeviennent des blocs propres", "Tables, lists and headings written in raw Markdown become clean blocks again")).clicked() {
                         reformatted = Some(crate::store::reformat_page(page));
                         ui.close();
                     }
                     ui.separator();
-                    if !readme {
-                        if ui.button(crate::tr!("Mettre à la corbeille", "Move to trash")).clicked() {
-                            actions.push(Action::Trash(cur.to_string()));
-                            ui.close();
-                        }
-                        ui.separator();
+                    if ui.button(crate::tr!("Mettre à la corbeille", "Move to trash")).clicked() {
+                        actions.push(Action::Trash(cur.to_string()));
+                        ui.close();
                     }
+                    ui.separator();
                     ui.label(RichText::new(crate::trf!("{words} mots · modifiée {}", "{words} words · edited {}", relative_time(page.updated))).small().color(t.tertiary));
                 }));
                 let fav = page.favorite;
                 if icons::button(ui, if fav { Icon::StarFilled } else { Icon::Star }, 28.0, if fav { Color32::from_rgb(232, 179, 52) } else { t.text }, t.hover, crate::tr!("Ajouter aux favoris", "Add to favorites")).clicked() {
                     page.favorite = !fav;
+                }
+                if let Some(ask) = asked {
+                    self.page_asked(cur, ask, actions);
                 }
                 if let Some(n) = reformatted {
                     self.ack(crate::trf!("{n} bloc{s} remis en forme.", "{n} block{s} reformatted.", s = crate::i18n::plural(n)));

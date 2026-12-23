@@ -494,6 +494,11 @@ fn invite_pick_key() -> egui::Id {
     egui::Id::unique("project-choice-invite")
 }
 
+/// « Inviter » opens on the choice of a project again.
+pub(in crate::app) fn forget_invited_project(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<String>(invite_pick_key()));
+}
+
 impl NotesApp {
     /// What each project's card shows, most recent activity first.
     fn project_choice_cards(&self, me: &str, now: u64) -> Vec<ProjectCard> {
@@ -581,12 +586,11 @@ impl NotesApp {
                         "Invite someone to work with you"
                     ),
                 );
-                let open = crate::app::invite_ui::popup(&r)
-                    .show(|ui| self.choice_invite_menu(ui, actions))
-                    .is_some();
-                if !open {
-                    ui.ctx().data_mut(|d| d.remove::<String>(invite_pick_key()));
+                // The space's own menu opens the same one: only a click here starts it over.
+                if r.clicked() {
+                    forget_invited_project(ui.ctx());
                 }
+                crate::app::invite_ui::popup(&r).show(|ui| self.choice_invite_menu(ui, actions));
                 ui.add_space(8.0);
                 let mut who: Vec<kit::Member> = people
                     .iter()
@@ -650,7 +654,7 @@ impl NotesApp {
 
     /// « Inviter »: in a team space, its own menu; elsewhere a project's, chosen first,
     /// since only shared projects leave this computer.
-    fn choice_invite_menu(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    pub(in crate::app) fn choice_invite_menu(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if crate::space::current().server().is_some() {
             self.invite_menu(ui, "", actions);
             return;

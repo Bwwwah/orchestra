@@ -6,6 +6,7 @@
 use super::*;
 use crate::app::nav_column::NavTeam;
 use crate::app::parts::kit;
+use crate::app::parts::kit::menu::{self, Item, Menu};
 use crate::app::style::{palette, typo};
 use crate::skills::overlap::Active;
 use std::collections::HashMap;
@@ -19,7 +20,6 @@ const CARD_MIN_W: f32 = 380.0;
 /// Under this width, « Ajouter un skill » goes under the title.
 const HEAD_ONE_ROW_W: f32 = 560.0;
 const PROJECT_H: f32 = 40.0;
-const MENU_W: f32 = 290.0;
 
 /// What a skill of Orchestra adds to its card.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -391,45 +391,50 @@ fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
 
 /// The menu « ⋯ » of a skill; `project`: one is shown, where it can be switched on alone.
 fn menu(btn: &egui::Response, c: &Card, project: bool) -> Option<Asked> {
-    use crate::app::conversation::menu_row;
+    menu::show(btn, |m| menu_rows(m, c, project)).and_then(|r| r.inner)
+}
+
+fn menu_rows(m: &mut Menu, c: &Card, project: bool) -> Option<Asked> {
     let mut asked = None;
-    egui::Popup::menu(btn).show(|ui| {
-        ui.set_width(MENU_W);
-        let t = tone(ui.visuals().dark_mode);
-        let mut line = |ui: &mut egui::Ui, text: &str, on: bool, then: Asked| {
-            if menu_row(ui, text, "", text, on, MENU_W, &t).clicked() {
-                asked = Some(then);
-                ui.close();
-            }
-        };
-        let dir = || c.dir.clone();
-        let see = crate::tr!("Voir ce qu'il fait", "See what it does");
-        line(ui, see, false, Asked::Detail(dir()));
-        let Some(o) = c.ours else { return };
-        if o.new_version {
-            let update = crate::tr!("Mettre à jour…", "Update…");
-            line(ui, update, false, Asked::Update(dir()));
+    let dir = || c.dir.clone();
+    let see = Item::new(crate::tr!("Voir ce qu'il fait", "See what it does"));
+    if m.item(see.icon(icons::Icon::Page)) {
+        asked = Some(Asked::Detail(dir()));
+    }
+    let Some(o) = c.ours else { return asked };
+    let update = Item::new(crate::tr!("Mettre à jour…", "Update…")).icon(icons::Icon::Download);
+    if o.new_version && m.item(update) {
+        asked = Some(Asked::Update(dir()));
+    }
+    m.separator();
+    // Switched, the skill may change place on the screen, or ask to confirm: the menu closes.
+    let mut switch = |label: &str, on: bool, then: fn(PathBuf, bool) -> Asked| {
+        let mut now = on;
+        if m.check(Item::new(label), &mut now) {
+            asked = Some(then(dir(), now));
+            m.close();
         }
-        ui.separator();
-        // On for all projects, it is read here whatever this project says.
-        if project && !o.global {
-            let here = crate::tr!("Actif dans ce projet", "Active in this project");
-            line(ui, here, o.here, Asked::Here(dir(), !o.here));
-        }
-        let all = crate::tr!("Actif pour tous les projets", "Active for all projects");
-        line(ui, all, o.global, Asked::Everywhere(dir(), !o.global));
-        if o.autonomous || !o.danger {
-            let alone = crate::tr!(
-                "Utilisable en session autonome",
-                "Usable in autonomous sessions"
-            );
-            let then = Asked::Autonomous(dir(), !o.autonomous);
-            line(ui, alone, o.autonomous, then);
-        }
-        ui.separator();
-        let remove = crate::tr!("Retirer d'Orchestra…", "Remove from Orchestra…");
-        line(ui, remove, false, Asked::Remove(dir()));
-    });
+    };
+    // On for all projects, it is read here whatever this project says.
+    if project && !o.global {
+        let here = crate::tr!("Actif dans ce projet", "Active in this project");
+        switch(here, o.here, Asked::Here);
+    }
+    let all = crate::tr!("Actif pour tous les projets", "Active for all projects");
+    switch(all, o.global, Asked::Everywhere);
+    if o.autonomous || !o.danger {
+        let alone = crate::tr!(
+            "Utilisable en session autonome",
+            "Usable in autonomous sessions"
+        );
+        switch(alone, o.autonomous, Asked::Autonomous);
+    }
+    m.separator();
+    // Its window asks to confirm.
+    let remove = Item::new(crate::tr!("Retirer d'Orchestra…", "Remove from Orchestra…"));
+    if m.item(remove.icon(icons::Icon::Trash).danger()) {
+        asked = Some(Asked::Remove(dir()));
+    }
     asked
 }
 

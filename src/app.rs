@@ -2045,18 +2045,7 @@ impl NotesApp {
 
     /// The pages that page `id` can be moved under (id, title): not itself, nor one of its own.
     fn move_choices(&self, id: &str) -> Vec<(String, String)> {
-        let banned: HashSet<String> = self
-            .ws
-            .descendants(id)
-            .into_iter()
-            .chain(std::iter::once(id.to_string()))
-            .collect();
-        self.ws
-            .pages
-            .iter()
-            .filter(|p| !p.trashed && !banned.contains(&p.id) && p.database.is_none())
-            .map(|p| (p.id.clone(), title_with_icon(p)))
-            .collect()
+        page_menu::move_choices(&self.ws, id)
     }
 
     /// The recurring lessons of `project` (`Workspace::recurring_lessons`), read again only
@@ -3444,6 +3433,7 @@ mod my_tasks;
 mod nav_column;
 mod notices;
 mod orch_ui;
+mod page_menu;
 mod page_versions;
 mod parts;
 mod palette;

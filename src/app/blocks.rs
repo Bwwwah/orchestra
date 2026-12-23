@@ -1,6 +1,8 @@
 //! The block editor: draws the blocks of a page, one row each, and does what they ask.
 
 use super::faces::{self, Faces};
+use super::icons::Icon;
+use super::parts::kit::menu::{self, Item, Menu};
 use super::*;
 use egui::text_edit::TextEditOutput;
 
@@ -272,7 +274,20 @@ impl Editor<'_, '_> {
         if handle.drag_stopped() {
             self.drag_stopped = true;
         }
-        egui::Popup::menu(handle).show(|ui| self.handle_menu(ui, b, i));
+        if chrome::new_ui(ui.ctx()) {
+            menu::show(handle, |m| match block_rows(m, b) {
+                Some(BlockAsk::Comment) => comments_ui::start(ui.ctx(), &self.page_id, &b.id),
+                Some(BlockAsk::Duplicate) => {
+                    let mut c = b.clone();
+                    c.id = new_id();
+                    self.insert = Some((i + 1, c));
+                }
+                Some(BlockAsk::Remove) => self.remove = Some(i),
+                None => {}
+            });
+        } else {
+            egui::Popup::menu(handle).show(|ui| self.handle_menu(ui, b, i));
+        }
     }
 
     /// Adds a block under block `i`, the caret at `caret` in it.
@@ -281,7 +296,7 @@ impl Editor<'_, '_> {
         self.insert = Some((i + 1, b));
     }
 
-    /// The menu of a block's handle.
+    /// The menu of a block's handle, in the old interface.
     fn handle_menu(&mut self, ui: &mut egui::Ui, b: &mut Block, i: usize) {
         ui.set_min_width(200.0);
         // A live block's content is Orchestra's: it doesn't turn into a text line.
@@ -751,6 +766,71 @@ fn menu_title(ui: &mut egui::Ui, text: &str, t: &Tone) {
     ui.label(RichText::new(text).small().color(t.secondary));
 }
 
+/// What a row of a block's menu asks of the page; the others change the block itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BlockAsk {
+    Comment,
+    Duplicate,
+    Remove,
+}
+
+/// Whether the text of a block of this kind can be highlighted.
+fn has_text(kind: BlockKind) -> bool {
+    !matches!(
+        kind,
+        BlockKind::Table
+            | BlockKind::Database
+            | BlockKind::Divider
+            | BlockKind::PageLink
+            | BlockKind::Live
+    )
+}
+
+/// The rows of a block's menu in the new interface. A live block shows Orchestra's content: it
+/// doesn't turn into a text line, and a copy would show it twice.
+fn block_rows(m: &mut Menu, b: &mut Block) -> Option<BlockAsk> {
+    let mut ask = None;
+    let live = b.kind == BlockKind::Live;
+    if !live {
+        let row = Item::new(crate::tr!("Transformer en", "Turn into"));
+        m.sub(row.icon(Icon::TextT).value(b.kind.label()), |m| {
+            for k in BlockKind::ALL {
+                if k != BlockKind::PageLink && m.choice(Item::new(k.label()), b.kind == k) {
+                    b.kind = k;
+                }
+            }
+        });
+    }
+    if m.item(Item::new(crate::tr!("Commenter", "Comment")).icon(Icon::Compose)) {
+        ask = Some(BlockAsk::Comment);
+    }
+    if has_text(b.kind) {
+        let none = crate::tr!("Aucune couleur", "No color");
+        let row = Item::new(crate::tr!("Surligner", "Highlight")).icon(Icon::Callout);
+        m.sub(row.value(b.highlight.map_or("", HighlightColor::label)), |m| {
+            for color in HighlightColor::ALL {
+                let row = Item::new(color.label()).dot(highlight_fill(color, true));
+                if m.choice(row, b.highlight == Some(color)) {
+                    b.highlight = Some(color);
+                }
+            }
+            m.separator();
+            if m.choice(Item::new(none), b.highlight.is_none()) {
+                b.highlight = None;
+            }
+        });
+    }
+    if !live && m.item(Item::new(crate::tr!("Dupliquer", "Duplicate")).icon(Icon::Plus)) {
+        ask = Some(BlockAsk::Duplicate);
+    }
+    m.separator();
+    let remove = Item::new(crate::tr!("Supprimer", "Delete")).icon(Icon::Trash);
+    if m.item(remove.danger()) {
+        ask = Some(BlockAsk::Remove);
+    }
+    ask
+}
+
 /// The highlight colours in the menu of a block's handle.
 fn highlight_menu(ui: &mut egui::Ui, b: &mut Block, t: &Tone) {
     menu_title(ui, crate::tr!("Surlignage", "Highlight"), t);
@@ -1108,5 +1188,51 @@ fn scroll_near_edges(ui: &egui::Ui, p: egui::Pos2) {
         ui.scroll_with_delta(egui::vec2(0.0, 10.0));
     } else if p.y > clip.bottom() - 40.0 {
         ui.scroll_with_delta(egui::vec2(0.0, -10.0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::menu::testing::{click, opened};
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    fn rows(m: &mut Menu, (b, asked): &mut (Block, Option<BlockAsk>)) {
+        if let Some(ask) = block_rows(m, b) {
+            *asked = Some(ask);
+        }
+    }
+
+    #[test]
+    fn a_block_changes_from_its_menu() {
+        let b = Block::new(BlockKind::Paragraph, "Bonjour");
+        let mut h = opened((b, None), rows);
+        click(&mut h, &format!("Transformer en : {}", BlockKind::Paragraph.label()));
+        click(&mut h, BlockKind::Quote.label());
+        assert_eq!(h.state().1.0.kind, BlockKind::Quote);
+        for (row, ask) in [
+            ("Commenter", BlockAsk::Comment),
+            ("Dupliquer", BlockAsk::Duplicate),
+            ("Supprimer", BlockAsk::Remove),
+        ] {
+            click(&mut h, "Plus");
+            click(&mut h, row);
+            assert_eq!(h.state().1.1, Some(ask));
+        }
+        click(&mut h, "Plus");
+        click(&mut h, "Surligner");
+        let color = HighlightColor::ALL[0];
+        click(&mut h, color.label());
+        assert_eq!(h.state().1.0.highlight, Some(color));
+    }
+
+    /// Its content is Orchestra's: it is only commented or taken off the page.
+    #[test]
+    fn a_live_block_is_not_turned_into_text_nor_copied() {
+        let h = opened((Block::new(BlockKind::Live, ""), None), rows);
+        assert!(h.query_by_label("Dupliquer").is_none());
+        assert!(h.query_by_label("Surligner").is_none());
+        h.get_by_label("Commenter");
+        h.get_by_label("Supprimer");
     }
 }

@@ -2,6 +2,7 @@
 //! headers, thin grid lines, coloured tags and a "+ Nouveau" row.
 
 use super::faces::{self, Faces};
+use super::parts::kit::menu::{self, Item, Menu};
 use super::*;
 
 /// Tag colours for select options, cycling default/brown/orange/yellow/green/
@@ -59,6 +60,149 @@ fn kind_glyph(k: ColumnKind) -> &'static str {
         ColumnKind::Checkbox => "☑",
         ColumnKind::Date => "◷",
     }
+}
+
+/// Adds the property being typed, `new_col`, whose name is then cleared.
+fn add_column(db: &mut Database, new_col: &mut (String, ColumnKind)) {
+    let name = if new_col.0.trim().is_empty() {
+        crate::tr!("Propriété", "Property").to_string()
+    } else {
+        new_col.0.trim().to_string()
+    };
+    let options = if new_col.1 == ColumnKind::Select {
+        vec!["Option 1".into(), crate::tr!("Option 2", "Option 2").into()]
+    } else {
+        vec![]
+    };
+    db.columns.push(Column {
+        id: new_id(),
+        name,
+        kind: new_col.1,
+        options,
+    });
+    new_col.0.clear();
+}
+
+/// « a, b » → the options of a property.
+fn split_options(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// « Type »: the kinds of property, `kind` ticked.
+fn kind_rows(m: &mut Menu, kind: &mut ColumnKind) {
+    let row = Item::new(crate::tr!("Type", "Type"));
+    m.sub(row.value(kind.label()), |m| {
+        for k in ColumnKind::ALL {
+            if m.choice(Item::new(k.label()), *kind == k) {
+                *kind = k;
+            }
+        }
+    });
+}
+
+/// « + Propriété » in the new interface: a click on a type adds the property typed.
+fn new_column_rows(m: &mut Menu, db: &mut Database, new_col: &mut (String, ColumnKind)) {
+    m.text(&mut new_col.0, crate::tr!("Nom de la propriété", "Property name"));
+    m.separator();
+    for k in ColumnKind::ALL {
+        if m.item(Item::new(k.label())) {
+            new_col.1 = k;
+            add_column(db, new_col);
+        }
+    }
+}
+
+/// « Trier » in the new interface.
+fn sort_rows(m: &mut Menu, db: &mut Database) {
+    let none = Item::new(crate::tr!("Aucun tri", "No sorting"));
+    if m.choice(none, db.sort.is_none()) {
+        db.sort = None;
+    }
+    m.separator();
+    for c in &db.columns {
+        for (arrow, up) in [("↑", true), ("↓", false)] {
+            let label = format!("{arrow}  {}", c.name);
+            let on = db.sort.as_ref().is_some_and(|(id, asc)| *id == c.id && *asc == up);
+            if m.choice(Item::new(&label), on) {
+                db.sort = Some((c.id.clone(), up));
+            }
+        }
+    }
+}
+
+/// The options of a cell in the new interface, each with its tag's colour.
+fn option_rows(m: &mut Menu, options: &[String], value: &mut String) {
+    m.note(crate::tr!("Choisissez une option", "Choose an option"));
+    for (i, o) in options.iter().enumerate() {
+        // The tag's own colour, twice as bright: its fill is lost on the menu's.
+        let [r, g, b, _] = tag_colors(i, true).0.to_array();
+        let [r, g, b] = [r, g, b].map(|c| c.saturating_mul(2));
+        let row = Item::new(o).dot(Color32::from_rgb(r, g, b));
+        if m.choice(row, value == o) {
+            *value = o.clone();
+        }
+    }
+    m.separator();
+    if !value.is_empty() && m.item(Item::new(crate::tr!("Effacer", "Clear"))) {
+        value.clear();
+    }
+}
+
+/// A property's menu in the new interface: its name, its type, its options. True when it is to
+/// be removed (`removable`: every one but the title).
+fn column_rows(m: &mut Menu, c: &mut Column, removable: bool) -> bool {
+    m.text(&mut c.name, crate::tr!("Nom de la propriété", "Property name"));
+    kind_rows(m, &mut c.kind);
+    if c.kind == ColumnKind::Select {
+        m.note(crate::tr!(
+            "Options (séparées par des virgules)",
+            "Options (comma separated)"
+        ));
+        let mut opts = c.options.join(", ");
+        if m.text(&mut opts, crate::tr!("Options", "Options")) {
+            c.options = split_options(&opts);
+        }
+    }
+    m.separator();
+    let label = crate::tr!("Retirer la propriété", "Remove the property");
+    removable
+        && m.confirm(
+            Item::new(label).icon(icons::Icon::Trash).danger(),
+            crate::tr!(
+                "Retirer cette propriété et ce qu'elle contient sur chaque ligne ?",
+                "Remove this property and what it holds on every row?"
+            ),
+            crate::tr!("Retirer", "Remove"),
+        )
+}
+
+/// What a row's menu asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowAsk {
+    Debate,
+    Open,
+    Remove,
+}
+
+/// The menu of a row in the new interface; `ideas`: it can be debated.
+fn row_rows(m: &mut Menu, ideas: bool) -> Option<RowAsk> {
+    let mut ask = None;
+    let open = Item::new(crate::tr!("Ouvrir comme page", "Open as page"));
+    if m.item(open.icon(icons::Icon::Page)) {
+        ask = Some(RowAsk::Open);
+    }
+    if ideas && m.item(Item::new(debate_label()).icon(icons::Icon::People)) {
+        ask = Some(RowAsk::Debate);
+    }
+    m.separator();
+    let remove = Item::new(crate::tr!("Retirer la ligne", "Remove the row"));
+    if m.item(remove.icon(icons::Icon::Trash).danger()) {
+        ask = Some(RowAsk::Remove);
+    }
+    ask
 }
 
 /// A flat text button in secondary grey with a hover tint, like the database toolbar's.
@@ -132,7 +276,12 @@ pub(super) fn database_view(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let add = flat_button(ui, crate::tr!("+ Propriété", "+ Property"), &t);
-            egui::Popup::menu(&add).show(|ui| {
+            if kit {
+                menu::show(&add, |m| new_column_rows(m, db, new_col));
+            }
+            // The old interface's.
+            let old = (!kit).then(|| egui::Popup::menu(&add));
+            old.and_then(|popup| popup.show(|ui| {
                 ui.set_min_width(220.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut new_col.0)
@@ -146,26 +295,10 @@ pub(super) fn database_view(
                     );
                 }
                 if ui.button(crate::tr!("Ajouter", "Add")).clicked() {
-                    let name = if new_col.0.trim().is_empty() {
-                        crate::tr!("Propriété", "Property").to_string()
-                    } else {
-                        new_col.0.trim().to_string()
-                    };
-                    let options = if new_col.1 == ColumnKind::Select {
-                        vec!["Option 1".into(), crate::tr!("Option 2", "Option 2").into()]
-                    } else {
-                        vec![]
-                    };
-                    db.columns.push(Column {
-                        id: new_id(),
-                        name,
-                        kind: new_col.1,
-                        options,
-                    });
-                    new_col.0.clear();
+                    add_column(db, new_col);
                     ui.close();
                 }
-            });
+            }));
             let sort_label = match &db.sort {
                 Some((c, asc)) => format!(
                     "{} {}",
@@ -179,7 +312,11 @@ pub(super) fn database_view(
                 None => crate::tr!("Trier", "Sort").into(),
             };
             let sort_btn = flat_button(ui, sort_label, &t);
-            egui::Popup::menu(&sort_btn).show(|ui| {
+            if kit {
+                menu::show(&sort_btn, |m| sort_rows(m, db));
+            }
+            let old = (!kit).then(|| egui::Popup::menu(&sort_btn));
+            old.and_then(|popup| popup.show(|ui| {
                 ui.set_min_width(200.0);
                 if ui.button(crate::tr!("Aucun tri", "No sorting")).clicked() {
                     db.sort = None;
@@ -195,7 +332,7 @@ pub(super) fn database_view(
                         ui.close();
                     }
                 }
-            });
+            }));
             ui.add(
                 egui::TextEdit::singleline(&mut db.filter)
                     .hint_text(RichText::new(crate::tr!("Filtrer…", "Filter…")).color(t.tertiary))
@@ -249,6 +386,10 @@ fn cell_editor(ui: &mut egui::Ui, col: &Column, value: &mut String, width: f32) 
                 let idx = col.options.iter().position(|o| o == value).unwrap_or(0);
                 tag(ui, value, idx)
             };
+            if chrome::new_ui(ui.ctx()) {
+                menu::show(&resp, |m| option_rows(m, &col.options, value));
+                return;
+            }
             egui::Popup::menu(&resp).show(|ui| {
                 ui.set_min_width(180.0);
                 ui.label(
@@ -300,6 +441,7 @@ fn table_view(
     actions: &mut Vec<Action>,
 ) {
     let t = tone(ui.visuals().dark_mode);
+    let kit = chrome::new_ui(ui.ctx());
     let faces = Faces::of(ui.ctx());
     let mut remove_col: Option<usize> = None;
     let mut remove_row: Option<String> = None;
@@ -342,6 +484,13 @@ fn table_view(
                         faces.text(14.0),
                         t.secondary,
                     );
+                    if kit {
+                        let gone = menu::show(&resp, |m| column_rows(m, c, ci > 0));
+                        if gone.is_some_and(|r| r.inner) {
+                            remove_col = Some(ci);
+                        }
+                        continue;
+                    }
                     egui::Popup::menu(&resp).show(|ui| {
                         ui.set_min_width(220.0);
                         ui.text_edit_singleline(&mut c.name);
@@ -368,11 +517,7 @@ fn table_view(
                             );
                             let mut opts = c.options.join(", ");
                             if ui.text_edit_singleline(&mut opts).changed() {
-                                c.options = opts
-                                    .split(',')
-                                    .map(|s| s.trim().to_string())
-                                    .filter(|s| !s.is_empty())
-                                    .collect();
+                                c.options = split_options(&opts);
                             }
                         }
                         if ci > 0
@@ -464,9 +609,24 @@ fn table_view(
                 });
                 let rr = row.response.rect;
                 ui.painter().hline(rr.x_range(), rr.top(), stroke);
-                row.response
-                    .interact(egui::Sense::click())
-                    .context_menu(|ui| {
+                let line = row.response.interact(egui::Sense::click());
+                if kit {
+                    let popup = egui::Popup::context_menu(&line);
+                    match menu::show_in(popup, |m| row_rows(m, ideas)).and_then(|r| r.inner) {
+                        Some(RowAsk::Debate) => {
+                            actions.push(Action::DebateIdea(page_id.into(), row_id));
+                        }
+                        Some(RowAsk::Open) => actions.push(Action::OpenRow {
+                            page: page_id.to_string(),
+                            block: block_id.map(str::to_string),
+                            row: row_id,
+                        }),
+                        Some(RowAsk::Remove) => remove_row = Some(row_id),
+                        None => {}
+                    }
+                    continue;
+                }
+                line.context_menu(|ui| {
                         if ideas && ui.button(debate_label()).clicked() {
                             actions.push(Action::DebateIdea(page_id.into(), row_id.clone()));
                             ui.close();
@@ -621,6 +781,52 @@ mod tests {
             })
             .collect();
         db
+    }
+
+    /// A property changes its type from its menu, and only goes once confirmed; the title's
+    /// never does.
+    #[test]
+    fn a_property_changes_from_its_menu() {
+        use egui_kittest::kittest::Queryable;
+        use menu::testing::{click, opened};
+        let col = || base(&[("Statut", ColumnKind::Select)]).columns.remove(0);
+        let mut h = opened((col(), false), |m, (c, gone)| *gone |= column_rows(m, c, true));
+        click(&mut h, "Retirer la propriété");
+        assert!(!h.state().1.1, "confirmed first");
+        click(&mut h, "Retirer");
+        assert!(h.state().1.1);
+        click(&mut h, "Plus");
+        click(&mut h, &format!("Type : {}", ColumnKind::Select.label()));
+        click(&mut h, ColumnKind::Text.label());
+        assert_eq!(h.state().1.0.kind, ColumnKind::Text);
+
+        let h = opened(col(), |m, c| {
+            column_rows(m, c, false);
+        });
+        assert!(h.query_by_label("Retirer la propriété").is_none());
+    }
+
+    #[test]
+    fn a_new_property_a_sort_and_an_option_come_from_their_menus() {
+        use menu::testing::{click, opened};
+        let state = (base(&[("Nom", ColumnKind::Text)]), ("Date".to_string(), ColumnKind::Text));
+        let mut h = opened(state, |m, (db, new_col)| new_column_rows(m, db, new_col));
+        click(&mut h, ColumnKind::Select.label());
+        let (db, new_col) = &h.state().1;
+        assert_eq!((db.columns[1].name.as_str(), db.columns[1].kind), ("Date", ColumnKind::Select));
+        assert!(new_col.0.is_empty(), "ready for another one");
+
+        let mut h = opened(base(&[("Nom", ColumnKind::Text)]), sort_rows);
+        click(&mut h, "↓  Nom");
+        let db = &h.state().1;
+        assert_eq!(db.sort, Some((db.columns[0].id.clone(), false)));
+
+        let mut h = opened(String::new(), |m, value| option_rows(m, &["A".into(), "B".into()], value));
+        click(&mut h, "B");
+        assert_eq!(h.state().1, "B");
+        click(&mut h, "Plus");
+        click(&mut h, "Effacer");
+        assert_eq!(h.state().1, "");
     }
 
     #[test]

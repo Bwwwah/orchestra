@@ -5,6 +5,7 @@
 //! narrow window (`nav_column::asks_to_fold`).
 
 use super::icons::{self, Icon};
+use super::page_menu::{self, PageAsk, PageFacts};
 use super::style::{palette, typo};
 use super::*;
 
@@ -153,8 +154,8 @@ pub(super) enum Pick {
     Toggle(String),
     NewPage(Option<String>),
     NewDatabase(Option<String>),
-    Duplicate(String),
-    Trash(String),
+    /// What the menu of a page asked for.
+    Menu(String, PageAsk),
     ShowTrash,
 }
 
@@ -311,6 +312,23 @@ fn row(
     }
 }
 
+/// The menu of page `id`, with a right click on its `row`.
+fn page_menu(row: &egui::Response, t: &TreeIn, id: &str, pick: &mut Option<Pick>) {
+    let asked = parts::kit::menu::show_in(egui::Popup::context_menu(row), |m| {
+        let page = t.ws.page(id)?;
+        let f = PageFacts {
+            page,
+            locked: t.ws.is_locked(id),
+            readme: repo_readme(t.ws, id),
+            move_to: &page_menu::move_choices(t.ws, id),
+        };
+        page_menu::rows(m, &f)
+    });
+    if let Some(ask) = asked.and_then(|r| r.inner) {
+        *pick = Some(Pick::Menu(id.to_string(), ask));
+    }
+}
+
 /// A page of the space and, when open, its sub-pages.
 fn page_rows(ui: &mut egui::Ui, t: &TreeIn, id: &str, depth: usize, pick: &mut Option<Pick>) {
     let Some(p) = t.ws.page(id) else {
@@ -336,37 +354,7 @@ fn page_rows(ui: &mut egui::Ui, t: &TreeIn, id: &str, depth: usize, pick: &mut O
     } else if out.row.clicked() {
         *pick = Some(Pick::Open(id.to_string()));
     }
-    let locked = t.ws.is_locked(id);
-    out.row.context_menu(|ui| {
-        if locked {
-            ui.label(crate::tr!("Page en lecture seule", "Read-only page"));
-            return;
-        }
-        let items: [(&str, Pick); 4] = [
-            (
-                crate::tr!("Ajouter une sous-page", "Add a subpage"),
-                Pick::NewPage(Some(id.to_string())),
-            ),
-            (
-                crate::tr!("Ajouter une base de données", "Add a database"),
-                Pick::NewDatabase(Some(id.to_string())),
-            ),
-            (
-                crate::tr!("Dupliquer", "Duplicate"),
-                Pick::Duplicate(id.to_string()),
-            ),
-            (
-                crate::tr!("Mettre à la corbeille", "Move to trash"),
-                Pick::Trash(id.to_string()),
-            ),
-        ];
-        for (label, p) in items {
-            if ui.button(label).clicked() {
-                *pick = Some(p);
-                ui.close();
-            }
-        }
-    });
+    page_menu(&out.row, t, id, pick);
     if open {
         for k in &kids {
             page_rows(ui, t, k, depth + 1, pick);
@@ -417,6 +405,7 @@ pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option
                         None,
                         None,
                     );
+                    page_menu(&r.row, t, &id, &mut pick);
                     if r.row.clicked() {
                         pick = Some(Pick::Open(id));
                     }
@@ -454,6 +443,7 @@ pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option
                     None,
                     None,
                 );
+                page_menu(&r.row, t, id, &mut pick);
                 if r.row.clicked() {
                     pick = Some(Pick::Open(id.clone()));
                 }
@@ -470,6 +460,7 @@ pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option
                     None,
                     None,
                 );
+                page_menu(&r.row, t, id, &mut pick);
                 if r.row.clicked() {
                     pick = Some(Pick::Open(id.clone()));
                 }
@@ -697,8 +688,7 @@ impl NotesApp {
             Some(Pick::Toggle(id)) => actions.push(Action::ToggleExpand(id)),
             Some(Pick::NewPage(at)) => actions.push(Action::NewPage(at)),
             Some(Pick::NewDatabase(at)) => actions.push(Action::NewDatabase(at)),
-            Some(Pick::Duplicate(id)) => actions.push(Action::Duplicate(id)),
-            Some(Pick::Trash(id)) => actions.push(Action::Trash(id)),
+            Some(Pick::Menu(id, ask)) => self.page_asked(&id, ask, actions),
             Some(Pick::ShowTrash) => self.view = View::Trash,
             None => {}
         }

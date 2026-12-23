@@ -1784,9 +1784,12 @@ fn switch_menu(
 ) -> Option<(Option<String>, bool)> {
     use super::conversation::menu_row;
     let mut chosen = None;
-    egui::Popup::menu(btn)
-        .id(btn.id.with("skill-switch"))
-        .show(|ui| {
+    let popup = egui::Popup::menu(btn).id(btn.id.with("skill-switch"));
+    if super::chrome::new_ui(&btn.ctx) {
+        return super::parts::kit::menu::show_in(popup, |m| switch_rows(m, spots, projects))
+            .and_then(|r| r.inner);
+    }
+    popup.show(|ui| {
             const W: f32 = 300.0;
             ui.set_width(W);
             // Each row says what a click does: a row already ticked switches off.
@@ -1830,6 +1833,40 @@ fn switch_menu(
                     }
                 });
         });
+    chosen
+}
+
+/// The same menu's rows in the new interface: a box per place, ticked where the skill is on.
+fn switch_rows(
+    m: &mut super::parts::kit::menu::Menu,
+    spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
+    projects: &[(String, String, &Spots)],
+) -> Option<(Option<String>, bool)> {
+    use super::parts::kit::menu::Item;
+    let mut chosen = None;
+    let mut on = any_on(spots);
+    let all = crate::tr!("Tous les projets", "All projects");
+    if m.check(Item::new(all).help(&switch_menu_label(None, on)), &mut on) {
+        chosen = Some((None, on));
+        m.close();
+    }
+    m.separator();
+    m.note(if projects.is_empty() {
+        crate::tr!(
+            "Aucun projet n'a de dossier sur cet ordinateur.",
+            "No project has a folder on this computer."
+        )
+    } else {
+        crate::tr!("Un seul projet", "One project only")
+    });
+    for (id, title, s) in projects {
+        let mut on = any_on(s);
+        let help = switch_menu_label(Some(title), on);
+        if m.check(Item::new(title).help(&help), &mut on) {
+            chosen = Some((Some(id.clone()), on));
+            m.close();
+        }
+    }
     chosen
 }
 

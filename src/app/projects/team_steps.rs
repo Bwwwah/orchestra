@@ -117,6 +117,9 @@ enum Asked {
     Add,
 }
 
+/// Draws a step's menu in a popup: the step, and its open neighbours in its card.
+type StepMenu<'a> = dyn FnMut(egui::Popup<'_>, &Step, &[String]) + 'a;
+
 /// The tab of the project of `cx`.
 pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
     let page_id = cx.page_id;
@@ -139,7 +142,17 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
     }
     let ro = cx.pr.read_only;
     let merges = cx.pr.role_of(&cx.team.me).may_merge();
-    let asked = team_cards(ui, page_id, &cx.pr.steps, &cards(&cx.teams), |s| s.team_id.as_deref(), ro, merges);
+    let mut picked = tasks::Picked::default();
+    let asked = {
+        let cx = &*cx;
+        let mut menu = |popup: egui::Popup<'_>, s: &Step, ids: &[String]| {
+            tasks::step_menu(popup, cx, s, ids, &mut picked);
+        };
+        let teams = cards(&cx.teams);
+        team_cards(ui, page_id, &cx.pr.steps, &teams, |s| s.team_id.as_deref(), ro, merges, &mut menu)
+    };
+    let asked = asked.or(picked.open.take().map(Asked::Open));
+    tasks::apply_picked(cx, picked);
     // The field of a new step, open with « + Ajouter des étapes » or from elsewhere
     // (`open_new_step`), brought into view then.
     if ui
@@ -196,7 +209,9 @@ fn cards(teams: &[crate::model::Team]) -> Vec<NavTeam> {
 
 /// The cards of `steps`, two by two on a wide page, and « + Ajouter des étapes » under
 /// them (not on a read-only project); returns what a click asked. `merges`: the person may
-/// finish the steps of the « Fusion » card, whose boxes are locked otherwise.
+/// finish the steps of the « Fusion » card, whose boxes are locked otherwise. `menu`: the
+/// menu of a step, on every card of a project that isn't read-only.
+#[allow(clippy::too_many_arguments)]
 fn team_cards(
     ui: &mut egui::Ui,
     page_id: &str,
@@ -205,6 +220,7 @@ fn team_cards(
     team_of: impl Fn(&Step) -> Option<&str>,
     ro: bool,
     merges: bool,
+    menu: &mut StepMenu<'_>,
 ) -> Option<Asked> {
     let locked = |g: &Group| !merges && g.id.as_deref() == Some(crate::teams::MERGE);
     let groups = groups(steps, teams, team_of);
@@ -225,7 +241,8 @@ fn team_cards(
                 for g in pair {
                     ui.vertical(|ui| {
                         ui.set_width(cw);
-                        asked = asked.take().or(team_card(ui, page_id, g, ro || locked(g)));
+                        let card = team_card(ui, page_id, g, ro || locked(g), (!ro).then_some(&mut *menu));
+                        asked = asked.take().or(card);
                     });
                 }
             });
@@ -233,7 +250,8 @@ fn team_cards(
         }
     } else {
         for g in &groups {
-            asked = asked.take().or(team_card(ui, page_id, g, ro || locked(g)));
+            let card = team_card(ui, page_id, g, ro || locked(g), (!ro).then_some(&mut *menu));
+            asked = asked.take().or(card);
             ui.add_space(GAP);
         }
     }
@@ -243,8 +261,20 @@ fn team_cards(
     asked
 }
 
-/// One team's card.
-fn team_card(ui: &mut egui::Ui, page_id: &str, g: &Group, ro: bool) -> Option<Asked> {
+/// One team's card; `ro`: its boxes are locked. `menu`: its steps have one.
+fn team_card(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    g: &Group,
+    ro: bool,
+    mut menu: Option<&mut StepMenu<'_>>,
+) -> Option<Asked> {
+    let open: Vec<String> = g
+        .steps
+        .iter()
+        .filter(|s| s.status != StepStatus::Done)
+        .map(|s| s.id.clone())
+        .collect();
     let fold_key = egui::Id::unique(("team-steps-done", page_id, g.id.as_deref().unwrap_or("")));
     let mut unfolded: bool = ui.ctx().data(|d| d.get_temp(fold_key)).unwrap_or(false);
     let mut asked = None;
@@ -276,7 +306,7 @@ fn team_card(ui: &mut egui::Ui, page_id: &str, g: &Group, ro: bool) -> Option<As
             if folded && s.status == StepStatus::Done {
                 break;
             }
-            if let Some(a) = step_row(ui, s, ro) {
+            if let Some(a) = step_row(ui, s, ro, &open, menu.as_deref_mut()) {
                 asked = Some(a);
             }
         }
@@ -316,10 +346,21 @@ fn team_card(ui: &mut egui::Ui, page_id: &str, g: &Group, ro: bool) -> Option<As
 }
 
 /// A step: its box, a violet dot when it is in progress, its title on one line (all of it
-/// on hover). Finished, it is grey and its box ticked.
-fn step_row(ui: &mut egui::Ui, s: &Step, ro: bool) -> Option<Asked> {
+/// on hover). Finished, it is grey and its box ticked. Its `menu` opens from the « … » at the
+/// row's end, seen under the pointer, or with a right click on the title; `ids`: its card's
+/// open steps.
+fn step_row(
+    ui: &mut egui::Ui,
+    s: &Step,
+    ro: bool,
+    ids: &[String],
+    menu: Option<&mut StepMenu<'_>>,
+) -> Option<Asked> {
     let done = s.status == StepStatus::Done;
     let mut asked = None;
+    let top = ui.cursor().min;
+    let line = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let hot = ui.rect_contains_pointer(egui::Rect::from_min_size(top, line));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         if check_box(ui, done, !ro, &s.title).clicked() {
@@ -338,22 +379,53 @@ fn step_row(ui: &mut egui::Ui, s: &Step, ro: bool) -> Option<Asked> {
         } else {
             palette::TEXT
         };
-        let title = ui
-            .add(
-                egui::Label::new(
-                    egui::RichText::new(&s.title)
-                        .font(typo::text(typo::TEXT))
-                        .color(ink),
-                )
-                .truncate()
-                .sense(egui::Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if title.clicked() {
+        let words = egui::Label::new(
+            egui::RichText::new(&s.title)
+                .font(typo::text(typo::TEXT))
+                .color(ink),
+        )
+        .truncate()
+        .sense(egui::Sense::click());
+        let title = match menu {
+            None => ui.add(words),
+            Some(menu) => {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let more = more_button(ui, hot, &s.title);
+                    menu(egui::Popup::menu(&more), s, ids);
+                    let left = egui::Layout::left_to_right(egui::Align::Center);
+                    let title = ui.with_layout(left, |ui| ui.add(words)).inner;
+                    menu(egui::Popup::context_menu(&title), s, ids);
+                    title
+                })
+                .inner
+            }
+        };
+        if title.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             asked = Some(Asked::Open(s.id.clone()));
         }
     });
     asked
+}
+
+/// The « … » of the step `title`, seen when the pointer is on its row (`hot`), with the
+/// keyboard, or while its menu is open.
+fn more_button(ui: &mut egui::Ui, hot: bool, title: &str) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let p = ui.painter();
+    if resp.hovered() || open {
+        p.rect_filled(r, 6.0, palette::RAISED);
+    }
+    if resp.has_focus() {
+        let ring = egui::Stroke::new(1.5, palette::ACCENT);
+        p.rect_stroke(r, 6.0, ring, egui::StrokeKind::Inside);
+    }
+    if hot || open || resp.has_focus() {
+        icons::paint(p, r.shrink(4.0), icons::Icon::More, palette::TEXT_SECOND);
+    }
+    let said = crate::trf!("Actions : {title}", "Actions: {title}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A box to tick, `BOX` wide: ticked, grey with a check; open, a grey outline, lighter
@@ -491,7 +563,7 @@ mod tests {
         Harness::builder().with_size([800.0, 900.0]).build_ui_state(
             move |ui, asked: &mut Option<Asked>| {
                 crate::app::setup_fonts(ui.ctx());
-                let a = team_cards(ui, "p", &steps, &default_teams(), |_| None, ro, true);
+                let a = team_cards(ui, "p", &steps, &default_teams(), |_| None, ro, true, &mut |_, _, _| {});
                 if a.is_some() {
                     *asked = a;
                 }

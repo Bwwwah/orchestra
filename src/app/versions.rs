@@ -2,6 +2,8 @@
 //! Enregistrer, Envoyer, Publier une version. Everything runs in the background with the
 //! person's own git and gh; nothing leaves without a click.
 
+use super::icons::Icon;
+use super::parts::kit::menu::{self, Item, Menu};
 use super::projects::{BLUE, GREEN, ORANGE};
 use super::*;
 use crate::git::GitState;
@@ -1955,6 +1957,25 @@ fn branch_menu(
 ) {
     let ctx = btn.ctx.clone();
     let changes = !s.changes.is_empty();
+    let switch = |v: &mut Versions, (branch, create): (String, bool)| {
+        let root = s.root.clone();
+        v.start(page_id, folder, crate::tr!("Changement de branche", "Switching branch"), &ctx, move || {
+            crate::git::switch(&root, &branch, create).map(Outcome::Done)
+        });
+    };
+    let key = egui::Id::unique(("new-branch", page_id));
+    if super::chrome::new_ui(&ctx) {
+        let mut name: String = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
+        let picked = menu::show(btn, |m| branch_rows(m, s, idle, &mut name));
+        if let Some(r) = picked {
+            ctx.data_mut(|d| d.insert_temp(key, name));
+            if let Some(pick) = r.inner {
+                ctx.data_mut(|d| d.remove::<String>(key));
+                switch(v, pick);
+            }
+        }
+        return;
+    }
     egui::Popup::menu(btn).show(|ui| {
         ui.set_min_width(240.0);
         ui.label(small(crate::tr!("Travailler sur", "Work on"), t.tertiary));
@@ -1978,7 +1999,6 @@ fn branch_menu(
             }
         }
         ui.separator();
-        let key = egui::Id::unique(("new-branch", page_id));
         let mut name: String = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
         ui.horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(crate::tr!("nouvelle-branche", "new-branch")).desired_width(150.0).font(faces::Faces::of(ui.ctx()).code(12.5)));
@@ -1994,13 +2014,51 @@ fn branch_menu(
             ui.add_space(2.0);
             ui.label(small(crate::tr!("Vos modifications non enregistrées vous suivent (git refuse s'il ne peut pas).", "Your unsaved changes come along (git refuses if it can't)."), t.tertiary));
         }
-        if let Some((b, create)) = pick {
-            let root = s.root.clone();
-            v.start(page_id, folder, crate::tr!("Changement de branche", "Switching branch"), &ctx, move || {
-                crate::git::switch(&root, &b, create).map(Outcome::Done)
-            });
+        if let Some(pick) = pick {
+            switch(v, pick);
         }
     });
+}
+
+/// The rows of the branch menu in the new interface; `name`: the new branch's, as typed.
+/// Gives the branch to work on, and whether it is to be made.
+fn branch_rows(m: &mut Menu, s: &GitState, idle: bool, name: &mut String) -> Option<(String, bool)> {
+    let mut pick = None;
+    m.note(crate::tr!("Travailler sur", "Work on"));
+    for b in &s.branches {
+        let on = *b == s.branch;
+        if m.choice(Item::new(b).enabled(on || idle), on) && !on {
+            pick = Some((b.clone(), false));
+        }
+    }
+    if !s.remote_branches.is_empty() {
+        m.separator();
+        m.note(crate::tr!("Sur GitHub seulement", "Only on GitHub"));
+        for b in &s.remote_branches {
+            let help = crate::tr!("La récupère et la suit", "Fetches and follows it");
+            if m.item(Item::new(b).icon(Icon::Download).help(help).enabled(idle)) {
+                pick = Some((b.clone(), false));
+            }
+        }
+    }
+    m.separator();
+    let new = Item::new(crate::tr!("Nouvelle branche", "New branch")).icon(Icon::Plus);
+    m.sub(new.enabled(idle), |m| {
+        let typed = name.trim().to_string();
+        let ready = idle && crate::git::valid_branch(&typed) && !s.branches.contains(&typed);
+        let hint = crate::tr!("nouvelle-branche", "new-branch");
+        if m.field(name, hint, crate::tr!("Créer", "Create"), ready) {
+            pick = Some((name.trim().to_string(), true));
+        }
+    });
+    if !s.changes.is_empty() {
+        m.separator();
+        m.note(crate::tr!(
+            "Vos modifications non enregistrées vous suivent (git refuse s'il ne peut pas).",
+            "Your unsaved changes come along (git refuses if it can't)."
+        ));
+    }
+    pick
 }
 
 /// "main ▾" as a soft pill that brightens under the pointer.
@@ -2113,6 +2171,47 @@ fn written_by(
 
 #[cfg(test)]
 mod card_tests;
+
+#[cfg(test)]
+mod branch_menu_tests {
+    use super::menu::testing::{click, opened};
+    use super::*;
+
+    type Picked = Option<(String, bool)>;
+
+    fn state(idle: bool) -> (GitState, bool, String, Picked) {
+        let s = GitState {
+            branch: "main".into(),
+            branches: vec!["main".into(), "dev".into()],
+            remote_branches: vec!["essai".into()],
+            ..Default::default()
+        };
+        (s, idle, "nouvelle".into(), None)
+    }
+
+    fn rows(m: &mut Menu, (s, idle, name, picked): &mut (GitState, bool, String, Picked)) {
+        if let Some(p) = branch_rows(m, s, *idle, name) {
+            *picked = Some(p);
+        }
+    }
+
+    #[test]
+    fn a_branch_is_chosen_or_made_from_the_menu() {
+        let chosen = |labels: &[&str], idle: bool| {
+            let mut h = opened(state(idle), rows);
+            for l in labels {
+                click(&mut h, l);
+            }
+            h.state().1.3.clone()
+        };
+        assert_eq!(chosen(&["dev"], true), Some(("dev".into(), false)));
+        assert_eq!(chosen(&["main"], true), None, "already on it");
+        assert_eq!(chosen(&["essai"], true), Some(("essai".into(), false)));
+        let new = Some(("nouvelle".into(), true));
+        assert_eq!(chosen(&["Nouvelle branche", "Créer"], true), new);
+        assert_eq!(chosen(&["dev", "essai"], false), None, "git is at work");
+    }
+}
 
 #[cfg(test)]
 mod start_tests {

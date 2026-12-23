@@ -4,6 +4,8 @@
 //! Changing space is refused while an AI works: its results (a filled page, proposed steps,
 //! a session's report…) would otherwise land in the space shown at the time they come back.
 
+mod menu;
+
 use super::icons::Icon;
 use super::settings::{Look, MENU_INDENT, MENU_TEXT, field, look, menu_item};
 use super::*;
@@ -717,6 +719,51 @@ impl NotesApp {
         }
     }
 
+    /// Opens the window that makes or joins a space, empty; a space picked is shown.
+    pub(super) fn add_space(&mut self, pick: super::space_rail::RailPick) {
+        use super::space_rail::RailPick;
+        match pick {
+            RailPick::Open(id) => self.switch_space(&id),
+            RailPick::New => self.space_dialog = Some(SpaceDialog::New(NewSpace::default())),
+            RailPick::Join => self.space_dialog = Some(SpaceDialog::Join(Default::default())),
+        }
+    }
+
+    /// Where the space shown stands with its server at `url`, in plain words; then the
+    /// address and the server's own words, for the pointer.
+    fn server_line(&self, url: &str) -> (&'static str, String) {
+        let own = url.to_string();
+        match self.live.as_ref().map(|l| l.status()) {
+            Some(s) if s.connected => (
+                crate::tr!("Relié au serveur de l'équipe", "Connected to the team's server"),
+                own,
+            ),
+            Some(s) => match s.error {
+                Some(e) => (
+                    crate::tr!(
+                        "Serveur de l'équipe injoignable pour l'instant",
+                        "The team's server can't be reached for now"
+                    ),
+                    format!("{url}\n{e}"),
+                ),
+                None => (
+                    crate::tr!(
+                        "Connexion au serveur de l'équipe…",
+                        "Connecting to the team's server…"
+                    ),
+                    own,
+                ),
+            },
+            None => (
+                crate::tr!(
+                    "Pas relié au serveur de l'équipe",
+                    "Not connected to the team's server"
+                ),
+                own,
+            ),
+        }
+    }
+
     /// « Cet espace › »: its name, the AIs it allows, taking it off the list.
     fn this_space_menu(&mut self, ui: &mut egui::Ui) {
         let t = tone(ui.visuals().dark_mode);
@@ -766,37 +813,7 @@ impl NotesApp {
         });
         ui.data_mut(|d| d.insert_temp(key, name));
         if let Some((url, _)) = cur.server() {
-            let st = self.live.as_ref().map(|l| l.status());
-            // In plain words; the address and the server's own words on hover.
-            let (line, detail) = match st {
-                Some(s) if s.connected => (
-                    crate::tr!("Relié au serveur de l'équipe", "Connected to the team's server"),
-                    url.to_string(),
-                ),
-                Some(s) => match s.error {
-                    Some(e) => (
-                        crate::tr!(
-                            "Serveur de l'équipe injoignable pour l'instant",
-                            "The team's server can't be reached for now"
-                        ),
-                        format!("{url}\n{e}"),
-                    ),
-                    None => (
-                        crate::tr!(
-                            "Connexion au serveur de l'équipe…",
-                            "Connecting to the team's server…"
-                        ),
-                        url.to_string(),
-                    ),
-                },
-                None => (
-                    crate::tr!(
-                        "Pas relié au serveur de l'équipe",
-                        "Not connected to the team's server"
-                    ),
-                    url.to_string(),
-                ),
-            };
+            let (line, detail) = self.server_line(url);
             ui.label(RichText::new(line).size(11.5).color(t.secondary))
                 .on_hover_text(detail);
             if let Some(role) = crate::team::Role::from_key(&cur.role) {

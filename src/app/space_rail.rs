@@ -4,7 +4,7 @@
 //! « + » to make or join a space. The window buttons sit at its top.
 
 use super::parts::kit;
-use super::spaces_ui::{NewSpace, SpaceDialog};
+use super::parts::kit::menu::{self, Item, Menu};
 use super::style::{palette, typo};
 use super::*;
 use crate::space;
@@ -187,25 +187,18 @@ fn add_button(ui: &mut egui::Ui) -> Option<RailPick> {
     let resp = resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(name);
-    let mut pick = None;
-    egui::Popup::menu(&resp)
-        .align(egui::RectAlign::RIGHT_START)
-        .show(|ui| {
-            ui.set_min_width(200.0);
-            if ui
-                .button(crate::tr!("Nouvel espace…", "New space…"))
-                .clicked()
-            {
-                pick = Some(RailPick::New);
-            }
-            if ui
-                .button(crate::tr!("Rejoindre un espace…", "Join a space…"))
-                .clicked()
-            {
-                pick = Some(RailPick::Join);
-            }
-        });
-    pick
+    let popup = egui::Popup::menu(&resp).align(egui::RectAlign::RIGHT_START);
+    menu::show_in(popup, add_rows).and_then(|r| r.inner)
+}
+
+/// « Nouvel espace… » and « Rejoindre un espace… », here and in the space's own menu.
+pub(super) fn add_rows(m: &mut Menu) -> Option<RailPick> {
+    let new = Item::new(crate::tr!("Nouvel espace…", "New space…"));
+    if m.item(new.icon(icons::Icon::Plus)) {
+        return Some(RailPick::New);
+    }
+    let join = Item::new(crate::tr!("Rejoindre un espace…", "Join a space…"));
+    m.item(join.icon(icons::Icon::Link)).then_some(RailPick::Join)
 }
 
 /// The bar's content: `top` left empty for the window buttons, then the spaces and the « + »,
@@ -278,11 +271,8 @@ impl NotesApp {
             r.y_range(),
             egui::Stroke::new(1.0, palette::BORDER),
         );
-        match resp.inner {
-            Some(RailPick::Open(id)) => self.switch_space(&id),
-            Some(RailPick::New) => self.space_dialog = Some(SpaceDialog::New(NewSpace::default())),
-            Some(RailPick::Join) => self.space_dialog = Some(SpaceDialog::Join(Default::default())),
-            None => {}
+        if let Some(pick) = resp.inner {
+            self.add_space(pick);
         }
     }
 }

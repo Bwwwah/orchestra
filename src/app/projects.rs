@@ -35,6 +35,7 @@ mod team_steps;
 use assign::{
     FIELD_W, assignee_face, assignee_name, field_label, step_assign_pick, step_assignee_pick,
 };
+pub(super) use choice::forget_invited_project;
 use code_review::{code_review_popup, offers_code_review};
 pub(super) use dashboard::NewProject;
 #[cfg(test)]
@@ -1189,7 +1190,19 @@ fn session_row(
                         more.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name)
                         });
-                        egui::Popup::menu(&more).show(|ui| {
+                        if super::chrome::new_ui(ui.ctx()) {
+                            use super::parts::kit::menu::{self, Item};
+                            menu::show(&more, |m| {
+                                let terminal = Item::new(crate::tr!(
+                                    "Reprendre dans le terminal",
+                                    "Resume in the terminal"
+                                ));
+                                mac = m.item(terminal.icon(icons::Icon::Code).help(&cmd));
+                                let words = Item::new(crate::tr!("Copier la commande", "Copy the command"));
+                                copy = m.item(words.icon(icons::Icon::Link).help(&cmd));
+                            });
+                        } else {
+                            egui::Popup::menu(&more).show(|ui| {
                             if ui
                                 .button(crate::tr!("Terminal macOS", "macOS Terminal"))
                                 .on_hover_text(&cmd)
@@ -1206,7 +1219,8 @@ fn session_row(
                                 copy = true;
                                 ui.close();
                             }
-                        });
+                            });
+                        }
                     } else {
                         copy = action_link(ui, crate::tr!("Copier la commande", "Copy the command"))
                             .on_hover_text(&cmd)

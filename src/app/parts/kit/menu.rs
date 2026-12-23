@@ -40,6 +40,7 @@ pub struct Item<'a> {
     icon: Option<Icon>,
     value: &'a str,
     help: &'a str,
+    dot: Option<Color32>,
     enabled: bool,
     danger: bool,
 }
@@ -51,9 +52,16 @@ impl<'a> Item<'a> {
             icon: None,
             value: "",
             help: "",
+            dot: None,
             enabled: true,
             danger: false,
         }
+    }
+
+    /// A dot of this colour at the row's right end: a team's, a highlight's.
+    pub fn dot(mut self, color: Color32) -> Self {
+        self.dot = Some(color);
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -143,6 +151,8 @@ pub struct Menu<'u> {
     /// How many submenus the rows being given are in, and the deepest one met on the trail.
     depth: usize,
     met: usize,
+    /// The page shown has just been opened: its field takes the keyboard.
+    fresh: bool,
     go: Option<Go>,
     /// Rows drawn so far, and whether a separator waits for the next one.
     rows: usize,
@@ -189,8 +199,10 @@ pub fn show_in<R>(
         // The rows close it themselves: a box or a submenu leaves it open.
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            // Before egui reads the arrow, which would leave the menu for its button.
-            if !trail.open.is_empty() && take_key(ui, Key::ArrowLeft) {
+            // Before egui reads the arrow, which would leave the menu for its button. In a
+            // field, it moves the caret.
+            let typing = ui.ctx().text_edit_focused();
+            if !typing && !trail.open.is_empty() && take_key(ui, Key::ArrowLeft) {
                 trail.back(true);
             }
             let moved = std::mem::take(&mut trail.moved);
@@ -208,6 +220,7 @@ pub fn show_in<R>(
                         trail: trail.clone(),
                         depth: 0,
                         met: 0,
+                        fresh: moved,
                         go: None,
                         rows: 0,
                         split: false,
@@ -397,6 +410,65 @@ impl Menu<'_> {
         }
     }
 
+    /// Closes the menu, after a box whose effect shows elsewhere.
+    pub fn close(&mut self) {
+        self.ui.close();
+    }
+
+    /// A text field named `name`, whose text changes as it is typed. True when it has.
+    pub fn text(&mut self, text: &mut String, name: &str) -> bool {
+        if !self.here() {
+            return false;
+        }
+        self.next();
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(ROW_PAD as i8, PAD))
+            .show(self.ui, |ui| {
+                let w = ui.available_width();
+                entry(ui, text, name, w).changed()
+            })
+            .inner
+    }
+
+    /// A text field and the button `send`, greyed out until the text is `ready`: true once it
+    /// is sent, with the button or Enter, and the menu closes. In a submenu, the field takes
+    /// the keyboard as the page opens.
+    pub fn field(&mut self, text: &mut String, name: &str, send: &str, ready: bool) -> bool {
+        if !self.here() {
+            return false;
+        }
+        self.next();
+        let take = self.trail.land == Some(Land::First) || (self.fresh && self.depth > 0);
+        if take {
+            self.trail.land = None;
+        }
+        let sent = egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(ROW_PAD as i8, PAD))
+            .show(self.ui, |ui| {
+                let row = egui::vec2(ui.available_width(), super::BUTTON_H);
+                let ends = egui::Layout::right_to_left(egui::Align::Center);
+                ui.allocate_ui_with_layout(row, ends, |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let button = ui
+                        .add_enabled_ui(ready, |ui| super::button(ui, send, ready))
+                        .inner;
+                    let w = ui.available_width();
+                    let r = entry(ui, text, name, w);
+                    if take {
+                        r.request_focus();
+                    }
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ready && (button.clicked() || enter)
+                })
+                .inner
+            })
+            .inner;
+        if sent {
+            self.ui.close();
+        }
+        sent
+    }
+
     fn words(&mut self, text: &str, font: egui::FontId, ink: Color32) {
         self.next();
         egui::Frame::new()
@@ -525,6 +597,10 @@ impl Menu<'_> {
             icons::paint(p, arrow, Icon::ChevronRight, palette::TEXT_FAINT);
             right -= ICON + 4.0;
         }
+        if let Some(color) = item.dot {
+            p.circle_filled(egui::pos2(right - 4.0, mid), 4.0, color);
+            right -= 8.0 + ICON_GAP;
+        }
         if !item.value.is_empty() {
             let room = rect.width() * VALUE_SHARE;
             let font = typo::text(13.0);
@@ -564,6 +640,31 @@ impl Menu<'_> {
     }
 }
 
+/// A field `width` wide, named and hinted `name`.
+fn entry(ui: &mut Ui, text: &mut String, name: &str, width: f32) -> Response {
+    let hint = egui::RichText::new(name).color(palette::TEXT_FAINT);
+    let frame = egui::Frame::new()
+        .fill(palette::CARD)
+        .stroke(egui::Stroke::new(1.0, palette::BUTTON_BORDER))
+        .corner_radius(ROW_ROUND)
+        .inner_margin(egui::Margin::symmetric(10, 8));
+    let r = ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text(hint.font(typo::text(typo::TEXT)))
+            .font(typo::text(typo::TEXT))
+            .text_color(palette::TEXT)
+            .frame(frame)
+            .desired_width(width),
+    );
+    let (enabled, typed) = (ui.is_enabled(), text.clone());
+    r.widget_info(|| {
+        let mut info = egui::WidgetInfo::text_edit(enabled, &typed, &typed, name);
+        info.label = Some(name.to_string());
+        info
+    });
+    r
+}
+
 /// The icon's place at the start of a row.
 fn slot(row: egui::Rect) -> egui::Rect {
     egui::Rect::from_center_size(
@@ -594,6 +695,39 @@ fn paint_round(p: &egui::Painter, r: egui::Rect, on: bool, ink: Color32) {
     p.circle_stroke(r.center(), ICON / 2.0 - 1.7, egui::Stroke::new(1.4, edge));
     if on {
         p.circle_filled(r.center(), 3.5, palette::ACCENT);
+    }
+}
+
+/// For the tests of a screen's menu: its rows, open under a button.
+#[cfg(test)]
+pub(in crate::app) mod testing {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    pub type Opened<S> = Harness<'static, (bool, S)>;
+
+    pub fn opened<S: 'static>(state: S, rows: fn(&mut Menu, &mut S)) -> Opened<S> {
+        let mut h = Harness::builder().with_size([600.0, 800.0]).build_ui_state(
+            move |ui, (ready, state): &mut (bool, S)| {
+                if !std::mem::replace(ready, true) {
+                    crate::app::setup_fonts(ui.ctx());
+                    return;
+                }
+                let more = ui.button("Plus");
+                show(&more, |m| rows(m, state));
+            },
+            (false, state),
+        );
+        h.run();
+        click(&mut h, "Plus");
+        h
+    }
+
+    /// Clicks the row `label`, then waits: two quick clicks would make a double one.
+    pub fn click<S>(h: &mut Opened<S>, label: &str) {
+        h.get_by_label(label).click();
+        h.run_steps(24);
     }
 }
 
@@ -826,6 +960,52 @@ mod tests {
         click(&mut h, "Supprimer");
         assert_eq!(h.state().1.trashed, 1);
         assert!(!seen(&h, "Corbeille") && !seen(&h, "Supprimer"));
+    }
+
+    /// A field takes the keyboard as its page opens, the left arrow stays in it, and Enter
+    /// sends the text once it is ready.
+    #[test]
+    fn a_field_is_typed_in_and_sent() {
+        #[derive(Default)]
+        struct Typed {
+            text: String,
+            sent: Vec<String>,
+        }
+        let mut h = harness(Typed::default(), |ui, did: &mut Typed| {
+            let more = ui.button("Plus");
+            show(&more, |m| {
+                m.item(Item::new("Design").dot(palette::TEAM_DESIGN));
+                m.sub(Item::new("Renommer"), |m| {
+                    let ready = !did.text.is_empty();
+                    if m.field(&mut did.text, "Nom", "Valider", ready) {
+                        did.sent.push(did.text.clone());
+                    }
+                });
+            });
+        });
+        for label in ["Plus", "Renommer"] {
+            if label == "Renommer" {
+                let dot = |s: &egui::Shape| matches!(s, egui::Shape::Circle(c) if c.fill == palette::TEAM_DESIGN);
+                assert!(h.output().shapes.iter().any(|c| dot(&c.shape)), "its colour");
+            }
+            h.get_by_label(label).click();
+            h.run_steps(24);
+        }
+        assert!(h.get_by_label("Nom").is_focused());
+        h.key_press(Key::Enter);
+        h.run_steps(24);
+        assert!(h.state().1.sent.is_empty(), "nothing typed yet");
+        h.get_by_label("Nom").focus();
+        h.run_steps(4);
+        h.get_by_label("Nom").type_text("Ete");
+        h.run_steps(4);
+        h.key_press(Key::ArrowLeft);
+        h.run_steps(4);
+        assert!(h.query_by_label("Retour : Renommer").is_some(), "in the text");
+        h.key_press(Key::Enter);
+        h.run_steps(24);
+        assert_eq!(h.state().1.sent, ["Ete"]);
+        assert!(h.query_by_label("Nom").is_none(), "closed");
     }
 
     /// The submenu shown can go away (the project was unshared elsewhere): the menu comes

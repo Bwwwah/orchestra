@@ -571,6 +571,47 @@ fn profile(ui: &mut egui::Ui, me: &str, role: &str, folded: bool) -> egui::Respo
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The space's name at the top of the column, which opens its menu (`nav_space_menu`).
+fn space_button_id() -> egui::Id {
+    egui::Id::unique("nav-space")
+}
+
+/// The space's name and an arrow, then private or shared and its members, in `rect`.
+fn space_name(ui: &mut egui::Ui, rect: egui::Rect, s: &NavState) {
+    let resp = ui.interact(rect, space_button_id(), egui::Sense::click());
+    let p = ui.painter();
+    let around = rect.expand2(egui::vec2(6.0, 3.0));
+    if resp.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)) {
+        p.rect_filled(around, ROUND, palette::CARD_HOVER);
+    }
+    if resp.has_focus() {
+        let ring = egui::Stroke::new(1.5, palette::ACCENT);
+        p.rect_stroke(around, ROUND, ring, egui::StrokeKind::Inside);
+    }
+    let arrow = 12.0;
+    let font = typo::title(16.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(s.space.clone(), font, palette::TEXT);
+    let room = rect.width() - arrow - 10.0;
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(1.0));
+    let g = p.layout_job(job);
+    let at = rect.left_top() + egui::vec2(2.0, 2.0);
+    let middle = at + egui::vec2(g.size().x + 6.0 + arrow / 2.0, g.size().y / 2.0);
+    p.galley(at, g, palette::TEXT);
+    let arrow = egui::Rect::from_center_size(middle, egui::Vec2::splat(arrow));
+    icons::paint(p, arrow, Icon::ChevronDown, palette::TEXT_SECOND);
+    let under = space_line(s.shared, s.members);
+    p.with_clip_rect(rect).text(
+        rect.left_bottom() + egui::vec2(2.0, -2.0),
+        egui::Align2::LEFT_BOTTOM,
+        &under,
+        typo::text(12.0),
+        palette::TEXT_FAINT,
+    );
+    let line = format!("{}, {under}", s.space);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &line));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+}
+
 /// The column's content, `top` points under its upper edge; `extra` draws above the
 /// discussion (the update cards). The screens scroll when the window is short.
 pub(super) fn nav(
@@ -643,7 +684,7 @@ pub(super) fn nav(
         // The space: its name, then private or shared and its members.
         // Folded, only the button that unfolds the column stays at the top.
         let w = ui.available_width();
-        let (head, head_resp) = ui.allocate_exact_size(egui::vec2(w, 42.0), egui::Sense::hover());
+        let (head, _) = ui.allocate_exact_size(egui::vec2(w, 42.0), egui::Sense::hover());
         let fold = if folded {
             egui::Rect::from_center_size(head.center(), egui::vec2(w, ROW_H))
         } else {
@@ -654,26 +695,8 @@ pub(super) fn nav(
         };
         if !folded {
             // The name keeps clear of the button.
-            let p = ui.painter().with_clip_rect(egui::Rect::from_min_max(
-                head.min,
-                egui::pos2(fold.left() - 4.0, head.max.y),
-            ));
-            p.text(
-                head.left_top() + egui::vec2(2.0, 2.0),
-                egui::Align2::LEFT_TOP,
-                &s.space,
-                typo::title(16.0),
-                palette::TEXT,
-            );
-            p.text(
-                head.left_bottom() + egui::vec2(2.0, -2.0),
-                egui::Align2::LEFT_BOTTOM,
-                space_line(s.shared, s.members),
-                typo::text(12.0),
-                palette::TEXT_FAINT,
-            );
-            let line = format!("{}, {}", s.space, space_line(s.shared, s.members));
-            head_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &line));
+            let edge = egui::pos2(fold.left() - 4.0, head.max.y);
+            space_name(ui, egui::Rect::from_min_max(head.min, edge), s);
         }
         if fold_button(ui, fold, folded).clicked() {
             pick = Some(NavPick::Fold);
@@ -956,6 +979,9 @@ impl NotesApp {
         );
         // Inside the window's edges, so the tour's outline around it stays on screen.
         super::tutorial::mark(ui, "nav:column", r.shrink(8.0));
+        if let Some(name) = ui.ctx().read_response(space_button_id()).filter(|_| !state.folded) {
+            self.nav_space_menu(&name, actions);
+        }
         match resp.inner {
             Some(NavPick::Go(e)) => self.go_to_entry(e, actions),
             Some(NavPick::Search) => {
