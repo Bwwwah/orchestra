@@ -575,7 +575,12 @@ impl NotesApp {
             .iter()
             .filter_map(|r| Some((r.id.clone(), r.title.clone(), r.asks()?)))
             .collect();
-        let unblock = inbox_unblock(m, &self.ws.inbox, &self.ws.runs, run, &paused);
+        // « Résoudre avec l'IA » goes under the title; the other ones stay with the buttons
+        // at the end.
+        let (fix, unblock) = match inbox_unblock(m, &self.ws.inbox, &self.ws.runs, run, &paused) {
+            Some(a @ Unblock::Fix { .. }) => (Some(a), None),
+            a => (None, a),
+        };
         let asking = run.and_then(|r| {
             self.copy_states()
                 .into_iter()
@@ -605,20 +610,11 @@ impl NotesApp {
                         if let Some(d) = detail_head(ui, m, project.as_deref(), t) {
                             todo = Some(d.into_do(i));
                         }
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&m.title)
-                                    .font(typo::title(20.0))
-                                    .color(palette::TEXT),
-                            )
-                            .wrap()
-                            .selectable(true),
-                        );
-                        let (text, analysis) = split_analysis(&m.text);
-                        let text = text.trim();
-                        if !text.is_empty() && text != m.title.trim() {
-                            crate::app::rich::markdown(ui, text, 14.0, t);
+                        let fixable = fix.is_some();
+                        if title_and_text(ui, m, fix.as_ref().map(Unblock::label), t) {
+                            todo = fix.map(Do::Unblock);
                         }
+                        let (_, analysis) = split_analysis(&m.text);
                         if m.kind == "question" {
                             if let Some(a) = analysis.filter(|a| !a.is_empty()) {
                                 analysis_card(ui, a, t);
@@ -656,7 +652,7 @@ impl NotesApp {
                                     _ => None,
                                 };
                                 // The main button: the unblocking one when an AI waits, else opening.
-                                let mut main = true;
+                                let mut main = !fixable;
                                 if let Some(a) = unblock {
                                     let label = a.label();
                                     if kit::button(ui, label, true).clicked() {
@@ -791,6 +787,28 @@ impl NotesApp {
             }
         }
     }
+}
+
+/// The message's title and text, with `button` between them when there is one: the text of a
+/// failed merge can be long, and the button would be off the screen after it. True when it is
+/// clicked.
+fn title_and_text(ui: &mut egui::Ui, m: &InboxMsg, button: Option<&str>, t: &Tone) -> bool {
+    ui.add(
+        egui::Label::new(
+            RichText::new(&m.title)
+                .font(typo::title(20.0))
+                .color(palette::TEXT),
+        )
+        .wrap()
+        .selectable(true),
+    );
+    let clicked = button.is_some_and(|b| kit::button(ui, b, true).clicked());
+    let (text, _) = split_analysis(&m.text);
+    let text = text.trim();
+    if !text.is_empty() && text != m.title.trim() {
+        crate::app::rich::markdown(ui, text, 14.0, t);
+    }
+    clicked
 }
 
 /// A child of `ui` drawn in `rect` only.
@@ -1557,6 +1575,37 @@ mod tests {
             h.run_steps(2);
             assert_eq!(h.state().1.as_deref(), Some("<débat>"));
         }
+    }
+
+    #[test]
+    fn the_fix_button_stays_in_sight_above_a_long_error() {
+        let label = Unblock::Fix {
+            run: "r1".into(),
+            error: String::new(),
+        }
+        .label();
+        let mut m = msg("e1", "erreur", 1);
+        m.text = "Conflit dans un fichier.\n\n".repeat(80);
+        let t = tone(true);
+        let mut h = Harness::builder().with_size([640.0, 400.0]).build_ui_state(
+            move |ui, (ready, clicked): &mut (bool, bool)| {
+                if !*ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    *ready = true;
+                    return;
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    *clicked |= title_and_text(ui, &m, Some(label), &t);
+                });
+            },
+            (false, false),
+        );
+        h.run_steps(3);
+        let button = h.get_by_label(label).rect();
+        assert!(button.bottom() < 200.0, "{button:?}");
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert!(h.state().1);
     }
 
     #[test]
