@@ -75,6 +75,8 @@ struct Page {
     lessons: usize,
     /// The card « Nettoyer »; None without a project.
     clean: Option<clean::Card>,
+    /// The card « Trouver les meilleurs »; None without a project.
+    best: Option<best::Card>,
 }
 
 /// What the person asked for.
@@ -94,6 +96,8 @@ enum Asked {
     Remove(PathBuf),
     /// On the card « Nettoyer ».
     Clean(clean::Asked),
+    /// On the card « Trouver les meilleurs ».
+    Best(best::Asked),
 }
 
 /// The first sentence of `text`, on one line.
@@ -521,6 +525,36 @@ fn card_grid(ui: &mut egui::Ui, cards: &[Card], on: bool, project: bool) -> Opti
     asked
 }
 
+/// « Nettoyer » and « Trouver les meilleurs », side by side when there is room for both.
+fn tidy_cards(ui: &mut egui::Ui, page: &Page) -> Option<Asked> {
+    let (cols, w) = grid(ui.available_width());
+    let mut asked = None;
+    let mut clean = |ui: &mut egui::Ui| {
+        let c = page.clean.as_ref()?;
+        clean::card(ui, c).map(Asked::Clean)
+    };
+    let mut best = |ui: &mut egui::Ui| {
+        let c = page.best.as_ref()?;
+        best::card(ui, c).map(Asked::Best)
+    };
+    if cols == 1 {
+        asked = clean(ui).or(asked);
+        ui.add_space(GAP - ui.spacing().item_spacing.y);
+        return best(ui).or(asked);
+    }
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        let cards: [&mut dyn FnMut(&mut egui::Ui) -> Option<Asked>; 2] = [&mut clean, &mut best];
+        for card in cards {
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                asked = card(ui).or(asked.take());
+            });
+        }
+    });
+    asked
+}
+
 fn section(ui: &mut egui::Ui, text: &str) {
     ui.label(
         RichText::new(text)
@@ -569,9 +603,8 @@ fn screen(
                 });
             }
             ui.add_space(8.0);
-            // The card « Trouver les meilleurs » goes here too, beside « Nettoyer ».
-            if let Some(c) = &page.clean {
-                asked = clean::card(ui, c).map(Asked::Clean).or(asked.take());
+            if page.clean.is_some() || page.best.is_some() {
+                asked = tidy_cards(ui, page).or(asked.take());
                 ui.add_space(8.0);
             }
             versions(ui);
@@ -724,6 +757,7 @@ impl NotesApp {
         let uses = uses.map(|t| |names: &[String]| uses_of(t, names).1);
         let uses = uses.as_ref().map(|f| f as &dyn Fn(&[String]) -> u32);
         let clean = self.clean_card(id, uses);
+        let best = self.best_card(id);
         let projects = s
             .projects
             .iter()
@@ -745,6 +779,7 @@ impl NotesApp {
             provided,
             lessons: lessons.iter().filter(|k| k.answer.is_none()).count(),
             clean,
+            best,
         }
     }
 
@@ -762,6 +797,7 @@ impl NotesApp {
         let (t, l) = (tone(dark), crate::app::settings::look(dark));
         let shown = self.skills_project();
         self.read_for_clean(&ctx, shown.as_deref());
+        self.take_ranked();
         let page = self.skills_page(&ctx);
         let mut show_off = self.skill_add.show_off;
         let asked = egui::ScrollArea::vertical()
@@ -791,7 +827,11 @@ impl NotesApp {
     /// Does what was `asked` on the screen, showing `project`.
     fn skills_asked(&mut self, ctx: &egui::Context, asked: Asked, project: Option<String>) {
         match asked {
-            Asked::Project(id) => self.skill_add.project = Some(id),
+            Asked::Project(id) => {
+                self.skill_add.project = Some(id);
+                // Said of the skills of the project shown until now.
+                self.skill_add.rank_error = None;
+            }
             Asked::Add => {
                 self.skill_add.adding = true;
                 self.skill_add.tab = AddTab::Catalog;
@@ -838,6 +878,11 @@ impl NotesApp {
             Asked::Clean(asked) => {
                 if let Some(id) = project {
                     self.clean_asked(ctx, &id, asked);
+                }
+            }
+            Asked::Best(asked) => {
+                if let Some(id) = project {
+                    self.best_asked(ctx, &id, asked);
                 }
             }
         }
@@ -1150,7 +1195,29 @@ mod tests {
             provided: vec!["fourni".into()],
             lessons: 0,
             clean: None,
+            best: None,
         }
+    }
+
+    #[test]
+    fn the_two_tidying_cards_are_side_by_side_when_there_is_room() {
+        let rects = |w: f32| {
+            let with = Page {
+                clean: Some(Default::default()),
+                best: Some(Default::default()),
+                ..page()
+            };
+            let h = harness(with, w);
+            let (a, b) = (
+                h.get_by_label("Nettoyer"),
+                h.get_by_label("Trouver les meilleurs"),
+            );
+            (a.rect(), b.rect())
+        };
+        let (a, b) = rects(1100.0);
+        assert!(b.left() > a.right() && a.top() == b.top());
+        let (a, b) = rects(700.0);
+        assert!(b.top() > a.bottom() && a.left() == b.left());
     }
 
     type State = (bool, Page, bool, Option<Asked>);

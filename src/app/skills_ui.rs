@@ -6,6 +6,7 @@
 use super::settings::{Look, button, cancel_button, dropdown, field, named, row};
 use super::*;
 
+mod best;
 mod clean;
 mod list;
 mod screen;
@@ -203,6 +204,27 @@ pub(super) struct SkillAdd {
     /// what it last switched off.
     spared: std::collections::HashSet<(String, std::path::PathBuf)>,
     cleaned: Option<clean::Cleaned>,
+    /// The card « Trouver les meilleurs » (`best`): the boxes the person changed, by project id
+    /// and skill name; the addition running off the UI thread and what it fetched; what it last
+    /// added.
+    best_ticks: std::collections::HashMap<(String, &'static str), bool>,
+    bringing: Option<best::Bringing>,
+    brought: std::sync::Arc<
+        std::sync::Mutex<Option<Result<crate::skills::github::Pending, String>>>,
+    >,
+    gained: Option<best::Gained>,
+}
+
+/// The skills recommended for a project (`skills::recommend`).
+struct Advice {
+    list: Vec<crate::skills::recommend::Recommendation>,
+    /// There would be some if none was active yet.
+    covered: bool,
+    /// What to check with those whose files weren't read yet, when there are some.
+    unchecked: Option<(
+        crate::skills::signals::Signals,
+        std::collections::HashSet<String>,
+    )>,
 }
 
 /// A recurring lesson of a project, as the window « Leçons à garder » lists it.
@@ -3048,7 +3070,6 @@ impl NotesApp {
     /// Nothing is fetched, added or switched on without a click on it. Nothing shown without a
     /// project whose folder is on this computer.
     fn skill_recommendations(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        use crate::skills::recommend::{recommend, to_check};
         let projects = self.skill_add.projects.clone();
         let open = self
             .current
@@ -3076,34 +3097,17 @@ impl NotesApp {
             .page(&project.id)
             .and_then(|p| p.project.as_ref()?.template);
         self.read_signals(ui.ctx(), &project.folder, template);
-        if let Some(result) = self.skill_add.ranked.lock_or_recover().take() {
-            self.skill_add.ranking = false;
-            self.skill_add.rank_error = result.err();
-            self.skill_add.known = crate::skills::trust::load();
-        }
+        self.take_ranked();
         let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, s)| s);
         let active_here = active_skills(&self.skill_add, installed, &project.id);
-        // The skills recommended, whether there would be some if none was active yet, and what
-        // to check them with when some weren't.
-        let advice = self
-            .skill_add
-            .signals
-            .as_ref()
-            .filter(|s| s.folder == project.folder && s.template == template)
-            .map(|s| {
-                let active = active_names(&active_here);
-                let (added, known) = (&self.skill_add.added, &self.skill_add.known);
-                let list = recommend(&s.signals, added, known, &active);
-                let covered = !recommend(&s.signals, added, known, &Default::default()).is_empty();
-                let unchecked = !to_check(&s.signals, added, known, &active).is_empty();
-                (list, covered, unchecked.then(|| (s.signals.clone(), active)))
-            });
+        let advice = self.skill_advice(project, &active_here);
         // Not while one is being added: a new order would move it, or take it off the list.
         let adding = self.skill_add.busy || self.skill_add.pending.is_some();
         let (advice, unchecked) = match advice {
-            Some((list, covered, unchecked)) => {
-                (Some((list, covered)), unchecked.filter(|_| !adding))
-            }
+            Some(a) => (
+                Some((a.list, a.covered)),
+                a.unchecked.filter(|_| !adding),
+            ),
             None => (None, None),
         };
         let (mut picked, mut check) = (None, false);
@@ -3130,15 +3134,7 @@ impl NotesApp {
             });
         });
         if let Some((signals, active)) = unchecked.filter(|_| check) {
-            self.skill_add.ranking = true;
-            self.skill_add.rank_error = None;
-            let (added, done) = (self.skill_add.added.clone(), self.skill_add.ranked.clone());
-            let c = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let checked = crate::skills::recommend::check(&signals, &added, &active);
-                *done.lock_or_recover() = Some(checked);
-                c.request_repaint();
-            });
+            self.rank_skills(ui.ctx(), signals, active);
         }
         ui.add_space(6.0);
         let w = ui.available_width();
@@ -3224,6 +3220,56 @@ impl NotesApp {
         }
         let ctx = ui.ctx().clone();
         self.compare_skills(&ctx, project.id.clone(), project.folder.clone(), active);
+    }
+
+    /// The skills recommended for `project`, where `active` are read; None: its folder isn't
+    /// read yet (`read_signals`).
+    fn skill_advice(
+        &self,
+        project: &crate::skills::ProjectFolder,
+        active: &[crate::skills::overlap::Active],
+    ) -> Option<Advice> {
+        use crate::skills::recommend::{recommend, to_check};
+        let page = self.ws.page(&project.id);
+        let template = page.and_then(|p| p.project.as_ref()?.template);
+        let s = &self.skill_add;
+        let read = s.signals.as_ref();
+        let read = read.filter(|r| r.folder == project.folder && r.template == template)?;
+        let (signals, active) = (&read.signals, active_names(active));
+        let unchecked = !to_check(signals, &s.added, &s.known, &active).is_empty();
+        Some(Advice {
+            list: recommend(signals, &s.added, &s.known, &active),
+            covered: !recommend(signals, &s.added, &s.known, &Default::default()).is_empty(),
+            unchecked: unchecked.then(|| (signals.clone(), active)),
+        })
+    }
+
+    /// Reads on GitHub, off the UI thread, the skills to check before they are recommended.
+    fn rank_skills(
+        &mut self,
+        ctx: &egui::Context,
+        signals: crate::skills::signals::Signals,
+        active: std::collections::HashSet<String>,
+    ) {
+        let s = &mut self.skill_add;
+        s.ranking = true;
+        s.rank_error = None;
+        let (added, done, c) = (s.added.clone(), s.ranked.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let checked = crate::skills::recommend::check(&signals, &added, &active);
+            *done.lock_or_recover() = Some(checked);
+            c.request_repaint();
+        });
+    }
+
+    /// Takes what `rank_skills` gave, once it is done.
+    fn take_ranked(&mut self) {
+        let s = &mut self.skill_add;
+        if let Some(result) = s.ranked.lock_or_recover().take() {
+            s.ranking = false;
+            s.rank_error = result.err();
+            s.known = crate::skills::trust::load();
+        }
     }
 
     /// Takes what the last reading of a project's folder gave, and reads `folder` off the UI
@@ -4761,6 +4807,7 @@ mod recommendation_tests {
                         skill: crate::skills::packs::find("pdf").unwrap(),
                         what: "Lit des PDF",
                         why: "modèle".into(),
+                        because: String::new(),
                         have: s.have.clone(),
                         record: None,
                     };

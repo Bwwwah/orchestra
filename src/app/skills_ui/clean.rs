@@ -69,9 +69,33 @@ pub(super) enum Asked {
     Compare,
 }
 
-fn text(ui: &mut egui::Ui, said: impl Into<String>, size: f32, color: Color32) {
+pub(super) fn text(ui: &mut egui::Ui, said: impl Into<String>, size: f32, color: Color32) {
     let said = RichText::new(said).font(typo::text(size)).color(color);
     ui.add(egui::Label::new(said).wrap());
+}
+
+/// The top of a card: its icon (`ink` on `fill`), its title and what it is for.
+pub(super) fn head(
+    ui: &mut egui::Ui,
+    icon: icons::Icon,
+    (ink, fill): (Color32, Color32),
+    title: &str,
+    said: &str,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(ICON), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 8.0, fill);
+        icons::paint(ui.painter(), rect.shrink(6.0), icon, ink);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let title = RichText::new(title)
+                .font(typo::title(typo::CARD_TITLE))
+                .color(palette::TEXT);
+            ui.label(title);
+            text(ui, said, 13.0, palette::TEXT_SECOND);
+        });
+    });
 }
 
 /// « Éteindre ces 3 skills ».
@@ -121,29 +145,16 @@ pub(super) fn card(ui: &mut egui::Ui, c: &Card) -> Option<Asked> {
     let mut asked = None;
     kit::card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(ICON), egui::Sense::hover());
-            ui.painter().rect_filled(rect, 8.0, palette::BLOCKED_FILL);
-            icons::paint(
-                ui.painter(),
-                rect.shrink(6.0),
-                icons::Icon::Broom,
-                palette::BLOCKED,
-            );
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let title = RichText::new(crate::tr!("Nettoyer", "Tidy up"))
-                    .font(typo::title(typo::CARD_TITLE))
-                    .color(palette::TEXT);
-                ui.label(title);
-                let said = crate::tr!(
-                    "Les skills qui ne servent pas à ce projet.",
-                    "The skills this project has no use for."
-                );
-                text(ui, said, 13.0, palette::TEXT_SECOND);
-            });
-        });
+        head(
+            ui,
+            icons::Icon::Broom,
+            (palette::BLOCKED, palette::BLOCKED_FILL),
+            crate::tr!("Nettoyer", "Tidy up"),
+            crate::tr!(
+                "Les skills qui ne servent pas à ce projet.",
+                "The skills this project has no use for."
+            ),
+        );
         ui.add_space(4.0);
         if let Some(said) = &c.done
             && done(ui, said)
@@ -166,7 +177,8 @@ pub(super) fn card(ui: &mut egui::Ui, c: &Card) -> Option<Asked> {
             text(ui, said, 13.0, palette::TEXT_SECOND);
         }
         for l in &c.lines {
-            if line(ui, l) {
+            let why = |ui: &mut egui::Ui| text(ui, &l.why, 13.0, palette::TEXT_SECOND);
+            if line(ui, &l.name, "", l.ticked, why) {
                 asked = Some(Asked::Tick(l.dir.clone(), !l.ticked));
             }
         }
@@ -183,7 +195,7 @@ pub(super) fn card(ui: &mut egui::Ui, c: &Card) -> Option<Asked> {
 }
 
 /// The green message, with « Annuler »; whether it was clicked.
-fn done(ui: &mut egui::Ui, said: &str) -> bool {
+pub(super) fn done(ui: &mut egui::Ui, said: &str) -> bool {
     let frame = egui::Frame::new()
         .fill(palette::DONE_FILL)
         .corner_radius(10.0)
@@ -205,21 +217,32 @@ fn done(ui: &mut egui::Ui, said: &str) -> bool {
         .inner
 }
 
-/// A skill proposed: its box, its name and why; whether its box or its name was clicked.
-fn line(ui: &mut egui::Ui, l: &Line) -> bool {
+/// A skill proposed: its box, its `name` (`hover` over it, if any), and `why` drawn under it;
+/// whether its box or its name was clicked.
+pub(super) fn line(
+    ui: &mut egui::Ui,
+    name: &str,
+    hover: &str,
+    ticked: bool,
+    why: impl FnOnce(&mut egui::Ui),
+) -> bool {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let mut clicked = check_box(ui, l.ticked, true, &l.name).clicked();
+        let mut clicked = check_box(ui, ticked, true, name).clicked();
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let name = RichText::new(&l.name)
+            let title = RichText::new(name)
                 .font(typo::semibold(typo::TEXT))
                 .color(palette::TEXT);
-            let name = egui::Label::new(name)
+            let title = egui::Label::new(title)
                 .truncate()
                 .sense(egui::Sense::click());
-            clicked |= ui.add(name).clicked();
-            text(ui, &l.why, 13.0, palette::TEXT_SECOND);
+            let mut resp = ui.add(title);
+            if !hover.is_empty() {
+                resp = resp.on_hover_text(hover);
+            }
+            clicked |= resp.clicked();
+            why(ui);
         });
         clicked
     })
