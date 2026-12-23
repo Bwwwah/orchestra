@@ -366,12 +366,12 @@ thread_local! {
     /// Set while the project page draws its sections (`as_sections`): `card` then draws
     /// them without a frame, apart from each other by space alone.
     static SECTIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Set while a tab of the new interface draws the old cards (`as_kit_cards`): `card`
+    /// Set while a tab draws its cards in the kit's look (`as_kit_cards`): `card`
     /// then takes the kit's frame and `card_title` its typefaces.
     static KIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Draws `f` with every `card` in it as a card of the new interface (`kit::card_frame`,
+/// Draws `f` with every `card` in it as the kit's card (`kit::card_frame`,
 /// `typo::title`): its tabs keep the old cards' content and actions.
 pub(super) fn as_kit_cards<R>(f: impl FnOnce() -> R) -> R {
     let before = KIT.with(|s| s.replace(true));
@@ -380,7 +380,7 @@ pub(super) fn as_kit_cards<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Whether the cards drawn now are those of the new interface (`as_kit_cards`).
+/// Whether the cards drawn now are the kit's (`as_kit_cards`).
 pub(super) fn kit_look() -> bool {
     KIT.with(|s| s.get())
 }
@@ -772,7 +772,7 @@ pub(super) fn action_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
 /// then no longer wraps the link and lets it run past its column.
 pub(super) fn action_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     let arrow = !text.starts_with('+') && !text.ends_with('▾') && !text.ends_with('▴');
-    // The settings of the new interface have its accent and its typeface.
+    // In our look (`skin`): its accent and its typeface.
     let (ink, lit, font) = if super::style::skinned(ui) {
         use super::style::{palette, typo};
         (palette::ACCENT_LIGHT, palette::TEXT, typo::medium(12.5))
@@ -1141,7 +1141,7 @@ pub(super) struct StepSession {
     pub waiting: bool,
 }
 
-/// A session at work on the project now, as the overview of the new interface lists it.
+/// A session at work on the project now, as the overview lists it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct LiveSession {
     /// The autonomous session (« Regarder » shows its terminal); empty: one opened by hand.
@@ -2651,7 +2651,7 @@ mod new_step_field_tests {
         h.run();
         h.get_by_label("Confiée à");
         assert!(h.query_by_label("Responsable").is_none());
-        // No teams given (the old interface): no team to choose.
+        // No teams given: no team to choose.
         assert!(h.query_by_label("Équipe").is_none());
     }
 
@@ -2787,7 +2787,7 @@ mod new_step_field_tests {
         h
     }
 
-    /// « Pages » in the new interface: a grid of cards, the last one adding a page.
+    /// « Pages »: a grid of cards, the last one adding a page.
     #[test]
     fn the_new_pages_tab_adds_a_page_from_its_grid() {
         let mut h = new_tab_harness(ProjectTab::Pages);
@@ -2798,7 +2798,7 @@ mod new_step_field_tests {
         assert!(h.state().actions.iter().any(|a| matches!(a, Action::NewPage(Some(p)) if p == "p1")));
     }
 
-    /// « Regard extérieur » in the new interface: a card per section of the review, the
+    /// « Regard extérieur »: a card per section of the review, the
     /// suggestions as « À faire en premier », whose points « Transformer en étapes » adds as
     /// steps, never twice.
     #[test]
@@ -2844,7 +2844,7 @@ mod new_step_field_tests {
         assert_eq!(titles, ["Export : ajouter le CSV"]);
     }
 
-    /// « Membres » in the new interface: the people with their role, the AIs with their
+    /// « Membres »: the people with their role, the AIs with their
     /// agent, in two cards.
     #[test]
     fn the_new_members_tab_lists_people_and_ais() {
@@ -2933,8 +2933,9 @@ mod new_step_field_tests {
         h.run();
         h.get_by_label("État : À faire").click();
         h.run();
-        // The column has the same name: the menu's row is drawn after it.
-        h.get_all_by_label("Terminé").last().unwrap().click();
+        // The column has the same name.
+        h.get_by_role_and_label(egui::Role::MenuItemRadio, "Terminé")
+            .click();
         h.run();
         assert_eq!(h.state().pr.steps[0].status, StepStatus::Done);
         h.get_by_label("écrire").click();
@@ -3003,7 +3004,7 @@ mod new_step_field_tests {
         assert_eq!(titles, ["Première", "Étape d'une IA", "Deuxième"]);
     }
 
-    /// The new interface's page with a question waiting, a state of play and a session.
+    /// The page with a question waiting, a state of play and a session.
     fn new_overview_harness() -> Harness<'static, S> {
         let mut h = harness(|ui, cx| {
             project_panel(ui, cx);
@@ -3030,7 +3031,7 @@ mod new_step_field_tests {
         h
     }
 
-    /// The new interface: tabs under the head; the overview starts with the question waiting,
+    /// Tabs under the head; the overview starts with the question waiting,
     /// a button per option, then the state of play and the live sessions side by side.
     #[test]
     fn the_new_overview_puts_the_question_above_two_cards() {

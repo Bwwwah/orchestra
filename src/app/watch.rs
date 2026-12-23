@@ -287,13 +287,8 @@ pub(super) fn watch_card(
                         .color(GREEN),
                     );
                 }
-                let kit = super::projects::kit_look();
                 for f in found.iter().take(SHOWN) {
-                    if kit {
-                        kit_finding_row(ui, f, t);
-                    } else {
-                        finding_row(ui, f, t);
-                    }
+                    finding_row(ui, f, t);
                 }
                 if found.len() > SHOWN {
                     ui.label(
@@ -310,11 +305,7 @@ pub(super) fn watch_card(
                 if autonomous && !urgent.is_empty() {
                     ui.add_space(4.0);
                     let fix = crate::tr!("Corriger dans une branche fix", "Fix in a fix branch");
-                    let r = if kit {
-                        crate::app::parts::kit::button(ui, fix, true)
-                    } else {
-                        ui.add(egui::Button::new(RichText::new(fix).size(13.0).color(RED)))
-                    };
+                    let r = crate::app::parts::kit::button(ui, fix, true);
                     if r
                         .on_hover_text(crate::trf!(
                             "Ajoute une étape « Veille CVE » par faille importante ({}), puis lance une session autonome sur une branche à part (orchestra/auto-fix-…) qui met à jour les dépendances et vérifie le projet. Rien n'arrive sur main sans votre fusion.",
@@ -344,11 +335,7 @@ pub(super) fn watch_card(
                 } else {
                     crate::tr!("Vérifier maintenant", "Check now")
                 };
-                let r = if super::projects::kit_look() {
-                    crate::app::parts::kit::button(ui, text, false)
-                } else {
-                    super::projects::action_link(ui, text)
-                };
+                let r = crate::app::parts::kit::button(ui, text, false);
                 if r.on_hover_text(crate::tr!(
                         "Lance l'outil d'audit de chaque écosystème (cargo audit, npm audit) dans le dossier du projet. Il consulte les bases de failles connues (RustSec, registre npm) : la liste des dépendances peut leur être envoyée.",
                         "Runs each ecosystem's audit tool (cargo audit, npm audit) in the project's folder. It looks up the known vulnerability databases (RustSec, npm registry): the list of dependencies may be sent to them."
@@ -388,10 +375,10 @@ pub(super) fn watch_card(
     })
 }
 
-/// A row of the new interface: the level in a pill of its colour, the package, the sentence
+/// A row: the level in a pill of its colour, the package, the sentence
 /// saying what the flaw is, and what to do (the fixed version) with the id opening the
-/// advisory. The same facts and link as `finding_row`.
-fn kit_finding_row(ui: &mut egui::Ui, f: &Finding, t: &Tone) {
+/// advisory.
+fn finding_row(ui: &mut egui::Ui, f: &Finding, t: &Tone) {
     use super::style::{palette, typo};
     let color = severity_color(f.severity, t);
     ui.horizontal(|ui| {
@@ -454,39 +441,6 @@ fn kit_finding_row(ui: &mut egui::Ui, f: &Finding, t: &Tone) {
         }
     });
     ui.add_space(10.0);
-}
-
-/// "● élevée  CVE-2024-1234  foo 1.2.0 — Out-of-bounds read", the id opening the advisory.
-fn finding_row(ui: &mut egui::Ui, f: &Finding, t: &Tone) {
-    let color = severity_color(f.severity, t);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(RichText::new(format!("● {}", f.severity.label())).size(12.0).color(color));
-        let id = ui.add(
-            egui::Label::new(RichText::new(&f.id).size(12.5).color(BLUE))
-                .sense(egui::Sense::click()),
-        );
-        if let Some(u) = &f.url
-            && id.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(u).clicked()
-            && let Err(e) = crate::opener::open_url(u)
-        {
-            eprintln!("orchestra: {e}");
-        }
-        ui.label(
-            RichText::new(format!("{} {}", f.package, f.version).trim().to_string())
-                .size(12.5)
-                .color(t.text),
-        );
-    });
-    let mut sub = f.title.clone();
-    if let Some(fix) = &f.fix {
-        let corr = crate::trf!("corrigé : {fix}", "fixed: {fix}");
-        sub = if sub.is_empty() { corr } else { format!("{sub} · {corr}") };
-    }
-    if !sub.is_empty() {
-        ui.label(RichText::new(sub).size(12.0).color(t.tertiary));
-    }
-    ui.add_space(3.0);
 }
 
 #[cfg(test)]
@@ -553,7 +507,7 @@ mod tests {
         assert!(untreated(&both, &fix_steps(&both)).is_empty());
     }
 
-    /// The new interface's row: the level, the package, the sentence, the version to move to
+    /// The row: the level, the package, the sentence, the version to move to
     /// and the advisory's id.
     #[test]
     fn the_new_row_says_level_package_sentence_and_action() {
@@ -567,7 +521,7 @@ mod tests {
         let mut h = Harness::builder().with_size([500.0, 300.0]).build_ui_state(
             move |ui, draw: &mut bool| {
                 if *draw {
-                    kit_finding_row(ui, &f, &tone(true));
+                    finding_row(ui, &f, &tone(true));
                 }
             },
             false,

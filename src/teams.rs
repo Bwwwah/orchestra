@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const TEAMS: &str = "teams";
 
-/// The four teams of a new space, in their order (same ids as the new interface's colours).
+/// The four teams of a new space, in their order (same ids as our colours).
 pub fn defaults() -> Vec<Team> {
     [
         ("design", crate::tr!("Design", "Design"), "#F472B6"),
@@ -896,7 +896,7 @@ mod tests {
         assert_eq!(finish(&mut pr, &gone, &teams), Some(Handoff::Done));
         assert_eq!(at(&pr, &free).1, StepStatus::Done);
         assert_eq!(at(&pr, &gone), (Some("marketing".into()), StepStatus::Done));
-        // A space without teams (the old interface): every step is simply done.
+        // A space without teams: every step is simply done.
         let dev = team_step(&mut pr, Some("dev"));
         assert_eq!(finish(&mut pr, &dev, &[]), Some(Handoff::Done));
         assert_eq!(stages(&pr, &teams, &pr.steps[0]).1, None);

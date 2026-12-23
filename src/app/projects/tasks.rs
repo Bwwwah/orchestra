@@ -1504,7 +1504,7 @@ fn task_panel(
                 changes.push(Change::Assignee(id.to_string(), who));
             }
         }
-        // The team: only where the space has some (the new interface).
+        // The team: only where the space has some.
         if !c.teams.is_empty() {
             let mut team = s.team_id.clone();
             team_pick(ui, ("task-team", id), c.teams, &mut team, t);

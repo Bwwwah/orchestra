@@ -1,4 +1,4 @@
-//! The « Étapes » tab of a project's page in the new interface (`Settings::new_ui`): a
+//! The « Étapes » tab of a project's page: a
 //! card per team, a line of the team's colour along its top, « 4 sur 7 » and its steps as
 //! boxes to tick (those finished in grey; ticked, a team's step goes on to the next team of
 //! the project's route, `teams::finish`); the steps through every team in a « Fusion » card,
@@ -28,7 +28,7 @@ pub(super) enum Mode {
     /// A card per team.
     #[default]
     Teams,
-    /// The Tasks card of the old interface, with all its tools.
+    /// The full Tasks card, with all its tools.
     List,
 }
 

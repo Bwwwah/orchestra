@@ -634,8 +634,12 @@ pub(super) fn show(
                 .fixed_pos(pos)
                 .show(&ctx, |ui| {
                     ui.set_width(CARD);
+                    let tallest = (screen.bottom() - pos.y - 12.0).max(180.0);
+                    // egui offers the height of the frame before: an answer just added would
+                    // push « Résoudre » out of it.
+                    ui.set_max_height(tallest);
                     egui::ScrollArea::vertical()
-                        .max_height((screen.bottom() - pos.y - 12.0).max(180.0))
+                        .max_height(tallest)
                         .show(ui, |ui| cards(ui, spot, who, t, &mut ops));
                 });
             if !spot.composing && ctx.input(|i| i.key_pressed(Key::Escape)) {

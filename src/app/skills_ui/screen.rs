@@ -1,7 +1,6 @@
-//! « Skills » in the new interface (`View::Skills`): one project at a time, the skills active in
+//! « Skills » (`View::Skills`): one project at a time, the skills active in
 //! it as cards, those switched off on demand, then the lessons and the catalog. What a skill
-//! asks or says (its details, a danger to confirm, a new version, its removal) shows in a window
-//! made of the same lines as Settings › Skills in the old interface.
+//! asks or says (its details, a danger to confirm, a new version, its removal) shows in a window.
 
 use super::*;
 use crate::app::nav_column::NavTeam;
@@ -720,7 +719,7 @@ fn screen(
 }
 
 impl NotesApp {
-    /// Shows the screen Skills in place of Settings › Skills (`settings_upkeep`), with what was
+    /// Shows the screen Skills in place of the settings' tab (`settings_upkeep`), with what was
     /// asked there: the sets of a project template, or a danger to confirm.
     pub(in crate::app) fn skills_screen_asked(&mut self) {
         self.view = View::Skills;
@@ -812,9 +811,9 @@ impl NotesApp {
         }
     }
 
-    /// The screen Skills of the new interface.
+    /// The screen Skills.
     pub(in crate::app) fn skills_screen(&mut self, ui: &mut egui::Ui) {
-        // The new interface is dark only, whatever the theme.
+        // Dark only, whatever the theme.
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let ctx = ui.ctx().clone();
@@ -949,7 +948,7 @@ impl NotesApp {
         }
     }
 
-    /// The window of one skill (`SkillAdd::detail`): its line of Settings › Skills, open, with
+    /// The window of one skill (`SkillAdd::detail`): its line of the screen Skills, open, with
     /// all it asks and says.
     fn skill_detail_window(&mut self, ctx: &egui::Context, t: &Tone, l: &Look) {
         let Some(dir) = self.skill_add.detail.clone() else {

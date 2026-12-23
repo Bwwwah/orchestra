@@ -1,4 +1,4 @@
-//! Settings › Toi › Préférences: the theme, language and zoom, the new interface, what
+//! Settings › Toi › Préférences: the theme, language and zoom, what
 //! comes back at startup and the guided tour.
 
 use super::*;

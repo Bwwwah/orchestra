@@ -1,82 +1,7 @@
-//! Settings › Skills, the pieces of the page: its two tabs, the filters of the list, a skill on
-//! one line, the facts of an open skill and the notice above the list.
+//! The pieces of the screen Skills and its windows: a skill on one line, the facts of an open
+//! skill, a group's title and the notice above the list.
 
 use super::*;
-
-/// The two halves of the page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Tab {
-    /// The skills there are: find one, switch it on or off.
-    #[default]
-    Yours,
-    /// What to add or to tidy up, for one project.
-    Ideas,
-}
-
-/// Which skills the list shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Filter {
-    #[default]
-    All,
-    On,
-    Off,
-    /// On, and not once in the sessions read.
-    Unused,
-    /// A newer version is at its origin.
-    New,
-}
-
-impl Filter {
-    pub(super) const EACH: [Filter; 5] = [
-        Filter::All,
-        Filter::On,
-        Filter::Off,
-        Filter::Unused,
-        Filter::New,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Filter::All => crate::tr!("Tous", "All"),
-            Filter::On => crate::tr!("Activés", "On"),
-            Filter::Off => crate::tr!("Éteints", "Off"),
-            Filter::Unused => crate::tr!("Pas utilisés", "Not used"),
-            Filter::New => crate::tr!("Nouvelle version", "New version"),
-        }
-    }
-}
-
-/// What the filters and the search look at in a skill.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Seen<'a> {
-    pub on: bool,
-    pub new: bool,
-    /// Its uses; None: the sessions aren't read.
-    pub uses: Option<u32>,
-    /// Its name, what it does, its category.
-    pub words: [&'a str; 4],
-}
-
-impl Seen<'_> {
-    pub(super) fn passes(&self, filter: Filter) -> bool {
-        match filter {
-            Filter::All => true,
-            Filter::On => self.on,
-            Filter::Off => !self.on,
-            Filter::Unused => self.on && self.uses == Some(0),
-            Filter::New => self.new,
-        }
-    }
-
-    /// Whether each word of `query` is somewhere in it.
-    pub(super) fn says(&self, query: &str) -> bool {
-        let text = self.words.join(" ").to_lowercase();
-        query
-            .to_lowercase()
-            .split_whitespace()
-            .all(|word| text.contains(word.trim_start_matches('/')))
-    }
-}
 
 fn focus_ring(ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect) {
     if resp.has_focus() {
@@ -84,96 +9,6 @@ fn focus_ring(ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect) {
         ui.painter()
             .rect_stroke(rect, 6.0, s, egui::StrokeKind::Inside);
     }
-}
-
-/// The page's two tabs, on the line that runs under them.
-pub(super) fn tabs(ui: &mut egui::Ui, current: &mut Tab, t: &Tone, l: &Look) {
-    let top = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 22.0;
-            for (tab, name) in [
-                (Tab::Yours, crate::tr!("Vos skills", "Your skills")),
-                (Tab::Ideas, crate::tr!("Suggestions", "Suggestions")),
-            ] {
-                let on = *current == tab;
-                let g = ui.painter().layout_no_wrap(
-                    name.to_string(),
-                    semibold(crate::app::style::BODY),
-                    t.text,
-                );
-                let size = egui::vec2(g.size().x, 34.0);
-                let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-                let ink = if on || resp.hovered() {
-                    t.text
-                } else {
-                    t.secondary
-                };
-                let at = egui::pos2(r.left(), r.center().y - g.size().y / 2.0);
-                ui.painter().galley_with_override_text_color(at, g, ink);
-                if on {
-                    let s = egui::Stroke::new(2.0, crate::app::style::BLUE);
-                    ui.painter().hline(r.x_range(), r.bottom() - 1.0, s);
-                }
-                focus_ring(ui, &resp, r.expand2(egui::vec2(6.0, 0.0)));
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, name));
-                if resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    *current = tab;
-                }
-            }
-        })
-        .response
-        .rect;
-    let s = egui::Stroke::new(1.0, l.border);
-    ui.painter()
-        .hline(ui.max_rect().x_range(), top.bottom() + 0.5, s);
-}
-
-/// The filters with their counts; one that keeps nothing isn't shown, except the current one.
-pub(super) fn filters(
-    ui: &mut egui::Ui,
-    current: &mut Filter,
-    count: impl Fn(Filter) -> usize,
-    t: &Tone,
-) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        for f in Filter::EACH {
-            let (n, on) = (count(f), *current == f);
-            if n == 0 && !on && f != Filter::All {
-                continue;
-            }
-            let font = FontId::proportional(crate::app::style::SMALL);
-            let text = format!("{} {n}", f.label());
-            let ink = if on { t.text } else { t.secondary };
-            let g = ui.painter().layout_no_wrap(text.clone(), font, ink);
-            let size = egui::vec2(g.size().x + 18.0, 26.0);
-            let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-            if on {
-                ui.painter().rect_filled(r, 6.0, t.selected);
-            } else if resp.hovered() {
-                ui.painter().rect_filled(r, 6.0, t.hover);
-            }
-            focus_ring(ui, &resp, r);
-            ui.painter().galley(r.center() - g.size() / 2.0, g, ink);
-            resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &text)
-            });
-            let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if f == Filter::Unused {
-                let days = crate::sessions::MAX_AGE_DAYS;
-                resp = resp.on_hover_text(crate::trf!(
-                    "Activés, mais absents de vos sessions de Claude Code et de Codex des {days} derniers jours.",
-                    "Switched on, but not in your Claude Code and Codex sessions of the last {days} days."
-                ));
-            }
-            if resp.clicked() {
-                *current = f;
-            }
-        }
-    });
 }
 
 /// What waits for the person about the whole list, in one sentence, with its button.
@@ -230,7 +65,7 @@ const ONE_LINE_W: f32 = 560.0;
 
 /// A skill on one line: a chevron, its name, what it does, and at the right `control` (its
 /// switch). `meta`, when there is any, goes on a line of its own under them (where it comes
-/// from, in the new interface). A click anywhere else opens or closes its details (`open`).
+/// from). A click anywhere else opens or closes its details (`open`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn skill_row(
     ui: &mut egui::Ui,
@@ -350,32 +185,13 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    #[test]
-    fn the_filters_and_the_search_keep_the_right_skills() {
-        let pdf = Seen {
-            on: true,
-            new: true,
-            uses: Some(0),
-            words: ["pdf", "Lit et crée des PDF", "", "Écriture"],
-        };
-        assert!(Filter::EACH.map(|f| pdf.passes(f)) == [true, true, false, true, true]);
-        let off = Seen { on: false, ..pdf };
-        assert!(!off.passes(Filter::Unused), "off: nothing to tidy up");
-        let unread = Seen { uses: None, ..pdf };
-        assert!(!unread.passes(Filter::Unused), "the sessions aren't read");
-        assert!(pdf.says("") && pdf.says("CRÉE pdf") && pdf.says("/pdf") && pdf.says("écriture"));
-        assert!(!pdf.says("pdf word"));
-    }
-
     struct S {
         draw: bool,
         on: bool,
         opened: usize,
-        filter: Filter,
     }
 
-    /// A click on the line opens the skill, one on its switch only switches it; a filter that
-    /// keeps nothing isn't offered.
+    /// A click on the line opens the skill, one on its switch only switches it.
     #[test]
     fn a_line_opens_and_its_switch_switches() {
         for width in [760.0, 380.0] {
@@ -383,7 +199,6 @@ mod tests {
                 draw: false,
                 on: false,
                 opened: 0,
-                filter: Filter::All,
             };
             let mut h = Harness::builder().with_size([width, 200.0]).build_ui_state(
                 |ui, s: &mut S| {
@@ -392,7 +207,6 @@ mod tests {
                     }
                     let dark = ui.visuals().dark_mode;
                     let (t, l) = (tone(dark), crate::app::settings::look(dark));
-                    filters(ui, &mut s.filter, |f| usize::from(f != Filter::Off), &t);
                     let key = std::path::Path::new("/s/pdf");
                     let desc = "Lit et crée des PDF";
                     let on = &mut s.on;
@@ -418,11 +232,6 @@ mod tests {
             h.get_by_label("pdf").click();
             h.run();
             assert_eq!((h.state().on, h.state().opened), (true, 1), "{width}");
-            let off = format!("{} 0", Filter::Off.label());
-            assert!(h.query_by_label(&off).is_none());
-            h.get_by_label(&format!("{} 1", Filter::On.label())).click();
-            h.run();
-            assert_eq!(h.state().filter, Filter::On);
         }
     }
 

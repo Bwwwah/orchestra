@@ -19,8 +19,8 @@ impl NotesApp {
             ui,
             crate::tr!("Nom", "Name"),
             crate::tr!(
-                "Affiché en haut et en bas de la barre latérale.",
-                "Shown at the top and bottom of the sidebar."
+                "Affiché en haut du volet de gauche.",
+                "Shown at the top of the left pane."
             ),
             t,
             |ui| self.space_name_field(ui, t, l),

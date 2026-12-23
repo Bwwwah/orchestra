@@ -1,4 +1,4 @@
-//! The team discussion's panel of the new interface (`Settings::new_ui`): 360 px on the right of
+//! The team discussion's panel: 360 px on the right of
 //! every screen, opened and closed by « Discussion » in the left column. At the top the
 //! channels (`discussion::channels`) as pills with what is unread, then the messages of the
 //! one chosen, with their author's team and role and the step they are about, and at the

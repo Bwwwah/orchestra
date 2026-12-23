@@ -1,4 +1,4 @@
-//! The new interface's menu: one panel of 36 px rows under a button. A submenu takes the
+//! The menu: one panel of 36 px rows under a button. A submenu takes the
 //! place of the menu, under its own title and an arrow to go back: never a second panel
 //! beside the first. Up and down move between the rows, Enter picks one, left goes back,
 //! Escape closes.

@@ -1,4 +1,4 @@
-//! The new interface's navigation column (`Settings::new_ui`), beside the bar of spaces: the
+//! The navigation column, beside the bar of spaces: the
 //! space's name, whether it is private or shared and its members at the top, a search field
 //! (⌘K), the screens with their counters, then the discussion, the settings and the person at
 //! the bottom. With the bar it makes a 300 px wide left side.

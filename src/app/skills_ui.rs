@@ -1,9 +1,9 @@
-//! Settings › AI › Skills: the skills of this computer and of Orchestra, adding one (GitHub,
+//! The screen Skills: the skills of this computer and of Orchestra, adding one (GitHub,
 //! a folder, the skills.sh catalog, packs), switching it on for all projects or one, making it
 //! usable in autonomous sessions, updating and removing it. The rows and controls come from
 //! `settings`; the screen itself is `screen`, over this logic.
 
-use super::settings::{Look, button, cancel_button, dropdown, field, named, row};
+use super::settings::{Look, button, cancel_button, field, row};
 use super::*;
 
 mod best;
@@ -12,11 +12,11 @@ mod list;
 mod monthly;
 mod screen;
 
-/// Settings › Skills: how often the skill folders are read again while shown.
+/// The screen Skills: how often the skill folders are read again while shown.
 const SKILLS_REFRESH_SECS: u64 = 10;
-/// Settings › Skills: the skills of the AIs shown before « Show all ».
+/// The screen Skills: the skills of the AIs shown before « Show all ».
 const SKILLS_SHOWN: usize = 8;
-/// Settings › Skills: how long what a project is made of is kept before it is read again.
+/// The screen Skills: how long what a project is made of is kept before it is read again.
 const SIGNALS_SECS: u64 = 300;
 
 /// At the left of the greyed switch of a skill an AI reads from its own folder: who manages
@@ -91,7 +91,7 @@ fn skill_uses_label(ui: &mut egui::Ui, n: u32, project: bool, t: &Tone) {
     ));
 }
 
-/// Settings › AI › Skills: the GitHub address typed, the fetch (or the copy of a folder)
+/// The screen Skills: the GitHub address typed, the fetch (or the copy of a folder)
 /// running off the UI thread and what the last one gave.
 #[derive(Default)]
 pub(super) struct SkillAdd {
@@ -153,10 +153,6 @@ pub(super) struct SkillAdd {
     checked_at: Option<Instant>,
     /// The page scrolls down to the packs of skills once (asked from a project template).
     reveal_packs: bool,
-    /// The half of the page shown, the skills its list keeps and the words searched in it.
-    page: list::Tab,
-    filter: list::Filter,
-    sought: String,
     /// The skills of `added`, by folder, that Claude Code only starts when asked by name.
     on_request: std::collections::HashSet<std::path::PathBuf>,
     /// The skill of `added`, by folder, the person asked to make usable in autonomous
@@ -174,9 +170,6 @@ pub(super) struct SkillAdd {
     /// The skills of Orchestra as one project's « … › Skills » menu shows them: (its page id,
     /// when they were read, what was read).
     for_project: Option<(String, Instant, ProjectSkills)>,
-    /// The project the recommendations are for: (the project open behind the settings when it
-    /// was chosen, its page id). Another project opened since: that one instead.
-    advised: Option<(Option<String>, String)>,
     /// What the last project looked at is made of, read off the UI thread.
     signals: Option<SignalsRead>,
     signals_busy: bool,
@@ -194,7 +187,7 @@ pub(super) struct SkillAdd {
     /// The project whose skills are being compared, off the UI thread, and what it gave.
     comparing: Option<String>,
     compare_done: std::sync::Arc<std::sync::Mutex<Option<Compared>>>,
-    /// The new interface's screen (`screen`): the project chosen, by its page id; the skill
+    /// The screen (`screen`): the project chosen, by its page id; the skill
     /// whose window is open, by folder; the window of the lessons; the skills switched off
     /// shown too.
     project: Option<String>,
@@ -311,7 +304,7 @@ type UpdateSlot = std::sync::Arc<
     >,
 >;
 
-/// Settings › AI › Skills: how often the skills of Orchestra are checked for a new version at
+/// The screen Skills: how often the skills of Orchestra are checked for a new version at
 /// their origin while shown.
 const SKILL_UPDATE_SECS: u64 = 3600;
 
@@ -392,17 +385,6 @@ impl SkillAdd {
         }
     }
 
-    /// Whether the skill of Orchestra in `dir` asks for a confirmation, shows its new version or
-    /// says what its last change gave.
-    fn speaks(&self, dir: &std::path::Path) -> bool {
-        let update = matches!(&self.from, AddFrom::Update(d) if d == dir);
-        self.confirm.as_ref().is_some_and(|c| c.0 == dir)
-            || self.autonomous_ask.as_ref().is_some_and(|c| c.0 == dir)
-            || self.switch_note.as_ref().is_some_and(|c| c.0 == dir)
-            || self.remove.as_deref() == Some(dir)
-            || (update && (self.busy || self.pending.is_some() || self.note.is_some()))
-    }
-
     /// The title of the project `id` among those with a folder.
     fn project_title(&self, id: &str) -> String {
         self.projects
@@ -415,12 +397,6 @@ impl SkillAdd {
 
 /// Where a skill of Orchestra stands in each of a set of the AIs' folders.
 type Spots = Vec<(crate::skills::link::Root, crate::skills::link::Spot)>;
-
-/// Whether the skill of Orchestra in `dir` is switched on somewhere: for all projects or one.
-fn switched_on(s: &SkillAdd, dir: &std::path::Path) -> bool {
-    let projects = s.project_spots.get(dir).into_iter().flatten();
-    s.spots.get(dir).is_some_and(|s| any_on(s)) || projects.into_iter().any(|(_, s)| any_on(s))
-}
 
 /// Whether the last check found a newer version of the skill of Orchestra in `dir`.
 fn has_new_version(s: &SkillAdd, dir: &std::path::Path) -> bool {
@@ -874,7 +850,7 @@ fn scan_badge(ui: &mut egui::Ui, r: &crate::skills::scan::Report) -> egui::Respo
     resp.on_hover_text(scan_badge_hover(r))
 }
 
-/// The new interface's words for a scan's verdict: « Scan sûr », « À vérifier », « Bloqué ».
+/// The words for a scan's verdict: « Scan sûr », « À vérifier », « Bloqué ».
 fn kit_scan_label(r: &crate::skills::scan::Report) -> (&'static str, Color32) {
     use crate::skills::scan::Verdict;
     let word = match r.verdict() {
@@ -885,7 +861,7 @@ fn kit_scan_label(r: &crate::skills::scan::Report) -> (&'static str, Color32) {
     (word, scan_color(r))
 }
 
-/// `scan_badge` with the new interface's words (`kit_scan_label`), shown for every verdict.
+/// `scan_badge` with our words (`kit_scan_label`), shown for every verdict.
 fn kit_scan_badge(ui: &mut egui::Ui, r: &crate::skills::scan::Report) -> egui::Response {
     let (word, color) = kit_scan_label(r);
     let resp = super::projects::chip(ui, word, color, egui::Sense::hover());
@@ -894,7 +870,7 @@ fn kit_scan_badge(ui: &mut egui::Ui, r: &crate::skills::scan::Report) -> egui::R
     resp.on_hover_text(scan_badge_hover(r))
 }
 
-/// Where a skill of Orchestra comes from, on its line in the new interface: its repository
+/// Where a skill of Orchestra comes from, on its line: its repository
 /// (and its folder there), or the folder of this computer it was copied from.
 fn skill_source(f: &crate::skills::github::Fetched) -> String {
     let from = if f.is_local() {
@@ -1180,7 +1156,7 @@ type SearchSlot = std::sync::Arc<
     std::sync::Mutex<Option<(String, Result<Vec<crate::skills::catalog::Found>, String>)>>,
 >;
 
-/// Where a skill is being added from, in Settings › AI › Skills.
+/// Where a skill is being added from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum AddFrom {
     /// An address typed in the window « Ajouter un skill ».
@@ -1196,8 +1172,6 @@ enum AddFrom {
     UpdateAll,
     /// The skills of a pack (`skills::packs`), by its id.
     Pack(&'static str),
-    /// A skill recommended for a project (`skills::recommend`), by its name.
-    Recommended(&'static str),
 }
 
 impl AddFrom {
@@ -1207,7 +1181,7 @@ impl AddFrom {
         match self {
             AddFrom::Github | AddFrom::Folder | AddFrom::Catalog(..) => true,
             AddFrom::Pack(id) => crate::skills::packs::SELECTION.iter().any(|p| p.id == *id),
-            AddFrom::Update(_) | AddFrom::UpdateAll | AddFrom::Recommended(_) => false,
+            AddFrom::Update(_) | AddFrom::UpdateAll => false,
         }
     }
 }
@@ -1972,51 +1946,6 @@ fn skill_details(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-/// A skill recommended for a project, on one row: what it brings and what calls for it, and
-/// the button that shows it before it is added, or switches it on when it is already in
-/// Orchestra. Gives whether the button was clicked (`free`: it can be).
-fn recommendation_row(
-    ui: &mut egui::Ui,
-    r: &crate::skills::recommend::Recommendation,
-    installing: bool,
-    free: bool,
-    t: &Tone,
-    l: &Look,
-) -> bool {
-    let desc = format!("{} · {}\n{}", r.what, r.why, trust_line(r));
-    let repo = r.skill.repo;
-    let (label, hover) = if r.have.is_some() {
-        (
-            crate::tr!("Activer pour ce projet", "Switch on for this project"),
-            crate::trf!(
-                "Déjà dans Orchestra, depuis {repo}. Les IA le liront dans ce projet seulement.",
-                "Already in Orchestra, from {repo}. The AIs will read it in this project only."
-            ),
-        )
-    } else {
-        (
-            crate::tr!("Voir et ajouter…", "See and add…"),
-            crate::trf!(
-                "Récupéré depuis {repo} à votre clic : vous voyez ses fichiers et sa vérification de sécurité avant de l'ajouter.",
-                "Fetched from {repo} when you click: you see its files and its security check before adding it."
-            ),
-        )
-    };
-    let mut clicked = false;
-    row(ui, r.skill.name(), &desc, t, |ui| {
-        if installing {
-            ui.add(egui::Spinner::new().size(16.0));
-        } else {
-            let b = ui.add_enabled_ui(free, |ui| button(ui, label, t, l)).inner;
-            clicked = b.on_hover_text(hover).clicked() && free;
-        }
-        if let Some(scan) = r.record.as_ref().and_then(|f| f.scan.as_ref()) {
-            scan_badge(ui, scan);
-        }
-    });
-    clicked
-}
-
 /// What ranks a recommended skill, next to its security badge: who publishes it, its licence
 /// and its repository's date, as far as they are known.
 fn trust_line(r: &crate::skills::recommend::Recommendation) -> String {
@@ -2113,107 +2042,6 @@ fn active_names(skills: &[crate::skills::overlap::Active]) -> std::collections::
         .collect()
 }
 
-/// The skills active together in a project: those of a same category, which may do the same
-/// work, then, once the AI compared them (`found`), the pairs it says get in each other's way.
-/// Between them, a warning when an AI reads too many (`overlap::crowded`). Nothing when no AI
-/// reads two of them. Gives whether « Comparer » was clicked (`busy`: a comparison runs, for
-/// this project or another).
-fn overlap_row(
-    ui: &mut egui::Ui,
-    skills: &[crate::skills::overlap::Active],
-    found: Option<&Result<Vec<crate::skills::overlap::Clash>, String>>,
-    busy: bool,
-    t: &Tone,
-    l: &Look,
-) -> bool {
-    use crate::skills::overlap;
-    if !overlap::comparable(skills) {
-        return false;
-    }
-    let desc = match found {
-        Some(Ok(list)) if list.is_empty() => crate::tr!(
-            "L'IA n'a trouvé ni doublon ni contradiction.",
-            "The AI found no duplicate and no contradiction."
-        )
-        .to_string(),
-        Some(Ok(_)) => crate::tr!(
-            "D'après l'IA, ces skills se gênent. À vous de voir lequel garder.",
-            "According to the AI, these skills get in each other's way. Which one to keep is up to you."
-        )
-        .to_string(),
-        _ => {
-            let same: Vec<String> = overlap::same_category(skills)
-                .into_iter()
-                .map(|(c, names)| format!("{} : {}", c.label(), joined(&names, 4)))
-                .collect();
-            if same.is_empty() {
-                crate::tr!(
-                    "Vos skills activés ont chacun leur rôle.",
-                    "Each of your active skills has its own role."
-                )
-                .to_string()
-            } else {
-                crate::trf!(
-                    "Du même domaine, certains font peut-être double emploi. « Comparer » fait vérifier par une IA.\n{}",
-                    "In the same field, some may do the same work. « Compare » has an AI check.\n{}",
-                    same.join("\n")
-                )
-            }
-        }
-    };
-    let mut clicked = false;
-    let title = crate::tr!("Faire le tri", "Tidying up");
-    row(ui, title, &desc, t, |ui| {
-        if busy {
-            ui.add(egui::Spinner::new().size(16.0));
-        } else {
-            clicked = button(ui, crate::tr!("Comparer", "Compare"), t, l)
-                .on_hover_text(crate::tr!(
-                    "L'IA des petites tâches lit les consignes de ces skills et signale les doublons et les contradictions. Elle ne change rien.",
-                    "The AI for small tasks reads these skills' instructions and reports duplicates and contradictions. It changes nothing."
-                ))
-                .clicked();
-        }
-    });
-    let mut line = |text: String, color: Color32| {
-        let text = RichText::new(text).size(super::style::SMALL).color(color);
-        ui.add(egui::Label::new(text).wrap());
-    };
-    let crowded: Vec<String> = overlap::crowded(skills)
-        .into_iter()
-        .map(|(a, n)| format!("{} {n}", a.label()))
-        .collect();
-    if !crowded.is_empty() {
-        line(
-            crate::trf!(
-                "Beaucoup de skills à départager : {}. Au-delà de {}, une IA se trompe plus souvent : éteignez ceux qui ne vous servent pas.",
-                "Many skills to choose among: {}. Beyond {}, an AI picks the wrong one more often: switch off those you don't use.",
-                crowded.join(", "),
-                overlap::CROWD
-            ),
-            t.secondary,
-        );
-    }
-    match found {
-        Some(Ok(list)) => {
-            for c in list {
-                let (kind, a, b) = (c.kind.label(), &c.a, &c.b);
-                line(
-                    crate::trf!("{kind} : {a} et {b}", "{kind}: {a} and {b}"),
-                    super::style::ORANGE,
-                );
-                line(c.why.clone(), t.secondary);
-            }
-        }
-        Some(Err(e)) => line(
-            crate::trf!("Comparaison impossible : {e}", "Couldn't compare: {e}"),
-            super::style::RED,
-        ),
-        None => {}
-    }
-    clicked
-}
-
 /// `text` on one line, cut after `max` characters with « … ».
 fn cut_chars(text: &str, max: usize) -> String {
     let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -2227,14 +2055,13 @@ fn cut_chars(text: &str, max: usize) -> String {
 // ---------------------------------------------------------------- the section
 
 impl NotesApp {
-    /// Opens Settings › Skills, on its suggestions, scrolled down to the packs of skills.
+    /// Opens the screen Skills, on the catalog's packs of skills.
     pub(super) fn show_skill_packs(&mut self) {
         self.skill_add.reveal_packs = true;
-        self.skill_add.page = list::Tab::Ideas;
         self.open_settings(SettingsTab::Skills);
     }
 
-    /// Opens Settings › Skills.
+    /// Opens the screen Skills.
     pub(super) fn show_skills(&mut self) {
         self.open_settings(SettingsTab::Skills);
     }
@@ -2290,7 +2117,7 @@ impl NotesApp {
 
     /// « … › Skills » on a project's page: switches the skill of Orchestra in `dir` on (`on`)
     /// or off for the project `page_id` only, then says what it gave. A danger found by its
-    /// scan is confirmed in Settings › AI › Skills, opened on it.
+    /// scan is confirmed in the screen Skills, opened on it.
     pub(super) fn switch_project_skill(&mut self, page_id: &str, dir: &std::path::Path, on: bool) {
         // Read now: the skill or the project's folder may have changed since the menu showed.
         let projects = self.project_folders();
@@ -2313,9 +2140,8 @@ impl NotesApp {
         self.skill_add.switch_note = None;
         self.switch_skill(i, Some(page_id.to_string()), on, false);
         if self.skill_add.confirm.as_ref().is_some_and(|c| c.0 == dir) {
-            // Its confirmation shows under its line in the settings, scrolled to.
+            // Its confirmation shows in its window, on the screen Skills.
             self.skill_add.reveal_confirm = true;
-            self.skill_add.page = list::Tab::Yours;
             self.open_settings(SettingsTab::Skills);
             return;
         }
@@ -2329,7 +2155,7 @@ impl NotesApp {
     /// « Créer le skill » under a recurring lesson of the project `page_id` (`on`): its skill
     /// written into Orchestra, scanned as copied (`skills::lesson::write`), then switched on for
     /// that project only, as « … › Skills » does: a danger found by the scan opens its
-    /// confirmation in Settings › Skills. « Annuler » (not `on`): the skill removed, from every
+    /// confirmation in the screen Skills. « Annuler » (not `on`): the skill removed, from every
     /// AI and from Orchestra.
     pub(super) fn lesson_skill(
         &mut self,
@@ -2377,32 +2203,6 @@ impl NotesApp {
                 "This lesson's skill isn't written: {e}"
             )),
         }
-    }
-
-    /// Settings › Skills: what a skill is, then two tabs — « Vos skills », the list to search and
-    /// switch, and « Suggestions », what to add or tidy up for a project. Read again every few
-    /// seconds while shown.
-    pub(super) fn skills_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        super::settings::page_title(
-            ui,
-            "Skills",
-            crate::tr!(
-                "Un skill est une fiche de consignes : il apprend à vos IA à bien faire une tâche précise, comme relire du code ou remplir un PDF. Activé, elles s'en servent ; éteint, elles l'ignorent.",
-                "A skill is a sheet of instructions: it teaches your AIs to do one precise task well, like reviewing code or filling in a PDF. Switched on, they use it; switched off, they ignore it."
-            ),
-            t,
-        );
-        self.read_skills(ui.ctx());
-        list::tabs(ui, &mut self.skill_add.page, t, l);
-        ui.add_space(14.0);
-        match self.skill_add.page {
-            list::Tab::Yours => self.your_skills(ui, t, l),
-            list::Tab::Ideas => {
-                self.skill_recommendations(ui, t, l);
-                self.skill_packs(ui, t, l);
-            }
-        }
-        self.skill_add_window(ui.ctx(), t, l);
     }
 
     /// The skills of this computer and of Orchestra, read again every few seconds while shown,
@@ -2616,194 +2416,6 @@ impl NotesApp {
             *done.lock_or_recover() = Some((active, found));
             c.request_repaint();
         });
-    }
-
-    /// The tab « Vos skills »: the search and « Ajouter un skill… », the filters, then the
-    /// skills of Orchestra by what they are for and those the AIs read from their own folders.
-    fn your_skills(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        let theirs = self
-            .skills_seen
-            .as_ref()
-            .map(|(_, s)| s.clone())
-            .unwrap_or_default();
-        let none = self.skill_add.added.is_empty() && theirs.is_empty();
-        let free = !self.skill_add.busy || self.skill_add.from.in_window();
-        let size = egui::vec2(ui.available_width(), 32.0);
-        let right = egui::Layout::right_to_left(egui::Align::Center);
-        let add = ui
-            .allocate_ui_with_layout(size, right, |ui| {
-                let label = crate::tr!("Ajouter un skill…", "Add a skill…");
-                let add = ui
-                    .add_enabled_ui(free, |ui| {
-                        if none {
-                            super::style::primary(ui, label)
-                        } else {
-                            button(ui, label, t, l)
-                        }
-                    })
-                    .inner
-                    .on_hover_text(crate::tr!(
-                        "Depuis le catalogue, une adresse GitHub ou un dossier de cet ordinateur.",
-                        "From the catalog, a GitHub address or a folder of this computer."
-                    ));
-                if !none {
-                    ui.add_space(4.0);
-                    let hint = crate::tr!("Chercher dans vos skills", "Search your skills");
-                    let width = ui.available_width();
-                    ui.add(field(&mut self.skill_add.sought, hint, width, t, l));
-                }
-                add.clicked() && free
-            })
-            .inner;
-        if add {
-            self.skill_add.adding = true;
-        }
-        let small = |text: &str, color: Color32| {
-            egui::Label::new(RichText::new(text).size(super::style::SMALL).color(color)).wrap()
-        };
-        // Once the window is closed: what the addition gave, or its skills to add.
-        if !self.skill_add.adding && self.skill_add.from.in_window() {
-            let from = self.skill_add.from.clone();
-            self.skill_add_status(ui, t, l, &from);
-        }
-        if let Some((ok, note)) = &self.skill_add.removed_note {
-            let ink = if *ok { t.secondary } else { super::style::RED };
-            ui.add_space(6.0);
-            ui.add(small(note, ink));
-        }
-        if none {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(crate::tr!(
-                    "Vous n'avez encore aucun skill.",
-                    "You don't have any skill yet."
-                ))
-                .size(super::style::BODY)
-                .color(t.secondary),
-            );
-            if super::projects::quiet_link_flush(
-                ui,
-                crate::tr!("Voir des lots pour commencer", "See sets to start with"),
-                t,
-            )
-            .clicked()
-            {
-                self.skill_add.page = list::Tab::Ideas;
-            }
-            return;
-        }
-        // The sessions of Claude Code and Codex read in the background, to count each skill's
-        // uses; none when they aren't read (`ORCHESTRA_NO_SESSIONS`).
-        let sessions = self.watcher.as_ref().map(|w| w.sessions());
-        let sessions = sessions.as_deref().map(Vec::as_slice);
-        let uses: Vec<Option<u32>> = self
-            .skill_add
-            .added
-            .iter()
-            .map(|a| {
-                // By its name and its folder's, in every session: it may be on anywhere.
-                let folder = a.dir.file_name().unwrap_or_default().to_string_lossy();
-                let names = [a.fetched.name.as_str(), &folder];
-                sessions.map(|all| crate::sessions::skill_uses(all, &names, None))
-            })
-            .collect();
-        // A project's skill: only that project's sessions.
-        let within = |s: &crate::skills::Skill| match &s.scope {
-            crate::skills::Scope::Global => None,
-            crate::skills::Scope::Project { id, .. } => self
-                .skill_add
-                .projects
-                .iter()
-                .find(|p| p.id == *id)
-                .map(|p| p.folder.clone()),
-        };
-        let their_uses: Vec<Option<u32>> = theirs
-            .iter()
-            .map(|s| {
-                let all = sessions?;
-                let folders: Vec<String> = s
-                    .paths
-                    .iter()
-                    .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                    .collect();
-                let mut names = vec![s.name.as_str()];
-                names.extend(folders.iter().map(String::as_str));
-                Some(crate::sessions::skill_uses(all, &names, within(s).as_deref()))
-            })
-            .collect();
-        let s = &self.skill_add;
-        let in_orchestra: Vec<list::Seen> = s
-            .added
-            .iter()
-            .zip(&uses)
-            .map(|(a, uses)| list::Seen {
-                on: switched_on(s, &a.dir),
-                new: has_new_version(s, &a.dir),
-                uses: *uses,
-                words: [
-                    &a.fetched.name,
-                    plain_summary(a).unwrap_or_default(),
-                    &a.description,
-                    crate::skills::category::of(&a.fetched.name, &a.description).label(),
-                ],
-            })
-            .collect();
-        let in_ais: Vec<list::Seen> = theirs
-            .iter()
-            .zip(&their_uses)
-            .map(|(k, uses)| list::Seen {
-                on: true,
-                new: false,
-                // Not the person's to tidy up from here.
-                uses: uses.filter(|n| *n > 0),
-                words: [&k.name, &k.description, "", ""],
-            })
-            .collect();
-        let sought = s.sought.trim().to_string();
-        let count = |f: list::Filter| {
-            let seen = in_orchestra.iter().chain(&in_ais);
-            seen.filter(|k| k.passes(f) && k.says(&sought)).count()
-        };
-        let mut filter = s.filter;
-        ui.add_space(6.0);
-        list::filters(ui, &mut filter, count, t);
-        // A skill that asks or says something stays there, whatever the filter.
-        let kept: Vec<bool> = in_orchestra
-            .iter()
-            .zip(&s.added)
-            .map(|(k, a)| (k.passes(filter) && k.says(&sought)) || s.speaks(&a.dir))
-            .collect();
-        let their_kept: Vec<usize> = in_ais
-            .iter()
-            .enumerate()
-            .filter(|(_, k)| k.passes(filter) && k.says(&sought))
-            .map(|(i, _)| i)
-            .collect();
-        self.skill_add.filter = filter;
-        self.skill_versions(ui, t, l);
-        if !kept.contains(&true) && their_kept.is_empty() {
-            ui.add_space(18.0);
-            ui.label(
-                RichText::new(crate::tr!(
-                    "Aucun de vos skills ne correspond.",
-                    "None of your skills matches."
-                ))
-                .size(super::style::BODY)
-                .color(t.secondary),
-            );
-            ui.horizontal(|ui| {
-                let all = crate::tr!("Tout afficher", "Show all");
-                if super::projects::quiet_link_flush(ui, all, t).clicked() {
-                    self.skill_add.filter = list::Filter::All;
-                    self.skill_add.sought.clear();
-                }
-            });
-        }
-        self.skills_of_orchestra(ui, t, l, &uses, &kept);
-        // All of them when searched or filtered: there are few left.
-        let narrowed = !sought.is_empty() || filter != list::Filter::All;
-        self.skills_of_the_ais(ui, t, &theirs, &their_uses, &their_kept, narrowed);
-        ui.add_space(24.0);
     }
 
     /// Takes what the last check for new versions gave, once it is done; whether to look for
@@ -3061,163 +2673,6 @@ impl NotesApp {
                 self.skills_all.remove(&all_key);
             }
         }
-    }
-
-    /// Settings › Skills › Suggestions, first: two or three skills that suit a project (`skills::recommend`),
-    /// the one open behind the settings or else the last active, another chosen from the list.
-    /// Nothing is fetched, added or switched on without a click on it. Nothing shown without a
-    /// project whose folder is on this computer.
-    fn skill_recommendations(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        let projects = self.skill_add.projects.clone();
-        let open = self
-            .current
-            .as_deref()
-            .and_then(|id| self.ws.project_of(id))
-            .map(|p| p.id.clone());
-        let chosen = match &self.skill_add.advised {
-            Some((behind, id)) if *behind == open => Some(id.clone()),
-            _ => open.clone(),
-        };
-        let at = projects
-            .iter()
-            .position(|p| Some(&p.id) == chosen.as_ref())
-            .unwrap_or(0);
-        let Some(project) = projects.get(at) else {
-            return;
-        };
-        // Kept: the order of the projects changes with their activity.
-        self.skill_add.advised = Some((open.clone(), project.id.clone()));
-        let title = crate::tr!("Recommandés pour le projet", "Recommended for the project");
-        let titles: Vec<String> = projects.iter().map(|p| cut_chars(&p.title, 28)).collect();
-        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
-        let template = self
-            .ws
-            .page(&project.id)
-            .and_then(|p| p.project.as_ref()?.template);
-        self.read_signals(ui.ctx(), &project.folder, template);
-        self.take_ranked();
-        let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, s)| s);
-        let active_here = active_skills(&self.skill_add, installed, &project.id);
-        let advice = self.skill_advice(project, &active_here);
-        // Not while one is being added: a new order would move it, or take it off the list.
-        let adding = self.skill_add.busy || self.skill_add.pending.is_some();
-        let (advice, unchecked) = match advice {
-            Some(a) => (
-                Some((a.list, a.covered)),
-                a.unchecked.filter(|_| !adding),
-            ),
-            None => (None, None),
-        };
-        let (mut picked, mut check) = (None, false);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(title)
-                    .font(semibold(super::style::HEADING))
-                    .color(t.text),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                picked = named(ui, title, |ui| {
-                    dropdown(ui, "skills-advised", &titles, at, t, l)
-                });
-                if self.skill_add.ranking {
-                    ui.add(egui::Spinner::new().size(16.0));
-                } else if unchecked.is_some() {
-                    check = button(ui, crate::tr!("Vérifier", "Check"), t, l)
-                        .on_hover_text(crate::tr!(
-                            "Lit ces skills sur GitHub, sans les ajouter, puis les classe : sécurité, date, auteur, licence.",
-                            "Reads these skills on GitHub, without adding them, then ranks them: security, date, author, licence."
-                        ))
-                        .clicked();
-                }
-            });
-        });
-        if let Some((signals, active)) = unchecked.filter(|_| check) {
-            self.rank_skills(ui.ctx(), signals, active);
-        }
-        ui.add_space(6.0);
-        let w = ui.available_width();
-        let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
-        ui.painter()
-            .hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, l.border));
-        let line = |ui: &mut egui::Ui, text: &str| {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(text)
-                    .size(super::style::SMALL)
-                    .color(t.tertiary),
-            );
-        };
-        if let Some(e) = &self.skill_add.rank_error {
-            line(
-                ui,
-                &crate::trf!("Vérification incomplète : {e}", "Incomplete check: {e}"),
-            );
-        }
-        if let Some((list, covered)) = advice {
-            if list.is_empty() {
-                line(
-                    ui,
-                    if covered {
-                        crate::tr!(
-                            "Rien de plus à recommander : il a déjà les skills qui lui vont.",
-                            "Nothing more to recommend: it already has the skills that suit it."
-                        )
-                    } else {
-                        crate::tr!(
-                            "Rien à recommander pour l'instant.",
-                            "Nothing to recommend for now."
-                        )
-                    },
-                );
-            }
-            for r in &list {
-                let from = AddFrom::Recommended(r.skill.name());
-                let busy = self.skill_add.busy;
-                let installing = busy && self.skill_add.from == from;
-                let free = !busy && !self.skill_add.ranking;
-                if recommendation_row(ui, r, installing, free, t, l) {
-                    match &r.have {
-                        Some(dir) => self.switch_project_skill(&project.id, dir, true),
-                        None => self.fetch_pack_skills(ui.ctx(), from.clone(), vec![r.skill]),
-                    }
-                }
-                self.skill_add_status(ui, t, l, &from);
-            }
-        } else {
-            line(
-                ui,
-                crate::tr!(
-                    "Lecture du dossier du projet…",
-                    "Reading the project's folder…"
-                ),
-            );
-        }
-        self.skill_overlaps(ui, project, active_here, t, l);
-        if let Some(p) = picked.and_then(|i| projects.get(i)) {
-            self.skill_add.advised = Some((open, p.id.clone()));
-        }
-        ui.add_space(28.0);
-    }
-
-    /// Under the recommendations: the skills `active` together in `project` (`overlap_row`),
-    /// compared by the AI of the small tasks on a click.
-    fn skill_overlaps(
-        &mut self,
-        ui: &mut egui::Ui,
-        project: &crate::skills::ProjectFolder,
-        active: Vec<crate::skills::overlap::Active>,
-        t: &Tone,
-        l: &Look,
-    ) {
-        self.take_compared();
-        let s = &self.skill_add;
-        let found = s.compared.get(&project.id);
-        let found = found.filter(|(of, _)| *of == active).map(|(_, r)| r);
-        if !overlap_row(ui, &active, found, s.comparing.is_some(), t, l) {
-            return;
-        }
-        let ctx = ui.ctx().clone();
-        self.compare_skills(&ctx, project.id.clone(), project.folder.clone(), active);
     }
 
     /// The skills recommended for `project`, where `active` are read; None: its folder isn't
@@ -4379,7 +3834,7 @@ impl NotesApp {
         }
     }
 
-    /// Settings › Skills › Suggestions, last: the suggested packs of skills (`skills::packs`),
+    /// The catalog: the suggested packs of skills (`skills::packs`),
     /// each with what it brings, the template it comes with, its skills (✓: already in
     /// Orchestra) and « Voir et ajouter… », which fetches those not in Orchestra yet, to be
     /// shown and scanned like any addition before they are added together.
@@ -4715,7 +4170,7 @@ mod skill_uses_tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    /// Settings › AI › Skills: a skill's uses are written under it, and pointing at them
+    /// The screen Skills: a skill's uses are written under it, and pointing at them
     /// says where they were counted.
     #[test]
     fn a_skills_uses_are_shown_and_explained() {
@@ -4744,72 +4199,8 @@ mod skill_uses_tests {
 }
 
 #[cfg(test)]
-mod recommendation_tests {
+mod active_tests {
     use super::*;
-    use crate::skills::recommend::Recommendation;
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
-
-    struct S {
-        draw: bool,
-        free: bool,
-        have: Option<std::path::PathBuf>,
-        clicks: usize,
-    }
-
-    /// A recommended skill says why it is there; its button only gives the click, and waits
-    /// while another addition runs.
-    #[test]
-    fn a_recommended_skill_waits_for_a_click() {
-        let state = S {
-            draw: false,
-            free: false,
-            have: None,
-            clicks: 0,
-        };
-        let mut h = Harness::builder()
-            .with_size([700.0, 300.0])
-            .build_ui_state(
-                |ui, s: &mut S| {
-                    if !s.draw {
-                        return;
-                    }
-                    let dark = ui.visuals().dark_mode;
-                    let (t, l) = (tone(dark), super::super::settings::look(dark));
-                    let r = Recommendation {
-                        skill: crate::skills::packs::find("pdf").unwrap(),
-                        what: "Lit des PDF",
-                        why: "modèle".into(),
-                        because: String::new(),
-                        have: s.have.clone(),
-                        record: None,
-                    };
-                    s.clicks += recommendation_row(ui, &r, false, s.free, &t, &l) as usize;
-                },
-                state,
-            );
-        setup_style(&h.ctx);
-        setup_fonts(&h.ctx);
-        h.run();
-        h.state_mut().draw = true;
-        h.run();
-        h.get_by_label("Lit des PDF · modèle\nAnthropic");
-        let add = crate::tr!("Voir et ajouter…", "See and add…");
-        h.get_by_label(add).click();
-        h.run();
-        assert_eq!(h.state().clicks, 0, "another addition runs");
-        h.state_mut().free = true;
-        h.run();
-        assert_eq!(h.state().clicks, 0, "nothing without a click");
-        h.get_by_label(add).click();
-        h.run();
-        assert_eq!(h.state().clicks, 1);
-        h.state_mut().have = Some("/store/pdf".into());
-        h.run();
-        let on = crate::tr!("Activer pour ce projet", "Switch on for this project");
-        h.get_by_label(on);
-        assert!(h.query_by_label(add).is_none());
-    }
 
     /// The skills read in a project: those of all projects and its own, not another's.
     #[test]
@@ -4836,85 +4227,6 @@ mod recommendation_tests {
         let mut got: Vec<&str> = got.iter().map(String::as_str).collect();
         got.sort_unstable();
         assert_eq!(got, ["pdf", "pdf-tools", "tdd"]);
-    }
-
-    /// Skills of a same category are pointed at before any AI is asked; what it finds takes
-    /// their place, and nothing shows when no AI reads two skills.
-    #[test]
-    fn skills_that_may_clash_are_said_then_compared_on_a_click() {
-        use crate::skills::Agent;
-        use crate::skills::overlap::{Active, Clash, Kind};
-        struct S {
-            draw: bool,
-            agents: [Agent; 2],
-            more: usize,
-            found: Option<Result<Vec<Clash>, String>>,
-            clicks: usize,
-        }
-        let state = S {
-            draw: false,
-            agents: [Agent::ClaudeCode, Agent::Codex],
-            more: 0,
-            found: None,
-            clicks: 0,
-        };
-        let mut h = Harness::builder()
-            .with_size([700.0, 300.0])
-            .build_ui_state(
-                |ui, s: &mut S| {
-                    if !s.draw {
-                        return;
-                    }
-                    let dark = ui.visuals().dark_mode;
-                    let (t, l) = (tone(dark), super::super::settings::look(dark));
-                    let skill = |name: &str, agent| Active {
-                        name: name.into(),
-                        description: String::new(),
-                        agents: vec![agent],
-                        paths: vec![],
-                        fingerprint: String::new(),
-                        chosen: true,
-                        on_request: false,
-                    };
-                    let mut skills = vec![
-                        skill("tdd", s.agents[0]),
-                        skill("webapp-testing", s.agents[1]),
-                    ];
-                    skills.extend((0..s.more).map(|i| skill(&format!("s{i}"), s.agents[0])));
-                    let found = s.found.as_ref();
-                    s.clicks += overlap_row(ui, &skills, found, false, &t, &l) as usize;
-                },
-                state,
-            );
-        setup_style(&h.ctx);
-        setup_fonts(&h.ctx);
-        h.run();
-        h.state_mut().draw = true;
-        h.run();
-        let compare = crate::tr!("Comparer", "Compare");
-        assert!(h.query_by_label(compare).is_none(), "no AI reads both");
-        h.state_mut().agents[1] = Agent::ClaudeCode;
-        h.run();
-        h.get_by_label_contains("Tests : tdd, webapp-testing");
-        assert_eq!(h.state().clicks, 0, "no AI is asked without a click");
-        h.get_by_label(compare).click();
-        h.run();
-        assert_eq!(h.state().clicks, 1);
-        h.state_mut().found = Some(Ok(vec![Clash {
-            kind: Kind::Duplicate,
-            a: "tdd".into(),
-            b: "webapp-testing".into(),
-            why: "Les deux testent.".into(),
-        }]));
-        h.run();
-        h.get_by_label("Les deux testent.");
-        assert!(h.query_by_label_contains("Tests : tdd").is_none());
-        h.state_mut().more = 4;
-        h.run();
-        assert!(h.query_by_label_contains("Claude Code 6").is_none());
-        h.state_mut().more = 5;
-        h.run();
-        h.get_by_label_contains("Claude Code 7");
     }
 }
 
@@ -4999,7 +4311,7 @@ mod skills_tests {
         }
     }
 
-    /// Settings › AI › Skills: each skill says how many times it was used in the sessions.
+    /// The screen Skills: each skill says how many times it was used in the sessions.
     #[test]
     fn skill_uses_are_written_out() {
         let said = [0, 1, 12].map(super::skill_uses_line);
@@ -5017,7 +4329,7 @@ mod skills_tests {
         }
     }
 
-    /// Settings › Skills: one list; a skill an AI reads from its own folder says who manages
+    /// The screen Skills: one list; a skill an AI reads from its own folder says who manages
     /// it and, when it is a project's, which project; the AIs that read it are in its detail.
     #[test]
     fn a_skill_of_an_ai_says_who_manages_it() {
@@ -5290,7 +4602,7 @@ mod skills_tests {
         assert!(hover.contains("scripts/a.sh:5"));
     }
 
-    /// The new interface says the verdict in its own words, and where a skill comes from.
+    /// The verdict is said in the kit's words, and where a skill comes from.
     #[test]
     fn the_new_interface_names_the_scan_and_the_source() {
         use super::super::style::{GREEN, ORANGE, RED};

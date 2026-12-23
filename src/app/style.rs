@@ -39,10 +39,10 @@ pub const SMALL: f32 = 12.5;
 /// Height of a regular button.
 pub const BUTTON_H: f32 = 30.0;
 
-/// The typefaces of the new interface (`Settings::new_ui`), embedded in the program (SIL OFL
+/// The typefaces, embedded in the program (SIL OFL
 /// 1.1, licences in `assets/fonts`): Space Grotesk 600 for titles, Inter for text, JetBrains
-/// Mono for code and the terminal. They are named families next to the old interface's
-/// (`semibold`, `bold`, the system font), which stay as they are.
+/// Mono for code and the terminal. They are named families next to the system font's
+/// (`semibold`, `bold`), which the windows without `skin` keep.
 #[allow(dead_code)] // the redesign's screens use them as they land
 pub mod typo {
     use eframe::egui::{
@@ -118,8 +118,8 @@ pub mod typo {
     }
 }
 
-/// The colours of the new interface (`Settings::new_ui`), dark only. Its screens take
-/// every colour from here; the constants above stay for the old interface until it goes.
+/// The app's colours, dark only. Its screens take
+/// every colour from here; the constants above are for the windows without `skin`.
 #[allow(dead_code)] // the redesign's screens use them as they land
 pub mod palette {
     use eframe::egui::Color32;
@@ -187,7 +187,7 @@ pub mod palette {
     pub const CODEX: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
     pub const CODEX_FILL: Color32 = Color32::from_rgb(0x17, 0x23, 0x38);
 
-    /// The colour of an AI's initials. The old interface keeps `Ai::accent`.
+    /// The colour of an AI's initials.
     pub fn ai(ai: crate::setup::Ai) -> Color32 {
         use crate::setup::Ai;
         match ai {
@@ -212,9 +212,9 @@ pub mod palette {
     }
 }
 
-/// Gives `ui` and what is drawn in it the new interface's colours and typefaces, dark
-/// whatever the theme: for a screen whose widgets serve both interfaces (the settings). They
-/// ask `skinned`, `hues` and `Faces::in_ui` which one they are in.
+/// Gives `ui` and what is drawn in it our colours and typefaces, dark
+/// whatever the theme: for a screen whose widgets also serve windows in the theme's colours (the
+/// settings). They ask `skinned`, `hues` and `Faces::in_ui` which one they are in.
 pub(super) fn skin(ui: &mut egui::Ui) {
     ui.set_style(ui.ctx().style_of(egui::Theme::Dark));
     let v = ui.visuals_mut();
@@ -246,7 +246,7 @@ pub(super) fn skin(ui: &mut egui::Ui) {
     faces::Faces::in_ui(ui).apply(ui);
 }
 
-/// Whether `ui` was given the new interface's look by `skin`.
+/// Whether `ui` was given our look by `skin`.
 pub(super) fn skinned(ui: &egui::Ui) -> bool {
     ui.visuals().hyperlink_color == palette::ACCENT_LIGHT
 }

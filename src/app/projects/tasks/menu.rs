@@ -1,4 +1,4 @@
-//! The menus of the tasks in the new interface (`kit::menu`): the one of a task, the same on
+//! The menus of the tasks (`kit::menu`): the one of a task, the same on
 //! its card, its row and its line in a team's card, and the one of the tasks ticked.
 
 use super::*;

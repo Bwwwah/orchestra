@@ -1,4 +1,4 @@
-//! The AI bubble of the new interface (`Settings::new_ui`): a violet round button at the bottom
+//! The AI bubble: a violet round button at the bottom
 //! right of every screen, which opens a 360 px panel to ask the AI a quick question about the
 //! screen shown. The panel says which AI answers and on what screen, offers two questions
 //! that fit the screen, and keeps the answer private: a button shares it in the team

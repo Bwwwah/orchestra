@@ -168,7 +168,7 @@ fn new_steps(todo: &[String], steps: &[crate::project::Step]) -> Vec<String> {
         .collect()
 }
 
-/// The « Regard extérieur » tab of the new interface: who wrote the review and when, the
+/// The « Regard extérieur » tab: who wrote the review and when, the
 /// way to ask for one again, then a card per section of the review (« Suggestions » being
 /// « À faire en premier », with « Transformer en étapes » adding each of its points as a
 /// step). The same review and request as `review_card`.

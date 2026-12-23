@@ -1,5 +1,4 @@
-//! The new interface's « Choix du projet » (`Settings::new_ui`), in place of the « Projets »
-//! cards: the space shown (its sync, its members, « Inviter »), the question « Sur quoi tu
+//! « Choix du projet », the screen « Projets »: the space shown (its sync, its members, « Inviter »), the question « Sur quoi tu
 //! travailles ce matin ? », the space at a glance (in progress, blocked, finished yesterday)
 //! and one card per project: its goal in a sentence, what waits for the person, its progress
 //! by team, its last activity and who is at work on it.
@@ -734,9 +733,9 @@ impl NotesApp {
         }
     }
 
-    /// « Choix du projet », the new interface's « Projets ».
+    /// « Choix du projet », the screen « Projets ».
     pub(super) fn project_choice_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        // The new interface is dark only, whatever the theme.
+        // Dark only, whatever the theme.
         ui.painter().rect_filled(ui.clip_rect(), 0.0, palette::BG);
         let t = tone(true);
         let now = now();

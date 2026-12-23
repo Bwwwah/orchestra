@@ -1,4 +1,4 @@
-//! Settings › Équipe › Espace et membres › « Membres », in the new interface: the people of
+//! Settings › Équipe › Espace et membres › « Membres »: the people of
 //! the space with their teams and their role (`team::Role`), and, for a manager, the role of
 //! each to choose and an invitation link (sealed, good for 24 hours: invite.rs). The server
 //! has the last word on who is in and with which role; taking someone off and the space's

@@ -168,7 +168,7 @@ accès au code). La documentation d'hébergement doit le dire.
     serveur ne les contrôle pas dans les pages reçues. Une version d'avant le rôle « veto
     sécurité » ne sait pas le lire et n'arrive pas à se connecter pour un membre qui l'a :
     mettre l'appli à jour avant de le donner.
-  * [x] Réglages › Espace et membres (nouvelle interface) : les membres, leurs équipes, leur
+  * [x] Réglages › Espace et membres : les membres, leurs équipes, leur
     rôle, et le lien d'invitation. Une invitation vaut 24 h. L'appli chiffre le lien (adresse
     et jeton, `src/invite.rs`) avec un code à donner autrement que le lien : le lien seul ne
     sert à rien. `orchestra equipe inviter` donne encore un lien en clair. Le code protège le

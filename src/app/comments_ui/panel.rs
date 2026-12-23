@@ -1,4 +1,4 @@
-//! The new interface's panel of a page (`Settings::new_ui`), 340 px on the right, with two
+//! The panel of a page, 340 px on the right, with two
 //! tabs: « Historique » (the page's versions, `page_versions`) and « Commentaires »:
 //! one card per commented passage, with the number it has in the text, its quote and its
 //! threads. The resolved threads stay, dimmed. A window too narrow for the panel keeps the

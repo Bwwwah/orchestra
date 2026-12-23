@@ -1,4 +1,4 @@
-//! The new interface's « Session en direct »: one autonomous session on a screen of its own,
+//! « Session en direct »: one autonomous session on a screen of its own,
 //! opened by « Regarder » on its card (`Orch::watching`), with the column folded. The head
 //! says what it is on and lets the person stop it; in the middle, the conversation read from
 //! the AI's session file (each tool call on one line) and a field to write to the AI while it
@@ -344,8 +344,7 @@ fn side_card(
     ui.add_space(12.0);
 }
 
-/// « Voir les changements » under the changed files. `action_link` serves both interfaces: the
-/// skin gives it the new one's accent.
+/// « Voir les changements » under the changed files, in the skin's accent.
 fn changes_link(ui: &mut egui::Ui) -> egui::Response {
     ui.scope(|ui| {
         crate::app::style::skin(ui);

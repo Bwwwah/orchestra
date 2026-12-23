@@ -178,8 +178,8 @@ pub fn skills_left_out(team: &Team, ready: &[String]) -> Option<String> {
     let (_, left) = skills(team, ready);
     (!left.is_empty()).then(|| {
         crate::trf!(
-            "L'équipe {} utilise ces skills, mais ils ne sont pas validés pour les sessions autonomes sur cet ordinateur : {}. La session travaille sans eux ; Réglages › Skills permet de les valider.",
-            "The team {} uses these skills, but they aren't validated for autonomous sessions on this computer: {}. The session works without them; Settings › Skills lets you validate them.",
+            "L'équipe {} utilise ces skills, mais ils ne sont pas validés pour les sessions autonomes sur cet ordinateur : {}. La session travaille sans eux ; l'écran Skills permet de les valider.",
+            "The team {} uses these skills, but they aren't validated for autonomous sessions on this computer: {}. The session works without them; the Skills screen lets you validate them.",
             team.name,
             left.join(", ")
         )

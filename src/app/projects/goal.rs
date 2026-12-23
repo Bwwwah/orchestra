@@ -1,6 +1,6 @@
 //! « Objectif » : what the person wants to obtain from a project, and the maestro's plan for it.
-//! No page shows it since the former interface was removed: where it goes in the new one is the
-//! person's choice, asked in the inbox (step « Nettoyage : retirer l'ancienne interface »).
+//! No page shows it yet: where it goes is the person's choice (step « Nettoyage : retirer
+//! l'ancienne interface »).
 
 use super::*;
 

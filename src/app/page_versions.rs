@@ -265,7 +265,7 @@ fn banner(ui: &mut egui::Ui, at: u64, can_restore: bool) -> Option<Banner> {
 }
 
 impl NotesApp {
-    /// The new interface's right panel of page `id`: its comments or its history. `room`:
+    /// The right panel of page `id`: its comments or its history. `room`:
     /// whether the window is wide enough for it.
     pub(super) fn page_panel(
         &mut self,

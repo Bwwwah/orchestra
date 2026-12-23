@@ -44,6 +44,10 @@ impl NotesApp {
             self.ai_settings_rows(ui, t, l);
             return;
         };
+        // The cards have no title: the search shows the first one.
+        let first = egui::vec2(ui.available_width(), 60.0);
+        let first = egui::Rect::from_min_size(ui.cursor().min, first);
+        reveal_if_asked(ui, crate::tr!("Vos IA", "Your AIs"), first);
         for ai in Ai::ALL {
             let st = states.iter().find(|x| x.ai == ai).cloned();
             let state = ai_state_text(ai, st.as_ref(), installing);

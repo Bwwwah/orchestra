@@ -312,7 +312,7 @@ pub const PACKS: [Pack; 3] = [
 
 const MATT_POCOCK: &str = "mattpocock/skills";
 
-/// The catalog's selection: a few well-known public skills, listed in Settings › AI › Skills
+/// The catalog's selection: a few well-known public skills, listed in the screen Skills
 /// above the skills.sh search, each fetched, shown and scanned like a pack's on a click. Only
 /// the skills themselves: ponytail's band (the bar above the prompt), hooks and other
 /// commands, impeccable's hooks and subagents are left in their repositories.

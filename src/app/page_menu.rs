@@ -1,4 +1,4 @@
-//! The menu of a page in the new interface (`kit::menu`): the same under the « … » of the bar
+//! The menu of a page (`kit::menu`): the same under the « … » of the bar
 //! over the page and with a right click in the Wiki's tree. A project has its own
 //! (`projects::project_menu`).
 

@@ -1,4 +1,4 @@
-//! « Aperçu » (`View::Browser`, new interface): the app of a project, in a web view inside
+//! « Aperçu » (`View::Browser`): the app of a project, in a web view inside
 //! Orchestra. Opened from the project's page or from a session followed live: the address, the
 //! state of its server, the page as a computer, a tablet or a phone shows it. What it may open
 //! is decided in src/browser.rs.
@@ -1044,7 +1044,7 @@ impl NotesApp {
     }
 
     pub(super) fn browser_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        // The new interface is dark only, whatever the theme.
+        // Dark only, whatever the theme.
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let page = self

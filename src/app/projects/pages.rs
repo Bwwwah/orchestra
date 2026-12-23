@@ -100,7 +100,7 @@ fn grid_columns(w: f32) -> usize {
     (((w + GRID_GAP) / (GRID_CARD_W + GRID_GAP)).floor() as usize).clamp(1, 4)
 }
 
-/// The « Pages » tab of the new interface: a grid of cards, one per top page of the project
+/// The « Pages » tab: a grid of cards, one per top page of the project
 /// (its icon, title, the file it follows and how many pages it holds), a click opening it;
 /// then « + Nouvelle page » unless the project is read only. The same pages and actions as
 /// `pages_card`.

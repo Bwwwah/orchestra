@@ -137,6 +137,11 @@ components:
 
 # Design System: Orchestra
 
+> **À réécrire.** Ce document décrit l'ancienne interface, retirée en décembre 2026 (barre
+> latérale violette, thème clair, bleu d'action, police du système). Pour un écran, suivre le
+> code : `palette` et `typo` dans `src/app/style.rs`, les composants `kit` dans
+> `src/app/parts.rs` et les menus dans `src/app/parts/kit/menu.rs`.
+
 ## Overview
 
 **Creative North Star: « Le pupitre du chef »** (proposée)

@@ -1,4 +1,4 @@
-//! Settings › Équipe › Espace et membres › « Équipes », in the new interface: one card per
+//! Settings › Équipe › Espace et membres › « Équipes »: one card per
 //! team of the space (`Workspace::teams`), to add or remove a person or an AI (with the
 //! account it works on), choose its skills and change its colour. The changes go to the
 //! teams' document by themselves (`teams::reconcile` runs before each save).
@@ -382,8 +382,8 @@ fn team_skills(ui: &mut egui::Ui, team: &Team, offer: &Offer, act: &mut Option<T
             caption(
                 ui,
                 crate::tr!(
-                    "Aucun skill sur cet ordinateur : Réglages › Skills en propose.",
-                    "No skill on this computer: Settings › Skills offers some."
+                    "Aucun skill sur cet ordinateur : l'écran Skills en propose.",
+                    "No skill on this computer: the Skills screen offers some."
                 ),
             );
         }

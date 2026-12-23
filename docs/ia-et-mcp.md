@@ -59,7 +59,7 @@ Seuls les serveurs des apps activées dont l'outil est présent sont donnés
 (`src/catalog.rs`, qui décrit chacun une seule fois).
 
 Une session autonome ne les reçoit que si le module « Apps Craft » de son projet est actif
-(menu « … » du projet → Réglages du projet ; → Modules dans l'ancienne interface). Sans choix de votre part, il est actif hors projet de code
+(menu « … » du projet → Réglages du projet). Sans choix de votre part, il est actif hors projet de code
 et inactif dans un projet de code : les outils de chaque serveur alourdissent la session. Les
 terminaux que vous ouvrez ne sont pas liés à un projet et ne suivent pas ce module.
 
@@ -194,8 +194,7 @@ enregistré, et aucune variable pour le compte habituel. Après une mise à jour
 de fausses connexions et sans toucher au trousseau.
 
 Chaque IA a un compte par défaut (Paramètres › IA, sous ses comptes ; l'habituel au départ), et
-chaque projet peut en choisir un autre dans le menu « … » de sa page : « Compte Claude Code : … »,
-ou dans « Réglages du projet » avec la nouvelle interface.
+chaque projet peut en choisir un autre dans ses « Réglages du projet » (menu « … »).
 Ces choix sont aussi dans `accounts.json` (`chosen` et `projects`), donc propres à l'ordinateur :
 ils ne partent pas avec un projet partagé. Les suivent : les sessions autonomes, les questions
 sans fenêtre et les IA ouvertes dans le terminal intégré. Le projet d'une question, d'une

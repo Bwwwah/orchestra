@@ -46,20 +46,24 @@ découpé par zone :
 
 | Module | Rôle |
 |---|---|
-| `app/chrome.rs` | barre latérale, onglets, en-tête de page, bouton rond IA |
-| `app/projects.rs` | la vue d'un projet : cartes état des lieux, étapes, sessions, versions |
+| `app/space_rail.rs`, `app/nav_column.rs` | à gauche de la fenêtre : la barre des espaces, puis la colonne de navigation |
+| `app/chrome.rs` | onglets, en-tête de page |
+| `app/morning.rs` | l'accueil, « Tableau du matin » |
+| `app/projects.rs`, `app/projects/` | « Projets » (`choice.rs`), la page d'un projet et ses onglets, ses réglages (`settings_panel.rs`) |
 | `app/ai_fill.rs` | « Remplir avec l'IA », « Suggérer des étapes », texte → étapes |
 | `app/ai_ui.rs` | les IA installées / branchées, l'utilisation de l'abonnement |
 | `app/accounts_ui.rs` | les comptes ajoutés à une IA, dans Paramètres › IA : ajout, connexion, compte par défaut ; le compte d'un projet, dans son menu « … » |
-| `app/orch_ui.rs` | la page Orchestration et la boîte de réception |
+| `app/orch_ui.rs`, `app/orch_ui/` | « Sessions IA » (`board.rs`), « Session en direct » (`board/follow.rs`) et la boîte de réception (`inbox/`) |
 | `app/versions.rs` | enregistrer, envoyer, publier, état des Actions GitHub |
 | `app/notices.rs` | messages de l'application : boîte de réception et fenêtres d'erreur |
 | `app/term_ui.rs` | le terminal intégré (dock en bas) |
-| `app/settings.rs` | la fenêtre des réglages |
+| `app/settings.rs`, `app/settings/` | l'écran des réglages, un fichier par onglet |
+| `app/skills_ui.rs`, `app/skills_ui/` | l'écran Skills, un projet à la fois |
+| `app/ai_bubble.rs` | la bulle IA, en bas à droite |
 | `app/search.rs`, `app/slash.rs`, `app/database.rs`, `app/rich.rs` | recherche, menu `/`, bases, texte riche |
 | `app/live_ui.rs`, `app/side.rs` | travail en direct, panneau latéral d'une page (discussion du projet, conversation IA) |
-| `app/team_talk.rs` | le volet « Discussion » de la nouvelle interface, sur tous les écrans : canaux de l'espace, cartes d'étape, mention d'une IA (demande en lecture seule, réponse publiée dans le canal), `/tâche` |
-| `app/debate_ui.rs` | l'écran « Débats » de la nouvelle interface : la liste, puis un débat en deux colonnes (une par rôle), sa synthèse et ce que la personne en fait |
+| `app/team_talk.rs` | le volet « Discussion », sur tous les écrans : canaux de l'espace, cartes d'étape, mention d'une IA (demande en lecture seule, réponse publiée dans le canal), `/tâche` |
+| `app/debate_ui.rs` | l'écran « Débats » : la liste, puis un débat en deux colonnes (une par rôle), sa synthèse et ce que la personne en fait |
 | `app/side_chat.rs`, `sync/talk.rs` | la conversation d'un projet sans code avec une IA : l'historique sur cet ordinateur et la demande envoyée |
 | `app/icons.rs` | les icônes, dessinées en traits (pas de police d'icônes) |
 

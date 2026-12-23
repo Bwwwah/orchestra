@@ -1,5 +1,4 @@
-//! The new interface's « Sessions IA » (`Settings::new_ui`), in place of the Orchestration
-//! page: one card per session at work or suspended (its team's stripe, its state, its AI,
+//! The screen « Sessions IA »: one card per session at work or suspended (its team's stripe, its state, its AI,
 //! what it is on, its budget, what the AI is doing, Regarder, Reprendre, Arrêter), the
 //! reserve of each subscription with the part kept for the person hatched, the projects
 //! ready to start, and the rules common to every session.
@@ -1138,9 +1137,9 @@ impl NotesApp {
         subs.len()
     }
 
-    /// The « Sessions IA » screen of the new interface.
+    /// The « Sessions IA » screen.
     pub(super) fn sessions_board(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        // The new interface is dark only, whatever the theme.
+        // Dark only, whatever the theme.
         ui.painter().rect_filled(ui.clip_rect(), 0.0, palette::BG);
         let t = tone(true);
         let now = crate::model::wall_ms();

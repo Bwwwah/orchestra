@@ -2,7 +2,7 @@
 //!
 //! None is by default: an autonomous session runs with nobody watching, and a skill tells the
 //! AI what to do and which tools to use. The person validates a skill after seeing its tools
-//! (Settings › AI › Skills, « Utilisable en session autonome »); what is validated is the
+//! (the screen Skills, « Utilisable en session autonome »); what is validated is the
 //! fingerprint of its files (`Fetched::autonomous`), so a new version, or files changed since,
 //! are no longer validated. A skill whose scan finds a danger can't be validated.
 //!

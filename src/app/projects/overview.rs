@@ -1,4 +1,4 @@
-//! The « Vue d'ensemble » tab of a project's page in the new interface (`Settings::new_ui`):
+//! The « Vue d'ensemble » tab of a project's page:
 //! the question of an AI waiting for the person, full width, a button per option and the
 //! recommended one marked; then two cards side by side: the state of play (done, in
 //! progress, blocking, a sentence each) and the sessions at work now.

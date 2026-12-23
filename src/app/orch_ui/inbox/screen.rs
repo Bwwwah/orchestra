@@ -1,4 +1,4 @@
-//! The new interface's inbox (`Settings::new_ui`): the messages in a list on the left,
+//! The inbox: the messages in a list on the left,
 //! filtered by kind (Tout, Questions, Fins de session, Rapports, Erreurs), each with its kind
 //! in colour and a dot while unread; on the right, the one chosen. A question shows the
 //! responder's analysis, one row per option with the recommended one marked, a field to
@@ -256,7 +256,7 @@ enum Do {
 
 impl NotesApp {
     pub(in crate::app) fn inbox_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        // The new interface is dark only, whatever the theme.
+        // Dark only, whatever the theme.
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let t = tone(true);

@@ -1,4 +1,4 @@
-//! « Débats » in the new interface (`View::Debates`): the space's debates, then the one opened,
+//! « Débats » (`View::Debates`): the space's debates, then the one opened,
 //! with the navigation column folded. Two columns, one per role with its AI, and the arguments
 //! round by round; under them « Tour suivant », then the arbiter's synthesis in three blocks
 //! with its recommendation, and what the person makes of it.
@@ -1052,7 +1052,7 @@ impl NotesApp {
     }
 
     pub(super) fn debates_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        // The new interface is dark only, whatever the theme.
+        // Dark only, whatever the theme.
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let ctx = ui.ctx().clone();

@@ -676,8 +676,8 @@ fn teams_stage(ui: &mut egui::Ui, w: &mut Wizard, seen: &Seen) {
                     caption(
                         ui,
                         crate::tr!(
-                            "Aucun skill de ce domaine sur cet ordinateur : Réglages › Skills en propose.",
-                            "No skill of this domain on this computer: Settings › Skills offers some."
+                            "Aucun skill de ce domaine sur cet ordinateur : l'écran Skills en propose.",
+                            "No skill of this domain on this computer: the Skills screen offers some."
                         ),
                     );
                 } else {

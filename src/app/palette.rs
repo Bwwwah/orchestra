@@ -1,4 +1,4 @@
-//! The new interface's ⌘K palette (`Settings::new_ui`): a window in the middle of a dimmed
+//! The ⌘K palette: a window in the middle of a dimmed
 //! window, with a field, the filters Tout, Actions, Étapes, Pages and Messages, and the
 //! results grouped by kind, an icon for each and its shortcut on the right. The actions are
 //! the app's commands and, on a page one can write in, the blocks of the "/" menu; a query
@@ -835,7 +835,7 @@ impl NotesApp {
         }
     }
 
-    /// The palette of the new interface, drawn over the veil of `search_window`. `close`: the
+    /// The palette, drawn over the veil of `search_window`. `close`: the
     /// veil was clicked or Échap pressed.
     pub(super) fn palette_window(
         &mut self,

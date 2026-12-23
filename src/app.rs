@@ -23,9 +23,9 @@ enum View {
     Tasks,
     Orchestra,
     Inbox,
-    /// The debates of the new interface, or the one open (debate_ui.rs).
+    /// The debates, or the one open (debate_ui.rs).
     Debates,
-    /// The skills of the new interface, one project at a time (skills_ui/screen.rs).
+    /// The skills, one project at a time (skills_ui/screen.rs).
     Skills,
     /// « Aperçu »: a project's app in a web view (browser_ui.rs).
     Browser,
@@ -90,15 +90,15 @@ enum Action {
     LaunchStep(String, String),
     /// Show the Orchestration page.
     ShowOrchestra,
-    /// « Projets » in the path above a project's title (new interface): the projects.
+    /// « Projets » in the path above a project's title: the projects.
     ShowProjects,
-    /// « N autres questions » over a project's overview (new interface): the inbox.
+    /// « N autres questions » over a project's overview: the inbox.
     ShowInbox,
     /// « Regarder » on a step's live line: the Orchestration page, on that session's terminal.
     WatchRun(String),
     /// « Aperçu » of a project (its page id), from the live session given, if any.
     Preview(String, Option<String>),
-    /// « Gérer les skills… »: Settings › AI › Skills.
+    /// « Gérer les skills… »: the screen Skills.
     ShowSkills,
     /// « Brancher une IA » on a project's page, while none can work alone: Settings › AI.
     ShowAiSettings,
@@ -122,11 +122,11 @@ pub struct NotesApp {
     search_focus: bool,
     search_ask: search::Ask,
     search_sel: usize,
-    /// The AI bubble of the new interface (see ai_bubble.rs).
+    /// The AI bubble (see ai_bubble.rs).
     bubble: ai_bubble::Bubble,
-    /// The team discussion's panel of the new interface (see team_talk.rs).
+    /// The team discussion's panel (see team_talk.rs).
     team_talk: team_talk::TeamTalk,
-    /// The debates' screen of the new interface (see debate_ui.rs).
+    /// The debates' screen (see debate_ui.rs).
     debates: debate_ui::Debates,
     /// « Aperçu », the app of a project (see browser_ui.rs).
     browser: browser_ui::Browser,
@@ -160,15 +160,15 @@ pub struct NotesApp {
     applied_theme: Option<egui::ThemePreference>,
     shot: Option<crate::shot::Shot>,
     settings_tab: Option<SettingsTab>,
-    /// The screen the settings were opened over (new interface): they go when it changes.
+    /// The screen the settings were opened over: they go when it changes.
     settings_over: Option<View>,
     settings_search: String,
-    /// Settings › AI › Skills: the skills found and when, read again every few seconds
+    /// The screen Skills: the skills found and when, read again every few seconds
     /// while the tab is shown (see skills.rs).
     skills_seen: Option<(Instant, Vec<crate::skills::Skill>)>,
-    /// The scopes of Settings › AI › Skills whose whole list is shown.
+    /// The scopes of the screen Skills whose whole list is shown.
     skills_all: std::collections::HashSet<String>,
-    /// Settings › AI › Skills: adding a skill from a GitHub address.
+    /// The screen Skills: adding a skill from a GitHub address.
     skill_add: skills_ui::SkillAdd,
     /// Settings › Messaging: the bot token being typed and the last connection check.
     bot_check: messaging_ui::BotCheck,
@@ -202,7 +202,7 @@ pub struct NotesApp {
     new_project: Option<projects::NewProject>,
     /// The project whose « Réglages de lancement » window is open.
     launch_settings: Option<String>,
-    /// « Réglages du projet », the new interface's panel (see projects/settings_panel.rs).
+    /// « Réglages du projet », a panel (see projects/settings_panel.rs).
     project_settings: projects::SettingsPanel,
     /// The page whose « Versions » window is open, with its versions (history.rs).
     page_versions: Option<page_versions::Open>,
@@ -259,7 +259,7 @@ pub struct NotesApp {
     /// Right-hand panel open, and what it shows: 0 the team discussion, 1 the AI conversation.
     side_open: bool,
     side_tab: u8,
-    /// The new interface's navigation column folded or unfolded by hand with its button:
+    /// The navigation column folded or unfolded by hand with its button:
     /// (what the screen asked for then, what the person chose). Forgotten when the screen asks
     /// for something else, so each screen starts from its own level.
     nav_fold_by_hand: Option<(bool, bool)>,
@@ -533,7 +533,7 @@ impl NotesApp {
                 "messaging" => app.settings_tab = Some(SettingsTab::Messaging),
                 "projects" => app.view = View::Projects,
                 "orchestra" => app.view = View::Orchestra,
-                // A made-up session followed on its own screen (new interface).
+                // A made-up session followed on its own screen.
                 "follow" => app.demo_follow(),
                 "inbox" => app.view = View::Inbox,
                 "my-tasks" => app.view = View::Tasks,
@@ -551,7 +551,7 @@ impl NotesApp {
                 }
                 "trash" => app.view = View::Trash,
                 "side" => app.side_open = true,
-                // The team discussion's panel (new interface).
+                // The team discussion's panel.
                 "discussion" => app.team_talk.open = true,
                 // The launch settings of the page open, else of the first project.
                 "launch" => {
@@ -3441,7 +3441,7 @@ pub fn setup_fonts(ctx: &egui::Context) {
             list.push("symbols".into());
         }
     }
-    // The new interface's embedded typefaces, with the same fallbacks (system font, symbols).
+    // The embedded typefaces, with the same fallbacks (system font, symbols).
     let fallback = fonts
         .families
         .get(&egui::FontFamily::Proportional)
@@ -3865,7 +3865,7 @@ mod tests {
             (Block::new(BlockKind::Code, "Premier\nSecond"), "Premier", Some(21.0)),
             (Block::new(BlockKind::Callout, "Premier"), "Premier", Some(24.0)),
             (table, "Premier", None),
-            (db, "▦  Tableau", None),
+            (db, "Tableau", None),
             (Block::new_live(LiveKind::Watch), LiveKind::Watch.label(), None),
         ] {
             let (kind, id) = (block.kind, block.id.clone());

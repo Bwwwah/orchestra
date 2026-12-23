@@ -1,4 +1,4 @@
-//! « Mes tâches » in the new interface (`Settings::new_ui`): the open steps the person is
+//! « Mes tâches »: the open steps the person is
 //! responsible for, in every project of the space, seen two ways. « Par urgence »: what
 //! blocks an AI, what is for today (late, due today, high priority, in progress), and the
 //! rest for later. « Par projet »: a card per project. Each row: a box to tick the step
@@ -219,7 +219,7 @@ fn mode_key() -> egui::Id {
 
 impl NotesApp {
     pub(in crate::app) fn my_tasks_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        // The new interface is dark only, whatever the theme.
+        // Dark only, whatever the theme.
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let ctx = ui.ctx().clone();

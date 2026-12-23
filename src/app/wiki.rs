@@ -27,7 +27,7 @@ pub(super) fn is_readme(p: &Page) -> bool {
     })
 }
 
-/// Whether page `id` is a project's mirrored README: in the new interface it is read-only,
+/// Whether page `id` is a project's mirrored README: it is read-only,
 /// it is changed in the repository.
 pub(super) fn repo_readme(ws: &Workspace, id: &str) -> bool {
     ws.page(id).is_some_and(|p| {

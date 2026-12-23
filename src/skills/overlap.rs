@@ -1,13 +1,11 @@
 //! Skills an AI reads together in a project that do the same work, or whose instructions
 //! contradict each other.
 //!
-//! `same_category` only says where to look, on this computer. `compare` has the AI of the small
-//! tasks read their instructions, when the person asks. Nothing is switched off from here.
+//! `compare` has the AI of the small tasks read their instructions, when the person asks.
+//! Nothing is switched off from here.
 
 use super::Agent;
-use super::category::{self, Category};
 use crate::sessions::Tool;
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -15,8 +13,6 @@ use std::path::{Path, PathBuf};
 /// The instructions sent, all skills together: the question goes on a command line, which
 /// Windows cuts at 32,000 characters.
 const TEXT_BYTES: usize = 24_000;
-/// The most skills an AI chooses among in a project before the person is told.
-pub const CROWD: usize = 6;
 /// The longest reason shown.
 const WHY_CHARS: usize = 200;
 
@@ -53,45 +49,6 @@ pub fn comparable(skills: &[Active]) -> bool {
         .any(|(i, s)| skills[i + 1..].iter().any(|o| s.meets(o)))
 }
 
-/// The AIs that choose among more than `CROWD` skills put there by the person, and how many.
-pub fn crowded(skills: &[Active]) -> Vec<(Agent, usize)> {
-    Agent::ALL
-        .into_iter()
-        .map(|a| {
-            let read = skills.iter().filter(|s| {
-                let picks = !(s.on_request && a == Agent::ClaudeCode);
-                s.chosen && picks && s.agents.contains(&a)
-            });
-            (a, read.count())
-        })
-        .filter(|(_, n)| *n > CROWD)
-        .collect()
-}
-
-/// The skills that share a category and an AI with another one, by category. Not « Autres »:
-/// nothing says that two skills nobody could file are alike.
-pub fn same_category(skills: &[Active]) -> Vec<(Category, Vec<String>)> {
-    let mut filed: BTreeMap<Category, Vec<&Active>> = BTreeMap::new();
-    for s in skills {
-        let category = category::of(&s.name, &s.description);
-        if category != Category::Other {
-            filed.entry(category).or_default().push(s);
-        }
-    }
-    filed
-        .into_iter()
-        .filter_map(|(category, all)| {
-            let names: Vec<String> = all
-                .iter()
-                .enumerate()
-                .filter(|(i, s)| all.iter().enumerate().any(|(j, o)| *i != j && s.meets(o)))
-                .map(|(_, s)| s.name.clone())
-                .collect();
-            (!names.is_empty()).then_some((category, names))
-        })
-        .collect()
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Duplicate,
@@ -99,12 +56,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Kind::Duplicate => crate::tr!("Doublon", "Duplicate"),
-            Kind::Contradiction => crate::tr!("Contradiction", "Contradiction"),
-        }
-    }
 }
 
 /// Two skills that get in each other's way, and why, as the AI says it.
@@ -261,45 +212,12 @@ mod tests {
     const CLAUDE: &[Agent] = &[Agent::ClaudeCode];
     const CODEX: &[Agent] = &[Agent::Codex];
 
-    /// Two skills of one category are pointed at only when an AI reads both, and never those
-    /// that couldn't be filed.
     #[test]
-    fn two_skills_of_a_category_read_by_the_same_ai_are_pointed_at() {
-        let skills = [
-            skill("tdd", CLAUDE),
-            skill("pdf", CLAUDE),
-            skill("webapp-testing", &[Agent::ClaudeCode, Agent::Codex]),
-            skill("docx", CODEX),
-            skill("deploy", CLAUDE),
-            skill("release", CLAUDE),
-        ];
-        assert_eq!(
-            same_category(&skills),
-            [(
-                Category::Tests,
-                vec!["tdd".to_string(), "webapp-testing".to_string()]
-            )]
-        );
-        assert!(comparable(&skills));
+    fn two_skills_read_by_the_same_ai_can_be_compared() {
+        let both = &[Agent::ClaudeCode, Agent::Codex];
+        assert!(comparable(&[skill("tdd", CLAUDE), skill("webapp-testing", both)]));
         assert!(!comparable(&[skill("tdd", CLAUDE), skill("pdf", CODEX)]));
-        assert!(!comparable(&skills[..1]));
-    }
-
-    #[test]
-    fn more_than_six_skills_of_the_person_for_one_ai_are_too_many() {
-        let mut skills: Vec<Active> = (0..CROWD).map(|i| skill(&i.to_string(), CLAUDE)).collect();
-        skills.push(skill("codex", CODEX));
-        skills.push(Active {
-            chosen: false,
-            ..skill("shipped", CLAUDE)
-        });
-        skills.push(Active {
-            on_request: true,
-            ..skill("asked", CLAUDE)
-        });
-        assert_eq!(crowded(&skills), [], "six for Claude Code, one for Codex");
-        skills.push(skill("both", &[Agent::ClaudeCode, Agent::Codex]));
-        assert_eq!(crowded(&skills), [(Agent::ClaudeCode, 7)]);
+        assert!(!comparable(&[skill("tdd", CLAUDE)]));
     }
 
     #[test]

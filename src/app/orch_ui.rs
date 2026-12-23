@@ -432,7 +432,7 @@ impl Orch {
     }
 
     /// The autonomous sessions at work on `project` now, on a step or on the whole project,
-    /// for the overview of its page in the new interface.
+    /// for the overview of its page.
     pub(super) fn live_sessions(
         &self,
         project: &str,

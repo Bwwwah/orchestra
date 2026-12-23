@@ -1,4 +1,4 @@
-//! The trash in the new interface (`Settings::new_ui`): the pages, database rows, steps
+//! The trash: the pages, database rows, steps
 //! and projects deleted (trash.rs), filtered by kind. Each line: its name, its kind, where
 //! it was, who deleted it and when, the days left of its 30 (orange under 5), « Restaurer »
 //! and « Supprimer définitivement ». « Vider la corbeille » at the top. Nothing is deleted
@@ -41,7 +41,7 @@ fn state_key() -> egui::Id {
 
 impl NotesApp {
     pub(in crate::app) fn trash_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        // The new interface is dark only, whatever the theme.
+        // Dark only, whatever the theme.
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let ctx = ui.ctx().clone();

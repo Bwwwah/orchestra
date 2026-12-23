@@ -1,4 +1,4 @@
-//! « Sessions de ce projet », in the panel « Réglages du projet » of the new interface: the
+//! « Sessions de ce projet », in the panel « Réglages du projet »: the
 //! launch settings of `launch_settings_window` as rows, kept as they change.
 
 use super::*;

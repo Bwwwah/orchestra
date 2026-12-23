@@ -1,4 +1,4 @@
-//! « Tableau du matin », the new interface's home (`Settings::new_ui`, `View::Home`): a
+//! « Tableau du matin », the home screen (`View::Home`): a
 //! greeting with the day's date and the space it covers, « Nouvel objectif »; the card « À
 //! traiter » (the questions waiting for the person, the plans to validate, the failures, each
 //! with its button) beside « Hier en résumé »; the band « Flux des tâches » (the open steps
@@ -1513,9 +1513,9 @@ impl NotesApp {
         self.morning_digest.running = Some((day, teams, slot));
     }
 
-    /// « Tableau du matin », the new interface's home.
+    /// « Tableau du matin », the home screen.
     pub(super) fn morning_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        // The new interface is dark only, whatever the theme.
+        // Dark only, whatever the theme.
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let ctx = ui.ctx().clone();

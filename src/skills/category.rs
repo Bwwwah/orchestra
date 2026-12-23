@@ -23,18 +23,6 @@ pub enum Category {
 }
 
 impl Category {
-    pub fn label(self) -> &'static str {
-        match self {
-            Category::Design => "Design",
-            Category::Security => crate::tr!("Sécurité", "Security"),
-            Category::Tests => "Tests",
-            Category::Plan => crate::tr!("Idées et plans", "Ideas and plans"),
-            Category::Code => "Code",
-            Category::Assist => crate::tr!("Travail avec l'IA", "Working with the AI"),
-            Category::Writing => crate::tr!("Écriture", "Writing"),
-            Category::Other => crate::tr!("Autres", "Other"),
-        }
-    }
 }
 
 /// The category of the skill `name`, described by `description`.

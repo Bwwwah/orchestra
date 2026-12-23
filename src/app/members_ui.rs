@@ -249,9 +249,10 @@ mod tests {
             me: "b".into(),
             ..Default::default()
         });
-        h.get_by_label("Ana");
-        h.get_by_label("Bob (vous)");
-        h.get_by_label("Maison");
+        // Their chips are named after them too.
+        for name in ["Ana", "Bob (vous)", "Maison"] {
+            h.get_by_role_and_label(egui::Role::Label, name);
+        }
         h.get_by_label("Codex");
         h.get_by_label("IA de l'espace");
         // Not an administrator: no way to manage them from here.

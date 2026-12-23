@@ -155,7 +155,7 @@ impl SettingsTab {
                 (tr!("Un fichier Markdown", "A Markdown file"), "importer note md"),
             ],
             SettingsTab::Ai => vec![
-                (tr!("Vos IA", "Your AIs"), "brancher installer débrancher se connecter ajouter plusieurs comptes perso travail client"),
+                (tr!("Vos IA", "Your AIs"), "brancher installer débrancher se connecter ajouter plusieurs comptes perso travail client quota utilisation consommation"),
                 (tr!("Au démarrage", "At startup"), "brancher automatiquement"),
                 (tr!("Chercher les IA installées", "Look for installed AIs"), "vérifier"),
                 (
@@ -163,7 +163,6 @@ impl SettingsTab {
                     "clé api facturation dollars",
                 ),
                 (tr!("Abonnement Claude", "Claude subscription"), "utilisation consommation quota"),
-                (tr!("Quota des autres IA", "Quota of the other AIs"), "utilisation consommation"),
                 (tr!("Autre client MCP", "Other MCP client"), "json configuration cursor claude desktop"),
             ],
             SettingsTab::Craft => vec![(
@@ -1724,7 +1723,8 @@ impl NotesApp {
                             SettingsTab::Craft => self.tab_craft(ui, t),
                             SettingsTab::Sessions => self.tab_sessions(ui, t, l),
                             SettingsTab::Assistants => self.tab_assistants(ui, t, l),
-                            SettingsTab::Skills => self.skills_settings(ui, t, l),
+                            // Its own screen (`settings_upkeep`).
+                            SettingsTab::Skills => {}
                             SettingsTab::Collab => self.tab_collab(ui, t, l),
                             SettingsTab::Messaging => self.tab_messaging(ui, t, l),
                         }
@@ -2070,6 +2070,7 @@ mod search_tests {
             include_str!("settings/sidebar.rs"),
             include_str!("settings/import_export.rs"),
             include_str!("settings/ai.rs"),
+            include_str!("settings/ai_cards.rs"),
             include_str!("settings/craft.rs"),
             include_str!("settings/sessions.rs"),
             include_str!("settings/assistants.rs"),

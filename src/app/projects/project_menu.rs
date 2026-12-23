@@ -1,4 +1,4 @@
-//! The new interface's one « … » menu of a project (`kit::menu`): the same on its page's head
+//! The one « … » menu of a project (`kit::menu`): the same on its page's head
 //! and on its card in « Choix du projet ». What the AIs can do for it, who sees it and the
 //! route of its steps, its page, its settings, the trash, then where it stands.
 
@@ -150,8 +150,8 @@ fn skill_rows(m: &mut Menu, skills: Option<&ProjectSkills>, ask: &mut Option<Ask
                 // A dangerous one is confirmed in the settings, which open: the menu closes.
                 let picked = if s.danger && !s.on {
                     item = item.icon(Icon::Lock).value(crate::tr!("bloqué", "blocked")).help(crate::tr!(
-                        "La vérification de sécurité y a trouvé un danger : vous confirmerez dans Paramètres › Skills.",
-                        "The security check found a danger in it: you confirm in Settings › Skills."
+                        "La vérification de sécurité y a trouvé un danger : vous confirmerez dans l'écran Skills.",
+                        "The security check found a danger in it: you confirm on the Skills screen."
                     ));
                     m.item(item)
                 } else {

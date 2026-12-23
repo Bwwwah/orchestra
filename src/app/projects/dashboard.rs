@@ -23,7 +23,7 @@ impl NewProject {
 }
 
 /// The choice of a template in the « Nouveau projet » form, and what the choice gives, with the
-/// pack of skills it suggests. True: the person asked to see that pack in Settings › AI › Skills.
+/// pack of skills it suggests. True: the person asked to see that pack on the screen Skills.
 pub(super) fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, t: &Tone) -> bool {
     ui.horizontal_wrapped(|ui| {
         ui.label(crate::tr!("Modèle", "Template"));
@@ -70,8 +70,8 @@ pub(super) fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, 
         );
         open = quiet_link(ui, crate::tr!("Voir le pack", "See the pack"), t)
             .on_hover_text(crate::tr!(
-                "Dans Paramètres › Skills : vous voyez chaque skill, ses fichiers et sa vérification de sécurité avant de l'ajouter.",
-                "In Settings › Skills: you see each skill, its files and its security check before adding it."
+                "Dans l'écran Skills : vous voyez chaque skill, ses fichiers et sa vérification de sécurité avant de l'ajouter.",
+                "On the Skills screen: you see each skill, its files and its security check before adding it."
             ))
             .clicked();
     });

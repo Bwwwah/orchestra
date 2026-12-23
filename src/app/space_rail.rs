@@ -1,4 +1,4 @@
-//! The new interface's bar of spaces (`Settings::new_ui`): 72 px down the window's left edge,
+//! The bar of spaces: 72 px down the window's left edge,
 //! on every screen. One 44 px pastille per space (its initial on its colour, a white outline
 //! for the space shown, a violet badge of what waits for the person there), then a dashed
 //! « + » to make or join a space. The window buttons sit at its top.
