@@ -23,6 +23,26 @@ pub(super) const PER_GROUP: usize = 5;
 pub(super) const MAX: usize = 40;
 /// Room on each side of the field, the filters and the footer.
 const PAD: f32 = 16.0;
+/// The window's place under the top of Orchestra's, whatever the height of that one.
+const TOP: f32 = 110.0;
+/// Room kept above and below the window when Orchestra's is too low for `TOP`.
+const EDGE: f32 = 16.0;
+/// The most the results take, and everything around them (field, filters, footer, border).
+const LIST_H: f32 = 380.0;
+const CHROME_H: f32 = 140.0;
+
+/// Where the window starts: `TOP`, or higher when its bottom would not show. It counts with a
+/// full list, so the window stays in place while the results change.
+fn top(screen: egui::Rect) -> f32 {
+    let lowest = screen.bottom() - EDGE - CHROME_H - LIST_H;
+    (screen.top() + TOP).min(lowest).max(screen.top() + EDGE)
+}
+
+/// The most the results take in this window: less than `LIST_H` when it is very low, so the
+/// footer still shows.
+fn list_height(screen: egui::Rect) -> f32 {
+    (screen.height() - 2.0 * EDGE - CHROME_H).clamp(ROW2_H, LIST_H)
+}
 
 /// A kind of result, in the order of the groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -710,7 +730,7 @@ pub(super) fn panel(
     // The results.
     egui::ScrollArea::vertical()
         .id_salt("palette-results")
-        .max_height(380.0)
+        .max_height(list_height(ui.ctx().viewport_rect()))
         .show(ui, |ui| {
             ui.set_width(WIDTH);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -834,14 +854,11 @@ impl NotesApp {
         let cx = self.palette_cx();
         let found = find(&self.ws, &self.search_query, filter, &cx);
         let screen = ctx.viewport_rect();
-        let top = screen.center().y - 250.0 + 12.0 * (1.0 - shown);
+        let top = top(screen) + 12.0 * (1.0 - shown);
         let mut out = Out::default();
         egui::Area::new(egui::Id::unique("palette-panel"))
             .order(egui::Order::Tooltip)
-            .fixed_pos(egui::pos2(
-                screen.center().x - WIDTH / 2.0,
-                top.max(screen.top() + 40.0),
-            ))
+            .fixed_pos(egui::pos2(screen.center().x - WIDTH / 2.0, top))
             .show(ctx, |ui| {
                 ui.multiply_opacity(shown);
                 egui::Frame::new()
@@ -1189,6 +1206,58 @@ mod tests {
         );
         h.run();
         h
+    }
+
+    #[test]
+    fn the_window_starts_110_points_down_or_higher_in_a_low_window() {
+        let screen = |h: f32| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, h));
+        for h in [700.0, 900.0, 1080.0, 1600.0] {
+            assert_eq!(top(screen(h)), 110.0, "{h}");
+            assert_eq!(list_height(screen(h)), LIST_H, "{h}");
+        }
+        // Lower: all of it still shows.
+        for h in [640.0, 560.0, crate::model::original::MIN_WINDOW_HEIGHT] {
+            let s = screen(h);
+            assert!(top(s) < 110.0 && top(s) >= EDGE, "{h}");
+            assert!(top(s) + CHROME_H + list_height(s) <= h - EDGE, "{h}");
+        }
+    }
+
+    /// `CHROME_H` is what surrounds the results, at the usual size and in the lowest window.
+    #[test]
+    fn a_full_list_fits_the_height_counted_for_it() {
+        for h in [900.0, crate::model::original::MIN_WINDOW_HEIGHT] {
+            let mut t = Harness::builder().with_size([700.0, h]).build_ui_state(
+                |ui, s: &mut (bool, f32)| {
+                    if !s.0 {
+                        crate::app::setup_fonts(ui.ctx());
+                        s.0 = true;
+                        return;
+                    }
+                    let cx = Cx {
+                        page_open: true,
+                        writable: true,
+                        ai: None,
+                    };
+                    let found = find(&workspace(), "/", Filter::All, &cx);
+                    let (mut q, mut f, mut sel) = ("/".to_string(), Filter::All, 0);
+                    s.1 = ui
+                        .scope(|ui| panel(ui, &mut q, &mut f, &mut sel, &found, false))
+                        .response
+                        .rect
+                        .height();
+                },
+                (false, 0.0),
+            );
+            t.run();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, h));
+            // The border adds a point above and below.
+            let around = t.state().1 + 2.0 - list_height(screen);
+            assert!(
+                around <= CHROME_H && around > CHROME_H - 12.0,
+                "{h}: {around}"
+            );
+        }
     }
 
     #[test]
