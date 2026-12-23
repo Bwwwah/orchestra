@@ -324,6 +324,30 @@ fn compare(ui: &mut egui::Ui, c: &Compare) -> bool {
         .clicked()
 }
 
+/// The skills `active` in a project, with what decides whether each is proposed; `uses`: as for
+/// `clean_card`.
+pub(super) fn candidates<'a>(
+    s: &SkillAdd,
+    active: &'a [overlap::Active],
+    uses: Option<&dyn Fn(&[String]) -> u32>,
+    teams: &[crate::model::Team],
+) -> Vec<cleanup::Candidate<'a>> {
+    let of = |k: &'a overlap::Active| {
+        let ours = s.added.iter().find(|a| k.paths.first() == Some(&a.dir));
+        let names = names_of(&k.name, &k.paths);
+        let scan = ours.and_then(|a| a.fetched.scan.as_ref());
+        cleanup::Candidate {
+            skill: k,
+            ours: ours.is_some(),
+            added_at: ours.map_or(0, |a| a.fetched.added_at),
+            uses: uses.map(|of| of(&names)),
+            danger: scan.is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger),
+            picked: !screen::teams_of(teams, &names).is_empty(),
+        }
+    };
+    active.iter().map(of).collect()
+}
+
 impl NotesApp {
     /// Reads what the card needs about the project shown, off the UI thread.
     pub(super) fn read_for_clean(&mut self, ctx: &egui::Context, project: Option<&str>) {
@@ -363,23 +387,7 @@ impl NotesApp {
         };
         let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, k)| k);
         let active = active_skills(s, installed, id);
-        let candidates: Vec<cleanup::Candidate> = active
-            .iter()
-            .map(|k| {
-                let ours = s.added.iter().find(|a| k.paths.first() == Some(&a.dir));
-                let names = names_of(&k.name, &k.paths);
-                let scan = ours.and_then(|a| a.fetched.scan.as_ref());
-                cleanup::Candidate {
-                    skill: k,
-                    ours: ours.is_some(),
-                    added_at: ours.map_or(0, |a| a.fetched.added_at),
-                    uses: uses.map(|of| of(&names)),
-                    danger: scan
-                        .is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger),
-                    picked: !screen::teams_of(&self.ws.teams, &names).is_empty(),
-                }
-            })
-            .collect();
+        let candidates = candidates(s, &active, uses, &self.ws.teams);
         let found = s.compared.get(id).filter(|(of, _)| *of == active);
         let clashes = found.and_then(|(_, r)| r.as_ref().ok());
         let clashes = clashes.map_or(&[][..], |c| c);

@@ -9,6 +9,7 @@ use super::*;
 mod best;
 mod clean;
 mod list;
+mod monthly;
 mod screen;
 
 /// Settings › Skills: how often the skill folders are read again while shown.
@@ -213,6 +214,8 @@ pub(super) struct SkillAdd {
         std::sync::Mutex<Option<Result<crate::skills::github::Pending, String>>>,
     >,
     gained: Option<best::Gained>,
+    /// « Refaire ce tri chaque mois » (`monthly`).
+    monthly: monthly::Monthly,
 }
 
 /// The skills recommended for a project (`skills::recommend`).
@@ -327,14 +330,34 @@ impl SkillAdd {
         self.from.in_window() || (new_ui && matches!(self.from, AddFrom::Pack(_)))
     }
 
-    /// Reads again where the skills of Orchestra stand in the AIs' folders, for all projects and
-    /// in each project's, once the links whose skill left `store` are removed.
+    /// Reads the skills of Orchestra (in `store`), and keeps those of `projects` whose folder is
+    /// on this computer; where each stands is still to be read (`read_spots`, `refresh_spots`).
+    fn read(&mut self, projects: Vec<crate::skills::ProjectFolder>, store: &std::path::Path) {
+        // A skill is switched on only in a project whose folder is on this computer.
+        self.projects = projects.into_iter().filter(|p| p.folder.is_dir()).collect();
+        self.added = crate::skills::github::added(store);
+        let on_request = |a: &&crate::skills::github::Added| {
+            let text = std::fs::read_to_string(a.dir.join("SKILL.md"));
+            text.is_ok_and(|text| crate::skills::only_on_request(&text))
+        };
+        let on_request = self.added.iter().filter(on_request);
+        self.on_request = on_request.map(|a| a.dir.clone()).collect();
+    }
+
+    /// Reads again where the skills of Orchestra stand (`read_spots`), once the links whose
+    /// skill left `store` are removed.
     fn refresh_spots(&mut self, store: &std::path::Path) {
         use crate::skills::link;
         link::prune(store, &link::user_roots());
         for p in &self.projects {
             link::prune(store, &link::project_roots(&p.folder));
         }
+        self.read_spots();
+    }
+
+    /// Reads where the skills of Orchestra stand in the AIs' folders, for all projects and in
+    /// each project's. Nothing is written.
+    fn read_spots(&mut self) {
         let dirs: Vec<std::path::PathBuf> = self.added.iter().map(|a| a.dir.clone()).collect();
         self.spots.clear();
         self.project_spots.clear();
@@ -2248,20 +2271,8 @@ impl NotesApp {
     /// Reads again the skills of Orchestra and where each stands, for all projects and in
     /// each of `projects` whose folder is on this computer.
     fn read_added_skills(&mut self, projects: Vec<crate::skills::ProjectFolder>) {
-        // A skill is switched on only in a project whose folder is on this computer.
-        self.skill_add.projects = projects.into_iter().filter(|p| p.folder.is_dir()).collect();
         let store = crate::skills::github::store_dir();
-        self.skill_add.added = crate::skills::github::added(&store);
-        self.skill_add.on_request = self
-            .skill_add
-            .added
-            .iter()
-            .filter(|a| {
-                let text = std::fs::read_to_string(a.dir.join("SKILL.md"));
-                text.is_ok_and(|text| crate::skills::only_on_request(&text))
-            })
-            .map(|a| a.dir.clone())
-            .collect();
+        self.skill_add.read(projects, &store);
         self.skill_add.refresh_spots(&store);
     }
 

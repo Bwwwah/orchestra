@@ -249,7 +249,8 @@ impl NotesApp {
                                 zone.max.y = zone.max.y.min(y - 1.0);
                             }
                             let resp = ui.interact(zone, egui::Id::unique(("inbox", &m.id)), egui::Sense::click());
-                            let resp = if m.page.is_some() || !m.project.is_empty() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+                            let opens = m.page.is_some() || !m.project.is_empty() || m.kind == crate::skills::monthly::KIND;
+                            let resp = if opens { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
                             if resp.clicked() && remove.is_none() {
                                 open = Some(i);
                             }
@@ -351,6 +352,8 @@ impl NotesApp {
                 actions.push(Action::Open(p));
             } else if !m.project.is_empty() {
                 actions.push(Action::Open(m.project.clone()));
+            } else if m.kind == crate::skills::monthly::KIND {
+                self.show_skills();
             }
             self.dirty_since.get_or_insert_with(Instant::now);
         }

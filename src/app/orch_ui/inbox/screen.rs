@@ -130,6 +130,7 @@ pub(in crate::app) fn kind_look(kind: &str) -> (Color32, &'static str) {
         crate::mentions::KIND => (palette::BLOCKED, "Mention"),
         crate::assignments::KIND => (palette::TEAM_DEV, crate::tr!("Tâche", "Task")),
         crate::teams::SENT_BACK_KIND => (palette::SENT_BACK, crate::tr!("Renvoi", "Sent back")),
+        crate::skills::monthly::KIND => (palette::BLOCKED, "Skills"),
         _ => (palette::TEXT_FAINT, crate::tr!("Info", "Info")),
     }
 }
@@ -646,6 +647,9 @@ impl NotesApp {
                                     (true, _) => {
                                         Some(crate::tr!("Ouvrir la page", "Open the page"))
                                     }
+                                    (false, crate::skills::monthly::KIND) => {
+                                        Some(crate::tr!("Ouvrir les skills", "Open the skills"))
+                                    }
                                     (false, _) if !m.project.is_empty() => {
                                         Some(crate::tr!("Ouvrir le projet", "Open the project"))
                                     }
@@ -730,6 +734,8 @@ impl NotesApp {
                     actions.push(Action::Open(p));
                 } else if !m.project.is_empty() {
                     actions.push(Action::Open(m.project.clone()));
+                } else if m.kind == crate::skills::monthly::KIND {
+                    self.show_skills();
                 }
                 self.dirty_since.get_or_insert_with(Instant::now);
             }

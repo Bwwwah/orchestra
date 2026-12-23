@@ -816,6 +816,11 @@ pub struct Settings {
     /// unfolded on every screen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nav_auto_fold: bool,
+    /// Skills « Refaire ce tri chaque mois »: the day (YYYY-MM-DD, local) of the last sort, or
+    /// the one it was asked for, from which the next is counted (`skills::monthly`). Empty,
+    /// the default: not asked for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub skill_sort_since: String,
     /// The team discussion (discussion.rs): for each channel, how many messages of the others
     /// the person has seen here (`discussion::unread`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1221,7 +1226,7 @@ pub struct InboxMsg {
     pub id: String,
     pub at: u64,
     /// "question", "fin", "rapport", "info", "erreur", "mention" (mentions.rs),
-    /// "assignation" (assignments.rs).
+    /// "assignation" (assignments.rs), "skills" (skills/monthly.rs).
     pub kind: String,
     /// Project page id, when it is about one.
     #[serde(default)]
@@ -4130,6 +4135,19 @@ mod tests {
         let former: Settings = serde_json::from_str(r#"{"nav_keep_unfolded": true}"#).unwrap();
         assert!(!former.nav_auto_fold);
         assert!(serde_json::to_string(&former).unwrap().contains("nav_keep_unfolded"));
+    }
+
+    /// « Refaire ce tri chaque mois » is off in a file written before it, and nothing is written
+    /// for it while it is off.
+    #[test]
+    fn the_monthly_sort_of_the_skills_is_off_until_asked_for() {
+        use super::Settings;
+        let mut s: Settings = serde_json::from_str(r#"{"dark": true}"#).unwrap();
+        assert!(s.skill_sort_since.is_empty());
+        assert!(!serde_json::to_string(&s).unwrap().contains("skill_sort"));
+        s.skill_sort_since = "2026-12-23".into();
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.skill_sort_since, "2026-12-23");
     }
 
     /// Each use of an AI has its own choice, kept apart; automatic stays as before (the model

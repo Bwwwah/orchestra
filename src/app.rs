@@ -2369,6 +2369,7 @@ impl eframe::App for NotesApp {
         self.orch_tick(&ctx, true);
         self.install_tick(&ctx);
         self.best_tick();
+        self.monthly_tick(&ctx);
         self.sign_in_tick(&ctx);
         self.account_tick(&ctx);
         self.update_tick(&ctx);

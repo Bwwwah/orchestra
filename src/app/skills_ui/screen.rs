@@ -77,6 +77,8 @@ struct Page {
     clean: Option<clean::Card>,
     /// The card « Trouver les meilleurs »; None without a project.
     best: Option<best::Card>,
+    /// « Refaire ce tri chaque mois »: the day of the next sort (days since 1970); None: off.
+    next_sort: Option<i64>,
 }
 
 /// What the person asked for.
@@ -98,6 +100,8 @@ enum Asked {
     Clean(clean::Asked),
     /// On the card « Trouver les meilleurs ».
     Best(best::Asked),
+    /// « Refaire ce tri chaque mois », ticked or not.
+    Monthly(bool),
 }
 
 /// The first sentence of `text`, on one line.
@@ -142,6 +146,36 @@ fn uses_of(tally: &HashMap<String, (u32, u32)>, names: &[String]) -> (u32, u32) 
     keys.iter()
         .filter_map(|k| tally.get(k))
         .fold((0, 0), |sum, n| (sum.0 + n.0, sum.1 + n.1))
+}
+
+/// Where the sessions of the project `id` work: its `folder`, and the copies its autonomous
+/// sessions (`runs`) worked in.
+pub(super) fn work_folders(
+    folder: &std::path::Path,
+    runs: &[crate::model::RunRecord],
+    id: &str,
+) -> Vec<PathBuf> {
+    let copies = runs.iter().filter(|r| r.project == id);
+    let copies = copies.map(|r| PathBuf::from(&r.worktree));
+    std::iter::once(folder.to_path_buf())
+        .chain(copies)
+        .filter(|f| !f.as_os_str().is_empty())
+        .collect()
+}
+
+/// How many times a skill known by some names was used in the sessions working in `folders`.
+/// None: no such session was read, so nothing can be said to be unused there.
+pub(super) fn uses_in(
+    sessions: &[crate::sessions::SessionInfo],
+    folders: &[PathBuf],
+) -> Option<impl Fn(&[String]) -> u32 + use<>> {
+    let here = |cwd: &str| {
+        let cwd = std::path::Path::new(cwd);
+        folders.iter().any(|f| cwd.starts_with(f))
+    };
+    let some = sessions.iter().any(|s| here(&s.cwd));
+    let tally = some.then(|| tally(sessions, folders, ""))?;
+    Some(move |names: &[String]| uses_of(&tally, names).1)
 }
 
 /// « 14 fois ce mois-ci », or in orange « jamais utilisé ».
@@ -605,6 +639,10 @@ fn screen(
             ui.add_space(8.0);
             if page.clean.is_some() || page.best.is_some() {
                 asked = tidy_cards(ui, page).or(asked.take());
+                ui.add_space(4.0);
+                if let Some(on) = monthly::choice(ui, page.next_sort) {
+                    asked = Some(Asked::Monthly(on));
+                }
                 ui.add_space(8.0);
             }
             versions(ui);
@@ -732,29 +770,14 @@ impl NotesApp {
         let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, k)| k);
         let chosen = self.skills_project();
         let id = chosen.as_deref().unwrap_or_default();
-        // The project's folder, and the copies its autonomous sessions worked in.
-        let own = s.projects.iter().filter(|p| p.id == id);
-        let copies = self.ws.runs.iter().filter(|r| r.project == id);
-        let folders: Vec<PathBuf> = own
-            .map(|p| p.folder.clone())
-            .chain(copies.map(|r| PathBuf::from(&r.worktree)))
-            .filter(|f| !f.as_os_str().is_empty())
-            .collect();
+        let own = s.projects.iter().find(|p| p.id == id);
+        let folders = own.map(|p| work_folders(&p.folder, &self.ws.runs, id));
+        let folders = folders.unwrap_or_default();
         let today = crate::dates::local_day(crate::model::now_ms());
         let sessions = self.watcher.as_ref().map(|w| w.sessions());
-        // Without a session of the project read, nothing can be said to be unused in it.
-        let here = |cwd: &str| {
-            folders
-                .iter()
-                .any(|f| std::path::Path::new(cwd).starts_with(f))
-        };
-        let some = sessions
-            .as_ref()
-            .is_some_and(|all| all.iter().any(|s| here(&s.cwd)));
+        let uses = sessions.as_ref().and_then(|all| uses_in(all, &folders));
         let tally = sessions.map(|all| tally(&all, &folders, &today[..7]));
         let (on, off, provided) = cards(s, installed, id, &self.ws.teams, tally.as_ref());
-        let uses = tally.as_ref().filter(|_| some);
-        let uses = uses.map(|t| |names: &[String]| uses_of(t, names).1);
         let uses = uses.as_ref().map(|f| f as &dyn Fn(&[String]) -> u32);
         let clean = self.clean_card(id, uses);
         let best = self.best_card(id);
@@ -780,6 +803,7 @@ impl NotesApp {
             lessons: lessons.iter().filter(|k| k.answer.is_none()).count(),
             clean,
             best,
+            next_sort: monthly::next_shown(&self.ws.settings.skill_sort_since),
         }
     }
 
@@ -885,6 +909,7 @@ impl NotesApp {
                     self.best_asked(ctx, &id, asked);
                 }
             }
+            Asked::Monthly(on) => self.sort_monthly(on),
         }
     }
 
@@ -1196,7 +1221,30 @@ mod tests {
             lessons: 0,
             clean: None,
             best: None,
+            next_sort: None,
         }
+    }
+
+    #[test]
+    fn the_monthly_sort_is_asked_for_under_the_cards() {
+        const LABEL: &str = "Refaire ce tri chaque mois";
+        let with = Page {
+            clean: Some(Default::default()),
+            best: Some(Default::default()),
+            ..page()
+        };
+        let mut h = harness(with, 1100.0);
+        let check = |h: &Harness<'static, State>| {
+            let b = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, LABEL);
+            b.click();
+            b.rect()
+        };
+        let cards = h.get_by_label("Trouver les meilleurs").rect();
+        assert!(check(&h).top() > cards.bottom());
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Monthly(true)));
+        // Without a project there is nothing to sort.
+        assert!(harness(page(), 1100.0).query_by_label(LABEL).is_none());
     }
 
     #[test]
