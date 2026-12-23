@@ -11,9 +11,6 @@ pub(super) enum Tab {
     Yours,
     /// What to add or to tidy up, for one project.
     Ideas,
-    /// The lessons that keep coming back in a project's sessions, to make skills of (the new
-    /// interface only).
-    Lessons,
 }
 
 /// Which skills the list shows.
@@ -132,34 +129,6 @@ pub(super) fn tabs(ui: &mut egui::Ui, current: &mut Tab, t: &Tone, l: &Look) {
     let s = egui::Stroke::new(1.0, l.border);
     ui.painter()
         .hline(ui.max_rect().x_range(), top.bottom() + 0.5, s);
-}
-
-/// The new interface's three tabs, from the kit: « Les tiens » with how many skills there are,
-/// « Idées pour un projet », « Leçons à garder » with how many lessons wait for an answer.
-pub(super) fn kit_tabs(ui: &mut egui::Ui, current: &mut Tab, yours: usize, lessons: usize) {
-    use crate::app::parts::kit;
-    let (yours, lessons) = (yours.to_string(), lessons.to_string());
-    fn count(n: &str) -> Option<&str> {
-        (n != "0").then_some(n)
-    }
-    let items = [
-        kit::Tab {
-            value: Tab::Yours,
-            label: crate::tr!("Les tiens", "Yours"),
-            count: count(&yours),
-        },
-        kit::Tab {
-            value: Tab::Ideas,
-            label: crate::tr!("Idées pour un projet", "Ideas for a project"),
-            count: None,
-        },
-        kit::Tab {
-            value: Tab::Lessons,
-            label: crate::tr!("Leçons à garder", "Lessons to keep"),
-            count: count(&lessons),
-        },
-    ];
-    kit::tabs(ui, current, &items);
 }
 
 /// The filters with their counts; one that keeps nothing isn't shown, except the current one.
@@ -490,34 +459,5 @@ mod tests {
                 "painted, not a widget"
             );
         }
-    }
-
-    /// The new interface's three tabs, with what each counts; a tab with nothing to count has
-    /// no counter.
-    #[test]
-    fn the_three_tabs_switch_the_page() {
-        let mut h = Harness::builder().with_size([760.0, 80.0]).build_ui_state(
-            |ui, (draw, tab): &mut (bool, Tab)| {
-                if *draw {
-                    kit_tabs(ui, tab, 12, 0);
-                }
-            },
-            (false, Tab::Yours),
-        );
-        setup_style(&h.ctx);
-        setup_fonts(&h.ctx);
-        h.run();
-        h.state_mut().0 = true;
-        h.run();
-        assert!(h.query_by_label("Leçons à garder 0").is_none());
-        h.get_by_label("Leçons à garder").click();
-        h.run();
-        assert_eq!(h.state().1, Tab::Lessons);
-        h.get_by_label("Idées pour un projet").click();
-        h.run();
-        assert_eq!(h.state().1, Tab::Ideas);
-        h.get_by_label("Les tiens 12").click();
-        h.run();
-        assert_eq!(h.state().1, Tab::Yours);
     }
 }

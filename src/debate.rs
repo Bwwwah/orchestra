@@ -7,12 +7,14 @@
 //!
 //! A debate only ever moves forward and none is removed, so two copies written apart (the
 //! window's and the file an AI wrote) are joined without a history (`merge`): the arguments of
-//! both, the most advanced status, and for the rest the copy changed last.
+//! both, the most advanced status, and for the rest the copy changed last. The members of a
+//! team space share theirs the same way, through its server (share.rs).
 
 use crate::model::{Workspace, new_id, now_ms};
 use serde::{Deserialize, Serialize};
 
 pub mod ask;
+pub mod share;
 pub mod start;
 
 /// Rounds of a new debate, and the most one can have.
@@ -376,14 +378,19 @@ impl Debate {
         // The rest from the copy changed last; at the same time, one of them, always the same.
         let rest = |d: &Debate| {
             let words = [&d.subject, &d.project, &d.first.name, &d.first.ai];
-            let more = [&d.second.name, &d.second.ai];
-            let words: Vec<String> = words.into_iter().chain(more).cloned().collect();
+            let more = [&d.second.name, &d.second.ai, &d.details, &d.question];
+            let mut words: Vec<String> = words.into_iter().chain(more).cloned().collect();
+            words.extend(d.idea.iter().flat_map(|i| [i.page.clone(), i.row.clone()]));
             (d.updated, words, d.rounds, d.status == Status::Accepted)
         };
         let later = rest(theirs) > rest(&before);
+        self.created = self.created.min(theirs.created);
         if later {
             self.subject = theirs.subject.clone();
             self.project = theirs.project.clone();
+            self.details = theirs.details.clone();
+            self.question = theirs.question.clone();
+            self.idea = theirs.idea.clone();
             self.first = theirs.first.clone();
             self.second = theirs.second.clone();
             self.rounds = theirs.rounds;
@@ -411,10 +418,14 @@ pub fn merge(ws: &mut Workspace, theirs: &Workspace) -> bool {
         }
     }
     if changed {
-        ws.debates
-            .sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        sort(&mut ws.debates);
     }
     changed
+}
+
+/// Oldest first, the same order on every computer.
+fn sort(list: &mut [Debate]) {
+    list.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
 }
 
 #[cfg(test)]
@@ -641,6 +652,30 @@ mod tests {
         // Again: nothing new.
         assert!(!merge(&mut a, &b));
         assert!(!merge(&mut a, &Workspace::default()));
+    }
+
+    #[test]
+    fn where_a_debate_comes_from_is_the_same_on_both_sides() {
+        for (a_at, b_at, details) in [(20, 10, "a"), (10, 20, "b"), (10, 10, "b")] {
+            let base = debate();
+            let with = |text: &str, updated, created| Debate {
+                details: text.into(),
+                question: text.into(),
+                idea: Some(start::Idea {
+                    page: text.into(),
+                    row: text.into(),
+                }),
+                updated,
+                created,
+                ..base.clone()
+            };
+            let (a, b) = (with("a", a_at, 5), with("b", b_at, 6));
+            let (mut ab, mut ba) = (a.clone(), b.clone());
+            ab.join(&b);
+            ba.join(&a);
+            assert_eq!(ab, ba);
+            assert_eq!((ab.details.as_str(), ab.created), (details, 5));
+        }
     }
 
     #[test]

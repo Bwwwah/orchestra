@@ -3,6 +3,7 @@
 //! headings, lists, to-dos, quotes, code and tables that scroll sideways instead of
 //! overflowing.
 
+use super::faces::Faces;
 use super::*;
 use crate::richtext::{RBlock, clean, parse};
 
@@ -93,22 +94,21 @@ fn runs(text: &str) -> Vec<(String, Style)> {
 }
 
 /// Inline `**bold**`, `*italic*`, `` `code` ``, `~~strike~~`, markers hidden, with a
-/// comfortable line height.
+/// comfortable line height, in the faces of the interface shown.
 pub(super) fn inline_job(
     text: &str,
     size: f32,
     color: Color32,
     bold_all: bool,
-    t: &Tone,
+    faces: Faces,
 ) -> egui::text::LayoutJob {
-    let _ = t;
     let mut job = egui::text::LayoutJob::default();
     for (txt, st) in runs(text) {
         let mut f = egui::TextFormat {
             font_id: if bold_all || st.bold {
-                semibold(size)
+                faces.strong(size)
             } else {
-                FontId::proportional(size)
+                faces.text(size)
             },
             color,
             line_height: Some((size * 1.5).round()),
@@ -120,7 +120,7 @@ pub(super) fn inline_job(
             f.strikethrough = egui::Stroke::new(1.0, color);
         }
         if st.code {
-            f.font_id = FontId::monospace(size * 0.86);
+            f.font_id = faces.code(size * 0.86);
             f.color = Color32::from_rgb(224, 108, 108);
             f.background = Color32::from_rgba_unmultiplied(135, 131, 120, 34);
         }
@@ -158,7 +158,7 @@ fn list_line(
             r.left_center() + egui::vec2(2.0, 0.0),
             egui::Align2::LEFT_CENTER,
             marker,
-            FontId::proportional(size),
+            Faces::of(ui.ctx()).text(size),
             marker_color,
         );
         wrapped(ui, job);
@@ -178,6 +178,7 @@ fn code_head(ui: &mut egui::Ui, lang: &str, code: &str, i: usize, t: &Tone) {
         .data(|d| d.get_temp::<f64>(key))
         .is_some_and(|at| now - at < COPIED_FOR);
     ui.horizontal(|ui| {
+        Faces::of(ui.ctx()).apply(ui);
         ui.label(RichText::new(lang).size(11.5).color(t.tertiary));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let label = if copied {
@@ -201,6 +202,7 @@ fn code_head(ui: &mut egui::Ui, lang: &str, code: &str, i: usize, t: &Tone) {
 /// Draw AI Markdown at `size` px (body text).
 pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
     ui.spacing_mut().item_spacing.y = 3.0;
+    let faces = Faces::of(ui.ctx());
     // Parsing on every frame is wasted work: keep the last results, keyed by the text.
     let key = egui::Id::unique(("md-cache", md));
     let blocks: std::sync::Arc<Vec<RBlock>> = match ui
@@ -229,13 +231,13 @@ pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
                     2 => size + 2.0,
                     _ => size + 1.0,
                 };
-                wrapped(ui, inline_job(text, s, t.text, true, t));
+                wrapped(ui, inline_job(text, s, t.text, true, faces));
             }
             RBlock::Para(text) => {
                 if i > 0 && !matches!(blocks.get(i - 1), Some(RBlock::Heading(..))) {
                     ui.add_space(6.0);
                 }
-                wrapped(ui, inline_job(text, size, t.text, false, t));
+                wrapped(ui, inline_job(text, size, t.text, false, faces));
             }
             RBlock::Bullet { indent, text } => {
                 let m = if *indent % 2 == 0 { "•" } else { "◦" };
@@ -244,7 +246,7 @@ pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
                     *indent,
                     m,
                     t.secondary,
-                    inline_job(text, size, t.text, false, t),
+                    inline_job(text, size, t.text, false, faces),
                     size,
                 );
             }
@@ -254,13 +256,13 @@ pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
                     *indent,
                     &format!("{num}."),
                     t.secondary,
-                    inline_job(text, size, t.text, false, t),
+                    inline_job(text, size, t.text, false, faces),
                     size,
                 );
             }
             RBlock::Todo { indent, done, text } => {
                 let color = if *done { t.tertiary } else { t.text };
-                let mut job = inline_job(text, size, color, false, t);
+                let mut job = inline_job(text, size, color, false, faces);
                 if *done {
                     for s in job.sections.iter_mut() {
                         s.format.strikethrough = egui::Stroke::new(1.0, color);
@@ -285,7 +287,7 @@ pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
                     })
                     .show(ui, |ui| {
                         let top = ui.cursor().top();
-                        wrapped(ui, inline_job(text, size, t.secondary, false, t));
+                        wrapped(ui, inline_job(text, size, t.secondary, false, faces));
                         let x = ui.min_rect().left() - 10.0;
                         ui.painter().vline(
                             x,
@@ -315,7 +317,7 @@ pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(code)
-                                            .font(FontId::monospace(size * 0.85))
+                                            .font(faces.code(size * 0.85))
                                             .color(t.text),
                                     )
                                     .extend()
@@ -349,7 +351,7 @@ pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
                                                 size - 1.0,
                                                 if r == 0 { t.secondary } else { t.text },
                                                 r == 0,
-                                                t,
+                                                faces,
                                             ))
                                             .wrap()
                                             .selectable(true),
@@ -375,6 +377,78 @@ pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The font families of all the text drawn for a Markdown text of every kind, a field and
+    /// a message of the person's, in one interface or the other.
+    fn families(new_ui: bool) -> Vec<(String, egui::FontFamily)> {
+        use egui_kittest::Harness;
+        fn read(shape: &egui::Shape, out: &mut Vec<(String, egui::FontFamily)>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| read(s, out)),
+                egui::Shape::Text(t) => {
+                    let job = &t.galley.job;
+                    for s in &job.sections {
+                        let text = &job.text[s.byte_range.start.0..s.byte_range.end.0];
+                        out.push((text.to_string(), s.format.font_id.family.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let t = super::super::tone(true);
+        let md = "Texte **gras** et `code`\n\n## Titre\n\n- point\n\n1. un\n\n- [ ] à faire\n\n\
+                  > citation\n\n```sh\ncargo test\n```\n\n| a | b |\n|---|---|\n| c | d |";
+        let mut h = Harness::builder().with_size([600.0, 900.0]).build_ui_state(
+            move |ui, (ready, typed): &mut (bool, String)| {
+                // No font of this computer may have the to-do boxes: not what is looked at.
+                ui.ctx()
+                    .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+                if !*ready {
+                    super::super::setup_fonts(ui.ctx());
+                    *ready = true;
+                    return;
+                }
+                chrome::set_rail_shown(ui.ctx(), new_ui);
+                markdown(ui, md, 14.0, &t);
+                side::user_bubble(ui, "Mon message", &t);
+                side::composer(ui, typed, "Écrire…", true);
+            },
+            (false, String::new()),
+        );
+        h.run_steps(3);
+        let mut out = vec![];
+        for s in &h.output().shapes {
+            read(&s.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn messages_and_fields_are_in_the_faces_of_the_interface_shown() {
+        use style::typo;
+        let system = [
+            FontId::proportional(1.0).family,
+            FontId::monospace(1.0).family,
+            semibold(1.0).family,
+        ];
+        let new = families(true);
+        let font = |text: &str| {
+            let found = new.iter().find(|(t, _)| t == text);
+            found.unwrap_or_else(|| panic!("{text} in {new:?}")).1.clone()
+        };
+        assert_eq!(font("Texte "), typo::text(1.0).family);
+        assert_eq!(font("gras"), typo::semibold(1.0).family);
+        assert_eq!(font("code"), typo::code(1.0).family);
+        assert_eq!(font("cargo test"), typo::code(1.0).family);
+        assert_eq!(font("Mon message"), typo::text(1.0).family);
+        assert_eq!(font("Écrire…"), typo::text(1.0).family);
+        for (text, f) in new.iter().filter(|(t, _)| t != "Envoyer") {
+            assert!(!system.contains(f), "« {text} » is in {f:?}");
+        }
+        for (text, f) in families(false) {
+            assert!(system.contains(&f), "« {text} » is in {f:?}");
+        }
+    }
 
     /// The text of a box (state of play, answer…) can be selected with the mouse and copied:
     /// a drag over it, then Copy, gives the words dragged over.

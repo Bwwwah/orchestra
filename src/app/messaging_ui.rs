@@ -424,7 +424,7 @@ impl NotesApp {
                 egui::Label::new(
                     RichText::new(e)
                         .size(super::style::SMALL)
-                        .color(super::style::RED),
+                        .color(super::style::hues(ui).red),
                 )
                 .wrap(),
             );
@@ -642,9 +642,9 @@ impl NotesApp {
                     "Trial message sent: see whether it arrived."
                 )
                 .to_string(),
-                super::style::GREEN,
+                super::style::hues(ui).green,
             ),
-            (Some(Err(e)), _) => (e.clone(), super::style::RED),
+            (Some(Err(e)), _) => (e.clone(), super::style::hues(ui).red),
             (None, _) => (
                 crate::tr!(
                     "Envoie un court message pour vérifier que le bot peut vous écrire.",
@@ -790,9 +790,9 @@ impl NotesApp {
             ),
             (Some(Ok(name)), _) => (
                 crate::trf!("Relié au bot {}.", "Linked to the bot {}.", name),
-                super::style::GREEN,
+                super::style::hues(ui).green,
             ),
-            (Some(Err(e)), _) => (e.clone(), super::style::RED),
+            (Some(Err(e)), _) => (e.clone(), super::style::hues(ui).red),
             (None, _) => (
                 crate::trf!(
                     "Demande à {} si le jeton est valable et le nom du bot.",

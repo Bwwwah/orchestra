@@ -27,7 +27,13 @@ vient d'écrire par MCP, une synchronisation est passée).
   arguments tour par tour, la synthèse, la décision, et la fusion de deux copies ; `debate/ask.rs` :
   ce qui est demandé aux IA d'un débat et la lecture de la synthèse ; `debate/start.rs` : d'où vient
   un débat (une idée de la base « Idées de fonctionnalités », reconnue à son nom, une question de la
-  boîte de réception, ou « /débat » dans la discussion) et le statut de l'idée, qui suit la décision
+  boîte de réception, ou « /débat » dans la discussion) et le statut de l'idée, qui suit la décision ;
+  `debate/share.rs` : leur partage entre les membres d'un espace d'équipe
+- `changes.rs` : ce qu'une session a changé dans sa copie, fichier par fichier et ligne par ligne ;
+  `changes/comments.rs` : les commentaires de la personne sur ces lignes
+  (`Workspace::diff_comments`), qui retrouvent leur ligne quand l'IA modifie encore le fichier ;
+  « Envoyer à … » les donne à l'IA en un seul message, tout de suite pendant un tour, sinon avec
+  la consigne du tour suivant (`Tick::comments_note`), et l'IA répond avec `resolve_comment`
 - `store.rs` : emplacement des données (`$ORCHESTRA_DIR`), chargement, enregistrement
   atomique, export / import Markdown.
 - `data_folder.rs` : le dossier des données choisi dans les réglages, appliqué au lancement

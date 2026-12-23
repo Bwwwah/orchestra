@@ -281,8 +281,8 @@ pub(super) fn ask_field(
             .id(id)
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
-            .font(FontId::proportional(BODY))
-            .hint_text(RichText::new(ask.hint).color(t.secondary))
+            .font(faces::Faces::of(ui.ctx()).text(BODY))
+            .hint_text(faces::hint(ui, ask.hint).color(t.secondary))
             .char_limit(ask.max)
             .min_size(inner.size())
             .align(egui::Align2::LEFT_CENTER)
@@ -598,7 +598,7 @@ pub(super) mod kit {
     /// Someone on a project or a team: a person, or an AI with its colour.
     pub struct Member<'a> {
         pub name: &'a str,
-        /// The AI's colour; None for a person.
+        /// The AI's colour (`palette::ai`); None for a person.
         pub ai: Option<Color32>,
     }
 
@@ -613,15 +613,15 @@ pub(super) mod kit {
         if s.is_empty() { "?".into() } else { s }
     }
 
-    /// A member's initials, `size` wide: round and grey for a person, a rounded square of
-    /// its colour for an AI. Its name shows on hover.
+    /// A member's initials, `size` wide: round and grey for a person, in its colour on a dark
+    /// rounded square for an AI. Its name shows on hover.
     pub fn member_chip(ui: &mut Ui, m: &Member, size: f32) -> Response {
         let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::hover());
         let p = ui.painter();
         let ink = match m.ai {
             Some(color) => {
-                p.rect_filled(rect, size * 0.28, color);
-                palette::BG
+                p.rect_filled(rect, size * 0.28, palette::ai_fill(color));
+                color
             }
             None => {
                 p.circle_filled(rect.center(), size / 2.0, palette::RAISED);
@@ -802,15 +802,15 @@ pub(super) mod kit {
     }
 
     /// A button's height.
-    pub const BUTTON_H: f32 = 32.0;
+    pub const BUTTON_H: f32 = 36.0;
 
-    /// A button: the screen's main action filled violet with white words (`main`), any
-    /// other on the card's fill with a 1 px border.
+    /// A button: the screen's main action filled violet with dark words (`main`), any
+    /// other a little lighter than a card, with a 1 px border.
     pub fn button(ui: &mut Ui, text: &str, main: bool) -> Response {
         let (fill, ink, stroke) = if main {
-            (palette::ACCENT, Color32::WHITE, Color32::TRANSPARENT)
+            (palette::ACCENT, palette::ON_ACCENT, Color32::TRANSPARENT)
         } else {
-            (palette::CARD, palette::TEXT, palette::BORDER)
+            (palette::BUTTON, palette::TEXT, palette::BUTTON_BORDER)
         };
         ui.add(
             egui::Button::new(egui::RichText::new(text).font(typo::semibold(13.0)).color(ink))
@@ -1076,11 +1076,10 @@ pub(super) mod kit {
             );
         }
 
-        /// A person is a grey round, an AI a rounded square of its colour; both say who
+        /// A person is a grey round, an AI its colour on a dark rounded square; both say who
         /// they are.
         #[test]
         fn a_member_chip_tells_a_person_from_an_ai() {
-            let coral = Color32::from_rgb(204, 120, 92);
             let mut h = harness((), move |ui, _: &mut ()| {
                 ui.horizontal(|ui| {
                     member_chip(
@@ -1095,7 +1094,7 @@ pub(super) mod kit {
                         ui,
                         &Member {
                             name: "Claude",
-                            ai: Some(coral),
+                            ai: Some(palette::CLAUDE),
                         },
                         24.0,
                     );
@@ -1131,7 +1130,18 @@ pub(super) mod kit {
                     .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == c))
             };
             assert!(round(palette::RAISED) && !square(palette::RAISED));
-            assert!(square(coral) && !round(coral));
+            assert!(square(palette::CLAUDE_FILL) && !round(palette::CLAUDE_FILL));
+            assert!(!square(palette::CLAUDE));
+            let ink = |text: &str| {
+                shapes.iter().find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.galley.job.sections[0].format.color)
+                    }
+                    _ => None,
+                })
+            };
+            assert_eq!(ink("C"), Some(palette::CLAUDE));
+            assert_eq!(ink("DB"), Some(palette::TEXT));
             assert!(round(palette::BLOCKED));
             assert!(square(palette::ACCENT));
         }
@@ -1216,6 +1226,54 @@ pub(super) mod kit {
             h.run();
             assert_eq!(h.state().1, (2, 1));
             assert!(!raised(&h, "Kanban") && raised(&h, "Liste"));
+        }
+
+        /// The main button is violet with dark words, any other dark with a border; both are
+        /// as high.
+        #[test]
+        fn a_button_has_the_mockups_height_and_colours() {
+            let mut h = harness((), |ui, _: &mut ()| {
+                ui.horizontal(|ui| {
+                    button(ui, "Lancer", true);
+                    button(ui, "Annuler", false);
+                });
+            });
+            h.run();
+            for (label, fill, edge, ink) in [
+                (
+                    "Lancer",
+                    palette::ACCENT,
+                    Color32::TRANSPARENT,
+                    palette::ON_ACCENT,
+                ),
+                (
+                    "Annuler",
+                    palette::BUTTON,
+                    palette::BUTTON_BORDER,
+                    palette::TEXT,
+                ),
+            ] {
+                let rect = h.get_by_label(label).rect();
+                assert_eq!(rect.height(), 36.0, "{label}");
+                let shapes = &h.output().shapes;
+                let back = shapes
+                    .iter()
+                    .find_map(|c| match &c.shape {
+                        egui::Shape::Rect(r) if r.fill == fill => Some(r.clone()),
+                        _ => None,
+                    })
+                    .expect(label);
+                assert_eq!(back.stroke.color, edge, "{label}");
+                assert_eq!(back.corner_radius, egui::CornerRadius::same(8), "{label}");
+                let words = shapes
+                    .iter()
+                    .find_map(|c| match &c.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => Some(t.clone()),
+                        _ => None,
+                    })
+                    .expect(label);
+                assert_eq!(words.galley.job.sections[0].format.color, ink, "{label}");
+            }
         }
 
         /// The value sits at the right edge; the name and its help stay left of it, a long

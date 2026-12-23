@@ -220,7 +220,8 @@ impl NotesApp {
             if let Some(model) = OpenAi::chosen(&choice)
                 && let Err(why) = model.check()
             {
-                ui.label(RichText::new(why).size(13.0).color(crate::app::style::ORANGE));
+                let orange = crate::app::style::hues(ui).orange;
+                ui.label(RichText::new(why).size(13.0).color(orange));
             }
         }
         if choice != before {

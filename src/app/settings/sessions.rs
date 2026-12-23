@@ -80,9 +80,10 @@ impl NotesApp {
         );
         for agent in agents {
             ui.add_space(10.0);
+            let font = Faces::in_ui(ui).strong(crate::app::style::BODY);
             ui.label(
                 RichText::new(agent.label())
-                    .font(semibold(crate::app::style::BODY))
+                    .font(font)
                     .color(t.text),
             );
             ui.add_space(4.0);

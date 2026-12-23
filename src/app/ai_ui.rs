@@ -208,7 +208,12 @@ impl NotesApp {
                 let r = crate::setup::plug_all(&exe, &off, &craft_on);
                 *report.lock_or_recover() = Some(r);
             }
-            *states.lock_or_recover() = Some(crate::setup::states());
+            let found = crate::setup::states();
+            // Its models are asked for now, to be there when a list of them opens.
+            if found.iter().any(|s| s.ai == Ai::Antigravity && s.installed) {
+                crate::catalog::available(crate::auto::Agent::Antigravity);
+            }
+            *states.lock_or_recover() = Some(found);
             ctx.request_repaint();
         });
     }

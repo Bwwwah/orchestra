@@ -10,7 +10,9 @@
 //! A terminal the person must see (« open in a terminal ») keeps `Command::new` on purpose.
 
 use std::ffi::OsStr;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// CREATE_NO_WINDOW (winbase.h): the console program gets no console window.
 #[cfg(windows)]
@@ -26,6 +28,34 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
         c.creation_flags(CREATE_NO_WINDOW);
     }
     c
+}
+
+/// What `cmd` prints, whatever its exit code; None when it doesn't start, or runs longer than
+/// `limit`: it is then stopped. Blocks: off the window's thread.
+pub fn output_within(mut cmd: Command, limit: Duration) -> Option<String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut pipe = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = pipe.read_to_string(&mut out);
+        let _ = send.send(out);
+    });
+    let start = Instant::now();
+    while child.try_wait().ok()?.is_none() {
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    receive.recv_timeout(Duration::from_secs(2)).ok()
 }
 
 #[cfg(test)]

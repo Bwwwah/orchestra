@@ -394,7 +394,8 @@ impl NotesApp {
                                 ui.label(RichText::new(&old.icon).size(head.icon));
                             }
                             let title = old.display_title();
-                            ui.label(RichText::new(title).font(bold(head.title)).color(t.text));
+                            let font = faces::Faces::of(ui.ctx()).title(head.title);
+                            ui.label(RichText::new(title).font(font).color(t.text));
                         });
                         ui.add_space(10.0);
                         // Shown as usual, but nothing can be changed nor clicked.

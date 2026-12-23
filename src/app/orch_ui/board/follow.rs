@@ -13,17 +13,16 @@ use std::sync::{Arc, Mutex};
 /// Around the screen.
 const PAD: f32 = 24.0;
 /// The right column.
-const SIDE_W: f32 = 300.0;
+const SIDE_W: f32 = 340.0;
 /// Below this width, the right column goes behind a switch over the conversation.
-const SIDE_MIN_W: f32 = 860.0;
+const SIDE_MIN_W: f32 = 900.0;
 /// Below this width, the head's buttons go under its title.
 const HEAD_ONE_ROW_W: f32 = 760.0;
-/// The terminal's part of the height, within these bounds.
-const DOCK_SHARE: f32 = 0.38;
+/// The terminal's part of the height, and its least height.
+const DOCK_SHARE: f32 = 0.6;
 const DOCK_MIN_H: f32 = 180.0;
-const DOCK_MAX_H: f32 = 320.0;
 /// The conversation's least height.
-const TALK_MIN_H: f32 = 160.0;
+const TALK_MIN_H: f32 = 172.0;
 /// The end of the session file read for the conversation and the plan.
 const TAIL: u64 = 2 << 20;
 /// The conversation's lines kept.
@@ -95,7 +94,7 @@ struct Facts {
 #[derive(Clone, Debug, PartialEq)]
 enum Do {
     Board(Click),
-    /// « Voir les changements »: the copy's diff in the console.
+    /// « Voir les changements »: the copy's diff, on its own screen (see `changes`).
     Changes,
     Send(String),
     OpenCopy,
@@ -113,7 +112,7 @@ fn tool_of(a: Agent) -> Option<crate::sessions::Tool> {
     }
 }
 
-/// A commit's hash, fit to be put in a shell command.
+/// A commit's hash: what git can compare the copy with.
 fn safe_rev(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -180,7 +179,7 @@ fn changed_files(
 }
 
 /// A small caption.
-fn caption(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+pub(super) fn caption(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
     ui.label(
         RichText::new(text)
             .font(typo::text(typo::CAPTION))
@@ -287,8 +286,10 @@ fn conversation(
         let field = ui.add_enabled(
             can,
             egui::TextEdit::singleline(draft)
-                .hint_text(hint)
+                .hint_text(faces::hint(ui, hint))
+                .font(faces::field(ui))
                 .desired_width(field_w)
+                .align(egui::Align2::LEFT_CENTER)
                 .min_size(egui::vec2(0.0, kit::BUTTON_H)),
         );
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -341,6 +342,16 @@ fn side_card(
         add(ui);
     });
     ui.add_space(12.0);
+}
+
+/// « Voir les changements » under the changed files. `action_link` serves both interfaces: the
+/// skin gives it the new one's accent.
+fn changes_link(ui: &mut egui::Ui) -> egui::Response {
+    ui.scope(|ui| {
+        crate::app::style::skin(ui);
+        crate::app::projects::action_link(ui, crate::tr!("Voir les changements", "See the changes"))
+    })
+    .inner
 }
 
 /// The « Tests » tab.
@@ -417,7 +428,112 @@ fn checks_view(ui: &mut egui::Ui, c: &Checks) {
         });
 }
 
+/// The height of the terminal's card out of the `room` under the head: most of it, once the
+/// conversation has its least height.
+fn dock_height(room: f32) -> f32 {
+    (room * DOCK_SHARE)
+        .min(room - TALK_MIN_H - GAP)
+        .max(DOCK_MIN_H)
+}
+
+impl LiveRun {
+    /// Writing to the AI now: Ok, else why not.
+    fn can_write(&self) -> Result<(), String> {
+        if self.agent.headless() {
+            Err(crate::trf!(
+                "{} reçoit ses consignes tour par tour : on ne peut pas lui écrire pendant un tour.",
+                "{} gets its prompts turn by turn: it can't be written to during a turn.",
+                self.agent.label()
+            ))
+        } else if self.stop.is_some() {
+            Err(crate::tr!("La session s'arrête.", "The session is stopping.").into())
+        } else if self.waiting == Some(Wait::Hand) {
+            Err(crate::tr!(
+                "En pause à la main : « Reprendre » relance l'IA.",
+                "Paused by hand: « Resume » sends the AI on."
+            )
+            .into())
+        } else if self.waiting.is_some() {
+            Err(crate::tr!(
+                "En pause : réponds dans le terminal en bas, ou « Reprendre ».",
+                "Paused: answer in the terminal below, or « Resume »."
+            )
+            .into())
+        } else if matches!(self.phase, Phase::Working(_)) {
+            Ok(())
+        } else {
+            Err(crate::tr!(
+                "On peut écrire à l'IA pendant qu'elle travaille à un tour.",
+                "The AI can be written to while it works on a turn."
+            )
+            .into())
+        }
+    }
+
+    /// Writes `text` to the AI from another screen, where its terminal isn't in sight: not
+    /// between two turns, and never over a question it asks (Enter would answer it).
+    pub(in crate::app) fn tell(&mut self, text: &str) -> Result<(), String> {
+        self.can_write()?;
+        if self.reader.turn_over {
+            return Err(crate::tr!(
+                "L'IA finit son tour : réessaie dans un instant.",
+                "The AI is ending its turn: try again in a moment."
+            )
+            .into());
+        }
+        if auto::read_screen(&self.term.text()) != Screen::Other {
+            return Err(crate::tr!(
+                "L'IA pose une question dans son terminal : réponds-lui d'abord.",
+                "The AI asks a question in its terminal: answer it first."
+            )
+            .into());
+        }
+        self.term.paste(text);
+        self.term.write(b"\r");
+        Ok(())
+    }
+}
+
+/// A live session another screen can write to.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) struct Writable {
+    pub run: String,
+    pub agent: &'static str,
+    /// The step it is on; empty: none known.
+    pub step: String,
+    /// Writing to it now: Ok, else why not.
+    pub write: Result<(), String>,
+}
+
 impl NotesApp {
+    /// The live sessions of `project`.
+    pub(in crate::app) fn writable_sessions(&self, project: &str) -> Vec<Writable> {
+        let me = crate::store::computer_id();
+        let page = self.ws.page(project).and_then(|p| p.project.as_ref());
+        let steps = page.map(|pr| pr.steps.as_slice()).unwrap_or_default();
+        let runs = self.orch.runs.iter().filter(|r| r.project == project);
+        runs.map(|r| Writable {
+            run: r.id.clone(),
+            agent: r.agent.label(),
+            step: session_step(
+                sent_on(&self.ws.runs, &r.id),
+                steps,
+                &holder_of(r.agent, &me),
+            )
+            .map(|s| s.title.clone())
+            .unwrap_or_default(),
+            write: r.can_write(),
+        })
+        .collect()
+    }
+
+    /// Writes `text` to the AI of the live session `run`, as its own screen does.
+    pub(in crate::app) fn write_to_session(&mut self, run: &str, text: &str) -> Result<(), String> {
+        let run = self.orch.runs.iter_mut().find(|r| r.id == run);
+        run.ok_or_else(|| crate::tr!("La session est terminée.", "The session is over."))?
+            .tell(text)
+    }
+
     /// Whether « Sessions IA » follows one session now: the new interface, and a session
     /// watched that still runs.
     pub(in crate::app) fn follows_session(&self) -> bool {
@@ -496,35 +612,7 @@ impl NotesApp {
                 c.steps.iter().map(|(_, t)| t.clone()).collect(),
             )
         });
-        let write = if r.agent.headless() {
-            Err(crate::trf!(
-                "{} reçoit ses consignes tour par tour : on ne peut pas lui écrire pendant un tour.",
-                "{} gets its prompts turn by turn: it can't be written to during a turn.",
-                r.agent.label()
-            ))
-        } else if r.stop.is_some() {
-            Err(crate::tr!("La session s'arrête.", "The session is stopping.").into())
-        } else if r.waiting == Some(Wait::Hand) {
-            Err(crate::tr!(
-                "En pause à la main : « Reprendre » relance l'IA.",
-                "Paused by hand: « Resume » sends the AI on."
-            )
-            .into())
-        } else if r.waiting.is_some() {
-            Err(crate::tr!(
-                "En pause : réponds dans le terminal en bas, ou « Reprendre ».",
-                "Paused: answer in the terminal below, or « Resume »."
-            )
-            .into())
-        } else if matches!(r.phase, Phase::Working(_)) {
-            Ok(())
-        } else {
-            Err(crate::tr!(
-                "On peut écrire à l'IA pendant qu'elle travaille à un tour.",
-                "The AI can be written to while it works on a turn."
-            )
-            .into())
-        };
+        let write = r.can_write();
         Facts {
             file: tool_of(r.agent).zip(r.reader.file().map(Path::to_path_buf)),
             worktree: r.worktree.clone(),
@@ -555,6 +643,41 @@ impl NotesApp {
             return;
         };
         let f = self.follow_facts(i);
+        if safe_rev(&f.base) && changes::is_open(ui.ctx(), &id) {
+            let comments: Vec<_> = self
+                .ws
+                .diff_comments
+                .iter()
+                .filter(|c| c.run == id)
+                .cloned()
+                .collect();
+            let r = &self.orch.runs[i];
+            let to = changes::To {
+                ai: card.agent.label(),
+                // A turn already over is about to get its next prompt: they go with it.
+                now: f.write.is_ok() && !r.reader.turn_over,
+                stopping: r.stop.is_some(),
+            };
+            match changes::screen(ui, &id, &card.title, &f.worktree, &f.base, &comments, to) {
+                Some(changes::Edit::Add(c)) => self.ws.diff_comments.push(c),
+                Some(changes::Edit::Remove(c)) => self.ws.remove_diff_comment(&c),
+                Some(changes::Edit::Send) => {
+                    self.ws.queue_diff_comments(&id);
+                    let term = &mut self.orch.runs[i].term;
+                    // Never over a question of the AI: Enter would answer it.
+                    if to.now
+                        && auto::read_screen(&term.text()) == Screen::Other
+                        && let Some(text) = self.ws.take_queued_comments(&id)
+                    {
+                        term.paste(&text);
+                        term.write(b"\r");
+                    }
+                }
+                None => return,
+            }
+            self.dirty_since.get_or_insert_with(Instant::now);
+            return;
+        }
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let inner = egui::Rect::from_min_max(
@@ -573,9 +696,7 @@ impl NotesApp {
         }
         let below_top = head.min_rect().bottom() + 16.0;
         let below = egui::Rect::from_min_max(egui::pos2(inner.left(), below_top), inner.max);
-        let dock_h = (below.height() * DOCK_SHARE)
-            .clamp(DOCK_MIN_H, DOCK_MAX_H)
-            .min((below.height() - TALK_MIN_H - GAP).max(DOCK_MIN_H));
+        let dock_h = dock_height(below.height());
         let dock = egui::Rect::from_min_max(
             egui::pos2(
                 below.left(),
@@ -729,15 +850,7 @@ impl NotesApp {
                 r.term.paste(&text);
                 r.term.write(b"\r");
             }
-            Some(Do::Changes) => {
-                let cmd = format!("git diff {}", f.base);
-                crate::app::term_ui::request(
-                    ui.ctx(),
-                    &crate::trf!("Changements · {}", "Changes · {}", card.title),
-                    &f.worktree,
-                    Some(cmd),
-                );
-            }
+            Some(Do::Changes) => changes::open(ui.ctx(), &id),
             Some(Do::OpenCopy) => {
                 if let Err(e) = crate::opener::open_path(Path::new(&f.worktree)) {
                     self.info(e);
@@ -853,13 +966,7 @@ impl NotesApp {
                                     palette::TEXT_FAINT,
                                 );
                             }
-                            if safe_rev(&f.base)
-                                && crate::app::projects::action_link(
-                                    ui,
-                                    crate::tr!("Voir les changements", "See the changes"),
-                                )
-                                .clicked()
-                            {
+                            if safe_rev(&f.base) && changes_link(ui).clicked() {
                                 todo = Some(Do::Changes);
                             }
                         }
@@ -1020,8 +1127,8 @@ fn follow_head(ui: &mut egui::Ui, c: &SessionCard, f: &Facts, now: u64) -> Optio
                 false,
             )
             .on_hover_text(crate::tr!(
-                "Ce que l'IA a changé dans sa copie, dans la console",
-                "What the AI changed in its copy, in the console"
+                "Ce que l'IA a changé dans sa copie, fichier par fichier",
+                "What the AI changed in its copy, file by file"
             ))
             .clicked()
         {
@@ -1354,6 +1461,49 @@ mod tests {
         assert_eq!(send("", Ok(())).0, None);
         // Paused: the button does nothing.
         assert_eq!(send("Bonjour", Err("En pause".into())).0, None);
+    }
+
+    #[test]
+    fn the_terminal_takes_most_of_the_height_and_leaves_the_conversation_its_least() {
+        // It grows with the window, with no ceiling.
+        for room in [700.0, 1000.0, 1400.0] {
+            assert!(dock_height(room) > room / 2.0, "{room}");
+        }
+        // A low window: the conversation keeps its least height, then the terminal its own.
+        assert_eq!(dock_height(400.0), 400.0 - TALK_MIN_H - GAP);
+        assert_eq!(dock_height(200.0), DOCK_MIN_H);
+    }
+
+    #[test]
+    fn the_link_to_the_changes_has_the_accent_and_not_the_old_blue() {
+        let mut h = Harness::builder().with_size([340.0, 60.0]).build_ui_state(
+            |ui, ready: &mut bool| {
+                if !*ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    *ready = true;
+                    return;
+                }
+                changes_link(ui);
+            },
+            false,
+        );
+        h.run();
+        h.get_by_label("Voir les changements");
+        let inks: Vec<Color32> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.sections[0].format.color),
+                _ => None,
+            })
+            .collect();
+        assert!(!inks.is_empty());
+        assert!(
+            inks.iter().all(|c| *c != crate::app::style::BLUE),
+            "{inks:?}"
+        );
+        assert!(inks.contains(&palette::ACCENT_LIGHT), "{inks:?}");
     }
 
     #[test]

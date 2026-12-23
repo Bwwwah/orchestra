@@ -650,8 +650,7 @@ fn columns(
                         let ai = crate::setup::Ai::ALL
                             .into_iter()
                             .find(|a| a.key() == m.ai)?;
-                        let (r, g, b) = ai.accent();
-                        Some((ai.label().to_string(), Some(Color32::from_rgb(r, g, b))))
+                        Some((ai.label().to_string(), Some(palette::ai(ai))))
                     } else {
                         let name = people
                             .iter()
@@ -1121,12 +1120,11 @@ fn task_card(ui: &mut egui::Ui, t: &TaskCard) -> egui::Response {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(a) = t.ai {
-                    let (r, g, b) = a.ai().accent();
                     kit::member_chip(
                         ui,
                         &kit::Member {
                             name: a.label(),
-                            ai: Some(Color32::from_rgb(r, g, b)),
+                            ai: Some(palette::ai(a.ai())),
                         },
                         18.0,
                     );

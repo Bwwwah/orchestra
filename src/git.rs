@@ -94,6 +94,45 @@ pub fn files(dir: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// What the working copy at the root `dir` changed since the commit `base`, committed or not:
+/// each file's counters (`--numstat -z`), one more NUL, then their patches in the same order.
+/// Read by `changes::read`. The person's git settings (external tools, colours, renames,
+/// submodules) don't change its form, and it never takes the lock an AI's commit needs.
+pub fn diff_from(dir: &Path, base: &str) -> Result<String, String> {
+    if base.is_empty() || !base.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(crate::tr!("commit de départ inconnu", "unknown starting commit").into());
+    }
+    git(
+        dir,
+        &[
+            "--no-optional-locks",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--no-relative",
+            "--submodule=short",
+            "--unified=3",
+            "--numstat",
+            "--patch",
+            "-z",
+            base,
+            "--",
+        ],
+    )
+}
+
+/// The new files under `dir` git doesn't track nor ignore, relative to it.
+pub fn untracked(dir: &Path) -> Result<Vec<String>, String> {
+    let args = ["ls-files", "-z", "--others", "--exclude-standard"];
+    Ok(git(dir, &args)?
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 /// `https://github.com/owner/repo` from an ssh or https remote.
 pub fn github_page(remote: &str) -> Option<String> {
     let r = remote.trim().trim_end_matches(".git");

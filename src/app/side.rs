@@ -66,7 +66,8 @@ pub(super) fn user_bubble(ui: &mut egui::Ui, text: &str, t: &Tone) {
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(text).size(13.5).color(t.text)).wrap());
+            let font = faces::Faces::of(ui.ctx()).text(13.5);
+            ui.add(egui::Label::new(RichText::new(text).font(font).color(t.text)).wrap());
         });
 }
 
@@ -346,7 +347,8 @@ pub(super) fn composer_beside(
     ui.add_enabled_ui(enabled, |ui| {
         let r = ui.add(
             egui::TextEdit::multiline(draft)
-                .hint_text(hint)
+                .hint_text(faces::hint(ui, hint))
+                .font(faces::field(ui))
                 .desired_rows(2)
                 .desired_width(f32::INFINITY),
         );
@@ -402,7 +404,7 @@ impl NotesApp {
     /// The right-hand panel, when open. A page that belongs to no project has no discussion:
     /// open on it, the panel is out of sight there and back in the next project.
     pub(super) fn side_panel(&mut self, ui: &mut egui::Ui, page_fill: Color32) {
-        if !self.side_open || self.view != View::Page {
+        if !self.side_open || self.view != View::Page || self.settings_shown() {
             return;
         }
         let Some(cur) = self.current.clone() else {

@@ -135,6 +135,7 @@ fn handle(msg: &Value) -> Option<Value> {
             let mut list = tools();
             if in_autonomous_session() {
                 list.push(copy_document_tool());
+                list.push(resolve_comment_tool());
                 let ready = crate::skills::autonomous::ready(&crate::skills::github::store_dir());
                 if !ready.is_empty() {
                     list.push(use_skill_tool(&ready));
@@ -410,12 +411,13 @@ fn in_autonomous_session() -> bool {
     crate::doc_copy::offered(std::env::var("ORCHESTRA_HOLDER").ok().as_deref())
 }
 
-/// The names of every tool this server can list, `copy_document` and `use_skill` included:
+/// The names of every tool this server can list, those of an autonomous session included:
 /// Mistral Vibe allows an MCP tool by its exact name only (`[tools.orchestra_<name>]`).
 pub fn tool_names() -> Vec<String> {
     tools()
         .iter()
         .chain(std::iter::once(&copy_document_tool()))
+        .chain(std::iter::once(&resolve_comment_tool()))
         .chain(std::iter::once(&use_skill_tool(&[])))
         .filter_map(|t| t["name"].as_str().map(str::to_string))
         .collect()
@@ -474,6 +476,25 @@ fn copy_document_tool() -> Value {
         json!({"path":{"type":"string","description":"The document, relative to the session's folder or in full; inside that folder only"}}),
         &["path"],
     )
+}
+
+/// The answer to a comment of the person on the session's diff (changes/comments.rs).
+fn resolve_comment_tool() -> Value {
+    tool(
+        "resolve_comment",
+        "Mark a comment the person left on a line of your diff as treated, with a short answer they read under it in Orchestra. Only for a comment you were given with its id; once it is treated: call it for each one. Secrets are masked.",
+        json!({"comment":{"type":"string","description":"The comment's id, given with it"},
+            "reply":{"type":"string","description":"One or two sentences: what you changed, or why you changed nothing"}}),
+        &["comment", "reply"],
+    )
+}
+
+fn resolve_comment(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
+    if !ws.resolve_diff_comment(need(args, "comment")?, need(args, "reply")?)? {
+        return Ok("this comment was already treated; its first answer stays".into());
+    }
+    save(ws)?;
+    Ok("comment marked as treated".into())
 }
 
 /// The `copy_document` tool's result. The server runs in the session's folder.
@@ -699,6 +720,7 @@ fn reads_only(name: &str) -> bool {
             | "get_project_state"
             | "list_members"
             | "post_message"
+            | "resolve_comment"
     )
 }
 
@@ -728,6 +750,7 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
         "add_decision" => add_decision(args, ws),
         "link_session" => link_session(args, ws),
         "ask_human" => ask_human(args, ws),
+        "resolve_comment" => resolve_comment(args, ws),
         "post_message" => post_message(args, ws),
         _ => Err(ToolError::Unknown),
     }
@@ -3032,6 +3055,36 @@ mod tests {
                 .unwrap()
                 .contains("nouveau-7")
         );
+    }
+
+    /// The answer reaches the open window, which holds the comment as sent.
+    #[test]
+    fn resolve_comment_answers_under_the_comment() {
+        use crate::changes::comments::{DiffComment, Stage, merge};
+        let _g = fresh_workspace();
+        let mut window = Workspace {
+            diff_comments: vec![DiffComment {
+                id: "c1".into(),
+                run: "r1".into(),
+                text: "Renomme".into(),
+                stage: Stage::Queued,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // On the disk, still as before the message left.
+        store::save(&window).unwrap();
+        window.take_queued_comments("r1").unwrap();
+        let answer = |reply: &str| call("resolve_comment", json!({"comment": "c1", "reply": reply}));
+        let key = format!("sk-ant-{}", "a1B2c3D4".repeat(5));
+        answer(&format!("Renommé, sans {key}")).unwrap();
+        assert!(answer("Encore").unwrap().contains("already"));
+        assert!(call("resolve_comment", json!({"comment": "c2", "reply": "x"})).is_err());
+        assert!(merge(&mut window, &store::load()));
+        let c = &window.diff_comments[0];
+        assert_eq!(c.stage, Stage::Done);
+        assert!(c.reply.starts_with("Renommé, sans ") && !c.reply.contains(&key));
+        assert!(tool_names().contains(&"resolve_comment".to_string()));
     }
 
     #[test]

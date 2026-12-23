@@ -1,13 +1,19 @@
-//! Settings as a large window over the dimmed app, like the reference picture: a search box
-//! and grouped sections on the left; a big title, a subtitle and rows of
-//! "setting / description / control" on the right.
-//! Colours sampled on the reference (dark): window #191919, left column #202020, open item
+//! Settings: a search box and grouped sections on the left; a big title, a subtitle and rows
+//! of "setting / description / control" on the right.
+//!
+//! In the new interface (`Settings::new_ui`) they are a screen of the second level, in place of
+//! the one behind (`settings_screen`), in the mockup's colours and typefaces (`screen_look`,
+//! `style::skin`). In the old one they are a large window over the dimmed app
+//! (`settings_window`), like the reference picture. Colours sampled on the reference (dark): window #191919, left column #202020, open item
 //! #2C2C2C, 1 px border #383836, drop-down list border #30302E, switch off #4E4F4F, 44 % backdrop.
 //!
 //! The tabs are grouped in Toi, IA, Équipe and Application (`groups`); each tab's page is in
 //! its own file under `settings/`, and the widgets they share are here.
 
+use super::faces::Faces;
 use super::icons::{self, Icon};
+use super::parts::kit;
+use super::style::{palette, typo};
 use super::*;
 
 mod about;
@@ -335,7 +341,7 @@ fn found_mark(ui: &egui::Ui, title: &str, rect: egui::Rect) {
     ui.painter().rect_filled(
         rect.expand2(egui::vec2(10.0, 0.0)),
         6.0,
-        super::style::BLUE.gamma_multiply(0.14 * a),
+        super::style::hues(ui).accent.gamma_multiply(0.14 * a),
     );
     ui.ctx().request_repaint();
 }
@@ -349,11 +355,41 @@ pub(super) struct Look {
     control_border: Color32,
     field: Color32,
     switch_off: Color32,
+    /// The new interface's settings: its typefaces, its accent, its button.
+    new_ui: bool,
+}
+
+/// The look of the settings as a screen of the new interface, dark whatever the theme. What
+/// is drawn with it is in a `ui` that `style::skin` was put on.
+pub(super) fn screen_look() -> (Tone, Look) {
+    let t = Tone {
+        text: palette::TEXT,
+        secondary: palette::TEXT_SECOND,
+        tertiary: palette::TEXT_FAINT,
+        accent_text: palette::TEXT_SECOND,
+        fill: palette::RAISED,
+        border: palette::BORDER,
+        hover: palette::CARD_HOVER,
+        selected: palette::RAISED,
+        card: palette::CARD,
+    };
+    let l = Look {
+        window: palette::BG,
+        nav: palette::SIDE,
+        nav_selected: palette::RAISED,
+        border: palette::BORDER,
+        control_border: palette::BUTTON_BORDER,
+        field: palette::CARD,
+        switch_off: palette::BUTTON_BORDER,
+        new_ui: true,
+    };
+    (t, l)
 }
 
 pub(super) fn look(dark: bool) -> Look {
     if dark {
         Look {
+            new_ui: false,
             window: Color32::from_rgb(25, 25, 25),
             nav: Color32::from_rgb(32, 32, 32),
             nav_selected: Color32::from_rgb(44, 44, 44),
@@ -365,6 +401,7 @@ pub(super) fn look(dark: bool) -> Look {
     } else {
         // Light values estimated from the design tokens.
         Look {
+            new_ui: false,
             window: Color32::WHITE,
             nav: Color32::from_rgb(249, 248, 247),
             nav_selected: Color32::from_rgb(239, 238, 236),
@@ -381,11 +418,12 @@ pub(super) fn look(dark: bool) -> Look {
 /// Title and subtitle at the top of a settings page.
 pub(super) fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str, t: &Tone) {
     ui.add_space(40.0);
-    ui.label(
-        RichText::new(title)
-            .font(bold(super::style::TITLE))
-            .color(t.text),
-    );
+    let font = if super::style::skinned(ui) {
+        typo::title(typo::SCREEN_TITLE)
+    } else {
+        bold(super::style::TITLE)
+    };
+    ui.label(RichText::new(title).font(font).color(t.text));
     ui.add_space(6.0);
     ui.label(
         RichText::new(subtitle)
@@ -395,14 +433,20 @@ pub(super) fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str, t: &Ton
     ui.add_space(14.0);
 }
 
+/// The font of a section's title.
+fn heading_font(ui: &egui::Ui) -> FontId {
+    if super::style::skinned(ui) {
+        typo::title(typo::CARD_TITLE)
+    } else {
+        semibold(super::style::HEADING)
+    }
+}
+
 /// A section title with its line under it.
 pub(super) fn section(ui: &mut egui::Ui, title: &str, t: &Tone, l: &Look) {
     ui.add_space(32.0);
-    let head = ui.label(
-        RichText::new(title)
-            .font(semibold(super::style::HEADING))
-            .color(t.text),
-    );
+    let font = heading_font(ui);
+    let head = ui.label(RichText::new(title).font(font).color(t.text));
     reveal_if_asked(ui, title, head.rect);
     found_mark(ui, title, head.rect);
     ui.add_space(10.0);
@@ -425,16 +469,16 @@ pub(super) fn row(
     control: impl FnOnce(&mut egui::Ui),
 ) {
     let w = ui.available_width();
+    let name_font = if super::style::skinned(ui) {
+        typo::medium(typo::TEXT)
+    } else {
+        semibold(super::style::BODY)
+    };
     let text = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.add_space(8.0);
         ui.add(
-            egui::Label::new(
-                RichText::new(name)
-                    .font(semibold(super::style::BODY))
-                    .color(t.text),
-            )
-            .wrap(),
+            egui::Label::new(RichText::new(name).font(name_font).color(t.text)).wrap(),
         );
         if !desc.is_empty() {
             ui.add(
@@ -587,7 +631,7 @@ pub(super) fn folded_section(
         egui::pos2(rect.left() + 24.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         title,
-        semibold(super::style::HEADING),
+        heading_font(ui),
         t.text,
     );
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -652,11 +696,11 @@ pub(super) fn dropdown(
     l: &Look,
 ) -> Option<usize> {
     let text = choices.get(current).copied().unwrap_or("");
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), FontId::proportional(14.0), t.text);
+    let font = Faces::in_ui(ui).text(14.0);
+    let g = ui.painter().layout_no_wrap(text.to_string(), font, t.text);
+    let (h, round) = l.control();
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(g.size().x + 38.0, 30.0), egui::Sense::click());
+        ui.allocate_exact_size(egui::vec2(g.size().x + 38.0, h), egui::Sense::click());
     // Announced as the row's setting with its value: « Thème, Sombre ».
     let name = row_name(ui);
     resp.widget_info(|| {
@@ -665,12 +709,16 @@ pub(super) fn dropdown(
         info
     });
     let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(rect, 6.0, t.hover);
+    if l.new_ui {
+        let lit = resp.hovered();
+        let fill = if lit { palette::RAISED } else { palette::BUTTON };
+        p.rect_filled(rect, round, fill);
+    } else if resp.hovered() {
+        p.rect_filled(rect, round, t.hover);
     }
     p.rect_stroke(
         rect,
-        6.0,
+        round,
         egui::Stroke::new(1.0, l.control_border),
         egui::StrokeKind::Inside,
     );
@@ -689,10 +737,27 @@ pub(super) fn dropdown(
         t.secondary,
     );
     let mut picked = None;
-    egui::Popup::menu(&resp)
-        .id(egui::Id::unique(("settings-dd", id)))
-        .show(|ui| {
-            ui.set_min_width(rect.width().max(200.0));
+    let mut menu = egui::Popup::menu(&resp).id(egui::Id::unique(("settings-dd", id)));
+    if l.new_ui {
+        // A menu takes the theme's own frame, light in the light theme.
+        let frame = egui::Frame::menu(ui.style()).fill(palette::CARD);
+        menu = menu.frame(frame.stroke(egui::Stroke::new(1.0, l.control_border)));
+    }
+    menu.show(|ui| {
+            let least = rect.width().max(200.0);
+            if l.new_ui {
+                super::style::skin(ui);
+                // As wide as its longest choice, with its tick: a menu else takes 600 points.
+                let font = Faces::in_ui(ui).text(MENU_TEXT);
+                let words = choices.iter().map(|c| {
+                    let g = ui
+                        .painter()
+                        .layout_no_wrap(c.to_string(), font.clone(), t.text);
+                    g.size().x
+                });
+                ui.set_max_width(words.fold(least, |w, x| w.max(x + 48.0)));
+            }
+            ui.set_min_width(least);
             for (i, c) in choices.iter().enumerate() {
                 if menu_item(ui, None, c, i == current, t).clicked() {
                     picked = Some(i);
@@ -745,7 +810,7 @@ pub(super) fn menu_item(
         egui::pos2(x, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
-        FontId::proportional(MENU_TEXT),
+        Faces::in_ui(ui).text(MENU_TEXT),
         t.text,
     );
     if checked {
@@ -757,7 +822,27 @@ pub(super) fn menu_item(
     resp
 }
 
-/// On/off switch: grey when off, blue when on, white knob.
+impl Look {
+    /// The height of a button or a menu, and its corners.
+    fn control(&self) -> (f32, f32) {
+        if self.new_ui {
+            (kit::BUTTON_H, 8.0)
+        } else {
+            (30.0, 6.0)
+        }
+    }
+
+    /// A switch that is on.
+    fn switch_on(&self) -> Color32 {
+        if self.new_ui {
+            palette::ACCENT
+        } else {
+            super::style::BLUE
+        }
+    }
+}
+
+/// On/off switch: grey when off, in the interface's accent when on, white knob.
 pub(super) fn switch(ui: &mut egui::Ui, on: &mut bool, l: &Look) -> egui::Response {
     let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(34.0, 20.0), egui::Sense::click());
     if resp.clicked() {
@@ -771,13 +856,10 @@ pub(super) fn switch(ui: &mut egui::Ui, on: &mut bool, l: &Look) -> egui::Respon
         egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), state, &name)
     });
     let k = ui.ctx().animate_bool(resp.id, *on);
-    let track = if *on {
-        super::style::BLUE
-    } else {
-        l.switch_off
-    };
+    let lit = l.switch_on();
+    let track = if *on { lit } else { l.switch_off };
     let track = if k > 0.0 && k < 1.0 {
-        lerp_color(l.switch_off, super::style::BLUE, k)
+        lerp_color(l.switch_off, lit, k)
     } else {
         track
     };
@@ -801,6 +883,13 @@ pub(super) fn field<'a>(
     t: &Tone,
     l: &Look,
 ) -> egui::TextEdit<'a> {
+    let font = if l.new_ui {
+        typo::text(typo::TEXT)
+    } else {
+        FontId::proportional(14.0)
+    };
+    // As high as the button beside it.
+    let (round, pad) = if l.new_ui { (8.0, 9) } else { (6.0, 6) };
     egui::TextEdit::singleline(text)
         // The hint has the typed text's size: otherwise the text moves down on the first letter.
         .hint_text(
@@ -808,20 +897,35 @@ pub(super) fn field<'a>(
                 .size(14.0)
                 .color(t.tertiary),
         )
-        .font(FontId::proportional(14.0))
+        .font(font)
         .text_color(t.text)
         .desired_width(width)
         .frame(
             egui::Frame::new()
                 .fill(l.field)
                 .stroke(egui::Stroke::new(1.0, l.control_border))
-                .corner_radius(6.0)
-                .inner_margin(egui::Margin::symmetric(10, 6)),
+                .corner_radius(round)
+                .inner_margin(egui::Margin::symmetric(10, pad)),
         )
 }
 
-/// Flat button with a border.
+/// The main action of a settings page, or beside it another one that isn't in a row
+/// (`main` false): the kit's button in the new interface.
+pub(super) fn action_button(ui: &mut egui::Ui, text: &str, main: bool) -> egui::Response {
+    if super::style::skinned(ui) {
+        kit::button(ui, text, main)
+    } else if main {
+        super::style::primary(ui, text)
+    } else {
+        super::style::secondary(ui, text)
+    }
+}
+
+/// Flat button with a border; the new interface's is the kit's.
 pub(super) fn button(ui: &mut egui::Ui, text: &str, t: &Tone, l: &Look) -> egui::Response {
+    if l.new_ui {
+        return kit::button(ui, text, false);
+    }
     let g = ui
         .painter()
         .layout_no_wrap(text.to_string(), FontId::proportional(14.0), t.text);
@@ -852,23 +956,28 @@ pub(super) fn danger_button(ui: &mut egui::Ui, text: &str, t: &Tone) -> egui::Re
 
 /// The same, faded and deaf to clicks while not `ready`.
 fn danger_button_if(ui: &mut egui::Ui, text: &str, ready: bool, t: &Tone) -> egui::Response {
-    let red = super::style::RED.gamma_multiply(if ready { 1.0 } else { 0.4 });
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), FontId::proportional(14.0), red);
+    let red = super::style::hues(ui)
+        .red
+        .gamma_multiply(if ready { 1.0 } else { 0.4 });
+    let (font, h, round) = if super::style::skinned(ui) {
+        (typo::semibold(13.0), kit::BUTTON_H, 8.0)
+    } else {
+        (FontId::proportional(14.0), 30.0, 6.0)
+    };
+    let g = ui.painter().layout_no_wrap(text.to_string(), font, red);
     let sense = if ready {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 24.0, 30.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 24.0, h), sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, text));
     if ready && resp.hovered() {
-        ui.painter().rect_filled(rect, 6.0, t.hover);
+        ui.painter().rect_filled(rect, round, t.hover);
     }
     ui.painter().rect_stroke(
         rect,
-        6.0,
+        round,
         egui::Stroke::new(1.0, red.gamma_multiply(0.6)),
         egui::StrokeKind::Inside,
     );
@@ -1081,16 +1190,18 @@ fn typed_confirmation_row(
 /// « Zone de danger »: the last section of a settings page, its rows framed in red.
 fn danger_zone(ui: &mut egui::Ui, t: &Tone, content: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(32.0);
+    let red = super::style::hues(ui).red;
+    let font = heading_font(ui);
     ui.label(
         RichText::new(crate::tr!("Zone de danger", "Danger zone"))
-            .font(semibold(16.0))
-            .color(super::style::RED),
+            .font(font)
+            .color(red),
     );
     ui.add_space(10.0);
     // The frame takes the page's width, its border and margins included.
     let inner = ui.available_width() - 2.0 * 15.0;
     egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0, super::style::RED.gamma_multiply(0.45)))
+        .stroke(egui::Stroke::new(1.0, red.gamma_multiply(0.45)))
         .corner_radius(8.0)
         .inner_margin(egui::Margin::symmetric(14, 6))
         .fill(t.card)
@@ -1135,9 +1246,10 @@ fn keys(ui: &mut egui::Ui, combo: &str, t: &Tone, l: &Look) {
 fn key_caps(ui: &mut egui::Ui, combo: &str, t: &Tone, l: &Look) {
     let combo = platform_keys(combo, cfg!(target_os = "macos"));
     for part in combo.split(" + ").collect::<Vec<_>>().into_iter().rev() {
-        let g =
-            ui.painter()
-                .layout_no_wrap(part.to_string(), FontId::proportional(13.0), t.secondary);
+        let font = Faces::in_ui(ui).text(13.0);
+        let g = ui
+            .painter()
+            .layout_no_wrap(part.to_string(), font, t.secondary);
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(g.size().x + 12.0, 22.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, 4.0, l.field);
@@ -1179,7 +1291,10 @@ fn small_tasks_choices() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-// ---------------------------------------------------------------- the window
+// ---------------------------------------------------------------- the window, the screen
+
+/// The left column of the settings' screen, where there is room.
+const NAV_W: f32 = 250.0;
 
 impl NotesApp {
     pub(super) fn open_settings(&mut self, tab: SettingsTab) {
@@ -1198,6 +1313,17 @@ impl NotesApp {
             self.saved_copies = None;
         }
         let Some(tab) = self.settings_tab else { return };
+        // The new interface's skills have their own screen: every way to this tab leads there.
+        if tab == SettingsTab::Skills && self.ws.settings.new_ui {
+            self.settings_tab = None;
+            self.skills_screen_asked();
+            ctx.request_repaint();
+            return;
+        }
+        // Its other tabs are a screen (`settings_screen`).
+        if self.ws.settings.new_ui {
+            return;
+        }
         let dark = ctx.global_style().visuals.dark_mode;
         let t = tone(dark);
         let l = look(dark);
@@ -1216,7 +1342,6 @@ impl NotesApp {
             (screen.width() - 2.0 * mx).clamp(240.0, 1190.0),
             (screen.height() - 2.0 * my).clamp(240.0, 725.0),
         );
-        let compact = size.x < 720.0;
         let mut close = false;
         let area = egui::Modal::default_area(egui::Id::unique("settings-modal"))
             .default_size(size)
@@ -1237,8 +1362,95 @@ impl NotesApp {
                 ui.set_min_size(size);
                 ui.set_max_size(size);
                 let full = ui.max_rect();
+                close = self.settings_inside(ui, full, tab, &t, &l, actions);
+            });
+        if resp.should_close() || close {
+            self.settings_tab = None;
+        }
+    }
+
+    /// Whether the settings are the screen shown, in place of the one behind them (new
+    /// interface). Not the skills' tab, which has its own screen (`settings_window`).
+    pub(super) fn settings_shown(&self) -> bool {
+        self.ws.settings.new_ui
+            && self
+                .settings_tab
+                .is_some_and(|tab| tab != SettingsTab::Skills)
+    }
+
+    /// Leaves the settings' screen for the one asked, which may be the very one behind it.
+    pub(super) fn leave_settings(&mut self) {
+        if self.ws.settings.new_ui {
+            self.settings_tab = None;
+        }
+    }
+
+    /// Before the screen is drawn: the settings go once another one was chosen since they
+    /// opened (from the column, the palette, a message…).
+    pub(super) fn settings_give_way(&mut self, ctx: &egui::Context) {
+        if !self.settings_shown() {
+            self.settings_over = None;
+        } else if *self.settings_over.get_or_insert(self.view) != self.view {
+            self.settings_over = None;
+            self.settings_tab = None;
+            ctx.request_repaint();
+        }
+    }
+
+    /// The settings of the new interface: a screen of the second level, closed by its cross,
+    /// by Escape, or by going elsewhere.
+    pub(super) fn settings_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let Some(tab) = self.settings_tab else { return };
+        let ctx = ui.ctx().clone();
+        // Read before the fields: the Escape that leaves one of them, a menu or a window
+        // isn't for the screen.
+        let busy = self.search_open
+            || egui::Popup::is_any_open(&ctx)
+            || ctx.memory(|m| m.focused().is_some() || m.top_modal_layer().is_some());
+        let (t, l) = screen_look();
+        let full = ui.available_rect_before_wrap();
+        super::style::skin(ui);
+        ui.painter().rect_filled(full, 0.0, l.window);
+        // The frame takes no room of its own, so it does not paint the ground: it tells the
+        // pages which colour to fade into as they scroll, else the theme's behind it.
+        let close = egui::Frame::new()
+            .fill(l.window)
+            .show(ui, |ui| self.settings_inside(ui, full, tab, &t, &l, actions))
+            .inner;
+        if close || (!busy && ctx.input(|i| i.key_pressed(Key::Escape))) {
+            self.settings_tab = None;
+            ctx.request_repaint();
+        }
+    }
+
+    /// The left column and the open tab's page, filling `full`: the same in the window and on
+    /// the screen, in the look `t`, `l`. True when the cross was clicked.
+    fn settings_inside(
+        &mut self,
+        ui: &mut egui::Ui,
+        full: egui::Rect,
+        tab: SettingsTab,
+        t: &Tone,
+        l: &Look,
+        actions: &mut Vec<Action>,
+    ) -> bool {
+        let size = full.size();
+        let compact = size.x < 720.0;
+        let faces = Faces::in_ui(ui);
+        // The window's corners; a screen has none.
+        let round = if l.new_ui { 0 } else { 12 };
+        // The new interface's column is wider, and its lines higher.
+        let (nav_share, nav_most, line_h) = if l.new_ui {
+            (0.28, NAV_W, 34.0)
+        } else {
+            (0.26, 240.0, 30.0)
+        };
+        let mut close = false;
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(full),
+            |ui| {
                 ui.set_clip_rect(full);
-                // Left column: 240 px, narrower on smaller windows, icons only when very narrow.
+                // Left column: narrower on smaller windows, icons only when very narrow.
                 // There, the search opens from a magnifier and takes the whole window, with
                 // the tabs' names, until a result is picked.
                 let search_id = egui::Id::unique("settings-compact-search");
@@ -1252,17 +1464,17 @@ impl NotesApp {
                 } else if compact {
                     56.0
                 } else {
-                    (size.x * 0.26).clamp(200.0, 240.0)
+                    (size.x * nav_share).clamp(200.0, nav_most)
                 };
                 let nav_rect = egui::Rect::from_min_size(full.min, egui::vec2(nav_w, size.y));
                 ui.painter().rect_filled(
                     nav_rect,
                     if searching {
-                        egui::CornerRadius::same(12)
+                        egui::CornerRadius::same(round)
                     } else {
                         egui::CornerRadius {
-                            nw: 12,
-                            sw: 12,
+                            nw: round,
+                            sw: round,
                             ne: 0,
                             se: 0,
                         }
@@ -1312,7 +1524,7 @@ impl NotesApp {
                                 ))
                                 .color(t.tertiary),
                             )
-                            .font(FontId::proportional(14.0))
+                            .font(faces.text(14.0))
                             .desired_width(f32::INFINITY)
                             .frame(
                                 egui::Frame::new()
@@ -1384,7 +1596,11 @@ impl NotesApp {
                             for (x, entries) in shown {
                                 let w = ui.available_width();
                                 let (rect, r) = ui
-                                    .allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::click());
+                                    .allocate_exact_size(egui::vec2(w, line_h), egui::Sense::click());
+                                r.widget_info(|| {
+                                    let role = egui::Role::Button;
+                                    egui::WidgetInfo::selected(role, true, x == tab, x.label())
+                                });
                                 if x == tab {
                                     ui.painter().rect_filled(rect, 6.0, l.nav_selected);
                                 } else if r.hovered() {
@@ -1397,15 +1613,19 @@ impl NotesApp {
                                         egui::vec2(18.0, 18.0),
                                     ),
                                     x.icon(),
-                                    t.secondary,
+                                    if x == tab && l.new_ui {
+                                        palette::ACCENT_LIGHT
+                                    } else {
+                                        t.secondary
+                                    },
                                 );
                                 let r = if icons_only {
                                     r.on_hover_text(x.label())
                                 } else {
                                     let font = if x == tab {
-                                        semibold(14.0)
+                                        faces.strong(14.0)
                                     } else {
-                                        FontId::proportional(14.0)
+                                        faces.text(14.0)
                                     };
                                     ui.painter().text(
                                         egui::pos2(rect.left() + 36.0, rect.center().y),
@@ -1440,7 +1660,7 @@ impl NotesApp {
                                     let left = rect.left() + 36.0;
                                     let g = ui.painter().layout_no_wrap(
                                         title.to_string(),
-                                        FontId::proportional(13.0),
+                                        faces.text(13.0),
                                         t.secondary,
                                     );
                                     // Cut to the column, with an ellipsis.
@@ -1452,7 +1672,7 @@ impl NotesApp {
                                                 .painter()
                                                 .layout_no_wrap(
                                                     format!("{s}…"),
-                                                    FontId::proportional(13.0),
+                                                    faces.text(13.0),
                                                     t.secondary,
                                                 )
                                                 .size()
@@ -1469,7 +1689,7 @@ impl NotesApp {
                                         egui::pos2(left, rect.center().y),
                                         egui::Align2::LEFT_CENTER,
                                         shown,
-                                        FontId::proportional(13.0),
+                                        faces.text(13.0),
                                         t.secondary,
                                     );
                                     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1504,7 +1724,7 @@ impl NotesApp {
                 }
                 // Content (hidden while the narrow window's search covers it).
                 if !searching {
-                    self.settings_content(ui, full, nav_rect, tab, &t, &l, actions);
+                    self.settings_content(ui, full, nav_rect, tab, t, l, actions);
                 }
                 // Kept through a pass drawn again (`row`'s heights): its scroll would be lost.
                 if !asked_now && !ui.ctx().will_discard() {
@@ -1525,13 +1745,12 @@ impl NotesApp {
                 {
                     close = true;
                 }
-            });
-        if resp.should_close() || close {
-            self.settings_tab = None;
-        }
+            },
+        );
+        close
     }
 
-    /// The right side of the settings window, beside the `nav` column: the open tab's page,
+    /// The right side of the settings, beside the `nav` column: the open tab's page,
     /// in a column that never exceeds 800 px and always fits.
     #[allow(clippy::too_many_arguments)]
     fn settings_content(
@@ -1728,6 +1947,110 @@ mod danger_zone_tests {
         type_in(&mut h, "Projet X");
         press(&mut h, "Oui");
         assert_eq!((h.state().armed.clone(), h.state().done), (None, 1));
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+    use egui_kittest::Harness;
+
+    /// What a page with every shared widget draws, in one interface or the other: the font
+    /// families of its texts, and its colours.
+    fn drawn(new_ui: bool) -> (Vec<(String, FontId)>, Vec<Color32>) {
+        let mut h = Harness::builder()
+            .with_size([900.0, 700.0])
+            // The bare field has no name to tell: not what is looked at here.
+            .with_accessibility_check(false)
+            .build_ui_state(
+                move |ui, ready: &mut bool| {
+                    if !*ready {
+                        setup_fonts(ui.ctx());
+                        // The new interface is dark in the light theme too.
+                        ui.ctx().set_theme(egui::Theme::Light);
+                        *ready = true;
+                        return;
+                    }
+                    let (t, l) = if new_ui {
+                        super::super::style::skin(ui);
+                        screen_look()
+                    } else {
+                        (tone(true), look(true))
+                    };
+                    page_title(ui, "Titre", "Sous-titre", &t);
+                    section(ui, "Section", &t, &l);
+                    row(ui, "Interrupteur", "Aide", &t, |ui| {
+                        switch(ui, &mut true, &l);
+                    });
+                    row(ui, "Menu", "", &t, |ui| {
+                        dropdown(ui, "essai", &["Sombre"], 0, &t, &l);
+                    });
+                    button(ui, "Bouton", &t, &l);
+                    ui.add(field(&mut "Champ".to_string(), "", 200.0, &t, &l));
+                    key_caps(ui, "Maj", &t, &l);
+                    menu_item(ui, None, "Choix", false, &t);
+                    super::super::projects::action_link(ui, "Lien");
+                    danger_zone(ui, &t, |ui| {
+                        danger_button(ui, "Effacer", &t);
+                    });
+                },
+                false,
+            );
+        setup_style(&h.ctx);
+        h.run_steps(20);
+        let (mut texts, mut colours) = (vec![], vec![]);
+        for s in &h.output().shapes {
+            read(&s.shape, &mut texts, &mut colours);
+        }
+        (texts, colours)
+    }
+
+    fn read(shape: &egui::Shape, texts: &mut Vec<(String, FontId)>, colours: &mut Vec<Color32>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| read(s, texts, colours)),
+            egui::Shape::Rect(r) => colours.extend([r.fill, r.stroke.color]),
+            egui::Shape::Text(t) => {
+                for s in &t.galley.job.sections {
+                    texts.push((t.galley.job.text.clone(), s.format.font_id.clone()));
+                    colours.push(s.format.color);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn is_system(f: &FontId) -> bool {
+        let ours = [FontId::proportional(1.0), semibold(1.0), bold(1.0)];
+        ours.iter().any(|o| o.family == f.family)
+    }
+
+    #[test]
+    fn the_new_interface_has_its_own_faces_and_accent() {
+        let (texts, colours) = drawn(true);
+        assert!(texts.len() >= 12, "{texts:?}");
+        for (text, f) in &texts {
+            assert!(!is_system(f), "« {text} » is in {f:?}");
+        }
+        let font = |text: &str| texts.iter().find(|(t, _)| t == text).unwrap().1.clone();
+        assert_eq!(font("Titre"), typo::title(typo::SCREEN_TITLE));
+        assert_eq!(font("Section"), typo::title(typo::CARD_TITLE));
+        assert!(colours.contains(&palette::ACCENT));
+        assert!(!colours.contains(&super::super::style::BLUE));
+        // Nothing of the old window's greys.
+        let old = look(true);
+        for c in [old.window, old.nav, old.field, old.switch_off] {
+            assert!(!colours.contains(&c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn the_old_interface_keeps_its_own() {
+        let (texts, colours) = drawn(false);
+        for (text, f) in &texts {
+            assert!(is_system(f), "« {text} » is in {f:?}");
+        }
+        assert!(colours.contains(&super::super::style::BLUE));
+        assert!(!colours.contains(&palette::ACCENT));
     }
 }
 

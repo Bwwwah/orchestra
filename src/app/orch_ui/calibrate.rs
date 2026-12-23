@@ -132,7 +132,8 @@ impl NotesApp {
                     if button(ui, crate::tr!("Annuler", "Cancel"), t, l).clicked() {
                         go = Some(false);
                     }
-                    if super::style::primary(ui, crate::tr!("Lancer", "Start")).clicked() {
+                    let start = crate::tr!("Lancer", "Start");
+                    if super::settings::action_button(ui, start, true).clicked() {
                         go = Some(true);
                     }
                 },
@@ -180,10 +181,9 @@ impl NotesApp {
                 }
             }
         }
+        let orange = super::style::hues(ui).orange;
         for e in &self.orch.calib.errors {
-            ui.add(
-                egui::Label::new(RichText::new(e).size(12.5).color(super::projects::ORANGE)).wrap(),
-            );
+            ui.add(egui::Label::new(RichText::new(e).size(12.5).color(orange)).wrap());
         }
         calibration_table(ui, &self.ws.calibration, t);
     }
@@ -672,7 +672,7 @@ mod tests {
         }
     }
 
-    /// Fable, twice dearer than Opus, is only calibrated once the person has seen its price.
+    /// Fable, dearer than Opus, is only calibrated once the person has seen its price.
     #[test]
     fn the_confirmation_names_fable_with_its_price() {
         let targets = calib::targets(&[Agent::ClaudeCode], crate::catalog::builtin);
@@ -681,7 +681,8 @@ mod tests {
             calib::estimate(target, &[]).cost_micro
         };
         assert!(cost("opus") > 0);
-        assert_eq!(cost("fable"), 2 * cost("opus"));
+        // Twice the price, except to read the cache: the same for both.
+        assert!(cost("fable") > cost("opus") && cost("fable") < 2 * cost("opus"));
         let (lines, _) = estimate_lines(&targets, &[]);
         let price = crate::pricing::dollars(cost("fable"));
         assert!(

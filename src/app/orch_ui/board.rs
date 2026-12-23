@@ -8,7 +8,10 @@ use super::*;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
 
+mod changes;
 mod follow;
+
+pub(in crate::app) use follow::Writable;
 
 /// The screen's widest.
 const MAX_W: f32 = 1080.0;
@@ -297,8 +300,7 @@ fn kept_from(keep: f32) -> f32 {
 
 /// An AI's colour on a chip.
 fn ai_color(a: Agent) -> Color32 {
-    let (r, g, b) = a.ai().accent();
-    Color32::from_rgb(r, g, b)
+    palette::ai(a.ai())
 }
 
 /// A bar `frac` full, in `color` (orange once past 85 %).
@@ -1285,7 +1287,8 @@ impl NotesApp {
             }
             Click::Resume(id) => {
                 if let Some(i) = index(self, &id) {
-                    self.orch.runs[i].resume();
+                    self.orch.runs[i].resume(&mut self.ws);
+                    self.dirty_since.get_or_insert_with(Instant::now);
                 }
             }
             Click::Stop(id) => {

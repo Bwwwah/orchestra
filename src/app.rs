@@ -25,6 +25,8 @@ enum View {
     Inbox,
     /// The debates of the new interface, or the one open (debate_ui.rs).
     Debates,
+    /// The skills of the new interface, one project at a time (skills_ui/screen.rs).
+    Skills,
     /// « Aperçu »: a project's app in a web view (browser_ui.rs).
     Browser,
 }
@@ -171,6 +173,8 @@ pub struct NotesApp {
     applied_theme: Option<egui::ThemePreference>,
     shot: Option<crate::shot::Shot>,
     settings_tab: Option<SettingsTab>,
+    /// The screen the settings were opened over (new interface): they go when it changes.
+    settings_over: Option<View>,
     settings_search: String,
     /// Settings › AI › Skills: the skills found and when, read again every few seconds
     /// while the tab is shown (see skills.rs).
@@ -261,6 +265,8 @@ pub struct NotesApp {
     /// A team space: the team discussion's document as its server last had it from here
     /// (discussion.rs); None: not sent since the connection.
     discussion_sent: Option<String>,
+    /// A team space: the debates its server has from here (debate/share.rs).
+    debates_sent: crate::debate::share::Sent,
     /// Right-hand panel open, and what it shows: 0 the team discussion, 1 the AI conversation.
     side_open: bool,
     side_tab: u8,
@@ -381,6 +387,7 @@ impl NotesApp {
             applied_theme: None,
             shot: crate::shot::Shot::from_env(),
             settings_tab: None,
+            settings_over: None,
             settings_search: String::new(),
             skills_seen: None,
             skills_all: Default::default(),
@@ -434,6 +441,7 @@ impl NotesApp {
             chat_sent: HashSet::new(),
             teams_sent: None,
             discussion_sent: None,
+            debates_sent: Default::default(),
             side_open: false,
             side_tab: 0,
             nav_fold_by_hand: None,
@@ -698,6 +706,7 @@ impl NotesApp {
         forget_versions(&app.ws.purge_trash(now_ms()));
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
+        set_page_fill(&cc.egui_ctx, app.ws.settings.new_ui);
         // Apply the chosen theme before the first frame (not the system's).
         let pref = app.theme_preference();
         cc.egui_ctx.set_theme(pref);
@@ -867,6 +876,7 @@ impl NotesApp {
 
     /// Show a page in the active tab, remembering where we came from.
     fn navigate(&mut self, id: String) {
+        self.leave_settings();
         self.view = View::Page;
         if self.current.as_deref() == Some(id.as_str()) {
             return;
@@ -897,6 +907,7 @@ impl NotesApp {
                     t.fwd.push(c);
                 }
                 self.current = Some(prev);
+                self.leave_settings();
                 self.view = View::Page;
                 return;
             }
@@ -920,6 +931,7 @@ impl NotesApp {
                     t.back.push(c);
                 }
                 self.current = Some(next);
+                self.leave_settings();
                 self.view = View::Page;
                 return;
             }
@@ -931,6 +943,7 @@ impl NotesApp {
         if self.tabs.is_empty() {
             return;
         }
+        self.leave_settings();
         let i = i.min(self.tabs.len() - 1);
         self.tabs[self.active_tab].page = self.current.clone();
         self.active_tab = i;
@@ -940,6 +953,7 @@ impl NotesApp {
 
     /// New tab (CmdOrCtrl+T). isNewTabSearchEnabled is on by default: it opens on search.
     fn new_tab(&mut self) {
+        self.leave_settings();
         self.tabs[self.active_tab].page = self.current.clone();
         self.tabs.insert(self.active_tab + 1, Tab::default());
         self.active_tab += 1;
@@ -951,6 +965,9 @@ impl NotesApp {
 
     /// Close a tab (CmdOrCtrl+W). The last tab stays, emptied of nothing: it keeps its page.
     fn close_tab(&mut self, i: usize) {
+        if i == self.active_tab {
+            self.leave_settings();
+        }
         if self.tabs.len() <= 1 {
             // The last tab stays, emptied: it shows the home page.
             if let Some(t) = self.tabs.first().cloned() {
@@ -978,6 +995,7 @@ impl NotesApp {
     /// Reopen the last closed tab (CmdOrCtrl+Shift+T).
     fn reopen_tab(&mut self) {
         if let Some(t) = self.closed_tabs.pop() {
+            self.leave_settings();
             self.tabs[self.active_tab].page = self.current.clone();
             self.tabs.insert(self.active_tab + 1, t);
             self.active_tab += 1;
@@ -1314,11 +1332,26 @@ impl NotesApp {
                 | Action::LaunchAll(_)
                 | Action::LaunchPlan(_)
                 | Action::LaunchStep(..) => {}
-                Action::ShowOrchestra => self.view = View::Orchestra,
-                Action::ShowProjects => self.view = View::Projects,
-                Action::ShowInbox => self.view = View::Inbox,
-                Action::WatchRun(run) => self.watch_run(run),
-                Action::Preview(id, session) => self.open_browser(id, session),
+                Action::ShowOrchestra => {
+                    self.leave_settings();
+                    self.view = View::Orchestra;
+                }
+                Action::ShowProjects => {
+                    self.leave_settings();
+                    self.view = View::Projects;
+                }
+                Action::ShowInbox => {
+                    self.leave_settings();
+                    self.view = View::Inbox;
+                }
+                Action::WatchRun(run) => {
+                    self.leave_settings();
+                    self.watch_run(run);
+                }
+                Action::Preview(id, session) => {
+                    self.leave_settings();
+                    self.open_browser(id, session);
+                }
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
                 Action::ReadSkills(id) => {
                     self.project_skills(&id);
@@ -1691,7 +1724,7 @@ impl NotesApp {
                                     egui::TextEdit::singleline(&mut page.title)
                                         .id(title_id)
                                         .interactive(!locked)
-                                        .font(bold(head.title))
+                                        .font(faces::Faces::of(ui.ctx()).title(head.title))
                                         .text_color(t.text)
                                         .hint_text(
                                             RichText::new(crate::tr!("Sans titre", "Untitled"))
@@ -2315,6 +2348,7 @@ impl eframe::App for NotesApp {
             ctx.set_theme(pref);
             self.applied_theme = Some(pref);
         }
+        set_page_fill(&ctx, self.ws.settings.new_ui);
         self.poll_file();
         self.messaging_tick();
         if let Some(w) = &self.watcher {
@@ -2405,11 +2439,7 @@ impl eframe::App for NotesApp {
         }
         let dark = ctx.global_style().visuals.dark_mode;
         let side_fill = chrome::side_fill(dark);
-        let page_fill = rgb(if dark {
-            original::dark::BACKGROUND
-        } else {
-            original::light::BACKGROUND
-        });
+        let page_fill = page_fill(dark, self.ws.settings.new_ui);
         // The new interface's bar of spaces before all: down the window's left edge, with
         // the window buttons at its top.
         chrome::set_rail_shown(&ctx, self.ws.settings.new_ui);
@@ -2471,6 +2501,7 @@ impl eframe::App for NotesApp {
             .exact_size(original::TAB_BAR_HEIGHT)
             .frame(egui::Frame::new().fill(page_fill))
             .show(ui, |ui| self.tab_strip(ui));
+        self.settings_give_way(&ctx);
         self.side_w = 0.0;
         self.dock_h = 0.0;
         self.terminal_dock(ui, page_fill);
@@ -2485,6 +2516,8 @@ impl eframe::App for NotesApp {
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(page_fill))
             .show(ui, |ui| match self.view {
+                // The new interface's settings, in place of any other screen.
+                _ if self.settings_shown() => self.settings_screen(ui, &mut actions),
                 // The new interface's Wiki: its tree beside the page.
                 View::Page if self.wiki_shown() => self.wiki_screen(ui, &mut actions),
                 View::Page => self.page_view(ui, &mut actions),
@@ -2524,6 +2557,7 @@ impl eframe::App for NotesApp {
                         .show(ui, |ui| self.orchestra_view(ui, &mut actions));
                 }
                 View::Debates => self.debates_screen(ui, &mut actions),
+                View::Skills => self.skills_screen(ui),
                 View::Browser => self.browser_screen(ui, &mut actions),
                 // The new inbox's list and message scroll on their own.
                 View::Inbox if self.ws.settings.new_ui => self.inbox_screen(ui, &mut actions),
@@ -2856,10 +2890,11 @@ fn block_job(
     kind: BlockKind,
     done: bool,
     editing: bool,
+    faces: faces::Faces,
     t: &Tone,
 ) -> egui::text::LayoutJob {
-    let font = block_font(kind);
-    let lh = block_line_height(kind);
+    let font = faces.block(kind);
+    let lh = faces.line(kind);
     let base_color = if done { t.tertiary } else { t.text };
     let fmt = |font: FontId, color: Color32| egui::TextFormat {
         font_id: font,
@@ -2887,7 +2922,7 @@ fn block_job(
         if editing {
             fmt(font.clone(), t.tertiary)
         } else {
-            fmt(FontId::proportional(1.0), Color32::TRANSPARENT)
+            fmt(faces.text(1.0), Color32::TRANSPARENT)
         }
     };
     let mut pos = 0;
@@ -2897,12 +2932,12 @@ fn block_job(
         let inner = &text[start + m..end - m];
         let mut f = fmt(font.clone(), base_color);
         match style {
-            Inline::Bold => f.font_id = semibold(font.size),
+            Inline::Bold => f.font_id = faces.bold_in(kind),
             Inline::Italic => f.italics = true,
             Inline::Strike => f.strikethrough = egui::Stroke::new(1.0, base_color),
             Inline::Code => {
                 // Inline code: red text on a light grey wash, 85 % size (estimated).
-                f.font_id = FontId::monospace(font.size * 0.85);
+                f.font_id = faces.code(font.size * 0.85);
                 f.color = Color32::from_rgb(235, 87, 87);
                 f.background = Color32::from_rgba_unmultiplied(135, 131, 120, 38);
             }
@@ -3376,6 +3411,7 @@ mod conductor;
 mod conversation;
 mod craft_ui;
 mod debate_ui;
+mod faces;
 mod first_run;
 mod host_ui;
 mod invite_ui;
@@ -3661,6 +3697,9 @@ struct HeaderSizes {
 /// Under this column width, gutter included, a project's title takes its small size.
 const PROJECT_TITLE_FROM: f32 = 420.0;
 
+/// The size of a project's title, in a window wide enough.
+const PROJECT_TITLE: f32 = 28.0;
+
 /// Notion's large header for a document; a compact one for a project page,
 /// whose cards should show without scrolling.
 fn header_sizes(project: bool) -> HeaderSizes {
@@ -3671,7 +3710,7 @@ fn header_sizes(project: bool) -> HeaderSizes {
             // Beside the title.
             icon: 26.0,
             below_icon: 8.0,
-            title: 28.0,
+            title: PROJECT_TITLE,
             below_title: 12.0,
         }
     } else {
@@ -3783,6 +3822,28 @@ fn setup_style(ctx: &egui::Context) {
             s.spacing.menu_margin = egui::Margin::same(6);
             s.spacing.scroll = egui::style::ScrollStyle::thin();
             s.interaction.selectable_labels = false;
+        });
+    }
+}
+
+/// Behind a page, the tab strip and the docks. The new interface has its own dark one, that of
+/// its screens; its light theme is still the old interface's.
+fn page_fill(dark: bool, new_ui: bool) -> Color32 {
+    match (dark, new_ui) {
+        (true, true) => style::palette::BG,
+        (true, false) => rgb(original::dark::BACKGROUND),
+        (false, _) => rgb(original::light::BACKGROUND),
+    }
+}
+
+/// Gives the dark theme the page's fill of the interface shown, for what blends into the page
+/// (the open tab, a field). Called each frame: the interface can change in the settings.
+fn set_page_fill(ctx: &egui::Context, new_ui: bool) {
+    let fill = page_fill(true, new_ui);
+    if ctx.style_of(egui::Theme::Dark).visuals.panel_fill != fill {
+        ctx.style_mut_of(egui::Theme::Dark, |s| {
+            s.visuals.panel_fill = fill;
+            s.visuals.extreme_bg_color = fill;
         });
     }
 }
@@ -4012,6 +4073,27 @@ mod tests {
         assert_eq!(page_column_width(100.0, false, g), 240.0);
         // Full width keeps 96 px on each side.
         assert_eq!(page_column_width(2400.0, true, g), 2400.0 - 192.0 + g);
+    }
+
+    /// The new interface's dark pages are on its screens' background, back and forth with the
+    /// old interface; the light theme is the same in both.
+    #[test]
+    fn the_page_fill_follows_the_interface() {
+        let ctx = egui::Context::default();
+        setup_style(&ctx);
+        let fills = |theme| {
+            let v = ctx.style_of(theme).visuals.clone();
+            (v.panel_fill, v.extreme_bg_color)
+        };
+        let old = rgb(original::dark::BACKGROUND);
+        let light = rgb(original::light::BACKGROUND);
+        for (new_ui, dark) in [(false, old), (true, style::palette::BG), (false, old)] {
+            set_page_fill(&ctx, new_ui);
+            assert_eq!(fills(egui::Theme::Dark), (dark, dark));
+            assert_eq!(fills(egui::Theme::Light), (light, light));
+            assert_eq!(page_fill(true, new_ui), dark);
+            assert_eq!(page_fill(false, new_ui), light);
+        }
     }
 
     #[test]
@@ -4339,7 +4421,8 @@ mod tests {
         let spans = inline_spans(t);
         let styles: Vec<Inline> = spans.iter().map(|s| s.3).collect();
         assert!(styles == [Inline::Code, Inline::Bold, Inline::Italic, Inline::Strike]);
-        let job = block_job(t, BlockKind::Paragraph, false, false, &tone(false));
+        let faces = faces::Faces::of(&egui::Context::default());
+        let job = block_job(t, BlockKind::Paragraph, false, false, faces, &tone(false));
         assert_eq!(job.text, t);
     }
 

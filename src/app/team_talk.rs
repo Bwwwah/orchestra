@@ -532,10 +532,7 @@ pub(super) fn ai_color(key: &str) -> Color32 {
     Ai::ALL
         .into_iter()
         .find(|a| a.key() == key)
-        .map_or(palette::ACCENT, |a| {
-            let (r, g, b) = a.accent();
-            Color32::from_rgb(r, g, b)
-        })
+        .map_or(palette::ACCENT, palette::ai)
 }
 
 fn text(ui: &mut egui::Ui, s: &str, font: FontId, color: Color32) -> egui::Response {
@@ -967,7 +964,7 @@ fn composer(ui: &mut egui::Ui, talk: &mut TeamTalk, d: &Data) -> Option<String> 
                     let r = ui.add(
                         egui::TextEdit::multiline(&mut talk.draft)
                             .id(id)
-                            .hint_text(crate::tr!("Écrire à l'équipe…", "Write to the team…"))
+                            .hint_text(faces::hint(ui, crate::tr!("Écrire à l'équipe…", "Write to the team…")))
                             .font(typo::text(13.0))
                             .text_color(palette::TEXT)
                             .frame(egui::Frame::NONE)

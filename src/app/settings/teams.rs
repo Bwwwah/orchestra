@@ -219,12 +219,7 @@ fn member_row(
             .find(|(id, _)| *id == m.person)
             .map_or_else(|| m.person.chars().take(8).collect(), |(_, n)| n.clone())
     };
-    let color = (!m.ai.is_empty()).then(|| {
-        ai.map_or(palette::ACCENT, |a| {
-            let (r, g, b) = a.accent();
-            Color32::from_rgb(r, g, b)
-        })
-    });
+    let color = (!m.ai.is_empty()).then(|| ai.map_or(palette::ACCENT, palette::ai));
     ui.horizontal(|ui| {
         ui.set_min_height(28.0);
         ui.spacing_mut().item_spacing.x = 10.0;

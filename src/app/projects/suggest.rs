@@ -98,10 +98,10 @@ pub(super) fn ai_steps(
         let mut text: String = ui.ctx().data(|d| d.get_temp(text_key)).unwrap_or_default();
         ui.add(
             egui::TextEdit::multiline(&mut text)
-                .hint_text(crate::tr!("Collez des notes, un mail, une liste en vrac… l'IA en fait des tâches claires.", "Paste notes, an email, a rough list… the AI turns it into clear tasks."))
+                .hint_text(faces::hint(ui, crate::tr!("Collez des notes, un mail, une liste en vrac… l'IA en fait des tâches claires.", "Paste notes, an email, a rough list… the AI turns it into clear tasks.")))
                 .desired_rows(5)
                 .desired_width(f32::INFINITY)
-                .font(FontId::proportional(13.0)),
+                .font(faces::Faces::of(ui.ctx()).text(13.0)),
         );
         // Joined images (screenshots…): pasted from the clipboard or dropped on the window.
         let img_key = egui::Id::unique(("paste-images", page_id));

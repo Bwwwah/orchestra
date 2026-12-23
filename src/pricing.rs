@@ -1,7 +1,8 @@
 //! What a session would cost at API prices, in dollars: an estimate from the tokens read in its
 //! conversation file. The output price per million tokens comes from the catalog (`classify`,
 //! in cents); the input price is a fifth of it, a cache write costs 1.25 times the input and a
-//! cache read a tenth. Used next to the subscription percentages for AIs run with an API key.
+//! cache read a tenth, or less on the latest Claude models (`cache_read_share`). Used next to
+//! the subscription percentages for AIs run with an API key.
 
 /// Amounts are kept in micro-dollars (millionths) so that sums stay exact.
 pub const MICRO: f64 = 1_000_000.0;
@@ -15,6 +16,32 @@ pub struct Counts {
     pub cache_read: u64,
 }
 
+/// What a cache read costs, as a share of the input price. A tenth, except on the Claude models
+/// listed at https://platform.claude.com/docs/en/models/overview (read on 2026-12-22). Claude
+/// Code's aliases (`opus`, `sonnet`, `fable`) are the latest model of their family.
+fn cache_read_share(model: &str) -> f64 {
+    let name = model.to_lowercase();
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let Some(at) = words
+        .iter()
+        .position(|w| matches!(*w, "opus" | "sonnet" | "fable"))
+    else {
+        return 0.1;
+    };
+    // `claude-opus-5-6`, `claude-opus-5-5[1m]`: the version follows the family.
+    let alias = at == 0;
+    match (words[at], &words[at + 1..]) {
+        ("opus" | "sonnet", ["5", "5" | "6", ..]) => 0.05,
+        ("fable", ["5", "1" | "2", ..]) => 0.025,
+        ("opus" | "sonnet", [] | ["1m"]) if alias => 0.05,
+        ("fable", [] | ["1m"]) if alias => 0.025,
+        _ => 0.1,
+    }
+}
+
 /// Micro-dollars for `c` on the model named `model` (an unknown name counts as intermediate).
 pub fn cost_micro(model: &str, c: Counts) -> u64 {
     let (_, out_cents) = crate::catalog::classify(model, "");
@@ -24,7 +51,7 @@ pub fn cost_micro(model: &str, c: Counts) -> u64 {
     let usd = (c.input as f64 * input
         + c.output as f64 * out
         + c.cache_write as f64 * input * 1.25
-        + c.cache_read as f64 * input * 0.1)
+        + c.cache_read as f64 * input * cache_read_share(model))
         / 1e6;
     (usd * MICRO).round() as u64
 }
@@ -58,7 +85,40 @@ mod tests {
     }
 
     #[test]
-    fn cache_reads_are_a_tenth_of_input_and_writes_a_quarter_above() {
+    fn a_cache_read_costs_what_its_model_says() {
+        for (model, share) in [
+            ("claude-opus-5-6", 0.05),
+            ("claude-opus-5-5[1m]", 0.05),
+            ("claude-sonnet-5-6", 0.05),
+            ("global.anthropic.claude-sonnet-5-5", 0.05),
+            ("Claude Opus 5.6", 0.05),
+            ("claude-fable-5-2", 0.025),
+            ("claude-fable-5-1", 0.025),
+            // Claude Code's aliases: the latest of each family.
+            ("opus", 0.05),
+            ("sonnet[1m]", 0.05),
+            ("fable", 0.025),
+            ("haiku", 0.1),
+            // The other Claude models.
+            ("claude-haiku-5-5", 0.1),
+            ("claude-opus-5", 0.1),
+            ("claude-opus-4-6", 0.1),
+            ("claude-opus-4-5-20251101", 0.1),
+            ("claude-sonnet-4-5-20250929", 0.1),
+            ("claude-fable-5", 0.1),
+            ("claude-mythos-5-2", 0.1),
+            // The other providers, and names nobody knows.
+            ("gpt-5-codex", 0.1),
+            ("gemini-2.5-pro", 0.1),
+            ("claude-opus-9", 0.1),
+            ("", 0.1),
+        ] {
+            assert_eq!(cache_read_share(model), share, "{model}");
+        }
+    }
+
+    #[test]
+    fn cache_reads_follow_the_model_and_writes_are_a_quarter_above_input() {
         let m = "claude-sonnet-5-5"; // output $10, input $2
         let read = Counts {
             cache_read: 1_000_000,
@@ -68,7 +128,10 @@ mod tests {
             cache_write: 1_000_000,
             ..Counts::default()
         };
-        assert_eq!(cost_micro(m, read), 200_000);
+        assert_eq!(cost_micro(m, read), 100_000);
+        assert_eq!(cost_micro("claude-fable-5-2", read), 200_000); // input $8
+        assert_eq!(cost_micro("claude-haiku-5-5", read), 10_000); // input $0.10
+        assert_eq!(cost_micro("gpt-5-codex", read), 200_000); // input $2
         assert_eq!(cost_micro(m, write), 2_500_000);
     }
 

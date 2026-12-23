@@ -132,7 +132,17 @@ pub fn workspace_path_in(id: &str) -> PathBuf {
 /// Holds the workspace for one read-then-write: several MCP servers (one per Claude Code
 /// session) each load the file, change it and save it whole; without a lock, two at once
 /// each keep their own change and the second save drops the first. Released on drop.
-pub struct WorkspaceLock(#[allow(dead_code)] Option<fs::File>);
+pub struct WorkspaceLock(Option<fs::File>);
+
+impl Drop for WorkspaceLock {
+    /// Closing the file isn't enough: a program being started at that moment has it open too,
+    /// and would keep the lock until it runs for good.
+    fn drop(&mut self) {
+        if let Some(f) = &self.0 {
+            let _ = f.unlock();
+        }
+    }
+}
 
 /// Waits for the other processes' read-then-write to end, then holds the workspace until
 /// the lock is dropped. A lock that can't be taken (an odd file system) doesn't stop the
@@ -1273,6 +1283,23 @@ pub fn reformat_page(page: &mut Page) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program started while the lock is held has the lock's file open too until it runs
+    /// for good (fork, then exec): the lock is free as soon as it is dropped all the same.
+    #[test]
+    fn the_workspace_lock_is_given_back_even_when_its_file_is_open_elsewhere() {
+        test_data_dir();
+        let space = "verrou-ouvert-ailleurs";
+        let held = lock_workspace_in(space);
+        // What the started program has: the same open file, as `try_clone` gives.
+        let elsewhere = held.0.as_ref().unwrap().try_clone().unwrap();
+        let path = crate::space::dir_of(space).join("workspace.json.lock");
+        let other = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(other.try_lock().is_err(), "held");
+        drop(held);
+        assert!(other.try_lock().is_ok(), "given back");
+        drop(elsewhere);
+    }
 
     fn export_dir() -> PathBuf {
         std::env::temp_dir().join(format!(

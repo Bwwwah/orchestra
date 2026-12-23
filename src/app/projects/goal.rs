@@ -34,13 +34,13 @@ pub(super) fn goal_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
             egui::TextEdit::multiline(&mut cx.pr.goal)
                 .id(id)
                 .char_limit(GOAL_MAX)
-                .hint_text(crate::tr!(
+                .hint_text(faces::hint(ui, crate::tr!(
                     "Par exemple : « Une appli de suivi de mes dépenses, simple sur téléphone, avec un export pour mon comptable. »",
                     "For example: « An app to track my spending, simple on a phone, with an export for my accountant. »"
-                ))
+                )))
                 .desired_rows(3)
                 .desired_width(f32::INFINITY)
-                .font(FontId::proportional(TEXT)),
+                .font(faces::Faces::of(ui.ctx()).text(TEXT)),
         );
         if !cx.tabs {
             ui.add_space(8.0);

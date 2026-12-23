@@ -302,7 +302,7 @@ fn nav_row(
         // What waits for the person is one violet dot on the icon's corner.
         if let Count::Badge(_) = count {
             let at = egui::pos2(icon_x + 9.0, rect.center().y - 8.0);
-            p.circle_filled(at, 5.0, palette::BG);
+            p.circle_filled(at, 5.0, palette::SIDE);
             p.circle_filled(at, 3.5, palette::ACCENT);
         }
         let name = said(label, count);
@@ -742,11 +742,11 @@ pub(super) fn capitalized(s: &str) -> String {
 }
 
 impl NotesApp {
-    /// The entry of the screen shown: Skills while its settings are open, Projets on a
-    /// project's page, Wiki on another page.
+    /// The entry of the screen shown: Projets on a project's page, Wiki on another page.
+    /// None on the settings, which have their own button.
     fn nav_current(&self) -> Option<Entry> {
-        if self.settings_tab == Some(SettingsTab::Skills) {
-            return Some(Entry::Skills);
+        if self.settings_shown() {
+            return None;
         }
         match self.view {
             View::Home => Some(Entry::Dashboard),
@@ -755,6 +755,7 @@ impl NotesApp {
             View::Orchestra => Some(Entry::Sessions),
             View::Inbox => Some(Entry::Inbox),
             View::Debates => Some(Entry::Debates),
+            View::Skills => Some(Entry::Skills),
             View::Browser if self.browser_from_session() => Some(Entry::Sessions),
             View::Browser => Some(Entry::Projects),
             View::Trash => None,
@@ -873,7 +874,7 @@ impl NotesApp {
             rows,
             discussion: self.team_talk_unread(ctx),
             discussion_on: self.team_talk.open,
-            settings_on: self.settings_tab.is_some_and(|t| t != SettingsTab::Skills),
+            settings_on: self.settings_tab.is_some(),
             me: self.my_name(),
             role: if shared {
                 crate::team::Role::from_key(&space.role)
@@ -887,6 +888,7 @@ impl NotesApp {
 
     /// Shows the screen of entry `e` (the column's rows, the ⌘K palette's actions).
     pub(super) fn go_to_entry(&mut self, e: Entry, actions: &mut Vec<Action>) {
+        self.leave_settings();
         match e {
             Entry::Dashboard => {
                 self.view = View::Home;
@@ -901,7 +903,7 @@ impl NotesApp {
                 Some(id) => Action::Open(id),
                 None => Action::NewPage(None),
             }),
-            Entry::Skills => self.open_settings(SettingsTab::Skills),
+            Entry::Skills => self.view = View::Skills,
         }
     }
 
@@ -912,7 +914,7 @@ impl NotesApp {
         let resp = egui::Panel::left("nav-column")
             .exact_size(nav_width(state.folded))
             .resizable(false)
-            .frame(egui::Frame::new().fill(palette::BG))
+            .frame(egui::Frame::new().fill(palette::SIDE))
             .show(ui, |ui| {
                 // Its top moves the window, like the tab strip beside it.
                 let top = ui.max_rect().min;
@@ -952,6 +954,7 @@ impl NotesApp {
             }
             Some(NavPick::Team(i)) => {
                 if let Some(t) = state.teams.get(i) {
+                    self.leave_settings();
                     self.view = View::Home;
                     self.dashboard_team = Some(t.id.clone());
                 }

@@ -168,8 +168,8 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     asks
 }
 
-/// Wide enough for the new head's place and its buttons on one row; narrower, the buttons
-/// go under the place.
+/// Wide enough for the new head's place and its buttons on one row, when the place fits
+/// beside them (`PATH_MIN_CHARS`); narrower, the buttons go under the place.
 const NEW_HEAD_ONE_ROW_W: f32 = 810.0;
 
 /// The new interface's head of a project's page (`Settings::new_ui`), under its title: where
@@ -192,47 +192,58 @@ pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     let terminal = !folder.is_empty() && cx.pr.has_module(Module::Terminal);
     let editor = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();
     let preview = (editor && cx.pr.is_code()) || !cx.pr.preview.address.is_empty();
-    // Where the project lives, on one wrapping line.
-    let place = |ui: &mut egui::Ui, cx: &mut Cx| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (path, full) = if folder.is_empty() {
-            (crate::tr!("Pas de dossier", "No folder").to_string(), String::new())
-        } else {
-            (path_end(&tilde(&folder), PATH_MAX_CHARS), tilde(&folder))
-        };
-        let words = |text: String, font: FontId, color: Color32| {
-            egui::Label::new(RichText::new(text).font(font).color(color)).wrap_mode(egui::TextWrapMode::Extend)
-        };
-        let r = ui.add(words(path, FontId::monospace(12.0), palette::TEXT_FAINT));
+    let (path, full) = if folder.is_empty() {
+        (crate::tr!("Pas de dossier", "No folder").to_string(), String::new())
+    } else {
+        (tilde(&folder), tilde(&folder))
+    };
+    let path_font = typo::code(typo::CAPTION);
+    // Where the project lives, on one wrapping line, its path in at most `max` characters.
+    // Gives back the width of what follows the path.
+    let place = |ui: &mut egui::Ui, cx: &mut Cx, max: usize| {
+        ui.spacing_mut().item_spacing.x = HEAD_GAP;
+        let mut after = 0.0;
+        let mut took = |r: &egui::Response| after += HEAD_GAP + r.rect.width();
+        let r = ui.add(
+            egui::Label::new(RichText::new(path_end(&path, max)).font(path_font.clone()).color(palette::TEXT_FAINT))
+                .wrap_mode(egui::TextWrapMode::Extend),
+        );
         if !full.is_empty() {
-            r.on_hover_text(full);
+            r.on_hover_text(&full);
         }
-        if git && crate::app::versions::branch_switch(ui, cx.vers, page_id, &folder, t).is_some()
-            && let Some(v) = &version
-        {
-            // The dot and the version in one label: a wrap never leaves the dot alone at the
-            // end of a line.
-            let mut job = egui::text::LayoutJob::default();
-            let part = |font, color| egui::TextFormat::simple(font, color);
-            job.append("·  ", 0.0, part(typo::text(typo::CAPTION), palette::TEXT_FAINT));
-            job.append(v, 0.0, part(typo::medium(typo::CAPTION), palette::TEXT_SECOND));
-            ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend))
-                .on_hover_text(crate::tr!("Dernière version", "Last version"));
+        if git && let Some(r) = crate::app::versions::branch_switch(ui, cx.vers, page_id, &folder, t) {
+            took(&r);
+            if let Some(v) = &version {
+                // The dot and the version in one label: a wrap never leaves the dot alone at
+                // the end of a line.
+                let mut job = egui::text::LayoutJob::default();
+                let part = |font, color| egui::TextFormat::simple(font, color);
+                job.append("·  ", 0.0, part(typo::text(typo::CAPTION), palette::TEXT_FAINT));
+                job.append(v, 0.0, part(typo::medium(typo::CAPTION), palette::TEXT_SECOND));
+                let r = ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+                took(&r);
+                r.on_hover_text(crate::tr!("Dernière version", "Last version"));
+            }
         }
         let pr = &mut *cx.pr;
         let pill = ui
             .add_enabled_ui(!pr.read_only, |ui| status_pill(ui, pr.status, t))
             .inner;
+        took(&pill);
         status_menu(&pill, &mut pr.status, t);
         if filling {
-            ui.add(egui::Spinner::new().size(12.0));
-            ui.label(RichText::new(crate::tr!("L'IA remplit le projet… (1 à 3 min)", "The AI is filling in the project… (1 to 3 min)")).size(12.5).color(BLUE));
+            took(&ui.add(egui::Spinner::new().size(12.0)));
+            let text = RichText::new(crate::tr!("L'IA remplit le projet… (1 à 3 min)", "The AI is filling in the project… (1 to 3 min)"));
+            took(&ui.add(egui::Label::new(text.size(12.5).color(BLUE)).wrap_mode(egui::TextWrapMode::Extend)));
         }
+        after
     };
     // Its actions, from the right (`rtl`) or from the left: « … » always at the far end.
+    // Gives back « … » and the width they all take.
     let actions = |ui: &mut egui::Ui, rtl: bool, asks: &mut HeadAsks| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.x = HEAD_GAP;
         let mut more = None;
+        let mut taken = 0.0;
         let mut marked: Option<egui::Rect> = None;
         let mut order = [0, 1, 4, 2, 3];
         if rtl {
@@ -262,7 +273,7 @@ pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
                 2 => launch_button(ui, &launch, crate::app::style::Kind::Primary, true, asks),
                 3 => {
                     let name = crate::tr!("Actions du projet", "Project actions");
-                    let r = icons::button(ui, icons::Icon::More, 32.0, t.text, t.hover, name);
+                    let r = icons::button(ui, icons::Icon::More, crate::app::parts::kit::BUTTON_H, t.text, t.hover, name);
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
                     more = Some(r.clone());
                     Some(r)
@@ -270,30 +281,50 @@ pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
                 _ => None,
             };
             if let Some(r) = r {
+                taken += r.rect.width() + HEAD_GAP;
                 marked = Some(marked.map_or(r.rect, |m| m.union(r.rect)));
             }
         }
         if let Some(m) = marked {
             crate::app::tutorial::mark(ui, "project:actions", m);
         }
-        more.expect("the « … » button is always drawn")
+        (more.expect("the « … » button is always drawn"), taken)
     };
-    let more = if ui.available_width() >= NEW_HEAD_ONE_ROW_W {
+    // On one row, the path is cut to the room the rest leaves it, as measured on the last
+    // pass; too little room even for a short path, and the buttons go under the place.
+    let widths_id = egui::Id::unique(("new-head-widths", page_id));
+    let known: Option<(f32, f32)> = ui.data(|d| d.get_temp(widths_id));
+    let glyph = ui.fonts_mut(|f| f.glyph_width(&path_font, 'M')).max(1.0);
+    let room = known.map_or(PATH_MAX_CHARS, |(after, taken)| {
+        // One character spared, for the rounding of the widths.
+        let left = ui.available_width() - after - taken - HEAD_GAP - glyph;
+        ((left / glyph).max(0.0) as usize).min(PATH_MAX_CHARS)
+    });
+    let one_row = ui.available_width() >= NEW_HEAD_ONE_ROW_W && room >= path.chars().count().min(PATH_MIN_CHARS);
+    let (more, widths) = if one_row {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let more = actions(ui, true, &mut asks);
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| place(ui, cx));
-                more
+                let (more, taken) = actions(ui, true, &mut asks);
+                ui.add_space(HEAD_GAP);
+                let after = ui
+                    .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| place(ui, cx, room))
+                    .inner;
+                (more, (after, taken))
             })
             .inner
         })
         .inner
     } else {
-        ui.horizontal_wrapped(|ui| place(ui, cx));
+        let after = ui.horizontal_wrapped(|ui| place(ui, cx, PATH_MAX_CHARS)).inner;
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| actions(ui, false, &mut asks)).inner
+        let (more, taken) = ui.horizontal_wrapped(|ui| actions(ui, false, &mut asks)).inner;
+        (more, (after, taken))
     };
+    if known.is_none_or(|k| (k.0 - widths.0).abs() > 0.5 || (k.1 - widths.1).abs() > 0.5) {
+        ui.data_mut(|d| d.insert_temp(widths_id, widths));
+        ui.ctx().request_discard("the project head's widths changed");
+        ui.ctx().request_repaint();
+    }
     head_tail(ui, cx, &more, launch, filling, &mut asks);
     // The teams the project's steps go through, up to the merge: its route among the
     // space's teams (the four of a new space while it has none).
@@ -375,6 +406,11 @@ fn route_menu(ui: &mut egui::Ui, pr: &mut crate::project::Project, teams: &[crat
 
 /// The most characters of the folder's path in the new head; the whole of it shows on hover.
 const PATH_MAX_CHARS: usize = 40;
+/// Cut shorter than this to stay beside the buttons, the path would say too little: they go
+/// under it.
+const PATH_MIN_CHARS: usize = 16;
+/// Between two things of the new head's row.
+const HEAD_GAP: f32 = 8.0;
 
 /// `path` in at most `max` characters: its end, the folder's own name last, after « … »
 /// when its start had to go.
@@ -485,11 +521,11 @@ fn head_tail(
     if !pr.read_only && (editing || pr.folder.trim().is_empty()) {
         let r = ui.add(
             egui::TextEdit::singleline(&mut pr.folder)
-                .hint_text(crate::tr!(
+                .hint_text(faces::hint(ui, crate::tr!(
                     "Dossier du projet, ex. ~/Code/mon-projet",
                     "Project folder, e.g. ~/Code/my-project"
-                ))
-                .font(FontId::monospace(12.5))
+                )))
+                .font(faces::Faces::of(ui.ctx()).code(12.5))
                 .desired_width(f32::INFINITY),
         );
         if r.lost_focus() && !pr.folder.trim().is_empty() && editing {

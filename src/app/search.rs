@@ -148,11 +148,11 @@ impl NotesApp {
                             ui.add_space(8.0);
                             let edit = ui.add(
                                 egui::TextEdit::singleline(&mut self.search_query)
-                                    .hint_text(crate::tr!(
+                                    .hint_text(faces::hint(ui, crate::tr!(
                                         "Chercher une page, ou poser une question à l'IA…",
                                         "Search a page, or ask the AI a question…"
-                                    ))
-                                    .font(FontId::proportional(18.0))
+                                    )))
+                                    .font(faces::Faces::of(ui.ctx()).text(18.0))
                                     .frame(egui::Frame::NONE)
                                     .desired_width(WIDTH - 70.0),
                             );
@@ -484,6 +484,7 @@ pub(super) fn answer_view(ui: &mut egui::Ui, ask: &mut Ask, t: &Tone) {
         })
         .show(ui, |ui| {
             ui.set_width(WIDTH - 44.0);
+            faces::Faces::of(ui.ctx()).apply(ui);
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.label(
                 RichText::new(format!("« {} »", ask.question))

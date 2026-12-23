@@ -337,7 +337,7 @@ impl NotesApp {
                 t,
                 l,
             )
-            .font(FontId::monospace(12.5)),
+            .font(super::faces::Faces::in_ui(ui).code(12.5)),
         );
         // The rules dropped, said rather than silently ignored.
         let rejected = auto::rejected_extra(&o.extra_tools);
@@ -350,7 +350,7 @@ impl NotesApp {
                         rejected.join(", ")
                     ))
                     .size(12.0)
-                    .color(super::projects::ORANGE),
+                    .color(super::style::hues(ui).orange),
                 )
                 .wrap(),
             );
@@ -376,12 +376,13 @@ impl NotesApp {
         let before = self.ws.settings.orch.clone();
         let o = &mut self.ws.settings.orch;
         super::projects::card(ui, t, 0.0, |ui| {
+            let font = super::faces::Faces::in_ui(ui).strong(14.0);
             ui.label(
                 RichText::new(crate::tr!(
                     "Quelle part de vos abonnements garder pour vous ?",
                     "How much of your subscriptions should be kept for you?"
                 ))
-                .font(semibold(14.0))
+                .font(font)
                 .color(t.text),
             );
             ui.label(
@@ -394,7 +395,7 @@ impl NotesApp {
             );
             ui.horizontal(|ui| {
                 for r in [5.0, 10.0, 20.0, 30.0] {
-                    if super::style::secondary(ui, &format!("{r:.0} %")).clicked() {
+                    if super::settings::action_button(ui, &format!("{r:.0} %"), false).clicked() {
                         o.set_reserve(r);
                         o.reserve_asked = true;
                     }
@@ -437,7 +438,7 @@ impl NotesApp {
             && let Some((used, span)) = self.orch.day_week
         {
             let (line, fast) = crate::usage::day_pace_line(used, span);
-            let color = if fast { super::projects::ORANGE } else { t.tertiary };
+            let color = if fast { super::style::hues(ui).orange } else { t.tertiary };
             ui.horizontal(|ui| {
                 ui.add_space(LIMIT_LABEL_W);
                 ui.add(egui::Label::new(RichText::new(line).size(12.0).color(color)).wrap())
@@ -579,7 +580,8 @@ impl NotesApp {
                             ))
                             .clicked()
                     {
-                        r.resume();
+                        r.resume(&mut self.ws);
+                        self.dirty_since.get_or_insert_with(Instant::now);
                     }
                     let open = watching.as_deref() == Some(r.id.as_str());
                     if super::projects::quiet_link(
@@ -1370,10 +1372,10 @@ impl NotesApp {
                     ui.label(RichText::new(crate::tr!("Consigne (facultatif)", "Mission (optional)")).size(12.5).color(t.secondary));
                     ui.add(
                         egui::TextEdit::multiline(&mut d.mission)
-                            .hint_text(default_mission())
+                            .hint_text(faces::hint(ui, default_mission()))
                             .desired_rows(2)
                             .desired_width(f32::INFINITY)
-                            .font(FontId::proportional(13.0)),
+                            .font(faces::Faces::of(ui.ctx()).text(13.0)),
                     );
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1948,6 +1950,7 @@ pub(super) fn limit_line(
         LimitKind::Stop => (5.0, 100.0),
         LimitKind::Reserve => (5.0, 100.0),
     };
+    let (hues, faces) = (super::style::hues(ui), super::faces::Faces::in_ui(ui));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let (lr, _) = ui.allocate_exact_size(egui::vec2(LIMIT_LABEL_W - 10.0, 22.0), egui::Sense::hover());
@@ -1955,7 +1958,7 @@ pub(super) fn limit_line(
             lr.left_center() + egui::vec2(16.0, 0.0),
             egui::Align2::LEFT_CENTER,
             label,
-            FontId::proportional(12.5),
+            faces.text(12.5),
             t.secondary,
         );
         let right = 190.0;
@@ -1985,18 +1988,18 @@ pub(super) fn limit_line(
         p.rect_filled(
             egui::Rect::from_min_max(egui::pos2(lx, bar.top()), bar.max),
             egui::CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 },
-            super::style::RED.gamma_multiply(0.14),
+            hues.red.gamma_multiply(0.14),
         );
         if let Some(u) = used {
             let frac = ui
                 .ctx()
                 .animate_value_with_time(resp.id.with("v"), (u / 100.0).clamp(0.0, 1.0), 0.6);
             let color = if u >= *limit {
-                super::style::RED
+                hues.red
             } else if u >= *limit * 0.85 {
-                super::style::ORANGE
+                hues.orange
             } else {
-                super::style::BLUE
+                hues.accent
             };
             p.rect_filled(
                 egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * frac, bar.height())),
@@ -2008,9 +2011,9 @@ pub(super) fn limit_line(
         p.vline(
             lx,
             egui::Rangef::new(bar.top() - 4.0, bar.bottom() + 4.0),
-            egui::Stroke::new(2.0, super::style::ORANGE),
+            egui::Stroke::new(2.0, hues.orange),
         );
-        p.circle_filled(egui::pos2(lx, bar.top() - 5.0), 4.0 + 1.5 * hov, super::style::ORANGE);
+        p.circle_filled(egui::pos2(lx, bar.top() - 5.0), 4.0 + 1.5 * hov, hues.orange);
         resp.on_hover_text(match kind {
             LimitKind::Stop => crate::tr!(
                 "Glissez le repère : les sessions de cette IA s'arrêtent quand la fenêtre l'atteint, votre propre usage compris. Chaque session a en plus son plafond (« arrêt à » au lancement).",
@@ -2028,7 +2031,7 @@ pub(super) fn limit_line(
             fr.right_center(),
             egui::Align2::RIGHT_CENTER,
             fig,
-            semibold(12.5),
+            faces.strong(12.5),
             if used.is_some() { t.text } else { t.tertiary },
         );
         let (word, mut v) = match kind {

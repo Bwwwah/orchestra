@@ -1203,7 +1203,8 @@ impl Ai {
             // Claude Code's aliases follow the latest model of each family.
             Ai::ClaudeCode => &["fable", "opus", "sonnet", "haiku"],
             Ai::Codex => &["gpt-5-codex", "gpt-5"],
-            // To check against `agy models` once it can be run.
+            // Only until `agy models` has answered (`catalog::available`): agy 1.6.2 refuses
+            // these older names.
             Ai::Antigravity => &["gemini-2.5-pro", "gemini-2.5-flash"],
             // Mistral Vibe picks its model in its own settings (active_model).
             _ => &[],

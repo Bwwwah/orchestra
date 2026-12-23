@@ -245,6 +245,7 @@ impl NotesApp {
             });
         self.toasts.retain(|x| !close.contains(&x.id));
         if open_inbox {
+            self.leave_settings();
             self.view = View::Inbox;
         }
         if !self.toasts.is_empty() {
