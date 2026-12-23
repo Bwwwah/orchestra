@@ -1,0 +1,489 @@
+//! The menus of the tasks in the new interface (`kit::menu`): the one of a task, the same on
+//! its card, its row and its line in a team's card, and the one of the tasks ticked.
+
+use super::*;
+use crate::app::icons::Icon;
+use crate::app::nav_column::NavTeam;
+use crate::app::parts::kit::menu::{self, Item, Menu};
+
+/// What a task's menu asked for, done once its screen is drawn.
+#[derive(Default)]
+pub(in crate::app::projects) struct Picked {
+    /// The task whose details to open.
+    pub(in crate::app::projects) open: Option<String>,
+    changes: Vec<Change>,
+    actions: Vec<Action>,
+}
+
+/// The rows of task `s`, whose neighbours are `ids` (its column, its theme or its team, in the
+/// order shown). True when its details are asked for.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rows(
+    m: &mut Menu,
+    c: &Ctx,
+    s: &Step,
+    ids: &[String],
+    folder: &str,
+    actions: &mut Vec<Action>,
+    changes: &mut Vec<Change>,
+) -> bool {
+    let one = || vec![s.id.clone()];
+    let open = s.status != StepStatus::Done;
+    let details = Item::new(crate::tr!("Ouvrir le détail", "Open the details")).icon(Icon::Page);
+    let asked = m.item(details);
+    launch_row(m, c, s, folder, actions);
+    m.separator();
+    if let Some(st) = state_rows(m, Some(s.status)) {
+        changes.push(Change::Status(one(), st));
+    }
+    if open {
+        if let Some(team) = team_rows(m, c.teams, Some(s.team_id.as_deref())) {
+            changes.push(Change::Team(s.id.clone(), team));
+        }
+        if let Some(p) = priority_rows(m, Some(s.priority)) {
+            changes.push(Change::Priority(one(), p));
+        }
+    }
+    m.separator();
+    if let Some(i) = ids.iter().position(|x| *x == s.id).filter(|_| open && ids.len() > 1) {
+        let mut go = |before: Option<&str>| {
+            changes.extend(board::dropped(&s.id, s.status, s.status, ids, before));
+        };
+        if m.item(Item::new(crate::tr!("Monter", "Move up")).enabled(i > 0)) {
+            go(Some(&ids[i - 1]));
+        }
+        if m.item(Item::new(crate::tr!("Descendre", "Move down")).enabled(i + 1 < ids.len())) {
+            go(ids.get(i + 2).map(String::as_str));
+        }
+    }
+    m.separator();
+    if trash_row(m, 1) {
+        changes.push(Change::Remove(one()));
+    }
+    asked
+}
+
+/// « Lancer une session » on this task alone, greyed out with why when it can't. Nothing when
+/// a session is on it already, when its AI is someone else's to choose, or when only its merge
+/// is left.
+fn launch_row(m: &mut Menu, c: &Ctx, s: &Step, folder: &str, actions: &mut Vec<Action>) {
+    let free = !c.ro
+        && c.autonomous
+        && s.status != StepStatus::Done
+        && !s.awaiting_merge()
+        && !s.ai_reserved_from(c.me)
+        && !(c.running && s.status == StepStatus::Doing)
+        && !c.sessions.iter().any(|x| x.step == s.id);
+    if !free {
+        return;
+    }
+    let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
+    let why = step_launch_block(c.can_launch, !folder.is_empty(), held);
+    let row = Item::new(crate::tr!("Lancer une session", "Start a session"))
+        .icon(Icon::Sparkle)
+        .help(why.unwrap_or(crate::tr!(
+            "Une IA travaille sur cette tâche seule, avec les réglages de ce projet.",
+            "An AI works on this task alone, with this project's settings."
+        )))
+        .enabled(why.is_none());
+    if m.item(row) {
+        actions.push(Action::LaunchStep(c.page_id.to_string(), s.id.clone()));
+    }
+}
+
+/// « État »: the three states, `now` ticked (None: several tasks). The one picked, unless it
+/// is `now`.
+fn state_rows(m: &mut Menu, now: Option<StepStatus>) -> Option<StepStatus> {
+    let row = Item::new(crate::tr!("État", "State"))
+        .icon(Icon::TodoList)
+        .value(now.map_or("", StepStatus::label));
+    m.sub(row, |m| {
+        let mut picked = None;
+        for st in StepStatus::ALL {
+            if pick(m, Item::new(st.label()), now.map(|n| n == st)) {
+                picked = Some(st);
+            }
+        }
+        picked
+    })
+    .flatten()
+}
+
+/// « Équipe »: none or one of `teams`, `now` ticked (None: several tasks). Nothing in a space
+/// without teams.
+fn team_rows(
+    m: &mut Menu,
+    teams: &[crate::model::Team],
+    now: Option<Option<&str>>,
+) -> Option<Option<String>> {
+    if teams.is_empty() {
+        return None;
+    }
+    let none = crate::tr!("Aucune", "None");
+    let name = match now {
+        None => "",
+        Some(Some(crate::teams::MERGE)) => crate::tr!("Fusion", "Merge"),
+        Some(id) => teams
+            .iter()
+            .find(|t| Some(t.id.as_str()) == id)
+            .map_or(none, |t| t.name.as_str()),
+    };
+    let row = Item::new(crate::tr!("Équipe", "Team")).icon(Icon::People).value(name);
+    m.sub(row, |m| {
+        let mut picked = None;
+        if pick(m, Item::new(none), now.map(|n| n.is_none())) {
+            picked = Some(None);
+        }
+        for t in teams {
+            let row = Item::new(&t.name).dot(NavTeam::of(t).color);
+            if pick(m, row, now.map(|n| n == Some(t.id.as_str()))) {
+                picked = Some(Some(t.id.clone()));
+            }
+        }
+        picked
+    })
+    .flatten()
+}
+
+/// « Priorité », `now` ticked (None: several tasks).
+fn priority_rows(m: &mut Menu, now: Option<StepPriority>) -> Option<StepPriority> {
+    let row = Item::new(crate::tr!("Priorité", "Priority"))
+        .icon(Icon::Sliders)
+        .value(now.map_or("", |p| p.label()));
+    m.sub(row, |m| {
+        let mut picked = None;
+        for p in StepPriority::ALL {
+            if pick(m, Item::new(p.label()), now.map(|n| n == p)) {
+                picked = Some(p);
+            }
+        }
+        picked
+    })
+    .flatten()
+}
+
+/// A choice, `on` or not; a plain row when there is no current one (None: several tasks, which
+/// may differ). False when the one picked is the current one.
+fn pick(m: &mut Menu, row: Item, on: Option<bool>) -> bool {
+    match on {
+        Some(on) => m.choice(row, on) && !on,
+        None => m.item(row),
+    }
+}
+
+/// « Mettre à la corbeille » for `n` tasks, confirmed first.
+fn trash_row(m: &mut Menu, n: usize) -> bool {
+    let label = crate::tr!("Mettre à la corbeille", "Move to trash");
+    let question = if n == 1 {
+        crate::tr!(
+            "Mettre cette tâche à la corbeille ? Tu pourras la restaurer pendant 30 jours.",
+            "Move this task to the trash? You can restore it for 30 days."
+        )
+        .to_string()
+    } else {
+        crate::trf!(
+            "Mettre ces {n} tâches à la corbeille ? Tu pourras les restaurer pendant 30 jours.",
+            "Move these {n} tasks to the trash? You can restore them for 30 days."
+        )
+    };
+    m.confirm(Item::new(label).icon(Icon::Trash).danger(), &question, label)
+}
+
+/// The rows of the tasks ticked, `ids`; `branches`: the folder's branch, the others here and
+/// those only on the remote. True when they go to the trash.
+pub(super) fn ticked_rows(
+    m: &mut Menu,
+    ids: &[String],
+    teams: &[crate::model::Team],
+    branches: Option<&(String, Vec<String>, Vec<String>)>,
+    changes: &mut Vec<Change>,
+) -> bool {
+    if let Some(st) = state_rows(m, None) {
+        changes.push(Change::Status(ids.to_vec(), st));
+    }
+    if let Some(team) = team_rows(m, teams, None) {
+        changes.extend(ids.iter().map(|id| Change::Team(id.clone(), team.clone())));
+    }
+    m.sub(Item::new(crate::tr!("IA", "AI")).icon(Icon::Sparkle), |m| {
+        let mut give = |a| changes.push(Change::Assign(ids.to_vec(), a, String::new()));
+        if m.item(Item::new(crate::tr!("N'importe quelle IA", "Any AI"))) {
+            give(None);
+        }
+        for a in crate::auto::Agent::ALL.into_iter().filter(|a| a.ready()) {
+            if m.item(Item::new(a.label())) {
+                give(Some(a));
+            }
+        }
+    });
+    if let Some(p) = priority_rows(m, None) {
+        changes.push(Change::Priority(ids.to_vec(), p));
+    }
+    if let Some((current, local, remote)) = branches {
+        m.sub(Item::new(crate::tr!("Branche", "Branch")).icon(Icon::Code), |m| {
+            let folders = crate::trf!("Celle du dossier ({current})", "The folder's ({current})");
+            if m.item(Item::new(&folders)) {
+                changes.push(Change::Branch(ids.to_vec(), String::new()));
+            }
+            m.separator();
+            for b in local.iter().chain(remote) {
+                if m.item(Item::new(b)) {
+                    changes.push(Change::Branch(ids.to_vec(), b.clone()));
+                }
+            }
+        });
+    }
+    m.separator();
+    let gone = trash_row(m, ids.len());
+    if gone {
+        changes.push(Change::Remove(ids.to_vec()));
+    }
+    gone
+}
+
+/// The menu of task `s` of the project of `cx`, shown in `popup`, for the screens other than
+/// the Tasks card: what it asks goes in `out`, for `apply_picked`.
+pub(in crate::app::projects) fn step_menu(
+    popup: egui::Popup<'_>,
+    cx: &Cx,
+    s: &Step,
+    ids: &[String],
+    out: &mut Picked,
+) {
+    let c = Ctx {
+        page_id: cx.page_id,
+        t: cx.t,
+        ro: cx.pr.read_only,
+        me: &cx.team.me,
+        running: cx.running,
+        can_launch: cx.can_launch,
+        autonomous: cx.pr.has_module(Module::Autonomous),
+        sessions: cx.step_sessions.as_slice(),
+        runs: cx.step_runs.as_slice(),
+        teams: cx.teams.as_slice(),
+    };
+    let folder = cx.pr.folder.trim();
+    let open = menu::show_in(popup, |m| {
+        rows(m, &c, s, ids, folder, &mut out.actions, &mut out.changes)
+    });
+    if open.is_some_and(|r| r.inner) {
+        out.open = Some(s.id.clone());
+    }
+}
+
+/// Does what `step_menu` was asked, but for the details to open.
+pub(in crate::app::projects) fn apply_picked(cx: &mut Cx, picked: Picked) {
+    let me = cx.team.me.clone();
+    commit(cx.pr, cx.page_id, picked.changes, &me, &cx.teams, cx.actions);
+    cx.actions.extend(picked.actions);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    struct Tested {
+        pr: Project,
+        teams: Vec<crate::model::Team>,
+        /// The tasks ticked; empty: the menu is the second task's.
+        ticked: Vec<String>,
+        sessions: Vec<StepSession>,
+        opened: bool,
+        gone: bool,
+        actions: Vec<Action>,
+        fonts: bool,
+    }
+
+    fn click(h: &mut Harness<'static, Tested>, label: &str) {
+        h.get_by_label(label).click();
+        h.run();
+    }
+
+    fn seen(h: &Harness<'static, Tested>, label: &str) -> bool {
+        h.query_by_label(label).is_some()
+    }
+
+    fn titles(h: &Harness<'static, Tested>) -> String {
+        h.state().pr.steps.iter().map(|s| s.title.as_str()).collect()
+    }
+
+    /// Three tasks, A, B and C, and the menu open under « Plus »: B's, or that of the tasks
+    /// ticked by `change`.
+    fn opened(change: impl FnOnce(&mut Tested)) -> Harness<'static, Tested> {
+        let mut pr = Project::new("/tmp");
+        for title in ["A", "B", "C"] {
+            pr.add_step(title, "moi");
+        }
+        let mut s = Tested {
+            pr,
+            teams: crate::teams::defaults(),
+            ticked: vec![],
+            sessions: vec![],
+            opened: false,
+            gone: false,
+            actions: vec![],
+            fonts: false,
+        };
+        change(&mut s);
+        let mut h = Harness::builder().with_size([600.0, 700.0]).build_ui_state(
+            |ui, s: &mut Tested| {
+                if !s.fonts {
+                    crate::app::setup_fonts(ui.ctx());
+                    s.fonts = true;
+                    return;
+                }
+                let more = ui.button("Plus");
+                let t = crate::app::tone(true);
+                let mut changes = vec![];
+                if s.ticked.is_empty() {
+                    let c = Ctx {
+                        page_id: "p",
+                        t: &t,
+                        ro: false,
+                        me: "",
+                        running: false,
+                        can_launch: true,
+                        autonomous: true,
+                        sessions: &s.sessions,
+                        runs: &[],
+                        teams: &s.teams,
+                    };
+                    let ids: Vec<String> = s.pr.steps.iter().map(|s| s.id.clone()).collect();
+                    let step = s.pr.steps.iter().find(|s| s.title == "B").unwrap();
+                    let r = menu::show(&more, |m| {
+                        rows(m, &c, step, &ids, "/tmp", &mut s.actions, &mut changes)
+                    });
+                    s.opened |= r.is_some_and(|r| r.inner);
+                } else {
+                    let branches = ("main".to_string(), vec!["dev".to_string()], vec![]);
+                    let r = menu::show(&more, |m| {
+                        ticked_rows(m, &s.ticked, &s.teams, Some(&branches), &mut changes)
+                    });
+                    s.gone |= r.is_some_and(|r| r.inner);
+                }
+                commit(&mut s.pr, "p", changes, "", &s.teams, &mut s.actions);
+            },
+            s,
+        );
+        h.run();
+        click(&mut h, "Plus");
+        h
+    }
+
+    /// The rows in the mockup's order, the trash last.
+    #[test]
+    fn a_task_has_the_mockups_rows() {
+        let mut h = opened(|_| {});
+        let tops: Vec<f32> = [
+            "Ouvrir le détail",
+            "Lancer une session",
+            "État : À faire",
+            "Équipe : Aucune",
+            "Priorité : Normale",
+            "Monter",
+            "Descendre",
+            "Mettre à la corbeille",
+        ]
+        .iter()
+        .map(|l| h.get_by_label(l).rect().top())
+        .collect();
+        assert!(tops.is_sorted_by(|a, b| a < b), "{tops:?}");
+        click(&mut h, "Ouvrir le détail");
+        assert!(h.state().opened);
+        click(&mut h, "Plus");
+        click(&mut h, "Lancer une session");
+        assert!(matches!(&h.state().actions[..], [Action::LaunchStep(p, _)] if p == "p"));
+    }
+
+    #[test]
+    fn a_task_changes_from_its_menu() {
+        let mut h = opened(|_| {});
+        let b = |h: &Harness<'static, Tested>| {
+            h.state().pr.steps.iter().find(|s| s.title == "B").unwrap().clone()
+        };
+        click(&mut h, "Priorité : Normale");
+        click(&mut h, "Haute");
+        assert_eq!(b(&h).priority, StepPriority::High);
+        let team = h.state().teams[1].clone();
+        click(&mut h, "Plus");
+        click(&mut h, "Équipe : Aucune");
+        click(&mut h, &team.name);
+        assert_eq!(b(&h).team_id, Some(team.id));
+        click(&mut h, "Plus");
+        click(&mut h, "État : À faire");
+        click(&mut h, "En cours");
+        assert_eq!(b(&h).status, StepStatus::Doing);
+    }
+
+    #[test]
+    fn a_task_moves_among_its_neighbours() {
+        let mut h = opened(|_| {});
+        click(&mut h, "Monter");
+        assert_eq!(titles(&h), "BAC");
+        click(&mut h, "Plus");
+        click(&mut h, "Monter");
+        assert_eq!(titles(&h), "BAC", "already the first");
+        click(&mut h, "Descendre");
+        assert_eq!(titles(&h), "ABC");
+        click(&mut h, "Plus");
+        click(&mut h, "Descendre");
+        assert_eq!(titles(&h), "ACB");
+    }
+
+    /// Nothing goes to the trash on one click.
+    #[test]
+    fn the_trash_is_confirmed() {
+        let mut h = opened(|_| {});
+        click(&mut h, "Mettre à la corbeille");
+        h.get_by_label_contains("pendant 30 jours");
+        assert!(h.state().actions.is_empty());
+        click(&mut h, "Mettre à la corbeille");
+        let b = h.state().pr.steps[1].id.clone();
+        assert!(matches!(&h.state().actions[..], [Action::TrashSteps(_, ids)] if *ids == [b]));
+    }
+
+    /// No second session on a task, and none on one that only waits for its merge.
+    #[test]
+    fn a_session_starts_only_on_a_free_task() {
+        let h = opened(|s| {
+            let step = s.pr.steps[1].id.clone();
+            s.sessions.push(StepSession { step, ..Default::default() });
+        });
+        assert!(!seen(&h, "Lancer une session"));
+        let h = opened(|s| {
+            let id = s.pr.steps[1].id.clone();
+            s.pr.set_step_team(&id, Some(crate::teams::MERGE));
+        });
+        assert!(seen(&h, "Équipe : Fusion") && !seen(&h, "Lancer une session"));
+    }
+
+    #[test]
+    fn the_tasks_ticked_change_together() {
+        let mut h = opened(|s| s.ticked = s.pr.steps[..2].iter().map(|s| s.id.clone()).collect());
+        for row in ["État", "Équipe", "IA", "Priorité", "Branche", "Mettre à la corbeille"] {
+            assert!(seen(&h, row), "{row}");
+        }
+        let of = |h: &Harness<'static, Tested>, f: fn(&Step) -> bool| {
+            h.state().pr.steps.iter().map(f).collect::<Vec<_>>()
+        };
+        click(&mut h, "Priorité");
+        click(&mut h, "Basse");
+        assert_eq!(of(&h, |s| s.priority == StepPriority::Low), [true, true, false]);
+        click(&mut h, "Plus");
+        click(&mut h, "Équipe");
+        let team = h.state().teams[0].name.clone();
+        click(&mut h, &team);
+        assert_eq!(of(&h, |s| s.team_id.is_some()), [true, true, false]);
+        click(&mut h, "Plus");
+        click(&mut h, "Branche");
+        click(&mut h, "dev");
+        assert_eq!(of(&h, |s| s.branch == "dev"), [true, true, false]);
+        click(&mut h, "Plus");
+        click(&mut h, "Mettre à la corbeille");
+        assert!(!h.state().gone);
+        click(&mut h, "Mettre à la corbeille");
+        assert!(h.state().gone);
+        assert!(matches!(&h.state().actions[..], [Action::TrashSteps(_, ids)] if ids.len() == 2));
+    }
+}

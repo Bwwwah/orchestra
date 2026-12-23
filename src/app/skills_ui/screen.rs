@@ -6,6 +6,7 @@
 use super::*;
 use crate::app::nav_column::NavTeam;
 use crate::app::parts::kit;
+use crate::app::parts::kit::menu::{self, Item, Menu};
 use crate::app::style::{palette, typo};
 use crate::skills::overlap::Active;
 use std::collections::HashMap;
@@ -19,7 +20,6 @@ const CARD_MIN_W: f32 = 380.0;
 /// Under this width, « Ajouter un skill » goes under the title.
 const HEAD_ONE_ROW_W: f32 = 560.0;
 const PROJECT_H: f32 = 40.0;
-const MENU_W: f32 = 290.0;
 
 /// What a skill of Orchestra adds to its card.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -73,6 +73,12 @@ struct Page {
     provided: Vec<String>,
     /// The recurring lessons waiting for an answer.
     lessons: usize,
+    /// The card « Nettoyer »; None without a project.
+    clean: Option<clean::Card>,
+    /// The card « Trouver les meilleurs »; None without a project.
+    best: Option<best::Card>,
+    /// « Refaire ce tri chaque mois »: the day of the next sort (days since 1970); None: off.
+    next_sort: Option<i64>,
 }
 
 /// What the person asked for.
@@ -90,6 +96,12 @@ enum Asked {
     Autonomous(PathBuf, bool),
     Update(PathBuf),
     Remove(PathBuf),
+    /// On the card « Nettoyer ».
+    Clean(clean::Asked),
+    /// On the card « Trouver les meilleurs ».
+    Best(best::Asked),
+    /// « Refaire ce tri chaque mois », ticked or not.
+    Monthly(bool),
 }
 
 /// The first sentence of `text`, on one line.
@@ -136,6 +148,36 @@ fn uses_of(tally: &HashMap<String, (u32, u32)>, names: &[String]) -> (u32, u32) 
         .fold((0, 0), |sum, n| (sum.0 + n.0, sum.1 + n.1))
 }
 
+/// Where the sessions of the project `id` work: its `folder`, and the copies its autonomous
+/// sessions (`runs`) worked in.
+pub(super) fn work_folders(
+    folder: &std::path::Path,
+    runs: &[crate::model::RunRecord],
+    id: &str,
+) -> Vec<PathBuf> {
+    let copies = runs.iter().filter(|r| r.project == id);
+    let copies = copies.map(|r| PathBuf::from(&r.worktree));
+    std::iter::once(folder.to_path_buf())
+        .chain(copies)
+        .filter(|f| !f.as_os_str().is_empty())
+        .collect()
+}
+
+/// How many times a skill known by some names was used in the sessions working in `folders`.
+/// None: no such session was read, so nothing can be said to be unused there.
+pub(super) fn uses_in(
+    sessions: &[crate::sessions::SessionInfo],
+    folders: &[PathBuf],
+) -> Option<impl Fn(&[String]) -> u32 + use<>> {
+    let here = |cwd: &str| {
+        let cwd = std::path::Path::new(cwd);
+        folders.iter().any(|f| cwd.starts_with(f))
+    };
+    let some = sessions.iter().any(|s| here(&s.cwd));
+    let tally = some.then(|| tally(sessions, folders, ""))?;
+    Some(move |names: &[String]| uses_of(&tally, names).1)
+}
+
 /// « 14 fois ce mois-ci », or in orange « jamais utilisé ».
 fn uses_label((month, ever): (u32, u32)) -> (String, Color32) {
     match (month, ever) {
@@ -159,7 +201,7 @@ fn uses_label((month, ever): (u32, u32)) -> (String, Color32) {
 }
 
 /// The names a skill goes by: its own and those of its folders.
-fn names_of(name: &str, dirs: &[PathBuf]) -> Vec<String> {
+pub(super) fn names_of(name: &str, dirs: &[PathBuf]) -> Vec<String> {
     let folders = dirs.iter().filter_map(|d| d.file_name());
     let mut out = vec![name.to_string()];
     out.extend(folders.map(|f| f.to_string_lossy().into_owned()));
@@ -167,7 +209,7 @@ fn names_of(name: &str, dirs: &[PathBuf]) -> Vec<String> {
 }
 
 /// The teams of `teams` that use a skill known by `names`.
-fn teams_of(teams: &[crate::model::Team], names: &[String]) -> Vec<(String, Color32)> {
+pub(super) fn teams_of(teams: &[crate::model::Team], names: &[String]) -> Vec<(String, Color32)> {
     let uses = |t: &&crate::model::Team| {
         let mut skills = t.skills.iter();
         skills.any(|s| names.iter().any(|n| n.eq_ignore_ascii_case(s)))
@@ -349,45 +391,50 @@ fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
 
 /// The menu « ⋯ » of a skill; `project`: one is shown, where it can be switched on alone.
 fn menu(btn: &egui::Response, c: &Card, project: bool) -> Option<Asked> {
-    use crate::app::conversation::menu_row;
+    menu::show(btn, |m| menu_rows(m, c, project)).and_then(|r| r.inner)
+}
+
+fn menu_rows(m: &mut Menu, c: &Card, project: bool) -> Option<Asked> {
     let mut asked = None;
-    egui::Popup::menu(btn).show(|ui| {
-        ui.set_width(MENU_W);
-        let t = tone(ui.visuals().dark_mode);
-        let mut line = |ui: &mut egui::Ui, text: &str, on: bool, then: Asked| {
-            if menu_row(ui, text, "", text, on, MENU_W, &t).clicked() {
-                asked = Some(then);
-                ui.close();
-            }
-        };
-        let dir = || c.dir.clone();
-        let see = crate::tr!("Voir ce qu'il fait", "See what it does");
-        line(ui, see, false, Asked::Detail(dir()));
-        let Some(o) = c.ours else { return };
-        if o.new_version {
-            let update = crate::tr!("Mettre à jour…", "Update…");
-            line(ui, update, false, Asked::Update(dir()));
+    let dir = || c.dir.clone();
+    let see = Item::new(crate::tr!("Voir ce qu'il fait", "See what it does"));
+    if m.item(see.icon(icons::Icon::Page)) {
+        asked = Some(Asked::Detail(dir()));
+    }
+    let Some(o) = c.ours else { return asked };
+    let update = Item::new(crate::tr!("Mettre à jour…", "Update…")).icon(icons::Icon::Download);
+    if o.new_version && m.item(update) {
+        asked = Some(Asked::Update(dir()));
+    }
+    m.separator();
+    // Switched, the skill may change place on the screen, or ask to confirm: the menu closes.
+    let mut switch = |label: &str, on: bool, then: fn(PathBuf, bool) -> Asked| {
+        let mut now = on;
+        if m.check(Item::new(label), &mut now) {
+            asked = Some(then(dir(), now));
+            m.close();
         }
-        ui.separator();
-        // On for all projects, it is read here whatever this project says.
-        if project && !o.global {
-            let here = crate::tr!("Actif dans ce projet", "Active in this project");
-            line(ui, here, o.here, Asked::Here(dir(), !o.here));
-        }
-        let all = crate::tr!("Actif pour tous les projets", "Active for all projects");
-        line(ui, all, o.global, Asked::Everywhere(dir(), !o.global));
-        if o.autonomous || !o.danger {
-            let alone = crate::tr!(
-                "Utilisable en session autonome",
-                "Usable in autonomous sessions"
-            );
-            let then = Asked::Autonomous(dir(), !o.autonomous);
-            line(ui, alone, o.autonomous, then);
-        }
-        ui.separator();
-        let remove = crate::tr!("Retirer d'Orchestra…", "Remove from Orchestra…");
-        line(ui, remove, false, Asked::Remove(dir()));
-    });
+    };
+    // On for all projects, it is read here whatever this project says.
+    if project && !o.global {
+        let here = crate::tr!("Actif dans ce projet", "Active in this project");
+        switch(here, o.here, Asked::Here);
+    }
+    let all = crate::tr!("Actif pour tous les projets", "Active for all projects");
+    switch(all, o.global, Asked::Everywhere);
+    if o.autonomous || !o.danger {
+        let alone = crate::tr!(
+            "Utilisable en session autonome",
+            "Usable in autonomous sessions"
+        );
+        switch(alone, o.autonomous, Asked::Autonomous);
+    }
+    m.separator();
+    // Its window asks to confirm.
+    let remove = Item::new(crate::tr!("Retirer d'Orchestra…", "Remove from Orchestra…"));
+    if m.item(remove.icon(icons::Icon::Trash).danger()) {
+        asked = Some(Asked::Remove(dir()));
+    }
     asked
 }
 
@@ -517,6 +564,36 @@ fn card_grid(ui: &mut egui::Ui, cards: &[Card], on: bool, project: bool) -> Opti
     asked
 }
 
+/// « Nettoyer » and « Trouver les meilleurs », side by side when there is room for both.
+fn tidy_cards(ui: &mut egui::Ui, page: &Page) -> Option<Asked> {
+    let (cols, w) = grid(ui.available_width());
+    let mut asked = None;
+    let mut clean = |ui: &mut egui::Ui| {
+        let c = page.clean.as_ref()?;
+        clean::card(ui, c).map(Asked::Clean)
+    };
+    let mut best = |ui: &mut egui::Ui| {
+        let c = page.best.as_ref()?;
+        best::card(ui, c).map(Asked::Best)
+    };
+    if cols == 1 {
+        asked = clean(ui).or(asked);
+        ui.add_space(GAP - ui.spacing().item_spacing.y);
+        return best(ui).or(asked);
+    }
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        let cards: [&mut dyn FnMut(&mut egui::Ui) -> Option<Asked>; 2] = [&mut clean, &mut best];
+        for card in cards {
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                asked = card(ui).or(asked.take());
+            });
+        }
+    });
+    asked
+}
+
 fn section(ui: &mut egui::Ui, text: &str) {
     ui.label(
         RichText::new(text)
@@ -565,7 +642,14 @@ fn screen(
                 });
             }
             ui.add_space(8.0);
-            // The cards « Nettoyer » and « Trouver les meilleurs » go here, side by side.
+            if page.clean.is_some() || page.best.is_some() {
+                asked = tidy_cards(ui, page).or(asked.take());
+                ui.add_space(4.0);
+                if let Some(on) = monthly::choice(ui, page.next_sort) {
+                    asked = Some(Asked::Monthly(on));
+                }
+                ui.add_space(8.0);
+            }
             versions(ui);
             let project = page.chosen.is_some();
             section(ui, crate::tr!("Skills actifs", "Active skills"));
@@ -691,18 +775,17 @@ impl NotesApp {
         let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, k)| k);
         let chosen = self.skills_project();
         let id = chosen.as_deref().unwrap_or_default();
-        // The project's folder, and the copies its autonomous sessions worked in.
-        let own = s.projects.iter().filter(|p| p.id == id);
-        let copies = self.ws.runs.iter().filter(|r| r.project == id);
-        let folders: Vec<PathBuf> = own
-            .map(|p| p.folder.clone())
-            .chain(copies.map(|r| PathBuf::from(&r.worktree)))
-            .filter(|f| !f.as_os_str().is_empty())
-            .collect();
+        let own = s.projects.iter().find(|p| p.id == id);
+        let folders = own.map(|p| work_folders(&p.folder, &self.ws.runs, id));
+        let folders = folders.unwrap_or_default();
         let today = crate::dates::local_day(crate::model::now_ms());
         let sessions = self.watcher.as_ref().map(|w| w.sessions());
+        let uses = sessions.as_ref().and_then(|all| uses_in(all, &folders));
         let tally = sessions.map(|all| tally(&all, &folders, &today[..7]));
         let (on, off, provided) = cards(s, installed, id, &self.ws.teams, tally.as_ref());
+        let uses = uses.as_ref().map(|f| f as &dyn Fn(&[String]) -> u32);
+        let clean = self.clean_card(id, uses);
+        let best = self.best_card(id);
         let projects = s
             .projects
             .iter()
@@ -723,6 +806,9 @@ impl NotesApp {
             off,
             provided,
             lessons: lessons.iter().filter(|k| k.answer.is_none()).count(),
+            clean,
+            best,
+            next_sort: monthly::next_shown(&self.ws.settings.skill_sort_since),
         }
     }
 
@@ -738,6 +824,9 @@ impl NotesApp {
         }
         let dark = ui.visuals().dark_mode;
         let (t, l) = (tone(dark), crate::app::settings::look(dark));
+        let shown = self.skills_project();
+        self.read_for_clean(&ctx, shown.as_deref());
+        self.take_ranked();
         let page = self.skills_page(&ctx);
         let mut show_off = self.skill_add.show_off;
         let asked = egui::ScrollArea::vertical()
@@ -767,7 +856,11 @@ impl NotesApp {
     /// Does what was `asked` on the screen, showing `project`.
     fn skills_asked(&mut self, ctx: &egui::Context, asked: Asked, project: Option<String>) {
         match asked {
-            Asked::Project(id) => self.skill_add.project = Some(id),
+            Asked::Project(id) => {
+                self.skill_add.project = Some(id);
+                // Said of the skills of the project shown until now.
+                self.skill_add.rank_error = None;
+            }
             Asked::Add => {
                 self.skill_add.adding = true;
                 self.skill_add.tab = AddTab::Catalog;
@@ -811,6 +904,17 @@ impl NotesApp {
                 self.skill_add.remove = Some(dir.clone());
                 self.skill_detail(dir);
             }
+            Asked::Clean(asked) => {
+                if let Some(id) = project {
+                    self.clean_asked(ctx, &id, asked);
+                }
+            }
+            Asked::Best(asked) => {
+                if let Some(id) = project {
+                    self.best_asked(ctx, &id, asked);
+                }
+            }
+            Asked::Monthly(on) => self.sort_monthly(on),
         }
     }
 
@@ -1120,7 +1224,53 @@ mod tests {
             off: vec![card("pdf", Some(Ours::default()))],
             provided: vec!["fourni".into()],
             lessons: 0,
+            clean: None,
+            best: None,
+            next_sort: None,
         }
+    }
+
+    #[test]
+    fn the_monthly_sort_is_asked_for_under_the_cards() {
+        const LABEL: &str = "Refaire ce tri chaque mois";
+        let with = Page {
+            clean: Some(Default::default()),
+            best: Some(Default::default()),
+            ..page()
+        };
+        let mut h = harness(with, 1100.0);
+        let check = |h: &Harness<'static, State>| {
+            let b = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, LABEL);
+            b.click();
+            b.rect()
+        };
+        let cards = h.get_by_label("Trouver les meilleurs").rect();
+        assert!(check(&h).top() > cards.bottom());
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Monthly(true)));
+        // Without a project there is nothing to sort.
+        assert!(harness(page(), 1100.0).query_by_label(LABEL).is_none());
+    }
+
+    #[test]
+    fn the_two_tidying_cards_are_side_by_side_when_there_is_room() {
+        let rects = |w: f32| {
+            let with = Page {
+                clean: Some(Default::default()),
+                best: Some(Default::default()),
+                ..page()
+            };
+            let h = harness(with, w);
+            let (a, b) = (
+                h.get_by_label("Nettoyer"),
+                h.get_by_label("Trouver les meilleurs"),
+            );
+            (a.rect(), b.rect())
+        };
+        let (a, b) = rects(1100.0);
+        assert!(b.left() > a.right() && a.top() == b.top());
+        let (a, b) = rects(700.0);
+        assert!(b.top() > a.bottom() && a.left() == b.left());
     }
 
     type State = (bool, Page, bool, Option<Asked>);

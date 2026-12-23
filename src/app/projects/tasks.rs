@@ -8,7 +8,9 @@ use crate::project::{Step, StepPriority};
 use std::collections::BTreeSet;
 
 mod board;
+mod menu;
 pub(in crate::app) use board::{BOARD_MAX, as_board};
+pub(super) use menu::{Picked, apply_picked, step_menu};
 
 /// Below this width the details open under the task's row rather than beside the list.
 const SIDE_PANEL_MIN: f32 = 760.0;
@@ -254,6 +256,24 @@ fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team
     }
 }
 
+/// Makes the `changes` asked on project `page_id`.
+fn commit(
+    pr: &mut Project,
+    page_id: &str,
+    changes: Vec<Change>,
+    me: &str,
+    teams: &[crate::model::Team],
+    actions: &mut Vec<Action>,
+) {
+    for ch in changes {
+        match ch {
+            // To the trash, where they can be brought back from for 30 days.
+            Change::Remove(ids) => actions.push(Action::TrashSteps(page_id.to_string(), ids)),
+            ch => apply(pr, ch, me, teams),
+        }
+    }
+}
+
 /// What the rows and the panel need to know, apart from the project itself.
 struct Ctx<'a> {
     page_id: &'a str,
@@ -383,7 +403,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
             return;
         }
         if !v.checked.is_empty() && !ro {
-            bulk_bar(ui, &mut v, pr, &folder, vers, &mut changes, t);
+            bulk_bar(ui, &mut v, pr, &folder, c.teams, vers, &mut changes, t);
             ui.add_space(6.0);
         }
         let side = ui.available_width() >= SIDE_PANEL_MIN && v.selected.is_some();
@@ -456,14 +476,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
             clear_done(ui, page_id, pr, ro, t);
         }
     });
-    let me = c.me.to_string();
-    for ch in changes {
-        match ch {
-            // To the trash, where they can be brought back from for 30 days.
-            Change::Remove(ids) => actions.push(Action::TrashSteps(page_id.to_string(), ids)),
-            ch => apply(pr, ch, &me, c.teams),
-        }
-    }
+    commit(pr, page_id, changes, c.me, c.teams, actions);
     ui.ctx().data_mut(|d| d.insert_temp(view_id(page_id), v));
     // Arriving from « Ajouter des tâches »: the card glows green, then fades.
     if let Some(glow) = steps_focus_age(ui.ctx(), page_id)
@@ -979,6 +992,16 @@ fn task_list(
             let title = step_line(ui, job, room);
             if title.clicked() {
                 v.selected = if picked { None } else { Some(s.id.clone()) };
+            }
+            if !ro && crate::app::chrome::new_ui(ui.ctx()) {
+                let near: Vec<String> = group.open.iter().map(|&i| pr.steps[i].id.clone()).collect();
+                let popup = egui::Popup::context_menu(&title);
+                let asked = crate::app::parts::kit::menu::show_in(popup, |m| {
+                    menu::rows(m, c, s, &near, folder, actions, changes)
+                });
+                if asked.is_some_and(|r| r.inner) {
+                    v.selected = Some(s.id.clone());
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -2020,6 +2043,7 @@ fn bulk_bar(
     v: &mut View,
     pr: &Project,
     folder: &str,
+    teams: &[crate::model::Team],
     vers: &mut super::super::versions::Versions,
     changes: &mut Vec<Change>,
     t: &Tone,
@@ -2045,6 +2069,22 @@ fn bulk_bar(
                     .strong()
                     .color(BLUE),
                 );
+                // The new interface has all of it in one menu.
+                if crate::app::chrome::new_ui(ui.ctx()) {
+                    let word = RichText::new(crate::tr!("Modifier ▾", "Change ▾")).size(12.5);
+                    let more = ui.button(word);
+                    let branches = (!folder.is_empty())
+                        .then(|| vers.branch_names(folder, ui.ctx()))
+                        .flatten();
+                    let gone = crate::app::parts::kit::menu::show(&more, |m| {
+                        menu::ticked_rows(m, &ids, teams, branches.as_ref(), changes)
+                    });
+                    if gone.is_some_and(|r| r.inner) {
+                        v.checked.clear();
+                    }
+                    tick_links(ui, v, pr, t);
+                    return;
+                }
                 ui.menu_button(
                     RichText::new(crate::tr!("État ▾", "State ▾")).size(12.5),
                     |ui| {
@@ -2136,27 +2176,29 @@ fn bulk_bar(
                 } else if quiet_link(ui, crate::tr!("Supprimer", "Delete"), t).clicked() {
                     toggle_flag(ui, confirm_key);
                 }
-                // Every task the list shows, ticked at once.
-                let me = "";
-                let query = v.query.trim().to_string();
-                let all: Vec<String> = pr
-                    .steps
-                    .iter()
-                    .filter(|s| {
-                        v.filter.keeps(s, me) && (query.is_empty() || matches_search(s, &query))
-                    })
-                    .map(|s| s.id.clone())
-                    .collect();
-                if all.iter().any(|id| !v.checked.contains(id))
-                    && quiet_link(ui, crate::tr!("Tout cocher", "Tick all"), t).clicked()
-                {
-                    v.checked.extend(all);
-                }
-                if quiet_link(ui, crate::tr!("Tout décocher", "Untick all"), t).clicked() {
-                    v.checked.clear();
-                }
+                tick_links(ui, v, pr, t);
             });
         });
+}
+
+/// « Tout cocher » (every task the list shows) and « Tout décocher ».
+fn tick_links(ui: &mut egui::Ui, v: &mut View, pr: &Project, t: &Tone) {
+    let me = "";
+    let query = v.query.trim().to_string();
+    let all: Vec<String> = pr
+        .steps
+        .iter()
+        .filter(|s| v.filter.keeps(s, me) && (query.is_empty() || matches_search(s, &query)))
+        .map(|s| s.id.clone())
+        .collect();
+    if all.iter().any(|id| !v.checked.contains(id))
+        && quiet_link(ui, crate::tr!("Tout cocher", "Tick all"), t).clicked()
+    {
+        v.checked.extend(all);
+    }
+    if quiet_link(ui, crate::tr!("Tout décocher", "Untick all"), t).clicked() {
+        v.checked.clear();
+    }
 }
 
 /// « Supprimer les terminées »: a second click confirms, nothing goes on one slip.

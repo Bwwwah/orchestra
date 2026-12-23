@@ -215,6 +215,8 @@ pub struct NotesApp {
     new_project: Option<projects::NewProject>,
     /// The project whose « Réglages de lancement » window is open.
     launch_settings: Option<String>,
+    /// « Réglages du projet », the new interface's panel (see projects/settings_panel.rs).
+    project_settings: projects::SettingsPanel,
     /// The page whose « Versions » window is open, with its versions (history.rs).
     page_versions: Option<page_versions::Open>,
     /// Text of the "add a step" field on a project page.
@@ -412,6 +414,7 @@ impl NotesApp {
             closed_tabs: vec![],
             new_project: None,
             launch_settings: None,
+            project_settings: Default::default(),
             page_versions: None,
             new_step: String::new(),
             watcher: None,
@@ -1352,6 +1355,10 @@ impl NotesApp {
                     self.leave_settings();
                     self.open_browser(id, session);
                 }
+                // The new interface has them in the project's settings.
+                Action::LaunchSettings(id) if self.ws.settings.new_ui => {
+                    self.open_project_settings(id);
+                }
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
                 Action::ReadSkills(id) => {
                     self.project_skills(&id);
@@ -1450,20 +1457,7 @@ impl NotesApp {
             .filter(|p| p.trashed)
             .map(|p| p.id.clone())
             .collect();
-        let move_choices: Vec<(String, String)> = {
-            let banned: HashSet<String> = self
-                .ws
-                .descendants(&cur)
-                .into_iter()
-                .chain(std::iter::once(cur.clone()))
-                .collect();
-            self.ws
-                .pages
-                .iter()
-                .filter(|p| !p.trashed && !banned.contains(&p.id) && p.database.is_none())
-                .map(|p| (p.id.clone(), title_with_icon(p)))
-                .collect()
-        };
+        let move_choices = self.move_choices(&cur);
         let who = self.comment_author(ui.ctx(), &cur);
         // The new interface shows the comments in a panel on the right, when it has room:
         // drawn first, to take the whole height. Whether it has, None in the old interface.
@@ -1558,6 +1552,8 @@ impl NotesApp {
         let wiki_origin = self.wiki_shown().then(|| wiki::origin(&self.ws, &cur));
         let mut answered: Option<(String, String)> = None;
         let mut readme_act = None;
+        // The « … » button of a project's head, in the new interface.
+        let mut project_more = None;
         let focus = self.focus.take();
         let mut new_focus: Option<(String, Option<usize>)> = None;
         let mut focus_used = false;
@@ -1838,6 +1834,7 @@ impl NotesApp {
                                 recurring: recurring.clone(),
                                 skills: skills_seen.clone(),
                                 new_ui,
+                                menu_button: None,
                             }
                         });
                         if let Some(cx) = cx.as_mut() {
@@ -1970,6 +1967,7 @@ impl NotesApp {
                         }
                         if let Some(cx) = cx {
                             actions.append(cx.actions);
+                            project_more = cx.menu_button;
                         }
                         page.project = project;
                         if let Some((kind, ask)) = side_ask {
@@ -2021,6 +2019,9 @@ impl NotesApp {
                     ui.expand_to_include_rect(r.with_max_y(side_bottom.max(r.top())));
                 }
             });
+        if let Some(more) = project_more {
+            self.project_menu(&more, &cur, actions);
+        }
         if let Some((id, text)) = answered {
             self.save_answer_to(&id, text);
         }
@@ -2040,6 +2041,11 @@ impl NotesApp {
             // The target wasn't drawn yet (a new page appears next frame): keep asking.
             self.focus = focus;
         }
+    }
+
+    /// The pages that page `id` can be moved under (id, title): not itself, nor one of its own.
+    fn move_choices(&self, id: &str) -> Vec<(String, String)> {
+        page_menu::move_choices(&self.ws, id)
     }
 
     /// The recurring lessons of `project` (`Workspace::recurring_lessons`), read again only
@@ -2368,6 +2374,8 @@ impl eframe::App for NotesApp {
         self.ais_tick();
         self.orch_tick(&ctx, true);
         self.install_tick(&ctx);
+        self.best_tick();
+        self.monthly_tick(&ctx);
         self.sign_in_tick(&ctx);
         self.account_tick(&ctx);
         self.update_tick(&ctx);
@@ -2508,6 +2516,7 @@ impl eframe::App for NotesApp {
         self.side_panel(ui, page_fill);
         if self.ws.settings.new_ui {
             self.team_talk_panel(ui, &mut actions);
+            self.project_settings_panel(ui);
         }
         let pad = egui::Frame::new().inner_margin(egui::Margin::symmetric(32, 16));
         let _p = Section::start("page entière");
@@ -3424,6 +3433,7 @@ mod my_tasks;
 mod nav_column;
 mod notices;
 mod orch_ui;
+mod page_menu;
 mod page_versions;
 mod parts;
 mod palette;

@@ -42,6 +42,9 @@ pub struct Facts {
     /// The date of its repository's commit, in seconds since 1970; 0: not known.
     #[serde(default)]
     pub updated_at: u64,
+    /// What it can run (`Contents::runs`); None: read before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<super::preview::Contents>,
 }
 
 /// How a skill ranks, the smallest first. Each part is a few steps wide, so that the next one
@@ -229,7 +232,8 @@ fn file() -> PathBuf {
     crate::store::data_dir().join("skills-checked.json")
 }
 
-/// What was read about the skills checked, still recent and scanned with the current rules.
+/// What was read about the skills checked, still recent and scanned with the current rules; for
+/// one to check, with what it can run.
 pub fn load() -> Vec<Fetched> {
     load_from(&file(), github::now_secs())
 }
@@ -241,7 +245,10 @@ fn load_from(file: &Path, now: u64) -> Vec<Fetched> {
         .unwrap_or_default();
     all.retain(|r| {
         now.saturating_sub(r.added_at) < KEEP_SECS
-            && r.scan.as_ref().is_some_and(|s| s.rules == RULES)
+            && r.scan.as_ref().is_some_and(|s| {
+                let told = s.verdict() != Verdict::Review || r.facts.runs.is_some();
+                s.rules == RULES && told
+            })
     });
     all
 }
@@ -296,6 +303,7 @@ mod tests {
             facts: Facts {
                 licence,
                 updated_at,
+                runs: None,
             },
         }
     }
@@ -415,6 +423,14 @@ mod tests {
         keep_in(&file, vec![again.clone()], NOW).unwrap();
         assert_eq!(load_from(&file, NOW), [again]);
         assert!(load_from(&file, NOW + KEEP_SECS).is_empty());
+        // One to check is read again until what it can run is known.
+        let sudo = "```sh\nsudo make install\n```";
+        let mut review = record(&tdd, sudo, Licence::Unknown, 0);
+        keep_in(&file, vec![review.clone()], NOW).unwrap();
+        assert_eq!(load_from(&file, NOW).len(), 1);
+        review.facts.runs = Some(Default::default());
+        keep_in(&file, vec![review], NOW).unwrap();
+        assert_eq!(load_from(&file, NOW).len(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
 

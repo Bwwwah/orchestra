@@ -538,6 +538,42 @@ pub(super) fn project_menu(ui: &mut egui::Ui, choices: &[Choice]) -> Option<(Age
     picked
 }
 
+/// The same lines in the new interface's settings of a project, a row with a menu for each.
+pub(super) fn project_rows(
+    ui: &mut egui::Ui,
+    choices: &[Choice],
+    t: &Tone,
+    l: &Look,
+) -> Option<(Agent, Option<String>)> {
+    let mut picked = None;
+    for c in choices {
+        let by_default = crate::trf!("Par défaut ({})", "Default ({})", c.name(&c.default));
+        let own = ids(c);
+        let names: Vec<&str> = std::iter::once(by_default.as_str())
+            .chain(own.iter().map(|id| c.name(id)))
+            .collect();
+        let at = match c.project.as_deref() {
+            None => 0,
+            // An account since removed is none of them: the row then shows no name.
+            Some(p) => own.iter().position(|id| *id == p).map_or(usize::MAX, |i| i + 1),
+        };
+        let label = crate::trf!("Compte {}", "{} account", c.agent.label());
+        let help = crate::tr!(
+            "Pour les prochaines sessions de cette IA dans ce projet, sur cet ordinateur.",
+            "For this AI's next sessions in this project, on this computer."
+        );
+        let now = super::parts::kit::setting_row(ui, &label, Some(help), |ui| {
+            let id = format!("project-account-{}", c.agent.ai().key());
+            super::settings::named(ui, &label, |ui| dropdown(ui, &id, &names, at, t, l))
+        });
+        if let Some(i) = now.filter(|i| *i != at) {
+            let id = i.checked_sub(1).map(|i| own[i].to_string());
+            picked = Some((c.agent, id));
+        }
+    }
+    picked
+}
+
 /// What to do in the browser, which is often still signed in to the usual account: said
 /// before it opens, as it then covers the window.
 fn browser_hint() -> &'static str {

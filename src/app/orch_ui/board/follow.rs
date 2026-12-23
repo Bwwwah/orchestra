@@ -113,7 +113,7 @@ fn tool_of(a: Agent) -> Option<crate::sessions::Tool> {
 }
 
 /// A commit's hash: what git can compare the copy with.
-fn safe_rev(s: &str) -> bool {
+pub(super) fn safe_rev(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 

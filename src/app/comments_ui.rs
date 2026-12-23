@@ -8,6 +8,7 @@
 pub(super) mod panel;
 
 use super::chrome::relative_time;
+use super::parts::kit::menu::{self, Item};
 use super::projects::quiet_link;
 use super::style::palette;
 use super::*;
@@ -310,17 +311,39 @@ fn comment_row(
                     t.hover,
                     crate::tr!("Actions du commentaire", "Comment actions"),
                 );
-                egui::Popup::menu(&more).show(|ui| {
-                    let label = if first {
-                        crate::tr!("Supprimer le fil", "Delete the thread")
+                let label = if first {
+                    crate::tr!("Supprimer le fil", "Delete the thread")
+                } else {
+                    crate::tr!("Supprimer la réponse", "Delete the reply")
+                };
+                let mut delete = false;
+                if chrome::new_ui(ui.ctx()) {
+                    let question = if first {
+                        crate::tr!(
+                            "Supprimer ce commentaire et ses réponses ? Ils ne pourront pas être restaurés.",
+                            "Delete this comment and its replies? They can't be restored."
+                        )
                     } else {
-                        crate::tr!("Supprimer la réponse", "Delete the reply")
+                        crate::tr!(
+                            "Supprimer cette réponse ? Elle ne pourra pas être restaurée.",
+                            "Delete this reply? It can't be restored."
+                        )
                     };
-                    if ui.button(label).clicked() {
-                        ops.push(Op::Delete { id: c.id.clone() });
-                        ui.close();
-                    }
-                });
+                    menu::show(&more, |m| {
+                        let row = Item::new(label).icon(icons::Icon::Trash).danger();
+                        delete = m.confirm(row, question, crate::tr!("Supprimer", "Delete"));
+                    });
+                } else {
+                    egui::Popup::menu(&more).show(|ui| {
+                        if ui.button(label).clicked() {
+                            delete = true;
+                            ui.close();
+                        }
+                    });
+                }
+                if delete {
+                    ops.push(Op::Delete { id: c.id.clone() });
+                }
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.vertical(|ui| {

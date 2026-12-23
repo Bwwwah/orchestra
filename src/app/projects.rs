@@ -23,7 +23,9 @@ mod outside_view;
 mod overview;
 mod pages;
 pub(super) mod panel;
+mod project_menu;
 mod settings_menu;
+mod settings_panel;
 mod suggest;
 mod summary;
 mod sync_ui;
@@ -33,6 +35,7 @@ mod team_steps;
 use assign::{
     FIELD_W, assignee_face, assignee_name, field_label, step_assign_pick, step_assignee_pick,
 };
+pub(super) use choice::forget_invited_project;
 use code_review::{code_review_popup, offers_code_review};
 pub(super) use dashboard::NewProject;
 #[cfg(test)]
@@ -56,6 +59,7 @@ use pages::pages_card;
 pub(super) use pages::{folder_view, page_tree, source_banner};
 use panel::{activity_card, digest_lines, section_title, sessions_card};
 pub(super) use settings_menu::project_menu;
+pub(super) use settings_panel::SettingsPanel;
 use suggest::{ai_steps, more_tasks_menu};
 use summary::summary_card;
 pub(super) use tasks::{BOARD_MAX, as_board, select_task};
@@ -1186,7 +1190,19 @@ fn session_row(
                         more.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name)
                         });
-                        egui::Popup::menu(&more).show(|ui| {
+                        if super::chrome::new_ui(ui.ctx()) {
+                            use super::parts::kit::menu::{self, Item};
+                            menu::show(&more, |m| {
+                                let terminal = Item::new(crate::tr!(
+                                    "Reprendre dans le terminal",
+                                    "Resume in the terminal"
+                                ));
+                                mac = m.item(terminal.icon(icons::Icon::Code).help(&cmd));
+                                let words = Item::new(crate::tr!("Copier la commande", "Copy the command"));
+                                copy = m.item(words.icon(icons::Icon::Link).help(&cmd));
+                            });
+                        } else {
+                            egui::Popup::menu(&more).show(|ui| {
                             if ui
                                 .button(crate::tr!("Terminal macOS", "macOS Terminal"))
                                 .on_hover_text(&cmd)
@@ -1203,7 +1219,8 @@ fn session_row(
                                 copy = true;
                                 ui.close();
                             }
-                        });
+                            });
+                        }
                     } else {
                         copy = action_link(ui, crate::tr!("Copier la commande", "Copy the command"))
                             .on_hover_text(&cmd)
@@ -1312,6 +1329,9 @@ pub(super) struct Cx<'a> {
     pub skills: Option<super::skills_ui::ProjectSkills>,
     /// The new interface is on (`Settings::new_ui`): the page's head is `new_project_head`.
     pub new_ui: bool,
+    /// The « … » button of that head, for the caller to put the menu under
+    /// (`NotesApp::project_menu`).
+    pub menu_button: Option<egui::Response>,
 }
 
 /// An autonomous session that is over, as a task's history lists it.
@@ -4268,6 +4288,7 @@ mod new_step_field_tests {
                     recurring: s.recurring.clone(),
                     skills: s.skills.clone(),
                     new_ui: s.new_ui,
+                    menu_button: None,
                 };
                 // The gutter a page keeps left of its blocks, where the tasks' handles are.
                 egui::Frame::new()

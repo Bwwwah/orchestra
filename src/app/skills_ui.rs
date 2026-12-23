@@ -6,7 +6,10 @@
 use super::settings::{Look, button, cancel_button, dropdown, field, named, row};
 use super::*;
 
+mod best;
+mod clean;
 mod list;
+mod monthly;
 mod screen;
 
 /// Settings › Skills: how often the skill folders are read again while shown.
@@ -198,6 +201,33 @@ pub(super) struct SkillAdd {
     detail: Option<std::path::PathBuf>,
     lessons_open: bool,
     show_off: bool,
+    /// The card « Nettoyer » (`clean`): the proposals unticked, by project id and folder, and
+    /// what it last switched off.
+    spared: std::collections::HashSet<(String, std::path::PathBuf)>,
+    cleaned: Option<clean::Cleaned>,
+    /// The card « Trouver les meilleurs » (`best`): the boxes the person changed, by project id
+    /// and skill name; the addition running off the UI thread and what it fetched; what it last
+    /// added.
+    best_ticks: std::collections::HashMap<(String, &'static str), bool>,
+    bringing: Option<best::Bringing>,
+    brought: std::sync::Arc<
+        std::sync::Mutex<Option<Result<crate::skills::github::Pending, String>>>,
+    >,
+    gained: Option<best::Gained>,
+    /// « Refaire ce tri chaque mois » (`monthly`).
+    monthly: monthly::Monthly,
+}
+
+/// The skills recommended for a project (`skills::recommend`).
+struct Advice {
+    list: Vec<crate::skills::recommend::Recommendation>,
+    /// There would be some if none was active yet.
+    covered: bool,
+    /// What to check with those whose files weren't read yet, when there are some.
+    unchecked: Option<(
+        crate::skills::signals::Signals,
+        std::collections::HashSet<String>,
+    )>,
 }
 
 /// A recurring lesson of a project, as the window « Leçons à garder » lists it.
@@ -300,14 +330,34 @@ impl SkillAdd {
         self.from.in_window() || (new_ui && matches!(self.from, AddFrom::Pack(_)))
     }
 
-    /// Reads again where the skills of Orchestra stand in the AIs' folders, for all projects and
-    /// in each project's, once the links whose skill left `store` are removed.
+    /// Reads the skills of Orchestra (in `store`), and keeps those of `projects` whose folder is
+    /// on this computer; where each stands is still to be read (`read_spots`, `refresh_spots`).
+    fn read(&mut self, projects: Vec<crate::skills::ProjectFolder>, store: &std::path::Path) {
+        // A skill is switched on only in a project whose folder is on this computer.
+        self.projects = projects.into_iter().filter(|p| p.folder.is_dir()).collect();
+        self.added = crate::skills::github::added(store);
+        let on_request = |a: &&crate::skills::github::Added| {
+            let text = std::fs::read_to_string(a.dir.join("SKILL.md"));
+            text.is_ok_and(|text| crate::skills::only_on_request(&text))
+        };
+        let on_request = self.added.iter().filter(on_request);
+        self.on_request = on_request.map(|a| a.dir.clone()).collect();
+    }
+
+    /// Reads again where the skills of Orchestra stand (`read_spots`), once the links whose
+    /// skill left `store` are removed.
     fn refresh_spots(&mut self, store: &std::path::Path) {
         use crate::skills::link;
         link::prune(store, &link::user_roots());
         for p in &self.projects {
             link::prune(store, &link::project_roots(&p.folder));
         }
+        self.read_spots();
+    }
+
+    /// Reads where the skills of Orchestra stand in the AIs' folders, for all projects and in
+    /// each project's. Nothing is written.
+    fn read_spots(&mut self) {
         let dirs: Vec<std::path::PathBuf> = self.added.iter().map(|a| a.dir.clone()).collect();
         self.spots.clear();
         self.project_spots.clear();
@@ -1734,9 +1784,12 @@ fn switch_menu(
 ) -> Option<(Option<String>, bool)> {
     use super::conversation::menu_row;
     let mut chosen = None;
-    egui::Popup::menu(btn)
-        .id(btn.id.with("skill-switch"))
-        .show(|ui| {
+    let popup = egui::Popup::menu(btn).id(btn.id.with("skill-switch"));
+    if super::chrome::new_ui(&btn.ctx) {
+        return super::parts::kit::menu::show_in(popup, |m| switch_rows(m, spots, projects))
+            .and_then(|r| r.inner);
+    }
+    popup.show(|ui| {
             const W: f32 = 300.0;
             ui.set_width(W);
             // Each row says what a click does: a row already ticked switches off.
@@ -1780,6 +1833,40 @@ fn switch_menu(
                     }
                 });
         });
+    chosen
+}
+
+/// The same menu's rows in the new interface: a box per place, ticked where the skill is on.
+fn switch_rows(
+    m: &mut super::parts::kit::menu::Menu,
+    spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
+    projects: &[(String, String, &Spots)],
+) -> Option<(Option<String>, bool)> {
+    use super::parts::kit::menu::Item;
+    let mut chosen = None;
+    let mut on = any_on(spots);
+    let all = crate::tr!("Tous les projets", "All projects");
+    if m.check(Item::new(all).help(&switch_menu_label(None, on)), &mut on) {
+        chosen = Some((None, on));
+        m.close();
+    }
+    m.separator();
+    m.note(if projects.is_empty() {
+        crate::tr!(
+            "Aucun projet n'a de dossier sur cet ordinateur.",
+            "No project has a folder on this computer."
+        )
+    } else {
+        crate::tr!("Un seul projet", "One project only")
+    });
+    for (id, title, s) in projects {
+        let mut on = any_on(s);
+        let help = switch_menu_label(Some(title), on);
+        if m.check(Item::new(title).help(&help), &mut on) {
+            chosen = Some((Some(id.clone()), on));
+            m.close();
+        }
+    }
     chosen
 }
 
@@ -2221,20 +2308,8 @@ impl NotesApp {
     /// Reads again the skills of Orchestra and where each stands, for all projects and in
     /// each of `projects` whose folder is on this computer.
     fn read_added_skills(&mut self, projects: Vec<crate::skills::ProjectFolder>) {
-        // A skill is switched on only in a project whose folder is on this computer.
-        self.skill_add.projects = projects.into_iter().filter(|p| p.folder.is_dir()).collect();
         let store = crate::skills::github::store_dir();
-        self.skill_add.added = crate::skills::github::added(&store);
-        self.skill_add.on_request = self
-            .skill_add
-            .added
-            .iter()
-            .filter(|a| {
-                let text = std::fs::read_to_string(a.dir.join("SKILL.md"));
-                text.is_ok_and(|text| crate::skills::only_on_request(&text))
-            })
-            .map(|a| a.dir.clone())
-            .collect();
+        self.skill_add.read(projects, &store);
         self.skill_add.refresh_spots(&store);
     }
 
@@ -3043,7 +3118,6 @@ impl NotesApp {
     /// Nothing is fetched, added or switched on without a click on it. Nothing shown without a
     /// project whose folder is on this computer.
     fn skill_recommendations(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        use crate::skills::recommend::{recommend, to_check};
         let projects = self.skill_add.projects.clone();
         let open = self
             .current
@@ -3071,34 +3145,17 @@ impl NotesApp {
             .page(&project.id)
             .and_then(|p| p.project.as_ref()?.template);
         self.read_signals(ui.ctx(), &project.folder, template);
-        if let Some(result) = self.skill_add.ranked.lock_or_recover().take() {
-            self.skill_add.ranking = false;
-            self.skill_add.rank_error = result.err();
-            self.skill_add.known = crate::skills::trust::load();
-        }
+        self.take_ranked();
         let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, s)| s);
         let active_here = active_skills(&self.skill_add, installed, &project.id);
-        // The skills recommended, whether there would be some if none was active yet, and what
-        // to check them with when some weren't.
-        let advice = self
-            .skill_add
-            .signals
-            .as_ref()
-            .filter(|s| s.folder == project.folder && s.template == template)
-            .map(|s| {
-                let active = active_names(&active_here);
-                let (added, known) = (&self.skill_add.added, &self.skill_add.known);
-                let list = recommend(&s.signals, added, known, &active);
-                let covered = !recommend(&s.signals, added, known, &Default::default()).is_empty();
-                let unchecked = !to_check(&s.signals, added, known, &active).is_empty();
-                (list, covered, unchecked.then(|| (s.signals.clone(), active)))
-            });
+        let advice = self.skill_advice(project, &active_here);
         // Not while one is being added: a new order would move it, or take it off the list.
         let adding = self.skill_add.busy || self.skill_add.pending.is_some();
         let (advice, unchecked) = match advice {
-            Some((list, covered, unchecked)) => {
-                (Some((list, covered)), unchecked.filter(|_| !adding))
-            }
+            Some(a) => (
+                Some((a.list, a.covered)),
+                a.unchecked.filter(|_| !adding),
+            ),
             None => (None, None),
         };
         let (mut picked, mut check) = (None, false);
@@ -3125,15 +3182,7 @@ impl NotesApp {
             });
         });
         if let Some((signals, active)) = unchecked.filter(|_| check) {
-            self.skill_add.ranking = true;
-            self.skill_add.rank_error = None;
-            let (added, done) = (self.skill_add.added.clone(), self.skill_add.ranked.clone());
-            let c = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let checked = crate::skills::recommend::check(&signals, &added, &active);
-                *done.lock_or_recover() = Some(checked);
-                c.request_repaint();
-            });
+            self.rank_skills(ui.ctx(), signals, active);
         }
         ui.add_space(6.0);
         let w = ui.available_width();
@@ -3219,6 +3268,56 @@ impl NotesApp {
         }
         let ctx = ui.ctx().clone();
         self.compare_skills(&ctx, project.id.clone(), project.folder.clone(), active);
+    }
+
+    /// The skills recommended for `project`, where `active` are read; None: its folder isn't
+    /// read yet (`read_signals`).
+    fn skill_advice(
+        &self,
+        project: &crate::skills::ProjectFolder,
+        active: &[crate::skills::overlap::Active],
+    ) -> Option<Advice> {
+        use crate::skills::recommend::{recommend, to_check};
+        let page = self.ws.page(&project.id);
+        let template = page.and_then(|p| p.project.as_ref()?.template);
+        let s = &self.skill_add;
+        let read = s.signals.as_ref();
+        let read = read.filter(|r| r.folder == project.folder && r.template == template)?;
+        let (signals, active) = (&read.signals, active_names(active));
+        let unchecked = !to_check(signals, &s.added, &s.known, &active).is_empty();
+        Some(Advice {
+            list: recommend(signals, &s.added, &s.known, &active),
+            covered: !recommend(signals, &s.added, &s.known, &Default::default()).is_empty(),
+            unchecked: unchecked.then(|| (signals.clone(), active)),
+        })
+    }
+
+    /// Reads on GitHub, off the UI thread, the skills to check before they are recommended.
+    fn rank_skills(
+        &mut self,
+        ctx: &egui::Context,
+        signals: crate::skills::signals::Signals,
+        active: std::collections::HashSet<String>,
+    ) {
+        let s = &mut self.skill_add;
+        s.ranking = true;
+        s.rank_error = None;
+        let (added, done, c) = (s.added.clone(), s.ranked.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let checked = crate::skills::recommend::check(&signals, &added, &active);
+            *done.lock_or_recover() = Some(checked);
+            c.request_repaint();
+        });
+    }
+
+    /// Takes what `rank_skills` gave, once it is done.
+    fn take_ranked(&mut self) {
+        let s = &mut self.skill_add;
+        if let Some(result) = s.ranked.lock_or_recover().take() {
+            s.ranking = false;
+            s.rank_error = result.err();
+            s.known = crate::skills::trust::load();
+        }
     }
 
     /// Takes what the last reading of a project's folder gave, and reads `folder` off the UI
@@ -4756,6 +4855,7 @@ mod recommendation_tests {
                         skill: crate::skills::packs::find("pdf").unwrap(),
                         what: "Lit des PDF",
                         why: "modèle".into(),
+                        because: String::new(),
                         have: s.have.clone(),
                         record: None,
                     };

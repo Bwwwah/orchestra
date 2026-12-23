@@ -601,6 +601,7 @@ impl Checkout {
                 facts: super::trust::Facts {
                     licence: super::trust::licence(dir, &self.dir),
                     updated_at: self.date,
+                    runs: None,
                 },
             }
         })
@@ -808,10 +809,12 @@ pub(super) fn stage(
             .first()
             .map(|(old, _)| super::update::changes(&store.join(old), &staged))
             .unwrap_or_default();
+        let contents = super::preview::read(&staged);
+        fetched.facts.runs = Some(contents.runs());
         out.push(Staged {
             fetched,
             description,
-            contents: super::preview::read(&staged),
+            contents,
             replaces,
             changes,
             folder,
@@ -916,9 +919,14 @@ pub fn added(store: &Path) -> Vec<Added> {
             let gate = super::scan::gate(&dir, fetched.scan.as_ref());
             if !matches!(gate, super::scan::Gate::Scanned(_)) {
                 fetched.scan = Some(super::scan::scan(&dir));
+                fetched.facts.runs = Some(super::preview::read(&dir).runs());
                 if let Ok(json) = serde_json::to_string_pretty(&fetched) {
                     let _ = crate::store::write_atomic(&p, json.as_bytes());
                 }
+            }
+            // Added before what it can run was kept with it.
+            if fetched.facts.runs.is_none() {
+                fetched.facts.runs = Some(super::preview::read(&dir).runs());
             }
             let text = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
             Some(Added {

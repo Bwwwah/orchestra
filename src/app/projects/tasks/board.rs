@@ -54,7 +54,7 @@ fn column(steps: &[Step], st: StepStatus, shown: impl Fn(&Step) -> bool) -> Vec<
 
 /// What dropping `id` in column `to` before `before` (None: at its end) changes; None when
 /// it is already there. The finished tasks have no order of their own.
-fn dropped(
+pub(super) fn dropped(
     id: &str,
     from: StepStatus,
     to: StepStatus,
@@ -593,7 +593,7 @@ fn card(
         let fill = card_fill(ui.visuals().dark_mode, t);
         let shape = egui::epaint::RectShape::new(r, 10.0, fill, edge, egui::StrokeKind::Inside);
         ui.painter().set(ground, shape);
-        card_more(ui, c, v, s, ids, r, a, changes);
+        card_more(ui, c, v, s, ids, folder, r, a, actions, changes);
     });
     let resp = drawn.response;
     resp.widget_info(|| {
@@ -605,7 +605,7 @@ fn card(
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if !c.ro {
-        resp.context_menu(|ui| card_menu(ui, v, s, ids, changes));
+        card_popup(egui::Popup::context_menu(&resp), c, v, s, ids, folder, actions, changes);
     }
     if cut && !held {
         return resp.on_hover_text(split_theme(&s.title).1);
@@ -715,8 +715,10 @@ fn card_more(
     v: &mut View,
     s: &Step,
     ids: &[String],
+    folder: &str,
     card: egui::Rect,
     a: f32,
+    actions: &mut Vec<Action>,
     changes: &mut Vec<Change>,
 ) {
     if c.ro {
@@ -740,10 +742,34 @@ fn card_more(
     let said = crate::trf!("Actions : {}", "Actions: {}", split_theme(&s.title).1);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    egui::Popup::menu(&resp).show(|ui| card_menu(ui, v, s, ids, changes));
+    card_popup(egui::Popup::menu(&resp), c, v, s, ids, folder, actions, changes);
 }
 
-/// Everything dragging does, and the details.
+/// The card's menu, under its « … » or the pointer: the common one in the new interface.
+#[allow(clippy::too_many_arguments)]
+fn card_popup(
+    popup: egui::Popup<'_>,
+    c: &Ctx,
+    v: &mut View,
+    s: &Step,
+    ids: &[String],
+    folder: &str,
+    actions: &mut Vec<Action>,
+    changes: &mut Vec<Change>,
+) {
+    if !crate::app::chrome::new_ui(popup.ctx()) {
+        popup.show(|ui| card_menu(ui, v, s, ids, changes));
+        return;
+    }
+    let asked = crate::app::parts::kit::menu::show_in(popup, |m| {
+        menu::rows(m, c, s, ids, folder, actions, changes)
+    });
+    if asked.is_some_and(|r| r.inner) {
+        v.selected = Some(s.id.clone());
+    }
+}
+
+/// The old interface's: everything dragging does, and the details.
 fn card_menu(ui: &mut egui::Ui, v: &mut View, s: &Step, ids: &[String], changes: &mut Vec<Change>) {
     ui.set_min_width(190.0);
     if ui

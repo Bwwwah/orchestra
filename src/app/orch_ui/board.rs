@@ -5,7 +5,9 @@
 //! ready to start, and the rules common to every session.
 
 use super::*;
+use crate::app::icons::{self, Icon};
 use crate::app::parts::kit;
+use crate::app::parts::kit::menu::{self, Item, Menu};
 use crate::app::style::{palette, typo};
 
 mod changes;
@@ -103,6 +105,8 @@ struct SessionCard {
     more: String,
     /// When it started (ms).
     since: u64,
+    /// Its copy started from a known commit: what it changed can be read.
+    changes: bool,
 }
 
 /// What a click on a card asks for.
@@ -110,6 +114,8 @@ struct SessionCard {
 enum Click {
     Watch(String),
     Hide,
+    /// The files it changed, on its own screen.
+    Changes(String),
     /// « Mettre en pause », once the turn under way is over.
     Pause(String),
     /// Out of a pause, or the pause asked for no longer is.
@@ -227,6 +233,113 @@ fn pause_button(ui: &mut egui::Ui, c: &SessionCard) -> Option<Click> {
             .then(|| Click::Resume(c.run.clone())),
         _ => None,
     }
+}
+
+/// The « … » of a session's card, and its menu. Tied to the session rather than to the
+/// button: a card that moves while its menu is open keeps it.
+fn session_menu(ui: &mut egui::Ui, c: &SessionCard, watched: bool) -> Option<Click> {
+    let name = crate::trf!("Actions de la session : {}", "Session actions: {}", c.title);
+    let more = icons::button(ui, Icon::More, CHIP, palette::TEXT_SECOND, palette::RAISED, &name);
+    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+    let popup = egui::Popup::menu(&more).id(egui::Id::unique(("session-menu", &c.run)));
+    menu::show_in(popup, |m| session_rows(m, c, watched)).and_then(|r| r.inner)
+}
+
+/// The rows of a session's menu. The ways to take a session up again elsewhere stay on the
+/// past ones: this one runs in Orchestra's own terminal.
+fn session_rows(m: &mut Menu, c: &SessionCard, watched: bool) -> Option<Click> {
+    let mut click = None;
+    let run = || c.run.clone();
+    let project = Item::new(crate::tr!("Ouvrir le projet", "Open the project"));
+    if let State::Suspended { .. } = c.state {
+        if m.item(project.icon(Icon::Page)) {
+            click = Some(Click::OpenProject(c.project.clone()));
+        }
+        m.separator();
+        let label = crate::tr!("Annuler la reprise", "Cancel the restart");
+        let help = crate::tr!(
+            "La session ne repartira pas d'elle-même",
+            "The session won't start again by itself"
+        );
+        if m.item(Item::new(label).help(help).danger()) {
+            click = Some(Click::CancelResume(c.project.clone()));
+        }
+        return click;
+    }
+    let (watch, then) = if watched {
+        (crate::tr!("Masquer", "Hide"), Click::Hide)
+    } else {
+        (crate::tr!("Regarder", "Watch"), Click::Watch(run()))
+    };
+    if m.item(Item::new(watch).icon(Icon::Search)) {
+        click = Some(then);
+    }
+    let turn = match c.state {
+        State::Working(_) => Some((
+            crate::tr!("Mettre en pause", "Pause"),
+            crate::tr!(
+                "Finit le tour en cours, puis attend « Reprendre »",
+                "Finishes the current turn, then waits for « Resume »"
+            ),
+            Click::Pause(run()),
+        )),
+        State::Pausing => Some((
+            crate::tr!("Annuler la pause", "Cancel the pause"),
+            crate::tr!(
+                "La session continue après ce tour",
+                "The session goes on after this turn"
+            ),
+            Click::Resume(run()),
+        )),
+        State::Paused(_) => Some((
+            crate::tr!("Reprendre", "Resume"),
+            crate::tr!(
+                "L'IA repart où elle en était",
+                "The AI goes on from where it was"
+            ),
+            Click::Resume(run()),
+        )),
+        State::Stopping | State::Suspended { .. } => None,
+    };
+    if let Some((label, help, then)) = turn
+        && m.item(Item::new(label).help(help))
+    {
+        click = Some(then);
+    }
+    let changes = Item::new(crate::tr!("Voir les changements", "See the changes"));
+    if c.changes && m.item(changes.icon(Icon::Code)) {
+        click = Some(Click::Changes(run()));
+    }
+    m.separator();
+    if m.item(project.icon(Icon::Page)) {
+        click = Some(Click::OpenProject(c.project.clone()));
+    }
+    m.separator();
+    let (label, question, yes, then) = if c.state == State::Stopping {
+        (
+            crate::tr!("Forcer l'arrêt", "Force stop"),
+            crate::tr!(
+                "Fermer l'IA tout de suite, sans compte rendu ?",
+                "Close the AI right away, without a summary?"
+            ),
+            crate::tr!("Forcer", "Force"),
+            Click::ForceStop(run()),
+        )
+    } else {
+        (
+            crate::tr!("Arrêter la session", "Stop the session"),
+            crate::tr!(
+                "Arrêter cette session ? L'IA finit le tour en cours et écrit son compte rendu.",
+                "Stop this session? The AI finishes the current turn and writes its summary."
+            ),
+            crate::tr!("Arrêter", "Stop"),
+            Click::Stop(run()),
+        )
+    };
+    if m.confirm(Item::new(label).icon(Icon::Close).danger(), question, yes) {
+        click = Some(then);
+    }
+    click
 }
 
 /// A project ready for a session: a folder, open steps an AI of this computer may take, and
@@ -411,6 +524,7 @@ fn session_card(
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                click = session_menu(ui, c, watched);
                 kit::member_chip(
                     ui,
                     &kit::Member {
@@ -910,6 +1024,7 @@ impl NotesApp {
                     doing,
                     more,
                     since: r.started_wall,
+                    changes: follow::safe_rev(&r.base),
                 }
             })
             .collect();
@@ -958,6 +1073,7 @@ impl NotesApp {
                 doing,
                 more: r.outcome.clone(),
                 since: r.started,
+                changes: false,
             });
         }
         cards
@@ -1280,6 +1396,10 @@ impl NotesApp {
         match c {
             Click::Watch(id) => self.orch.watching = Some(id),
             Click::Hide => self.orch.watching = None,
+            Click::Changes(id) => {
+                changes::open(ui.ctx(), &id);
+                self.orch.watching = Some(id);
+            }
             Click::Pause(id) => {
                 if let Some(i) = index(self, &id) {
                     self.orch.runs[i].hold();
@@ -1394,12 +1514,21 @@ mod tests {
             doing: "Lit les fichiers".into(),
             more: String::new(),
             since: 0,
+            changes: true,
         }
     }
 
     /// Draws `c` and clicks the button named `button`: what the card asked for.
     fn click_on(c: SessionCard, watched: bool, button: &str) -> Option<Click> {
-        let mut h = Harness::builder().with_size([360.0, 360.0]).build_ui_state(
+        let mut h = drawn(c, watched);
+        h.get_by_label(button).click();
+        h.run();
+        h.state().1.clone()
+    }
+
+    /// `c` alone, what it asks for kept in the state.
+    fn drawn(c: SessionCard, watched: bool) -> Harness<'static, (bool, Option<Click>)> {
+        let mut h = Harness::builder().with_size([360.0, 600.0]).build_ui_state(
             move |ui, (ready, out): &mut (bool, Option<Click>)| {
                 if !*ready {
                     crate::app::setup_fonts(ui.ctx());
@@ -1414,9 +1543,41 @@ mod tests {
             (false, None),
         );
         h.run();
-        h.get_by_label(button).click();
+        h
+    }
+
+    #[test]
+    fn a_session_is_driven_from_its_menu() {
+        use menu::testing::{click, opened};
+        let working = || card(State::Working("tour 2".into()));
+        // The menu's rows alone: on the card, its buttons bear some of the same names.
+        let menu = |c: SessionCard, rows: &[&str]| {
+            let mut h = opened((c, None), |m, (c, asked): &mut (_, Option<Click>)| {
+                if let Some(k) = session_rows(m, c, false) {
+                    *asked = Some(k);
+                }
+            });
+            for label in rows {
+                click(&mut h, label);
+            }
+            h.state().1.1.clone()
+        };
+        let mut h = drawn(working(), false);
+        h.get_by_label("Actions de la session : Refaire l'écran").click();
         h.run();
-        h.state().1.clone()
+        h.get_by_label("Arrêter la session");
+        let run = || "r1".to_string();
+        assert_eq!(menu(working(), &["Regarder"]), Some(Click::Watch(run())));
+        assert_eq!(menu(working(), &["Mettre en pause"]), Some(Click::Pause(run())));
+        assert_eq!(menu(working(), &["Voir les changements"]), Some(Click::Changes(run())));
+        assert_eq!(menu(working(), &["Ouvrir le projet"]), Some(Click::OpenProject("p1".into())));
+        assert_eq!(menu(working(), &["Arrêter la session"]), None, "confirmed first");
+        assert_eq!(menu(working(), &["Arrêter la session", "Arrêter"]), Some(Click::Stop(run())));
+        assert_eq!(menu(card(State::Pausing), &["Annuler la pause"]), Some(Click::Resume(run())));
+        assert_eq!(
+            menu(card(State::Stopping), &["Forcer l'arrêt", "Forcer"]),
+            Some(Click::ForceStop(run()))
+        );
     }
 
     #[test]

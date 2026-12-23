@@ -1,0 +1,446 @@
+//! « Réglages du projet », the new interface's panel on the right, opened from the project's
+//! « … » menu: its folder and type, the modules it shows, how its sessions start. Everything
+//! is kept as it changes; nothing to save.
+
+use super::*;
+use crate::app::icons::Icon;
+use crate::app::orch_ui::{AccountPick, forget_auto_warning};
+use crate::app::parts::kit;
+use crate::app::settings::{Look, button, named, screen_look, switch};
+use crate::app::style::{hues, palette, skin, typo};
+
+const WIDTH: f32 = 420.0;
+/// What a narrow window keeps for the screen, and the narrowest panel.
+const SCREEN_MIN: f32 = 280.0;
+const WIDTH_MIN: f32 = 300.0;
+const PAD: i8 = 20;
+/// The form the folder picker answers to.
+const PICKER: &str = "project-settings-folder";
+
+#[derive(Default)]
+pub(in crate::app) struct SettingsPanel {
+    /// The project it is open on.
+    open: Option<String>,
+    /// The project a folder is being picked for: the panel may close or change meanwhile.
+    picking: Option<String>,
+}
+
+fn text(ui: &mut egui::Ui, words: &str, font: FontId, color: Color32) {
+    ui.add(egui::Label::new(RichText::new(words).font(font).color(color)).wrap());
+}
+
+/// The line that sets a group of rows apart from what is above.
+fn line(ui: &mut egui::Ui) {
+    ui.add_space(14.0);
+    let r = ui.available_rect_before_wrap();
+    ui.painter()
+        .hline(r.x_range(), r.top(), (1.0, palette::BORDER));
+    ui.add_space(1.0);
+}
+
+/// The title of a group of rows.
+fn group(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(18.0);
+    text(ui, title, typo::title(typo::CARD_TITLE), palette::TEXT);
+    ui.add_space(4.0);
+}
+
+/// The panel's head: what it is, whose, and its cross. True: close it.
+fn head(ui: &mut egui::Ui, project: &str) -> bool {
+    let tip = crate::tr!(
+        "Fermer les réglages du projet",
+        "Close the project's settings"
+    );
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        let r = icons::button(
+            ui,
+            Icon::Close,
+            26.0,
+            palette::TEXT_SECOND,
+            palette::RAISED,
+            tip,
+        );
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            let title = crate::tr!("Réglages du projet", "Project settings");
+            text(ui, title, typo::title(18.0), palette::TEXT);
+            ui.add_space(2.0);
+            let kept = crate::trf!(
+                "{project} · enregistrés au fur et à mesure",
+                "{project} · saved as you go"
+            );
+            text(ui, &kept, typo::text(typo::CAPTION), palette::TEXT_FAINT);
+        });
+        r.clicked()
+    })
+    .inner
+}
+
+/// « Projet » and « Ce que le projet affiche ». True: another folder is asked for.
+fn project_groups(ui: &mut egui::Ui, pr: &mut Project, picking: bool, t: &Tone, l: &Look) -> bool {
+    group(ui, crate::tr!("Projet", "Project"));
+    let pick = folder_row(ui, pr, picking, t, l);
+    type_row(ui, pr);
+    line(ui);
+    group(
+        ui,
+        crate::tr!("Ce que le projet affiche", "What the project shows"),
+    );
+    module_rows(ui, pr, t, l);
+    pick
+}
+
+fn folder_row(ui: &mut egui::Ui, pr: &Project, picking: bool, t: &Tone, l: &Look) -> bool {
+    let folder = pr.folder.trim();
+    let (path, label) = if folder.is_empty() {
+        (
+            crate::tr!("Aucun dossier", "No folder").to_string(),
+            crate::tr!("Choisir", "Choose"),
+        )
+    } else {
+        (tilde(folder), crate::tr!("Changer", "Change"))
+    };
+    let pick = kit::setting_row(ui, crate::tr!("Dossier", "Folder"), Some(&path), |ui| {
+        ui.add_enabled_ui(!picking, |ui| button(ui, label, t, l))
+            .inner
+            .on_disabled_hover_text(crate::tr!("Fenêtre de choix ouverte", "Picker window open"))
+            .clicked()
+    });
+    if !folder.is_empty() && !crate::project::normalize_folder(folder).is_dir() {
+        text(
+            ui,
+            crate::tr!(
+                "Ce dossier n'existe pas sur cette machine.",
+                "This folder doesn't exist on this computer."
+            ),
+            typo::text(typo::CAPTION),
+            hues(ui).orange,
+        );
+    }
+    pick
+}
+
+/// Code or not: detected from the folder, or forced here (the detection can be wrong).
+fn type_row(ui: &mut egui::Ui, pr: &mut Project) {
+    // Without a folder there is nothing to detect: it counts as code until it has one.
+    let seen = crate::project::normalize_folder(&pr.folder).is_dir();
+    let detected = (pr.code.is_none() && seen).then(|| {
+        if crate::project::detected_code(&pr.folder) {
+            crate::tr!("Détecté : code", "Detected: code")
+        } else {
+            crate::tr!("Détecté : sans code", "Detected: no code")
+        }
+    });
+    let choices = [
+        (None, crate::tr!("Automatique", "Automatic")),
+        (Some(true), crate::tr!("Code", "Code")),
+        (Some(false), crate::tr!("Sans code", "No code")),
+    ];
+    kit::setting_row(ui, crate::tr!("Type", "Type"), detected, |ui| {
+        kit::segmented(ui, &mut pr.code, &choices).on_hover_text(crate::tr!(
+            "Projet de code ou non : décide des modules code (Versions, veille, terminal) et de ce que l'IA regarde et répond. Détecté d'après le dossier (un dépôt Git compte comme du code) ; choisissez ici si la détection se trompe.",
+            "Code project or not: decides the code modules (Versions, watch, terminal) and what the AI looks at and answers. Detected from the folder (a git repository counts as code); choose here if the detection is wrong."
+        ))
+    });
+}
+
+/// A switch per module, and the way back to the defaults once a choice was made.
+fn module_rows(ui: &mut egui::Ui, pr: &mut Project, t: &Tone, l: &Look) {
+    let git = pr.has_module(Module::Git);
+    for module in Module::ALL {
+        let (name, what) = settings_menu::module_texts(module);
+        // The Versions tab only comes with Git (`project_tabs`): off without it.
+        let needs_git = module == Module::Versions && !git;
+        let mut on = !needs_git && pr.has_module(module);
+        let what = if needs_git {
+            crate::tr!("Demande le module Git.", "Needs the Git module.")
+        } else {
+            what
+        };
+        ui.add_enabled_ui(!needs_git, |ui| {
+            let changed = kit::setting_row(ui, name, Some(what), |ui| {
+                named(ui, name, |ui| switch(ui, &mut on, l)).changed()
+            });
+            if changed {
+                pr.set_module(module, Some(on));
+            }
+        });
+    }
+    // Only our own modules: the choice for one of a newer version is kept.
+    let chosen = Module::ALL
+        .iter()
+        .any(|x| pr.module_choices.contains_key(x.key()));
+    if chosen {
+        let back = quiet_link_flush(
+            ui,
+            crate::tr!("Revenir à l'automatique", "Back to automatic"),
+            t,
+        )
+        .on_hover_text(crate::tr!(
+            "Git, Terminal et Versions suivent le type du projet, Apps Craft est activé hors projet de code ; les autres sont activés.",
+            "Git, Terminal and Versions follow the project's type, Crafting Apps is on outside code projects; the others are on."
+        ));
+        if back.clicked() {
+            for module in Module::ALL {
+                pr.set_module(module, None);
+            }
+        }
+    }
+}
+
+impl NotesApp {
+    /// Opens the panel on the project `id`. One panel on the right at a time.
+    pub(in crate::app) fn open_project_settings(&mut self, id: String) {
+        self.side_open = false;
+        self.team_talk.open = false;
+        self.project_settings.open = Some(id);
+    }
+
+    pub(in crate::app) fn close_project_settings(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.project_settings.open.take() {
+            forget_auto_warning(ctx, &id);
+        }
+    }
+
+    /// Whether the screen shown is the project's: its page, one under it, or its card.
+    fn on_screen_of(&self, project: &str) -> bool {
+        match self.view {
+            View::Projects => true,
+            View::Page => self
+                .current
+                .as_deref()
+                .and_then(|c| self.ws.project_of(c))
+                .is_some_and(|p| p.id == project),
+            _ => false,
+        }
+    }
+
+    /// The panel, when open; it closes once its project is left, or another panel opens.
+    pub(in crate::app) fn project_settings_panel(&mut self, ui: &mut egui::Ui) {
+        // Even closed: the folder goes to the project it was asked for.
+        if let Some(dir) = folder_picker::take(PICKER)
+            && let Some(id) = self.project_settings.picking.take()
+            && let Some(pr) = self.ws.page_mut(&id).and_then(|p| p.project.as_mut())
+            && !pr.read_only
+        {
+            pr.folder = dir.display().to_string();
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+        let Some(id) = self.project_settings.open.clone() else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        let page = self
+            .ws
+            .page(&id)
+            .filter(|p| !p.trashed && p.project.is_some());
+        let title = page.map(|p| p.display_title());
+        let gone = self.side_w > 0.0 || self.settings_shown() || !self.on_screen_of(&id);
+        let Some(title) = title.filter(|_| !gone) else {
+            self.close_project_settings(&ctx);
+            return;
+        };
+        let room = ui.available_width();
+        let width = WIDTH.min((room - SCREEN_MIN).max(WIDTH_MIN));
+        let resp = egui::Panel::right("project-settings")
+            .exact_size(width)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(palette::SIDE).inner_margin(PAD))
+            .show(ui, |ui| {
+                skin(ui);
+                // What scrolls fades into the panel's own ground.
+                ui.visuals_mut().panel_fill = palette::SIDE;
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let close = head(ui, &title);
+                line(ui);
+                egui::ScrollArea::vertical()
+                    .id_salt(("project-settings", id.as_str()))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.project_settings_body(ui, &id));
+                close
+            });
+        let r = resp.response.rect;
+        ui.painter()
+            .vline(r.left() + 0.5, r.y_range(), (1.0, palette::BORDER));
+        self.side_w = r.width();
+        if resp.inner {
+            self.close_project_settings(&ctx);
+        }
+    }
+
+    fn project_settings_body(&mut self, ui: &mut egui::Ui, id: &str) {
+        let (t, l) = screen_look();
+        let Some(pr) = self.ws.page_mut(id).and_then(|p| p.project.as_mut()) else {
+            return;
+        };
+        let editable = !pr.read_only;
+        if !editable {
+            ui.add_space(12.0);
+            text(
+                ui,
+                crate::tr!(
+                    "Ce projet est en lecture seule : décochez-la dans « ⋯ » › Visibilité pour changer ses réglages.",
+                    "This project is read-only: untick it in “⋯” › Visibility to change its settings."
+                ),
+                typo::text(typo::CAPTION),
+                hues(ui).orange,
+            );
+        }
+        let pick = ui
+            .add_enabled_ui(editable, |ui| {
+                project_groups(ui, pr, folder_picker::busy(), &t, &l)
+            })
+            .inner;
+        let autonomous = pr.has_module(Module::Autonomous);
+        if pick {
+            let from = crate::project::normalize_folder(pr.folder.trim());
+            let from = from.is_dir().then_some(from).or_else(dirs::home_dir);
+            let prompt = crate::tr!("Dossier du projet", "Project folder");
+            folder_picker::start(ui.ctx(), PICKER, prompt, from);
+            self.project_settings.picking = Some(id.to_string());
+        }
+        let mut account: Option<AccountPick> = None;
+        ui.add_enabled_ui(editable, |ui| {
+            let sessions = crate::tr!("Sessions de ce projet", "This project's sessions");
+            line(ui);
+            group(ui, sessions);
+            if autonomous {
+                // Not for an AI the space provides: it runs on the space's account.
+                let space = crate::space::current();
+                let mut accounts = crate::accounts::choices(Some(id));
+                accounts.retain(|c| space.space_ai(c.agent.ai().key()).is_none());
+                account = self.launch_section(ui, id, &accounts, &t, &l);
+            } else {
+                text(
+                    ui,
+                    crate::tr!(
+                        "Activez « Sessions autonomes » ci-dessus pour les régler.",
+                        "Switch « Autonomous sessions » on above to set them."
+                    ),
+                    typo::text(typo::CAPTION),
+                    t.tertiary,
+                );
+            }
+        });
+        ui.add_space(24.0);
+        if let Some((agent, account)) = account {
+            self.choose_account(agent, Some(id), account.as_deref());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    #[derive(Default)]
+    struct Tested {
+        pr: Project,
+        picked: bool,
+        closed: bool,
+        fonts: bool,
+    }
+
+    fn shown(pr: Project) -> Harness<'static, Tested> {
+        let s = Tested {
+            pr,
+            ..Default::default()
+        };
+        let width = WIDTH - 2.0 * f32::from(PAD);
+        let mut h = Harness::builder()
+            .with_size([width, 1000.0])
+            .build_ui_state(
+                |ui, s: &mut Tested| {
+                    if !s.fonts {
+                        crate::app::setup_fonts(ui.ctx());
+                        s.fonts = true;
+                        return;
+                    }
+                    skin(ui);
+                    let (t, l) = screen_look();
+                    s.closed |= head(ui, "Orchestra");
+                    s.picked |= project_groups(ui, &mut s.pr, false, &t, &l);
+                },
+                s,
+            );
+        h.run();
+        h
+    }
+
+    fn click(h: &mut Harness<'static, Tested>, label: &str) {
+        h.get_by_label(label).click();
+        h.run();
+    }
+
+    fn code() -> Project {
+        let mut pr = Project::new("");
+        pr.code = Some(true);
+        pr
+    }
+
+    /// Several modules in a row, then back to the defaults.
+    #[test]
+    fn the_modules_are_switched_on_and_off() {
+        let mut h = shown(code());
+        assert!(h.query_by_label("Revenir à l'automatique").is_none());
+        for name in ["Terminal", "Git"] {
+            h.get_by_role_and_label(egui::Role::Switch, name).click();
+            h.run();
+        }
+        let pr = &h.state().pr;
+        assert!(!pr.has_module(Module::Terminal) && !pr.has_module(Module::Git));
+        h.get_by_label("Demande le module Git.");
+        h.get_by_role_and_label(egui::Role::Switch, "Versions")
+            .click();
+        h.run();
+        assert!(
+            h.state().pr.has_module(Module::Versions),
+            "greyed out without Git"
+        );
+        click(&mut h, "Revenir à l'automatique");
+        assert!(h.state().pr.module_choices.is_empty());
+    }
+
+    #[test]
+    fn the_type_is_forced_or_detected() {
+        let dir = std::env::temp_dir().join(format!("orch-settings-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = shown(Project::new(dir.to_string_lossy()));
+        h.get_by_label("Détecté : sans code");
+        let _ = std::fs::remove_dir(&dir);
+        click(&mut h, "Code");
+        assert_eq!(h.state().pr.code, Some(true));
+        click(&mut h, "Sans code");
+        assert_eq!(h.state().pr.code, Some(false));
+        click(&mut h, "Automatique");
+        assert_eq!(h.state().pr.code, None);
+    }
+
+    #[test]
+    fn the_folder_is_changed_and_the_panel_closed() {
+        let mut pr = code();
+        pr.folder = "/nulle/part/orchestra".into();
+        let mut h = shown(pr);
+        h.get_by_label("Ce dossier n'existe pas sur cette machine.");
+        click(&mut h, "Changer");
+        click(&mut h, "Fermer les réglages du projet");
+        assert!(h.state().picked && h.state().closed);
+        shown(code()).get_by_label("Choisir");
+    }
+
+    /// Nothing runs past the panel's edges, long path and long words included.
+    #[test]
+    fn everything_fits_the_panel() {
+        let mut pr = code();
+        pr.folder = format!("/Volumes/{}", "un-dossier-au-nom-tres-long/".repeat(5));
+        let h = shown(pr);
+        let edge = WIDTH - 2.0 * f32::from(PAD);
+        for label in ["Changer", "Sans code", "Dossier", "Automatique"] {
+            let r = h.get_by_label(label).rect();
+            assert!(r.left() >= 0.0 && r.right() <= edge, "{label}: {r:?}");
+        }
+    }
+}

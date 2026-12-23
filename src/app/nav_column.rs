@@ -20,6 +20,10 @@ pub(super) const VOLET_FOLDED_WIDTH: f32 = 136.0;
 /// The column folded to its icons.
 pub(super) const NAV_FOLDED_WIDTH: f32 = VOLET_FOLDED_WIDTH - RAIL_WIDTH;
 
+/// The narrowest window that keeps the column unfolded beside a page, a session or a debate:
+/// under it, a side panel of 340 px would leave less than 360 px to what one reads.
+const UNFOLDED_FROM: f32 = 1000.0;
+
 /// The column's width, folded or not.
 pub(super) fn nav_width(folded: bool) -> f32 {
     if folded { NAV_FOLDED_WIDTH } else { NAV_WIDTH }
@@ -35,6 +39,8 @@ const PAD_FOLDED: i8 = 10;
 /// The button that folds the column, in the corner of the space's name.
 const FOLD_SIZE: f32 = 28.0;
 const ROUND: f32 = 8.0;
+/// The room kept between an entry's name and its counter.
+const COUNT_GAP: f32 = 8.0;
 
 /// A screen the column opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,14 +252,15 @@ fn said(label: &str, count: Count) -> String {
     }
 }
 
-/// The violet badge, its right edge at `right`.
-fn paint_badge(p: &egui::Painter, right: egui::Pos2, n: usize) {
+/// The violet badge, its right edge at `right`; its width.
+fn paint_badge(p: &egui::Painter, right: egui::Pos2, n: usize) -> f32 {
     let g = p.layout_no_wrap(kit::badge_text(n), typo::semibold(11.0), Color32::WHITE);
     let h = kit::BADGE_H;
     let w = (g.size().x + 10.0).max(h);
     let rect = egui::Rect::from_min_size(right - egui::vec2(w, h / 2.0), egui::vec2(w, h));
     p.rect_filled(rect, h / 2.0, palette::ACCENT);
     p.galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+    w
 }
 
 /// One row of the column: its icon, its name, its counter on the right.
@@ -322,7 +329,7 @@ fn nav_row(
         Count::None => {}
         Count::Plain(n) => {
             let g = p.layout_no_wrap(n.to_string(), typo::text(12.0), palette::TEXT_FAINT);
-            room -= g.size().x + 8.0;
+            room -= g.size().x + COUNT_GAP;
             p.galley(
                 right - egui::vec2(g.size().x, g.size().y / 2.0),
                 g,
@@ -330,18 +337,16 @@ fn nav_row(
             );
         }
         Count::Badge(n) => {
-            paint_badge(&p, right, n);
-            room -= 40.0;
+            room -= paint_badge(&p, right, n) + COUNT_GAP;
         }
     }
     let left = rect.left() + 40.0;
-    let g = p.layout(label.to_string(), typo::medium(14.0), ink, f32::INFINITY);
-    let text_at = egui::pos2(left, rect.center().y - g.size().y / 2.0);
-    p.with_clip_rect(egui::Rect::from_x_y_ranges(
-        left..=room.max(left),
-        rect.y_range(),
-    ))
-    .galley(text_at, g, ink);
+    // Too long for the room before the counter, the name ends with « … ».
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(label.to_string(), typo::medium(14.0), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((room - left).max(1.0));
+    let g = p.layout_job(job);
+    p.galley(egui::pos2(left, rect.center().y - g.size().y / 2.0), g, ink);
     let name = said(label, count);
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, off.is_none(), selected, &name)
@@ -566,6 +571,47 @@ fn profile(ui: &mut egui::Ui, me: &str, role: &str, folded: bool) -> egui::Respo
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The space's name at the top of the column, which opens its menu (`nav_space_menu`).
+fn space_button_id() -> egui::Id {
+    egui::Id::unique("nav-space")
+}
+
+/// The space's name and an arrow, then private or shared and its members, in `rect`.
+fn space_name(ui: &mut egui::Ui, rect: egui::Rect, s: &NavState) {
+    let resp = ui.interact(rect, space_button_id(), egui::Sense::click());
+    let p = ui.painter();
+    let around = rect.expand2(egui::vec2(6.0, 3.0));
+    if resp.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)) {
+        p.rect_filled(around, ROUND, palette::CARD_HOVER);
+    }
+    if resp.has_focus() {
+        let ring = egui::Stroke::new(1.5, palette::ACCENT);
+        p.rect_stroke(around, ROUND, ring, egui::StrokeKind::Inside);
+    }
+    let arrow = 12.0;
+    let font = typo::title(16.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(s.space.clone(), font, palette::TEXT);
+    let room = rect.width() - arrow - 10.0;
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(1.0));
+    let g = p.layout_job(job);
+    let at = rect.left_top() + egui::vec2(2.0, 2.0);
+    let middle = at + egui::vec2(g.size().x + 6.0 + arrow / 2.0, g.size().y / 2.0);
+    p.galley(at, g, palette::TEXT);
+    let arrow = egui::Rect::from_center_size(middle, egui::Vec2::splat(arrow));
+    icons::paint(p, arrow, Icon::ChevronDown, palette::TEXT_SECOND);
+    let under = space_line(s.shared, s.members);
+    p.with_clip_rect(rect).text(
+        rect.left_bottom() + egui::vec2(2.0, -2.0),
+        egui::Align2::LEFT_BOTTOM,
+        &under,
+        typo::text(12.0),
+        palette::TEXT_FAINT,
+    );
+    let line = format!("{}, {under}", s.space);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &line));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+}
+
 /// The column's content, `top` points under its upper edge; `extra` draws above the
 /// discussion (the update cards). The screens scroll when the window is short.
 pub(super) fn nav(
@@ -638,7 +684,7 @@ pub(super) fn nav(
         // The space: its name, then private or shared and its members.
         // Folded, only the button that unfolds the column stays at the top.
         let w = ui.available_width();
-        let (head, head_resp) = ui.allocate_exact_size(egui::vec2(w, 42.0), egui::Sense::hover());
+        let (head, _) = ui.allocate_exact_size(egui::vec2(w, 42.0), egui::Sense::hover());
         let fold = if folded {
             egui::Rect::from_center_size(head.center(), egui::vec2(w, ROW_H))
         } else {
@@ -649,26 +695,8 @@ pub(super) fn nav(
         };
         if !folded {
             // The name keeps clear of the button.
-            let p = ui.painter().with_clip_rect(egui::Rect::from_min_max(
-                head.min,
-                egui::pos2(fold.left() - 4.0, head.max.y),
-            ));
-            p.text(
-                head.left_top() + egui::vec2(2.0, 2.0),
-                egui::Align2::LEFT_TOP,
-                &s.space,
-                typo::title(16.0),
-                palette::TEXT,
-            );
-            p.text(
-                head.left_bottom() + egui::vec2(2.0, -2.0),
-                egui::Align2::LEFT_BOTTOM,
-                space_line(s.shared, s.members),
-                typo::text(12.0),
-                palette::TEXT_FAINT,
-            );
-            let line = format!("{}, {}", s.space, space_line(s.shared, s.members));
-            head_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &line));
+            let edge = egui::pos2(fold.left() - 4.0, head.max.y);
+            space_name(ui, egui::Rect::from_min_max(head.min, edge), s);
         }
         if fold_button(ui, fold, folded).clicked() {
             pick = Some(NavPick::Fold);
@@ -722,6 +750,12 @@ pub(super) fn nav(
             });
     });
     pick
+}
+
+/// Whether a screen asks for the column folded: never by default; on the second level, when
+/// « Repli automatique » is on (`setting`) or the window is too narrow for both.
+fn asks_to_fold(second_level: bool, setting: bool, window: f32) -> bool {
+    second_level && (setting || window < UNFOLDED_FROM)
 }
 
 /// Folded or not: what the screen asks for (`auto`), unless the person's button chose
@@ -788,7 +822,8 @@ impl NotesApp {
     /// Whether the screen shown is on the second level of navigation: a page (a project's, a
     /// wiki page, a database), its « Aperçu », the trash, the settings, a session followed, a debate. The first
     /// level is the column's own entries (dashboard, projects, tasks, sessions, inbox, debates);
-    /// a screen of the second level is where one works, so the column leaves it room.
+    /// a screen of the second level is where one works: the column leaves it room when asked
+    /// to (« Repli automatique ») or when the window is narrow.
     fn nav_second_level(&self) -> bool {
         self.settings_tab.is_some()
             || matches!(self.view, View::Page | View::Trash | View::Browser)
@@ -796,12 +831,19 @@ impl NotesApp {
             || self.debate_shown().is_some()
     }
 
-    /// Whether the column is folded to its icons: what the screen asks for (folded on the
-    /// second level unless « Repli automatique » is off), unless the person's button said
-    /// otherwise on this screen's level.
-    pub(super) fn nav_folded(&self) -> bool {
-        let auto = !self.ws.settings.nav_keep_unfolded && self.nav_second_level();
-        folded_by(auto, self.nav_fold_by_hand)
+    /// What the screen shown asks for, in the window as wide as it is: `asks_to_fold`.
+    fn nav_auto(&self, ctx: &egui::Context) -> bool {
+        asks_to_fold(
+            self.nav_second_level(),
+            self.ws.settings.nav_auto_fold,
+            ctx.content_rect().width(),
+        )
+    }
+
+    /// Whether the column is folded to its icons: what the screen asks for, unless the
+    /// person's button said otherwise while it asked for the same thing.
+    fn nav_folded(&self, ctx: &egui::Context) -> bool {
+        folded_by(self.nav_auto(ctx), self.nav_fold_by_hand)
     }
 
     fn nav_state(&self, ctx: &egui::Context) -> NavState {
@@ -870,7 +912,7 @@ impl NotesApp {
             current: if team_on.is_some() { None } else { current },
             teams: default_teams(),
             team_on,
-            folded: self.nav_folded(),
+            folded: self.nav_folded(ctx),
             rows,
             discussion: self.team_talk_unread(ctx),
             discussion_on: self.team_talk.open,
@@ -937,6 +979,9 @@ impl NotesApp {
         );
         // Inside the window's edges, so the tour's outline around it stays on screen.
         super::tutorial::mark(ui, "nav:column", r.shrink(8.0));
+        if let Some(name) = ui.ctx().read_response(space_button_id()).filter(|_| !state.folded) {
+            self.nav_space_menu(&name, actions);
+        }
         match resp.inner {
             Some(NavPick::Go(e)) => self.go_to_entry(e, actions),
             Some(NavPick::Search) => {
@@ -949,8 +994,7 @@ impl NotesApp {
             Some(NavPick::Settings) => self.open_settings(SettingsTab::General),
             Some(NavPick::Profile) => self.open_settings(SettingsTab::Collab),
             Some(NavPick::Fold) => {
-                let auto = !self.ws.settings.nav_keep_unfolded && self.nav_second_level();
-                self.nav_fold_by_hand = Some((auto, !state.folded));
+                self.nav_fold_by_hand = Some((self.nav_auto(ui.ctx()), !state.folded));
             }
             Some(NavPick::Team(i)) => {
                 if let Some(t) = state.teams.get(i) {
@@ -1006,6 +1050,8 @@ mod tests {
                 egui::Panel::left("nav")
                     .exact_size(NAV_WIDTH)
                     .resizable(false)
+                    // As the app draws it: no margin of its own, so the rows have their real width.
+                    .frame(egui::Frame::new().fill(palette::SIDE))
                     .show(ui, |ui| {
                         if let Some(p) = nav(ui, 14.0, s, |_| {}) {
                             *pick = Some(p);
@@ -1063,6 +1109,46 @@ mod tests {
         h.get_by_label("Sessions IA").click();
         h.run();
         assert_eq!(h.state().2, Some(NavPick::Go(Entry::Sessions)));
+    }
+
+    #[test]
+    fn a_name_shows_whole_beside_its_counter_or_ends_with_dots() {
+        // The text drawn on the inbox's row, whether it was cut, and the room left before
+        // the badge.
+        let drawn = |count: Count| {
+            let mut s = state();
+            s.rows[4].count = count;
+            let h = harness(s, 700.0);
+            let shapes: Vec<_> = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
+            let badge = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Rect(r) if r.fill == palette::ACCENT => Some(r.rect.left()),
+                    _ => None,
+                })
+                .expect("the badge is drawn");
+            shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Boîte") => {
+                        let shown: String = t.galley.rows.iter().map(|r| r.text()).collect();
+                        let end = t.pos.x + t.galley.size().x;
+                        Some((shown, t.galley.elided, badge - end))
+                    }
+                    _ => None,
+                })
+                .expect("the name is drawn")
+        };
+        for n in [1, 8, 10, 88, 99] {
+            let (shown, cut, gap) = drawn(Count::Badge(n));
+            assert_eq!(shown, "Boîte de réception", "{n}");
+            assert!(!cut, "{n}");
+            assert!(gap >= COUNT_GAP - 0.5, "{n}: {gap}");
+        }
+        // « 99+ » is wider: whole or with dots, the name never runs under it.
+        let (shown, cut, gap) = drawn(Count::Badge(250));
+        assert_eq!(cut, shown.ends_with('…'), "{shown}");
+        assert!(gap >= COUNT_GAP - 0.5, "{gap}");
     }
 
     #[test]
@@ -1174,6 +1260,20 @@ mod tests {
     }
 
     #[test]
+    fn the_column_stays_unfolded_unless_asked_or_short_of_room() {
+        // By default, on every screen: a wiki page, a session, the settings…
+        assert!(!asks_to_fold(true, false, 1440.0));
+        assert!(!asks_to_fold(true, false, UNFOLDED_FROM));
+        assert!(!asks_to_fold(false, false, 1440.0));
+        // « Repli automatique » on: only on the second level.
+        assert!(asks_to_fold(true, true, 1440.0));
+        assert!(!asks_to_fold(false, true, 1440.0));
+        // A narrow window: the page keeps its room.
+        assert!(asks_to_fold(true, false, UNFOLDED_FROM - 1.0));
+        assert!(!asks_to_fold(false, false, 640.0));
+    }
+
+    #[test]
     fn the_screen_folds_the_column_and_the_hand_wins_on_its_level_only() {
         assert!(!folded_by(false, None));
         assert!(folded_by(true, None));
@@ -1207,7 +1307,9 @@ mod tests {
         assert_eq!(h.state().2, Some(NavPick::Fold));
         // Unfolded, the button leaves the name its room.
         let btn = h.get_by_label("Replier la colonne").rect();
-        assert!(btn.right() <= NAV_WIDTH - PAD as f32 + 0.5);
+        // Counted from the column's own edge: the harness leaves a margin around it.
+        let edge = h.get_by_label(SEARCH).rect().left() - PAD as f32;
+        assert!(btn.right() - edge <= NAV_WIDTH - PAD as f32 + 0.5);
     }
 
     #[test]

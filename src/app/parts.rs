@@ -500,14 +500,16 @@ pub(super) fn ball(ctx: &egui::Context, page: egui::Rect, b: &Ball) -> Option<eg
 }
 
 /// The building blocks of the new interface (`Settings::new_ui`): a card, a state's dot, a
-/// counter's badge, a member's chip, a tab bar, a segmented group, a setting's row and the
-/// teams' flow.
+/// counter's badge, a member's chip, a tab bar, a segmented group, a setting's row, the
+/// teams' flow and the menu (`kit::menu`).
 /// Colours and typefaces come from `style::palette` and `style::typo`, never from the old
 /// interface's constants.
 #[allow(dead_code)] // the redesign's screens use them as they land
 pub(super) mod kit {
     use crate::app::style::{palette, typo};
     use eframe::egui::{self, Color32, InnerResponse, Response, Sense, Ui};
+
+    pub mod menu;
 
     /// A card's corners, and the room between its border and what it holds.
     pub const CARD_ROUND: f32 = 14.0;
@@ -812,10 +814,36 @@ pub(super) mod kit {
         } else {
             (palette::BUTTON, palette::TEXT, palette::BUTTON_BORDER)
         };
+        filled_button(ui, text, fill, ink, stroke)
+    }
+
+    /// `button` in colours of its own: its fill, its words and its border.
+    fn filled_button(
+        ui: &mut Ui,
+        text: &str,
+        fill: Color32,
+        ink: Color32,
+        stroke: Color32,
+    ) -> Response {
+        let words = egui::RichText::new(text)
+            .font(typo::semibold(13.0))
+            .color(ink);
+        // egui lays the words like the row around the button: at its top in a row aligned on
+        // its top. An empty atom as high as the button's inside keeps them in the middle.
+        // Its margin is egui's: the padding, less the theme's border, plus this one's.
+        let border = 1.0;
+        let theme_border = ui.visuals().widgets.inactive.bg_stroke.width;
+        let margin = ui.spacing().button_padding.y - theme_border + border;
+        let inside = BUTTON_H - 2.0 * margin;
+        let strut = egui::Atom {
+            size: Some(egui::vec2(0.0, inside)),
+            ..Default::default()
+        };
         ui.add(
-            egui::Button::new(egui::RichText::new(text).font(typo::semibold(13.0)).color(ink))
+            egui::Button::new((words, strut))
+                .gap(0.0)
                 .fill(fill)
-                .stroke(egui::Stroke::new(1.0, stroke))
+                .stroke(egui::Stroke::new(border, stroke))
                 .corner_radius(8.0)
                 .min_size(egui::vec2(0.0, BUTTON_H)),
         )
@@ -991,7 +1019,7 @@ pub(super) mod kit {
 
         /// A harness whose first frame only loads the app's fonts (the redesign's are named
         /// families, unknown to a bare egui).
-        fn harness<S: 'static>(
+        pub(super) fn harness<S: 'static>(
             state: S,
             draw: impl Fn(&mut Ui, &mut S) + 'static,
         ) -> Harness<'static, (bool, S)> {
@@ -1273,6 +1301,37 @@ pub(super) mod kit {
                     })
                     .expect(label);
                 assert_eq!(words.galley.job.sections[0].format.color, ink, "{label}");
+            }
+        }
+
+        /// The words stay in the middle of the button's height wherever it is laid: in a row
+        /// aligned on its top too, where egui would put them at the button's top.
+        #[test]
+        fn a_buttons_words_are_centred_in_any_row() {
+            let mut h = harness((), |ui, _: &mut ()| {
+                ui.horizontal(|ui| button(ui, "Milieu", true));
+                ui.horizontal_top(|ui| button(ui, "Haut", true));
+                ui.vertical(|ui| button(ui, "Colonne", true));
+                let to_the_right = egui::Layout::right_to_left(egui::Align::Min);
+                ui.with_layout(to_the_right, |ui| button(ui, "Droite", true));
+            });
+            h.run();
+            for label in ["Milieu", "Haut", "Colonne", "Droite"] {
+                let rect = h.get_by_label(label).rect();
+                assert_eq!(rect.height(), BUTTON_H, "{label}");
+                let words = h
+                    .output()
+                    .shapes
+                    .iter()
+                    .find_map(|c| match &c.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.galley.rect.translate(t.pos.to_vec2()))
+                        }
+                        _ => None,
+                    })
+                    .expect(label);
+                let off = words.center() - rect.center();
+                assert!(off.x.abs() <= 1.0 && off.y.abs() <= 1.0, "{label}: {off:?}");
             }
         }
 

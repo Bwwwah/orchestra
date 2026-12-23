@@ -15,6 +15,7 @@
 //!   run;
 //! - `hooks` in its front matter: commands run on the AI's events.
 
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -25,7 +26,7 @@ const MAX_COMMANDS: usize = 20;
 const MAX_MD_BYTES: u64 = 1024 * 1024;
 
 /// What kind of file, as far as running it goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     /// Instructions, references, images…: read, not run.
     Other,
@@ -36,7 +37,7 @@ pub enum Kind {
 }
 
 /// One file of a skill.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
     /// Inside the skill's folder, `/`-separated.
     pub path: String,
@@ -54,7 +55,8 @@ impl File {
 }
 
 /// What a skill holds and what it can run.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Contents {
     /// `SKILL.md` first, then by path.
     pub files: Vec<File>,
@@ -73,6 +75,14 @@ impl Contents {
     /// Its scripts and programs.
     pub fn runnable(&self) -> impl Iterator<Item = &File> {
         self.files.iter().filter(|f| f.runs())
+    }
+
+    /// The same without the files that don't run, to be kept with the skill's record.
+    pub fn runs(&self) -> Contents {
+        Contents {
+            files: self.runnable().cloned().collect(),
+            ..self.clone()
+        }
     }
 
     /// Nothing that runs: no script, no tool allowed, no command, no hook.

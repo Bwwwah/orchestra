@@ -1,7 +1,7 @@
 //! « Aperçu » (`View::Browser`, new interface): the app of a project, in a web view inside
-//! Orchestra. Opened from the project's page or from a session followed live, with the
-//! navigation column folded: the address, the state of its server, the page as a computer, a
-//! tablet or a phone shows it. What it may open is decided in src/browser.rs.
+//! Orchestra. Opened from the project's page or from a session followed live: the address, the
+//! state of its server, the page as a computer, a tablet or a phone shows it. What it may open
+//! is decided in src/browser.rs.
 //!
 //! The web view is the system's own (`wry`: WebKit, WebView2), a native view laid over the
 //! window: egui can't draw above it, so it is hidden as soon as a menu or a window needs its

@@ -9,10 +9,11 @@ pub(super) fn offers_code_review(pr: &Project) -> bool {
     !pr.read_only && pr.has_module(Module::Git) && crate::verify::detected_tests(&pr.folder)
 }
 
-/// « Relecture du code », under `anchor` (the head's « … » button), opened with `open`:
-/// says what the review is and what the code measures, without AI.
+/// « Relecture du code », the popup `id` under `anchor` (the project's « … » button), opened
+/// with `open`: says what the review is and what the code measures, without AI.
 pub(super) fn code_review_popup(
     anchor: &egui::Response,
+    id: egui::Id,
     open: bool,
     t: &Tone,
     folder: &str,
@@ -20,7 +21,7 @@ pub(super) fn code_review_popup(
 ) {
     // A click inside, such as on the scroll bar, must not close it.
     let popup = egui::Popup::from_response(anchor)
-        .id(anchor.id.with("code-review"))
+        .id(id)
         .kind(egui::PopupKind::Menu)
         .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);

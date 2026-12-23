@@ -17,6 +17,7 @@ use std::time::Duration;
 mod board;
 mod calibrate;
 mod inbox;
+mod launch_section;
 mod overview;
 mod sessions;
 #[cfg(test)]
@@ -26,6 +27,7 @@ use inbox::*;
 use overview::*;
 use sessions::*;
 pub(super) use board::Writable;
+pub(super) use launch_section::{AccountPick, forget_auto_warning};
 pub(super) use inbox::{
     answer_draft, orch_questions, question_list, questions_count, show_message,
     take_removed_question, waiting_list,

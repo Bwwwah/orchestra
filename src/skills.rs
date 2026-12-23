@@ -21,10 +21,12 @@
 pub mod autonomous;
 pub mod catalog;
 pub mod category;
+pub mod cleanup;
 pub mod github;
 pub mod lesson;
 pub mod link;
 pub mod local;
+pub mod monthly;
 pub mod overlap;
 pub mod packs;
 pub mod preview;

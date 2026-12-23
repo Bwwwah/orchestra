@@ -141,6 +141,10 @@ pub mod palette {
     /// A button that isn't the main action, and its border.
     pub const BUTTON: Color32 = Color32::from_rgb(0x1E, 0x1F, 0x24);
     pub const BUTTON_BORDER: Color32 = Color32::from_rgb(0x2E, 0x2F, 0x36);
+    /// A menu's panel, its border and separators, and its row under the pointer.
+    pub const MENU: Color32 = Color32::from_rgb(0x1C, 0x1D, 0x22);
+    pub const MENU_BORDER: Color32 = Color32::from_rgb(0x34, 0x35, 0x3D);
+    pub const MENU_HOVER: Color32 = Color32::from_rgb(0x2A, 0x2B, 0x32);
 
     /// Titles and body text.
     pub const TEXT: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xEF);
@@ -170,6 +174,11 @@ pub mod palette {
     pub const DONE: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
     pub const BLOCKED: Color32 = Color32::from_rgb(0xF5, 0xA5, 0x24);
     pub const SENT_BACK: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+    /// An action that deletes or stops something.
+    pub const DANGER: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+    /// Behind an orange icon, and behind a message saying something is done.
+    pub const BLOCKED_FILL: Color32 = Color32::from_rgb(0x33, 0x27, 0x0F);
+    pub const DONE_FILL: Color32 = Color32::from_rgb(0x14, 0x20, 0x1A);
     /// Gone to an AI, which hasn't dealt with it yet.
     pub const SENT: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
 
@@ -405,6 +414,10 @@ mod palette_tests {
             (RAISED, "#2A2B31"),
             (BUTTON, "#1E1F24"),
             (BUTTON_BORDER, "#2E2F36"),
+            (MENU, "#1C1D22"),
+            (MENU_BORDER, "#34353D"),
+            (MENU_HOVER, "#2A2B32"),
+            (DANGER, "#F87171"),
             (ON_ACCENT, "#0F1012"),
             (TEXT, "#ECECEF"),
             (TEXT_SECOND, "#A1A1AA"),
