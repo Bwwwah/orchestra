@@ -43,13 +43,13 @@ pub(super) fn set_mode(ctx: &egui::Context, page_id: &str, mode: Mode) {
 
 /// The steps of one team, or of none.
 #[derive(Debug)]
-struct Group<'a> {
+pub(super) struct Group<'a> {
     /// The team's id; None: « Sans équipe ».
     id: Option<String>,
-    name: String,
-    color: egui::Color32,
+    pub name: String,
+    pub color: egui::Color32,
     /// Open first, then finished, each in the project's order.
-    steps: Vec<&'a Step>,
+    pub steps: Vec<&'a Step>,
 }
 
 impl Group<'_> {
@@ -63,7 +63,7 @@ impl Group<'_> {
 
 /// The cards: one per team that has steps, in the teams' order, then « Sans équipe » for
 /// the steps of no team (or of a team gone). `team_of` gives a step's team id.
-fn groups<'a>(
+pub(super) fn groups<'a>(
     steps: &'a [Step],
     teams: &[NavTeam],
     team_of: impl Fn(&Step) -> Option<&str>,
@@ -192,7 +192,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
 
 /// The cards the tab can show: the space's `teams` (the four of a new space while it has
 /// none), then « Fusion » for the steps through every team of their route.
-fn cards(teams: &[crate::model::Team]) -> Vec<NavTeam> {
+pub(super) fn cards(teams: &[crate::model::Team]) -> Vec<NavTeam> {
     let mut out: Vec<NavTeam> = if teams.is_empty() {
         default_teams()
     } else {

@@ -517,12 +517,13 @@ fn number_bubble(
 }
 
 /// Draw the page's comments beside its blocks, once those are drawn. `column`: the left and
-/// right edges of the text column.
+/// right edges of the text column, `gutter` included.
 pub(super) fn show(
     ui: &mut egui::Ui,
     page: &mut Page,
     who: &Who,
     column: egui::Rangef,
+    gutter: f32,
     shown: Shown,
     t: &Tone,
 ) {
@@ -577,7 +578,7 @@ pub(super) fn show(
             .find(|b| b.id == spot.block)
             .map_or(0.0, |b| b.indent as f32 * 26.0);
         let wash = egui::Rect::from_x_y_ranges(
-            column.min + super::BLOCK_GUTTER + indent - 4.0..=column.max,
+            column.min + gutter + indent - 4.0..=column.max,
             spot.row.y_range(),
         );
         let a = palette::ACCENT;
@@ -748,9 +749,10 @@ mod tests {
                             &mut new_col,
                             &mut actions,
                             &[],
+                            44.0,
                         );
                         let column = ui.max_rect().x_range();
-                        show(ui, &mut s.page, &s.who, column, Shown::Numbered, &t);
+                        show(ui, &mut s.page, &s.who, column, 44.0, Shown::Numbered, &t);
                     });
                 });
             },

@@ -367,19 +367,19 @@ impl NotesApp {
             .collect();
         let t = tone(ui.visuals().dark_mode);
         let mut asked = None;
+        let whole = ui.available_width();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt(("version", id, at))
             .show(ui, |ui| {
-                let avail = ui.available_width();
-                let width = page_column_width(avail, full, BLOCK_GUTTER);
-                let margin = ((avail - width - BLOCK_GUTTER) / 2.0).max(10.0);
+                let avail = if project { whole } else { ui.available_width() };
+                let PageColumn { margin, gutter, width } = PageColumn::of(avail, full, project);
                 ui.horizontal_top(|ui| {
                     ui.add_space(margin);
                     ui.vertical(|ui| {
                         ui.set_width(width);
                         let indented = egui::Frame::new().inner_margin(egui::Margin {
-                            left: BLOCK_GUTTER as i8,
+                            left: gutter as i8,
                             right: 0,
                             top: 0,
                             bottom: 0,
@@ -417,6 +417,7 @@ impl NotesApp {
                             &mut vec![],
                             // Live blocks show today's project: not part of a version.
                             &LiveKind::ALL,
+                            gutter,
                         );
                         ui.add_space(80.0);
                     });

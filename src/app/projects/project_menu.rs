@@ -265,9 +265,6 @@ fn page_rows(m: &mut Menu, page: &mut Page, updated: u64, x: &Around, ask: &mut 
         *ask = Some(Ask::Reformatted(crate::store::reformat_page(page)));
     }
     m.separator();
-    let full = Item::new(crate::tr!("Pleine largeur", "Full width"));
-    m.check(full, &mut page.full_width);
-    m.separator();
     let words: usize = page.blocks.iter().map(|b| b.text.split_whitespace().count()).sum();
     m.note(&crate::trf!("{words} mots · modifiée {}", "{words} words · edited {}", relative_time(updated)));
 }
@@ -457,7 +454,7 @@ mod tests {
         for (sub, rows) in [
             ("Skills du projet", &["Gérer les skills…"][..]),
             ("Visibilité : Partagé", &["Privé", "Partagé", "Lecture seule", "Garder une copie locale"]),
-            ("Page du projet", &["Historique", "Exporter en Markdown", "Dupliquer", "Déplacer vers", "Remettre le texte en forme", "Pleine largeur"]),
+            ("Page du projet", &["Historique", "Exporter en Markdown", "Dupliquer", "Déplacer vers", "Remettre le texte en forme"]),
         ] {
             click(&mut h, sub);
             for row in rows {

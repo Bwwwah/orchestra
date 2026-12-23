@@ -208,6 +208,25 @@ impl Versions {
         self.state(folder, ctx)?.ok()?.last_tag
     }
 
+    /// The folder's `n` last commits, newest first; none until its repository is read, or for
+    /// a folder that isn't one.
+    pub(super) fn last_commits(
+        &mut self,
+        folder: &str,
+        n: usize,
+        ctx: &egui::Context,
+    ) -> Vec<crate::git::Commit> {
+        let folder = folder.trim();
+        if folder.is_empty() {
+            return vec![];
+        }
+        let Some(Ok(mut s)) = self.state(folder, ctx) else {
+            return vec![];
+        };
+        s.commits.truncate(n);
+        s.commits
+    }
+
     fn stale(&self, folder: &str) -> bool {
         self.repos.get(folder).is_some_and(|e| e.stale)
     }

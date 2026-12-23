@@ -867,19 +867,9 @@ impl NotesApp {
         } else {
             0
         };
-        let projects = self
-            .ws
-            .pages
-            .iter()
-            .filter(|p| !p.trashed && p.project.is_some())
-            .count();
         let rows = Entry::ALL
             .into_iter()
             .map(|e| match e {
-                Entry::Projects => Row {
-                    count: Count::plain(projects),
-                    off: None,
-                },
                 Entry::Tasks => Row {
                     count: Count::plain(tasks),
                     off: None,
@@ -896,7 +886,7 @@ impl NotesApp {
                     count: Count::plain(super::debate_ui::open_count(&self.ws)),
                     off: None,
                 },
-                Entry::Dashboard | Entry::Wiki | Entry::Skills => Row::default(),
+                Entry::Dashboard | Entry::Projects | Entry::Wiki | Entry::Skills => Row::default(),
             })
             .collect();
         // The dashboard filtered on a team lights the team's row, not « Tableau de bord ».
@@ -1023,7 +1013,7 @@ mod tests {
 
     fn state() -> NavState {
         let mut rows = vec![Row::default(); Entry::ALL.len()];
-        rows[1].count = Count::Plain(3);
+        rows[2].count = Count::Plain(3);
         rows[4].count = Count::Badge(2);
         rows[5].off = Some("Les débats arrivent bientôt.");
         NavState {
@@ -1085,8 +1075,8 @@ mod tests {
         let mut last = 0.0;
         for (e, said) in [
             (Entry::Dashboard, "Tableau de bord"),
-            (Entry::Projects, "Projets, 3"),
-            (Entry::Tasks, "Mes tâches"),
+            (Entry::Projects, "Projets"),
+            (Entry::Tasks, "Mes tâches, 3"),
             (Entry::Sessions, "Sessions IA"),
             (Entry::Inbox, "Boîte de réception, 2 non lus"),
             (Entry::Debates, "Débats"),
@@ -1224,8 +1214,8 @@ mod tests {
         // Every entry is still there, by name, on one icon each.
         for said in [
             "Tableau de bord",
-            "Projets, 3",
-            "Mes tâches",
+            "Projets",
+            "Mes tâches, 3",
             "Sessions IA",
             "Boîte de réception, 2 non lus",
             "Débats",
