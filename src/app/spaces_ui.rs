@@ -533,6 +533,7 @@ impl NotesApp {
         self.chat_sent.clear();
         self.new_project = None;
         self.launch_settings = None;
+        self.project_settings = Default::default();
         self.sync_dialog = None;
         self.panel_sessions = None;
         self.ai_session = None;

@@ -11,8 +11,6 @@ use crate::app::skills_ui::ProjectSkills;
 #[derive(Default)]
 struct Around {
     teams: Vec<crate::model::Team>,
-    /// The AIs with several accounts, but those the space provides.
-    accounts: Vec<crate::accounts::Choice>,
     /// None: not read yet (asked with `Ask::ReadSkills`).
     skills: Option<ProjectSkills>,
     /// The pages it can be moved under (id, title).
@@ -21,8 +19,6 @@ struct Around {
     peers: Vec<(String, bool)>,
     /// An AI is filling the project in.
     filling: bool,
-    /// An autonomous session runs on it.
-    running: bool,
     /// The service whose model fills projects in, if one is chosen in the settings.
     fill_via: Option<&'static str>,
 }
@@ -43,10 +39,8 @@ enum Ask {
     Duplicate,
     /// The AIs' text was put back in shape: how many blocks.
     Reformatted(usize),
-    LaunchSettings,
-    Folder,
-    /// The account of an AI for this project; None: the default again.
-    Account(crate::auto::Agent, Option<String>),
+    /// « Réglages du projet », in their panel (`settings_panel`).
+    Settings,
     Trash,
 }
 
@@ -64,11 +58,10 @@ fn rows(m: &mut Menu, page: &mut Page, x: &Around) -> Option<Ask> {
         |m| page_rows(m, page, updated, x, &mut ask),
     );
     m.separator();
-    let pr = page.project.as_mut()?;
-    m.sub(
-        Item::new(crate::tr!("Réglages du projet", "Project settings")).icon(Icon::Gear),
-        |m| settings_rows(m, pr, x, &mut ask),
-    );
+    let settings = Item::new(crate::tr!("Réglages du projet", "Project settings")).icon(Icon::Gear);
+    if m.item(settings) {
+        ask = Some(Ask::Settings);
+    }
     if m.confirm(
         Item::new(crate::tr!("Mettre à la corbeille", "Move to trash"))
             .icon(Icon::Trash)
@@ -82,7 +75,7 @@ fn rows(m: &mut Menu, page: &mut Page, x: &Around) -> Option<Ask> {
         ask = Some(Ask::Trash);
     }
     m.separator();
-    standing(m, pr, x);
+    standing(m, page.project.as_ref()?, x);
     ask
 }
 
@@ -279,92 +272,6 @@ fn page_rows(m: &mut Menu, page: &mut Page, updated: u64, x: &Around, ask: &mut 
     m.note(&crate::trf!("{words} mots · modifiée {}", "{words} words · edited {}", relative_time(updated)));
 }
 
-/// « Réglages du projet »: how its sessions start, its folder, its type, its modules and the
-/// accounts its AIs work on.
-fn settings_rows(m: &mut Menu, pr: &mut Project, x: &Around, ask: &mut Option<Ask>) {
-    if !x.running && !pr.read_only && pr.has_module(Module::Autonomous) {
-        let help = crate::tr!("L'IA, le modèle, le plafond, une consigne, le mode sans fin : gardés pour les prochaines sessions de ce projet.", "The AI, the model, the ceiling, a mission, endless mode: kept for this project's next sessions.");
-        if m.item(Item::new(crate::tr!("Réglages de lancement…", "Launch settings…")).help(help)) {
-            *ask = Some(Ask::LaunchSettings);
-        }
-    }
-    let editable = !pr.read_only;
-    let folder = pr.folder.trim().to_string();
-    let (name, path) = if folder.is_empty() {
-        (crate::tr!("aucun", "none").to_string(), String::new())
-    } else {
-        (short_folder(&folder), tilde(&folder))
-    };
-    let row = Item::new(crate::tr!("Dossier…", "Folder…")).value(&name).help(&path);
-    if m.item(row.enabled(editable)) {
-        *ask = Some(Ask::Folder);
-    }
-    // Code or not: detected from the folder, or forced here (the detection can be wrong).
-    let detected = crate::project::detected_code(&pr.folder);
-    let said = |code: bool| if code { crate::tr!("Code", "Code") } else { crate::tr!("Sans code", "No code") };
-    let auto = crate::trf!("{} (auto)", "{} (auto)", said(detected));
-    let now = pr.code.map_or(auto.as_str(), said);
-    let help = crate::tr!(
-        "Projet de code ou non : décide des modules code (Versions, veille, terminal) et de ce que l'IA regarde et répond. Détecté d'après le dossier (un dépôt Git compte comme du code) ; choisissez ici si la détection se trompe.",
-        "Code project or not: decides the code modules (Versions, watch, terminal) and what the AI looks at and answers. Detected from the folder (a git repository counts as code); choose here if the detection is wrong."
-    );
-    let row = Item::new(crate::tr!("Type", "Type")).value(now).help(help);
-    m.sub(row.enabled(editable), |m| {
-        let auto = crate::trf!(
-            "Automatique (détecté : {})",
-            "Automatic (detected: {})",
-            if detected { crate::tr!("code", "code") } else { crate::tr!("sans code", "no code") }
-        );
-        for (choice, text) in [
-            (None, auto.as_str()),
-            (Some(true), crate::tr!("Projet de code", "Code project")),
-            (Some(false), crate::tr!("Projet sans code", "Project without code")),
-        ] {
-            if m.choice(Item::new(text), pr.code == choice) {
-                pr.code = choice;
-            }
-        }
-    });
-    let row = Item::new(crate::tr!("Modules", "Modules")).enabled(editable);
-    m.sub(row, |m| module_rows(m, pr));
-    if let Some((agent, id)) = crate::app::accounts_ui::project_rows(m, &x.accounts) {
-        *ask = Some(Ask::Account(agent, id));
-    }
-}
-
-/// A box per module, and the way back to the defaults once a choice was made.
-fn module_rows(m: &mut Menu, pr: &mut Project) {
-    // Read once per frame: for a code module without a choice, the folder is looked at.
-    let git = pr.has_module(Module::Git);
-    for module in Module::ALL {
-        let (name, what) = settings_menu::module_texts(module);
-        // The Versions tab only comes with Git (`project_tabs`): off without it.
-        let needs_git = module == Module::Versions && !git;
-        let mut on = !needs_git && pr.has_module(module);
-        let what = if needs_git {
-            crate::tr!("Demande le module Git.", "Needs the Git module.")
-        } else {
-            what
-        };
-        if m.check(Item::new(name).help(what).enabled(!needs_git), &mut on) {
-            pr.set_module(module, Some(on));
-        }
-    }
-    // Only our own modules: the choice for one of a newer version is kept.
-    if Module::ALL.iter().any(|x| pr.module_choices.contains_key(x.key())) {
-        m.separator();
-        let help = crate::tr!(
-            "Git, Terminal et Versions suivent le type du projet, Apps Craft est activé hors projet de code ; les autres sont activés.",
-            "Git, Terminal and Versions follow the project's type, Crafting Apps is on outside code projects; the others are on."
-        );
-        if m.item(Item::new(crate::tr!("Revenir à l'automatique", "Back to automatic")).help(help)) {
-            for module in Module::ALL {
-                pr.set_module(module, None);
-            }
-        }
-    }
-}
-
 /// Where the project stands, in small: its steps, its last activity, its tokens, and whose
 /// AI works on it elsewhere.
 fn standing(m: &mut Menu, pr: &Project, x: &Around) {
@@ -389,19 +296,13 @@ impl NotesApp {
         let ctx = more.ctx.clone();
         let popup = egui::Popup::menu(more).id(egui::Id::unique(("project-menu", id)));
         let ask = menu::show_in(popup, |m| {
-            // Not for an AI the space provides: it runs on the space's account.
-            let space = crate::space::current();
-            let mut accounts = crate::accounts::choices(Some(id));
-            accounts.retain(|c| space.space_ai(c.agent.ai().key()).is_none());
             let x = Around {
                 teams: self.ws.teams.clone(),
-                accounts,
                 skills: self.project_skills_seen(id),
                 move_to: self.move_choices(id),
                 live: self.agents.by_project.get(id).cloned().unwrap_or_default(),
                 peers: self.peers_in_project(id),
                 filling: self.ai.filling(id),
-                running: self.orch.runs.iter().any(|r| r.project == id),
                 fill_via: self.ai.fill_via,
             };
             rows(m, self.ws.page_mut(id)?, &x)
@@ -445,15 +346,7 @@ impl NotesApp {
             Some(Ask::Reformatted(n)) => {
                 self.ack(crate::trf!("{n} bloc{s} remis en forme.", "{n} block{s} reformatted.", s = crate::i18n::plural(n)));
             }
-            Some(Ask::LaunchSettings) => actions.push(Action::LaunchSettings(own())),
-            Some(Ask::Folder) => {
-                // Its field shows under the page's head.
-                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("edit-folder", id)), true));
-                if !on_page {
-                    actions.push(Action::Open(own()));
-                }
-            }
-            Some(Ask::Account(agent, account)) => self.choose_account(agent, Some(id), account.as_deref()),
+            Some(Ask::Settings) => self.open_project_settings(own()),
             Some(Ask::Trash) => actions.push(Action::Trash(own())),
         }
         let review_id = egui::Id::unique(("project-code-review", id));
@@ -557,22 +450,14 @@ mod tests {
     /// Every action of the two old menus is still there, one page further.
     #[test]
     fn no_action_of_the_old_menus_is_lost() {
-        let account = crate::accounts::Choice {
-            agent: crate::auto::Agent::Codex,
-            accounts: vec![],
-            default: crate::accounts::USUAL.into(),
-            project: None,
-        };
         let mut h = opened(|s| {
             s.page.project.as_mut().unwrap().shared = true;
-            s.x.accounts = vec![account];
             s.x.move_to = vec![("p2".into(), "Archives".into())];
         });
         for (sub, rows) in [
             ("Skills du projet", &["Gérer les skills…"][..]),
             ("Visibilité : Partagé", &["Privé", "Partagé", "Lecture seule", "Garder une copie locale"]),
             ("Page du projet", &["Historique", "Exporter en Markdown", "Dupliquer", "Déplacer vers", "Remettre le texte en forme", "Pleine largeur"]),
-            ("Réglages du projet", &["Réglages de lancement…", "Dossier… : aucun", "Type : Code", "Modules", "Compte Codex : Par défaut (habituel)"]),
         ] {
             click(&mut h, sub);
             for row in rows {
@@ -622,20 +507,13 @@ mod tests {
         assert_eq!(crate::teams::route(project(&h), &h.state().x.teams), left, "the last one stays");
     }
 
-    /// Several modules in a row, then back to the defaults.
+    /// They have their own panel (`settings_panel`): the menu closes.
     #[test]
-    fn the_settings_turn_modules_on_and_off() {
+    fn the_settings_open_their_panel() {
         let mut h = opened(|_| {});
         click(&mut h, "Réglages du projet");
-        click(&mut h, "Modules");
-        assert!(!seen(&h, "Revenir à l'automatique"));
-        click(&mut h, "Terminal");
-        click(&mut h, "Git");
-        assert!(!project(&h).has_module(Module::Terminal) && !project(&h).has_module(Module::Git));
-        click(&mut h, "Versions");
-        assert!(project(&h).has_module(Module::Versions), "greyed out without Git");
-        click(&mut h, "Revenir à l'automatique");
-        assert!(project(&h).module_choices.is_empty());
+        assert_eq!(h.state().asked, [Ask::Settings]);
+        assert!(!seen(&h, "Réglages du projet"));
     }
 
     #[test]

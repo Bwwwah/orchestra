@@ -538,29 +538,38 @@ pub(super) fn project_menu(ui: &mut egui::Ui, choices: &[Choice]) -> Option<(Age
     picked
 }
 
-/// The same lines in the new interface's menu of a project (`kit::menu`).
+/// The same lines in the new interface's settings of a project, a row with a menu for each.
 pub(super) fn project_rows(
-    m: &mut super::parts::kit::menu::Menu,
+    ui: &mut egui::Ui,
     choices: &[Choice],
+    t: &Tone,
+    l: &Look,
 ) -> Option<(Agent, Option<String>)> {
-    use super::parts::kit::menu::Item;
     let mut picked = None;
     for c in choices {
         let by_default = crate::trf!("Par défaut ({})", "Default ({})", c.name(&c.default));
-        let now = c.project.as_ref().map_or(by_default.as_str(), |id| c.name(id));
+        let own = ids(c);
+        let names: Vec<&str> = std::iter::once(by_default.as_str())
+            .chain(own.iter().map(|id| c.name(id)))
+            .collect();
+        let at = match c.project.as_deref() {
+            None => 0,
+            // An account since removed is none of them: the row then shows no name.
+            Some(p) => own.iter().position(|id| *id == p).map_or(usize::MAX, |i| i + 1),
+        };
         let label = crate::trf!("Compte {}", "{} account", c.agent.label());
-        let row = Item::new(&label).value(now).help(crate::tr!(
-            "Le compte des prochaines sessions, questions et ouvertures de cette IA dans ce projet, sur cet ordinateur. Une conversation déjà commencée reste sur le sien.",
-            "The account of this AI's next sessions, questions and terminals in this project, on this computer. A conversation already started stays on its own."
-        ));
-        m.sub(row, |m| {
-            let own = ids(c).into_iter().map(|id| (Some(id), c.name(id)));
-            for (id, name) in std::iter::once((None, by_default.as_str())).chain(own) {
-                if m.choice(Item::new(name), c.project.as_deref() == id) {
-                    picked = Some((c.agent, id.map(String::from)));
-                }
-            }
+        let help = crate::tr!(
+            "Pour les prochaines sessions de cette IA dans ce projet, sur cet ordinateur.",
+            "For this AI's next sessions in this project, on this computer."
+        );
+        let now = super::parts::kit::setting_row(ui, &label, Some(help), |ui| {
+            let id = format!("project-account-{}", c.agent.ai().key());
+            super::settings::named(ui, &label, |ui| dropdown(ui, &id, &names, at, t, l))
         });
+        if let Some(i) = now.filter(|i| *i != at) {
+            let id = i.checked_sub(1).map(|i| own[i].to_string());
+            picked = Some((c.agent, id));
+        }
     }
     picked
 }

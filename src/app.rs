@@ -215,6 +215,8 @@ pub struct NotesApp {
     new_project: Option<projects::NewProject>,
     /// The project whose « Réglages de lancement » window is open.
     launch_settings: Option<String>,
+    /// « Réglages du projet », the new interface's panel (see projects/settings_panel.rs).
+    project_settings: projects::SettingsPanel,
     /// The page whose « Versions » window is open, with its versions (history.rs).
     page_versions: Option<page_versions::Open>,
     /// Text of the "add a step" field on a project page.
@@ -412,6 +414,7 @@ impl NotesApp {
             closed_tabs: vec![],
             new_project: None,
             launch_settings: None,
+            project_settings: Default::default(),
             page_versions: None,
             new_step: String::new(),
             watcher: None,
@@ -1351,6 +1354,10 @@ impl NotesApp {
                 Action::Preview(id, session) => {
                     self.leave_settings();
                     self.open_browser(id, session);
+                }
+                // The new interface has them in the project's settings.
+                Action::LaunchSettings(id) if self.ws.settings.new_ui => {
+                    self.open_project_settings(id);
                 }
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
                 Action::ReadSkills(id) => {
@@ -2520,6 +2527,7 @@ impl eframe::App for NotesApp {
         self.side_panel(ui, page_fill);
         if self.ws.settings.new_ui {
             self.team_talk_panel(ui, &mut actions);
+            self.project_settings_panel(ui);
         }
         let pad = egui::Frame::new().inner_margin(egui::Margin::symmetric(32, 16));
         let _p = Section::start("page entière");

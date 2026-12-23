@@ -1186,6 +1186,80 @@ impl NotesApp {
         running_ceiling_of(&runs, &meter_of(agent, account))
     }
 
+    /// What the launch settings of the project `id` are drawn from, its draft made if it had
+    /// none. None: not a project.
+    pub(super) fn launch_seen(&mut self, id: &str) -> Option<LaunchSeen> {
+        let pr = self.ws.page(id)?.project.as_ref()?;
+        let limits = self.ws.settings.orch.clone();
+        // Only a project with the Craft module gets them: no warning elsewhere.
+        let craft_open = if pr.has_module(crate::project::Module::Craft) {
+            crate::catalog::craft_unconfined_on(&self.ws.settings.craft_on)
+        } else {
+            Vec::new()
+        };
+        let code = pr.is_code();
+        let to_main = code.then(|| (id.to_string(), pr.commit_to_main)).into_iter().collect();
+        let d = self
+            .orch
+            .drafts
+            .entry(id.to_string())
+            .or_insert_with(|| Draft::new(Some(pr), limits.allow_commits));
+        let before = d.prefs();
+        let space = crate::space::current();
+        let connected = self
+            .ais
+            .plugged()
+            .into_iter()
+            .filter(|a| space.may_run(a.key()))
+            .filter_map(Agent::from_ai)
+            .collect();
+        let stands = Agent::ALL
+            .into_iter()
+            .map(|a| {
+                let five = self.known_figures(a, id).five;
+                (a, (five, self.running_ceiling_beside(a, id)))
+            })
+            .collect();
+        Some(LaunchSeen {
+            code,
+            busy: self.orch.runs.iter().any(|r| r.project == id),
+            connected,
+            craft_open,
+            stands,
+            limits,
+            to_main,
+            before,
+        })
+    }
+
+    /// Keeps in the project `id` what changed in its launch settings since `seen`.
+    pub(super) fn keep_launch(&mut self, id: &str, seen: &LaunchSeen) {
+        let Some(d) = self.orch.drafts.get(id) else { return };
+        let Some(p) = self.ws.page_mut(id).and_then(|p| p.project.as_mut()) else {
+            return;
+        };
+        let mut changed = false;
+        // Only shown, a project never set keeps following Orchestra's own settings.
+        let prefs = d.prefs();
+        if prefs != seen.before {
+            p.launch = Some(prefs);
+            changed = true;
+        }
+        if d.touched && d.ceiling != p.session_ceiling {
+            p.session_ceiling = d.ceiling;
+            changed = true;
+        }
+        if let Some(m) = seen.to_main.get(id)
+            && *m != p.commit_to_main
+        {
+            p.commit_to_main = *m;
+            changed = true;
+        }
+        if changed {
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+    }
+
     /// « Réglages de lancement » of one project, in a window: the AI, its model and economy,
     /// commits and « sur main » (code projects), the ceiling, a mission, endless mode. Opened
     /// from the project's page; kept in the project. Opened by « Lancer une IA » for an
@@ -1194,68 +1268,21 @@ impl NotesApp {
         let Some(id) = self.launch_settings.clone() else {
             return;
         };
-        let Some((title, code, on_main_before, pr_launch, pr_ceiling)) =
-            self.ws.page(&id).and_then(|p| {
-                let pr = p.project.as_ref()?;
-                Some((
-                    p.display_title(),
-                    pr.is_code(),
-                    pr.commit_to_main,
-                    pr.launch.clone(),
-                    pr.session_ceiling,
-                ))
-            })
-        else {
+        let title = self.ws.page(&id).map(|p| p.display_title());
+        let (Some(title), Some(mut seen)) = (title, self.launch_seen(&id)) else {
             self.launch_settings = None;
             return;
         };
         let dark = ctx.global_style().visuals.dark_mode;
         let t = tone(dark);
         let lk = super::settings::look(dark);
-        let busy = self.orch.runs.iter().any(|r| r.project == id);
+        let (code, busy) = (seen.code, seen.busy);
         // A start waiting for the person's yes.
         let asking = !busy && self.orch.confirm_main.as_deref() == Some(id.as_str());
         let mut start = false;
-        let space = crate::space::current();
-        let connected: Vec<Agent> = self
-            .ais
-            .plugged()
-            .into_iter()
-            .filter(|a| space.may_run(a.key()))
-            .filter_map(Agent::from_ai)
-            .collect();
-        let limits = self.ws.settings.orch.clone();
-        let default_share = self.ws.settings.orch.default_limit;
-        let dc = self.ws.settings.orch.allow_commits;
-        // Only a project with the Craft module gets them: no warning elsewhere.
-        let craft_open = if self
-            .ws
-            .page(&id)
-            .and_then(|p| p.project.as_ref())
-            .is_some_and(|p| p.has_module(crate::project::Module::Craft))
-        {
-            crate::catalog::craft_unconfined_on(&self.ws.settings.craft_on)
-        } else {
-            Vec::new()
-        };
-        if !self.orch.drafts.contains_key(&id) {
-            let d = Draft::new(self.ws.page(&id).and_then(|p| p.project.as_ref()), dc);
-            self.orch.drafts.insert(id.clone(), d);
-        }
-        // Where the subscription of each AI stands here, and the ceiling of the sessions
-        // already running on it (the AI can be changed in the window).
-        let stands: HashMap<Agent, (Option<f32>, Option<f32>)> = Agent::ALL
-            .into_iter()
-            .map(|a| {
-                let five = self.known_figures(a, &id).five;
-                (a, (five, self.running_ceiling_beside(a, &id)))
-            })
-            .collect();
+        let default_share = seen.limits.default_limit;
+        let dc = seen.limits.allow_commits;
         let d = self.orch.drafts.get_mut(&id).unwrap();
-        let mut to_main: HashMap<String, bool> = HashMap::new();
-        if code {
-            to_main.insert(id.clone(), on_main_before);
-        }
         let mut close = false;
         let resp = super::style::modal("launch-settings", &lk)
             .show(ctx, |ui| {
@@ -1273,7 +1300,7 @@ impl NotesApp {
                 ui.add_space(4.0);
                 // « Automatique » first; every choice behind « Avancé », open from the start
                 // only when the project's settings aren't Orchestra's own.
-                let main_now = to_main.get(&id).copied().unwrap_or(false);
+                let main_now = seen.on_main(&id);
                 let automatic = is_automatic(d, dc, code, main_now);
                 let open_id = advanced_id(&id);
                 let mut open = ui.data_mut(|s| *s.get_temp_mut_or_insert_with(open_id, || !automatic));
@@ -1295,7 +1322,7 @@ impl NotesApp {
                             .add_enabled(!busy, egui::Link::new(crate::tr!("Revenir en automatique", "Back to automatic")))
                             .clicked()
                         {
-                            reset_to_automatic(d, dc, to_main.get_mut(&id));
+                            reset_to_automatic(d, dc, seen.to_main.get_mut(&id));
                             ui.data_mut(|s| s.remove::<bool>(auto_warn_id(&id)));
                         }
                     }
@@ -1325,44 +1352,16 @@ impl NotesApp {
                 if open {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        launch_options(ui, &id, d, busy, &connected, &mut to_main, &lk, &t);
+                        launch_options(ui, &id, d, busy, &seen.connected, &mut seen.to_main, &lk, &t);
                     });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         mode_pick(ui, &id, d, busy, &t);
                     });
-                    auto_warning(ui, &id, d, &craft_open);
-                    // The ceiling, on the subscription of the AI chosen.
-                    let (five, running_at) = stands.get(&d.agent).copied().unwrap_or_default();
-                    let global = limits.five_limit(d.agent);
-                    let running_at = running_at.map(|r| r.min(global));
+                    auto_warning(ui, &id, d, &seen.craft_open);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(crate::tr!("Arrêt à", "Stops at")).size(12.5).color(t.secondary));
-                        let floor = ceiling_floor(five, global);
-                        let mut shown = ceiling_choice(draft_ceiling(d, running_at), five, default_share, global);
-                        let dv = ui.add_enabled(
-                            !busy,
-                            egui::DragValue::new(&mut shown)
-                                .range(floor..=global.max(floor))
-                                .speed(0.5)
-                                .suffix(" %"),
-                        );
-                        if dv.changed() {
-                            d.ceiling = Some(ceiling_kept(shown, global));
-                            d.touched = true;
-                        }
-                        // The ceiling chosen stays as it is: it is only shown raised above the
-                        // window's figure (and again at the start).
-                        let mut now = five
-                            .map(|f| crate::trf!("La fenêtre est à {f:.0} % : ", "The window is at {f:.0} %: "))
-                            .unwrap_or_default();
-                        if !busy {
-                            now = parallel_note(running_at, shown, d.touched) + &now;
-                        }
-                        dv.on_hover_text(crate::trf!(
-                            "Plafond de la prochaine session de ce projet, en % de la fenêtre de 5 h de l'abonnement, votre propre usage compris : elle s'arrête quand la fenêtre l'atteint (ex. 37 % utilisés et un plafond de 50 % : elle peut en prendre 13). {now}de {floor:.0} à {global:.0} % (la limite de cette IA, dans les Paramètres ; mis au maximum, le plafond la suit quand elle change). Le plafond choisi est gardé pour les prochaines sessions de ce projet, même après un redémarrage.",
-                            "Ceiling of this project's next session, in % of the subscription's 5-hour window, your own use included: it stops when the window reaches it (e.g. 37 % used and a ceiling of 50 %: it may take 13). {now}from {floor:.0} to {global:.0} % (this AI's limit, in Settings; set to the maximum, the ceiling follows it when it changes). The ceiling chosen is kept for this project's next sessions, even after a restart."
-                        ));
+                        ceiling_pick(ui, d, &seen);
                         ui.label(
                             RichText::new(crate::tr!("de la fenêtre de 5 h de l'abonnement", "of the subscription's 5-hour window"))
                                 .size(12.5)
@@ -1379,10 +1378,7 @@ impl NotesApp {
                     );
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        super::settings::switch(ui, &mut d.endless, &lk).on_hover_text(crate::tr!(
-                            "Quand les étapes sont finies, l'IA trouve elle-même les suivantes et continue, jusqu'aux conditions choisies, son plafond, la limite globale ou la réserve de la semaine.",
-                            "When the steps run out, the AI finds the next ones itself and goes on, until the conditions chosen, its ceiling, the global limit or the week's reserve."
-                        ));
+                        super::settings::switch(ui, &mut d.endless, &lk).on_hover_text(endless_explained());
                         ui.label(RichText::new(crate::tr!("sans fin", "endless")).size(12.5).color(if d.endless { t.text } else { t.tertiary }));
                         if d.endless {
                             ui.label(RichText::new(crate::tr!("· s'arrête dès que l'une est atteinte :", "· stops as soon as one is reached:")).size(12.0).color(t.tertiary));
@@ -1390,7 +1386,7 @@ impl NotesApp {
                         }
                     });
                 }
-                if endless_on_main(d.endless, to_main.get(&id).copied().unwrap_or(false)) {
+                if endless_on_main(d.endless, seen.on_main(&id)) {
                     ui.add(
                         egui::Label::new(
                             RichText::new(format!("⚠ {}", endless_main_warning()))
@@ -1411,7 +1407,7 @@ impl NotesApp {
                             }
                             return;
                         }
-                        let risky = endless_on_main(d.endless, to_main.get(&id).copied().unwrap_or(false));
+                        let risky = endless_on_main(d.endless, seen.on_main(&id));
                         let label = if risky {
                             crate::tr!("Lancer quand même", "Start anyway")
                         } else {
@@ -1427,28 +1423,7 @@ impl NotesApp {
                     });
                 });
             });
-        let d = self.orch.drafts.get(&id).cloned().unwrap();
-        // Kept in the project.
-        if let Some(p) = self.ws.page_mut(&id).and_then(|p| p.project.as_mut()) {
-            let mut changed = false;
-            if pr_launch.as_ref() != Some(&d.prefs()) {
-                p.launch = Some(d.prefs());
-                changed = true;
-            }
-            if d.touched && d.ceiling != pr_ceiling {
-                p.session_ceiling = d.ceiling;
-                changed = true;
-            }
-            if let Some(m) = to_main.get(&id)
-                && *m != on_main_before
-            {
-                p.commit_to_main = *m;
-                changed = true;
-            }
-            if changed {
-                self.dirty_since.get_or_insert_with(Instant::now);
-            }
-        }
+        self.keep_launch(&id, &seen);
         if close || resp.should_close() {
             self.launch_settings = None;
             self.orch.confirm_main = None;
@@ -1463,6 +1438,71 @@ impl NotesApp {
             self.notice(n);
         }
     }
+}
+
+/// What a project's launch settings are drawn from besides its draft: read once per frame, by
+/// their window and by « Réglages du projet ».
+pub(super) struct LaunchSeen {
+    pub(super) code: bool,
+    /// A session runs on the project: the AI, the model and the ceiling wait for its end.
+    pub(super) busy: bool,
+    pub(super) connected: Vec<Agent>,
+    /// The Crafting Apps without a folder limit its sessions get (see `auto_warning`).
+    pub(super) craft_open: Vec<&'static str>,
+    /// Where the subscription of each AI stands here, and the ceiling of the sessions
+    /// already running on it (the AI can be changed in the settings).
+    pub(super) stands: HashMap<Agent, (Option<f32>, Option<f32>)>,
+    pub(super) limits: crate::model::OrchSettings,
+    /// « sur main », for a code project only (see `launch_options`).
+    pub(super) to_main: HashMap<String, bool>,
+    /// The draft's choices before this frame.
+    pub(super) before: crate::project::LaunchPrefs,
+}
+
+impl LaunchSeen {
+    pub(super) fn on_main(&self, id: &str) -> bool {
+        self.to_main.get(id).copied().unwrap_or(false)
+    }
+}
+
+/// Where the project's next session stops, on the subscription of the AI chosen.
+pub(super) fn ceiling_pick(ui: &mut egui::Ui, d: &mut Draft, seen: &LaunchSeen) {
+    let (five, running_at) = seen.stands.get(&d.agent).copied().unwrap_or_default();
+    let global = seen.limits.five_limit(d.agent);
+    let running_at = running_at.map(|r| r.min(global));
+    let floor = ceiling_floor(five, global);
+    let mut shown = ceiling_choice(draft_ceiling(d, running_at), five, seen.limits.default_limit, global);
+    let dv = ui.add_enabled(
+        !seen.busy,
+        egui::DragValue::new(&mut shown)
+            .range(floor..=global.max(floor))
+            .speed(0.5)
+            .suffix(" %"),
+    );
+    if dv.changed() {
+        d.ceiling = Some(ceiling_kept(shown, global));
+        d.touched = true;
+    }
+    // The ceiling chosen stays as it is: it is only shown raised above the window's figure
+    // (and again at the start).
+    let mut now = five
+        .map(|f| crate::trf!("La fenêtre est à {f:.0} % : ", "The window is at {f:.0} %: "))
+        .unwrap_or_default();
+    if !seen.busy {
+        now = parallel_note(running_at, shown, d.touched) + &now;
+    }
+    dv.on_hover_text(crate::trf!(
+        "Plafond de la prochaine session de ce projet, en % de la fenêtre de 5 h de l'abonnement, votre propre usage compris : elle s'arrête quand la fenêtre l'atteint (ex. 37 % utilisés et un plafond de 50 % : elle peut en prendre 13). {now}de {floor:.0} à {global:.0} % (la limite de cette IA, dans les Paramètres ; mis au maximum, le plafond la suit quand elle change). Le plafond choisi est gardé pour les prochaines sessions de ce projet, même après un redémarrage.",
+        "Ceiling of this project's next session, in % of the subscription's 5-hour window, your own use included: it stops when the window reaches it (e.g. 37 % used and a ceiling of 50 %: it may take 13). {now}from {floor:.0} to {global:.0} % (this AI's limit, in Settings; set to the maximum, the ceiling follows it when it changes). The ceiling chosen is kept for this project's next sessions, even after a restart."
+    ));
+}
+
+/// What endless mode does.
+pub(super) fn endless_explained() -> &'static str {
+    crate::tr!(
+        "Quand les étapes sont finies, l'IA trouve elle-même les suivantes et continue, jusqu'aux conditions choisies, son plafond, la limite globale ou la réserve de la semaine.",
+        "When the steps run out, the AI finds the next ones itself and goes on, until the conditions chosen, its ceiling, the global limit or the week's reserve."
+    )
 }
 
 /// The lowest ceiling a session can start with: a whole percent above the 5-hour window's
@@ -2187,10 +2227,33 @@ pub(super) fn launch_options(
 /// The mode of the project's sessions: « Prudent » (the default) or « Auto ». Kept for the
 /// next sessions, on this computer only.
 pub(super) fn mode_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool, t: &Tone) {
-    use crate::project::SessionMode;
     ui.label(RichText::new(crate::tr!("Mode", "Mode")).size(12.0).color(t.tertiary));
+    mode_choice(ui, id, d, busy);
+    if d.mode == crate::project::SessionMode::Auto {
+        ui.label(
+            RichText::new(crate::tr!("sans liste d'autorisations", "without allow lists"))
+                .size(12.0)
+                .color(super::style::ORANGE),
+        );
+    }
+}
+
+/// The look of a list opened from `ui`: that of `ui` itself under `style::skin`, which a list
+/// doesn't take by itself (it has the theme's, light in the light theme).
+fn list_look(ui: &egui::Ui) -> egui::style::StyleModifier {
+    if super::style::skinned(ui) {
+        egui::Style::clone(ui.style()).into()
+    } else {
+        Default::default()
+    }
+}
+
+/// The menu of `mode_pick`, without its name.
+pub(super) fn mode_choice(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool) {
+    use crate::project::SessionMode;
     ui.add_enabled_ui(!busy, |ui| {
         egui::ComboBox::from_id_salt(("run-mode", id))
+            .popup_style(list_look(ui))
             .selected_text(RichText::new(d.mode.label()).size(12.5))
             .width(90.0)
             .show_ui(ui, |ui| {
@@ -2236,13 +2299,6 @@ pub(super) fn mode_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool, 
                 "What this project's autonomous sessions may do by themselves: « Careful » (the default) or « Free ».\nKept for this project's next sessions, on this computer only."
             ));
     });
-    if d.mode == crate::project::SessionMode::Auto {
-        ui.label(
-            RichText::new(crate::tr!("sans liste d'autorisations", "without allow lists"))
-                .size(12.0)
-                .color(super::style::ORANGE),
-        );
-    }
 }
 
 /// Where `mode_pick` notes that « Auto » was picked and waits for the person's yes.
@@ -2271,12 +2327,13 @@ pub(super) fn auto_mode_warning() -> &'static str {
 pub(super) fn auto_warning(ui: &mut egui::Ui, id: &str, d: &mut Draft, craft: &[&str]) {
     let craft_note = crate::catalog::craft_unconfined_warning(craft);
     let key = auto_warn_id(id);
+    let orange = super::style::hues(ui).orange;
     if !ui.data(|s| s.get_temp::<bool>(key)).unwrap_or(false) {
         if d.mode == crate::project::SessionMode::Auto
             && let Some(n) = craft_note
         {
             ui.add(
-                egui::Label::new(RichText::new(format!("⚠ {n}")).size(12.0).color(super::style::ORANGE))
+                egui::Label::new(RichText::new(format!("⚠ {n}")).size(12.0).color(orange))
                     .wrap(),
             );
         }
@@ -2291,14 +2348,15 @@ pub(super) fn auto_warning(ui: &mut egui::Ui, id: &str, d: &mut Draft, craft: &[
         None => format!("⚠ {}", auto_mode_warning()),
     };
     ui.add(
-        egui::Label::new(RichText::new(text).size(12.5).color(super::style::ORANGE)).wrap(),
+        egui::Label::new(RichText::new(text).size(12.5).color(orange)).wrap(),
     );
     ui.horizontal(|ui| {
+        use super::settings::action_button;
         ui.spacing_mut().item_spacing.x = 8.0;
-        if super::style::secondary(ui, crate::tr!("Rester en prudent", "Stay careful")).clicked() {
+        if action_button(ui, crate::tr!("Rester en prudent", "Stay careful"), false).clicked() {
             ui.data_mut(|s| s.remove::<bool>(key));
         }
-        if super::style::primary(ui, crate::tr!("Activer le mode libre", "Turn free mode on")).clicked() {
+        if action_button(ui, crate::tr!("Activer le mode libre", "Turn free mode on"), true).clicked() {
             d.mode = crate::project::SessionMode::Auto;
             ui.data_mut(|s| s.remove::<bool>(key));
         }
@@ -2313,6 +2371,7 @@ pub(super) fn agent_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool,
             d.agent.label()
         };
         egui::ComboBox::from_id_salt(("run-agent", id))
+            .popup_style(list_look(ui))
             .selected_text(RichText::new(shown).size(12.5))
             .width(130.0)
             .show_ui(ui, |ui| {
@@ -2394,6 +2453,7 @@ pub(super) fn model_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool)
     }
     ui.add_enabled_ui(!busy, |ui| {
         egui::ComboBox::from_id_salt(("run-model", id))
+            .popup_style(list_look(ui))
             .selected_text(RichText::new(if d.model.is_empty() {
                 crate::tr!("Modèle auto", "Auto model")
             } else {
@@ -2428,6 +2488,7 @@ pub(super) fn saving_pick(ui: &mut egui::Ui, id: &str, d: &mut Draft, busy: bool
     let thinks = crate::catalog::accepts_effort(d.agent);
     ui.add_enabled_ui(!busy, |ui| {
         egui::ComboBox::from_id_salt(("run-saving", id))
+            .popup_style(list_look(ui))
             .selected_text(RichText::new(d.saving.label()).size(12.5))
             .width(90.0)
             .show_ui(ui, |ui| {
