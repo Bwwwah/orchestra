@@ -1549,7 +1549,10 @@ impl NotesApp {
                 actions.push(Action::ShowInbox);
             }
             Some(Asked::Inbox) => actions.push(Action::ShowInbox),
-            Some(Asked::Project(id)) => actions.push(Action::Open(id)),
+            Some(Asked::Project(id)) => {
+                crate::app::projects::show_plan(&ctx, &id, self.ai.plans.contains_key(&id));
+                actions.push(Action::Open(id));
+            }
             Some(Asked::Step(project, step)) => {
                 crate::app::projects::show_step_details(&ctx, &project, &step);
                 actions.push(Action::Open(project));

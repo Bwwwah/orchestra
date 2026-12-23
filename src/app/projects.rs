@@ -36,8 +36,7 @@ use code_review::{code_review_popup, offers_code_review};
 pub(super) use dashboard::NewProject;
 #[cfg(test)]
 use dashboard::template_picker;
-#[cfg(test)]
-use goal::{goal_card, goal_edit_id};
+use goal::{goal_line, plan_card};
 pub(super) use head::crumbs;
 use head::project_head;
 use launch::{
@@ -1238,6 +1237,10 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     }
     // ---- Head: the status, the folder's branch and the « … » menu of the project's actions.
     let asks = project_head(ui, cx);
+    if asks.plan {
+        // The plan shows there, in the making then to approve.
+        show_plan(ui.ctx(), cx.page_id, true);
+    }
     ui.add_space(12.0);
     let add_step_asked = asks.add_step;
     let folder = cx.pr.folder.trim();
@@ -1340,6 +1343,18 @@ pub(super) fn show_step_details(ctx: &egui::Context, page_id: &str, step: &str) 
     show_steps(ctx, page_id);
     select_task(ctx, page_id, step);
     team_steps::set_mode(ctx, page_id, team_steps::Mode::List);
+}
+
+/// For a project about to be opened on what an AI proposes: the maestro's plan, at the top of
+/// its overview, else the steps to tick, in the « Détails » list of its Steps tab.
+pub(super) fn show_plan(ctx: &egui::Context, page_id: &str, maestro: bool) {
+    if maestro {
+        let key = egui::Id::unique(("project-tab", page_id));
+        ctx.data_mut(|d| d.insert_temp(key, ProjectTab::Overview));
+    } else {
+        show_steps(ctx, page_id);
+        team_steps::set_mode(ctx, page_id, team_steps::Mode::List);
+    }
 }
 
 /// Opens the « Ajouter une étape » field of this project's Steps card and brings it into view.
@@ -1902,25 +1917,87 @@ mod new_step_field_tests {
         assert!(h.state().1);
     }
 
-    /// The Objectif card is a field where the person writes what they want: what is typed
-    /// lands in the project's goal, which the AIs read with its state.
+    /// « Écrire l'objectif » opens a field where the person writes what they want: what is typed
+    /// lands in the project's goal, which the AIs read with its state; « Terminé » folds it back
+    /// into a line, and a click on that line opens it again.
     #[test]
-    fn the_goal_block_keeps_what_the_person_writes_in_the_project() {
+    fn the_goal_line_keeps_what_the_person_writes_in_the_project() {
         let mut h = harness(|ui, cx| {
-            goal_card(ui, cx);
+            goal_line(ui, cx);
         });
         h.run_steps(5);
-        h.get_by_label("Objectif");
-        h.ctx.memory_mut(|m| m.request_focus(goal_edit_id("p1")));
-        h.run();
+        // Nothing to plan before a goal is written.
+        assert!(h.query_by_label("Proposer un plan").is_none());
+        h.get_by_label("Écrire l'objectif").click();
+        h.run_steps(5);
         type_text(&mut h, "Une appli de dépenses");
         assert_eq!(h.state().pr.goal, "Une appli de dépenses");
-        // What is already written shows in the field, and the typing goes on after it.
         type_text(&mut h, " simple");
+        assert_eq!(h.state().pr.goal, "Une appli de dépenses simple");
+        h.get_by_label("Terminé").click();
+        h.run_steps(5);
+        assert!(h.query_by_label("Terminé").is_none());
+        h.get_by_label("Proposer un plan");
+        h.get_by_label_contains("Une appli de dépenses simple").click();
+        h.run_steps(5);
+        h.get_by_label("Terminé");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(5);
+        assert!(h.query_by_label("Terminé").is_none());
         assert_eq!(h.state().pr.goal, "Une appli de dépenses simple");
     }
 
-    /// The maestro's plan shows under the goal, each step with its AI, model, difficulty and
+    /// In a read-only project the goal is read, never changed.
+    #[test]
+    fn a_read_only_project_only_shows_its_goal() {
+        let mut h = harness(|ui, cx| {
+            cx.pr.read_only = true;
+            goal_line(ui, cx);
+        });
+        h.run_steps(3);
+        assert!(h.query_by_label("Écrire l'objectif").is_none());
+        h.state_mut().pr.goal = "Une appli de dépenses".into();
+        h.run_steps(3);
+        h.get_by_label_contains("Une appli de dépenses");
+        assert!(h.query_by_label("Proposer un plan").is_none());
+    }
+
+    /// « Voir le plan » (the morning dashboard) opens the page on the plan, whatever tab was
+    /// open: under the goal and the tabs, above the overview's cards.
+    #[test]
+    fn a_plan_to_approve_heads_the_overview() {
+        let mut h = new_tab_harness(ProjectTab::Steps);
+        let s = h.state_mut();
+        s.pr.goal = "Une appli de dépenses".into();
+        s.ai.plans.insert(
+            "p1".into(),
+            vec![crate::maestro::PlanStep {
+                title: "Export : ajouter le CSV".into(),
+                tier: crate::catalog::Tier::Light,
+                agent: None,
+                model: String::new(),
+                model_label: String::new(),
+                cost: 0,
+                reason: String::new(),
+            }],
+        );
+        h.run_steps(4);
+        assert!(h.query_by_label("Plan proposé par le maestro").is_none());
+        show_plan(&h.ctx, "p1", true);
+        h.run_steps(4);
+        let goal = h.get_by_label_contains("Une appli de dépenses").rect();
+        let tab = h.get_by_label("Vue d'ensemble").rect();
+        let plan = h.get_by_label("Plan proposé par le maestro").rect();
+        let state = h.get_by_label("État des lieux").rect();
+        assert!(goal.max.y < tab.min.y && tab.max.y < plan.min.y, "{goal:?} {tab:?} {plan:?}");
+        assert!(plan.max.y < state.min.y, "{plan:?} {state:?}");
+        // Dismissed, it leaves the overview.
+        h.get_by_label("Ignorer").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Plan proposé par le maestro").is_none());
+    }
+
+    /// The maestro's plan lists its steps, each step with its AI, model, difficulty and
     /// cost, and the total; « Ajouter aux étapes » puts them in the project, in order, with
     /// their AI and model, and the plan goes.
     #[test]
@@ -1928,11 +2005,8 @@ mod new_step_field_tests {
         use crate::catalog::Tier;
         use crate::maestro::PlanStep;
         let mut h = harness(|ui, cx| {
-            goal_card(ui, cx);
+            plan_card(ui, cx);
         });
-        // Without a goal (nor a folder), the plan can't be asked for yet.
-        h.run_steps(3);
-        h.get_by_label("Proposer un plan");
         let step = |title: &str, tier, model: &str, cost| PlanStep {
             title: title.into(),
             tier,
@@ -1981,7 +2055,7 @@ mod new_step_field_tests {
         use crate::catalog::Tier;
         use crate::maestro::PlanStep;
         let mut h = harness(|ui, cx| {
-            goal_card(ui, cx);
+            plan_card(ui, cx);
         });
         let plan = vec![
             PlanStep {
@@ -2059,7 +2133,7 @@ mod new_step_field_tests {
         use crate::maestro::PlanStep;
         let mut h = harness(|ui, cx| {
             cx.running = true;
-            goal_card(ui, cx);
+            plan_card(ui, cx);
         });
         {
             let s = h.state_mut();
@@ -3009,6 +3083,8 @@ mod new_step_field_tests {
         let mut h = harness(|ui, cx| {
             project_panel(ui, cx);
         });
+        // Tall enough for the whole page: what is out of the window can't be clicked.
+        h.set_size(egui::vec2(700.0, 900.0));
         let s = h.state_mut();
         s.pr.add_step("Relire", "moi");
         s.pr.summary = "### Fait\n- Le tableau est fini. Les tests passent.\n\n### En cours\n- La page projet\n\n### Bloquants\n- Il manque un jeton".into();

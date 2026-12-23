@@ -1,5 +1,5 @@
 //! The head of a project's page: its folder, its branch, its status, « Nouvelle session » and
-//! the « … » menu, then the flow of its teams.
+//! the « … » menu, its goal, then the flow of its teams.
 
 use super::*;
 
@@ -18,6 +18,8 @@ pub(super) struct HeadAsks {
     pub(super) editor: bool,
     /// « Aperçu »: the project's app, in a web view.
     pub(super) preview: bool,
+    /// « Proposer un plan »: the maestro was asked, its plan shows in the overview.
+    pub(super) plan: bool,
 }
 
 /// Wide enough for the head's place and its buttons on one row, when the place fits
@@ -181,6 +183,8 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     // Its menu is drawn once the page is done with the project (`NotesApp::project_menu`).
     cx.menu_button = Some(more);
     folder_field(ui, cx);
+    ui.add_space(12.0);
+    asks.plan = goal_line(ui, cx);
     // The teams the project's steps go through, up to the merge: its route among the
     // space's teams (the four of a new space while it has none).
     ui.add_space(14.0);

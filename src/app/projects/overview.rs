@@ -1,6 +1,6 @@
 //! The « Vue d'ensemble » tab of a project's page:
 //! the question of an AI waiting for the person, full width, a button per option and the
-//! recommended one marked; then two cards side by side: the state of play (done, in
+//! recommended one marked; the maestro's plan while it waits for an approval; then two cards side by side: the state of play (done, in
 //! progress, blocking, a sentence each) and the sessions at work now.
 
 use super::*;
@@ -41,6 +41,9 @@ pub(super) fn overview(ui: &mut egui::Ui, cx: &mut Cx) {
             Some(Asked::Inbox) => cx.actions.push(Action::ShowInbox),
             None => {}
         }
+        ui.add_space(GAP);
+    }
+    if plan_card(ui, cx) {
         ui.add_space(GAP);
     }
     let sessions = live_rows(cx);
