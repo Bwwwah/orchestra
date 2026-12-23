@@ -170,6 +170,9 @@ pub mod palette {
     pub const DONE: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
     pub const BLOCKED: Color32 = Color32::from_rgb(0xF5, 0xA5, 0x24);
     pub const SENT_BACK: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+    /// Behind an orange icon, and behind a message saying something is done.
+    pub const BLOCKED_FILL: Color32 = Color32::from_rgb(0x33, 0x27, 0x0F);
+    pub const DONE_FILL: Color32 = Color32::from_rgb(0x14, 0x20, 0x1A);
     /// Gone to an AI, which hasn't dealt with it yet.
     pub const SENT: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
 

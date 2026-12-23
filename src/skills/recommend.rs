@@ -163,8 +163,22 @@ impl Need {
     }
 }
 
+/// Whether the skills `a` and `b` (names in lower case) are two well-known ones that bring the
+/// same thing: one would be enough.
+pub(super) fn same_work(a: &str, b: &str) -> bool {
+    let brings = |need: &Need| need.skills().contains(&a) && need.skills().contains(&b);
+    a != b && Need::ALL.iter().any(brings)
+}
+
+/// Whether the skill `name` (in lower case) is a well-known one for web interfaces only.
+pub(super) fn for_web(name: &str) -> bool {
+    [Need::Interface, Need::BrowserTests]
+        .iter()
+        .any(|need| need.skills().contains(&name))
+}
+
 impl Language {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Language::Rust => "Rust",
             Language::JavaScript => "JavaScript",

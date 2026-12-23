@@ -40,7 +40,7 @@ pub struct Active {
 
 impl Active {
     /// Two skills no AI reads together can't get in each other's way.
-    fn meets(&self, other: &Active) -> bool {
+    pub(super) fn meets(&self, other: &Active) -> bool {
         self.agents.iter().any(|a| other.agents.contains(a))
     }
 }

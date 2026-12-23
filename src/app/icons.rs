@@ -46,6 +46,8 @@ pub enum Icon {
     Code,
     Table,
     Divider,
+    /// Tidying up.
+    Broom,
 }
 
 fn stroke(c: Color32) -> Stroke {
@@ -496,6 +498,12 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Divider => {
             p.line_segment([at(3.5, 10.0), at(16.5, 10.0)], s);
+        }
+        Icon::Broom => {
+            p.line_segment([at(16.5, 3.5), at(11.0, 9.0)], s);
+            let head = vec![at(9.0, 7.5), at(12.5, 11.0), at(9.0, 16.5), at(3.5, 11.0)];
+            poly(p, head, true, s);
+            p.line_segment([at(9.2, 11.0), at(6.4, 13.8)], s);
         }
         Icon::Gear => {
             p.circle_stroke(c, 2.5 * k, s);

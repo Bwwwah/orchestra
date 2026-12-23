@@ -6,6 +6,7 @@
 use super::settings::{Look, button, cancel_button, dropdown, field, named, row};
 use super::*;
 
+mod clean;
 mod list;
 mod screen;
 
@@ -198,6 +199,10 @@ pub(super) struct SkillAdd {
     detail: Option<std::path::PathBuf>,
     lessons_open: bool,
     show_off: bool,
+    /// The card « Nettoyer » (`clean`): the proposals unticked, by project id and folder, and
+    /// what it last switched off.
+    spared: std::collections::HashSet<(String, std::path::PathBuf)>,
+    cleaned: Option<clean::Cleaned>,
 }
 
 /// A recurring lesson of a project, as the window « Leçons à garder » lists it.

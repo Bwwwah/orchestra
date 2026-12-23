@@ -73,6 +73,8 @@ struct Page {
     provided: Vec<String>,
     /// The recurring lessons waiting for an answer.
     lessons: usize,
+    /// The card « Nettoyer »; None without a project.
+    clean: Option<clean::Card>,
 }
 
 /// What the person asked for.
@@ -90,6 +92,8 @@ enum Asked {
     Autonomous(PathBuf, bool),
     Update(PathBuf),
     Remove(PathBuf),
+    /// On the card « Nettoyer ».
+    Clean(clean::Asked),
 }
 
 /// The first sentence of `text`, on one line.
@@ -159,7 +163,7 @@ fn uses_label((month, ever): (u32, u32)) -> (String, Color32) {
 }
 
 /// The names a skill goes by: its own and those of its folders.
-fn names_of(name: &str, dirs: &[PathBuf]) -> Vec<String> {
+pub(super) fn names_of(name: &str, dirs: &[PathBuf]) -> Vec<String> {
     let folders = dirs.iter().filter_map(|d| d.file_name());
     let mut out = vec![name.to_string()];
     out.extend(folders.map(|f| f.to_string_lossy().into_owned()));
@@ -167,7 +171,7 @@ fn names_of(name: &str, dirs: &[PathBuf]) -> Vec<String> {
 }
 
 /// The teams of `teams` that use a skill known by `names`.
-fn teams_of(teams: &[crate::model::Team], names: &[String]) -> Vec<(String, Color32)> {
+pub(super) fn teams_of(teams: &[crate::model::Team], names: &[String]) -> Vec<(String, Color32)> {
     let uses = |t: &&crate::model::Team| {
         let mut skills = t.skills.iter();
         skills.any(|s| names.iter().any(|n| n.eq_ignore_ascii_case(s)))
@@ -565,7 +569,11 @@ fn screen(
                 });
             }
             ui.add_space(8.0);
-            // The cards « Nettoyer » and « Trouver les meilleurs » go here, side by side.
+            // The card « Trouver les meilleurs » goes here too, beside « Nettoyer ».
+            if let Some(c) = &page.clean {
+                asked = clean::card(ui, c).map(Asked::Clean).or(asked.take());
+                ui.add_space(8.0);
+            }
             versions(ui);
             let project = page.chosen.is_some();
             section(ui, crate::tr!("Skills actifs", "Active skills"));
@@ -701,8 +709,21 @@ impl NotesApp {
             .collect();
         let today = crate::dates::local_day(crate::model::now_ms());
         let sessions = self.watcher.as_ref().map(|w| w.sessions());
+        // Without a session of the project read, nothing can be said to be unused in it.
+        let here = |cwd: &str| {
+            folders
+                .iter()
+                .any(|f| std::path::Path::new(cwd).starts_with(f))
+        };
+        let some = sessions
+            .as_ref()
+            .is_some_and(|all| all.iter().any(|s| here(&s.cwd)));
         let tally = sessions.map(|all| tally(&all, &folders, &today[..7]));
         let (on, off, provided) = cards(s, installed, id, &self.ws.teams, tally.as_ref());
+        let uses = tally.as_ref().filter(|_| some);
+        let uses = uses.map(|t| |names: &[String]| uses_of(t, names).1);
+        let uses = uses.as_ref().map(|f| f as &dyn Fn(&[String]) -> u32);
+        let clean = self.clean_card(id, uses);
         let projects = s
             .projects
             .iter()
@@ -723,6 +744,7 @@ impl NotesApp {
             off,
             provided,
             lessons: lessons.iter().filter(|k| k.answer.is_none()).count(),
+            clean,
         }
     }
 
@@ -738,6 +760,8 @@ impl NotesApp {
         }
         let dark = ui.visuals().dark_mode;
         let (t, l) = (tone(dark), crate::app::settings::look(dark));
+        let shown = self.skills_project();
+        self.read_for_clean(&ctx, shown.as_deref());
         let page = self.skills_page(&ctx);
         let mut show_off = self.skill_add.show_off;
         let asked = egui::ScrollArea::vertical()
@@ -810,6 +834,11 @@ impl NotesApp {
             Asked::Remove(dir) => {
                 self.skill_add.remove = Some(dir.clone());
                 self.skill_detail(dir);
+            }
+            Asked::Clean(asked) => {
+                if let Some(id) = project {
+                    self.clean_asked(ctx, &id, asked);
+                }
             }
         }
     }
@@ -1120,6 +1149,7 @@ mod tests {
             off: vec![card("pdf", Some(Ours::default()))],
             provided: vec!["fourni".into()],
             lessons: 0,
+            clean: None,
         }
     }
 
