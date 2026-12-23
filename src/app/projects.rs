@@ -2903,6 +2903,69 @@ mod new_step_field_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The new head with a long folder and a long branch: at every width, the status and
+    /// what comes before it stay clear of « Terminal » and of the flow under them.
+    #[test]
+    fn the_new_heads_status_never_goes_under_its_buttons() {
+        let dir = std::env::temp_dir().join(format!("orch-long-head-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let branch = "orchestra/auto-orchestra-20261222";
+        let ok = std::process::Command::new("git")
+            .args(["init", "-b", branch])
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok);
+        let mut h = harness(|ui, cx| {
+            cx.tabs = false;
+            cx.pr.code = Some(true);
+            project_panel(ui, cx);
+        });
+        {
+            let s = h.state_mut();
+            s.new_ui = true;
+            s.pr.folder = dir.to_string_lossy().into_owned();
+            s.pr.set_module(Module::Terminal, Some(true));
+            s.pr.set_module(Module::Autonomous, Some(true));
+            s.pr.add_step("Relire", "moi");
+        }
+        for _ in 0..1500 {
+            h.run();
+            if h.query_by_label(branch).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let (mut beside, mut under, mut cut) = (0, 0, 0);
+        for width in (700..=1500).step_by(20) {
+            h.set_size(egui::vec2(width as f32, 700.0));
+            h.run();
+            // The folder's path, whole or cut from its start: its end always shows.
+            let path = h.get_by_label_contains(&name[name.len() - 10..]);
+            cut += (path.rect().width() < 200.0) as usize;
+            let place = [path.rect(), h.get_by_label(branch).rect(), h.get_by_label("Statut").rect()];
+            let terminal = h.get_by_label("Terminal").rect();
+            let flow = h.get_by_label("Design : 0 tâche").rect();
+            for r in place {
+                assert!(!r.intersects(terminal), "{width}: {place:?} {terminal:?}");
+                assert!(r.max.y <= flow.min.y, "{width}: {place:?} {flow:?}");
+            }
+            if terminal.min.x > place[2].max.x && (terminal.center().y - place[2].center().y).abs() < 4.0 {
+                beside += 1;
+                // On one line, the whole place is on it.
+                assert!((place[0].center().y - place[2].center().y).abs() < 4.0, "{width}: {place:?}");
+            } else {
+                under += 1;
+                assert!(terminal.min.y >= place[2].max.y, "{width}: {place:?} {terminal:?}");
+            }
+        }
+        assert!(beside > 0 && under > 0 && cut > 0, "{beside} {under} {cut}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The flow's stages: the teams in their order, then the merge; a team counts its open
     /// steps only, none while steps carry no team.
     #[test]
