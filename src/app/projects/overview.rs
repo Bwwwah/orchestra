@@ -1,16 +1,22 @@
-//! The « Vue d'ensemble » tab of a project's page:
-//! the question of an AI waiting for the person, full width, a button per option and the
-//! recommended one marked; the maestro's plan while it waits for an approval; then two cards side by side: the state of play (done, in
-//! progress, blocking, a sentence each) and the sessions at work now.
+//! The « Vue d'ensemble » tab of a project's page, on two columns.
+//! The main one: the question of an AI waiting for the person, a button per option and the
+//! recommended one marked; the maestro's plan while it waits for an approval; the next steps,
+//! a column per team; then the last commits and the latest decisions side by side. The one on
+//! the right: the sessions at work now, and the state of play (done, in progress, blocking, a
+//! sentence each). On a narrow page, one column. A card with nothing to say isn't drawn.
 
 use super::*;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
+use crate::git::Commit;
 use crate::model::InboxMsg;
+use crate::project::{Decision, Step};
 
-/// Under this width the two cards go one under the other.
-const SIDE_BY_SIDE: f32 = 560.0;
-/// Between the question and the cards, and between the two cards.
+/// Under this width, everything goes in one column.
+const TWO_COLUMNS: f32 = 1000.0;
+/// The right column: a quarter of the width, but never narrower than this.
+const SIDE_W: f32 = 340.0;
+/// Between two cards, and between the two columns.
 const GAP: f32 = 16.0;
 /// The longest an option's button says; the whole option shows on hover.
 const OPTION_CHARS: usize = 70;
@@ -18,6 +24,12 @@ const OPTION_CHARS: usize = 70;
 const QUESTION_LINES: usize = 4;
 /// The most live sessions listed, the others counted.
 const SESSIONS_SHOWN: usize = 5;
+/// The open steps shown for each team.
+const STEPS_SHOWN: usize = 2;
+/// The narrowest a team's column of steps gets before the next team goes under.
+const TEAM_W: f32 = 180.0;
+/// The last commits, and the latest decisions, listed.
+const NEWS_SHOWN: usize = 4;
 
 /// What the question's head asks for.
 #[derive(Debug, PartialEq)]
@@ -28,8 +40,71 @@ enum Asked {
     Inbox,
 }
 
+/// The width of the main column and of the right one, on a page `w` wide; None: one column.
+fn columns(w: f32) -> Option<(f32, f32)> {
+    (w >= TWO_COLUMNS).then(|| {
+        let side = ((w - GAP) / 4.0).max(SIDE_W);
+        (w - GAP - side, side)
+    })
+}
+
 /// The overview of the project of `cx`.
 pub(super) fn overview(ui: &mut egui::Ui, cx: &mut Cx) {
+    let folder = cx.pr.folder.trim().to_string();
+    let commits = if cx.pr.has_module(Module::Git) {
+        cx.vers.last_commits(&folder, NEWS_SHOWN, ui.ctx())
+    } else {
+        vec![]
+    };
+    let sessions = live_rows(cx);
+    let digest = Digest::of(&cx.pr.summary);
+    let main = !commits.is_empty()
+        || !cx.pr.decisions.is_empty()
+        || cx.pr.steps.iter().any(|s| s.status != StepStatus::Done)
+        || cx.questions.iter().any(|m| m.answer.trim().is_empty())
+        || cx.ai.planning(cx.page_id)
+        || cx.ai.plans.contains_key(cx.page_id);
+    let side = !sessions.is_empty() || !digest.is_empty();
+    if !main && !side {
+        faint(
+            ui,
+            crate::tr!(
+                "Rien à montrer pour l'instant : ajoute une étape, ou lance une IA sur ce projet.",
+                "Nothing to show yet: add a step, or start an AI on this project."
+            ),
+        );
+        return;
+    }
+    // A column with nothing in it leaves the whole width to the other.
+    match columns(ui.available_width()).filter(|_| main && side) {
+        Some((main_w, side_w)) => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                ui.vertical(|ui| {
+                    ui.set_width(main_w);
+                    main_column(ui, cx, &commits, true);
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(side_w);
+                    side_column(ui, cx, &sessions, &digest);
+                });
+            });
+        }
+        None => {
+            let wide = ui.available_width() >= TWO_COLUMNS;
+            if main {
+                main_column(ui, cx, &commits, wide);
+            }
+            if side {
+                side_column(ui, cx, &sessions, &digest);
+            }
+        }
+    }
+}
+
+/// The question, the maestro's plan, the next steps, then the last commits and the latest
+/// decisions, side by side when `pair`. Each card leaves `GAP` under it.
+fn main_column(ui: &mut egui::Ui, cx: &mut Cx, commits: &[Commit], pair: bool) {
     let waiting: Vec<&InboxMsg> = cx
         .questions
         .iter()
@@ -41,52 +116,293 @@ pub(super) fn overview(ui: &mut egui::Ui, cx: &mut Cx) {
             Some(Asked::Inbox) => cx.actions.push(Action::ShowInbox),
             None => {}
         }
-        ui.add_space(GAP);
+        gap(ui);
     }
     if plan_card(ui, cx) {
-        ui.add_space(GAP);
+        gap(ui);
     }
-    let sessions = live_rows(cx);
-    let digest = Digest::of(&cx.pr.summary);
-    let key = egui::Id::unique(("overview-cards", cx.page_id));
-    let tallest: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
-    let w = ui.available_width();
-    let mut watch = None;
-    let (a, b) = if w >= SIDE_BY_SIDE {
-        let cw = (w - GAP) / 2.0;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            let a = ui
-                .vertical(|ui| {
-                    ui.set_width(cw);
-                    state_card(ui, cx.page_id, &cx.pr.summary, &digest, tallest, cx.t)
-                })
-                .inner;
-            let b = ui
-                .vertical(|ui| {
-                    ui.set_width(cw);
-                    sessions_card(ui, &sessions, tallest, &mut watch)
-                })
-                .inner;
-            (a, b)
-        })
-        .inner
-    } else {
-        let a = state_card(ui, cx.page_id, &cx.pr.summary, &digest, 0.0, cx.t);
-        ui.add_space(GAP);
-        let b = sessions_card(ui, &sessions, 0.0, &mut watch);
-        (a, b)
-    };
-    if let Some(run) = watch {
-        cx.actions.push(Action::WatchRun(run));
+    let teams = team_steps::cards(&cx.teams);
+    let next = next_steps(&cx.pr.steps, &teams);
+    if !next.is_empty() {
+        match steps_next_card(ui, &next) {
+            Some(Next::Step(id)) => show_step_details(ui.ctx(), cx.page_id, &id),
+            Some(Next::All) => {
+                let key = egui::Id::unique(("project-tab", cx.page_id));
+                ui.data_mut(|d| d.insert_temp(key, ProjectTab::Steps));
+            }
+            None => {}
+        }
+        gap(ui);
+    }
+    news_cards(ui, cx.page_id, commits, &latest_decisions(&cx.pr.decisions), pair);
+}
+
+/// Leaves `GAP` under a card, the room `ui` puts after every item included.
+fn gap(ui: &mut egui::Ui) {
+    ui.add_space((GAP - ui.spacing().item_spacing.y).max(0.0));
+}
+
+/// « Derniers changements » and « Décisions récentes », those that hold something, side by
+/// side when `pair`.
+fn news_cards(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    commits: &[Commit],
+    decisions: &[&Decision],
+    pair: bool,
+) {
+    if !pair || commits.is_empty() || decisions.is_empty() {
+        if !commits.is_empty() {
+            commits_card(ui, commits, 0.0);
+            gap(ui);
+        }
+        if !decisions.is_empty() {
+            decisions_card(ui, decisions, 0.0);
+            gap(ui);
+        }
+        return;
     }
     // Side by side, the two cards end on the same line: the shorter one is stretched to the
-    // taller one's height, measured on the frame before.
-    let now = if w >= SIDE_BY_SIDE { a.max(b) } else { 0.0 };
+    // taller one's height, measured on the frame before. What they hold is measured without
+    // the stretch, so that they shrink back when it does.
+    let key = egui::Id::unique(("overview-cards", page_id));
+    let tallest: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
+    let cw = (ui.available_width() - GAP) / 2.0;
+    let now = ui
+        .horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let a = ui.vertical(|ui| {
+                ui.set_width(cw);
+                commits_card(ui, commits, tallest)
+            });
+            let b = ui.vertical(|ui| {
+                ui.set_width(cw);
+                decisions_card(ui, decisions, tallest)
+            });
+            a.inner.max(b.inner)
+        })
+        .inner;
     if (now - tallest).abs() > 0.5 {
-        ui.ctx().data_mut(|d| d.insert_temp(key, now));
+        ui.data_mut(|d| d.insert_temp(key, now));
         ui.ctx().request_repaint();
     }
+    gap(ui);
+}
+
+/// The live sessions, then the state of play.
+fn side_column(ui: &mut egui::Ui, cx: &mut Cx, sessions: &[LiveSession], digest: &Digest) {
+    if !sessions.is_empty() {
+        let mut watch = None;
+        sessions_card(ui, sessions, &mut watch);
+        if let Some(run) = watch {
+            cx.actions.push(Action::WatchRun(run));
+        }
+        gap(ui);
+    }
+    if !digest.is_empty() {
+        state_card(ui, cx.page_id, &cx.pr.summary, digest, cx.t);
+    }
+}
+
+/// What a click in « Prochaines étapes » asks.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// A step: its details.
+    Step(String),
+    /// « Voir toutes les étapes ».
+    All,
+}
+
+/// A team's open steps, for « Prochaines étapes ».
+struct TeamNext<'a> {
+    name: String,
+    color: egui::Color32,
+    /// Its first ones, those in progress before the others.
+    steps: Vec<&'a Step>,
+    /// How many are open.
+    open: usize,
+}
+
+/// The teams with open steps, in the teams' order, then the steps of no team.
+fn next_steps<'a>(steps: &'a [Step], teams: &[crate::app::nav_column::NavTeam]) -> Vec<TeamNext<'a>> {
+    team_steps::groups(steps, teams, |s| s.team_id.as_deref())
+        .into_iter()
+        .filter_map(|g| {
+            let mut open: Vec<&Step> = g
+                .steps
+                .into_iter()
+                .filter(|s| s.status != StepStatus::Done)
+                .collect();
+            open.sort_by_key(|s| s.status != StepStatus::Doing);
+            let n = open.len();
+            open.truncate(STEPS_SHOWN);
+            (n > 0).then_some(TeamNext {
+                name: g.name,
+                color: g.color,
+                steps: open,
+                open: n,
+            })
+        })
+        .collect()
+}
+
+/// Where an open step stands: its colour and its words.
+fn step_state(s: &Step) -> (egui::Color32, &'static str) {
+    if s.sent_back.is_some() {
+        (palette::SENT_BACK, crate::tr!("Renvoyée", "Sent back"))
+    } else if s.awaiting_merge() {
+        (
+            palette::BLOCKED,
+            crate::tr!("En attente de fusion", "Waiting for the merge"),
+        )
+    } else if s.status == StepStatus::Doing {
+        (palette::ACCENT, s.status.label())
+    } else {
+        (palette::TEXT_FAINT, s.status.label())
+    }
+}
+
+/// « Prochaines étapes »: a column per team, as many side by side as fit, and the link to
+/// all the steps.
+fn steps_next_card(ui: &mut egui::Ui, teams: &[TeamNext]) -> Option<Next> {
+    let mut asked = None;
+    let open = teams.iter().map(|t| t.open).sum();
+    let title = crate::tr!("Prochaines étapes", "Next steps");
+    overview_card(ui, title, Some(open), 0.0, |ui| {
+        let w = ui.available_width();
+        let fit = (((w + GAP) / (TEAM_W + GAP)) as usize).max(1);
+        let per_row = fit.min(teams.len());
+        let cw = (w - GAP * (per_row - 1) as f32) / per_row as f32;
+        for row in teams.chunks(per_row) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                for t in row {
+                    ui.vertical(|ui| {
+                        ui.set_width(cw);
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        team_head(ui, t);
+                        for s in &t.steps {
+                            if next_step_row(ui, s) {
+                                asked = Some(Next::Step(s.id.clone()));
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        if super::link(ui, crate::tr!("Voir toutes les étapes", "See all the steps")) {
+            asked = Some(Next::All);
+        }
+    });
+    asked
+}
+
+/// A team's name over its steps, after a dot of its colour, and how many are open.
+fn team_head(ui: &mut egui::Ui, t: &TeamNext) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (dot, _) = ui.allocate_exact_size(egui::Vec2::splat(kit::DOT), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(dot.center(), kit::DOT / 2.0, t.color);
+        let words = |text: String, ink| {
+            let text = RichText::new(text).font(typo::semibold(typo::CAPTION));
+            egui::Label::new(text.color(ink)).truncate()
+        };
+        ui.add(words(t.name.clone(), palette::TEXT_SECOND));
+        ui.add(words(t.open.to_string(), palette::TEXT_FAINT));
+    });
+}
+
+/// An open step: its title, on two lines at most, over where it stands. True when clicked.
+fn next_step_row(ui: &mut egui::Ui, s: &Step) -> bool {
+    let (color, state) = step_state(s);
+    let r = ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt(("next-step", &s.id))
+            .sense(egui::Sense::click()),
+        |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let ink = if ui.response().contains_pointer() {
+                palette::ACCENT_LIGHT
+            } else {
+                palette::TEXT
+            };
+            ui.add(egui::Label::new(cut_lines(ui, &s.title, 2, ink)).selectable(false));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                kit::status_dot(ui, color, state);
+                caption(ui, state);
+            });
+        },
+    );
+    let said = format!("{} · {state}", s.title);
+    let resp = r.response;
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
+    let tip = match &s.sent_back {
+        Some(b) => format!("{}\n{}", s.title, b.reason),
+        None => s.title.clone(),
+    };
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+        .clicked()
+}
+
+/// « Derniers changements »: the last commits of the project's folder. Its height without
+/// the stretch to `min_h`.
+fn commits_card(ui: &mut egui::Ui, commits: &[Commit], min_h: f32) -> f32 {
+    let title = crate::tr!("Derniers changements", "Latest changes");
+    overview_card(ui, title, None, min_h, |ui| {
+        for c in commits {
+            let who = [relative_time(c.at), c.author.clone()];
+            news(ui, &c.subject, &c.subject, &who);
+        }
+    })
+}
+
+/// The latest decisions, newest first.
+fn latest_decisions(all: &[Decision]) -> Vec<&Decision> {
+    let mut v: Vec<&Decision> = all.iter().collect();
+    v.sort_by_key(|d| std::cmp::Reverse(d.at));
+    v.truncate(NEWS_SHOWN);
+    v
+}
+
+/// « Décisions récentes »: the first sentence of each, all of it on hover. Its height
+/// without the stretch to `min_h`.
+fn decisions_card(ui: &mut egui::Ui, decisions: &[&Decision], min_h: f32) -> f32 {
+    let title = crate::tr!("Décisions récentes", "Recent decisions");
+    overview_card(ui, title, None, min_h, |ui| {
+        for d in decisions {
+            let text = first_sentence(&crate::richtext::one_line(&d.text, usize::MAX));
+            let whole = crate::richtext::clean(&d.text, 2000);
+            let who = [relative_time(d.at), d.author.clone()];
+            news(ui, &text, &whole, &who);
+        }
+    })
+}
+
+/// A piece of news: `text` on two lines at most (`whole` on hover), over its date and author.
+fn news(ui: &mut egui::Ui, text: &str, whole: &str, who: &[String]) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let galley = cut_lines(ui, text, 2, palette::TEXT);
+        let cut = galley.elided || text != whole;
+        let r = ui.add(egui::Label::new(galley));
+        if cut {
+            r.on_hover_text(whole);
+        }
+        let who: Vec<&str> = who.iter().map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+        caption(ui, &who.join(" · "));
+    });
+}
+
+/// A line in small faint letters, cut at the end of the room.
+fn caption(ui: &mut egui::Ui, text: &str) {
+    let text = RichText::new(text)
+        .font(typo::text(typo::CAPTION))
+        .color(palette::TEXT_FAINT);
+    ui.add(egui::Label::new(text).truncate().selectable(false));
 }
 
 /// The question of an AI, full width on the AI's violet: who waits and since when, the
@@ -265,7 +581,7 @@ fn first_sentence(text: &str) -> String {
 }
 
 /// A card of the overview: its title, `count` beside it if any, then `add`, at least `min_h`
-/// high (to end on the same line as its neighbour). Its height.
+/// high (to end on the same line as its neighbour). The height it needs by itself.
 fn overview_card(
     ui: &mut egui::Ui,
     title: &str,
@@ -273,9 +589,9 @@ fn overview_card(
     min_h: f32,
     add: impl FnOnce(&mut egui::Ui),
 ) -> f32 {
-    let inner_min = (min_h - 2.0 * kit::CARD_PAD as f32 - 2.0).max(0.0);
+    let around = 2.0 * kit::CARD_PAD as f32 + 2.0;
     kit::card(ui, |ui| {
-        ui.set_min_height(inner_min);
+        let top = ui.cursor().top();
         ui.spacing_mut().item_spacing.y = 10.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -293,10 +609,12 @@ fn overview_card(
             }
         });
         add(ui);
+        let needs = ui.min_rect().bottom() - top;
+        // Not `set_min_height`, which counts from the cursor, now under the content.
+        ui.expand_to_include_y(top + (min_h - around).max(0.0));
+        needs + around
     })
-    .response
-    .rect
-    .height()
+    .inner
 }
 
 /// « État des lieux »: a line for what is done, in progress and blocking, each a sentence
@@ -306,28 +624,17 @@ fn state_card(
     page_id: &str,
     summary: &str,
     d: &Digest,
-    min_h: f32,
     t: &Tone,
-) -> f32 {
+) {
     let key = ("overview-summary-open", page_id);
     let open = flag(ui, key);
     let mut turn = false;
-    let h = overview_card(
+    overview_card(
         ui,
         crate::tr!("État des lieux", "State of play"),
         None,
-        min_h,
+        0.0,
         |ui| {
-            if d.is_empty() {
-                faint(
-                    ui,
-                    crate::tr!(
-                        "Pas encore d'état des lieux : l'IA l'écrit à la fin de sa session.",
-                        "No state of play yet: the AI writes it at the end of its session."
-                    ),
-                );
-                return;
-            }
             if open {
                 ui.scope(|ui| crate::app::rich::markdown(ui, summary, typo::TEXT, t));
                 turn = super::link(ui, crate::tr!("Réduire", "Show less"));
@@ -369,23 +676,27 @@ fn state_card(
     if turn {
         toggle_flag(ui, key);
     }
-    h
 }
 
 /// Words in the card's text colour, cut after `rows` lines (all of them on hover).
 fn sentence(ui: &mut egui::Ui, text: &str, rows: usize) {
-    let mut job = egui::text::LayoutJob::single_section(
-        text.to_string(),
-        egui::TextFormat::simple(typo::text(typo::TEXT), palette::TEXT),
-    );
-    job.wrap.max_width = ui.available_width();
-    job.wrap.max_rows = rows;
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let galley = cut_lines(ui, text, rows, palette::TEXT);
     let cut = galley.elided;
     let r = ui.add(egui::Label::new(galley));
     if cut {
         r.on_hover_text(text);
     }
+}
+
+/// `text` as wide as the room, cut after `rows` lines.
+fn cut_lines(ui: &egui::Ui, text: &str, rows: usize, ink: egui::Color32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_string(),
+        egui::TextFormat::simple(typo::text(typo::TEXT), ink),
+    );
+    job.wrap.max_width = ui.available_width();
+    job.wrap.max_rows = rows;
+    ui.fonts_mut(|f| f.layout_job(job))
 }
 
 fn faint(ui: &mut egui::Ui, text: &str) {
@@ -450,23 +761,11 @@ fn session_meta(s: &LiveSession, now: u64) -> String {
 fn sessions_card(
     ui: &mut egui::Ui,
     rows: &[LiveSession],
-    min_h: f32,
     watch: &mut Option<String>,
-) -> f32 {
+) {
     let n = rows.len();
-    let count = (n > 0).then_some(n);
     let title = crate::tr!("Sessions en direct", "Live sessions");
-    overview_card(ui, title, count, min_h, |ui| {
-        if n == 0 {
-            faint(
-                ui,
-                crate::tr!(
-                    "Aucune IA ne travaille sur ce projet en ce moment.",
-                    "No AI is working on this project right now."
-                ),
-            );
-            return;
-        }
+    overview_card(ui, title, Some(n), 0.0, |ui| {
         let at = now();
         for s in rows.iter().take(SESSIONS_SHOWN) {
             if session_row(ui, s, at) && !s.run.is_empty() {
@@ -477,7 +776,7 @@ fn sessions_card(
             let more = n - SESSIONS_SHOWN;
             faint(ui, &crate::trf!("et {more} de plus", "and {more} more"));
         }
-    })
+    });
 }
 
 /// One live session; true when clicked.
@@ -546,6 +845,98 @@ fn session_row(ui: &mut egui::Ui, s: &LiveSession, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_right_column_is_a_quarter_but_never_too_narrow() {
+        assert_eq!(columns(999.0), None);
+        assert_eq!(columns(1000.0), Some((644.0, 340.0)));
+        assert_eq!(columns(1616.0), Some((1200.0, 400.0)));
+    }
+
+    #[test]
+    fn each_team_shows_two_open_steps_those_in_progress_first() {
+        let mut pr = Project::default();
+        let ids: Vec<String> = ["Un", "Deux", "Trois", "Fini", "Seule", "À fusionner"]
+            .iter()
+            .map(|t| pr.add_step(t, "moi"))
+            .collect();
+        pr.set_step_status(&ids[2], StepStatus::Doing);
+        pr.set_step_status(&ids[3], StepStatus::Done);
+        for (i, team) in [(0, "dev"), (1, "dev"), (2, "dev"), (3, "tests"), (5, crate::teams::MERGE)] {
+            pr.steps[i].team_id = Some(team.into());
+        }
+        let next = next_steps(&pr.steps, &team_steps::cards(&[]));
+        let got: Vec<(&str, usize, Vec<&str>)> = next
+            .iter()
+            .map(|t| {
+                let titles = t.steps.iter().map(|s| s.title.as_str()).collect();
+                (t.name.as_str(), t.open, titles)
+            })
+            .collect();
+        // A team whose steps are all finished has no column.
+        assert_eq!(
+            got,
+            [
+                ("Développement", 3, vec!["Trois", "Un"]),
+                ("Fusion", 1, vec!["À fusionner"]),
+                ("Sans équipe", 1, vec!["Seule"]),
+            ]
+        );
+        assert_eq!(step_state(next[0].steps[0]).1, "En cours");
+        assert_eq!(step_state(next[0].steps[1]).1, "À faire");
+        assert_eq!(step_state(next[1].steps[0]).1, "En attente de fusion");
+    }
+
+    /// The last commits and the decisions side by side in cards of the same height, then one
+    /// under the other.
+    #[test]
+    fn the_news_go_side_by_side_when_there_is_room() {
+        use egui_kittest::kittest::Queryable;
+        // (the fonts are in, side by side, the height the taller card needs, the one drawn)
+        let mut h = egui_kittest::Harness::builder().with_size([900.0, 900.0]).build_ui_state(
+            |ui, (draw, pair, tallest, drawn): &mut (bool, bool, f32, f32)| {
+                if !*draw {
+                    return;
+                }
+                let commit = |subject: &str| Commit { subject: subject.into(), author: "Alex".into(), ..Default::default() };
+                let commits = [commit("Export : ajouter le CSV"), commit("Premier jet")];
+                let d = Decision { text: "Une seule devise.".into(), ..Default::default() };
+                let cards = ui.scope(|ui| news_cards(ui, "p", &commits, &[&d], *pair));
+                *drawn = cards.response.rect.height();
+                let key = egui::Id::unique(("overview-cards", "p"));
+                *tallest = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
+            },
+            (false, true, 0.0, 0.0),
+        );
+        crate::app::setup_fonts(&h.ctx);
+        h.run();
+        h.state_mut().0 = true;
+        h.run();
+        let changes = h.get_by_label("Derniers changements").rect();
+        let decisions = h.get_by_label("Décisions récentes").rect();
+        assert!((changes.min.y - decisions.min.y).abs() < 1.0 && changes.max.x < decisions.min.x);
+        // Settled: stretching the shorter card doesn't make the taller one grow, and neither
+        // is drawn higher than what the taller one holds.
+        let (tallest, drawn) = (h.state().2, h.state().3);
+        assert!(tallest > 0.0);
+        assert!(drawn >= tallest - 0.5 && drawn <= tallest + GAP + 0.5, "{tallest} {drawn}");
+        h.run_steps(5);
+        assert_eq!(h.state().2, tallest);
+        h.state_mut().1 = false;
+        h.run();
+        let changes = h.get_by_label("Premier jet").rect();
+        assert!(changes.max.y < h.get_by_label("Décisions récentes").rect().min.y);
+    }
+
+    #[test]
+    fn the_latest_decisions_come_first() {
+        let all: Vec<Decision> = [3, 9, 1, 7, 5]
+            .iter()
+            .map(|&at| Decision { at, ..Default::default() })
+            .collect();
+        let got: Vec<u64> = latest_decisions(&all).iter().map(|d| d.at).collect();
+        assert_eq!(got, [9, 7, 5, 3]);
+    }
 
     #[test]
     fn the_state_of_play_says_a_sentence_for_each_section() {

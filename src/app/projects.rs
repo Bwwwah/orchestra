@@ -1969,6 +1969,7 @@ mod new_step_field_tests {
         let mut h = new_tab_harness(ProjectTab::Steps);
         let s = h.state_mut();
         s.pr.goal = "Une appli de dépenses".into();
+        s.pr.summary = "### Fait\n- Le tableau est fini.".into();
         s.ai.plans.insert(
             "p1".into(),
             vec![crate::maestro::PlanStep {
@@ -3083,10 +3084,17 @@ mod new_step_field_tests {
         let mut h = harness(|ui, cx| {
             project_panel(ui, cx);
         });
-        // Tall enough for the whole page: what is out of the window can't be clicked.
-        h.set_size(egui::vec2(700.0, 900.0));
+        // Wide enough for two columns, and tall enough for the whole page: what is out of the
+        // window can't be clicked.
+        h.set_size(egui::vec2(1200.0, 1100.0));
         let s = h.state_mut();
         s.pr.add_step("Relire", "moi");
+        s.pr.decisions = vec![crate::project::Decision {
+            id: "d1".into(),
+            text: "Pas de **base** en ligne. Raison : rien ne doit sortir.".into(),
+            author: "Alex".into(),
+            ..Default::default()
+        }];
         s.pr.summary = "### Fait\n- Le tableau est fini. Les tests passent.\n\n### En cours\n- La page projet\n\n### Bloquants\n- Il manque un jeton".into();
         s.questions = vec![crate::model::InboxMsg {
             id: "q1".into(),
@@ -3107,20 +3115,27 @@ mod new_step_field_tests {
         h
     }
 
-    /// Tabs under the head; the overview starts with the question waiting,
-    /// a button per option, then the state of play and the live sessions side by side.
+    /// Tabs under the head; the main column starts with the question waiting, a button per
+    /// option, then the next steps and the decisions; the live sessions and the state of play
+    /// are on the right, from the top.
     #[test]
-    fn the_new_overview_puts_the_question_above_two_cards() {
+    fn the_new_overview_has_two_columns() {
         let mut h = new_overview_harness();
         let tab = h.get_by_label("Vue d'ensemble").rect();
         let question = h.get_by_label("Garder l'export CSV ?").rect();
         let keep = h.get_by_label("Le garder").rect();
+        let next = h.get_by_label("Prochaines étapes").rect();
+        let decisions = h.get_by_label("Décisions récentes").rect();
         let state = h.get_by_label("État des lieux").rect();
         let live = h.get_by_label("Sessions en direct").rect();
         assert!(tab.max.y < question.min.y && question.max.y < keep.min.y, "{tab:?} {question:?} {keep:?}");
-        assert!(keep.max.y < state.min.y, "{keep:?} {state:?}");
-        assert!((state.center().y - live.center().y).abs() < 2.0, "{state:?} {live:?}");
-        assert!(state.max.x < live.min.x, "{state:?} {live:?}");
+        assert!(keep.max.y < next.min.y && next.max.y < decisions.min.y, "{keep:?} {next:?} {decisions:?}");
+        assert!(live.min.y < keep.min.y && live.max.y < state.min.y, "{live:?} {state:?}");
+        assert!(live.min.x > 800.0 && (live.min.x - state.min.x).abs() < 1.0, "{live:?} {state:?}");
+        // The first sentence of a decision, without its Markdown.
+        h.get_by_label("Pas de base en ligne.");
+        // No commit to show: no card.
+        assert!(h.query_by_label("Derniers changements").is_none());
         h.get_by_label("Recommandée");
         // A sentence for each part of the state of play.
         h.get_by_label("Le tableau est fini.");
@@ -3138,8 +3153,39 @@ mod new_step_field_tests {
         assert!(h.state().actions.iter().any(|a| matches!(a, Action::WatchRun(r) if r == "r1")));
     }
 
-    /// « Répondre autrement » opens a field; « Tout lire » the whole state of play; nothing
-    /// waiting and nothing at work says so.
+    /// On a narrow page, one column: the main cards, then the sessions and the state of play.
+    #[test]
+    fn the_new_overview_is_one_column_when_narrow() {
+        let mut h = new_overview_harness();
+        h.set_size(egui::vec2(700.0, 1400.0));
+        h.run_steps(4);
+        let mut above = h.get_by_label("Une IA attend ta réponse").rect();
+        for title in ["Prochaines étapes", "Décisions récentes", "Sessions en direct", "État des lieux"] {
+            let r = h.get_by_label(title).rect();
+            assert!(above.max.y < r.min.y && r.min.x < 100.0, "{title}: {above:?} {r:?}");
+            above = r;
+        }
+    }
+
+    /// A step of « Prochaines étapes » opens its details in the Steps tab; the link under them
+    /// opens the tab.
+    #[test]
+    fn the_new_overview_opens_the_steps() {
+        let mut h = new_overview_harness();
+        h.get_by_label("Relire · À faire").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Prochaines étapes").is_none());
+        // The « Détails » list, with its own views.
+        h.get_by_label("Kanban");
+        let mut h = new_overview_harness();
+        h.get_by_label("Voir toutes les étapes").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Prochaines étapes").is_none());
+        h.get_by_label("Par équipe");
+    }
+
+    /// « Répondre autrement » opens a field; « Tout lire » the whole state of play; a card
+    /// with nothing to say isn't drawn, and a page with none says what to do.
     #[test]
     fn the_new_overview_answers_otherwise_and_reads_all() {
         let mut h = new_overview_harness();
@@ -3169,8 +3215,17 @@ mod new_step_field_tests {
         }
         h.run_steps(3);
         assert!(h.query_by_label("Une IA attend ta réponse").is_none());
-        h.get_by_label("Aucune IA ne travaille sur ce projet en ce moment.");
-        h.get_by_label_contains("Pas encore d'état des lieux");
+        assert!(h.query_by_label("Sessions en direct").is_none());
+        assert!(h.query_by_label("État des lieux").is_none());
+        // The right column gone, the main one takes the whole width.
+        h.get_by_label("Prochaines étapes");
+        h.get_by_label("Décisions récentes");
+        let s = h.state_mut();
+        s.pr.steps.clear();
+        s.pr.decisions.clear();
+        h.run_steps(3);
+        assert!(h.query_by_label("Prochaines étapes").is_none());
+        h.get_by_label_contains("Rien à montrer pour l'instant");
     }
 }
 
