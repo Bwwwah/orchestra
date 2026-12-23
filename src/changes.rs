@@ -115,16 +115,20 @@ fn cells(s: &str) -> usize {
     s.chars().map(|c| if c < '\u{1100}' { 1 } else { 2 }).sum()
 }
 
-/// A line or a path as it can be shown: tabs as spaces, and the characters that hide or
-/// reorder what is around them written out, so that the code reads as it runs.
+/// A line or a path as it can be shown, not too long: see `legible`.
 pub fn shown(s: &str) -> String {
     let s = s.strip_suffix('\r').unwrap_or(s);
+    match s.char_indices().nth(LINE_MAX) {
+        Some((end, _)) => legible(&s[..end]) + "…",
+        None => legible(s),
+    }
+}
+
+/// One line with tabs as spaces, and the characters that hide or reorder what is around them
+/// written out, so that the code reads as it runs.
+pub fn legible(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for (i, c) in s.chars().enumerate() {
-        if i == LINE_MAX {
-            out.push('…');
-            break;
-        }
+    for c in s.chars() {
         match c {
             '\t' => out.push_str("    "),
             '\u{200B}'

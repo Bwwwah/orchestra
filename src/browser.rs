@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::{Host, Url};
 
+pub mod design;
+
 /// What the person typed, as an address: « 3000 », « :3000/page », « localhost:3000 » (http) or
 /// « demo.exemple.fr » (https); a whole address as it is. None when it can't be one.
 pub fn read(typed: &str) -> Option<Url> {
