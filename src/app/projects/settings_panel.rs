@@ -396,9 +396,10 @@ mod tests {
         h.get_by_role_and_label(egui::Role::Switch, "Versions")
             .click();
         h.run();
+        let choices = &h.state().pr.module_choices;
         assert!(
-            h.state().pr.has_module(Module::Versions),
-            "greyed out without Git"
+            !choices.contains_key(Module::Versions.key()),
+            "greyed out without Git: the click chooses nothing"
         );
         click(&mut h, "Revenir à l'automatique");
         assert!(h.state().pr.module_choices.is_empty());
