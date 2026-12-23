@@ -1,12 +1,13 @@
 //! Settings › AI › Skills: the skills of this computer and of Orchestra, adding one (GitHub,
 //! a folder, the skills.sh catalog, packs), switching it on for all projects or one, making it
 //! usable in autonomous sessions, updating and removing it. The rows and controls come from
-//! `settings`.
+//! `settings`. The new interface has its own screen instead (`screen`), over the same logic.
 
 use super::settings::{Look, button, cancel_button, dropdown, field, named, row};
 use super::*;
 
 mod list;
+mod screen;
 
 /// Settings › Skills: how often the skill folders are read again while shown.
 const SKILLS_REFRESH_SECS: u64 = 10;
@@ -190,13 +191,16 @@ pub(super) struct SkillAdd {
     /// The project whose skills are being compared, off the UI thread, and what it gave.
     comparing: Option<String>,
     compare_done: std::sync::Arc<std::sync::Mutex<Option<Compared>>>,
+    /// The new interface's screen (`screen`): the project chosen, by its page id; the skill
+    /// whose window is open, by folder; the window of the lessons; the skills switched off
+    /// shown too.
+    project: Option<String>,
+    detail: Option<std::path::PathBuf>,
+    lessons_open: bool,
+    show_off: bool,
 }
 
-/// The key of `SkillAdd::compared` for the skills read in every project, compared from the
-/// orange notice of « Les tiens » (a project's page id is never empty).
-const ALL_PROJECTS: &str = "";
-
-/// A recurring lesson of a project, as the tab « Leçons à garder » lists it.
+/// A recurring lesson of a project, as the window « Leçons à garder » lists it.
 struct LessonToKeep {
     /// The project's page id and title.
     project: String,
@@ -288,6 +292,12 @@ impl SkillAdd {
         self.from = from;
         self.note = None;
         self.pending = None;
+    }
+
+    /// The addition running or the last one was started from the window « Ajouter un skill »,
+    /// which also holds the sets for a kind of project in the new interface.
+    fn windowed(&self, new_ui: bool) -> bool {
+        self.from.in_window() || (new_ui && matches!(self.from, AddFrom::Pack(_)))
     }
 
     /// Reads again where the skills of Orchestra stand in the AIs' folders, for all projects and
@@ -2357,6 +2367,22 @@ impl NotesApp {
             ),
             t,
         );
+        self.read_skills(ui.ctx());
+        list::tabs(ui, &mut self.skill_add.page, t, l);
+        ui.add_space(14.0);
+        match self.skill_add.page {
+            list::Tab::Yours => self.your_skills(ui, t, l),
+            list::Tab::Ideas => {
+                self.skill_recommendations(ui, t, l);
+                self.skill_packs(ui, t, l);
+            }
+        }
+        self.skill_add_window(ui.ctx(), t, l);
+    }
+
+    /// The skills of this computer and of Orchestra, read again every few seconds while shown,
+    /// and what the addition running off the UI thread gave.
+    fn read_skills(&mut self, ctx: &egui::Context) {
         let stale = self
             .skills_seen
             .as_ref()
@@ -2366,43 +2392,9 @@ impl NotesApp {
             self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
             self.read_added_skills(projects);
             self.skill_add.known = crate::skills::trust::load();
-            ui.ctx()
-                .request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));
+            ctx.request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));
         }
-        self.skill_received(ui.ctx());
-        let new_ui = self.ws.settings.new_ui;
-        if new_ui {
-            let yours =
-                self.skill_add.added.len() + self.skills_seen.as_ref().map_or(0, |(_, s)| s.len());
-            let lessons = self.lessons_to_keep(ui.ctx());
-            let waiting = lessons.iter().filter(|k| k.answer.is_none()).count();
-            list::kit_tabs(ui, &mut self.skill_add.page, yours, waiting);
-            ui.add_space(14.0);
-            if self.skill_add.page == list::Tab::Lessons {
-                self.lessons_tab(ui, &lessons, t, l);
-            }
-        } else {
-            // The lessons are a tab of the new interface only.
-            if self.skill_add.page == list::Tab::Lessons {
-                self.skill_add.page = list::Tab::Yours;
-            }
-            list::tabs(ui, &mut self.skill_add.page, t, l);
-            ui.add_space(14.0);
-        }
-        match self.skill_add.page {
-            list::Tab::Yours => {
-                if new_ui {
-                    self.resembling_banner(ui, t, l);
-                }
-                self.your_skills(ui, t, l)
-            }
-            list::Tab::Ideas => {
-                self.skill_recommendations(ui, t, l);
-                self.skill_packs(ui, t, l);
-            }
-            list::Tab::Lessons => {}
-        }
-        self.skill_add_window(ui.ctx(), t, l);
+        self.skill_received(ctx);
     }
 
     /// The recurring lessons of every project (`recurring_lessons`), with each project and the
@@ -2427,11 +2419,11 @@ impl NotesApp {
         out
     }
 
-    /// The tab « Leçons à garder »: the lessons that keep coming back in a project's sessions,
-    /// by project, each with « Créer le skill » and « Non merci », or the answer given and how
-    /// to take it back, as under the project's Lessons block. Those waiting for an answer
-    /// first; those refused greyed.
-    fn lessons_tab(&mut self, ui: &mut egui::Ui, lessons: &[LessonToKeep], t: &Tone, l: &Look) {
+    /// What the window « Leçons à garder » lists: the lessons that keep coming back in a
+    /// project's sessions, by project, each with « Créer le skill » and « Non merci », or the
+    /// answer given and how to take it back, as under the project's Lessons block. Those
+    /// waiting for an answer first; those refused greyed.
+    fn lessons_list(&mut self, ui: &mut egui::Ui, lessons: &[LessonToKeep], t: &Tone, l: &Look) {
         let small = |text: &str, color: Color32| {
             egui::Label::new(RichText::new(text).size(super::style::SMALL).color(color)).wrap()
         };
@@ -2571,97 +2563,6 @@ impl NotesApp {
         }
     }
 
-    /// At the top of « Les tiens », in the new interface: an orange notice when skills switched
-    /// on for all projects are in the same field and may do the same work, with « Comparer »,
-    /// which has the AI of the small tasks check them (`overlap::compare`), then what it found.
-    /// Nothing when no two of them look alike.
-    fn resembling_banner(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        use crate::skills::overlap;
-        let theirs = self
-            .skills_seen
-            .as_ref()
-            .map(|(_, s)| s.clone())
-            .unwrap_or_default();
-        // No project: the skills read in every project.
-        let active = active_skills(&self.skill_add, &theirs, "");
-        if !overlap::comparable(&active) {
-            return;
-        }
-        self.take_compared();
-        let s = &self.skill_add;
-        let found = s.compared.get(ALL_PROJECTS);
-        let found = found
-            .filter(|(of, _)| *of == active)
-            .map(|(_, r)| r.clone());
-        let same = overlap::same_category(&active);
-        let text = match &found {
-            Some(Ok(list)) if list.is_empty() => return,
-            Some(Ok(list)) => {
-                let pairs: Vec<String> = list
-                    .iter()
-                    .map(|c| format!("{} : « {} » et « {} »", c.kind.label(), c.a, c.b))
-                    .collect();
-                crate::trf!(
-                    "D'après l'IA, des skills se gênent. À toi de voir lequel garder.\n{}",
-                    "According to the AI, some skills get in each other's way. Which one to keep is up to you.\n{}",
-                    pairs.join("\n")
-                )
-            }
-            Some(Err(e)) => crate::trf!("Comparaison impossible : {e}", "Couldn't compare: {e}"),
-            None if same.is_empty() => return,
-            None => {
-                let groups: Vec<String> = same
-                    .iter()
-                    .map(|(c, names)| {
-                        let names: Vec<String> = names.iter().map(|n| format!("« {n} »")).collect();
-                        format!("{} : {}", c.label(), joined(&names, 4))
-                    })
-                    .collect();
-                crate::trf!(
-                    "Des skills se ressemblent et font peut-être le même travail.\n{}",
-                    "Some skills look alike and may do the same work.\n{}",
-                    groups.join("\n")
-                )
-            }
-        };
-        let busy = s.comparing.is_some();
-        let orange = super::style::ORANGE;
-        let mut compare = false;
-        egui::Frame::new()
-            .fill(orange.gamma_multiply(0.12))
-            .stroke(egui::Stroke::new(1.0, orange.gamma_multiply(0.6)))
-            .corner_radius(8.0)
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    let right = egui::Layout::right_to_left(egui::Align::Min);
-                    ui.with_layout(right, |ui| {
-                        if busy {
-                            ui.add(egui::Spinner::new().size(16.0));
-                        } else {
-                            compare = button(ui, crate::tr!("Comparer", "Compare"), t, l)
-                                .on_hover_text(crate::tr!(
-                                    "L'IA des petites tâches lit les consignes de ces skills et signale les doublons et les contradictions. Elle ne change rien.",
-                                    "The AI for small tasks reads these skills' instructions and reports duplicates and contradictions. It changes nothing."
-                                ))
-                                .clicked();
-                        }
-                        let left = egui::Layout::left_to_right(egui::Align::Min);
-                        ui.with_layout(left, |ui| {
-                            let text = RichText::new(text).size(super::style::SMALL).color(t.text);
-                            ui.add(egui::Label::new(text).wrap());
-                        });
-                    });
-                });
-            });
-        ui.add_space(10.0);
-        if compare {
-            let store = crate::skills::github::store_dir();
-            self.compare_skills(ui.ctx(), ALL_PROJECTS.into(), store, active);
-        }
-    }
-
     /// Takes what the last comparison of skills gave, once it is done.
     fn take_compared(&mut self) {
         let s = &mut self.skill_add;
@@ -2673,7 +2574,7 @@ impl NotesApp {
     }
 
     /// Has the AI of the small tasks compare `active` off the UI thread, from `folder`; what it
-    /// finds is kept under `key` (a project's id, or `ALL_PROJECTS`).
+    /// finds is kept under `key` (a project's id).
     fn compare_skills(
         &mut self,
         ctx: &egui::Context,
@@ -2880,22 +2781,60 @@ impl NotesApp {
         ui.add_space(24.0);
     }
 
+    /// Takes what the last check for new versions gave, once it is done; whether to look for
+    /// them again: when the skills are shown, then every hour.
+    fn skill_versions_due(&mut self) -> bool {
+        let s = &mut self.skill_add;
+        if let Some(found) = s.checked.lock_or_recover().take() {
+            s.checking = false;
+            s.updates = found.into_iter().collect();
+        }
+        let due = s
+            .checked_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(SKILL_UPDATE_SECS));
+        due && !s.checking && !s.added.is_empty()
+    }
+
+    /// Looks for new versions of the skills of Orchestra at their origin, off the UI thread.
+    fn check_skill_versions(&mut self, ctx: &egui::Context) {
+        let s = &mut self.skill_add;
+        s.checking = true;
+        s.checked_at = Some(Instant::now());
+        let list: Vec<(crate::skills::github::Fetched, std::path::PathBuf)> = s
+            .added
+            .iter()
+            .map(|a| (a.fetched.clone(), a.dir.clone()))
+            .collect();
+        let (slot, c) = (s.checked.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            *slot.lock_or_recover() = Some(check_updates(list));
+            c.request_repaint();
+        });
+    }
+
+    /// Fetches and scans the new version of the skill `i` of Orchestra off the UI thread, to be
+    /// shown before it replaces the copy.
+    fn update_skill(&mut self, ctx: &egui::Context, i: usize) {
+        let Some(a) = self.skill_add.added.get(i).cloned() else {
+            return;
+        };
+        self.skill_add.start(AddFrom::Update(a.dir.clone()));
+        let (done, c) = (self.skill_add.done.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let got =
+                crate::skills::update::preview(&a.fetched, &crate::skills::github::store_dir());
+            *done.lock_or_recover() = Some(got);
+            c.request_repaint();
+        });
+    }
+
     /// Under the search: the new versions there are, with the button that fetches them all, or
     /// the link that looks for them.
     fn skill_versions(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         if self.skill_add.added.is_empty() {
             return;
         }
-        // New versions at their origin: checked when shown, then every hour, or when asked.
-        if let Some(found) = self.skill_add.checked.lock_or_recover().take() {
-            self.skill_add.checking = false;
-            self.skill_add.updates = found.into_iter().collect();
-        }
-        let due = self
-            .skill_add
-            .checked_at
-            .is_none_or(|at| at.elapsed() >= Duration::from_secs(SKILL_UPDATE_SECS));
-        let mut check = due && !self.skill_add.checking;
+        let mut check = self.skill_versions_due();
         ui.add_space(6.0);
         let new = self
             .skill_add
@@ -2975,19 +2914,7 @@ impl NotesApp {
                 .clicked();
         });
         if check {
-            self.skill_add.checking = true;
-            self.skill_add.checked_at = Some(Instant::now());
-            let list: Vec<(crate::skills::github::Fetched, std::path::PathBuf)> = self
-                .skill_add
-                .added
-                .iter()
-                .map(|a| (a.fetched.clone(), a.dir.clone()))
-                .collect();
-            let (slot, c) = (self.skill_add.checked.clone(), ui.ctx().clone());
-            std::thread::spawn(move || {
-                *slot.lock_or_recover() = Some(check_updates(list));
-                c.request_repaint();
-            });
+            self.check_skill_versions(ui.ctx());
         }
         if all {
             self.skill_add.start(AddFrom::UpdateAll);
@@ -3411,6 +3338,11 @@ impl NotesApp {
                             self.skill_from_catalog(ui, t, l);
                             ui.add_space(8.0);
                             self.skill_selection(ui, t, l);
+                            // The new interface has no page of suggestions.
+                            if self.ws.settings.new_ui {
+                                ui.add_space(16.0);
+                                self.skill_packs(ui, t, l);
+                            }
                         }
                         AddTab::Github => self.skill_github_tab(ui, t, l),
                         AddTab::Folder => self.skill_folder_tab(ui, t, l),
@@ -3443,7 +3375,7 @@ impl NotesApp {
     /// Closes the window « Ajouter un skill »: the skills it fetched and not added are let go.
     fn close_skill_add(&mut self) {
         self.skill_add.adding = false;
-        if self.skill_add.from.in_window() && !self.skill_add.busy {
+        if self.skill_add.windowed(self.ws.settings.new_ui) && !self.skill_add.busy {
             self.skill_add.pending = None;
         }
     }
@@ -3580,7 +3512,8 @@ impl NotesApp {
         order.sort();
         let mut above = None;
         for &(category, i) in &order {
-            if above.replace(category) != Some(category) {
+            // The new interface shows one skill at a time, in its window.
+            if above.replace(category) != Some(category) && !new_ui {
                 let n = order.iter().filter(|(c, _)| *c == category).count();
                 list::group_heading(ui, category.label(), n, t);
             }
@@ -3771,17 +3704,8 @@ impl NotesApp {
             }
             self.skill_add_status(ui, t, l, &here);
         }
-        if let Some(a) = update.and_then(|i| self.skill_add.added.get(i).cloned()) {
-            self.skill_add.start(AddFrom::Update(a.dir.clone()));
-            let (done, c) = (self.skill_add.done.clone(), ui.ctx().clone());
-            std::thread::spawn(move || {
-                let got = crate::skills::update::preview(
-                    &a.fetched,
-                    &crate::skills::github::store_dir(),
-                );
-                *done.lock_or_recover() = Some(got);
-                c.request_repaint();
-            });
+        if let Some(i) = update {
+            self.update_skill(ui.ctx(), i);
         }
         if cancel {
             self.skill_add.confirm = None;
@@ -4381,7 +4305,7 @@ impl NotesApp {
                         self.skill_add.url.clear();
                     }
                     // Added from the window: back to the list, the sentence under the button.
-                    if self.skill_add.from.in_window() {
+                    if self.skill_add.windowed(self.ws.settings.new_ui) {
                         self.skill_add.adding = false;
                     }
                     // Up to date now: no « new version » left on them, and the sentence goes

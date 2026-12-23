@@ -25,6 +25,8 @@ enum View {
     Inbox,
     /// The debates of the new interface, or the one open (debate_ui.rs).
     Debates,
+    /// The skills of the new interface, one project at a time (skills_ui/screen.rs).
+    Skills,
     /// « Aperçu »: a project's app in a web view (browser_ui.rs).
     Browser,
 }
@@ -2525,6 +2527,7 @@ impl eframe::App for NotesApp {
                         .show(ui, |ui| self.orchestra_view(ui, &mut actions));
                 }
                 View::Debates => self.debates_screen(ui, &mut actions),
+                View::Skills => self.skills_screen(ui),
                 View::Browser => self.browser_screen(ui, &mut actions),
                 // The new inbox's list and message scroll on their own.
                 View::Inbox if self.ws.settings.new_ui => self.inbox_screen(ui, &mut actions),

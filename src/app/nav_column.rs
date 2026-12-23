@@ -742,12 +742,8 @@ pub(super) fn capitalized(s: &str) -> String {
 }
 
 impl NotesApp {
-    /// The entry of the screen shown: Skills while its settings are open, Projets on a
-    /// project's page, Wiki on another page.
+    /// The entry of the screen shown: Projets on a project's page, Wiki on another page.
     fn nav_current(&self) -> Option<Entry> {
-        if self.settings_tab == Some(SettingsTab::Skills) {
-            return Some(Entry::Skills);
-        }
         match self.view {
             View::Home => Some(Entry::Dashboard),
             View::Projects => Some(Entry::Projects),
@@ -755,6 +751,7 @@ impl NotesApp {
             View::Orchestra => Some(Entry::Sessions),
             View::Inbox => Some(Entry::Inbox),
             View::Debates => Some(Entry::Debates),
+            View::Skills => Some(Entry::Skills),
             View::Browser if self.browser_from_session() => Some(Entry::Sessions),
             View::Browser => Some(Entry::Projects),
             View::Trash => None,
@@ -873,7 +870,7 @@ impl NotesApp {
             rows,
             discussion: self.team_talk_unread(ctx),
             discussion_on: self.team_talk.open,
-            settings_on: self.settings_tab.is_some_and(|t| t != SettingsTab::Skills),
+            settings_on: self.settings_tab.is_some(),
             me: self.my_name(),
             role: if shared {
                 crate::team::Role::from_key(&space.role)
@@ -901,7 +898,7 @@ impl NotesApp {
                 Some(id) => Action::Open(id),
                 None => Action::NewPage(None),
             }),
-            Entry::Skills => self.open_settings(SettingsTab::Skills),
+            Entry::Skills => self.view = View::Skills,
         }
     }
 

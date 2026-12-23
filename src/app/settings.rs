@@ -1198,6 +1198,13 @@ impl NotesApp {
             self.saved_copies = None;
         }
         let Some(tab) = self.settings_tab else { return };
+        // The new interface's skills have their own screen: every way to this tab leads there.
+        if tab == SettingsTab::Skills && self.ws.settings.new_ui {
+            self.settings_tab = None;
+            self.skills_screen_asked();
+            ctx.request_repaint();
+            return;
+        }
         let dark = ctx.global_style().visuals.dark_mode;
         let t = tone(dark);
         let l = look(dark);

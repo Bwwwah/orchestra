@@ -155,6 +155,8 @@ pub mod palette {
     pub const ON_ACCENT: Color32 = Color32::from_rgb(0x0F, 0x10, 0x12);
     /// The accent as text or an icon on a dark fill.
     pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0xB4, 0xA9, 0xFF);
+    /// Behind the choice made among several, and behind the light accent.
+    pub const ACCENT_FILL: Color32 = Color32::from_rgb(0x24, 0x1F, 0x3D);
     /// Behind what an AI says or asks, full width: a question waiting, a recommendation.
     pub const AI_CARD: Color32 = Color32::from_rgb(0x1A, 0x17, 0x29);
 
@@ -339,6 +341,7 @@ mod palette_tests {
             (TEXT_FAINT, "#8A8A93"),
             (ACCENT, "#8B7CF6"),
             (ACCENT_LIGHT, "#B4A9FF"),
+            (ACCENT_FILL, "#241F3D"),
             (TEAM_DESIGN, "#F472B6"),
             (TEAM_DEV, "#60A5FA"),
             (TEAM_TESTS, "#4ADE80"),

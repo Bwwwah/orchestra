@@ -1,0 +1,1225 @@
+//! « Skills » in the new interface (`View::Skills`): one project at a time, the skills active in
+//! it as cards, those switched off on demand, then the lessons and the catalog. What a skill
+//! asks or says (its details, a danger to confirm, a new version, its removal) shows in a window
+//! made of the same lines as Settings › Skills in the old interface.
+
+use super::*;
+use crate::app::nav_column::NavTeam;
+use crate::app::parts::kit;
+use crate::app::style::{palette, typo};
+use crate::skills::overlap::Active;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+const PAD: f32 = 32.0;
+const MAX_W: f32 = 1160.0;
+const GAP: f32 = 12.0;
+/// A card's least width: two side by side when there is room for both.
+const CARD_MIN_W: f32 = 380.0;
+/// Under this width, « Ajouter un skill » goes under the title.
+const HEAD_ONE_ROW_W: f32 = 560.0;
+const PROJECT_H: f32 = 40.0;
+const MENU_W: f32 = 290.0;
+
+/// What a skill of Orchestra adds to its card.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Ours {
+    /// Switched on for the project shown only.
+    here: bool,
+    /// Switched on for all projects.
+    global: bool,
+    new_version: bool,
+    /// Usable in autonomous sessions.
+    autonomous: bool,
+    /// Its security check found a danger.
+    danger: bool,
+}
+
+/// A skill on the screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Card {
+    /// Its folder in Orchestra, or its first copy in an AI's folder.
+    dir: PathBuf,
+    name: String,
+    /// What it does, in one sentence.
+    says: String,
+    /// The teams whose AIs use it.
+    teams: Vec<(String, Color32)>,
+    /// Its uses this month, then in all the sessions read; None: they aren't read.
+    uses: Option<(u32, u32)>,
+    /// None: an AI reads it from its own folder, Orchestra only shows it.
+    ours: Option<Ours>,
+}
+
+/// A project's button.
+#[derive(Clone, Debug, PartialEq)]
+struct Choice {
+    id: String,
+    title: String,
+    active: usize,
+}
+
+/// What the screen shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Page {
+    /// The projects whose folder is on this computer.
+    projects: Vec<Choice>,
+    /// The one shown, by its id; None without any: the skills on for all projects.
+    chosen: Option<String>,
+    on: Vec<Card>,
+    /// The skills of Orchestra the project's AIs don't read.
+    off: Vec<Card>,
+    /// The names of the skills that come with the AIs or the Claude account.
+    provided: Vec<String>,
+    /// The recurring lessons waiting for an answer.
+    lessons: usize,
+}
+
+/// What the person asked for.
+#[derive(Clone, Debug, PartialEq)]
+enum Asked {
+    Project(String),
+    Add,
+    Lessons,
+    /// The skill's window.
+    Detail(PathBuf),
+    /// On (true) or off for the project shown only.
+    Here(PathBuf, bool),
+    /// On (true) or off for all projects.
+    Everywhere(PathBuf, bool),
+    Autonomous(PathBuf, bool),
+    Update(PathBuf),
+    Remove(PathBuf),
+}
+
+/// The first sentence of `text`, on one line.
+fn first_sentence(text: &str) -> String {
+    let one = cut_chars(text, 220);
+    match one.find(". ") {
+        Some(i) => one[..=i].to_string(),
+        None => one,
+    }
+}
+
+/// How many times each skill (by its name in lower case) was used in the sessions of a project:
+/// (in `month`, « 2026-12 », in all of them). A project's sessions work in one of its
+/// `folders`, its own and Orchestra's copies of it; no folder: every session. A session counts
+/// for the month of its last activity.
+fn tally(
+    sessions: &[crate::sessions::SessionInfo],
+    folders: &[PathBuf],
+    month: &str,
+) -> HashMap<String, (u32, u32)> {
+    let mut out: HashMap<String, (u32, u32)> = HashMap::new();
+    for s in sessions.iter().filter(|s| !s.skills.is_empty()) {
+        let cwd = std::path::Path::new(&s.cwd);
+        if !folders.is_empty() && !folders.iter().any(|f| cwd.starts_with(f)) {
+            continue;
+        }
+        let now = crate::dates::local_day(s.last_activity).starts_with(month);
+        for (name, n) in &s.skills {
+            let e = out.entry(name.clone()).or_default();
+            e.0 += if now { *n } else { 0 };
+            e.1 += n;
+        }
+    }
+    out
+}
+
+/// The uses of the skill known by `names` in a `tally`.
+fn uses_of(tally: &HashMap<String, (u32, u32)>, names: &[String]) -> (u32, u32) {
+    let mut keys: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    keys.sort();
+    keys.dedup();
+    keys.iter()
+        .filter_map(|k| tally.get(k))
+        .fold((0, 0), |sum, n| (sum.0 + n.0, sum.1 + n.1))
+}
+
+/// « 14 fois ce mois-ci », or in orange « jamais utilisé ».
+fn uses_label((month, ever): (u32, u32)) -> (String, Color32) {
+    match (month, ever) {
+        (_, 0) => (
+            crate::tr!("jamais utilisé", "never used").into(),
+            palette::BLOCKED,
+        ),
+        (0, _) => (
+            crate::tr!("pas utilisé ce mois-ci", "not used this month").into(),
+            palette::TEXT_FAINT,
+        ),
+        (1, _) => (
+            crate::tr!("1 fois ce mois-ci", "once this month").into(),
+            palette::TEXT_FAINT,
+        ),
+        (n, _) => (
+            crate::trf!("{n} fois ce mois-ci", "{n} times this month"),
+            palette::TEXT_FAINT,
+        ),
+    }
+}
+
+/// The names a skill goes by: its own and those of its folders.
+fn names_of(name: &str, dirs: &[PathBuf]) -> Vec<String> {
+    let folders = dirs.iter().filter_map(|d| d.file_name());
+    let mut out = vec![name.to_string()];
+    out.extend(folders.map(|f| f.to_string_lossy().into_owned()));
+    out
+}
+
+/// The teams of `teams` that use a skill known by `names`.
+fn teams_of(teams: &[crate::model::Team], names: &[String]) -> Vec<(String, Color32)> {
+    let uses = |t: &&crate::model::Team| {
+        let mut skills = t.skills.iter();
+        skills.any(|s| names.iter().any(|n| n.eq_ignore_ascii_case(s)))
+    };
+    let of = teams.iter().filter(uses).map(NavTeam::of);
+    of.map(|t| (t.name, t.color)).collect()
+}
+
+/// The card of the skill of Orchestra `a`, in the project `id`.
+fn our_card(
+    s: &SkillAdd,
+    a: &crate::skills::github::Added,
+    id: &str,
+    teams: &[crate::model::Team],
+    tally: Option<&HashMap<String, (u32, u32)>>,
+) -> Card {
+    let names = names_of(&a.fetched.name, std::slice::from_ref(&a.dir));
+    let mut here = s.project_spots.get(&a.dir).into_iter().flatten();
+    let scan = a.fetched.scan.as_ref();
+    Card {
+        dir: a.dir.clone(),
+        name: a.fetched.name.clone(),
+        says: match plain_summary(a) {
+            Some(said) => said.to_string(),
+            None => first_sentence(&a.description),
+        },
+        teams: teams_of(teams, &names),
+        uses: tally.map(|t| uses_of(t, &names)),
+        ours: Some(Ours {
+            here: here.any(|(project, spots)| project == id && any_on(spots)),
+            global: s.spots.get(&a.dir).is_some_and(|sp| any_on(sp)),
+            new_version: has_new_version(s, &a.dir),
+            autonomous: crate::skills::autonomous::validated_as_listed(&a.fetched),
+            danger: scan.is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger),
+        }),
+    }
+}
+
+/// The skills of the project `id` (empty: those of all projects): active, switched off, then
+/// the names of those that come with the AIs. By name.
+fn cards(
+    s: &SkillAdd,
+    installed: &[crate::skills::Skill],
+    id: &str,
+    teams: &[crate::model::Team],
+    tally: Option<&HashMap<String, (u32, u32)>>,
+) -> (Vec<Card>, Vec<Card>, Vec<String>) {
+    let active = active_skills(s, installed, id);
+    let is_on = |dir: &PathBuf| active.iter().any(|k| k.paths.contains(dir));
+    let (mut on, mut off): (Vec<Card>, Vec<Card>) = (Vec::new(), Vec::new());
+    for a in &s.added {
+        let card = our_card(s, a, id, teams, tally);
+        if is_on(&a.dir) { &mut on } else { &mut off }.push(card);
+    }
+    let theirs = |k: &&Active| !s.added.iter().any(|a| k.paths.contains(&a.dir));
+    let mut provided = Vec::new();
+    for k in active.iter().filter(theirs) {
+        if !k.chosen {
+            provided.push(k.name.clone());
+            continue;
+        }
+        let names = names_of(&k.name, &k.paths);
+        on.push(Card {
+            dir: k.paths.first().cloned().unwrap_or_default(),
+            name: k.name.clone(),
+            says: first_sentence(&k.description),
+            teams: teams_of(teams, &names),
+            uses: tally.map(|t| uses_of(t, &names)),
+            ours: None,
+        });
+    }
+    on.sort_by_key(|c| c.name.to_lowercase());
+    off.sort_by_key(|c| c.name.to_lowercase());
+    provided.sort_by_key(|n| n.to_lowercase());
+    (on, off, provided)
+}
+
+/// The number of columns of `width`, and the width of each.
+fn grid(width: f32) -> (usize, f32) {
+    if width >= 2.0 * CARD_MIN_W + GAP {
+        (2, (width - GAP) / 2.0)
+    } else {
+        (1, width)
+    }
+}
+
+fn faint(text: impl Into<String>) -> RichText {
+    RichText::new(text)
+        .font(typo::text(typo::CAPTION))
+        .color(palette::TEXT_FAINT)
+}
+
+/// The title, what a skill is, and « Ajouter un skill » on the right.
+fn head(ui: &mut egui::Ui) -> bool {
+    let title = RichText::new("Skills")
+        .font(typo::title(typo::SCREEN_TITLE))
+        .color(palette::TEXT);
+    let add = crate::tr!("Ajouter un skill", "Add a skill");
+    let one_row = ui.available_width() >= HEAD_ONE_ROW_W;
+    let mut asked = false;
+    ui.horizontal(|ui| {
+        ui.label(title);
+        if one_row {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                asked = kit::button(ui, add, true).clicked();
+            });
+        }
+    });
+    let said = RichText::new(crate::tr!(
+        "Un skill est une fiche que tes IA lisent pour mieux faire un travail précis.",
+        "A skill is a sheet your AIs read to do a precise job better."
+    ));
+    ui.add(
+        egui::Label::new(
+            said.font(typo::text(typo::TEXT))
+                .color(palette::TEXT_SECOND),
+        )
+        .wrap(),
+    );
+    if !one_row {
+        asked = kit::button(ui, add, true).clicked();
+    }
+    asked
+}
+
+/// A project's button: its title and how many skills are active in it.
+fn project_button(ui: &mut egui::Ui, c: &Choice, on: bool) -> egui::Response {
+    let ink = if on {
+        palette::TEXT
+    } else {
+        palette::TEXT_SECOND
+    };
+    let count_ink = if on {
+        palette::ACCENT_LIGHT
+    } else {
+        palette::TEXT_FAINT
+    };
+    let p = ui.painter();
+    let title = p.layout_no_wrap(cut_chars(&c.title, 32), typo::medium(typo::TEXT), ink);
+    let count = p.layout_no_wrap(c.active.to_string(), typo::semibold(12.0), count_ink);
+    let size = egui::vec2(title.size().x + 8.0 + count.size().x + 28.0, PROJECT_H);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (fill, border) = if on {
+        (palette::ACCENT_FILL, palette::ACCENT)
+    } else if resp.hovered() {
+        (palette::CARD_HOVER, palette::BUTTON_BORDER)
+    } else {
+        (palette::BUTTON, palette::BUTTON_BORDER)
+    };
+    let p = ui.painter();
+    let line = egui::Stroke::new(1.0, border);
+    p.rect(rect, 10.0, fill, line, egui::StrokeKind::Inside);
+    let at = |x: f32, g: &egui::Galley| egui::pos2(x, rect.center().y - g.size().y / 2.0);
+    let left = rect.left() + 14.0;
+    let after = left + title.size().x + 8.0;
+    p.galley(at(left, &title), title, ink);
+    p.galley(at(after, &count), count, count_ink);
+    let name = match c.active {
+        1 => crate::trf!("{}, 1 skill actif", "{}, 1 active skill", c.title),
+        n => crate::trf!("{}, {n} skills actifs", "{}, {n} active skills", c.title),
+    };
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A team that uses the skill, or a word on it, in its colour.
+fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.into(), typo::semibold(11.0), color);
+    let size = egui::vec2(g.size().x + 14.0, 20.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 10.0, color.gamma_multiply(0.16));
+    p.galley(rect.center() - g.size() / 2.0, g, color);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    resp
+}
+
+/// The menu « ⋯ » of a skill; `project`: one is shown, where it can be switched on alone.
+fn menu(btn: &egui::Response, c: &Card, project: bool) -> Option<Asked> {
+    use crate::app::conversation::menu_row;
+    let mut asked = None;
+    egui::Popup::menu(btn).show(|ui| {
+        ui.set_width(MENU_W);
+        let t = tone(ui.visuals().dark_mode);
+        let mut line = |ui: &mut egui::Ui, text: &str, on: bool, then: Asked| {
+            if menu_row(ui, text, "", text, on, MENU_W, &t).clicked() {
+                asked = Some(then);
+                ui.close();
+            }
+        };
+        let dir = || c.dir.clone();
+        let see = crate::tr!("Voir ce qu'il fait", "See what it does");
+        line(ui, see, false, Asked::Detail(dir()));
+        let Some(o) = c.ours else { return };
+        if o.new_version {
+            let update = crate::tr!("Mettre à jour…", "Update…");
+            line(ui, update, false, Asked::Update(dir()));
+        }
+        ui.separator();
+        // On for all projects, it is read here whatever this project says.
+        if project && !o.global {
+            let here = crate::tr!("Actif dans ce projet", "Active in this project");
+            line(ui, here, o.here, Asked::Here(dir(), !o.here));
+        }
+        let all = crate::tr!("Actif pour tous les projets", "Active for all projects");
+        line(ui, all, o.global, Asked::Everywhere(dir(), !o.global));
+        if o.autonomous || !o.danger {
+            let alone = crate::tr!(
+                "Utilisable en session autonome",
+                "Usable in autonomous sessions"
+            );
+            let then = Asked::Autonomous(dir(), !o.autonomous);
+            line(ui, alone, o.autonomous, then);
+        }
+        ui.separator();
+        let remove = crate::tr!("Retirer d'Orchestra…", "Remove from Orchestra…");
+        line(ui, remove, false, Asked::Remove(dir()));
+    });
+    asked
+}
+
+/// A skill's card: its name, its teams and « ⋯ », what it does, then its uses (`on`) or the
+/// button that switches it on. A click elsewhere opens its window.
+fn card_ui(ui: &mut egui::Ui, c: &Card, on: bool, project: bool) -> Option<Asked> {
+    let mut asked = None;
+    let label = |text: RichText| egui::Label::new(text).selectable(false);
+    let r = kit::card_button(ui, &c.name, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let more = icons::button(
+                    ui,
+                    icons::Icon::More,
+                    24.0,
+                    palette::TEXT_SECOND,
+                    palette::RAISED,
+                    &crate::trf!("Actions sur « {} »", "Actions on « {} »", c.name),
+                );
+                asked = menu(&more, c, project);
+                for (team, color) in c.teams.iter().rev() {
+                    pill(ui, team, *color);
+                }
+                if c.ours.is_some_and(|o| o.danger) {
+                    pill(ui, crate::tr!("Bloqué", "Blocked"), palette::SENT_BACK).on_hover_text(
+                        crate::tr!(
+                            "La vérification de sécurité a trouvé un danger dans ce skill.",
+                            "The security check found a danger in this skill."
+                        ),
+                    );
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let name = RichText::new(&c.name)
+                        .font(typo::semibold(15.0))
+                        .color(palette::TEXT);
+                    ui.add(label(name).truncate());
+                });
+            });
+        });
+        // Two lines whatever it says, so that the cards of a row are as high.
+        let font = typo::text(13.0);
+        let mut job = egui::text::LayoutJob::simple(
+            c.says.clone(),
+            font.clone(),
+            palette::TEXT_SECOND,
+            ui.available_width(),
+        );
+        job.wrap.max_rows = 2;
+        let g = ui.painter().layout_job(job);
+        let two = ui.fonts_mut(|f| f.row_height(&font)) * 2.0;
+        let size = egui::vec2(ui.available_width(), two.max(g.size().y));
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        ui.painter().galley(rect.min, g, palette::TEXT_SECOND);
+        ui.horizontal(|ui| {
+            // As high with nothing to say, for the cards of a row to line up.
+            let line = ui.spacing().interact_size.y;
+            ui.set_min_height(if on { line } else { kit::BUTTON_H });
+            if !on {
+                let text = if project {
+                    crate::tr!("Activer dans ce projet", "Switch on in this project")
+                } else {
+                    crate::tr!("Activer partout", "Switch on everywhere")
+                };
+                if kit::button(ui, text, false).clicked() {
+                    asked = Some(if project {
+                        Asked::Here(c.dir.clone(), true)
+                    } else {
+                        Asked::Everywhere(c.dir.clone(), true)
+                    });
+                }
+            } else if let Some(uses) = c.uses {
+                let (text, ink) = uses_label(uses);
+                ui.add(label(faint(text).color(ink))).on_hover_text(crate::trf!(
+                    "Compté dans les sessions de Claude Code et de Codex de ce projet, sur cet ordinateur, des {} derniers jours.",
+                    "Counted in this project's sessions of Claude Code and Codex, on this computer, over the last {} days.",
+                    crate::sessions::MAX_AGE_DAYS
+                ));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                match c.ours {
+                    None => {
+                        let said = crate::tr!("dans le dossier d'une IA", "in an AI's folder");
+                        ui.add(label(faint(said))).on_hover_text(crate::tr!(
+                            "Une IA le lit dans son propre dossier : Orchestra le montre sans pouvoir l'éteindre.",
+                            "An AI reads it from its own folder: Orchestra shows it but can't switch it off."
+                        ));
+                    }
+                    Some(o) => {
+                        if o.global {
+                            let said = crate::tr!("tous les projets", "all projects");
+                            ui.add(label(faint(said)));
+                        }
+                        if o.new_version {
+                            let said = crate::tr!("nouvelle version", "new version");
+                            ui.add(label(faint(said).color(palette::ACCENT_LIGHT)));
+                        }
+                    }
+                }
+            });
+        });
+    });
+    if asked.is_none() && r.response.clicked() {
+        asked = Some(Asked::Detail(c.dir.clone()));
+    }
+    asked
+}
+
+/// `cards` in one or two columns.
+fn card_grid(ui: &mut egui::Ui, cards: &[Card], on: bool, project: bool) -> Option<Asked> {
+    let (cols, w) = grid(ui.available_width());
+    let mut asked = None;
+    for row in cards.chunks(cols) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for c in row {
+                ui.push_id(&c.dir, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(w);
+                        asked = card_ui(ui, c, on, project).or(asked.take());
+                    });
+                });
+            }
+        });
+        ui.add_space(GAP - ui.spacing().item_spacing.y);
+    }
+    asked
+}
+
+fn section(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .font(typo::title(typo::CARD_TITLE))
+            .color(palette::TEXT),
+    );
+}
+
+/// The whole screen, centred, `versions` drawn above the skills (the new versions there are).
+/// `show_off`: the skills switched off are shown too.
+fn screen(
+    ui: &mut egui::Ui,
+    page: &Page,
+    show_off: &mut bool,
+    versions: impl FnOnce(&mut egui::Ui),
+) -> Option<Asked> {
+    let avail = ui.available_width();
+    let margin = if avail < 600.0 { 16.0 } else { PAD };
+    let width = (avail - 2.0 * margin).clamp(240.0, MAX_W);
+    let mut asked = None;
+    ui.add_space(20.0);
+    ui.horizontal(|ui| {
+        ui.add_space(((avail - width) / 2.0).max(0.0));
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            if head(ui) {
+                asked = Some(Asked::Add);
+            }
+            ui.add_space(8.0);
+            if page.projects.is_empty() {
+                let said = crate::tr!(
+                    "Aucun projet n'a son dossier sur cet ordinateur : voici les skills actifs partout.",
+                    "No project has its folder on this computer: here are the skills active everywhere."
+                );
+                ui.add(egui::Label::new(faint(said)).wrap());
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                    for c in &page.projects {
+                        let on = page.chosen.as_ref() == Some(&c.id);
+                        if project_button(ui, c, on).clicked() {
+                            asked = Some(Asked::Project(c.id.clone()));
+                        }
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            // The cards « Nettoyer » and « Trouver les meilleurs » go here, side by side.
+            versions(ui);
+            let project = page.chosen.is_some();
+            section(ui, crate::tr!("Skills actifs", "Active skills"));
+            if page.on.is_empty() {
+                kit::card(ui, |ui| {
+                    let said = if project {
+                        crate::tr!(
+                            "Aucun skill n'est actif dans ce projet.",
+                            "No skill is active in this project."
+                        )
+                    } else {
+                        crate::tr!("Aucun skill n'est actif.", "No skill is active.")
+                    };
+                    ui.label(faint(said).font(typo::text(typo::TEXT)));
+                });
+            }
+            asked = card_grid(ui, &page.on, true, project).or(asked.take());
+            if *show_off && !page.off.is_empty() {
+                ui.add_space(8.0);
+                section(ui, crate::tr!("Skills éteints", "Skills switched off"));
+                asked = card_grid(ui, &page.off, false, project).or(asked.take());
+            }
+            if !page.provided.is_empty() {
+                let names = joined(&page.provided, 6);
+                let said = crate::trf!(
+                    "Fournis avec tes IA et toujours actifs : {names}.",
+                    "Shipped with your AIs and always active: {names}."
+                );
+                let all = page.provided.join(", ");
+                ui.add(egui::Label::new(faint(said)).wrap())
+                    .on_hover_text(all);
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                let lessons = match page.lessons {
+                    0 => crate::tr!("Voir les leçons", "See the lessons").to_string(),
+                    n => crate::trf!("Voir les leçons ({n})", "See the lessons ({n})"),
+                };
+                if kit::button(ui, &lessons, false).clicked() {
+                    asked = Some(Asked::Lessons);
+                }
+                let catalog = crate::tr!("Parcourir le catalogue", "Browse the catalog");
+                if kit::button(ui, catalog, false).clicked() {
+                    asked = Some(Asked::Add);
+                }
+                if !page.off.is_empty() {
+                    let off = if *show_off {
+                        crate::tr!("Masquer les skills éteints", "Hide the skills switched off")
+                            .to_string()
+                    } else {
+                        let n = page.off.len();
+                        crate::trf!(
+                            "Voir les skills éteints ({n})",
+                            "See the skills switched off ({n})"
+                        )
+                    };
+                    if kit::button(ui, &off, false).clicked() {
+                        *show_off = !*show_off;
+                    }
+                }
+            });
+            // Clear of the AI's bubble.
+            ui.add_space(72.0);
+        });
+    });
+    asked
+}
+
+impl NotesApp {
+    /// Shows the screen Skills in place of Settings › Skills (`settings_window`), with what was
+    /// asked there: the sets of a project template, or a danger to confirm.
+    pub(in crate::app) fn skills_screen_asked(&mut self) {
+        self.view = View::Skills;
+        let s = &mut self.skill_add;
+        s.lessons_open = false;
+        if s.reveal_packs {
+            s.adding = true;
+            s.tab = AddTab::Catalog;
+        }
+        if std::mem::take(&mut s.reveal_confirm)
+            && let Some((dir, _)) = s.confirm.clone()
+        {
+            self.skill_detail(dir);
+        }
+    }
+
+    /// Opens the window of the skill in `dir`, its details shown.
+    fn skill_detail(&mut self, dir: PathBuf) {
+        self.skill_add.open.insert(dir.clone());
+        self.skill_add.detail = Some(dir);
+    }
+
+    /// Closes the window of a skill: what it asked and wasn't answered is let go.
+    fn close_skill_detail(&mut self) {
+        let s = &mut self.skill_add;
+        let Some(dir) = s.detail.take() else { return };
+        s.open.remove(&dir);
+        s.confirm = None;
+        s.remove = None;
+        s.autonomous_ask = None;
+        s.switch_note = None;
+        if s.from == AddFrom::Update(dir) && !s.busy {
+            s.pending = None;
+            s.note = None;
+        }
+    }
+
+    /// The project shown: the one chosen, else the one open behind, else the last active.
+    fn skills_project(&self) -> Option<String> {
+        let projects = &self.skill_add.projects;
+        let there = |id: &String| projects.iter().any(|p| p.id == *id);
+        let open = self.current.as_deref();
+        let open = open.and_then(|id| Some(self.ws.project_of(id)?.id.clone()));
+        let chosen = self.skill_add.project.clone().filter(there);
+        chosen
+            .or(open.filter(there))
+            .or_else(|| Some(projects.first()?.id.clone()))
+    }
+
+    fn skills_page(&self, ctx: &egui::Context) -> Page {
+        let s = &self.skill_add;
+        let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, k)| k);
+        let chosen = self.skills_project();
+        let id = chosen.as_deref().unwrap_or_default();
+        // The project's folder, and the copies its autonomous sessions worked in.
+        let own = s.projects.iter().filter(|p| p.id == id);
+        let copies = self.ws.runs.iter().filter(|r| r.project == id);
+        let folders: Vec<PathBuf> = own
+            .map(|p| p.folder.clone())
+            .chain(copies.map(|r| PathBuf::from(&r.worktree)))
+            .filter(|f| !f.as_os_str().is_empty())
+            .collect();
+        let today = crate::dates::local_day(crate::model::now_ms());
+        let sessions = self.watcher.as_ref().map(|w| w.sessions());
+        let tally = sessions.map(|all| tally(&all, &folders, &today[..7]));
+        let (on, off, provided) = cards(s, installed, id, &self.ws.teams, tally.as_ref());
+        let projects = s
+            .projects
+            .iter()
+            .map(|p| Choice {
+                id: p.id.clone(),
+                title: p.title.clone(),
+                active: active_skills(s, installed, &p.id)
+                    .iter()
+                    .filter(|k| k.chosen)
+                    .count(),
+            })
+            .collect();
+        let lessons = self.lessons_to_keep(ctx);
+        Page {
+            projects,
+            chosen,
+            on,
+            off,
+            provided,
+            lessons: lessons.iter().filter(|k| k.answer.is_none()).count(),
+        }
+    }
+
+    /// The screen Skills of the new interface.
+    pub(in crate::app) fn skills_screen(&mut self, ui: &mut egui::Ui) {
+        // The new interface is dark only, whatever the theme.
+        let full = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(full, 0.0, palette::BG);
+        let ctx = ui.ctx().clone();
+        self.read_skills(&ctx);
+        if self.skill_versions_due() {
+            self.check_skill_versions(&ctx);
+        }
+        let dark = ui.visuals().dark_mode;
+        let (t, l) = (tone(dark), crate::app::settings::look(dark));
+        let page = self.skills_page(&ctx);
+        let mut show_off = self.skill_add.show_off;
+        let asked = egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt("skills")
+            .show(ui, |ui| {
+                screen(ui, &page, &mut show_off, |ui| {
+                    // One new version is on its card; several are fetched together.
+                    let s = &self.skill_add;
+                    let new = s.added.iter().filter(|a| has_new_version(s, &a.dir));
+                    if new.count() > 1 || s.from == AddFrom::UpdateAll {
+                        self.skill_versions(ui, &tone(true), &l);
+                    }
+                })
+            })
+            .inner;
+        self.skill_add.show_off = show_off;
+        if let Some(asked) = asked {
+            self.skills_asked(&ctx, asked, page.chosen);
+        }
+        self.skill_add_window(&ctx, &t, &l);
+        self.skill_detail_window(&ctx, &t, &l);
+        self.lessons_window(&ctx, &t, &l);
+        self.skill_added_said();
+    }
+
+    /// Does what was `asked` on the screen, showing `project`.
+    fn skills_asked(&mut self, ctx: &egui::Context, asked: Asked, project: Option<String>) {
+        match asked {
+            Asked::Project(id) => self.skill_add.project = Some(id),
+            Asked::Add => {
+                self.skill_add.adding = true;
+                self.skill_add.tab = AddTab::Catalog;
+            }
+            Asked::Lessons => self.skill_add.lessons_open = true,
+            Asked::Detail(dir) => self.skill_detail(dir),
+            Asked::Here(dir, on) => {
+                if let Some(id) = project {
+                    self.switch_project_skill(&id, &dir, on);
+                }
+            }
+            Asked::Everywhere(dir, on) => {
+                let at = self.skill_add.added.iter().position(|a| a.dir == dir);
+                if let Some(i) = at {
+                    self.switch_skill(i, None, on, false);
+                }
+                if self.skill_add.confirm.is_some() {
+                    self.skill_detail(dir);
+                } else {
+                    self.say_skill_switched();
+                }
+            }
+            Asked::Autonomous(dir, true) => {
+                // Its tools and what it runs, read now, shown before it is validated.
+                let holds = crate::skills::preview::read(&dir);
+                self.skill_add.autonomous_ask = Some((dir.clone(), holds));
+                self.skill_detail(dir);
+            }
+            Asked::Autonomous(dir, false) => {
+                self.set_autonomous(&dir, false);
+                self.say_skill_switched();
+            }
+            Asked::Update(dir) => {
+                let at = self.skill_add.added.iter().position(|a| a.dir == dir);
+                if let Some(i) = at.filter(|_| !self.skill_add.busy) {
+                    self.update_skill(ctx, i);
+                }
+                self.skill_detail(dir);
+            }
+            Asked::Remove(dir) => {
+                self.skill_add.remove = Some(dir.clone());
+                self.skill_detail(dir);
+            }
+        }
+    }
+
+    /// What switching a skill gave, said at the bottom of the window.
+    fn say_skill_switched(&mut self) {
+        match self.skill_add.switch_note.take() {
+            Some((_, true, said)) => self.ack(said),
+            Some((_, false, said)) => self.fail(said),
+            None => {}
+        }
+    }
+
+    /// Once the window « Ajouter un skill » is closed: what the addition gave, and the skills
+    /// switched off shown, where the new one is. A fetch that ends after the window was closed
+    /// opens it again, on the skills to check.
+    fn skill_added_said(&mut self) {
+        let s = &mut self.skill_add;
+        if s.adding || s.busy || !s.windowed(true) {
+            return;
+        }
+        if s.pending.is_some() {
+            s.adding = true;
+            return;
+        }
+        match s.note.take() {
+            Some((true, said)) => {
+                s.show_off = true;
+                self.ack(said);
+            }
+            Some((false, said)) => self.fail(said),
+            None => {}
+        }
+    }
+
+    /// The window of one skill (`SkillAdd::detail`): its line of Settings › Skills, open, with
+    /// all it asks and says.
+    fn skill_detail_window(&mut self, ctx: &egui::Context, t: &Tone, l: &Look) {
+        let Some(dir) = self.skill_add.detail.clone() else {
+            return;
+        };
+        let theirs = self
+            .skills_seen
+            .as_ref()
+            .map(|(_, s)| s.clone())
+            .unwrap_or_default();
+        let ours = self.skill_add.added.iter().position(|a| a.dir == dir);
+        let other = theirs.iter().position(|k| k.paths.first() == Some(&dir));
+        let names = match (ours, other) {
+            (Some(i), _) => {
+                let name = &self.skill_add.added[i].fetched.name;
+                names_of(name, std::slice::from_ref(&dir))
+            }
+            (None, Some(i)) => names_of(&theirs[i].name, &theirs[i].paths),
+            (None, None) => {
+                // Removed, or renamed by its new version: followed in its new folder.
+                let renamed = match &self.skill_add.from {
+                    AddFrom::Update(new) if *new != dir => Some(new.clone()),
+                    _ => None,
+                };
+                let there = |d: &PathBuf| self.skill_add.added.iter().any(|a| a.dir == *d);
+                let renamed = renamed.filter(there);
+                self.close_skill_detail();
+                if let Some(new) = renamed {
+                    self.skill_detail(new);
+                }
+                return;
+            }
+        };
+        let sessions = self.watcher.as_ref().map(|w| w.sessions());
+        let used = sessions.map(|all| {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            crate::sessions::skill_uses(&all, &names, None)
+        });
+        let mut close = false;
+        let resp = crate::app::style::modal("skill-detail-window", l).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 80.0).clamp(280.0, 640.0));
+            // Its name is on its line, just under.
+            let title = crate::tr!("Ce que fait ce skill", "What this skill does");
+            crate::app::style::modal_title(ui, title, t);
+            ui.add_space(8.0);
+            let high = (ctx.content_rect().height() - 200.0).max(200.0);
+            egui::ScrollArea::vertical()
+                .max_height(high)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if let Some(i) = ours {
+                        let n = self.skill_add.added.len();
+                        let kept: Vec<bool> = (0..n).map(|k| k == i).collect();
+                        self.skills_of_orchestra(ui, t, l, &vec![used; n], &kept);
+                    } else if let Some(i) = other {
+                        let uses = vec![used; theirs.len()];
+                        self.skills_of_the_ais(ui, t, &theirs, &uses, &[i], true);
+                    }
+                });
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                close = button(ui, crate::tr!("Fermer", "Close"), t, l).clicked();
+            });
+        });
+        if let Some((ok, said)) = self.skill_add.removed_note.take() {
+            close |= ok;
+            if ok { self.ack(said) } else { self.fail(said) }
+        }
+        if close || resp.should_close() {
+            self.close_skill_detail();
+        }
+    }
+
+    /// The window « Leçons à garder »: the recurring lessons, to make skills of.
+    fn lessons_window(&mut self, ctx: &egui::Context, t: &Tone, l: &Look) {
+        if !self.skill_add.lessons_open {
+            return;
+        }
+        let lessons = self.lessons_to_keep(ctx);
+        let mut close = false;
+        let resp = crate::app::style::modal("skill-lessons-window", l).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 80.0).clamp(280.0, 640.0));
+            let title = crate::tr!("Leçons à garder", "Lessons to keep");
+            crate::app::style::modal_title(ui, title, t);
+            ui.add_space(8.0);
+            let high = (ctx.content_rect().height() - 200.0).max(200.0);
+            egui::ScrollArea::vertical()
+                .max_height(high)
+                .auto_shrink([false, true])
+                .show(ui, |ui| self.lessons_list(ui, &lessons, t, l));
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                close = button(ui, crate::tr!("Fermer", "Close"), t, l).clicked();
+            });
+        });
+        if close || resp.should_close() {
+            self.skill_add.lessons_open = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    fn session(cwd: &str, at: u64, skills: &[(&str, u32)]) -> crate::sessions::SessionInfo {
+        crate::sessions::SessionInfo {
+            tool: crate::sessions::Tool::ClaudeCode,
+            id: String::new(),
+            cwd: cwd.into(),
+            title: String::new(),
+            last_reply: String::new(),
+            model: String::new(),
+            git_branch: String::new(),
+            started: at,
+            last_activity: at,
+            user_messages: 1,
+            agent_messages: 1,
+            tokens: Default::default(),
+            path: PathBuf::new(),
+            internal: false,
+            skills: skills.iter().map(|(n, k)| (n.to_string(), *k)).collect(),
+        }
+    }
+
+    #[test]
+    fn uses_are_counted_in_the_project_and_its_copies() {
+        const DAY: u64 = 86_400_000;
+        let now = 1_800_000_000_000;
+        let month = &crate::dates::local_day(now)[..7];
+        let all = [
+            session("/w/site/src", now, &[("tdd", 2)]),
+            session("/copies/site-1", now, &[("tdd", 1), ("pdf", 1)]),
+            session("/w/site", now - 40 * DAY, &[("tdd", 5)]),
+            session("/w/other", now, &[("tdd", 9)]),
+        ];
+        let folders = [PathBuf::from("/w/site"), PathBuf::from("/copies/site-1")];
+        let got = tally(&all, &folders, month);
+        assert_eq!(uses_of(&got, &["TDD".into(), "tdd".into()]), (3, 8));
+        assert_eq!(uses_of(&got, &["pdf".into()]), (1, 1));
+        assert_eq!(uses_of(&got, &["review".into()]), (0, 0));
+        // No project: every session.
+        assert_eq!(uses_of(&tally(&all, &[], month), &["tdd".into()]).1, 17);
+    }
+
+    #[test]
+    fn the_uses_are_said_and_a_skill_never_used_is_orange() {
+        assert_eq!(
+            uses_label((14, 20)),
+            ("14 fois ce mois-ci".into(), palette::TEXT_FAINT)
+        );
+        assert_eq!(uses_label((1, 1)).0, "1 fois ce mois-ci");
+        assert_eq!(uses_label((0, 3)).0, "pas utilisé ce mois-ci");
+        assert_eq!(
+            uses_label((0, 0)),
+            ("jamais utilisé".into(), palette::BLOCKED)
+        );
+    }
+
+    #[test]
+    fn a_card_says_one_sentence() {
+        assert_eq!(first_sentence("Lit les PDF. Puis\nautre."), "Lit les PDF.");
+        assert_eq!(first_sentence("Sans point"), "Sans point");
+    }
+
+    #[test]
+    fn a_skill_shows_the_teams_that_use_it() {
+        let mut teams = crate::teams::defaults();
+        teams[2].toggle_skill("TDD");
+        let got = teams_of(&teams, &["tdd".into()]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, teams[2].name);
+        assert!(teams_of(&teams, &["pdf".into()]).is_empty());
+    }
+
+    /// Orchestra's skills go by where they are switched on; an AI's own ones are active, and
+    /// those that come with it only named.
+    #[test]
+    fn a_projects_skills_are_active_or_switched_off() {
+        use crate::skills::link::{Root, Spot};
+        use crate::skills::{Agent, Origin, Scope, Skill};
+        let added = |name: &str| crate::skills::github::Added {
+            fetched: crate::skills::github::Fetched {
+                name: name.into(),
+                repo: "acme/skills".into(),
+                path: String::new(),
+                commit: "0123456789".into(),
+                reference: String::new(),
+                added_at: 0,
+                folder: String::new(),
+                scan: None,
+                autonomous: None,
+                facts: Default::default(),
+            },
+            description: "Fait une chose. Et une autre.".into(),
+            dir: PathBuf::from("/store").join(name),
+        };
+        let at = |spot: Spot| -> Spots {
+            let root = Root {
+                dir: "/ai/skills".into(),
+                agents: vec![Agent::ClaudeCode],
+            };
+            vec![(root, spot)]
+        };
+        let mut s = SkillAdd {
+            added: vec![added("partout"), added("ici"), added("eteint")],
+            ..Default::default()
+        };
+        for (name, all, here) in [
+            ("partout", Spot::On, Spot::Off),
+            ("ici", Spot::Off, Spot::On),
+            ("eteint", Spot::Off, Spot::Off),
+        ] {
+            let dir = PathBuf::from("/store").join(name);
+            s.spots.insert(dir.clone(), at(all));
+            s.project_spots.insert(dir, vec![("p".into(), at(here))]);
+        }
+        let theirs = |name: &str, origin: Origin| Skill {
+            name: name.into(),
+            description: "Le mien".into(),
+            scope: Scope::Global,
+            agents: vec![Agent::ClaudeCode],
+            paths: vec![PathBuf::from("/ai/skills").join(name)],
+            origin,
+        };
+        let installed = [
+            theirs("maison", Origin::Installed),
+            theirs("fourni", Origin::BuiltIn),
+        ];
+        let names = |c: &[Card]| c.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let (on, off, provided) = cards(&s, &installed, "p", &[], None);
+        assert_eq!(names(&on), ["ici", "maison", "partout"]);
+        assert_eq!(names(&off), ["eteint"]);
+        assert_eq!(provided, ["fourni"]);
+        assert_eq!(on[0].says, "Fait une chose.");
+        assert!(on[0].ours.is_some_and(|o| o.here && !o.global));
+        assert!(on[1].ours.is_none());
+        assert!(on[2].ours.is_some_and(|o| o.global && !o.here));
+        // Another project doesn't read what is on for « p » only.
+        let (on, off, _) = cards(&s, &installed, "q", &[], None);
+        assert_eq!(names(&on), ["maison", "partout"]);
+        assert_eq!(names(&off), ["eteint", "ici"]);
+    }
+
+    fn card(name: &str, ours: Option<Ours>) -> Card {
+        Card {
+            dir: PathBuf::from("/s").join(name),
+            name: name.into(),
+            says: "Relit le code avant de l'envoyer.".into(),
+            teams: vec![("Tests".into(), palette::TEAM_TESTS)],
+            uses: Some((14, 14)),
+            ours,
+        }
+    }
+
+    fn page() -> Page {
+        let here = Ours {
+            here: true,
+            ..Default::default()
+        };
+        let choice = |id: &str, title: &str, active| Choice {
+            id: id.into(),
+            title: title.into(),
+            active,
+        };
+        Page {
+            projects: vec![choice("p", "Site", 2), choice("q", "Appli", 1)],
+            chosen: Some("p".into()),
+            on: vec![card("review", Some(here)), card("maison", None)],
+            off: vec![card("pdf", Some(Ours::default()))],
+            provided: vec!["fourni".into()],
+            lessons: 0,
+        }
+    }
+
+    type State = (bool, Page, bool, Option<Asked>);
+
+    fn harness(page: Page, w: f32) -> Harness<'static, State> {
+        let mut h = Harness::builder().with_size([w, 900.0]).build_ui_state(
+            |ui, (ready, page, show_off, asked): &mut State| {
+                if !*ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    *ready = true;
+                    return;
+                }
+                if let Some(a) = screen(ui, page, show_off, |_| {}) {
+                    *asked = Some(a);
+                }
+            },
+            (false, page, false, None),
+        );
+        h.run();
+        h
+    }
+
+    #[test]
+    fn one_project_is_shown_and_another_can_be_chosen() {
+        let mut h = harness(page(), 1100.0);
+        h.get_by_label("Site, 2 skills actifs");
+        h.get_by_label("Appli, 1 skill actif").click();
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Project("q".into())));
+        h.get_by_label("Ajouter un skill").click();
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Add));
+        h.get_by_label("Voir les leçons").click();
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Lessons));
+    }
+
+    #[test]
+    fn the_cards_take_two_columns_when_there_is_room() {
+        let rects = |w: f32| {
+            let mut page = page();
+            // Nothing at the bottom of its card.
+            page.on[0].uses = None;
+            let h = harness(page, w);
+            let (a, b) = (h.get_by_label("review"), h.get_by_label("maison"));
+            (a.rect(), b.rect())
+        };
+        let (a, b) = rects(1100.0);
+        assert!(a.width() >= CARD_MIN_W && b.left() > a.right());
+        assert_eq!((a.top(), a.height()), (b.top(), b.height()));
+        let (a, b) = rects(700.0);
+        assert!(b.top() > a.bottom() && b.left() == a.left());
+        assert!(a.right() <= 700.0);
+    }
+
+    #[test]
+    fn a_card_opens_its_window_and_its_menu_acts() {
+        let mut h = harness(page(), 1100.0);
+        h.get_by_label("review").click();
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Detail("/s/review".into())));
+        h.state_mut().3 = None;
+        h.run_steps(24);
+        h.get_by_label("Actions sur « review »").click();
+        h.run();
+        assert_eq!(h.state().3, None, "the menu isn't the card");
+        h.get_by_label("Actif dans ce projet").click();
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Here("/s/review".into(), false)));
+        // An AI's own skill can only be looked at.
+        h.run_steps(24);
+        h.get_by_label("Actions sur « maison »").click();
+        h.run();
+        h.get_by_label("Voir ce qu'il fait");
+        assert!(h.query_by_label("Retirer d'Orchestra…").is_none());
+    }
+
+    #[test]
+    fn the_skills_switched_off_show_on_demand() {
+        let mut h = harness(page(), 1100.0);
+        assert!(h.query_by_label("pdf").is_none());
+        h.get_by_label("Voir les skills éteints (1)").click();
+        h.run();
+        h.get_by_label("pdf");
+        h.get_by_label("Activer dans ce projet").click();
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Here("/s/pdf".into(), true)));
+    }
+
+    #[test]
+    fn without_a_project_the_screen_says_so() {
+        let empty = Page {
+            projects: vec![],
+            chosen: None,
+            on: vec![],
+            ..page()
+        };
+        let h = harness(empty, 500.0);
+        h.get_by_label("Aucun skill n'est actif.");
+        h.get_by_label("Parcourir le catalogue");
+    }
+}

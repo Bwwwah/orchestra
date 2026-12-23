@@ -32,6 +32,7 @@ pub(super) enum Screen {
     Inbox,
     Trash,
     Debates,
+    Skills,
     /// A project's page.
     Project,
     /// A page outside the projects.
@@ -40,7 +41,7 @@ pub(super) enum Screen {
 
 impl Screen {
     #[cfg(test)]
-    pub const ALL: [Screen; 9] = [
+    pub const ALL: [Screen; 10] = [
         Screen::Dashboard,
         Screen::Projects,
         Screen::Tasks,
@@ -48,6 +49,7 @@ impl Screen {
         Screen::Inbox,
         Screen::Trash,
         Screen::Debates,
+        Screen::Skills,
         Screen::Project,
         Screen::Wiki,
     ];
@@ -62,6 +64,7 @@ impl Screen {
             Screen::Inbox => crate::tr!("Boîte de réception", "Inbox"),
             Screen::Trash => crate::tr!("Corbeille", "Trash"),
             Screen::Debates => crate::tr!("Débats", "Debates"),
+            Screen::Skills => crate::tr!("Skills", "Skills"),
             Screen::Project => crate::tr!("Projet", "Project"),
             Screen::Wiki => crate::tr!("Wiki", "Wiki"),
         }
@@ -133,6 +136,17 @@ impl Screen {
                 crate::tr!(
                     "Quelles décisions ont été prises récemment ?",
                     "Which decisions were made lately?"
+                ),
+            ],
+            // The same: it reads the projects, not the skills.
+            Screen::Skills => [
+                crate::tr!(
+                    "Quelle tâche mériterait un skill ?",
+                    "Which task would be worth a skill?"
+                ),
+                crate::tr!(
+                    "Quelles erreurs reviennent dans mes projets ?",
+                    "Which mistakes come back in my projects?"
                 ),
             ],
             Screen::Project => [
@@ -452,6 +466,7 @@ impl NotesApp {
             View::Orchestra => space(Screen::Sessions),
             View::Inbox => space(Screen::Inbox),
             View::Trash => space(Screen::Trash),
+            View::Skills => space(Screen::Skills),
             View::Debates => match self.debate_shown() {
                 Some(d) => Here {
                     screen: Screen::Debates,
