@@ -35,6 +35,8 @@ const PAD_FOLDED: i8 = 10;
 /// The button that folds the column, in the corner of the space's name.
 const FOLD_SIZE: f32 = 28.0;
 const ROUND: f32 = 8.0;
+/// The room kept between an entry's name and its counter.
+const COUNT_GAP: f32 = 8.0;
 
 /// A screen the column opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,14 +248,15 @@ fn said(label: &str, count: Count) -> String {
     }
 }
 
-/// The violet badge, its right edge at `right`.
-fn paint_badge(p: &egui::Painter, right: egui::Pos2, n: usize) {
+/// The violet badge, its right edge at `right`; its width.
+fn paint_badge(p: &egui::Painter, right: egui::Pos2, n: usize) -> f32 {
     let g = p.layout_no_wrap(kit::badge_text(n), typo::semibold(11.0), Color32::WHITE);
     let h = kit::BADGE_H;
     let w = (g.size().x + 10.0).max(h);
     let rect = egui::Rect::from_min_size(right - egui::vec2(w, h / 2.0), egui::vec2(w, h));
     p.rect_filled(rect, h / 2.0, palette::ACCENT);
     p.galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+    w
 }
 
 /// One row of the column: its icon, its name, its counter on the right.
@@ -322,7 +325,7 @@ fn nav_row(
         Count::None => {}
         Count::Plain(n) => {
             let g = p.layout_no_wrap(n.to_string(), typo::text(12.0), palette::TEXT_FAINT);
-            room -= g.size().x + 8.0;
+            room -= g.size().x + COUNT_GAP;
             p.galley(
                 right - egui::vec2(g.size().x, g.size().y / 2.0),
                 g,
@@ -330,18 +333,16 @@ fn nav_row(
             );
         }
         Count::Badge(n) => {
-            paint_badge(&p, right, n);
-            room -= 40.0;
+            room -= paint_badge(&p, right, n) + COUNT_GAP;
         }
     }
     let left = rect.left() + 40.0;
-    let g = p.layout(label.to_string(), typo::medium(14.0), ink, f32::INFINITY);
-    let text_at = egui::pos2(left, rect.center().y - g.size().y / 2.0);
-    p.with_clip_rect(egui::Rect::from_x_y_ranges(
-        left..=room.max(left),
-        rect.y_range(),
-    ))
-    .galley(text_at, g, ink);
+    // Too long for the room before the counter, the name ends with « … ».
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(label.to_string(), typo::medium(14.0), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((room - left).max(1.0));
+    let g = p.layout_job(job);
+    p.galley(egui::pos2(left, rect.center().y - g.size().y / 2.0), g, ink);
     let name = said(label, count);
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, off.is_none(), selected, &name)
@@ -1006,6 +1007,8 @@ mod tests {
                 egui::Panel::left("nav")
                     .exact_size(NAV_WIDTH)
                     .resizable(false)
+                    // As the app draws it: no margin of its own, so the rows have their real width.
+                    .frame(egui::Frame::new().fill(palette::SIDE))
                     .show(ui, |ui| {
                         if let Some(p) = nav(ui, 14.0, s, |_| {}) {
                             *pick = Some(p);
@@ -1063,6 +1066,46 @@ mod tests {
         h.get_by_label("Sessions IA").click();
         h.run();
         assert_eq!(h.state().2, Some(NavPick::Go(Entry::Sessions)));
+    }
+
+    #[test]
+    fn a_name_shows_whole_beside_its_counter_or_ends_with_dots() {
+        // The text drawn on the inbox's row, whether it was cut, and the room left before
+        // the badge.
+        let drawn = |count: Count| {
+            let mut s = state();
+            s.rows[4].count = count;
+            let h = harness(s, 700.0);
+            let shapes: Vec<_> = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
+            let badge = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Rect(r) if r.fill == palette::ACCENT => Some(r.rect.left()),
+                    _ => None,
+                })
+                .expect("the badge is drawn");
+            shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Boîte") => {
+                        let shown: String = t.galley.rows.iter().map(|r| r.text()).collect();
+                        let end = t.pos.x + t.galley.size().x;
+                        Some((shown, t.galley.elided, badge - end))
+                    }
+                    _ => None,
+                })
+                .expect("the name is drawn")
+        };
+        for n in [1, 8, 10, 88, 99] {
+            let (shown, cut, gap) = drawn(Count::Badge(n));
+            assert_eq!(shown, "Boîte de réception", "{n}");
+            assert!(!cut, "{n}");
+            assert!(gap >= COUNT_GAP - 0.5, "{n}: {gap}");
+        }
+        // « 99+ » is wider: whole or with dots, the name never runs under it.
+        let (shown, cut, gap) = drawn(Count::Badge(250));
+        assert_eq!(cut, shown.ends_with('…'), "{shown}");
+        assert!(gap >= COUNT_GAP - 0.5, "{gap}");
     }
 
     #[test]
@@ -1207,7 +1250,9 @@ mod tests {
         assert_eq!(h.state().2, Some(NavPick::Fold));
         // Unfolded, the button leaves the name its room.
         let btn = h.get_by_label("Replier la colonne").rect();
-        assert!(btn.right() <= NAV_WIDTH - PAD as f32 + 0.5);
+        // Counted from the column's own edge: the harness leaves a margin around it.
+        let edge = h.get_by_label(SEARCH).rect().left() - PAD as f32;
+        assert!(btn.right() - edge <= NAV_WIDTH - PAD as f32 + 0.5);
     }
 
     #[test]
