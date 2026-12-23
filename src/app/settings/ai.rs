@@ -149,76 +149,9 @@ impl NotesApp {
         ui.ctx().data_mut(|d| d.insert_temp(id, typed));
     }
 
-    /// One row per known AI: where it stands, and the button that plugs it in.
-    fn ai_list(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
-        use crate::setup::Ai;
-        section(ui, crate::tr!("Vos IA", "Your AIs"), t, l);
-        let states = self.ais.states.lock_or_recover().clone();
-        let busy = self.ais.busy.lock_or_recover().clone();
-        let ctx = ui.ctx().clone();
-        let mut acts = AiActs::default();
-        let installing = self.ais.installing.map(|(a, ..)| a);
-        let signing_in = self.ais.signing_in.is_some();
-        let checking = states.is_none();
-        if checking {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(16.0));
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "Recherche des IA installées…",
-                        "Checking for installed AIs…"
-                    ))
-                    .size(crate::app::style::SMALL)
-                    .color(t.secondary),
-                );
-            });
-        }
-        for ai in Ai::ALL {
-            if checking {
-                continue;
-            }
-            let st = states
-                .as_ref()
-                .and_then(|s| s.iter().find(|x| x.ai == ai).cloned());
-            let state = ai_state_text(ai, st.as_ref(), installing);
-            let mut desc = format!("{} · {state}", ai.what());
-            if let Some(account) = st.as_ref().and_then(|x| x.account.as_ref()) {
-                desc.push_str(" · ");
-                if ai == Ai::ClaudeCode && signing_in {
-                    desc.push_str(crate::tr!(
-                        "connexion en cours : terminez-la dans votre navigateur",
-                        "signing in: finish in your browser"
-                    ));
-                } else {
-                    desc.push_str(&account.describe());
-                }
-            }
-            // An older Claude Code can't tell its account, nor sign in to one by a command.
-            let more_accounts = st
-                .as_ref()
-                .is_some_and(|x| x.installed && (ai != Ai::ClaudeCode || x.account.is_some()));
-            row(ui, ai.label(), &desc, t, |ui| {
-                if busy.as_deref() == Some(ai.key()) {
-                    ui.add(egui::Spinner::new().size(16.0));
-                    return;
-                }
-                let Some(x) = st else { return };
-                let b = Buttons::Settings(t, l);
-                plug_buttons(ui, &x, installing, &mut acts, &b);
-                if x.installed {
-                    login_button(ui, &x, &mut acts, &b);
-                }
-            });
-            self.added_accounts(ui, ai, more_accounts, t, l);
-        }
-        self.ai_settings_rows(ui, t, l, false);
-        self.apply_ai_acts(&ctx, acts);
-    }
-
-    /// Under the AIs: plugging them at startup, looking for them again, the subscription or
-    /// API key of each, the Claude subscription's use and, for the old interface (`cards`
-    /// false), the other AIs' quotas, which the new one shows on each AI's card.
-    pub(super) fn ai_settings_rows(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look, cards: bool) {
+    /// Under the AIs' cards: plugging them at startup, looking for them again, the subscription
+    /// or API key of each, following the Claude subscription's use, and what RTK saved.
+    pub(super) fn ai_settings_rows(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         let ctx = ui.ctx().clone();
         let mut auto =!self.ws.settings.no_auto_mcp;
         row(
@@ -314,75 +247,14 @@ impl NotesApp {
                 }
             },
         );
-        match &self.ais.usage {
-            _ if cards => {}
-            Some(u) => {
-                ui.add_space(4.0);
-                crate::app::ai_ui::usage_strip(
-                    ui,
-                    crate::tr!("Abonnement Claude", "Claude subscription"),
-                    u,
-                    t,
-                );
-            }
-            None if self.ais.tracking => {
-                ui.label(RichText::new(crate::tr!("Les chiffres arrivent à la prochaine réponse de Claude Code (lancez-le depuis un projet).", "The figures arrive with Claude Code's next answer (start it from a project).")).size(13.0).color(t.tertiary));
-            }
-            None => {}
-        }
-        // The quota of the other plugged AIs: read when they tell it, else why not.
-        let others = self.ais.others.clone();
-        if !others.is_empty() && !cards {
-            section(ui, crate::tr!("Quota des autres IA", "Quota of the other AIs"), t, l);
-            for (agent, usage) in &others {
-                let title = crate::app::ai_ui::quota_title(*agent);
-                match (usage, crate::usage::unreadable_reason(*agent)) {
-                    (Some(u), _) => {
-                        crate::app::ai_ui::usage_strip(ui, &title, u, t);
-                        if *agent == crate::auto::Agent::Vibe
-                            && let Some(v) = &self.ais.vibe
-                        {
-                            crate::app::ai_ui::vibe_details(ui, v, t);
-                        }
-                    }
-                    (None, None)
-                        if *agent == crate::auto::Agent::Vibe && self.ais.vibe.is_some() =>
-                    {
-                        ui.label(RichText::new(&title).size(13.0).color(t.tertiary));
-                        if let Some(v) = &self.ais.vibe {
-                            crate::app::ai_ui::vibe_details(ui, v, t);
-                            crate::app::ai_ui::vibe_budget_note(ui, v, t);
-                        }
-                    }
-                    (None, why) => {
-                        let why = why.map(str::to_string).or_else(|| {
-                            (*agent == crate::auto::Agent::Copilot)
-                                .then(crate::usage::copilot_quota_problem)
-                                .flatten()
-                        });
-                        let why = why.unwrap_or_else(|| {
-                            crate::trf!(
-                                "Les chiffres arrivent à la prochaine réponse de {}.",
-                                "The figures arrive with {}'s next answer.",
-                                agent.label()
-                            )
-                        });
-                        ui.label(
-                            RichText::new(format!("{title} — {why}"))
-                                .size(13.0)
-                                .color(t.tertiary),
-                        );
-                    }
-                }
-                ui.add_space(4.0);
-            }
-        }
-        // The RTK line of the sidebar's usage details sends here for how it is calculated.
-        let rtk_shown = std::iter::once(crate::auto::Agent::ClaudeCode)
-            .chain(others.iter().map(|(a, _)| *a))
-            .any(|a| self.rtk_line_of(a).is_some());
-        if rtk_shown {
+        self.rtk_tick(&ctx);
+        let saved = self.rtk_lines();
+        if !saved.is_empty() {
             section(ui, crate::tr!("Économies RTK", "RTK savings"), t, l);
+            for line in saved {
+                ui.label(RichText::new(line).size(13.0).color(t.text));
+            }
+            ui.add_space(4.0);
             crate::app::ai_ui::rtk_explanation(ui, t);
         }
     }
@@ -428,21 +300,6 @@ impl AiActs {
     }
 }
 
-/// The buttons of an AI's row: the settings window's (old interface) or the kit's.
-pub(in crate::app) enum Buttons<'a> {
-    Settings(&'a Tone, &'a Look),
-    Kit,
-}
-
-impl Buttons<'_> {
-    fn add(&self, ui: &mut egui::Ui, text: &str) -> egui::Response {
-        match self {
-            Buttons::Settings(t, l) => button(ui, text, t, l),
-            Buttons::Kit => crate::app::parts::kit::button(ui, text, false),
-        }
-    }
-}
-
 /// Where an AI stands, in words: plugged in (here or into another Orchestra), installed only,
 /// being installed (`installing`), absent; « vérification… » while not known (`st` None).
 pub(in crate::app) fn ai_state_text(
@@ -482,14 +339,14 @@ pub(in crate::app) fn plug_buttons(
     x: &crate::setup::AiState,
     installing: Option<crate::setup::Ai>,
     acts: &mut AiActs,
-    b: &Buttons,
 ) {
+    use crate::app::parts::kit;
     use crate::setup::Ai;
     let ai = x.ai;
     if x.installed {
         if x.plugged {
             if x.elsewhere.is_some()
-                && b.add(ui, crate::tr!("Rebrancher ici", "Plug in here"))
+                && kit::button(ui, crate::tr!("Rebrancher ici", "Plug in here"), false)
                     .on_hover_text(crate::tr!(
                         "Fait lancer à cette IA le serveur MCP de cette app",
                         "Makes this AI start this app's MCP server"
@@ -498,7 +355,7 @@ pub(in crate::app) fn plug_buttons(
             {
                 acts.toggle = Some((ai, true));
             }
-            if b.add(ui, crate::tr!("Débrancher", "Unplug"))
+            if kit::button(ui, crate::tr!("Débrancher", "Unplug"), false)
                 .on_hover_text(crate::tr!(
                     "Retire seulement l'entrée « orchestra » de sa configuration",
                     "Only removes the « orchestra » entry from its configuration"
@@ -507,7 +364,7 @@ pub(in crate::app) fn plug_buttons(
             {
                 acts.toggle = Some((ai, false));
             }
-        } else if b.add(ui, crate::tr!("Brancher", "Plug in")).clicked() {
+        } else if kit::button(ui, crate::tr!("Brancher", "Plug in"), false).clicked() {
             acts.toggle = Some((ai, true));
         }
         return;
@@ -519,7 +376,7 @@ pub(in crate::app) fn plug_buttons(
             } else {
                 crate::tr!("Installer", "Install")
             };
-            if b.add(ui, label)
+            if kit::button(ui, label, false)
                 .on_hover_text({
                     let mut hover = crate::trf!("Lance « {cmd} » dans le terminal intégré ({how}). Orchestra la branche dès qu'elle est installée.", "Runs « {cmd} » in the built-in terminal ({how}). Orchestra plugs it in as soon as it is installed.");
                     if ai == Ai::ClaudeCode {
@@ -535,7 +392,7 @@ pub(in crate::app) fn plug_buttons(
             }
         }
         Some(crate::setup::Install::Download(url, why))
-            if b.add(ui, crate::tr!("Télécharger", "Download"))
+            if kit::button(ui, crate::tr!("Télécharger", "Download"), false)
                 .on_hover_text(format!("{why} · {url}"))
                 .clicked() =>
         {
@@ -551,7 +408,6 @@ pub(in crate::app) fn login_button(
     ui: &mut egui::Ui,
     x: &crate::setup::AiState,
     acts: &mut AiActs,
-    b: &Buttons,
 ) {
     let Some((cmd, input)) = x.login() else {
         return;
@@ -566,7 +422,7 @@ pub(in crate::app) fn login_button(
     } else {
         crate::tr!("Ouvre l'IA dans le terminal intégré pour vous connecter à votre compte", "Opens the AI in the built-in terminal so you can sign in to your account").to_string()
     };
-    if b.add(ui, label).on_hover_text(hover).clicked() {
+    if crate::app::parts::kit::button(ui, label, false).on_hover_text(hover).clicked() {
         acts.sign_in = x.account.is_some();
         acts.term = Some((x.ai.label().to_string(), cmd.to_string(), (!input.is_empty()).then(|| input.to_string())));
     }

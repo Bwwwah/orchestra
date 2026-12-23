@@ -1,26 +1,24 @@
-//! What the person chose for each project's page: its « État des lieux » folded to its title,
-//! its tasks as a list rather than a kanban. Their own choices, kept one file each in the data
-//! folder and never in `workspace.json`, which a shared project hands to the team.
+//! What the person chose for each project's page: its tasks as a list rather than a kanban.
+//! Their own choices, kept one file each in the data folder and never in `workspace.json`,
+//! which a shared project hands to the team.
 
 use eframe::egui;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The project pages folded, by id; one that isn't there is open.
+/// The project pages with the choice on, by id.
 type Folded = BTreeSet<String>;
 
 /// A choice kept by project; a project that isn't in its file has the default.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Kept {
-    FoldedSummary,
     TaskList,
 }
 
 impl Kept {
     fn name(self) -> &'static str {
         match self {
-            Kept::FoldedSummary => "folded-summaries",
             Kept::TaskList => "task-lists",
         }
     }
@@ -84,26 +82,18 @@ pub(super) fn set(ctx: &egui::Context, what: Kept, page_id: &str, on: bool) {
     ctx.data_mut(|d| d.insert_temp(key(what), Arc::new(now)));
 }
 
-pub(super) fn is_folded(ctx: &egui::Context, page_id: &str) -> bool {
-    is_set(ctx, Kept::FoldedSummary, page_id)
-}
-
-pub(super) fn set_folded(ctx: &egui::Context, page_id: &str, folded: bool) {
-    set(ctx, Kept::FoldedSummary, page_id, folded);
-}
-
 #[test]
-fn the_folded_summaries_are_kept_by_project() {
+fn a_choice_is_kept_by_project() {
     let dir =
         std::env::temp_dir().join(format!("orchestra-folded-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).unwrap();
-    let f = dir.join("folded-summaries.json");
-    assert!(load_from(&f).is_empty(), "open by default");
+    let f = dir.join("task-lists.json");
+    assert!(load_from(&f).is_empty(), "the default at first");
     set_in(&f, "p1", true);
     set_in(&f, "p2", true);
     set_in(&f, "p1", false);
     assert_eq!(load_from(&f).into_iter().collect::<Vec<_>>(), ["p2"]);
     std::fs::write(&f, "{").unwrap();
-    assert!(load_from(&f).is_empty(), "unreadable: open");
+    assert!(load_from(&f).is_empty(), "unreadable: the default");
     let _ = std::fs::remove_dir_all(&dir);
 }

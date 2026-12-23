@@ -2244,32 +2244,6 @@ mod tests {
         assert!(!LiveKind::SEEDED.contains(&LiveKind::Pages));
     }
 
-    /// A project's reports are read from its folder of "Rapports des IA", newest day first,
-    /// without creating anything when there are none.
-    #[test]
-    fn a_project_reads_its_latest_reports() {
-        let mut ws = Workspace::default();
-        let id = ws.create_project("Site", "");
-        assert!(ws.project_reports(&id, 4).is_none());
-        let pages = ws.pages.len();
-        assert!(ws.project_reports(&id, 4).is_none());
-        assert_eq!(ws.pages.len(), pages);
-        let old = ws.report_day(Some(&id), "2026-12-01");
-        ws.create_page("Site · 09:00", Some(old));
-        let new = ws.report_day(Some(&id), "2026-12-03");
-        ws.create_page("Site · 14:05", Some(new));
-        // Another project's reports stay out.
-        let other = ws.create_project("Autre", "");
-        let elsewhere = ws.report_day(Some(&other), "2026-12-04");
-        ws.create_page("Autre · 10:00", Some(elsewhere));
-        let (shelf, reports) = ws.project_reports(&id, 4).unwrap();
-        assert_eq!(shelf, ws.report_shelf(Some(&id)));
-        let titles: Vec<(&str, &str)> =
-            reports.iter().map(|(_, t, d)| (t.as_str(), d.as_str())).collect();
-        assert_eq!(titles, [("Site · 14:05", "2026-12-03"), ("Site · 09:00", "2026-12-01")]);
-        assert_eq!(ws.project_reports(&id, 1).unwrap().1.len(), 1);
-    }
-
     #[test]
     fn live_block_exports_its_name_and_survives_reformat() {
         use crate::model::LiveKind;

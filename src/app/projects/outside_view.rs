@@ -76,85 +76,6 @@ impl NotesApp {
     }
 }
 
-/// "### Points forts / ### Points faibles / ### À faire en premier" (older reviews: "### Avis /
-/// ### Projets similaires / ### Suggestions", shown as written): side by side when there is room
-/// (each in a soft tile with its accent), one under the other otherwise.
-fn review_sections(ui: &mut egui::Ui, text: &str, t: &Tone) {
-    let mut parts: Vec<(String, String)> = vec![];
-    for line in text.lines() {
-        if let Some(h) = line.trim().strip_prefix("### ") {
-            parts.push((h.trim().to_string(), String::new()));
-        } else if let Some(last) = parts.last_mut() {
-            last.1.push_str(line);
-            last.1.push('\n');
-        } else if !line.trim().is_empty() {
-            parts.push((String::new(), format!("{line}\n")));
-        }
-    }
-    let w = ui.available_width();
-    let n = parts.len();
-    let cols = if n >= 2 && w >= 860.0 {
-        n.min(3)
-    } else if n >= 2 && w >= 560.0 {
-        2
-    } else {
-        1
-    };
-    if cols == 1 {
-        crate::app::rich::markdown(ui, text, TEXT, t);
-        return;
-    }
-    let accents = [crate::app::style::PINK, crate::app::style::PURPLE, GREEN];
-    let gap = 12.0;
-    // Tiles of a row share the tallest one's height (from the last frame); a row with
-    // fewer tiles shares its width between them.
-    for (ri, row) in parts.chunks(cols).enumerate() {
-        let k = row.len() as f32;
-        let cw = ((w - gap * (k - 1.0)) / k).floor();
-        let key = egui::Id::unique(("review-row", ri, cols, (w as i32)));
-        let tallest: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
-        let mut now = 0.0f32;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (ci, (title, body)) in row.iter().enumerate() {
-                let accent = accents[(ri * cols + ci) % accents.len()];
-                let r = egui::Frame::new()
-                    .fill(accent.gamma_multiply(0.06))
-                    .stroke(egui::Stroke::new(1.0, accent.gamma_multiply(0.25)))
-                    .corner_radius(10.0)
-                    .inner_margin(egui::Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.set_width(cw - 26.0);
-                        ui.vertical(|ui| {
-                            ui.set_width(cw - 26.0);
-                            let top = ui.cursor().top();
-                            if !title.is_empty() {
-                                ui.label(
-                                    RichText::new(title)
-                                        .font(semibold(14.0))
-                                        .color(accent.lerp_to_gamma(t.text, 0.4)),
-                                );
-                                ui.add_space(4.0);
-                            }
-                            crate::app::rich::markdown(ui, body.trim(), 13.5, t);
-                            let used = ui.cursor().top() - top;
-                            now = now.max(used);
-                            if tallest > used {
-                                ui.add_space(tallest - used);
-                            }
-                        });
-                    });
-                let _ = r;
-            }
-        });
-        if (now - tallest).abs() > 0.5 {
-            ui.ctx().data_mut(|d| d.insert_temp(key, now));
-            ui.ctx().request_repaint();
-        }
-        ui.add_space(gap);
-    }
-}
-
 /// The project's folder is there: an AI can read it.
 fn folder_ok(folder: &str) -> bool {
     !folder.is_empty() && crate::project::normalize_folder(folder).is_dir()
@@ -188,8 +109,9 @@ fn asked_review(
     }
 }
 
-/// A review's sections: (heading, body), in its order. Text before any heading goes in a
-/// section without a heading.
+/// A review's sections: (heading, body), in its order: "### Points forts / ### Points faibles /
+/// ### À faire en premier" (older reviews: "### Avis / ### Projets similaires / ###
+/// Suggestions"). Text before any heading goes in a section without a heading.
 fn sections(text: &str) -> Vec<(String, String)> {
     let mut parts: Vec<(String, String)> = vec![];
     for line in text.lines() {
@@ -405,60 +327,6 @@ pub(super) fn review_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             "{n} step{s} added"
         )));
     }
-}
-
-pub(super) fn review_card(ui: &mut egui::Ui, cx: &mut Cx) {
-    let (page_id, t) = (cx.page_id, cx.t);
-    let pr = &*cx.pr;
-    let prefer = cx.live.first().map(|s| s.tool);
-    let reviewing = cx.reviewing || cx.ai.filling(page_id);
-    let code = pr.is_code();
-    card(ui, t, 0.0, |ui| {
-        let by = pr
-            .review
-            .as_ref()
-            .map(|r| format!("{} · {}", r.by, relative_time(r.at)))
-            .unwrap_or_default();
-        card_title(ui, crate::tr!("Regard extérieur", "Outside view"), &by, t);
-        let ask = |ui: &mut egui::Ui, label: &str| {
-            let folder = pr.folder.trim().to_string();
-            let ok = folder_ok(&folder);
-            let r = ui.add_enabled(ok, egui::Button::new(RichText::new(label).size(13.0)));
-            asked_review(ui, r, ok, page_id, folder, prefer);
-        };
-        if reviewing {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0));
-                let text = if code {
-                    crate::tr!("L'IA lit le projet et cherche des projets similaires… (1 à 3 minutes)", "The AI reads the project and looks for similar projects… (1 to 3 minutes)")
-                } else {
-                    crate::tr!("L'IA parcourt les documents et cherche des ressources utiles… (1 à 3 minutes)", "The AI looks through the documents and for useful resources… (1 to 3 minutes)")
-                };
-                ui.label(RichText::new(text).color(t.secondary));
-            });
-        } else if let Some(r) = &pr.review {
-            review_sections(ui, &r.text, t);
-            ui.add_space(6.0);
-            ask(ui, crate::tr!("Redemander un avis", "Ask again"));
-        } else {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(if code {
-                        crate::tr!("Demandez à l'IA branchée sur ce projet un avis court et sans complaisance, les projets similaires apparus récemment, et des idées pour la suite.", "Ask the AI plugged into this project for a short, frank opinion, the similar projects that appeared recently, and ideas for what's next.")
-                    } else {
-                        crate::tr!("Demandez à l'IA un avis court et sans complaisance sur ce projet, des ressources utiles (sites officiels, guides, modèles) et les prochaines actions.", "Ask the AI for a short, frank opinion on this project, useful resources (official sites, guides, templates) and the next actions.")
-                    })
-                        .color(t.secondary),
-                )
-                .wrap(),
-            );
-            ui.add_space(6.0);
-            ask(
-                ui,
-                crate::tr!("Demander un avis à l'IA", "Ask the AI for an opinion"),
-            );
-        }
-    });
 }
 
 #[cfg(test)]

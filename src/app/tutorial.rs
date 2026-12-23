@@ -144,11 +144,6 @@ fn mark_key(name: &str) -> egui::Id {
     egui::Id::unique(("tutorial-area", name))
 }
 
-/// The mark a tour is pointing at now, if any (a page shows the part that holds it).
-pub fn wanted(ctx: &egui::Context) -> Option<String> {
-    ctx.data(|d| d.get_temp(want_key()))
-}
-
 fn want_key() -> egui::Id {
     egui::Id::unique("tutorial-want")
 }

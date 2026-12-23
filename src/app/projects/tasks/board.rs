@@ -4,9 +4,6 @@
 
 use super::*;
 
-/// The tasks' room on a page that shows them as a kanban: past this, the cards would be
-/// wider than their titles need.
-pub(in crate::app) const BOARD_MAX: f32 = 1180.0;
 /// A column no narrower than this: the board then scrolls sideways.
 const COL_MIN: f32 = 210.0;
 const COL_GAP: f32 = 12.0;

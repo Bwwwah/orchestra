@@ -7,41 +7,6 @@ use super::*;
 use crate::sessions::Tool;
 use std::collections::HashMap;
 
-fn reopen_key() -> egui::Id {
-    egui::Id::unique("conversation-reopen-request")
-}
-
-/// Take project `project`'s kept conversation `chat` up again, from the sessions of its page:
-/// in the built-in terminal when its session can be reopened there, else in the right-hand
-/// panel.
-pub(super) fn reopen(ctx: &egui::Context, project: &str, chat: &str) {
-    let asked = (project.to_string(), chat.to_string());
-    ctx.data_mut(|d| d.insert_temp(reopen_key(), asked));
-    ctx.request_repaint();
-}
-
-/// What reopens a kept conversation in a terminal; None when it left no session, its folder is
-/// gone, or its AI no longer has the session (`held`; Claude Code deletes the old ones).
-fn terminal_session(
-    chat: &super::chat_history::SavedChat,
-    held: impl Fn(Tool, &str) -> bool,
-) -> Option<crate::sync::Resume> {
-    let tool = Tool::from_name(&chat.tool)?;
-    chat.resume.clone().filter(|r| {
-        crate::sync::resumed_session(&r.cmd) == Some(r.session.as_str())
-            && std::path::Path::new(&r.cwd).is_dir()
-            && held(tool, &r.session)
-    })
-}
-
-/// One of the AI's accounts on this computer holds its conversation `session`.
-fn on_this_computer(tool: Tool, session: &str) -> bool {
-    let agent = crate::sync::agent_of(tool);
-    crate::accounts::homes(agent)
-        .iter()
-        .any(|home| crate::sessions::is_in(agent, home, session))
-}
-
 /// The page whose conversation is shown while page `cur` is open: the project it belongs to, or
 /// itself when it belongs to none. None when there is no such page.
 pub(super) fn talk_page(ws: &crate::model::Workspace, cur: &str) -> Option<String> {
@@ -85,63 +50,6 @@ pub(super) fn head_links(
 }
 
 impl NotesApp {
-    /// Take up again the kept conversation a click asked for, if any (see `reopen`).
-    pub(super) fn take_reopen_request(&mut self, ctx: &egui::Context) {
-        if let Some((p, chat)) = ctx.data_mut(|d| d.remove_temp::<(String, String)>(reopen_key())) {
-            self.reopen_chat(ctx, &p, &chat);
-        }
-    }
-
-    /// Project `pid`'s kept conversation `id`, taken up again (see `reopen`).
-    fn reopen_chat(&mut self, ctx: &egui::Context, pid: &str, id: &str) {
-        let Some(chat) = self.chats().get(id).cloned() else {
-            return;
-        };
-        let busy = self.ai.asking(pid).is_some();
-        let shown = self.ai.answers.get(pid).is_some_and(|a| a.chat == id);
-        let terminal = self
-            .ws
-            .page(pid)
-            .and_then(|p| p.project.as_ref())
-            .is_some_and(|pr| pr.has_module(crate::project::Module::Terminal));
-        let allowed = Tool::from_name(&chat.tool).is_some_and(|tool| {
-            crate::space::current().may_run(crate::sync::agent_of(tool).ai().key())
-        });
-        // The AI is answering in it: not a second time on the same session.
-        if terminal
-            && allowed
-            && !(busy && shown)
-            && let Some(resume) = terminal_session(&chat, on_this_computer)
-        {
-            let open = self.terms.iter().position(|t| {
-                let cmd = t.cmd.as_deref().unwrap_or_default();
-                !t.exited() && cmd.split_whitespace().any(|word| word == resume.session)
-            });
-            match open {
-                Some(i) => {
-                    self.term_active = i;
-                    self.term_open = true;
-                    self.term_focus = true;
-                }
-                None => super::term_ui::request(
-                    ctx,
-                    &super::projects::resume_title(chat.title()),
-                    &resume.cwd,
-                    Some(resume.cmd),
-                ),
-            }
-            return;
-        }
-        if busy && !shown {
-            self.info(crate::tr!(
-                "L'IA répond dans une autre conversation de ce projet : rouvrez celle-ci après sa réponse.",
-                "The AI is answering in another conversation of this project: reopen this one after its answer."
-            ));
-        }
-        self.resume_chat(pid, id);
-        self.show_conversation(pid);
-    }
-
     /// Show project `pid`'s conversation in the right-hand panel.
     pub(super) fn show_conversation(&mut self, pid: &str) {
         self.side_open = true;
@@ -162,8 +70,6 @@ impl NotesApp {
         pr: Option<&crate::project::Project>,
         t: &Tone,
     ) {
-        // On screen: its last answer is read.
-        self.ai.mark_read(pid);
         self.conversation_head(ui, pid, pr, t);
         ui.add_space(6.0);
         // The thread fills the room down to its reply field, and what follows it (« Proposer
@@ -748,8 +654,7 @@ pub(super) fn menu_line(
 
 #[cfg(test)]
 mod tests {
-    use super::super::chat_history::SavedChat;
-    use super::{HeadLink::*, egui, first_field, head_links, terminal_session};
+    use super::{HeadLink::*, egui, first_field, head_links};
     use egui_kittest::kittest::Queryable;
 
     /// « Avis d'abord » is there only once something is typed, and sends the question asking
@@ -822,39 +727,6 @@ mod tests {
         assert_eq!(talk(&page).as_ref(), Some(&page));
         assert_eq!(talk(&under).as_ref(), Some(&under));
         assert_eq!(talk("nope"), None);
-    }
-
-    /// A kept conversation goes back to a terminal only with a session its AI still has, in a
-    /// folder still there; every other one is for the panel.
-    #[test]
-    fn a_kept_conversation_reopens_in_a_terminal_only_with_its_session() {
-        const ID: &str = "abc12345-0000";
-        let here = std::env::temp_dir().to_string_lossy().into_owned();
-        let chat = |tool: &str, cwd: &str, cmd: &str| SavedChat {
-            tool: tool.into(),
-            resume: Some(crate::sync::Resume {
-                session: ID.into(),
-                cwd: cwd.into(),
-                cmd: cmd.into(),
-            }),
-            ..Default::default()
-        };
-        let opens = |c: &SavedChat| terminal_session(c, |_, id| id == ID).is_some();
-        let claude = chat("claude-code", &here, "claude --resume abc12345-0000");
-        assert!(opens(&claude));
-        assert!(opens(&chat("codex", &here, "codex resume abc12345-0000")));
-        // Deleted by its AI, or never kept.
-        assert!(terminal_session(&claude, |_, _| false).is_none());
-        let none = SavedChat {
-            resume: None,
-            ..claude.clone()
-        };
-        assert!(!opens(&none));
-        // Its folder is gone, or the command reopens something else.
-        let gone = chat("claude-code", "/nulle/part", "claude --resume abc12345-0000");
-        assert!(!opens(&gone));
-        assert!(!opens(&chat("claude-code", &here, "claude --resume def67890-0000")));
-        assert!(!opens(&chat("claude-code", &here, "ls")));
     }
 
     #[test]

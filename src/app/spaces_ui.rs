@@ -1,5 +1,5 @@
-//! The space switcher (« Mon espace ⌄ » at the bottom of the sidebar) and the move from one
-//! space to another (see space.rs and docs/collaboration-serveur.md).
+//! The spaces: making or joining one, and the move from one to another (see space.rs and
+//! docs/collaboration-serveur.md). The menu of the space shown is in `menu`.
 //!
 //! Changing space is refused while an AI works: its results (a filled page, proposed steps,
 //! a session's report…) would otherwise land in the space shown at the time they come back.
@@ -7,206 +7,35 @@
 mod menu;
 
 use super::icons::Icon;
-use super::settings::{Look, MENU_INDENT, MENU_TEXT, field, look, menu_item};
+#[cfg(test)]
+use super::settings::menu_item;
+use super::settings::{Look, field, look};
 use super::*;
 use crate::space::{self, LOCAL};
 
-/// A text field of the switcher's menus: the settings' field without its border, on a light
-/// veil that shows on the menu's background without making a darker box.
-fn menu_field<'a>(
-    ui: &egui::Ui,
-    text: &'a mut String,
-    hint: &str,
-    width: f32,
-) -> egui::TextEdit<'a> {
-    let dark = ui.visuals().dark_mode;
-    let t = tone(dark);
-    field(text, hint, width, &t, &look(dark)).frame(
-        egui::Frame::new()
-            .fill(t.selected)
-            .corner_radius(6.0)
-            // The settings' margin plus their border's point (the same size), with one
-            // point moved from the top to the bottom: the text looks centred, and level
-            // with the label of the button beside it.
-            .inner_margin(egui::Margin {
-                left: 11,
-                right: 11,
-                top: 6,
-                bottom: 8,
-            }),
-    )
-}
-
-/// What the switcher's button shows in `rect`: the space's initial in its square, then its
-/// name and the arrow.
-pub(super) fn switcher_face(ui: &egui::Ui, rect: egui::Rect, name: &str, t: &Tone) {
-    let sq = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 18.0, rect.center().y),
-        egui::vec2(22.0, 22.0),
-    );
-    ui.painter().rect_filled(sq, 4.0, t.fill);
-    let initial: String = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_default();
-    // The font's capitals sit under the middle of their line: both texts go up half a
-    // point, which puts the initial in the middle of its square and level with the name.
-    const LIFT: egui::Vec2 = egui::vec2(0.0, -0.5);
-    ui.painter().text(
-        sq.center() + LIFT,
-        egui::Align2::CENTER_CENTER,
-        initial,
-        semibold(13.0),
-        t.secondary,
-    );
-    let mut job = egui::text::LayoutJob::single_section(
-        name.to_string(),
-        egui::TextFormat::simple(semibold(14.0), t.text),
-    );
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 70.0);
-    let g = ui.fonts_mut(|f| f.layout_job(job));
-    let gw = g.size().x;
-    ui.painter().galley(
-        egui::pos2(rect.left() + 36.0, rect.center().y - g.size().y / 2.0) + LIFT,
-        g,
-        t.text,
-    );
-    super::icons::paint(
-        ui.painter(),
-        egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 46.0 + gw, rect.center().y),
-            egui::vec2(12.0, 12.0),
-        ),
-        Icon::ChevronDown,
-        t.secondary,
-    );
-}
-
-/// What the line under the switcher says of the `others` connected to the shared space;
-/// None: the connection is down, so who is there isn't known.
-fn connected_label(others: Option<usize>) -> String {
-    match others {
-        None => crate::tr!(
-            "Hors ligne : présence inconnue",
-            "Offline: presence unknown"
-        )
-        .to_string(),
-        Some(0) => {
-            crate::tr!("Aucun autre membre connecté", "No other member connected").to_string()
-        }
-        Some(1) => crate::tr!("1 autre membre connecté", "1 other member connected").to_string(),
-        Some(n) => crate::trf!(
-            "{n} autres membres connectés",
-            "{n} other members connected"
-        ),
-    }
-}
-
-/// The line under the switcher, laid out like its face: a dot under the square (green when
-/// someone is there), then `connected_label` under the name.
-fn connected_line(ui: &mut egui::Ui, others: Option<usize>, t: &Tone) -> egui::Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
-    let dot = if others.is_some_and(|n| n > 0) {
-        super::style::GREEN
-    } else {
-        t.tertiary
-    };
-    ui.painter()
-        .circle_filled(egui::pos2(rect.left() + 18.0, rect.center().y), 3.5, dot);
-    let left = rect.left() + 36.0;
-    let mut job = egui::text::LayoutJob::single_section(
-        connected_label(others),
-        egui::TextFormat::simple(FontId::proportional(12.0), t.secondary),
-    );
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - left);
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    ui.painter().galley(
-        egui::pos2(left, rect.center().y - galley.size().y / 2.0),
-        galley,
-        t.secondary,
-    );
-    resp
-}
-
-/// The room between two groups of the switcher's menus: no line, only space.
+/// The room between two groups of the window that joins a space: no line, only space.
 const GROUP_GAP: f32 = 10.0;
 
-/// The width of the buttons' column in `entry_row`: the same on every row, whatever the
-/// button says, so that the fields come out equally wide.
-const ENTRY_BUTTON: f32 = 100.0;
-
-/// The title of the switcher's menu: written like its rows, in grey, and starting where
-/// their labels start.
-fn menu_title(ui: &mut egui::Ui, text: &str, t: &Tone) {
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: MENU_INDENT,
-            ..egui::Margin::ZERO
-        })
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(MENU_TEXT).color(t.tertiary));
-        });
-}
-
-/// Who sees what a space holds: what its badge in the switcher says.
+/// Who sees what a new space holds, as its window offers it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Reach {
     /// A space of this computer, nothing of it going to anyone.
     Private,
     /// A team space: all its pages are the members'.
     Team,
-    /// A space of this computer some of whose projects are shared with others.
-    SharedProjects,
-}
-
-/// `shown` is the workspace of `space` when it is the one on screen. The other spaces of this
-/// computer share nothing meanwhile: the sharing only ever runs for the space shown. As on a
-/// page's own « Partagée » chip, a shared project counts once a way of sharing is set up.
-fn reach(space: &space::Space, shown: Option<&Workspace>) -> Reach {
-    if space.server().is_some() {
-        return Reach::Team;
-    }
-    let shares = shown.is_some_and(|ws| {
-        ws.settings.collab.connector != ConnectorKind::None
-            && ws
-                .pages
-                .iter()
-                .any(|p| p.project.as_ref().is_some_and(|x| x.shared))
-    });
-    if shares {
-        Reach::SharedProjects
-    } else {
-        Reach::Private
-    }
 }
 
 impl Reach {
     fn badge(self) -> &'static str {
         match self {
             Reach::Private => crate::tr!("Privé", "Private"),
-            Reach::Team | Reach::SharedProjects => crate::tr!("Partagé", "Shared"),
-        }
-    }
-
-    fn explanation(self) -> &'static str {
-        match self {
-            Reach::Private => crate::tr!("Sur cet ordinateur seulement.", "On this computer only."),
-            Reach::Team => crate::tr!(
-                "Espace d'équipe : ses pages sont visibles par ses membres.",
-                "Team space: its members see its pages."
-            ),
-            Reach::SharedProjects => crate::tr!(
-                "Seuls ses projets partagés sont visibles par d'autres personnes.",
-                "Only its shared projects are visible to other people."
-            ),
+            Reach::Team => crate::tr!("Partagé", "Shared"),
         }
     }
 }
 
 /// What the line at the top of `page` reminds: that the space's members see it. None for a
-/// page that stays on this computer. As in `reach`: all of a team space, and elsewhere the
+/// page that stays on this computer: all of a team space is seen, and elsewhere the
 /// shared projects and what is under them, once a way of sharing is set up. Nothing for a
 /// reader of a team space: what they write there doesn't leave this computer.
 fn members_notice(ws: &Workspace, page: &str, role: &str) -> Option<&'static str> {
@@ -253,122 +82,6 @@ fn notice_line(ui: &mut egui::Ui, text: &str) {
         });
 }
 
-/// A space in the switcher's menu: a menu row with its name, cut short if needed, then its
-/// badge, left of the tick's place so that all the badges line up. Both badges are grey
-/// (blue is for actions); « Shared » has the people icon.
-fn space_row(
-    ui: &mut egui::Ui,
-    name: &str,
-    reach: Reach,
-    checked: bool,
-    t: &Tone,
-) -> egui::Response {
-    let row = menu_item(ui, None, "", checked, t);
-    let label = if checked {
-        crate::trf!(
-            "{name}, {}, ouvert",
-            "{name}, {}, open",
-            reach.badge()
-        )
-    } else {
-        format!("{name}, {}", reach.badge())
-    };
-    row.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, checked, &label)
-    });
-    let rect = row.rect;
-    let p = ui.painter();
-    let ink = t.secondary;
-    let icon = if reach == Reach::Private { 0.0 } else { 14.0 };
-    let badge = p.layout_no_wrap(reach.badge().to_string(), FontId::proportional(11.5), ink);
-    let size = badge.size() + egui::vec2(12.0 + icon, 4.0);
-    let pill = egui::Rect::from_min_size(
-        egui::pos2(rect.right() - 30.0 - size.x, rect.center().y - size.y / 2.0),
-        size,
-    );
-    p.rect_filled(pill, 4.0, t.fill);
-    if icon > 0.0 {
-        super::icons::paint(
-            p,
-            egui::Rect::from_center_size(
-                egui::pos2(pill.left() + 6.0 + 5.5, pill.center().y),
-                egui::vec2(11.0, 11.0),
-            ),
-            Icon::People,
-            ink,
-        );
-    }
-    p.galley(
-        pill.center() + egui::vec2(icon / 2.0, 0.0) - badge.size() / 2.0,
-        badge,
-        ink,
-    );
-    let left = rect.left() + f32::from(MENU_INDENT);
-    let mut job = egui::text::LayoutJob::single_section(
-        name.to_string(),
-        egui::TextFormat::simple(FontId::proportional(MENU_TEXT), t.text),
-    );
-    job.wrap = egui::text::TextWrapping::truncate_at_width(pill.left() - 8.0 - left);
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    ui.painter().galley(
-        egui::pos2(left, rect.center().y - galley.size().y / 2.0),
-        galley,
-        t.text,
-    );
-    // The whole name too: the row may cut it short.
-    row.on_hover_text(format!("{name}\n{}", reach.explanation()))
-}
-
-/// The row that opens a submenu, with the size and the margins of `menu_item`'s rows. It
-/// stays open on a click inside: several things can be set in a row.
-fn submenu_row(ui: &mut egui::Ui, text: &str, content: impl FnOnce(&mut egui::Ui)) {
-    use egui::containers::menu::{MenuConfig, SubMenuButton};
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding.x = f32::from(MENU_INDENT);
-        let button = egui::Button::new(RichText::new(text).size(MENU_TEXT))
-            .right_text(SubMenuButton::arrow_atom(None))
-            .min_size(egui::vec2(ui.available_width(), 30.0));
-        SubMenuButton::from_button(button)
-            .config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
-            .ui(ui, content);
-    });
-}
-
-/// A field and its button on one line, filling the menu's width. True when the button or
-/// Enter sends a `ready` text. The button is the app's: the main one once the text is ready,
-/// greyed out before. `label` names the field for screen readers (its hint goes away as
-/// soon as something is typed).
-fn entry_row(
-    ui: &mut egui::Ui,
-    text: &mut String,
-    hint: &str,
-    label: Option<egui::Id>,
-    button: &str,
-    ready: bool,
-) -> bool {
-    ui.horizontal(|ui| {
-        let width = ui.available_width() - ENTRY_BUTTON - ui.spacing().item_spacing.x;
-        let mut r = ui.add(menu_field(ui, text, hint, width));
-        if let Some(id) = label {
-            r = r.labelled_by(id);
-        }
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let kind = if ready {
-            super::style::Kind::Primary
-        } else {
-            super::style::Kind::Secondary
-        };
-        let clicked = ui
-            .add_enabled_ui(ready, |ui| {
-                super::style::button_min(ui, kind, button, ENTRY_BUTTON)
-            })
-            .inner
-            .clicked();
-        (clicked || enter) && ready
-    })
-    .inner
-}
-
 impl NotesApp {
     /// The name of the space shown: « Mon espace » keeps the name chosen in the settings.
     pub(super) fn space_name(&self) -> String {
@@ -385,21 +98,6 @@ impl NotesApp {
             .get(&id)
             .map(|s| s.name.clone())
             .unwrap_or_else(|| crate::tr!("Espace", "Space").to_string())
-    }
-
-    /// How many others are connected to the space shown, their names on hover. Nothing for
-    /// a space of this computer while no live sharing runs.
-    pub(super) fn space_connected_line(&self, ui: &mut egui::Ui, t: &Tone) {
-        let connected = self.live.as_ref().map(|l| l.status().connected);
-        if connected.is_none() && space::current().server().is_none() {
-            return;
-        }
-        let online = connected == Some(true);
-        let line = connected_line(ui, online.then_some(self.peers.len()), t);
-        if online && !self.peers.is_empty() {
-            let names: Vec<&str> = self.peers.keys().map(String::as_str).collect();
-            line.on_hover_text(names.join("\n"));
-        }
     }
 
     /// Under the page's top bar, outside what scrolls: the reminder that others see this
@@ -592,71 +290,6 @@ impl NotesApp {
         s.name.clone()
     }
 
-    /// The switcher's menu: the spaces, a new one, the settings.
-    pub(super) fn space_menu(&mut self, ui: &mut egui::Ui) {
-        let t = tone(ui.visuals().dark_mode);
-        ui.set_min_width(260.0);
-        ui.set_max_width(260.0);
-        let spaces = space::load();
-        let here = store::space_id();
-        let mut pick: Option<String> = None;
-        menu_title(ui, crate::tr!("Espaces", "Spaces"), &t);
-        for s in &spaces.spaces {
-            let name = self.listed_name(s);
-            let shown = (s.id == here).then_some(&self.ws);
-            if space_row(ui, &name, reach(s, shown), s.id == here, &t).clicked() {
-                pick = Some(s.id.clone());
-                ui.close();
-            }
-        }
-        ui.add_space(GROUP_GAP);
-        // Making and joining a space are rare: each in its own small window, which starts
-        // empty every time it opens.
-        if menu_item(
-            ui,
-            Some(Icon::Plus),
-            crate::tr!("Nouvel espace…", "New space…"),
-            false,
-            &t,
-        )
-        .clicked()
-        {
-            self.space_dialog = Some(SpaceDialog::New(NewSpace::default()));
-            ui.close();
-        }
-        if menu_item(
-            ui,
-            Some(Icon::Link),
-            crate::tr!("Rejoindre un espace…", "Join a space…"),
-            false,
-            &t,
-        )
-        .clicked()
-        {
-            self.space_dialog = Some(SpaceDialog::Join(Default::default()));
-            ui.close();
-        }
-        ui.add_space(GROUP_GAP);
-        submenu_row(ui, crate::tr!("Cet espace", "This space"), |ui| {
-            self.this_space_menu(ui)
-        });
-        if menu_item(
-            ui,
-            Some(Icon::Gear),
-            crate::tr!("Paramètres", "Settings"),
-            false,
-            &t,
-        )
-        .clicked()
-        {
-            self.open_settings(SettingsTab::Preferences);
-            ui.close();
-        }
-        if let Some(id) = pick {
-            self.switch_space(&id);
-        }
-    }
-
     /// The small window of « Nouvel espace… » or « Rejoindre un espace… », while open.
     pub(super) fn space_dialog_window(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.space_dialog.take() else {
@@ -729,316 +362,29 @@ impl NotesApp {
         }
     }
 
-    /// Where the space shown stands with its server at `url`, in plain words; then the
-    /// address and the server's own words, for the pointer.
-    fn server_line(&self, url: &str) -> (&'static str, String) {
-        let own = url.to_string();
+    /// Where the space shown stands with its team's server, in plain words.
+    fn server_line(&self) -> &'static str {
         match self.live.as_ref().map(|l| l.status()) {
-            Some(s) if s.connected => (
-                crate::tr!("Relié au serveur de l'équipe", "Connected to the team's server"),
-                own,
+            Some(s) if s.connected => {
+                crate::tr!("Relié au serveur de l'équipe", "Connected to the team's server")
+            }
+            Some(s) if s.error.is_some() => crate::tr!(
+                "Serveur de l'équipe injoignable pour l'instant",
+                "The team's server can't be reached for now"
             ),
-            Some(s) => match s.error {
-                Some(e) => (
-                    crate::tr!(
-                        "Serveur de l'équipe injoignable pour l'instant",
-                        "The team's server can't be reached for now"
-                    ),
-                    format!("{url}\n{e}"),
-                ),
-                None => (
-                    crate::tr!(
-                        "Connexion au serveur de l'équipe…",
-                        "Connecting to the team's server…"
-                    ),
-                    own,
-                ),
-            },
-            None => (
-                crate::tr!(
-                    "Pas relié au serveur de l'équipe",
-                    "Not connected to the team's server"
-                ),
-                own,
+            Some(_) => crate::tr!(
+                "Connexion au serveur de l'équipe…",
+                "Connecting to the team's server…"
+            ),
+            None => crate::tr!(
+                "Pas relié au serveur de l'équipe",
+                "Not connected to the team's server"
             ),
         }
     }
 
-    /// « Cet espace › »: its name, the AIs it allows, taking it off the list.
-    fn this_space_menu(&mut self, ui: &mut egui::Ui) {
-        let t = tone(ui.visuals().dark_mode);
-        ui.set_min_width(280.0);
-        ui.set_max_width(280.0);
-        let here = store::space_id();
-        let mut list = space::load();
-        let Some(cur) = list.get(&here).cloned() else {
-            return;
-        };
-        let mut changed = false;
-
-        // Name.
-        let key = egui::Id::unique(("space-rename", here.as_str()));
-        let mut name: String = ui
-            .data(|d| d.get_temp(key))
-            .unwrap_or_else(|| self.space_name());
-        let name_label = ui
-            .label(
-                RichText::new(crate::tr!("Nom", "Name"))
-                    .size(12.0)
-                    .color(t.tertiary),
-            )
-            .id;
-        // A team space is named by its server.
-        let from_server = cur.server().is_some();
-        ui.add_enabled_ui(!from_server, |ui| {
-            let ready = !name.trim().is_empty() && name.trim() != self.space_name();
-            if entry_row(
-                ui,
-                &mut name,
-                crate::tr!("Nom de l'espace…", "Space name…"),
-                Some(name_label),
-                crate::tr!("Renommer", "Rename"),
-                ready,
-            ) {
-                let n = name.trim().to_string();
-                if cur.is_local() {
-                    // « Mon espace » keeps its name in the settings, as before.
-                    self.ws.settings.workspace_name = n.clone();
-                }
-                if let Some(s) = list.spaces.iter_mut().find(|s| s.id == here) {
-                    s.name = n;
-                }
-                changed = true;
-            }
-        });
-        ui.data_mut(|d| d.insert_temp(key, name));
-        if let Some((url, _)) = cur.server() {
-            let (line, detail) = self.server_line(url);
-            ui.label(RichText::new(line).size(11.5).color(t.secondary))
-                .on_hover_text(detail);
-            if let Some(role) = crate::team::Role::from_key(&cur.role) {
-                ui.label(
-                    RichText::new(crate::trf!(
-                        "Votre rôle : {}",
-                        "Your role: {}",
-                        role.label()
-                    ))
-                    .size(11.5)
-                    .color(t.tertiary),
-                );
-                if role == crate::team::Role::Admin
-                    && super::style::secondary(
-                        ui,
-                        crate::tr!("Administrer l'espace…", "Manage the space…"),
-                    )
-                    .clicked()
-                {
-                    self.admin_open = true;
-                    self.send_admin(crate::team::AdminOp::List);
-                    ui.close();
-                }
-            }
-            if self.live.as_ref().is_none_or(|l| l.stopped())
-                && super::style::secondary(ui, crate::tr!("Se reconnecter", "Reconnect"))
-                    .clicked()
-            {
-                self.start_team();
-            }
-        }
-
-        // AIs allowed (not for « Mon espace »: the person's own AIs always work there).
-        if !cur.is_local() {
-            ui.add_space(GROUP_GAP);
-            ui.label(
-                RichText::new(crate::tr!("IA autorisées ici", "AIs allowed here"))
-                    .size(12.0)
-                    .color(t.tertiary),
-            );
-            let mut rule = cur.ai_rule;
-            let mut allowed = cur.allowed_ai.clone();
-            ui.add_enabled_ui(!from_server, |ui| {
-            ui.radio_value(
-                &mut rule,
-                space::AiRule::Free,
-                crate::tr!("Vos IA", "Your AIs"),
-            );
-            // Only a space that can provide AIs (a team's) offers them; a space of this
-            // computer never does, so the choice would mean « no AI ».
-            if from_server || !cur.ais.is_empty() || rule == space::AiRule::SpaceOnly {
-                ui.radio_value(
-                    &mut rule,
-                    space::AiRule::SpaceOnly,
-                    crate::tr!("IA de l'espace seulement", "The space's AIs only"),
-                );
-            }
-            ui.radio_value(
-                &mut rule,
-                space::AiRule::NoAi,
-                crate::tr!("Aucune IA", "No AI"),
-            );
-            if rule == space::AiRule::Free {
-                // A tick is an AI allowed: all ticked while all are (`allowed` empty).
-                for a in crate::setup::Ai::ALL {
-                    let mut on = ai_ticked(&allowed, a.key());
-                    if ui.checkbox(&mut on, a.label()).changed() {
-                        match tick_ai(&allowed, a.key(), on) {
-                            Some(now) => allowed = now,
-                            None => {
-                                allowed.clear();
-                                rule = space::AiRule::NoAi;
-                            }
-                        }
-                    }
-                }
-                ui.label(
-                    RichText::new(allowed_summary(&allowed))
-                        .size(11.5)
-                        .color(t.secondary),
-                );
-            }
-            if !cur.ais.is_empty() {
-                ui.label(
-                    RichText::new(crate::tr!("IA fournies par l'espace", "AIs the space provides"))
-                        .size(12.0)
-                        .color(t.tertiary),
-                );
-                for a in &cur.ais {
-                    let tool = crate::setup::Ai::ALL
-                        .into_iter()
-                        .find(|x| x.key() == a.tool)
-                        .map(|x| x.label())
-                        .unwrap_or(a.tool.as_str());
-                    ui.label(RichText::new(format!("• {} — {tool}", a.name)).size(12.5));
-                }
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "Utilisées à la place de votre abonnement pour ces outils, dans cet espace.",
-                        "Used instead of your subscription for these tools, in this space."
-                    ))
-                    .size(11.5)
-                    .color(t.tertiary),
-                );
-            } else if rule == space::AiRule::SpaceOnly {
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "L'espace ne fournit pas encore d'IA : aucune IA ne travaille ici.",
-                        "The space provides no AI yet: no AI works here."
-                    ))
-                    .size(11.5)
-                    .color(t.tertiary),
-                );
-            }
-            });
-            if from_server {
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "Fixée par le serveur de l'espace.",
-                        "Set by the space's server."
-                    ))
-                    .size(11.5)
-                    .color(t.tertiary),
-                );
-            }
-            if !from_server && (rule != cur.ai_rule || allowed != cur.allowed_ai) {
-                if let Some(s) = list.spaces.iter_mut().find(|s| s.id == here) {
-                    s.ai_rule = rule;
-                    s.allowed_ai = allowed;
-                }
-                changed = true;
-            }
-            // Not the menu's justified layout, which would spread the words apart.
-            ui.vertical(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(crate::tr!(
-                            "Orchestra respecte cette règle ; il ne peut pas empêcher de lancer une IA hors de l'application.",
-                            "Orchestra keeps to this rule; it can't stop an AI being started outside the app."
-                        ))
-                        .size(11.5)
-                        .color(t.tertiary),
-                    )
-                    .wrap(),
-                );
-            });
-        }
-
-        if changed {
-            if let Err(e) = space::save(&list) {
-                self.fail(crate::trf!(
-                    "Espace non enregistré : {e}",
-                    "Space not saved: {e}"
-                ));
-            }
-            self.dirty_since.get_or_insert_with(Instant::now);
-        }
-
-        // All its pages as Markdown, in the folder chosen in the settings.
-        ui.add_space(GROUP_GAP);
-        if super::style::secondary(
-            ui,
-            crate::tr!("Exporter tout en Markdown", "Export all as Markdown"),
-        )
-        .on_hover_text(crate::trf!(
-                "Toutes les pages de cet espace, dans {} (dossier modifiable dans Paramètres › Importer et exporter). Rien n'est écrasé.",
-                "All the pages of this space, in {} (folder set in Settings › Import and export). Nothing is overwritten.",
-                self.export_dir
-            ))
-            .clicked()
-        {
-            ui.close();
-            self.export_space();
-        }
-
-        // Take it off the list: a second click within a few seconds, as everywhere else; its
-        // files stay on disk.
-        if !cur.is_local() {
-            ui.add_space(GROUP_GAP);
-            let confirm = egui::Id::unique(("space-remove", here.as_str()));
-            let now = ui.input(|i| i.time);
-            let asked = ui
-                .data(|d| d.get_temp::<f64>(confirm))
-                .is_some_and(|at| now - at < REMOVE_ARMED_SECS);
-            let label = if asked {
-                crate::tr!(
-                    "Confirmer : retirer cet espace",
-                    "Confirm: remove this space"
-                )
-            } else {
-                crate::tr!("Retirer cet espace…", "Remove this space…")
-            };
-            if asked {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs_f64(REMOVE_ARMED_SECS));
-            }
-            if ui
-                .button(RichText::new(label).color(super::style::RED))
-                .on_hover_text(crate::tr!(
-                    "Retiré de cette liste seulement : ses fichiers restent sur cet ordinateur.",
-                    "Taken off this list only: its files stay on this computer."
-                ))
-                .clicked()
-            {
-                if asked {
-                    ui.data_mut(|d| d.remove_temp::<f64>(confirm));
-                    ui.close();
-                    self.remove_space(&here);
-                } else {
-                    ui.data_mut(|d| d.insert_temp(confirm, now));
-                }
-            }
-            ui.label(
-                RichText::new(crate::tr!(
-                    "Ses fichiers restent sur cet ordinateur.",
-                    "Its files stay on this computer."
-                ))
-                .size(11.5)
-                .color(t.tertiary),
-            );
-        }
-    }
-
-    /// Export the whole space (the settings' button and the switcher's). The result is kept
-    /// in the inbox; a success also pops up, since the switcher's menu has closed by then.
+    /// Export the whole space (the settings' button and the space menu's). The result is kept
+    /// in the inbox; a success also pops up, since the menu has closed by then.
     pub(super) fn export_space(&mut self) {
         let r = export_message(&self.ws, &self.export_dir);
         if let Ok(done) = &r {
@@ -1107,11 +453,7 @@ impl NotesApp {
     }
 }
 
-/// How long « Confirmer : retirer cet espace » waits for its click (seconds), as the
-/// questions' « Supprimer ? ».
-const REMOVE_ARMED_SECS: f64 = 4.0;
-
-/// Is the person's own AI `key` ticked in « Cet espace »: allowed there. `allowed` empty
+/// Is the person's own AI `key` ticked in « IA autorisées »: allowed there. `allowed` empty
 /// means all of them (`Space::allowed_ai`).
 fn ai_ticked(allowed: &[String], key: &str) -> bool {
     allowed.is_empty() || allowed.iter().any(|k| k == key)
@@ -1135,35 +477,7 @@ fn tick_ai(allowed: &[String], key: &str, on: bool) -> Option<Vec<String>> {
     }
 }
 
-/// The rule of `allowed` in one sentence, by the shorter list: « Toutes vos IA. », « Toutes
-/// vos IA sauf Codex. » or « Claude Code et Codex seulement. ».
-fn allowed_summary(allowed: &[String]) -> String {
-    if allowed.is_empty() {
-        return crate::tr!("Toutes vos IA.", "All your AIs.").to_string();
-    }
-    let (on, off): (Vec<_>, Vec<_>) = crate::setup::Ai::ALL
-        .iter()
-        .partition(|a| ai_ticked(allowed, a.key()));
-    let names = |ais: &[&crate::setup::Ai]| {
-        let labels: Vec<&str> = ais.iter().map(|a| a.label()).collect();
-        match labels.as_slice() {
-            [first @ .., last] if !first.is_empty() => {
-                let first = first.join(", ");
-                crate::trf!("{first} et {last}", "{first} and {last}")
-            }
-            _ => labels.concat(),
-        }
-    };
-    if off.len() < on.len() {
-        let off = names(&off);
-        crate::trf!("Toutes vos IA sauf {off}.", "All your AIs except {off}.")
-    } else {
-        let on = names(&on);
-        crate::trf!("{on} seulement.", "{on} only.")
-    }
-}
-
-/// The small window opened from the switcher's menu, with what is typed in it.
+/// The small window opened from the space's menu, with what is typed in it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum SpaceDialog {
     New(NewSpace),
@@ -1834,46 +1148,6 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    #[derive(Default)]
-    struct S {
-        text: String,
-        ready: bool,
-        sent: bool,
-        /// How wide the row came out.
-        width: f32,
-        /// Drawn only once the app's fonts are in.
-        draw: bool,
-    }
-
-    /// One row as in the switcher's menu: its width and the menu's style.
-    fn harness(button: &'static str, ready: bool) -> Harness<'static, S> {
-        let mut h = Harness::builder().with_size([500.0, 200.0]).build_ui_state(
-            move |ui, s: &mut S| {
-                if !s.draw {
-                    return;
-                }
-                egui::containers::menu::menu_style(ui.style_mut());
-                ui.allocate_ui(egui::vec2(260.0, 100.0), |ui| {
-                    ui.set_max_width(260.0);
-                    let (text, ready) = (&mut s.text, s.ready);
-                    let inner = ui.scope(|ui| entry_row(ui, text, "Lien…", None, button, ready));
-                    s.sent |= inner.inner;
-                    s.width = inner.response.rect.width();
-                });
-            },
-            S {
-                ready,
-                ..Default::default()
-            },
-        );
-        setup_style(&h.ctx);
-        setup_fonts(&h.ctx);
-        h.run();
-        h.state_mut().draw = true;
-        h.run();
-        h
-    }
-
     #[test]
     fn a_sealed_invitation_is_joined_once_its_code_is_typed() {
         type S = (bool, JoinDraft, Option<crate::invite::Invitation>);
@@ -1914,33 +1188,6 @@ mod tests {
         h.get_by_label("Rejoindre").click();
         h.run();
         assert_eq!(h.state().2, crate::invite::parse(plain));
-    }
-
-    #[test]
-    fn a_space_is_private_unless_something_of_it_reaches_others() {
-        let mut spaces = space::Spaces::default();
-        spaces.add(
-            "Boîte",
-            space::SpaceKind::Server {
-                url: "ws://o.example".into(),
-                invite: String::new(),
-            },
-        );
-        let (mine, team) = (&spaces.spaces[0], &spaces.spaces[1]);
-        assert_eq!(reach(team, None), Reach::Team);
-        assert_eq!(reach(mine, None), Reach::Private);
-
-        let mut ws = Workspace::default();
-        let id = ws.create_page("Projet", None);
-        ws.page_mut(&id).unwrap().project = Some(Default::default());
-        ws.settings.collab.connector = ConnectorKind::Live;
-        // A project that isn't shared leaves nothing.
-        assert_eq!(reach(mine, Some(&ws)), Reach::Private);
-        ws.page_mut(&id).unwrap().project.as_mut().unwrap().shared = true;
-        assert_eq!(reach(mine, Some(&ws)), Reach::SharedProjects);
-        // Shared, but no way to reach anyone was set up.
-        ws.settings.collab.connector = ConnectorKind::None;
-        assert_eq!(reach(mine, Some(&ws)), Reach::Private);
     }
 
     #[test]
@@ -2061,40 +1308,6 @@ mod tests {
     }
 
     #[test]
-    fn the_rule_is_said_in_one_sentence() {
-        let ais = crate::setup::Ai::ALL;
-        assert_eq!(
-            allowed_summary(&[]),
-            crate::tr!("Toutes vos IA.", "All your AIs.")
-        );
-        let one = vec![ais[0].key().to_string()];
-        assert_eq!(
-            allowed_summary(&one),
-            crate::trf!("{} seulement.", "{} only.", ais[0].label())
-        );
-        let two = vec![ais[0].key().to_string(), ais[1].key().to_string()];
-        assert_eq!(
-            allowed_summary(&two),
-            crate::trf!(
-                "{} et {} seulement.",
-                "{} and {} only.",
-                ais[0].label(),
-                ais[1].label()
-            )
-        );
-        // All but one: said by the one left out.
-        let but_one = tick_ai(&[], ais[1].key(), false).unwrap();
-        assert_eq!(
-            allowed_summary(&but_one),
-            crate::trf!(
-                "Toutes vos IA sauf {}.",
-                "All your AIs except {}.",
-                ais[1].label()
-            )
-        );
-    }
-
-    #[test]
     fn only_a_page_others_see_says_so() {
         let mut ws = Workspace::default();
         let project = ws.create_page("Projet", None);
@@ -2124,75 +1337,6 @@ mod tests {
     }
 
     #[test]
-    fn the_connected_line_never_counts_nobody_while_offline() {
-        let said: Vec<String> = [None, Some(0), Some(1), Some(3)]
-            .into_iter()
-            .map(connected_label)
-            .collect();
-        assert!(!said[0].contains(char::is_numeric), "{said:?}");
-        assert_ne!(said[0], said[1]);
-        assert!(said[2].starts_with('1'), "{said:?}");
-        assert!(said[3].starts_with('3'), "{said:?}");
-    }
-
-    #[test]
-    fn the_badges_line_up_after_names_cut_short() {
-        let long = "Un nom d'espace vraiment beaucoup trop long pour la ligne";
-        let mut h = Harness::builder().with_size([500.0, 300.0]).build_ui_state(
-            move |ui, draw: &mut bool| {
-                if !*draw {
-                    return;
-                }
-                ui.allocate_ui_with_layout(
-                    egui::vec2(260.0, 200.0),
-                    egui::Layout::top_down_justified(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_max_width(260.0);
-                        let t = tone(ui.visuals().dark_mode);
-                        space_row(ui, "Perso", Reach::Private, true, &t);
-                        space_row(ui, long, Reach::Team, false, &t);
-                    },
-                );
-            },
-            false,
-        );
-        setup_style(&h.ctx);
-        setup_fonts(&h.ctx);
-        h.run();
-        *h.state_mut() = true;
-        h.run();
-        let mut found: Vec<(String, egui::Rect, usize)> = vec![];
-        fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect, usize)>) {
-            match shape {
-                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
-                egui::Shape::Text(s) if !s.galley.job.text.is_empty() => out.push((
-                    s.galley.job.text.clone(),
-                    s.galley.rect.translate(s.pos.to_vec2()),
-                    s.galley.rows.len(),
-                )),
-                _ => {}
-            }
-        }
-        for s in &h.output().shapes {
-            collect(&s.shape, &mut found);
-        }
-        let of = |label: &str| {
-            found
-                .iter()
-                .find(|f| f.0 == label)
-                .unwrap_or_else(|| panic!("{label} not painted: {found:?}"))
-        };
-        let (private, shared) = (of(Reach::Private.badge()), of(Reach::Team.badge()));
-        assert!(
-            (private.1.right() - shared.1.right()).abs() < 0.5,
-            "{found:?}"
-        );
-        let name = of(long);
-        assert_eq!(name.2, 1, "{found:?}");
-        assert!(name.1.right() <= shared.1.left() - 8.0, "{found:?}");
-    }
-
-    #[test]
     fn the_export_says_where_it_went_or_why_not() {
         let root =
             std::env::temp_dir().join(format!("orchestra-export-msg-{}", std::process::id()));
@@ -2206,139 +1350,6 @@ mod tests {
         std::fs::write(&file, "x").unwrap();
         assert!(export_message(&Workspace::default(), &file.display().to_string()).is_err());
         std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn the_rows_fill_the_menu_with_equal_fields() {
-        let mut edges = vec![];
-        for button in [
-            "Créer",
-            "Renommer",
-            "Rejoindre",
-            "Create",
-            "Rename",
-            "Join",
-        ] {
-            let h = harness(button, true);
-            let w = h.state().width;
-            assert!((w - 260.0).abs() < 0.5, "{button}: {w}");
-            let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
-            let b = h.get_by_label(button).rect();
-            println!("{button}: field {field:?}, button {b:?}");
-            edges.push((field.left(), field.right(), b.left(), b.right()));
-        }
-        for e in &edges {
-            assert_eq!(*e, edges[0], "{edges:?}");
-        }
-    }
-
-    /// Every text painted by `shape`: its words, where it starts and its font.
-    fn texts(shape: &egui::Shape, out: &mut Vec<(String, f32, FontId)>) {
-        match shape {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
-            egui::Shape::Text(s) => out.push((
-                s.galley.job.text.clone(),
-                s.pos.x + s.galley.rect.left(),
-                s.galley.job.sections[0].format.font_id.clone(),
-            )),
-            _ => {}
-        }
-    }
-
-    #[test]
-    fn the_menu_labels_share_a_size_a_font_and_a_left_edge() {
-        let mut h = Harness::builder().with_size([500.0, 300.0]).build_ui_state(
-            |ui, draw: &mut bool| {
-                if !*draw {
-                    return;
-                }
-                egui::containers::menu::menu_style(ui.style_mut());
-                ui.allocate_ui_with_layout(
-                    egui::vec2(260.0, 200.0),
-                    egui::Layout::top_down_justified(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_max_width(260.0);
-                        let t = tone(ui.visuals().dark_mode);
-                        menu_title(ui, "Espaces", &t);
-                        menu_item(ui, None, "Mon espace", true, &t);
-                        submenu_row(ui, "Cet espace", |_| {});
-                        menu_item(ui, Some(Icon::Gear), "Paramètres", false, &t);
-                    },
-                );
-            },
-            false,
-        );
-        setup_style(&h.ctx);
-        setup_fonts(&h.ctx);
-        h.run();
-        *h.state_mut() = true;
-        h.run();
-        let mut found = vec![];
-        for s in &h.output().shapes {
-            texts(&s.shape, &mut found);
-        }
-        let of = |label: &str| {
-            found
-                .iter()
-                .find(|f| f.0 == label)
-                .unwrap_or_else(|| panic!("{label} not painted: {found:?}"))
-        };
-        let row = of("Mon espace");
-        for label in ["Espaces", "Cet espace", "Paramètres"] {
-            assert_eq!(of(label).2, row.2, "{label}: {found:?}");
-        }
-        // « Paramètres » starts after its icon.
-        for label in ["Espaces", "Cet espace"] {
-            assert!((of(label).1 - row.1).abs() < 0.5, "{label}: {found:?}");
-        }
-    }
-
-    // On the Mac only: the lift is set for its font.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_switchers_initial_is_level_with_its_name() {
-        // A name made of one capital: its ink is the same shape in the square and beside it.
-        for (ppp, letter) in [(1.0, "M"), (2.0, "M"), (2.0, "H")] {
-            let name = letter.repeat(4);
-            let words = name.clone();
-            let mut h = Harness::builder()
-                .with_size([300.0, 100.0])
-                .with_pixels_per_point(ppp)
-                .build_ui_state(
-                    move |ui, draw: &mut bool| {
-                        if !*draw {
-                            return;
-                        }
-                        let t = tone(ui.visuals().dark_mode);
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(220.0, 34.0), egui::Sense::hover());
-                        switcher_face(ui, rect, &words, &t);
-                    },
-                    false,
-                );
-            setup_style(&h.ctx);
-            setup_fonts(&h.ctx);
-            h.run();
-            *h.state_mut() = true;
-            h.run();
-            let (mut square, mut initial, mut label) = (None, None, None);
-            for s in &h.output().shapes {
-                if let egui::Shape::Rect(r) = &s.shape
-                    && r.rect.size() == egui::vec2(22.0, 22.0)
-                {
-                    square = Some(r.rect.center().y);
-                }
-                ink(&s.shape, letter, &mut initial);
-                ink(&s.shape, &name, &mut label);
-            }
-            let square = square.expect("square not painted");
-            let initial = initial.expect("initial not painted").center().y;
-            let label = label.expect("name not painted").center().y;
-            let at = format!("{ppp} {letter}: square {square}, initial {initial}, name {label}");
-            // Half a pixel: the glyphs are snapped to the pixel grid.
-            assert!((initial - square).abs() <= 0.5 / ppp + 0.05, "{at}");
-            assert!((initial - label).abs() <= 0.3, "{at}");
-        }
     }
 
     // On the Mac only: the placement is set for its font.
@@ -2377,42 +1388,6 @@ mod tests {
         }
     }
 
-    // On the Mac only: the placement is set for its font.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_hint_and_the_typed_text_sit_at_the_same_height_centred() {
-        // The row's field and the painted bounds of the glyphs reading `words`.
-        let measure = |h: &Harness<'static, S>, words: &str| {
-            let mut found = None;
-            for s in &h.output().shapes {
-                ink(&s.shape, words, &mut found);
-            }
-            let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
-            (field, found.unwrap_or_else(|| panic!("{words} not painted")))
-        };
-        let mut h = harness("Créer", true);
-        let (empty, hint) = measure(&h, "Lien…");
-        h.state_mut().text = "Lien…".into();
-        h.run();
-        let (filled, typed) = measure(&h, "Lien…");
-        assert!((hint.top() - typed.top()).abs() < 0.1, "{hint:?} {typed:?}");
-        assert!(
-            (hint.bottom() - typed.bottom()).abs() < 0.1,
-            "{hint:?} {typed:?}"
-        );
-        // Typing doesn't change the field's height.
-        assert!(
-            (empty.height() - filled.height()).abs() < 0.1,
-            "{empty:?} {filled:?}"
-        );
-        // Capitals, which have nothing under the baseline, are in the field's middle.
-        h.state_mut().text = "HHHH".into();
-        h.run();
-        let (field, caps) = measure(&h, "HHHH");
-        let off = caps.center().y - field.center().y;
-        assert!(off.abs() < 1.5, "{off}: {field:?} {caps:?}");
-    }
-
     /// Where the glyphs of the text reading `words` are painted.
     fn ink(shape: &egui::Shape, words: &str, out: &mut Option<egui::Rect>) {
         match shape {
@@ -2422,18 +1397,5 @@ mod tests {
             }
             _ => {}
         }
-    }
-
-    #[test]
-    fn the_button_sends_only_a_ready_text() {
-        let mut h = harness("Créer", false);
-        h.get_by_label("Créer").click();
-        h.run();
-        assert!(!h.state().sent);
-        h.state_mut().ready = true;
-        h.run();
-        h.get_by_label("Créer").click();
-        h.run();
-        assert!(h.state().sent);
     }
 }

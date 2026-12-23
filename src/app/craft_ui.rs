@@ -103,68 +103,9 @@ impl NotesApp {
         }
     }
 
-    /// The « Apps Craft » section of Settings › AI.
-    pub(super) fn craft_settings(&mut self, ui: &mut egui::Ui, t: &Tone, l: &super::settings::Look) {
-        let ctx = ui.ctx().clone();
-        self.craft_collect(&ctx);
-        if self.craft.found.is_none() {
-            self.craft_detect(&ctx);
-        }
-        super::settings::section(ui, crate::tr!("Apps Craft", "Crafting Apps"), t, l);
-        super::settings::row(
-            ui,
-            crate::tr!("Outils des apps Craft", "Crafting Apps tools"),
-            crate::tr!(
-                "Elles permettent à une IA d'écrire des documents, des présentations, des tableurs ou des PDF. L'interrupteur d'une app vaut pour toutes les IA à la fois.",
-                "They let an AI write documents, slides, spreadsheets or PDFs. An app's switch applies to all the AIs at once."
-            ),
-            t,
-            |ui| {
-                if self.craft.detecting {
-                    ui.add(egui::Spinner::new().size(16.0));
-                } else if super::settings::button(ui, crate::tr!("Rechercher", "Look again"), t, l)
-                    .clicked()
-                {
-                    self.craft_detect(&ctx);
-                }
-            },
-        );
-        super::settings::more(ui, "craft", more_text(), t);
-        let Some(found) = self.craft.found.clone() else {
-            return;
-        };
-        let found = sorted(found);
-        let mut install = None;
-        let mut toggled = None;
-        for f in &found {
-            let on = self.ws.settings.craft_enabled(f.app.id);
-            let desc = craft_desc(f, on);
-            super::settings::row(ui, f.app.label, &desc, t, |ui| {
-                if f.cli.is_some() {
-                    // One switch per app, read by every AI's sessions alike.
-                    let mut v = on;
-                    if super::settings::switch(ui, &mut v, l)
-                        .on_hover_text(switch_hover())
-                        .changed()
-                    {
-                        toggled = Some((f.app.id, v));
-                    }
-                } else if self.craft.installing.contains(&f.app.id) {
-                    ui.add(egui::Spinner::new().size(16.0));
-                } else if super::settings::button(ui, crate::tr!("Installer", "Install"), t, l)
-                    .on_hover_text(install_hover(f.app))
-                    .clicked()
-                {
-                    install = Some(f.app);
-                }
-            });
-        }
-        self.craft_apply(&ctx, install, toggled);
-    }
-
-    /// Settings › IA › Apps Craft in the new interface: the same apps as `craft_settings`, as
-    /// a grid of cards, each with its name, what it is for, where it stands (« Installé ·
-    /// actif » or « coupé »), its switch, or « Installer » for a missing tool.
+    /// Settings › IA › Apps Craft: a grid of cards, each with the app's name, what it is for,
+    /// where it stands (« Installé · actif » or « coupé »), its switch, or « Installer » for a
+    /// missing tool.
     pub(super) fn craft_grid(&mut self, ui: &mut egui::Ui, t: &Tone) {
         use super::parts::kit;
         const GAP: f32 = 12.0;

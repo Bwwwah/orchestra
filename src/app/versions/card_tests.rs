@@ -95,7 +95,7 @@ fn shown<'a>(v: Versions, folder: &'a str, width: f32) -> Harness<'a, Versions> 
                 ui.data_mut(|d| d.insert_temp(ready, true));
                 return;
             }
-            versions_card(ui, v, "p", folder, "Mon projet", None, &t, 0.0);
+            versions_tab(ui, v, "p", folder, "Mon projet", None, &t);
         },
         v,
     );

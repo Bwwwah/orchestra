@@ -1,9 +1,8 @@
-//! The comments of a page (`model::Comment`): the threads shown in the margin, each next to
-//! its block, with a field to answer and « Résoudre ». A window too narrow for the margin
-//! shows a bubble on each commented block instead, which opens its threads over the page.
+//! The comments of a page (`model::Comment`): the commented passages are highlighted and
+//! numbered in the text, their threads shown in a panel (`panel`), with a field to answer and
+//! « Résoudre ». In a window too narrow for the panel, a number opens its threads over the page.
 //! A comment is started with the bubble shown beside the block under the pointer, with
-//! « Commenter » in the block's menu, or with ⌘⇧M. The new interface shows the threads in a
-//! panel (`panel`), and its commented passages are highlighted and numbered in the text.
+//! « Commenter » in the block's menu, or with ⌘⇧M.
 
 pub(super) mod panel;
 
@@ -15,16 +14,8 @@ use super::*;
 use crate::model::Comment;
 use crate::project::ProjectMember;
 
-/// A thread card's width in the margin and over the page.
+/// A thread card's width over the page.
 const CARD: f32 = 280.0;
-/// Between the text column and the cards: where a block's bubble button sits.
-const GAP: f32 = 34.0;
-/// What the margin takes right of the column, with room for the scroll bar.
-const MARGIN: f32 = GAP + CARD + 12.0;
-/// The least the page's column narrows to, to leave room for the margin.
-pub(super) const MIN_TEXT: f32 = 420.0;
-/// The same for a project page, whose cards need more room.
-pub(super) const MIN_PROJECT: f32 = 760.0;
 /// A passage's number, in the text and in the panel.
 const NUMBER: f32 = 20.0;
 /// What a column as wide as the window gives up for the numbers right of it.
@@ -33,14 +24,10 @@ pub(super) const NUMBER_ROOM: f32 = 20.0;
 /// How the comments of a page show.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Shown {
-    /// Cards beside their blocks.
-    Margin,
-    /// A bubble on each commented block, which opens its threads over the page.
-    Bubbles,
-    /// The new interface in a narrow window: the passages are numbered, a number opens its
-    /// threads over the page.
+    /// In a narrow window: the passages are numbered, a number opens its threads over the
+    /// page.
     Numbered,
-    /// The new interface with its panel: a number scrolls the panel to its passage.
+    /// With the panel: a number scrolls the panel to its passage.
     Panel,
 }
 
@@ -54,25 +41,6 @@ pub(super) struct Who {
     pub members: Vec<ProjectMember>,
     /// A reader of a team space reads the comments only: the server drops their changes.
     pub can_write: bool,
-}
-
-/// Where the page's column goes: the space left of it, its width, and whether the margin
-/// has room for the cards. `margin` and `width` are the column as it is without comments.
-/// The column moves left, then narrows (not under `min_width`); failing that, it stays and
-/// there is no margin.
-pub(super) fn place(avail: f32, margin: f32, width: f32, min_width: f32) -> (f32, f32, bool) {
-    if avail - margin - width >= MARGIN {
-        return (margin, width, true);
-    }
-    let left = avail - width - MARGIN;
-    if left >= 10.0 {
-        return (left, width, true);
-    }
-    let narrow = avail - 10.0 - MARGIN;
-    if narrow >= min_width.min(width) {
-        return (10.0, narrow, true);
-    }
-    (margin, width, false)
 }
 
 fn composing_key(page: &str) -> egui::Id {
@@ -126,7 +94,7 @@ fn shows_resolved(ctx: &egui::Context, page: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether the margin has something to show.
+/// Whether there is something to show right of the column.
 pub(super) fn wants_margin(ctx: &egui::Context, page: &Page, who: &Who) -> bool {
     let resolved = shows_resolved(ctx, &page.id);
     composing(ctx, page, who).is_some()
@@ -575,11 +543,7 @@ pub(super) fn show(
     let composing = composing(&ctx, page, who);
     let resolved = shown == Shown::Panel || shows_resolved(&ctx, &page.id);
     let mut spots = spots(page, &rows, composing.as_deref(), resolved);
-    let numbers = if matches!(shown, Shown::Numbered | Shown::Panel) {
-        panel::numbers(page, composing.as_deref())
-    } else {
-        vec![]
-    };
+    let numbers = panel::numbers(page, composing.as_deref());
     let number_of = |block: &str| numbers.iter().position(|b| b == block).map(|i| i + 1);
     // Down the page: the blocks in a project page's panel come among the others.
     spots.sort_by(|a, b| a.row.top().total_cmp(&b.row.top()));
@@ -598,7 +562,7 @@ pub(super) fn show(
         egui::pos2(bubble_x, row.top() + middle - 11.0)
     };
 
-    // The new interface: a wash behind each passage with something open on it.
+    // A wash behind each passage with something open on it.
     for spot in &spots {
         if number_of(&spot.block).is_none() || !spot.is_open() {
             continue;
@@ -631,26 +595,6 @@ pub(super) fn show(
             if number_bubble(ui, at, id, n, spot.is_open()).clicked() {
                 panel::reveal(&ctx, &page.id, &spot.block);
             }
-        }
-    } else if shown == Shown::Margin {
-        let x = column.max + GAP;
-        let mut free = f32::NEG_INFINITY;
-        for spot in &spots {
-            let top = spot.row.top().max(free);
-            let area = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(CARD, 100_000.0));
-            let mut child = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(area)
-                    .layout(egui::Layout::top_down(egui::Align::Min))
-                    .id_salt(("comment-spot", &spot.block)),
-            );
-            child.set_width(CARD);
-            cards(&mut child, spot, who, t, &mut ops);
-            free = child.min_rect().bottom() + 8.0;
-        }
-        // The page scrolls down to the last card.
-        if free.is_finite() {
-            ui.expand_to_include_y(free);
         }
     } else {
         let key = open_key(&page.id);
@@ -718,7 +662,7 @@ pub(super) fn show(
             // Not a block of the panel beside a project's page: its « … » comments it.
             .filter(|(_, r)| r.left() < column.max && r.height() > 0.0)
             .find(|(_, r)| p.y >= r.top() - 1.0 && p.y <= r.bottom() + 1.0)
-        && (shown == Shown::Margin || !spots.iter().any(|s| &s.block == block))
+        && !spots.iter().any(|s| &s.block == block)
     {
         let at = bubble_at(block, *row);
         let id = egui::Id::unique(("comment-add", &page.id));
@@ -764,31 +708,15 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    #[test]
-    fn the_column_makes_room_for_the_margin() {
-        // A wide window: the centred column stays.
-        assert_eq!(place(1600.0, 400.0, 752.0, MIN_TEXT), (400.0, 752.0, true));
-        // Less room: it moves left.
-        let (left, width, margin) = place(1200.0, 200.0, 752.0, MIN_TEXT);
-        assert_eq!((width, margin), (752.0, true));
-        assert_eq!(left, 1200.0 - 752.0 - MARGIN);
-        // Less again: it narrows.
-        let (left, width, margin) = place(900.0, 50.0, 752.0, MIN_TEXT);
-        assert_eq!((left, margin), (10.0, true));
-        assert_eq!(width, 900.0 - 10.0 - MARGIN);
-        // Too narrow: nothing moves, the comments go in bubbles.
-        assert_eq!(place(700.0, 10.0, 680.0, MIN_TEXT), (10.0, 680.0, false));
-    }
-
     struct S {
         page: Page,
         who: Who,
-        margin: bool,
         /// False until the app's fonts are installed.
         draw: bool,
     }
 
-    fn harness(page: Page, margin: bool, can_write: bool) -> Harness<'static, S> {
+    /// A page in a window too narrow for the panel.
+    fn harness(page: Page, can_write: bool) -> Harness<'static, S> {
         let who = Who {
             name: "Moi".into(),
             id: String::new(),
@@ -818,19 +746,13 @@ mod tests {
                             &[],
                         );
                         let column = ui.max_rect().x_range();
-                        let shown = if s.margin {
-                            Shown::Margin
-                        } else {
-                            Shown::Bubbles
-                        };
-                        show(ui, &mut s.page, &s.who, column, shown, &t);
+                        show(ui, &mut s.page, &s.who, column, Shown::Numbered, &t);
                     });
                 });
             },
             S {
                 page,
                 who,
-                margin,
                 draw: false,
             },
         );
@@ -857,13 +779,13 @@ mod tests {
         h.run_steps(3);
     }
 
-    /// A comment started on a block is typed in the margin, answered, resolved (which hides
+    /// A comment started on a block is typed over the page, answered, resolved (which hides
     /// it), shown again and reopened.
     #[test]
-    fn a_thread_is_written_answered_and_resolved_in_the_margin() {
+    fn a_thread_is_written_answered_and_resolved_over_the_page() {
         let p = page();
         let (id, block) = (p.id.clone(), p.blocks[1].id.clone());
-        let mut h = harness(p, true, true);
+        let mut h = harness(p, true);
         assert!(!wants_margin(&h.ctx, &h.state().page, &h.state().who));
         start(&h.ctx, &id, &block);
         h.run_steps(3);
@@ -900,7 +822,7 @@ mod tests {
     fn shift_enter_breaks_the_line_and_escape_gives_up() {
         let p = page();
         let (id, block) = (p.id.clone(), p.blocks[0].id.clone());
-        let mut h = harness(p, true, true);
+        let mut h = harness(p, true);
         start(&h.ctx, &id, &block);
         h.run_steps(3);
         h.event(egui::Event::Text("un".into()));
@@ -928,13 +850,13 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_page_opens_a_blocks_threads_from_its_bubble() {
+    fn a_narrow_page_opens_a_blocks_threads_from_its_number() {
         let mut p = page();
         let block = p.blocks[0].id.clone();
         p.add_comment(&block, "ici", "Ana", "").unwrap();
-        let mut h = harness(p, false, true);
+        let mut h = harness(p, true);
         assert!(h.query_by_label("✓ Résoudre").is_none());
-        h.get_by_label("Voir les commentaires").click();
+        h.get_by_label("Commentaires du passage 1").click();
         h.run_steps(3);
         h.get_by_label("✓ Résoudre").click();
         h.run_steps(3);
@@ -948,7 +870,7 @@ mod tests {
         let mut p = page();
         p.blocks[0].kind = crate::model::BlockKind::Code;
         let block = p.blocks[0].id.clone();
-        let mut h = harness(p, false, true);
+        let mut h = harness(p, true);
         // The code's first line: 20 points of blank space, then half of its 21.
         for (width, middle) in [(900.0, 30.5), (480.0, 12.0)] {
             h.set_size(egui::vec2(width, 600.0));
@@ -969,7 +891,10 @@ mod tests {
         let block = p.blocks[0].id.clone();
         p.add_comment(&block, "ici", "Moi", "").unwrap();
         let id = p.id.clone();
-        let h = harness(p, true, false);
+        let mut h = harness(p, false);
+        h.get_by_label("Commentaires du passage 1").click();
+        h.run_steps(3);
+        h.get_by_label("ici");
         assert!(h.query_by_label("✓ Résoudre").is_none());
         start(&h.ctx, &id, &block);
         assert_eq!(composing(&h.ctx, &h.state().page, &h.state().who), None);

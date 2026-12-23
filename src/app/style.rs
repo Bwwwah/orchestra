@@ -29,8 +29,6 @@ pub const PILL_H: f32 = 24.0;
 pub const PURPLE: Color32 = Color32::from_rgb(144, 101, 176);
 /// Claude's own colour (its sessions, its tile).
 pub const CORAL: Color32 = Color32::from_rgb(204, 120, 92);
-/// Highlights that are neither good nor bad news.
-pub const PINK: Color32 = Color32::from_rgb(212, 76, 125);
 
 /// Text sizes: page titles, card or section titles, body, small print.
 pub const TITLE: f32 = 30.0;

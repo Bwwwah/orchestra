@@ -736,24 +736,10 @@ fn face_slots(n: usize) -> (usize, usize) {
 }
 
 /// Draw overlapping round faces with initials, each with its name when the pointer is on
-/// it. Too many people: the last circle counts the others and names them.
-pub fn faces(ui: &mut egui::Ui, names: &[String], bg: Color32) {
-    // Hover only: a click goes to whatever the row sits on (a project's card).
-    face_row(ui, names, bg, egui::Sense::hover());
-}
-
-/// The same row where a face can be clicked: gives the name of the one just clicked (the
-/// « +3 » circle stands for several people and gives none).
+/// it; gives the name of the one just clicked. Too many people: the last circle counts the
+/// others and names them (it stands for several people and gives none).
 pub fn clickable_faces(ui: &mut egui::Ui, names: &[String], bg: Color32) -> Option<String> {
-    face_row(ui, names, bg, egui::Sense::click())
-}
-
-fn face_row(
-    ui: &mut egui::Ui,
-    names: &[String],
-    bg: Color32,
-    sense: egui::Sense,
-) -> Option<String> {
+    let sense = egui::Sense::click();
     let (shown, others) = face_slots(names.len());
     let n = shown + usize::from(others > 0);
     if n == 0 {
@@ -946,7 +932,9 @@ mod tests {
         // Where the row starts, whatever the margins around it.
         texts_drawn(egui::Pos2::ZERO, |ui| row = ui.cursor().min);
         let at = row + egui::vec2(12.0 + circle as f32 * 16.0, 14.0);
-        texts_drawn(at, |ui| faces(ui, &names, Color32::BLACK))
+        texts_drawn(at, |ui| {
+            clickable_faces(ui, &names, Color32::BLACK);
+        })
     }
 
     #[test]

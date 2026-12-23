@@ -343,18 +343,6 @@ pub(super) fn chip(
     resp
 }
 
-/// "claude-code" → "Claude Code": the tool names written by the AIs, as shown elsewhere.
-fn tool_label(tool: &str) -> String {
-    match tool.trim().to_lowercase().replace(['_', ' '], "-").as_str() {
-        "claude-code" | "claude" => "Claude Code".into(),
-        "codex" | "codex-cli" => "Codex".into(),
-        "claude-web" => "Claude (web)".into(),
-        "gemini-cli" | "gemini" => "Gemini".into(),
-        "chatgpt" => "ChatGPT".into(),
-        _ => tool.to_string(),
-    }
-}
-
 /// The command that plugs this app into Claude Code as an MCP server.
 pub fn mcp_command() -> String {
     let exe = std::env::current_exe()
@@ -615,16 +603,6 @@ pub(super) fn pulse_dot(ui: &egui::Ui, c: egui::Pos2, color: Color32) {
     ui.painter().circle_filled(c, 4.0, color);
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(33));
-}
-
-/// Fraction going smoothly to `target` (bars, progress).
-pub(super) fn smooth(
-    ui: &egui::Ui,
-    id: impl std::hash::Hash + std::fmt::Debug,
-    target: f32,
-) -> f32 {
-    ui.ctx()
-        .animate_value_with_time(egui::Id::unique(id), target, 0.6)
 }
 
 /// "ÉTAPES        3 / 10" style header: small caps on the left, extra on the right.
@@ -1065,166 +1043,6 @@ pub(super) fn step_icon(
     ))
 }
 
-fn session_row(
-    ui: &mut egui::Ui,
-    page_id: &str,
-    s: &SessionInfo,
-    modules: &[Module],
-    t: &Tone,
-) -> Option<super::notices::Notice> {
-    let mut msg = None;
-    let open_key = ("session-open", s.id.as_str());
-    let open = flag(ui, open_key);
-    let w = ui.available_width();
-    let title = s.display_title();
-    let row = super::parts::SessionLine {
-        ai: s.tool.label(),
-        title: &title,
-        at: s.last_activity,
-        live: s.is_live(now()),
-        opens: true,
-        more: &title,
-    };
-    let id = egui::Id::unique(("session-row", &s.id));
-    if super::parts::session_line(ui, id, &row, t).clicked() {
-        toggle_flag(ui, open_key);
-    }
-    let _ = page_id;
-    if open {
-        egui::Frame::new()
-            .inner_margin(egui::Margin {
-                left: 18,
-                right: 0,
-                top: 2,
-                bottom: 6,
-            })
-            .show(ui, |ui| {
-                ui.set_max_width(w - 18.0);
-                let n = s.user_messages + s.agent_messages;
-                let mut meta = crate::trf!(
-                    "{n} message{p}",
-                    "{n} message{p}",
-                    p = crate::i18n::plural(n as usize)
-                );
-                if modules.contains(&Module::Budget) {
-                    if s.tokens.billed > 0 {
-                        meta.push_str(&crate::trf!(
-                            " · {} tokens",
-                            " · {} tokens",
-                            human_tokens(s.tokens.billed)
-                        ));
-                    }
-                    let spent = crate::pricing::dollars(s.tokens.cost_micro);
-                    if !spent.is_empty() {
-                        meta.push_str(&format!(" · ≈ {spent}"));
-                    }
-                }
-                for x in [&s.git_branch, &s.model] {
-                    if !x.is_empty() {
-                        meta.push_str(&format!(" · {x}"));
-                    }
-                }
-                ui.label(RichText::new(meta).size(12.5).color(t.tertiary));
-                if !s.last_reply.is_empty() {
-                    ui.add_space(2.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(crate::trf!(
-                                "Dernière réponse : {}",
-                                "Last answer: {}",
-                                s.last_reply
-                            ))
-                            .size(13.0)
-                            .color(t.secondary),
-                        )
-                        .wrap(),
-                    );
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let (Some(cmd), Some(resume)) = (s.resume_command(), s.resume_args()) else {
-                        ui.label(
-                            RichText::new(crate::tr!(
-                                "Id de session invalide : reprise impossible",
-                                "Invalid session id: can't resume"
-                            ))
-                            .size(12.5)
-                            .color(t.tertiary),
-                        );
-                        return;
-                    };
-                    // « Reprendre ici » is the action; the other ways (the macOS Terminal,
-                    // the command to copy) wait in a « … » menu beside it. Without the
-                    // terminal module, only the command to copy.
-                    let (mut mac, mut copy) = (false, false);
-                    if modules.contains(&Module::Terminal) {
-                        if action_link(ui, crate::tr!("Reprendre ici", "Resume here"))
-                            .on_hover_text(crate::tr!(
-                                "Rouvre la session dans le terminal intégré",
-                                "Reopens the session in the built-in terminal"
-                            ))
-                            .clicked()
-                        {
-                            let title = format!(
-                                "{} · {}",
-                                s.tool.label(),
-                                crate::richtext::one_line(&s.display_title(), 24)
-                            );
-                            super::term_ui::request(ui.ctx(), &title, &s.cwd, Some(resume));
-                        }
-                        let name = crate::tr!("Autres façons de reprendre", "Other ways to resume");
-                        let more = icons::button(ui, icons::Icon::More, 24.0, t.tertiary, t.hover, name);
-                        more.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name)
-                        });
-                        use super::parts::kit::menu::{self, Item};
-                        menu::show(&more, |m| {
-                            let terminal = Item::new(crate::tr!(
-                                "Reprendre dans le terminal",
-                                "Resume in the terminal"
-                            ));
-                            mac = m.item(terminal.icon(icons::Icon::Code).help(&cmd));
-                            let words = Item::new(crate::tr!("Copier la commande", "Copy the command"));
-                            copy = m.item(words.icon(icons::Icon::Link).help(&cmd));
-                        });
-                    } else {
-                        copy = action_link(ui, crate::tr!("Copier la commande", "Copy the command"))
-                            .on_hover_text(&cmd)
-                            .clicked();
-                    }
-                    if mac {
-                        msg = Some(match crate::sessions::open_in_terminal(&cmd) {
-                            Ok(()) => super::notices::Notice::Ack(
-                                crate::tr!(
-                                    "Session rouverte dans le Terminal.",
-                                    "Session reopened in the Terminal."
-                                )
-                                .to_string(),
-                            ),
-                            Err(e) => {
-                                ui.ctx().copy_text(cmd.clone());
-                                super::notices::Notice::Error(crate::trf!(
-                                    "Terminal indisponible ({e}) : commande copiée.",
-                                    "Terminal unavailable ({e}): command copied."
-                                ))
-                            }
-                        });
-                    }
-                    if copy {
-                        ui.ctx().copy_text(cmd.clone());
-                        msg = Some(super::notices::Notice::Ack(
-                            crate::tr!("Commande copiée.", "Command copied.").into(),
-                        ));
-                    }
-                });
-            });
-    }
-    ui.add_space(2.0);
-    msg
-}
-
-/// The panel at the top of a project's page: header, then the three cards, side by
-/// side when the window is wide enough (one, two or three columns).
 /// Everything the project page's cards need.
 pub(super) struct Cx<'a> {
     pub page_id: &'a str,
@@ -1248,14 +1066,10 @@ pub(super) struct Cx<'a> {
     pub step_runs: Vec<StepRun>,
     /// An AI able to work alone is plugged in (Claude Code): « Lancer une IA » can start.
     pub can_launch: bool,
-    /// Who else is in this (shared) project right now, and whether their AI is at work.
-    pub peers: Vec<(String, bool)>,
     pub vers: &'a mut super::versions::Versions,
     /// The agent chosen in Settings › IA for small tasks (commit messages, release notes);
     /// None: automatic.
     pub small_tasks: Option<crate::sessions::Tool>,
-    /// "Nouvelle session" buttons: the plugged AIs that run in a terminal, then the shell.
-    pub launchers: Vec<(&'static str, Option<&'static str>, Color32)>,
     /// The AI filling the cards, proposing steps.
     pub ai: &'a mut super::ai_fill::AiJobs,
     /// The AIs' questions about this project (waiting first, then answered), from the inbox.
@@ -2472,7 +2286,9 @@ mod new_step_field_tests {
         tasks::tick(&h.ctx, "p1", &[a.clone(), b.clone()]);
         h.run();
         h.get_by_label("2 tâches cochées");
-        h.get_by_label("Priorité ▾").click();
+        h.get_by_label("Modifier ▾").click();
+        h.run();
+        h.get_by_label("Priorité").click();
         h.run();
         h.get_by_label("Haute").click();
         h.run();
@@ -2938,10 +2754,8 @@ mod new_step_field_tests {
                     run_sessions: s.run_sessions.clone(),
                     step_runs: s.runs.clone(),
                     can_launch: true,
-                    peers: vec![],
                     vers: &mut s.vers,
                     small_tasks: None,
-                    launchers: vec![],
                     ai: &mut s.ai,
                     questions: &s.questions,
                     answered: &mut s.answered,
@@ -3117,7 +2931,10 @@ mod new_step_field_tests {
         h.run();
         h.get_by_label("Actions : écrire").click();
         h.run();
-        h.get_by_label("Passer à « Terminé »").click();
+        h.get_by_label("État : À faire").click();
+        h.run();
+        // The column has the same name: the menu's row is drawn after it.
+        h.get_all_by_label("Terminé").last().unwrap().click();
         h.run();
         assert_eq!(h.state().pr.steps[0].status, StepStatus::Done);
         h.get_by_label("écrire").click();
@@ -3284,71 +3101,6 @@ mod new_step_field_tests {
 mod card_layout_tests {
     use super::{Module, ProjectTab, project_tabs};
 
-    /// An open session offers « Reprendre ici »; the macOS Terminal and the command to copy
-    /// wait in its « … » menu. Without the terminal module, only the command to copy shows.
-    #[test]
-    fn a_session_keeps_its_other_ways_to_resume_in_a_menu() {
-        use super::{egui, session_row, tone};
-        use crate::sessions::{SessionInfo, Tool};
-        use egui_kittest::Harness;
-        use egui_kittest::kittest::Queryable;
-        use std::path::PathBuf;
-        let s = SessionInfo {
-            tool: Tool::ClaudeCode,
-            id: "abc12345-0000".into(),
-            cwd: String::new(),
-            title: "Corriger le menu".into(),
-            last_reply: String::new(),
-            model: String::new(),
-            git_branch: String::new(),
-            started: 0,
-            last_activity: 0,
-            user_messages: 1,
-            agent_messages: 1,
-            tokens: Default::default(),
-            path: PathBuf::new(),
-            internal: false,
-            skills: Default::default(),
-        };
-        let row = |modules: Vec<Module>| {
-            let s = s.clone();
-            Harness::builder().with_size([700.0, 300.0]).build_ui_state(
-                move |ui, msg: &mut Option<super::super::notices::Notice>| {
-                    // The arrow of « Reprendre ici » comes from the system's fonts.
-                    ui.ctx()
-                        .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
-                    let key = egui::Id::unique(("session-open", s.id.as_str()));
-                    ui.ctx().data_mut(|d| d.insert_temp(key, true));
-                    if let Some(m) = session_row(ui, "p1", &s, &modules, &tone(false)) {
-                        *msg = Some(m);
-                    }
-                },
-                None,
-            )
-        };
-        let mut h = row(vec![Module::Terminal]);
-        h.run();
-        h.get_by_label("Reprendre ici");
-        assert!(h.query_by_label("Copier la commande").is_none());
-        assert!(h.query_by_label("Terminal macOS").is_none());
-        h.get_by_label("Autres façons de reprendre").click();
-        h.run();
-        h.get_by_label("Terminal macOS");
-        h.get_by_label("Copier la commande").click();
-        h.run();
-        assert!(matches!(
-            h.state(),
-            Some(super::super::notices::Notice::Ack(m)) if m == "Commande copiée."
-        ));
-        h.run();
-        assert!(h.query_by_label("Terminal macOS").is_none());
-        let mut h = row(vec![]);
-        h.run();
-        assert!(h.query_by_label("Reprendre ici").is_none());
-        assert!(h.query_by_label("Autres façons de reprendre").is_none());
-        h.get_by_label("Copier la commande");
-    }
-
     /// « Relecture du code » asks for the Git module and for tests in the folder, and is
     /// left out of a read-only project.
     #[test]
@@ -3448,7 +3200,7 @@ fn new_step_edit_id(page_id: &str) -> egui::Id {
 }
 
 /// A frameless one-line field, as tall as its row, its text centred vertically.
-fn inline_edit<'t>(ui: &egui::Ui, edit: egui::TextEdit<'t>) -> egui::TextEdit<'t> {
+fn inline_edit(edit: egui::TextEdit<'_>) -> egui::TextEdit<'_> {
     edit.frame(egui::Frame::NONE)
         .font(faces::Faces::OURS.text(TEXT))
         .margin(egui::Margin::symmetric(4, 0))

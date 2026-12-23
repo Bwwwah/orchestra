@@ -1,8 +1,8 @@
-//! Settings › IA › IA et comptes in the new interface (`Settings::new_ui`): one card per known
-//! AI, with its MCP connection's state in colour, the buttons that plug it in or install it,
-//! then one line per account with what it has used and its role (`kit_accounts`).
+//! Settings › IA › IA et comptes: one card per known AI, with its MCP connection's state in
+//! colour, the buttons that plug it in or install it, then one line per account with what it
+//! has used and its role (`kit_accounts`).
 
-use super::ai::{AiActs, Buttons, ai_state_text, login_button, plug_buttons};
+use super::ai::{AiActs, ai_state_text, login_button, plug_buttons};
 use super::*;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
@@ -41,7 +41,7 @@ impl NotesApp {
                     .color(t.secondary),
                 );
             });
-            self.ai_settings_rows(ui, t, l, true);
+            self.ai_settings_rows(ui, t, l);
             return;
         };
         for ai in Ai::ALL {
@@ -63,7 +63,7 @@ impl NotesApp {
                             if busy.as_deref() == Some(ai.key()) {
                                 ui.add(egui::Spinner::new().size(16.0));
                             } else if let Some(x) = &st {
-                                plug_buttons(ui, x, installing, &mut acts, &Buttons::Kit);
+                                plug_buttons(ui, x, installing, &mut acts);
                             }
                         });
                     });
@@ -96,13 +96,13 @@ impl NotesApp {
                     // command.
                     let more = ai != Ai::ClaudeCode || x.account.is_some();
                     self.kit_accounts(ui, ai, &usual, &used, more, |ui| {
-                        login_button(ui, x, &mut acts, &Buttons::Kit);
+                        login_button(ui, x, &mut acts);
                     });
                 });
             });
             ui.add_space(12.0);
         }
-        self.ai_settings_rows(ui, t, l, true);
+        self.ai_settings_rows(ui, t, l);
         self.apply_ai_acts(&ctx, acts);
     }
 

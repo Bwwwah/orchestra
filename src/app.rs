@@ -48,8 +48,6 @@ enum Action {
     NewDatabase(Option<String>),
     ToggleExpand(String),
     Trash(String),
-    Restore(String),
-    DeleteForever(String),
     /// A row of the database of `page` (of its block `block`) or steps of the project of a
     /// page, put in the trash (trash.rs).
     TrashRow {
@@ -58,7 +56,7 @@ enum Action {
         row: String,
     },
     TrashSteps(String, Vec<String>),
-    /// The trash screen of the new interface: a page, a row or a step brought back or
+    /// The trash screen: a page, a row or a step brought back or
     /// deleted for good, and the whole trash emptied.
     RestoreTrashed(crate::trash::Ref),
     DeleteTrashed(crate::trash::Ref),
@@ -1197,16 +1195,6 @@ impl NotesApp {
                         "Page moved to the trash."
                     ));
                 }
-                Action::Restore(id) => {
-                    self.ws.set_trashed(&id, false);
-                    self.ack(crate::tr!("Page restaurée.", "Page restored."));
-                }
-                Action::DeleteForever(id) => {
-                    let mut gone = self.ws.descendants(&id);
-                    gone.push(id.clone());
-                    self.ws.delete_forever(&id);
-                    forget_versions(&gone);
-                }
                 Action::TrashRow { page, block, row } => {
                     let me = self.my_name();
                     if self.ws.trash_row(&page, block.as_deref(), &row, &me) {
@@ -1466,11 +1454,6 @@ impl NotesApp {
             .and_then(|p| p.source.as_ref())
             .filter(|s| s.is_dir)
             .map(|s| (s.rel.clone(), projects::page_tree(&self.ws, &cur)));
-        let peers = if project_page {
-            self.peers_in_project(&cur)
-        } else {
-            vec![]
-        };
         // The space's teams, offered for a task of the project.
         let teams = if project_page { self.ws.teams.clone() } else { vec![] };
         // The AIs' questions about this project, and the answers given (inbox).
@@ -1672,8 +1655,6 @@ impl NotesApp {
                             let reviewing = self.reviews.contains_key(&page_id);
                             let running = self.orch.runs.iter().any(|r| r.project == page_id);
                             let can_launch = self.ais.plugged().contains(&crate::setup::Ai::ClaudeCode);
-                            let peers = peers.clone();
-                            let launchers = self.ais.launchers();
                             let team = if pr.members.is_empty() {
                                 Default::default()
                             } else {
@@ -1700,10 +1681,8 @@ impl NotesApp {
                                 run_sessions,
                                 step_runs,
                                 can_launch,
-                                peers,
                                 vers: &mut self.versions,
                                 small_tasks,
-                                launchers,
                                 title: page_title.clone(),
                                 ai: &mut self.ai,
                                 questions: &questions,
@@ -1844,13 +1823,6 @@ impl NotesApp {
         }
         if let Some(act) = readme_act {
             self.readme_asked(&cur, act, actions);
-        }
-        if let Some(id) = orch_ui::take_removed_question(ui.ctx())
-            && let Some(i) = self.ws.inbox.iter().position(|m| m.id == id)
-        {
-            let m = self.ws.inbox.remove(i);
-            self.inbox_removed.insert(m.id);
-            self.dirty_since.get_or_insert_with(Instant::now);
         }
         if new_focus.is_some() {
             self.focus = new_focus;
@@ -2019,7 +1991,6 @@ impl eframe::App for NotesApp {
         let mut actions = vec![];
         self.take_term_request(&ctx);
         self.take_conversation_request(&ctx);
-        self.take_reopen_request(&ctx);
         self.review_tick(&ctx);
         self.ai_tick(&ctx);
         self.talk_tick(&ctx);
@@ -3486,6 +3457,19 @@ pub fn setup_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Whether the app's fonts are in `ui`, asked for on the first call: they take effect on the
+/// next frame, and a test draws nothing until then.
+#[cfg(test)]
+fn fonts_ready(ui: &egui::Ui) -> bool {
+    let key = egui::Id::unique("test-fonts-ready");
+    let ready = ui.data(|d| d.get_temp::<bool>(key).is_some());
+    if !ready {
+        setup_fonts(ui.ctx());
+        ui.data_mut(|d| d.insert_temp(key, true));
+    }
+    ready
+}
+
 /// ORCHESTRA_PROFILE=1: time every frame and print the average every 60 frames (to find
 /// what makes scrolling slow).
 struct Profile {
@@ -3665,6 +3649,9 @@ mod tests {
         let mut new_col = (String::new(), ColumnKind::Text);
         Harness::builder().with_size([900.0, 600.0]).build_ui_state(
             move |ui, page: &mut Page| {
+                if !fonts_ready(ui) {
+                    return;
+                }
                 let mut actions = vec![];
                 blocks_view(
                     ui,
@@ -3873,7 +3860,7 @@ mod tests {
         db.database = Some(Database::new_default());
         for (block, first, line) in [
             (Block::new(BlockKind::Paragraph, "Premier"), "Premier", Some(24.0)),
-            (Block::new(BlockKind::Heading1, "Premier"), "Premier", Some(39.0)),
+            (Block::new(BlockKind::Heading1, "Premier"), "Premier", Some(32.0)),
             (Block::new(BlockKind::Bullet, "Premier"), "Premier", Some(24.0)),
             (Block::new(BlockKind::Code, "Premier\nSecond"), "Premier", Some(21.0)),
             (Block::new(BlockKind::Callout, "Premier"), "Premier", Some(24.0)),
@@ -4130,6 +4117,9 @@ mod tests {
         let mut new_col = (String::new(), ColumnKind::Text);
         let mut h = Harness::builder().with_size([900.0, 600.0]).build_ui_state(
             move |ui, page: &mut Page| {
+                if !fonts_ready(ui) {
+                    return;
+                }
                 let (asked, used) = blocks_view(
                     ui,
                     page,
@@ -4149,7 +4139,6 @@ mod tests {
             },
             page,
         );
-        setup_fonts(&h.ctx);
         h.ctx
             .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
         h.run_steps(3);
@@ -4251,11 +4240,12 @@ mod tests {
     fn the_handle_menu_turns_highlights_duplicates_and_deletes() {
         use egui_kittest::kittest::Queryable;
         let mut h = writing(&["Alpha", "Beta"], 0);
-        for label in [
-            BlockKind::Quote.label(),
-            HighlightColor::Green.label(),
-            crate::tr!("Dupliquer", "Duplicate"),
-            crate::tr!("Supprimer", "Delete"),
+        let turn = format!("Transformer en : {}", BlockKind::Paragraph.label());
+        for path in [
+            &[turn.as_str(), BlockKind::Quote.label()][..],
+            &["Surligner", HighlightColor::Green.label()],
+            &["Dupliquer"],
+            &["Supprimer"],
         ] {
             let handle = handle_of(row_rect(&h, &h.state().blocks[0].id.clone()));
             h.hover_at(handle);
@@ -4264,9 +4254,12 @@ mod tests {
             h.run_steps(1);
             h.drop_at(handle);
             h.run_steps(3);
-            h.get_by_label(label).click();
-            h.run_steps(3);
-            if label == crate::tr!("Dupliquer", "Duplicate") {
+            for label in path {
+                h.get_by_label(label).click();
+                // Two quick clicks would make a double one.
+                h.run_steps(24);
+            }
+            if path == ["Dupliquer"] {
                 assert_eq!(texts(&h), ["Alpha", "Alpha", "Beta"]);
             }
         }

@@ -454,6 +454,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let t = super::super::tone(false);
         let mut h = Harness::builder().with_size([500.0, 200.0]).build_ui(move |ui| {
+            if !fonts_ready(ui) {
+                return;
+            }
             markdown(ui, "Bonjour tout le monde", 14.0, &t);
         });
         h.run();

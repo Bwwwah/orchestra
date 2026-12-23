@@ -1,9 +1,8 @@
-//! The « Membres » card of a project in a team space: its people, then the space's AIs.
+//! The « Membres » tab of a project in a team space: its people, then the space's AIs.
 //! Members belong to the space, the same in all its projects: they are managed in the
-//! space's administration window (spaces_ui.rs), which this card opens for an
+//! space's administration window (spaces_ui.rs), which this tab opens for an
 //! administrator.
 
-use super::projects::{card, card_title};
 use super::*;
 use crate::project::ProjectMember;
 
@@ -49,100 +48,10 @@ fn agent_label(key: &str) -> &str {
         .map_or(key, |a| a.label())
 }
 
-fn member_row(ui: &mut egui::Ui, m: &ProjectMember, me: bool, detail: &str, t: &Tone) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(32.0);
-        ui.spacing_mut().item_spacing.x = 10.0;
-        super::side::face(ui, &m.name);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(detail).size(12.5).color(t.tertiary));
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let name = if me {
-                    crate::trf!("{} (vous)", "{} (you)", m.name)
-                } else {
-                    m.name.clone()
-                };
-                ui.add(egui::Label::new(RichText::new(name).color(t.text)).truncate());
-            });
-        });
-    });
-}
-
-/// Draws the card; true when the person asks to manage the members.
-pub(super) fn members_card(
-    ui: &mut egui::Ui,
-    members: &[ProjectMember],
-    team: &TeamCx,
-    t: &Tone,
-    extra: f32,
-) -> (f32, bool) {
-    let mut manage = false;
-    let h = card(ui, t, extra, |ui| {
-        card_title(
-            ui,
-            crate::tr!("Membres", "Members"),
-            &members.len().to_string(),
-            t,
-        );
-        let (ais, people): (Vec<_>, Vec<_>) = members.iter().partition(|m| !m.ai.is_empty());
-        for m in &people {
-            member_row(ui, m, m.id == team.me, m.role.label(), t);
-        }
-        if !ais.is_empty() {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(crate::tr!("IA de l'espace", "The space's AIs"))
-                    .font(semibold(12.5))
-                    .color(t.secondary),
-            );
-            for m in &ais {
-                member_row(ui, m, false, agent_label(&m.ai), t);
-            }
-        }
-        ui.add_space(8.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new(if team.admin {
-                    crate::tr!(
-                        "Les membres sont ceux de l'espace : les mêmes dans tous ses projets.",
-                        "Members are the space's: the same in all its projects."
-                    )
-                } else {
-                    crate::tr!(
-                        "Les membres sont ceux de l'espace, les mêmes dans tous ses projets. Un manager de l'espace les gère.",
-                        "Members are the space's, the same in all its projects. A manager of the space manages them."
-                    )
-                })
-                .size(12.0)
-                .color(t.tertiary),
-            )
-            .wrap(),
-        );
-        if team.admin {
-            ui.add_space(6.0);
-            let r = ui
-                .add_enabled_ui(team.connected, |ui| {
-                    super::style::secondary(ui, crate::tr!("Gérer les membres…", "Manage members…"))
-                })
-                .inner
-                .on_hover_text(crate::tr!(
-                    "Invitations, rôles, retraits et IA de l'espace",
-                    "Invitations, roles, removals and the space's AIs"
-                ))
-                .on_disabled_hover_text(crate::tr!(
-                    "Pas relié au serveur de l'espace.",
-                    "Not connected to the space's server."
-                ));
-            manage = r.clicked();
-        }
-    });
-    (h, manage)
-}
-
 /// From this width the Members tab puts its people and its AIs side by side.
 const SIDE_BY_SIDE: f32 = 560.0;
 
-/// A member's row in the new interface: their chip, their name, then on the right what they
+/// A member's row: their chip, their name, then on the right what they
 /// may do (their role for a person, the agent for an AI) in a pill. No team yet: the
 /// space's teams have no members.
 fn kit_member_row(ui: &mut egui::Ui, m: &ProjectMember, me: bool, rights: &str) {
@@ -184,10 +93,9 @@ fn kit_member_row(ui: &mut egui::Ui, m: &ProjectMember, me: bool, rights: &str) 
     });
 }
 
-/// The « Membres » tab of the new interface: a card of the people (each with their role)
-/// and a card of the space's AIs (each with its agent), side by side when there is room;
-/// under them, where members are managed and, for an administrator, « Gérer les
-/// membres… ». The same members and action as `members_card`; true when that is asked.
+/// The « Membres » tab: a card of the people (each with their role) and a card of the
+/// space's AIs (each with its agent), side by side when there is room; under them, where
+/// members are managed and, for an administrator, « Gérer les membres… », true when asked.
 pub(super) fn members_tab(ui: &mut egui::Ui, members: &[ProjectMember], team: &TeamCx) -> bool {
     use super::parts::kit;
     use super::style::{palette, typo};
@@ -312,7 +220,6 @@ mod tests {
     }
 
     fn harness(team: TeamCx) -> Harness<'static, S> {
-        let t = tone(false);
         let members = vec![
             member("a", "Ana", crate::team::Role::Admin, ""),
             member("b", "Bob", crate::team::Role::Reader, ""),
@@ -321,7 +228,7 @@ mod tests {
         let mut h = Harness::builder().with_size([500.0, 500.0]).build_ui_state(
             move |ui, s: &mut S| {
                 if s.draw {
-                    s.asked |= members_card(ui, &members, &s.team, &t, 0.0).1;
+                    s.asked |= members_tab(ui, &members, &s.team);
                 }
             },
             S {
@@ -337,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn the_card_lists_people_then_the_spaces_ais() {
+    fn the_tab_lists_people_then_the_spaces_ais() {
         let h = harness(TeamCx {
             me: "b".into(),
             ..Default::default()
@@ -352,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn an_administrator_opens_the_management_from_the_card() {
+    fn an_administrator_opens_the_management_from_the_tab() {
         let mut h = harness(TeamCx {
             me: "a".into(),
             admin: true,

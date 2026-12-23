@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 mod board;
 mod menu;
-pub(in crate::app) use board::{BOARD_MAX, as_board};
+pub(in crate::app) use board::as_board;
 pub(super) use menu::{Picked, apply_picked, step_menu};
 
 /// Below this width the details open under the task's row rather than beside the list.
@@ -710,7 +710,7 @@ pub(super) fn add_row(
         // (by Enter, or by an AI) or the arrival hint fading would give the field a new
         // id and take its focus away while typing.
         let edit = ui.add(
-            inline_edit(ui, egui::TextEdit::singleline(new_step))
+            inline_edit(egui::TextEdit::singleline(new_step))
                 .id(new_step_edit_id(page_id))
                 // In a kanban's column, only the start fits.
                 .hint_text(faces::hint(ui, if ui.available_width() < 400.0 {

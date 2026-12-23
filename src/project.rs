@@ -695,7 +695,7 @@ pub struct Project {
     /// When the last check taken into account by the automatic watch was made (ms).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cve_seen: u64,
-    /// The example project the tutorial walks through (see `Workspace::create_example_project`).
+    /// The example project older Orchestras made for their tutorial: no longer made, still read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub example: bool,
     /// The members of the team space the project is in (`Workspace::attach_members`); empty
@@ -1594,13 +1594,6 @@ impl Project {
     }
 
     /// (done, total)
-    /// Clear the sessions history: forget the linked sessions and hide the ones found on
-    /// disk up to now. Nothing is deleted from disk.
-    pub fn clear_sessions(&mut self) {
-        self.sessions.clear();
-        self.sessions_cleared = now_ms();
-    }
-
     /// Whether a session last active at `last_activity` still shows with the project.
     pub fn session_shown(&self, last_activity: u64) -> bool {
         last_activity > self.sessions_cleared
@@ -1694,13 +1687,13 @@ impl Project {
     }
 
     /// The step in progress, else the first one still to do.
+    #[cfg(test)]
     pub fn next_step(&self) -> Option<&Step> {
         self.next_step_for("", 0)
     }
 
     /// The next step for an AI of computer `me` at `now`: those reserved by another
     /// computer's AI, and those entrusted to another AI than `me`'s, are skipped.
-    /// (`next_step` skips none.)
     pub fn next_step_for(&self, me: &str, now: u64) -> Option<&Step> {
         self.next_step_as(me, None, now)
     }
@@ -2042,59 +2035,6 @@ impl Workspace {
             )];
         }
         id
-    }
-
-    /// Create the example project the tutorial is built on: no folder, a state of play and a
-    /// few steps in each status, so that every card has something to show. Marked `example`.
-    pub fn create_example_project(&mut self) -> String {
-        use crate::model::{Block, BlockKind};
-        let id = self.create_project(&crate::tr!("Projet exemple", "Example project"), "");
-        if let Some(p) = self.page_mut(&id) {
-            p.icon = "🎓".into();
-            p.blocks = vec![Block::new(
-                BlockKind::Paragraph,
-                crate::tr!(
-                    "Un projet pour découvrir Orchestra : tu peux le modifier ou le supprimer.",
-                    "A project to discover Orchestra: you can edit or delete it."
-                ),
-            )];
-            if let Some(x) = p.project.as_mut() {
-                x.example = true;
-                let done = x.add_step(&crate::tr!("Exemple : créer le projet", "Example: create the project"), "Orchestra");
-                x.set_step_status(&done, StepStatus::Done);
-                let doing = x.add_step(&crate::tr!("Exemple : découvrir les étapes", "Example: discover the steps"), "Orchestra");
-                x.set_step_status(&doing, StepStatus::Doing);
-                x.add_step(&crate::tr!("Exemple : lancer une session autonome", "Example: start an autonomous session"), "Orchestra");
-                // After the steps: it must not show as out of date.
-                x.set_summary(
-                    &crate::tr!(
-                        "### Fait\n- Le projet exemple est créé.\n\n### En cours\n- Découvrir les étapes.\n\n### Bloquants\n- Aucun.",
-                        "### Done\n- The example project is created.\n\n### In progress\n- Discovering the steps.\n\n### Blockers\n- None."
-                    ),
-                    "Orchestra",
-                );
-            }
-        }
-        id
-    }
-
-    /// The project the tutorial walks through: the example project, or, if it was deleted, the
-    /// first other project that exists (not in the trash). None when there is no project.
-    pub fn tutorial_project(&self) -> Option<String> {
-        let live = || self.pages.iter().filter(|p| !p.trashed && p.project.is_some());
-        live()
-            .find(|p| p.project.as_ref().is_some_and(|x| x.example))
-            .or_else(|| live().next())
-            .map(|p| p.id.clone())
-    }
-
-    /// `tutorial_project`, or, when no project exists at all, a new example project (so the
-    /// tutorial always has something to show).
-    pub fn ensure_tutorial_project(&mut self) -> String {
-        match self.tutorial_project() {
-            Some(id) => id,
-            None => self.create_example_project(),
-        }
     }
 
     /// The project a page belongs to (itself, or its nearest parent that is a project).
@@ -2825,49 +2765,6 @@ mod tests {
         }
     }
 
-    /// The tutorial's example project has no folder, is marked, stays private, and has steps
-    /// in each status.
-    #[test]
-    fn example_project_is_marked_and_has_steps_in_each_status() {
-        let mut ws = Workspace::default();
-        let id = ws.create_example_project();
-        let p = ws.page(&id).and_then(|p| p.project.as_ref()).unwrap();
-        assert!(p.example && p.folder.is_empty() && !p.shared);
-        assert!(!p.summary.is_empty());
-        for st in [StepStatus::Todo, StepStatus::Doing, StepStatus::Done] {
-            assert!(p.steps.iter().any(|s| s.status == st), "{st:?}");
-        }
-    }
-
-    /// The tutorial uses the example project; once it is deleted (trashed), another existing
-    /// project; with none left, nothing.
-    #[test]
-    fn tutorial_project_falls_back_to_another_project() {
-        let mut ws = Workspace::default();
-        assert_eq!(ws.tutorial_project(), None);
-        let other = ws.create_project("Autre", "");
-        assert_eq!(ws.tutorial_project(), Some(other.clone()));
-        let ex = ws.create_example_project();
-        assert_eq!(ws.tutorial_project(), Some(ex.clone()));
-        ws.set_trashed(&ex, true);
-        assert_eq!(ws.tutorial_project(), Some(other.clone()));
-        ws.set_trashed(&other, true);
-        assert_eq!(ws.tutorial_project(), None);
-    }
-
-    /// With no project left, the tutorial gets a new example project; otherwise it reuses one.
-    #[test]
-    fn tutorial_project_is_recreated_when_none_exists() {
-        let mut ws = Workspace::default();
-        let ex = ws.ensure_tutorial_project();
-        assert!(ws.page(&ex).and_then(|p| p.project.as_ref()).is_some_and(|x| x.example));
-        assert_eq!(ws.ensure_tutorial_project(), ex, "reused, not duplicated");
-        ws.set_trashed(&ex, true);
-        let again = ws.ensure_tutorial_project();
-        assert_ne!(again, ex);
-        assert!(ws.page(&again).and_then(|p| p.project.as_ref()).is_some_and(|x| x.example));
-    }
-
     /// The budget per session is saved with the project, comes back on loading, and stays
     /// this computer's own when a shared copy comes in.
     #[test]
@@ -3472,19 +3369,11 @@ mod tests {
     }
 
     #[test]
-    fn clearing_sessions_hides_the_past_ones() {
+    fn sessions_from_before_a_cleared_history_stay_hidden() {
         let mut p = Project::new("/tmp/x");
-        p.link_session(SessionRef {
-            tool: "claude-code".into(),
-            id: "s1".into(),
-            title: String::new(),
-            location: String::new(),
-            started: 1,
-            last_activity: 1,
-        });
         assert!(p.session_shown(1));
-        p.clear_sessions();
-        assert!(p.sessions.is_empty());
+        // As an older Orchestra wrote it.
+        p.sessions_cleared = now_ms();
         assert!(!p.session_shown(1));
         assert!(p.session_shown(now_ms() + 1000));
     }
@@ -3566,11 +3455,6 @@ mod tests {
         assert_eq!(pr.steps_since_summary(), 1);
         pr.steps[1].created = pr.summary_updated;
         assert!(pr.stale_summary_note().is_none());
-
-        let mut ws = crate::model::Workspace::default();
-        let ex = ws.create_example_project();
-        let x = ws.page_mut(&ex).unwrap().project.as_ref().unwrap();
-        assert_eq!(x.steps_since_summary(), 0);
     }
 
     #[test]

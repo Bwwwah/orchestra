@@ -2,7 +2,7 @@
 //! Settings › AI: their names, who is signed in, the sign-in, the one used by default, and
 //! « Ajouter un compte ». In a project's « … » menu, the one its work goes to.
 
-use super::settings::{Look, button, cancel_button, dropdown, field, row};
+use super::settings::{Look, button, cancel_button, dropdown, field};
 use super::*;
 use crate::accounts::{Account, Choice, SignIn, USUAL};
 use crate::auto::Agent;
@@ -112,72 +112,6 @@ fn ended(before: Option<&SignIn>, now: Option<&SignIn>) -> bool {
 }
 
 impl NotesApp {
-    /// Under the row of `ai`: its added accounts, then the link that adds one (`offer`: the
-    /// AI is there and can sign in to another account).
-    pub(super) fn added_accounts(
-        &mut self,
-        ui: &mut egui::Ui,
-        ai: crate::setup::Ai,
-        offer: bool,
-        t: &Tone,
-        l: &Look,
-    ) {
-        let Some(agent) = Agent::ALL
-            .into_iter()
-            .find(|a| a.ai() == ai && crate::accounts::home_var(*a).is_some())
-        else {
-            return;
-        };
-        let list = self.ais.added.of(agent);
-        if list.is_empty() && !offer {
-            return;
-        }
-        let mut act = None;
-        indented(ui, ai.key(), |ui| {
-            for (a, sign_in) in &list {
-                let used = self.ais.on_accounts.iter().find(|(x, _)| x.id == a.id);
-                let used = used
-                    .and_then(|(_, u)| u.as_ref())
-                    .map(super::ai_ui::figures_text)
-                    .unwrap_or_default();
-                if a.login().is_some() {
-                    let waiting = self
-                        .ais
-                        .added
-                        .waiting
-                        .as_ref()
-                        .is_some_and(|w| w.id == a.id);
-                    if account_row(ui, a, sign_in.as_ref(), &used, waiting, offer, t, l) {
-                        act = Some(Act::SignIn(a.clone()));
-                    }
-                    continue;
-                }
-                let kept = a.key().is_ok();
-                let desc = if kept {
-                    crate::tr!("connecté", "signed in")
-                } else {
-                    crate::tr!(
-                        "Collez la clé Mistral de ce compte ; elle est gardée dans le trousseau.",
-                        "Paste this account's Mistral key; it is kept in the Keychain."
-                    )
-                };
-                self.key_field(ui, &a.key_name(), kept, &a.name, &with_use(desc, &used), t, l);
-            }
-            let choices = if list.is_empty() { vec![] } else { crate::accounts::choices(None) };
-            if let Some(c) = choices.iter().find(|c| c.agent == agent) {
-                act = default_row(ui, c, t, l).map(Act::Default).or(act.take());
-            }
-            if offer {
-                let typed = self.ais.added.form.as_mut().filter(|(a, _)| *a == agent);
-                let browser = agent != Agent::Vibe;
-                act = add_row(ui, typed.map(|(_, name)| name), browser, t, l).or(act.take());
-            }
-        });
-        if let Some(act) = act {
-            self.account_act(ui.ctx(), agent, act);
-        }
-    }
-
     /// Does what was asked in the accounts of `agent`.
     fn account_act(&mut self, ctx: &egui::Context, agent: Agent, act: Act) {
         match act {
@@ -204,7 +138,7 @@ impl NotesApp {
         }
     }
 
-    /// On an AI's card (new interface): its usual account, `usual` saying who is signed in
+    /// On an AI's card: its usual account, `usual` saying who is signed in
     /// and `usual_used` what it has used, with its sign-in button (`login`); then its added
     /// accounts, one line each with what it has used; each with its role, « Par défaut », or
     /// the button that makes it the default; then « Ajouter un compte » (`offer`: the AI is
@@ -377,55 +311,11 @@ impl NotesApp {
     }
 }
 
-/// The accounts sit under their AI, set in from its name.
-fn indented(ui: &mut egui::Ui, key: &str, content: impl FnOnce(&mut egui::Ui)) {
-    const INDENT: i8 = 20;
-    let w = ui.available_width() - f32::from(INDENT);
-    // Closer to their AI's row than to the next one's.
-    ui.add_space(-8.0);
-    ui.push_id(("added-accounts", key), |ui| {
-        egui::Frame::new()
-            .inner_margin(egui::Margin {
-                left: INDENT,
-                ..Default::default()
-            })
-            .show(ui, |ui| {
-                ui.set_width(w);
-                content(ui);
-            });
-    });
-    ui.add_space(8.0);
-}
-
 /// What is said of an account, then what it has used of its own subscription (empty: not read).
 fn with_use(said: &str, used: &str) -> String {
     let parts = [said, used];
     let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
     parts.join(" · ")
-}
-
-/// An added account: its name, who is signed in, what it has `used`, and the button that
-/// signs in (`can`: its AI is installed). True when clicked.
-#[allow(clippy::too_many_arguments)]
-fn account_row(
-    ui: &mut egui::Ui,
-    a: &Account,
-    sign_in: Option<&SignIn>,
-    used: &str,
-    waiting: bool,
-    can: bool,
-    t: &Tone,
-    l: &Look,
-) -> bool {
-    let (desc, label) = sign_in_words(sign_in, waiting);
-    let mut clicked = false;
-    row(ui, &a.name, &with_use(desc, used), t, |ui| {
-        clicked = can
-            && button(ui, label, t, l)
-                .on_hover_text(browser_hint())
-                .clicked();
-    });
-    clicked
 }
 
 /// What is said of an added account's sign-in (who is signed in, or that it is under way:
@@ -478,67 +368,8 @@ fn ids(c: &Choice) -> Vec<&str> {
         .collect()
 }
 
-/// The account of an AI used by default; the id of another once picked.
-fn default_row(ui: &mut egui::Ui, c: &Choice, t: &Tone, l: &Look) -> Option<String> {
-    let ids = ids(c);
-    let names: Vec<&str> = ids.iter().map(|id| c.name(id)).collect();
-    let at = ids.iter().position(|id| *id == c.default);
-    let mut picked = None;
-    row(
-        ui,
-        crate::tr!("Compte par défaut", "Default account"),
-        crate::tr!(
-            "Un projet peut en choisir un autre dans son menu « … ».",
-            "A project can choose another in its “…” menu."
-        ),
-        t,
-        |ui| {
-            let id = format!("account-{}", c.agent.ai().key());
-            picked = dropdown(ui, &id, &names, at.unwrap_or(usize::MAX), t, l);
-        },
-    );
-    picked.filter(|i| Some(*i) != at).map(|i| ids[i].to_string())
-}
-
-/// In a project's « … » menu, one line for each AI with several accounts: the one its work
-/// goes to here. Another once picked; None as its id: the default again.
-pub(super) fn project_menu(ui: &mut egui::Ui, choices: &[Choice]) -> Option<(Agent, Option<String>)> {
-    let mut picked = None;
-    for c in choices {
-        let by_default = crate::trf!(
-            "Par défaut ({})",
-            "Default ({})",
-            c.name(&c.default)
-        );
-        let now = match &c.project {
-            Some(id) => c.name(id),
-            None => &by_default,
-        };
-        let label = crate::trf!(
-            "Compte {} : {now}",
-            "{} account: {now}",
-            c.agent.label()
-        );
-        ui.menu_button(label, |ui| {
-            ui.set_min_width(200.0);
-            let own = ids(c).into_iter().map(|id| (Some(id), c.name(id)));
-            for (id, name) in std::iter::once((None, by_default.as_str())).chain(own) {
-                if ui.selectable_label(c.project.as_deref() == id, name).clicked() {
-                    picked = Some((c.agent, id.map(String::from)));
-                    ui.close();
-                }
-            }
-        })
-        .response
-        .on_hover_text(crate::tr!(
-            "Le compte des prochaines sessions, questions et ouvertures de cette IA dans ce projet, sur cet ordinateur. Une conversation déjà commencée reste sur le sien.",
-            "The account of this AI's next sessions, questions and terminals in this project, on this computer. A conversation already started stays on its own."
-        ));
-    }
-    picked
-}
-
-/// The same lines in the new interface's settings of a project, a row with a menu for each.
+/// In a project's settings, one row for each AI with several accounts: the one its work goes
+/// to here. Another once picked; None as its id: the default again.
 pub(super) fn project_rows(
     ui: &mut egui::Ui,
     choices: &[Choice],
@@ -771,9 +602,9 @@ mod tests {
         assert_eq!(h.state().1, Some(Act::Default("a".into())));
     }
 
-    /// A project's menu says the account used, and gives another, the usual one or the default.
+    /// A project's settings say the account used, and give another, the usual one or the default.
     #[test]
-    fn a_projects_menu_chooses_its_account() {
+    fn a_projects_settings_choose_its_account() {
         let usual = crate::tr!("habituel", "usual");
         let choice = Choice {
             agent: Agent::ClaudeCode,
@@ -788,18 +619,18 @@ mod tests {
             };
             let mut h = Harness::builder().with_size([700.0, 400.0]).build_ui_state(
                 move |ui, got: &mut Option<(Agent, Option<String>)>| {
-                    let open = ui.button("…");
-                    egui::Popup::menu(&open).show(|ui| {
-                        if let Some(p) = project_menu(ui, std::slice::from_ref(&c)) {
-                            *got = Some(p);
-                        }
-                    });
+                    if !fonts_ready(ui) {
+                        return;
+                    }
+                    let (t, l) = (tone(true), super::super::settings::look(true));
+                    if let Some(p) = project_rows(ui, std::slice::from_ref(&c), &t, &l) {
+                        *got = Some(p);
+                    }
                 },
                 None,
             );
-            h.get_by_label("…").click();
             h.run();
-            h.get_by_label_contains("Claude Code").click();
+            h.get_by_role(egui::accesskit::Role::ComboBox).click();
             h.run();
             h.get_by_label(click).click();
             h.run();

@@ -467,110 +467,6 @@ fn column(width: f32, mut add: impl FnMut(&mut egui::Ui)) {
     }
 }
 
-/// A card as `projects::card` lays it out (full width, inner margin); its width.
-fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> f32 {
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(18, 16))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui);
-        })
-        .response
-        .rect
-        .width()
-}
-
-/// The running session's card: its inner frame and the row of its budget.
-fn running(ui: &mut egui::Ui) {
-    let t = super::tone(false);
-    egui::Frame::new()
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            super::share_row(ui, "run", 0.0, 20.0, Some(90.0), Some(75.0), 90.0, &t);
-        });
-}
-
-/// A card drawn before a session starts, the running session's card, then a card
-/// after it; the widths of the three.
-fn card_widths(width: f32) -> [f32; 3] {
-    let mut out = [0.0; 3];
-    column(width, |ui| {
-        out[0] = card(ui, |ui| {
-            ui.label("Cette semaine");
-        });
-        out[1] = card(ui, running);
-        out[2] = card(ui, |ui| {
-            ui.label("Réglages et limites");
-        });
-    });
-    out
-}
-
-/// The mechanism behind the gap: in an egui column, something wider than the column
-/// widens it for everything that follows, never for what came before. The column has
-/// no grid nor fixed widths of its own (the cards fill `ui.available_width()`).
-#[test]
-fn a_row_wider_than_the_column_widens_what_follows() {
-    let (mut before, mut after) = (0.0, 0.0);
-    column(400.0, |ui| {
-        before = card(ui, |ui| {
-            ui.label("avant");
-        });
-        ui.allocate_exact_size(egui::vec2(460.0, 10.0), egui::Sense::hover());
-        after = card(ui, |ui| {
-            ui.label("après");
-        });
-    });
-    assert_eq!(before, 400.0);
-    assert_eq!(after, 460.0);
-}
-
-/// The cause was the budget row of a running session: its bar took all the width but
-/// 150 px, kept for « 0.0 % utilisés sur un budget de 20 % », which needs more, so the
-/// row came out wider than its card. Now it fills its card exactly, side by side when
-/// there is room, the text under the bar when not, with large figures too.
-#[test]
-fn the_budget_row_fits_its_card() {
-    for width in [140.0, 240.0, 300.0, 480.0, 1000.0] {
-        for (pct, limit, window) in [
-            (0.0, 20.0, None),
-            (123.4, 100.0, None),
-            (5.0, 90.0, Some(80.0)),
-            (12.3, 100.0, Some(100.0)),
-        ] {
-            let mut row = 0.0;
-            column(width, |ui| {
-                ui.scope(|ui| {
-                    let t = super::tone(false);
-                    super::share_row(ui, "run", pct, limit, None, window, 90.0, &t);
-                    row = ui.min_rect().width();
-                });
-            });
-            assert!(
-                row <= width + 0.5,
-                "à {width} px ({pct} / {limit}) : rangée de {row} px"
-            );
-        }
-    }
-}
-
-/// The gap once seen when a session started: the cards from the running one down came
-/// out 57.5 px wider than the ones above.
-#[test]
-fn cards_keep_one_width_once_a_session_runs() {
-    let mut uneven = vec![];
-    for width in [320.0, 480.0, 620.0, 1000.0] {
-        let [above, running, below] = card_widths(width);
-        if (running - above).abs() >= 0.5 || (below - above).abs() >= 0.5 {
-            uneven.push(format!(
-                "à {width} px : au-dessus {above}, en cours {running}, en dessous {below}"
-            ));
-        }
-    }
-    assert!(uneven.is_empty(), "{}", uneven.join(" ; "));
-}
-
 /// « Auto » picked: the warning about what the AI may do beyond its copy shows, and the
 /// mode stays prudent until the person confirms. Nothing shows before the pick.
 #[test]
@@ -1390,98 +1286,34 @@ fn the_responder_analysis_is_split_from_the_question() {
     assert_eq!(super::split_analysis("Sans analyse"), ("Sans analyse", None));
 }
 
+/// A question is deleted with its ✕, then a red « Supprimer ? » to confirm.
 #[test]
-fn a_folded_analysis_shows_its_first_block() {
-    use super::inbox::analysis_lead;
-    assert_eq!(analysis_lead("Choisissez C."), ("Choisissez C.".into(), false));
-    assert_eq!(
-        analysis_lead("Fusionnez la branche.\n\n- parce que\n\n```\ngit push\n```"),
-        ("Fusionnez la branche.".into(), true)
+fn a_question_is_deleted_in_two_clicks() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let t = super::super::tone(false);
+    // The fonts in, and the times the deletion was confirmed.
+    let mut h = Harness::builder().with_size([300.0, 100.0]).build_ui_state(
+        move |ui, s: &mut (bool, u32)| {
+            if s.0 && super::delete_question_button(ui, "q9", &t) {
+                s.1 += 1;
+            }
+        },
+        (false, 0),
     );
-    // Code first: no preview, but a way to open it.
-    assert_eq!(analysis_lead("```\ngit push\n```"), (String::new(), true));
-}
-
-/// On the project's page: the analysis stands apart from the question, folded to its first
-/// block; a click opens it whole, with its command in a block of its own.
-#[test]
-fn the_project_page_shows_the_analysis_apart_and_foldable() {
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
-    let t = super::super::tone(false);
-    let m = crate::model::InboxMsg {
-        id: "q1".into(),
-        kind: "question".into(),
-        text: "Pouvez-vous pousser ?\n\n— Analyse du répondeur :\nPoussez la branche.\n\n```sh\ngit push\n```".into(),
-        ..Default::default()
-    };
-    let mut h = Harness::builder().with_size([600.0, 600.0]).build_ui(move |ui| {
-        let ready = egui::Id::unique("fonts-ready");
-        if ui.data(|d| d.get_temp::<bool>(ready).is_none()) {
-            super::super::setup_fonts(ui.ctx());
-            ui.data_mut(|d| d.insert_temp(ready, true));
-            return;
-        }
-        super::question_list(ui, &[&m], |_| None, &t);
-    });
+    super::super::setup_fonts(&h.ctx);
     h.run();
-    h.get_by_label("Pouvez-vous pousser ?");
-    h.get_by_label("Poussez la branche.");
-    assert!(h.query_by_label("git push").is_none(), "folded");
-    let open = crate::tr!("Afficher toute l'analyse", "Show the whole analysis");
-    h.get_by_label(open).click();
+    h.state_mut().0 = true;
     h.run();
-    h.get_by_label("git push");
-    h.get_by_label(crate::tr!("Réduire l'analyse", "Hide the analysis")).click();
-    h.run();
-    assert!(h.query_by_label("git push").is_none(), "folded again");
-}
-
-/// A question is deleted from its list with its ✕, then a red « Supprimer ? » to confirm.
-#[test]
-fn a_question_can_be_deleted_from_its_list() {
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
-    let t = super::super::tone(false);
-    let m = crate::model::InboxMsg {
-        id: "q9".into(),
-        kind: "question".into(),
-        text: "Une question ?".into(),
-        ..Default::default()
-    };
-    let mut h = Harness::builder().with_size([600.0, 400.0]).build_ui(move |ui| {
-        let ready = egui::Id::unique("fonts-ready");
-        if ui.data(|d| d.get_temp::<bool>(ready).is_none()) {
-            super::super::setup_fonts(ui.ctx());
-            ui.data_mut(|d| d.insert_temp(ready, true));
-            return;
-        }
-        super::question_list(ui, &[&m], |_| None, &t);
-    });
-    h.run();
-    let pos = egui::pos2(588.0, 18.0);
-    h.event(egui::Event::PointerMoved(pos));
-    h.run();
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.run();
-    }
-    h.run();
+    h.get_by_label("Supprimer cette question").click();
+    h.step();
+    h.step();
     // A first click only asks: an AI may be waiting for this answer.
-    assert_eq!(super::take_removed_question(&h.ctx), None);
+    assert_eq!(h.state().1, 0);
     h.get_by_label("Supprimer ?").click();
-    h.run();
-    h.run();
-    // The second click was seen: the id waits for the app to take it.
-    assert_eq!(
-        super::take_removed_question(&h.ctx).as_deref(),
-        Some("q9")
-    );
+    h.step();
+    h.step();
+    assert_eq!(h.state().1, 1);
 }
 
 #[test]

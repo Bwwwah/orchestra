@@ -1218,51 +1218,6 @@ pub fn human_tokens(n: u64) -> String {
     }
 }
 
-/// Open a terminal window running `cmd` (macOS Terminal, or a Linux terminal emulator).
-pub fn open_in_terminal(cmd: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let esc = cmd.replace('\\', "\\\\").replace('"', "\\\"");
-        std::process::Command::new("osascript")
-            .args([
-                "-e",
-                &format!("tell application \"Terminal\" to do script \"{esc}\""),
-                "-e",
-                "tell application \"Terminal\" to activate",
-            ])
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-    #[cfg(windows)]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "powershell", "-NoExit", "-Command", cmd])
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        let keep = format!("{cmd}; exec $SHELL");
-        for term in ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"] {
-            let r = if term == "gnome-terminal" {
-                std::process::Command::new(term)
-                    .args(["--", "bash", "-lc", &keep])
-                    .spawn()
-            } else {
-                std::process::Command::new(term)
-                    .args(["-e", "bash", "-lc", &keep])
-                    .spawn()
-            };
-            if r.is_ok() {
-                return Ok(());
-            }
-        }
-        Err(crate::tr!("aucun terminal trouvé", "no terminal found").into())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

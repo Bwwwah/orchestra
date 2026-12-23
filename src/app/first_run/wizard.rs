@@ -1,15 +1,14 @@
-//! The first use in the new interface (`Settings::new_ui`): five stages in one window. The AIs
-//! found on this computer, one line each with its state and what to do; the space to work in
-//! (this one, a new one, or one joined by its link); the repositories of `~/Code` to follow;
-//! the four teams with the AI and the skills proposed for each; then what all this gives.
-//! Points at the top say where the person is; « Précédent », « Plus tard » and « Continuer »
-//! at the bottom. The old interface keeps its question (first_run.rs).
+//! The first use: five stages in one window. The AIs found on this computer, one line each with
+//! its state and what to do; the space to work in (this one, a new one, or one joined by its
+//! link); the repositories of `~/Code` to follow; the four teams with the AI and the skills
+//! proposed for each; then what all this gives. Points at the top say where the person is;
+//! « Précédent », « Plus tard » and « Continuer » at the bottom.
 //!
 //! The teams' choices go to the space's teams (`Workspace::teams`) when the person finishes
 //! (`chosen_teams`).
 
 use crate::app::parts::kit;
-use crate::app::settings::ai::{AiActs, Buttons, ai_state_text, login_button, plug_buttons};
+use crate::app::settings::ai::{AiActs, ai_state_text, login_button, plug_buttons};
 use crate::app::style::{palette, typo};
 use crate::claude_account::Account;
 use crate::setup::{Ai, AiState};
@@ -499,9 +498,9 @@ fn ais_stage(ui: &mut egui::Ui, seen: &Seen, acts: &mut AiActs) {
                             ui.add(egui::Spinner::new().size(16.0));
                         } else if let Some(x) = st {
                             if x.account == Some(Account::SignedOut) {
-                                login_button(ui, x, acts, &Buttons::Kit);
+                                login_button(ui, x, acts);
                             }
-                            plug_buttons(ui, x, seen.installing, acts, &Buttons::Kit);
+                            plug_buttons(ui, x, seen.installing, acts);
                         }
                     });
                 });

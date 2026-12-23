@@ -442,30 +442,15 @@ impl Card<'_> {
     }
 }
 
-/// The card. `prefer`: the agent that worked on the project last.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn versions_card(
-    ui: &mut egui::Ui,
-    v: &mut Versions,
-    page_id: &str,
-    folder: &str,
-    title: &str,
-    prefer: Option<crate::sessions::Tool>,
-    t: &Tone,
-    extra: f32,
-) -> f32 {
-    versions_view(ui, v, page_id, folder, title, prefer, t, extra, false)
-}
-
-/// From this width the Versions tab of the new interface puts its two cards side by side.
+/// From this width the Versions tab puts its two cards side by side.
 const SPLIT_W: f32 = 640.0;
 /// Between those two cards.
 const SPLIT_GAP: f32 = 16.0;
 
-/// The Versions tab of the new interface (drawn in `as_kit_cards`): once the repository is
-/// read and has commits, the changes, the branch and the commit message in a card on the
-/// left, the history in a card on the right; the same card as `versions_card` otherwise,
-/// or on a narrow page. The same parts and actions as that card.
+/// The Versions tab (drawn in `as_kit_cards`): once the repository is read and has commits,
+/// the changes, the branch and the commit message in a card on the left, the history in a
+/// card on the right; a single card otherwise, or on a narrow page. `prefer`: the agent that
+/// worked on the project last.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn versions_tab(
     ui: &mut egui::Ui,
@@ -476,21 +461,6 @@ pub(super) fn versions_tab(
     prefer: Option<crate::sessions::Tool>,
     t: &Tone,
 ) {
-    versions_view(ui, v, page_id, folder, title, prefer, t, 0.0, true);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn versions_view(
-    ui: &mut egui::Ui,
-    v: &mut Versions,
-    page_id: &str,
-    folder: &str,
-    title: &str,
-    prefer: Option<crate::sessions::Tool>,
-    t: &Tone,
-    extra: f32,
-    split: bool,
-) -> f32 {
     let ctx = ui.ctx().clone();
     let st = if folder.is_empty() {
         None
@@ -522,14 +492,14 @@ fn versions_view(
         busy,
         t,
     };
-    if split
-        && ui.available_width() >= SPLIT_W
+    if ui.available_width() >= SPLIT_W
         && let Some(Ok(s)) = &st
         && !s.commits.is_empty()
     {
-        return split_cards(ui, v, &c, s, &head, &ctx);
+        split_cards(ui, v, &c, s, &head, &ctx);
+        return;
     }
-    super::projects::card(ui, t, extra, |ui| {
+    super::projects::card(ui, t, 0.0, |ui| {
         super::projects::card_title(ui, "Versions", &head, t);
         let s = match st {
             _ if folder.is_empty() => {
@@ -569,29 +539,23 @@ fn versions_view(
         } else {
             vec![]
         };
-        // Wide enough: state and actions on the left, the commits on the right.
-        let w = ui.available_width();
-        if w >= 620.0 && !s.commits.is_empty() {
-            two_columns(ui, w, &s, t, |ui| main_part(ui, v, &c, &s, &runs));
-        } else {
-            main_part(ui, v, &c, &s, &runs);
-            if !s.commits.is_empty() {
-                super::projects::card_rule(ui, t);
-                sub_heading(ui, crate::tr!("Derniers commits", "Latest commits"), t);
-                commit_list(ui, &s, t);
-            }
+        main_part(ui, v, &c, &s, &runs);
+        if !s.commits.is_empty() {
+            super::projects::card_rule(ui, t);
+            sub_heading(ui, crate::tr!("Derniers commits", "Latest commits"), t);
+            commit_list(ui, &s, t);
         }
         let count = s.branches.len() + s.remote_branches.len();
         if count > 1 {
             super::projects::card_rule(ui, t);
             branches_part(ui, v, &c, &s, count);
         }
-    })
+    });
 }
 
 /// The Versions tab's two cards side by side, ending on the same line: « Modifications »
 /// (where the repository stands, the branch, the actions or the message being written, the
-/// branches) on the left, « Historique » (the last commits) on the right. Their height.
+/// branches) on the left, « Historique » (the last commits) on the right.
 fn split_cards(
     ui: &mut egui::Ui,
     v: &mut Versions,
@@ -599,7 +563,7 @@ fn split_cards(
     s: &GitState,
     head: &str,
     ctx: &egui::Context,
-) -> f32 {
+) {
     let t = c.t;
     check_once(v, c, s, ctx);
     let runs = if s.gh
@@ -668,7 +632,6 @@ fn split_cards(
         ctx.data_mut(|d| d.insert_temp(key, now));
         ctx.request_repaint();
     }
-    now
 }
 
 /// The folder isn't a repository: create one here or on GitHub. Or it can't be read: `e`
@@ -732,51 +695,6 @@ fn check_once(v: &mut Versions, c: &Card, s: &GitState, ctx: &egui::Context) {
     );
 }
 
-/// `main` on the left, the last commits on the right, in a card `w` points wide.
-fn two_columns(
-    ui: &mut egui::Ui,
-    w: f32,
-    s: &GitState,
-    t: &Tone,
-    main: impl FnOnce(&mut egui::Ui),
-) {
-    // Two children cut out of the card's width exactly: neither can push the card.
-    let gap = 29.0;
-    let left_w = ((w - gap) * 0.56).floor();
-    let right_w = w - gap - left_w;
-    let top = ui.cursor().min;
-    let column = |ui: &mut egui::Ui, at: egui::Pos2, width: f32, room: f32| {
-        let mut col = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(egui::Rect::from_min_size(at, egui::vec2(width, 10_000.0)))
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        col.set_width(width);
-        col.set_clip_rect(
-            egui::Rect::from_min_size(at, egui::vec2(width + room, 10_000.0))
-                .intersect(ui.clip_rect()),
-        );
-        col
-    };
-    let mut left = column(ui, top, left_w, 2.0);
-    main(&mut left);
-    let mut right = column(ui, egui::pos2(top.x + left_w + gap, top.y), right_w, 0.0);
-    sub_heading(
-        &mut right,
-        crate::tr!("Derniers commits", "Latest commits"),
-        t,
-    );
-    commit_list(&mut right, s, t);
-    let h = left.min_rect().height().max(right.min_rect().height());
-    let sx = top.x + left_w + gap / 2.0;
-    ui.painter().vline(
-        sx,
-        egui::Rangef::new(top.y, top.y + h),
-        egui::Stroke::new(1.0, t.border),
-    );
-    ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-}
-
 /// Where the repository stands, then what can be done: the buttons, or the form of the
 /// commit or version being prepared.
 fn main_part(
@@ -800,7 +718,7 @@ fn main_part(
         let btn = ui
             .add_enabled_ui(c.idle(), |ui| branch_pill(ui, &s.branch, c.t))
             .inner;
-        branch_menu(&btn, v, c.page_id, c.folder, s, c.idle(), c.t);
+        branch_menu(&btn, v, c.page_id, c.folder, s, c.idle());
         test_button(ui, v, c, s);
     });
     ui.add_space(8.0);
@@ -1940,7 +1858,7 @@ pub(super) fn branch_switch(
     let btn = ui
         .add_enabled_ui(idle, |ui| branch_pill(ui, &s.branch, t))
         .inner;
-    branch_menu(&btn, v, page_id, folder, &s, idle, t);
+    branch_menu(&btn, v, page_id, folder, &s, idle);
     Some(btn)
 }
 
@@ -1953,7 +1871,6 @@ fn branch_menu(
     folder: &str,
     s: &GitState,
     idle: bool,
-    t: &Tone,
 ) {
     let ctx = btn.ctx.clone();
     let switch = |v: &mut Versions, (branch, create): (String, bool)| {

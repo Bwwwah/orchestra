@@ -84,7 +84,7 @@ impl NotesApp {
         self.project_choice_view(ui, actions);
     }
 
-    /// The forms above the projects, on both interfaces: the sync with the AIs while it is
+    /// The forms above the projects: the sync with the AIs while it is
     /// asked or running, and « Nouveau projet » while it is open (a folder dropped on the
     /// window opens it).
     pub(super) fn project_forms(&mut self, ui: &mut egui::Ui, width: f32, t: &Tone, actions: &mut Vec<Action>) {
@@ -200,104 +200,6 @@ impl NotesApp {
                 if open_packs {
                     self.show_skill_packs();
                 }
-    }
-
-    /// The old interface's cards, most recent activity first, or what to do without any.
-    fn project_cards(&mut self, ui: &mut egui::Ui, width: f32, t: &Tone, actions: &mut Vec<Action>, projects: Vec<(String, String, String, Project, u64)>) {
-                let mut projects = projects;
-                projects.sort_by_key(|(id, _, _, pr, upd)| {
-                    std::cmp::Reverse(activity(pr, *upd, self.agents.by_project.get(id).map(Vec::as_slice).unwrap_or(&[])).0)
-                });
-                if projects.is_empty() && self.agents.unassigned.is_empty() {
-                    ui.add_space(30.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new(crate::tr!("Aucun projet pour l'instant", "No project yet")).size(18.0).color(t.secondary));
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(crate::tr!("Créez-en un ici, ou demandez à votre IA de le faire une fois branchée :", "Create one here, or ask your AI to do it once plugged in:")).color(t.tertiary));
-                    });
-                    ui.add_space(10.0);
-                    let mut cmd = mcp_command();
-                    ui.add(egui::TextEdit::singleline(&mut cmd).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-                    return;
-                }
-
-                // Cards, three per row on a wide window.
-                if projects.is_empty() {
-                    ui.label(RichText::new(crate::tr!("Aucun projet pour l'instant : synchronisez avec l'IA ou ajoutez-en un ci-dessous.", "No project yet: sync with the AI or add one below.")).color(t.secondary));
-                }
-                let gap = 14.0;
-                let cols = ((width + gap) / (300.0 + gap)).floor().max(1.0);
-                let card_w = (width - gap * (cols - 1.0)) / cols;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-                    for (id, icon, title, pr, updated) in &projects {
-                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(card_w, 168.0), egui::Sense::click());
-                        if projects.first().is_some_and(|f| f.0 == *id) {
-                            crate::app::tutorial::mark(ui, "projects:card", rect);
-                        }
-                        let p = ui.painter();
-                        p.rect_filled(rect, 12.0, if resp.hovered() { t.selected } else { t.card });
-                        p.rect_stroke(rect, 12.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-                        let inner = rect.shrink(16.0);
-                        let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-                        ui2.spacing_mut().item_spacing.y = 6.0;
-                        ui2.horizontal(|ui| {
-                            ui.label(RichText::new(icon).size(20.0));
-                            let mut job = egui::text::LayoutJob::single_section(title.clone(), egui::TextFormat::simple(semibold(crate::app::style::HEADING), t.text));
-                            job.wrap = egui::text::TextWrapping::truncate_at_width(card_w - 140.0);
-                            cut_label(ui, job);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                chip(ui, pr.status.label(), status_color(pr.status, &t), egui::Sense::hover());
-                            });
-                        });
-                        let folder = if pr.folder.trim().is_empty() { crate::tr!("Pas de dossier", "No folder").to_string() } else { format!("📁 {}", short_folder(&pr.folder)) };
-                        let mut job = egui::text::LayoutJob::single_section(folder, egui::TextFormat::simple(FontId::proportional(12.0), t.tertiary));
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(card_w - 34.0);
-                        let r = ui2.label(job);
-                        if !pr.folder.trim().is_empty() {
-                            r.on_hover_text(tilde(&pr.folder));
-                        }
-                        // One bar per task, as at the top of the project's page.
-                        ui2.add_space(6.0);
-                        if pr.steps.is_empty() {
-                            ui2.add_space(14.0);
-                        } else {
-                            crate::app::parts::score(&mut ui2, &pr.steps, crate::app::parts::ScoreSize::Card, &t);
-                        }
-                        ui2.add_space(6.0);
-                        let next = pr.next_step().map(|s| format!("→ {}", s.title)).unwrap_or_else(|| crate::tr!("Aucune tâche en attente", "No task pending").into());
-                        let mut job = egui::text::LayoutJob::single_section(next, egui::TextFormat::simple(FontId::proportional(13.0), t.text));
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(card_w - 34.0);
-                        ui2.label(job);
-                        let live = self.agents.by_project.get(id).map(Vec::as_slice).unwrap_or(&[]);
-                        let (last, count, tokens) = activity(pr, *updated, live);
-                        let mut meta = relative_time(last);
-                        match count {
-                            0 => {}
-                            1 => meta.push_str(crate::tr!(" · 1 session IA", " · 1 AI session")),
-                            n => meta.push_str(&crate::trf!(" · {n} sessions IA", " · {n} AI sessions")),
-                        }
-                        if tokens > 0 {
-                            meta.push_str(&crate::trf!(" · {} tokens", " · {} tokens", human_tokens(tokens)));
-                        }
-                        ui2.horizontal(|ui| {
-                            if live.iter().any(|s| s.is_live(now())) {
-                                ui.label(RichText::new("●").size(10.0).color(GREEN)).on_hover_text(crate::tr!("Une IA travaille en ce moment sur ce projet", "An AI is working on this project right now"));
-                            }
-                            ui.label(RichText::new(meta).size(12.0).color(t.tertiary));
-                            // Teammates in this project right now.
-                            let peers = self.peers_in_project(id);
-                            if !peers.is_empty() {
-                                let names: Vec<String> = peers.iter().map(|(n, _)| n.clone()).collect();
-                                crate::app::live_ui::faces(ui, &names, t.card);
-                            }
-                        });
-                        if resp.clicked() {
-                            actions.push(Action::Open(id.clone()));
-                        }
-                    }
-                });
-                self.more_projects_view(ui, width, t);
     }
 }
 

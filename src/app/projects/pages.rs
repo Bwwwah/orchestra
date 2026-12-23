@@ -74,42 +74,6 @@ pub(in crate::app) fn page_tree(ws: &Workspace, root: &str) -> Vec<PageRow> {
     out
 }
 
-/// The project's pages (README, documentation…) as a tidy, foldable tree.
-pub(super) fn pages_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
-    let (page_id, t, ro) = (cx.page_id, cx.t, cx.pr.read_only);
-    let pages = cx.pages;
-    let actions = &mut *cx.actions;
-    card(ui, t, extra, |ui| {
-        card_title(
-            ui,
-            "Pages",
-            &if pages.is_empty() {
-                String::new()
-            } else {
-                pages.len().to_string()
-            },
-            t,
-        );
-        if pages.is_empty() {
-            ui.label(
-                RichText::new(crate::tr!(
-                    "Le README et le dossier docs/ du projet apparaîtront ici en pages.",
-                    "The project's README and docs/ folder will show up here as pages."
-                ))
-                .color(t.tertiary)
-                .italics(),
-            );
-        }
-        tree_list(ui, pages, 1, t, actions);
-        if !ro {
-            ui.add_space(4.0);
-            if link(ui, crate::tr!("+ Nouvelle page", "+ New page")) {
-                actions.push(Action::NewPage(Some(page_id.to_string())));
-            }
-        }
-    })
-}
-
 /// A card of the Pages grid is this wide at least.
 const GRID_CARD_W: f32 = 220.0;
 /// Between two cards of the grid.

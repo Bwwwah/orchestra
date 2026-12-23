@@ -1224,7 +1224,7 @@ mod tests {
     }
 
     #[test]
-    fn the_written_models_match_the_session_card_and_vibe_has_none() {
+    fn the_written_models_are_plain_names_and_vibe_has_none() {
         for a in Agent::ALL {
             let b = builtin(a);
             // Vibe: no name written, so that without its own list the person's default stays.
@@ -1235,9 +1235,6 @@ mod tests {
                 "{a:?}"
             );
             assert!(b.iter().all(|m| plain(&m.id) && !m.label.is_empty()));
-            // The « Sessions IA » card offers the same names (Vibe: none, it has no --model).
-            let ids: Vec<&str> = b.iter().map(|m| m.id.as_str()).collect();
-            assert_eq!(ids, a.ai().models(), "{a:?}");
         }
     }
 

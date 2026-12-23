@@ -1027,7 +1027,6 @@ pub mod original {
         pub const BORDER: [u8; 3] = [230, 229, 227];
     }
     pub mod dark {
-        pub const BACKGROUND: [u8; 3] = [25, 25, 25];
         pub const SIDEBAR: [u8; 3] = [32, 32, 32];
         pub const TERTIARY: [u8; 3] = [56, 56, 54];
         pub const INTERACTIVE: [u8; 3] = [38, 38, 38];
@@ -1657,28 +1656,6 @@ impl EndConditions {
             );
         }
         None
-    }
-
-    /// The conditions in a few words, for the session's card and report.
-    pub fn describe(&self) -> String {
-        let mut parts: Vec<String> = vec![];
-        if let Some(h) = self.hours.filter(|h| *h > 0.0) {
-            parts.push(crate::trf!("{h} h", "{h} h"));
-        }
-        if let Some(n) = self.steps.filter(|n| *n > 0) {
-            parts.push(crate::trf!("{n} étape(s)", "{n} step(s)"));
-        }
-        if let Some(n) = self.turns.filter(|n| *n > 0) {
-            parts.push(crate::trf!("{n} tours", "{n} turns"));
-        }
-        if self.when_done {
-            parts.push(crate::tr!("toutes les étapes faites", "all steps done").into());
-        }
-        if parts.is_empty() {
-            crate::tr!("aucune condition", "no condition").into()
-        } else {
-            parts.join(crate::tr!(" ou ", " or "))
-        }
     }
 }
 
@@ -3035,45 +3012,6 @@ Cmd/Ctrl+P or K to search all pages.").into();
         }
     }
 
-    /// The folder of "Rapports des IA" holding the reports of `project`, and its latest
-    /// `n` reports, newest first: (page id, title, day). None when it has none yet. Reads
-    /// only: unlike `report_shelf`, nothing is created.
-    pub fn project_reports(
-        &self,
-        project: &str,
-        n: usize,
-    ) -> Option<(String, Vec<(String, String, String)>)> {
-        let root = self.settings.orch.reports_page.as_str();
-        if root.is_empty() || self.page(root).is_none_or(|p| p.trashed) {
-            return None;
-        }
-        let title = self.page(project)?.display_title();
-        let shelf = self
-            .children(Some(root))
-            .into_iter()
-            .find(|p| p.title == title && !is_report_day(&p.title))?
-            .id
-            .clone();
-        let mut days: Vec<&Page> = self
-            .children(Some(&shelf))
-            .into_iter()
-            .filter(|p| is_report_day(&p.title))
-            .collect();
-        days.sort_by(|a, b| b.title.cmp(&a.title));
-        let mut out = vec![];
-        for day in days {
-            let mut reports = self.children(Some(&day.id));
-            reports.sort_by(|a, b| b.created.cmp(&a.created));
-            for r in reports {
-                if out.len() == n {
-                    break;
-                }
-                out.push((r.id.clone(), r.display_title(), day.title.clone()));
-            }
-        }
-        Some((shelf, out))
-    }
-
     /// The page of `day` in the folder of `project` (None: the daily summaries), created
     /// when missing: where a report of that day goes.
     pub fn report_day(&mut self, project: Option<&str>, day: &str) -> String {
@@ -3396,28 +3334,6 @@ Cmd/Ctrl+P or K to search all pages.").into();
             p.touch();
         }
         added
-    }
-
-    /// Put page `id` just before (or, with `after`, just after) page `target` in the order
-    /// pages are listed (the sidebar lists the pages of one level in the workspace's order).
-    /// False when nothing moved.
-    pub fn move_page_near(&mut self, id: &str, target: &str, after: bool) -> bool {
-        if id == target || self.page(target).is_none() {
-            return false;
-        }
-        let Some(from) = self.pages.iter().position(|p| p.id == id) else {
-            return false;
-        };
-        let p = self.pages.remove(from);
-        let at = self
-            .pages
-            .iter()
-            .position(|p| p.id == target)
-            .unwrap_or(self.pages.len())
-            + usize::from(after);
-        let moved = at != from;
-        self.pages.insert(at, p);
-        moved
     }
 
     /// Move a page and its sub-pages to the trash (or bring them back).
@@ -4019,38 +3935,6 @@ mod tests {
             when_done: false,
         };
         assert!(z.reached(10 * 3_600_000, 10, 10, 0).is_none());
-        assert!(!c.describe().is_empty() && !none.describe().is_empty());
-    }
-
-    #[test]
-    fn top_level_pages_are_reordered() {
-        let mut ws = super::Workspace::default();
-        let ids: Vec<String> = ["A", "B", "C"]
-            .iter()
-            .map(|t| ws.create_page(t, None))
-            .collect();
-        let kid = ws.create_page("A1", Some(ids[0].clone()));
-        let roots = |ws: &super::Workspace| {
-            ws.children(None)
-                .iter()
-                .map(|p| p.title.clone())
-                .collect::<String>()
-        };
-        assert_eq!(roots(&ws), "ABC");
-        assert!(ws.move_page_near(&ids[2], &ids[0], false));
-        assert_eq!(roots(&ws), "CAB");
-        assert!(ws.move_page_near(&ids[2], &ids[1], true));
-        assert_eq!(roots(&ws), "ABC");
-        assert!(!ws.move_page_near(&ids[2], &ids[2], false));
-        assert!(!ws.move_page_near(&ids[0], "absent", false));
-        // Sub-pages stay under their parent.
-        assert_eq!(
-            ws.children(Some(&ids[0]))
-                .iter()
-                .map(|p| p.id.clone())
-                .collect::<Vec<_>>(),
-            vec![kid]
-        );
     }
 
     #[test]

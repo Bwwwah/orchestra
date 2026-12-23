@@ -329,13 +329,6 @@ fn folder_field(ui: &mut egui::Ui, cx: &mut Cx) {
     }
 }
 
-/// The questions the person already answered.
-pub(super) fn answered_questions(
-    questions: &[crate::model::InboxMsg],
-) -> impl Iterator<Item = &crate::model::InboxMsg> {
-    questions.iter().filter(|m| !m.answer.trim().is_empty())
-}
-
 /// What the head offers to start an AI: follow the one at work, start one (greyed out
 /// with its reason, or with the plan of a session per AI), or nothing.
 enum HeadLaunch {

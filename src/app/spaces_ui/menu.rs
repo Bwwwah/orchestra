@@ -1,6 +1,5 @@
-//! The space's menu in the new interface, under its name at the top of the navigation column:
-//! inviting, its members and teams, the AIs it allows, its name, then another space, and
-//! taking this one off the list. The old interface has « Cet espace › » in its switcher.
+//! The space's menu, under its name at the top of the navigation column: inviting, its members
+//! and teams, the AIs it allows, its name, then another space, and taking this one off the list.
 
 use super::super::parts::kit::menu::{self, Item, Menu};
 use super::super::space_rail::{self, RailPick};
@@ -185,7 +184,7 @@ impl NotesApp {
             let f = Facts {
                 name: self.listed_name(&space),
                 cut_off: space.server().is_some() && self.live.as_ref().is_none_or(|l| l.stopped()),
-                server: space.server().map(|(url, _)| self.server_line(url).0.to_string()).unwrap_or_default(),
+                server: if space.server().is_some() { self.server_line().to_string() } else { String::new() },
                 export_dir: self.export_dir.to_string(),
                 space,
             };
