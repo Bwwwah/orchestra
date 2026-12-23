@@ -8,7 +8,8 @@ use egui::text_edit::TextEditOutput;
 
 /// Draw the blocks of a page. Returns a block to focus next frame and whether the asked focus was used.
 /// `aside`: the live blocks left out, as a project page shows their cards in its tabs. The
-/// others show their name only.
+/// others show their name only. `gutter`: the room left of the blocks' text, for their "+"
+/// and handle.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn blocks_view(
     ui: &mut egui::Ui,
@@ -19,6 +20,7 @@ pub(super) fn blocks_view(
     new_col: &mut (String, ColumnKind),
     actions: &mut Vec<Action>,
     aside: &[LiveKind],
+    gutter: f32,
 ) -> (Option<(String, Option<usize>)>, bool) {
     let dark = ui.visuals().dark_mode;
     let faces = Faces::OURS;
@@ -34,6 +36,7 @@ pub(super) fn blocks_view(
         dark,
         t: tone(dark),
         faces,
+        gutter,
         pointer: ui.input(|i| i.pointer.hover_pos()),
         remote_carets: remote_carets(ui, &page.id),
         jump_to: caret_to_show(ui, &page.id),
@@ -115,6 +118,7 @@ struct Editor<'a> {
     dark: bool,
     t: Tone,
     faces: Faces,
+    gutter: f32,
     pointer: Option<egui::Pos2>,
     /// A team space: where the others' carets are on this page (block, character, name).
     remote_carets: Vec<(String, usize, String)>,
@@ -202,7 +206,7 @@ impl Editor<'_> {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.add_space(b.indent as f32 * 26.0);
             let shown = (hovered && self.dragging.is_none()) || is_dragged;
-            let (plus, handle) = block_gutter(ui, shown, &self.t, line, middle);
+            let (plus, handle) = block_gutter(ui, self.gutter, shown, &self.t, line, middle);
             self.gutter_used(ui, b, at.i, &plus, &handle);
             self.content(ui, b, at, line)
         });
@@ -228,7 +232,7 @@ impl Editor<'_> {
             d.insert_temp(middle_key, middle);
         });
         if b.kind == BlockKind::Toggle && b.checked {
-            toggle_content(ui, &mut b.extra, self.faces, &self.t);
+            toggle_content(ui, &mut b.extra, self.gutter, self.faces, &self.t);
         }
         if let Some(menu) = &row.inner.slash {
             self.slash_popup(ui, b, at.i, menu);
@@ -828,9 +832,9 @@ fn toggle_arrow(ui: &mut egui::Ui, open: &mut bool, line: f32, t: &Tone) {
 }
 
 /// What an open toggle list holds.
-fn toggle_content(ui: &mut egui::Ui, text: &mut String, faces: Faces, t: &Tone) {
+fn toggle_content(ui: &mut egui::Ui, text: &mut String, gutter: f32, faces: Faces, t: &Tone) {
     ui.horizontal(|ui| {
-        ui.add_space(70.0);
+        ui.add_space(gutter + 26.0);
         ui.add(
             egui::TextEdit::multiline(text)
                 .hint_text(

@@ -170,6 +170,7 @@ mod tests {
                         &mut new_col,
                         &mut actions,
                         &[],
+                        BLOCK_GUTTER,
                     );
                     ui.label("Après");
                 },

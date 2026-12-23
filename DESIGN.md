@@ -248,9 +248,12 @@ graisse de la police variable), jamais par une seconde police.
 
 Une fenêtre en deux colonnes : la barre latérale à gauche (268 px, redimensionnable, sur
 toute la hauteur à côté des boutons de fenêtre de macOS), et à droite les onglets (36 px) au
-dessus de la page. La page centre une colonne de texte de 708 px (900 px moins 96 px de chaque
-côté), avec une gouttière de 44 px pour les poignées des blocs ; « pleine largeur » garde les
-96 px.
+dessus de la page. Une page du wiki centre une colonne de texte de 760 px, avec une gouttière
+de 44 px pour les poignées des blocs ; « pleine largeur » garde 96 px de chaque côté. La page
+d'un projet prend toute la largeur moins 32 px de chaque côté, sans réglage : les poignées de
+ses blocs, plus serrées, tiennent dans cette marge, et les cases du flux des équipes se
+partagent la largeur. Quand la place manque, les onglets se rapprochent (de 24 à 12 px) puis
+passent à la ligne.
 
 Le rythme est serré : 6 px entre éléments côte à côte, 5 px entre lignes, lignes de barre
 latérale à 30 px, contrôles de 28 à 30 px de haut. Les cartes ont 16 × 18 px de marge

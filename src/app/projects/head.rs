@@ -203,7 +203,7 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
             tasks: s.tasks,
         })
         .collect();
-    crate::app::parts::kit::team_flow(ui, &stages);
+    crate::app::parts::kit::team_flow(ui, &stages, true);
     asks
 }
 

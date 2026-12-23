@@ -1082,7 +1082,7 @@ fn flow_card(ui: &mut egui::Ui, flow: &[(String, Color32, String, usize)]) {
                 tasks: *tasks,
             })
             .collect();
-        kit::team_flow(ui, &stages);
+        kit::team_flow(ui, &stages, false);
     });
     crate::app::tutorial::mark(ui, "morning:flow", r.response.rect);
 }

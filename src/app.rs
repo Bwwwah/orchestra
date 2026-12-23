@@ -1481,11 +1481,13 @@ impl NotesApp {
         let focus = self.focus.take();
         let mut new_focus: Option<(String, Option<usize>)> = None;
         let mut focus_used = false;
+        let whole = ui.available_width();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt(("page", &cur))
             .show(ui, |ui| {
-                let avail = ui.available_width();
+                // A project's right margin holds the scroll bar, instead of adding to it.
+                let avail = if project_page { whole } else { ui.available_width() };
                 // The numbers of the commented passages stand right of the column: a narrow
                 // window keeps room for them.
                 let numbered = self.ws.page(&cur).is_some_and(|p| {
@@ -1496,11 +1498,8 @@ impl NotesApp {
                 } else {
                     avail
                 };
-                // One centred column of `PAGE_COLUMN` px, project pages included, plus the
-                // 44 px block gutter on the left. Full width keeps 96 px padding.
-                let gutter = BLOCK_GUTTER;
-                let width = page_column_width(avail, full, gutter);
-                let margin = ((avail - width - gutter) / 2.0).max(10.0);
+                let PageColumn { margin, gutter, width } =
+                    PageColumn::of(avail, full, project_page);
                 let comments = if panel_room {
                     comments_ui::Shown::Panel
                 } else {
@@ -1775,6 +1774,7 @@ impl NotesApp {
                                     actions,
                                     // The tabs show the cards: not in the text too.
                                     if cx.is_some() { &LiveKind::ALL } else { &[] },
+                                    gutter,
                                 )
                             })
                             .inner;
@@ -1811,7 +1811,7 @@ impl NotesApp {
                         }
                         // Outside « Lecture seule »: a locked page is still commented.
                         let column = ui.max_rect().x_range();
-                        comments_ui::show(ui, page, &who, column, comments, &t);
+                        comments_ui::show(ui, page, &who, column, gutter, comments, &t);
                     });
                 });
             });
@@ -2329,9 +2329,13 @@ pub const SEMIBOLD: &str = "semibold";
 /// Width of the "+" and drag handle left of each block (22 + 2 + 18 + 2).
 pub const BLOCK_GUTTER: f32 = 44.0;
 
-/// Width of a page's content column, right of the block gutter: every page, a project's
-/// too, reads as one centred column of about 760 px.
+/// Width of a page's content column, right of the block gutter: a page reads as one centred
+/// column of about 760 px. A project's page takes the whole window (`PROJECT_MARGIN`).
 pub const PAGE_COLUMN: f32 = 760.0;
+
+/// What a project's page leaves free on each side. The "+" and handle of its blocks, drawn
+/// tighter, stand in the left one.
+pub const PROJECT_MARGIN: f32 = 32.0;
 
 /// The page's icon, `size` high, or « Ajouter une icône » in `hint`; a click picks another.
 fn page_icon_button(ui: &mut egui::Ui, page: &mut Page, size: f32, hint: Color32, locked: bool) {
@@ -2369,13 +2373,38 @@ fn page_icon_button(ui: &mut egui::Ui, page: &mut Page, size: f32, hint: Color32
     });
 }
 
-/// The page's column, gutter included, in `avail` px: `PAGE_COLUMN` at most, a little
-/// margin kept on a narrow window; a full-width page keeps 96 px on each side.
-fn page_column_width(avail: f32, full: bool, gutter: f32) -> f32 {
-    if full {
-        (avail - 2.0 * 96.0 + gutter).max(240.0)
-    } else {
-        (PAGE_COLUMN + gutter).min(avail - 20.0).max(240.0)
+/// Where a page's column stands in the window.
+struct PageColumn {
+    /// Free room left of the gutter.
+    margin: f32,
+    /// Room for the blocks' "+" and handle, left of the content.
+    gutter: f32,
+    /// The column's width, gutter included.
+    width: f32,
+}
+
+impl PageColumn {
+    /// The column in `avail` px: `PAGE_COLUMN` at most, a little margin kept on a narrow
+    /// window; a full-width page keeps 96 px on each side, a project's `PROJECT_MARGIN`.
+    fn of(avail: f32, full: bool, project: bool) -> PageColumn {
+        if project {
+            return PageColumn {
+                margin: 0.0,
+                gutter: PROJECT_MARGIN,
+                width: (avail - PROJECT_MARGIN).max(240.0),
+            };
+        }
+        let gutter = BLOCK_GUTTER;
+        let width = if full {
+            (avail - 2.0 * 96.0 + gutter).max(240.0)
+        } else {
+            (PAGE_COLUMN + gutter).min(avail - 20.0).max(240.0)
+        };
+        PageColumn {
+            margin: ((avail - width - gutter) / 2.0).max(10.0),
+            gutter,
+            width,
+        }
     }
 }
 
@@ -2618,8 +2647,10 @@ fn middle_key(block: &str) -> egui::Id {
 /// The two controls left of a block, shown on hover: "+" (add a block below) and the
 /// six-dot handle (drag to move, click for the block menu). `middle`: how far under the
 /// block's top they are centred; the room they take in the row doesn't depend on it.
+/// `gutter`: the room for both, the 2 px gap after each included.
 fn block_gutter(
     ui: &mut egui::Ui,
+    gutter: f32,
     visible: bool,
     t: &Tone,
     line: f32,
@@ -2631,8 +2662,9 @@ fn block_gutter(
         let rect = rect.translate(down);
         (rect, ui.interact(rect, id, sense))
     };
-    let (r_plus, plus) = control(22.0, egui::Sense::click());
-    let (r_handle, handle) = control(18.0, egui::Sense::click_and_drag());
+    let handle_w = if gutter < BLOCK_GUTTER { 12.0 } else { 18.0 };
+    let (r_plus, plus) = control(gutter - handle_w - 4.0, egui::Sense::click());
+    let (r_handle, handle) = control(handle_w, egui::Sense::click_and_drag());
     if visible {
         let p = ui.painter();
         for (r, resp) in [(r_plus, &plus), (r_handle, &handle)] {
@@ -3576,14 +3608,29 @@ mod tests {
     #[test]
     fn page_column_stays_about_760_px_wide() {
         let g = BLOCK_GUTTER;
-        // A wide window: the column stops at 760 px of content, project pages included.
-        assert_eq!(page_column_width(2400.0, false, g), PAGE_COLUMN + g);
-        assert_eq!(page_column_width(900.0, false, g), PAGE_COLUMN + g);
+        let width = |avail, full| PageColumn::of(avail, full, false).width;
+        // A wide window: the column stops at 760 px of content.
+        assert_eq!(width(2400.0, false), PAGE_COLUMN + g);
+        assert_eq!(width(900.0, false), PAGE_COLUMN + g);
         // A narrow window: the column shrinks, keeping a little margin.
-        assert_eq!(page_column_width(600.0, false, g), 580.0);
-        assert_eq!(page_column_width(100.0, false, g), 240.0);
+        assert_eq!(width(600.0, false), 580.0);
+        assert_eq!(width(100.0, false), 240.0);
         // Full width keeps 96 px on each side.
-        assert_eq!(page_column_width(2400.0, true, g), 2400.0 - 192.0 + g);
+        assert_eq!(width(2400.0, true), 2400.0 - 192.0 + g);
+    }
+
+    /// A project's page takes the whole window but 32 px on each side, whatever its old
+    /// « Pleine largeur » says.
+    #[test]
+    fn a_project_page_takes_the_whole_width() {
+        for avail in [600.0, 1024.0, 1440.0, 1920.0] {
+            for full in [false, true] {
+                let c = PageColumn::of(avail, full, true);
+                assert_eq!(c.margin + c.gutter, PROJECT_MARGIN, "left, {avail}");
+                assert_eq!(avail - c.margin - c.width, PROJECT_MARGIN, "right, {avail}");
+            }
+        }
+        assert_eq!(PageColumn::of(100.0, false, true).width, 240.0);
     }
 
     /// The dark pages are on the screens' background, and what blends into them too.
@@ -3662,6 +3709,7 @@ mod tests {
                     &mut new_col,
                     &mut actions,
                     &[],
+                    BLOCK_GUTTER,
                 );
             },
             page_abc(),
@@ -3690,6 +3738,7 @@ mod tests {
                     &mut new_col,
                     &mut actions,
                     &[],
+                    BLOCK_GUTTER,
                 );
             },
             page,
@@ -4129,6 +4178,7 @@ mod tests {
                     &mut new_col,
                     &mut vec![],
                     &[],
+                    BLOCK_GUTTER,
                 );
                 if used {
                     focus = None;

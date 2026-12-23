@@ -237,6 +237,8 @@ pub(super) mod kit {
     /// A tab bar's height, the room between two tabs and the chosen tab's underline.
     pub const TAB_H: f32 = 40.0;
     pub const TAB_GAP: f32 = 24.0;
+    /// The least room between two tabs, before they go on a second line.
+    const TAB_GAP_MIN: f32 = 12.0;
     pub const UNDERLINE: f32 = 2.0;
 
     /// One tab of a `tabs` bar: what choosing it gives, its name, and an optional counter
@@ -253,18 +255,25 @@ pub(super) mod kit {
 
     /// A row of tabs over a 1 px line as wide as the room; the chosen one is in full text
     /// colour and underlined in violet, 2 px. A click on another tab puts its value in
-    /// `current` and marks the response changed.
+    /// `current` and marks the response changed. Short of room, the tabs come closer, then
+    /// wrap: they never widen what they are in.
     pub fn tabs<T: PartialEq + Copy>(
         ui: &mut Ui,
         current: &mut T,
         items: &[Tab<'_, T>],
     ) -> Response {
         let left = ui.available_rect_before_wrap().left();
-        let right = left + ui.available_width();
+        let room = ui.available_width();
+        let right = left + room;
+        let taken: f32 = items.iter().map(|t| tab_width(ui, t)).sum();
+        let gaps = items.len().saturating_sub(1).max(1) as f32;
+        let gap = ((room - taken) / gaps).clamp(TAB_GAP_MIN, TAB_GAP);
+        let wraps = taken + gaps * gap > room + 0.5;
         // Painted under the tabs, so the chosen one's underline covers it.
         let line = ui.painter().add(egui::Shape::Noop);
-        let r = ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = TAB_GAP;
+        let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(wraps);
+        let r = ui.allocate_ui_with_layout(egui::vec2(room, TAB_H), layout, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(gap, 0.0);
             let mut picked = None;
             for t in items {
                 if tab(ui, t, *current == t.value).clicked() && *current != t.value {
@@ -284,6 +293,16 @@ pub(super) mod kit {
             resp.mark_changed();
         }
         resp
+    }
+
+    /// The width of a tab: its name, and its counter's pill.
+    fn tab_width<T>(ui: &Ui, t: &Tab<'_, T>) -> f32 {
+        let w = |text: &str, font| {
+            let g = ui.painter().layout_no_wrap(text.into(), font, Color32::PLACEHOLDER);
+            g.size().x
+        };
+        let pill = |c| (w(c, typo::semibold(11.0)) + 2.0 * PILL_PAD).max(PILL_H);
+        w(t.label, typo::medium(typo::TEXT)) + t.count.map_or(0.0, |c| 6.0 + pill(c))
     }
 
     fn tab<T>(ui: &mut Ui, t: &Tab<'_, T>, on: bool) -> Response {
@@ -523,17 +542,47 @@ pub(super) mod kit {
     /// The teams' flow, Design → Développement → Tests → Sécurité → Fusion: one rounded pill
     /// per stage, tinted with its colour, with its name, who works in it and its task count,
     /// joined by grey arrows. On a narrow page it wraps, an arrow starting the next line.
-    pub fn team_flow(ui: &mut Ui, stages: &[Stage]) -> Response {
+    /// `fill`: on one line, the pills share the whole width, in equal parts when the words
+    /// of each fit in its part.
+    pub fn team_flow(ui: &mut Ui, stages: &[Stage], fill: bool) -> Response {
+        let mut widths: Vec<f32> = stages.iter().map(|s| stage_width(ui, s)).collect();
+        let n = widths.len().max(1) as f32;
+        let room = ui.available_width() - (n - 1.0) * ARROW_W;
+        let left = room - widths.iter().sum::<f32>();
+        if fill && left > 0.0 {
+            let part = (room / n).floor();
+            let equal = widths.iter().all(|w| *w <= part);
+            for w in &mut widths {
+                *w = if equal { part } else { *w + (left / n).floor() };
+            }
+            // What the rounding left, so the last pill ends with the page.
+            let rest = (room - widths.iter().sum::<f32>()).floor();
+            if let Some(last) = widths.last_mut() {
+                *last += rest;
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 8.0);
-            for (i, s) in stages.iter().enumerate() {
-                stage(ui, s, i > 0);
+            for (i, (s, w)) in stages.iter().zip(widths).enumerate() {
+                stage(ui, s, w, i > 0);
             }
         })
         .response
     }
 
-    fn stage(ui: &mut Ui, s: &Stage, arrow: bool) -> Response {
+    /// The width of a stage's pill around its words.
+    fn stage_width(ui: &Ui, s: &Stage) -> f32 {
+        let w = |text: &str, font| {
+            let g = ui.painter().layout_no_wrap(text.into(), font, Color32::PLACEHOLDER);
+            g.size().x
+        };
+        let who = if s.who.is_empty() { 0.0 } else { 8.0 + w(s.who, typo::text(typo::CAPTION)) };
+        let count = (w(&s.tasks.to_string(), typo::semibold(11.0)) + 2.0 * PILL_PAD).max(PILL_H);
+        2.0 * STAGE_PAD + w(s.name, typo::medium(13.0)) + who + 8.0 + count
+    }
+
+    /// A stage in a pill `pill_w` wide: its words at the left, its count at the right end.
+    fn stage(ui: &mut Ui, s: &Stage, pill_w: f32, arrow: bool) -> Response {
         let p = ui.painter();
         let name = p.layout_no_wrap(s.name.into(), typo::medium(13.0), Color32::PLACEHOLDER);
         let who = (!s.who.is_empty()).then(|| {
@@ -549,8 +598,6 @@ pub(super) mod kit {
             Color32::PLACEHOLDER,
         );
         let count_w = (count.size().x + 2.0 * PILL_PAD).max(PILL_H);
-        let words = name.size().x + who.as_ref().map_or(0.0, |g| 8.0 + g.size().x);
-        let pill_w = 2.0 * STAGE_PAD + words + 8.0 + count_w;
         let lead = if arrow { ARROW_W } else { 0.0 };
         // The arrow and its pill are one piece, so a wrap never leaves an arrow pointing at
         // nothing at the end of a line.
@@ -579,16 +626,14 @@ pub(super) mod kit {
         x += w;
         if let Some(g) = who {
             x += 8.0;
-            let w = g.size().x;
             p.galley(
                 egui::pos2(x, mid - g.size().y / 2.0),
                 g,
                 palette::TEXT_SECOND,
             );
-            x += w;
         }
         let c = egui::Rect::from_min_size(
-            egui::pos2(x + 8.0, mid - PILL_H / 2.0),
+            egui::pos2(pill.right() - STAGE_PAD - count_w, mid - PILL_H / 2.0),
             egui::vec2(count_w, PILL_H),
         );
         p.rect_filled(c, PILL_H / 2.0, palette::RAISED);
@@ -981,7 +1026,7 @@ pub(super) mod kit {
         fn the_team_flow_reads_each_stage() {
             let h = harness((), |ui, _: &mut ()| {
                 ui.set_width(1200.0);
-                team_flow(ui, &flow());
+                team_flow(ui, &flow(), false);
             });
             let design = h.get_by_label("Design : Claude, 2 tâches").rect();
             let dev = h.get_by_label("Développement : Claude +1, 4 tâches").rect();
@@ -1015,12 +1060,65 @@ pub(super) mod kit {
             assert_eq!(pills[1].rect.left() - dev.left(), ARROW_W);
         }
 
+        /// On a project's page the pills share the whole width: in equal parts with room
+        /// for each one's words, else each a little wider than its words.
+        #[test]
+        fn a_filling_team_flow_takes_the_whole_width() {
+            for (width, equal) in [(1856.0, true), (1376.0, true), (900.0, false)] {
+                let h = harness((), move |ui, _: &mut ()| {
+                    ui.set_width(width);
+                    let room = ui.max_rect();
+                    let r = team_flow(ui, &flow(), true).rect;
+                    assert_eq!(r.height(), STAGE_H, "one line at {width}");
+                    assert!(room.right() - r.right() <= 1.0, "{width}: {r:?} in {room:?}");
+                    assert!(r.right() <= room.right() + 0.5, "{width}: {r:?} in {room:?}");
+                });
+                let design = h.get_by_label("Design : Claude, 2 tâches").rect().width();
+                let dev = h.get_by_label("Développement : Claude +1, 4 tâches").rect().width();
+                assert_eq!((dev - ARROW_W - design).abs() < 0.5, equal, "{width}");
+            }
+        }
+
+        /// Short of room, the tabs come closer then wrap: all are seen, and none widens the
+        /// page.
+        #[test]
+        fn tabs_short_of_room_stay_in_it() {
+            const NAMES: [&str; 6] =
+                ["Vue d'ensemble", "Étapes", "Versions", "Veille CVE", "Pages", "Regard extérieur"];
+            let drawn = |width: f32| {
+                let h = harness(0, move |ui, on: &mut usize| {
+                    ui.set_width(width);
+                    let items: Vec<Tab<usize>> = NAMES
+                        .iter()
+                        .enumerate()
+                        .map(|(value, label)| Tab { value, label, count: None })
+                        .collect();
+                    let r = tabs(ui, on, &items).rect;
+                    assert!(r.width() <= width + 0.5, "{r:?} in {width}");
+                });
+                NAMES.map(|n| h.get_by_label(n).rect())
+            };
+            let wide = drawn(1000.0);
+            assert_eq!(wide[1].left() - wide[0].right(), TAB_GAP);
+            assert_eq!(wide[0].top(), wide[5].top());
+            let taken: f32 = wide.iter().map(|r| r.width()).sum();
+            // Closer together, still on one line.
+            let closer = drawn(taken + 5.0 * 16.0);
+            assert_eq!(closer[0].top(), closer[5].top());
+            assert!((closer[1].left() - closer[0].right() - 16.0).abs() < 1.0);
+            // Then on a second line.
+            let narrow = drawn(300.0);
+            assert_eq!(narrow[0].top(), narrow[1].top());
+            assert!(narrow[5].top() >= narrow[0].bottom());
+            assert!(narrow.iter().all(|r| r.right() <= narrow[0].left() + 300.5), "{narrow:?}");
+        }
+
         /// On a narrow page the flow wraps, and a line never ends on an arrow: the stage
         /// starting the next line brings its arrow along.
         #[test]
         fn a_narrow_team_flow_wraps_with_its_arrows() {
             let h = harness((), |ui, _: &mut ()| {
-                team_flow(ui, &flow());
+                team_flow(ui, &flow(), true);
             });
             let design = h.get_by_label("Design : Claude, 2 tâches").rect();
             let merge = h.get_by_label("Fusion : Damien, 3 tâches").rect();
