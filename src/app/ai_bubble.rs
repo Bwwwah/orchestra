@@ -559,15 +559,15 @@ impl NotesApp {
                         ui.horizontal(|ui| {
                             let name = ai.unwrap_or(crate::tr!("Aucune IA", "No AI"));
                             let color = match ai {
-                                Some("Codex") => crate::setup::Ai::Codex.accent(),
-                                Some(_) => crate::setup::Ai::ClaudeCode.accent(),
-                                None => (0x8A, 0x8A, 0x93),
+                                Some("Codex") => palette::CODEX,
+                                Some(_) => palette::CLAUDE,
+                                None => palette::TEXT_FAINT,
                             };
                             kit::member_chip(
                                 ui,
                                 &kit::Member {
                                     name,
-                                    ai: Some(Color32::from_rgb(color.0, color.1, color.2)),
+                                    ai: Some(color),
                                 },
                                 22.0,
                             );

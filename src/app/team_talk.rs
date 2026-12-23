@@ -532,10 +532,7 @@ pub(super) fn ai_color(key: &str) -> Color32 {
     Ai::ALL
         .into_iter()
         .find(|a| a.key() == key)
-        .map_or(palette::ACCENT, |a| {
-            let (r, g, b) = a.accent();
-            Color32::from_rgb(r, g, b)
-        })
+        .map_or(palette::ACCENT, palette::ai)
 }
 
 fn text(ui: &mut egui::Ui, s: &str, font: FontId, color: Color32) -> egui::Response {

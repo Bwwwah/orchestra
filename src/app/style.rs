@@ -170,6 +170,37 @@ pub mod palette {
     pub const SENT_BACK: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
     /// Gone to an AI, which hasn't dealt with it yet.
     pub const SENT: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
+
+    /// An AI's initials on its chip, and the dark fill of the same hue behind them. The mockup
+    /// gives them for Claude and Codex; `ai` and `ai_fill` follow it for the others.
+    pub const CLAUDE: Color32 = Color32::from_rgb(0xE8, 0x94, 0x6B);
+    pub const CLAUDE_FILL: Color32 = Color32::from_rgb(0x2E, 0x21, 0x19);
+    pub const CODEX: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
+    pub const CODEX_FILL: Color32 = Color32::from_rgb(0x17, 0x23, 0x38);
+
+    /// The colour of an AI's initials. The old interface keeps `Ai::accent`.
+    pub fn ai(ai: crate::setup::Ai) -> Color32 {
+        use crate::setup::Ai;
+        match ai {
+            Ai::ClaudeCode | Ai::ClaudeDesktop => CLAUDE,
+            Ai::Codex => CODEX,
+            // Its accent, lighter: too dark to be read on a dark fill.
+            Ai::Copilot => Color32::from_rgb(0xA6, 0x81, 0xEC),
+            other => {
+                let (r, g, b) = other.accent();
+                Color32::from_rgb(r, g, b)
+            }
+        }
+    }
+
+    /// What is behind initials in `ink`.
+    pub fn ai_fill(ink: Color32) -> Color32 {
+        match ink {
+            CLAUDE => CLAUDE_FILL,
+            CODEX => CODEX_FILL,
+            other => BG.lerp_to_gamma(other, 0.16),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -316,9 +347,41 @@ mod palette_tests {
             (BLOCKED, "#F5A524"),
             (SENT_BACK, "#F87171"),
             (SENT, "#60A5FA"),
+            (CLAUDE, "#E8946B"),
+            (CLAUDE_FILL, "#2E2119"),
+            (CODEX, "#60A5FA"),
+            (CODEX_FILL, "#172338"),
         ];
         for (c, h) in want {
             assert_eq!(hex(c), h);
+        }
+    }
+
+    /// Relative luminance, as WCAG counts it.
+    fn light(c: Color32) -> f32 {
+        let part = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+    }
+
+    /// Every AI's initials can be read on their dark fill.
+    #[test]
+    fn an_ai_is_readable_on_its_dark_fill() {
+        use crate::setup::Ai;
+        assert_eq!(ai_fill(ai(Ai::ClaudeCode)), CLAUDE_FILL);
+        assert_eq!(ai_fill(ai(Ai::Codex)), CODEX_FILL);
+        let inks = Ai::ALL.into_iter().map(ai).chain([ACCENT, TEXT_FAINT]);
+        for ink in inks {
+            let fill = ai_fill(ink);
+            let contrast = (light(ink) + 0.05) / (light(fill) + 0.05);
+            assert!(contrast >= 4.5, "{} on {}: {contrast}", hex(ink), hex(fill));
+            assert!(light(fill) < 0.03, "{} isn't dark", hex(fill));
         }
     }
 }

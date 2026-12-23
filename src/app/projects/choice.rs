@@ -204,12 +204,6 @@ struct ProjectCard {
     people: Vec<String>,
 }
 
-/// An AI's colour on a chip.
-fn ai_color(ai: crate::setup::Ai) -> Color32 {
-    let (r, g, b) = ai.accent();
-    Color32::from_rgb(r, g, b)
-}
-
 /// The AI behind a session read on disk.
 fn tool_ai(tool: crate::sessions::Tool) -> crate::setup::Ai {
     use crate::sessions::Tool;
@@ -385,7 +379,7 @@ fn card_ui(ui: &mut egui::Ui, c: &ProjectCard) -> egui::Response {
                     .zip(&names)
                     .map(|(a, name)| kit::Member {
                         name,
-                        ai: Some(ai_color(*a)),
+                        ai: Some(palette::ai(*a)),
                     })
                     .collect();
                 who.extend(c.people.iter().map(|n| kit::Member { name: n, ai: None }));

@@ -598,7 +598,7 @@ pub(super) mod kit {
     /// Someone on a project or a team: a person, or an AI with its colour.
     pub struct Member<'a> {
         pub name: &'a str,
-        /// The AI's colour; None for a person.
+        /// The AI's colour (`palette::ai`); None for a person.
         pub ai: Option<Color32>,
     }
 
@@ -613,15 +613,15 @@ pub(super) mod kit {
         if s.is_empty() { "?".into() } else { s }
     }
 
-    /// A member's initials, `size` wide: round and grey for a person, a rounded square of
-    /// its colour for an AI. Its name shows on hover.
+    /// A member's initials, `size` wide: round and grey for a person, in its colour on a dark
+    /// rounded square for an AI. Its name shows on hover.
     pub fn member_chip(ui: &mut Ui, m: &Member, size: f32) -> Response {
         let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::hover());
         let p = ui.painter();
         let ink = match m.ai {
             Some(color) => {
-                p.rect_filled(rect, size * 0.28, color);
-                palette::BG
+                p.rect_filled(rect, size * 0.28, palette::ai_fill(color));
+                color
             }
             None => {
                 p.circle_filled(rect.center(), size / 2.0, palette::RAISED);
@@ -1076,11 +1076,10 @@ pub(super) mod kit {
             );
         }
 
-        /// A person is a grey round, an AI a rounded square of its colour; both say who
+        /// A person is a grey round, an AI its colour on a dark rounded square; both say who
         /// they are.
         #[test]
         fn a_member_chip_tells_a_person_from_an_ai() {
-            let coral = Color32::from_rgb(204, 120, 92);
             let mut h = harness((), move |ui, _: &mut ()| {
                 ui.horizontal(|ui| {
                     member_chip(
@@ -1095,7 +1094,7 @@ pub(super) mod kit {
                         ui,
                         &Member {
                             name: "Claude",
-                            ai: Some(coral),
+                            ai: Some(palette::CLAUDE),
                         },
                         24.0,
                     );
@@ -1131,7 +1130,18 @@ pub(super) mod kit {
                     .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == c))
             };
             assert!(round(palette::RAISED) && !square(palette::RAISED));
-            assert!(square(coral) && !round(coral));
+            assert!(square(palette::CLAUDE_FILL) && !round(palette::CLAUDE_FILL));
+            assert!(!square(palette::CLAUDE));
+            let ink = |text: &str| {
+                shapes.iter().find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.galley.job.sections[0].format.color)
+                    }
+                    _ => None,
+                })
+            };
+            assert_eq!(ink("C"), Some(palette::CLAUDE));
+            assert_eq!(ink("DB"), Some(palette::TEXT));
             assert!(round(palette::BLOCKED));
             assert!(square(palette::ACCENT));
         }

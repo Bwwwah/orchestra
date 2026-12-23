@@ -298,8 +298,7 @@ fn kept_from(keep: f32) -> f32 {
 
 /// An AI's colour on a chip.
 fn ai_color(a: Agent) -> Color32 {
-    let (r, g, b) = a.ai().accent();
-    Color32::from_rgb(r, g, b)
+    palette::ai(a.ai())
 }
 
 /// A bar `frac` full, in `color` (orange once past 85 %).

@@ -594,10 +594,7 @@ pub(super) fn card_meta(ui: &mut egui::Ui, db: &Database, row: &Row) {
         }
         if let Some(who) = author {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let ai = ai_named(who).map(|a| {
-                    let (r, g, b) = a.accent();
-                    Color32::from_rgb(r, g, b)
-                });
+                let ai = ai_named(who).map(palette::ai);
                 parts::kit::member_chip(ui, &parts::kit::Member { name: who, ai }, 20.0);
             });
         }
