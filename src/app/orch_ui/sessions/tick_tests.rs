@@ -438,6 +438,31 @@ fn the_subscription_limit_ends_the_session() {
     assert_eq!((r.quota_reset, r.stop), (Some(reset), Some(why)));
 }
 
+/// Written to from another screen: only during a turn, never over a question of the AI.
+#[test]
+fn another_screen_writes_to_the_ai_only_while_it_works() {
+    let shows = |r: &LiveRun, words: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !r.term.text().contains(words) {
+            assert!(Instant::now() < end, "« {words} » never shown");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let mut r = session("p", "");
+    assert!(r.tell("trop tard").is_err(), "its turn is over");
+    r.reader.turn_over = false;
+    r.waiting = Some(Wait::Hand);
+    assert!(r.tell("en pause").is_err());
+    r.waiting = None;
+    assert_eq!(r.tell("plus grand"), Ok(()));
+    shows(&r, "plus grand");
+    r.term.write(b"Do you want to proceed?\r");
+    shows(&r, "Do you want to proceed?");
+    assert!(r.tell("oui").is_err(), "it would answer the question");
+    let text = r.term.text();
+    assert!(!text.contains("trop tard") && !text.contains("en pause") && !text.contains("oui"));
+}
+
 /// The folder's trust is never given for the person; a start that lasts ends the session.
 #[test]
 fn a_start_asks_for_trust_types_the_prompt_or_gives_up() {

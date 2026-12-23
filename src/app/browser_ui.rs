@@ -15,6 +15,7 @@
 //! the pointer, and the element clicked is described in a panel. The page is asked what was
 //! clicked a few times a second, only while the mode is on: it has no way to call Orchestra.
 
+use super::orch_ui::Writable;
 use super::parts::kit;
 use super::style::{palette, typo};
 use super::*;
@@ -32,7 +33,7 @@ const PAD: f32 = 24.0;
 /// Below this width, the address has a row of its own.
 const ONE_ROW_W: f32 = 1020.0;
 /// The panel of the element chosen: beside the page, or under it below `SIDE_ROOM_W`.
-const SIDE_W: f32 = 300.0;
+const SIDE_W: f32 = 340.0;
 const SIDE_ROOM_W: f32 = 760.0;
 const UNDER_H: f32 = 220.0;
 const SIDE_GAP: f32 = 12.0;
@@ -117,6 +118,11 @@ pub(super) struct Browser {
     /// « Mode design », and the element chosen in the page shown.
     design: bool,
     chosen: Option<Picked>,
+    /// What to change in it, the session it goes to when there are several, and what came of
+    /// the last sending: done, or why not.
+    wish: String,
+    to: Option<String>,
+    told: Option<Result<String, String>>,
     /// Where this frame puts the page, in egui's points, and its zoom.
     spot: Option<(egui::Rect, f32)>,
     /// A menu or a window is over it.
@@ -129,6 +135,10 @@ struct Data<'a> {
     /// The folder a terminal opens in; empty: none.
     folder: &'a str,
     sites: &'a [String],
+    /// The live sessions an element can be sent to.
+    sessions: &'a [Writable],
+    /// The project takes new steps.
+    can_add: bool,
 }
 
 /// What a click asks, done once the screen is drawn.
@@ -144,6 +154,10 @@ enum Act {
     Forget(String),
     Terminal,
     Again,
+    /// The element chosen and what to change in it, to the AI of this session.
+    Tell(String),
+    /// The same, as a step of the project.
+    Step,
 }
 
 impl Browser {
@@ -216,6 +230,14 @@ impl Browser {
         }
     }
 
+    /// The wish was sent, or made a step: the field is free for the next one. Refused, it stays.
+    fn done(&mut self, how: Result<&str, String>) {
+        if how.is_ok() {
+            self.wish.clear();
+        }
+        self.told = Some(how.map(String::from));
+    }
+
     pub(super) fn receive(&mut self, events: Vec<Event>) {
         for e in events {
             match e {
@@ -235,6 +257,7 @@ impl Browser {
                 Event::Picked(p) => {
                     if self.design {
                         self.chosen = Some(p);
+                        self.told = None;
                     }
                 }
                 Event::Refused(url) => self.note = Some(Note::Outside(url)),
@@ -455,8 +478,95 @@ fn split(room: egui::Rect) -> (egui::Rect, egui::Rect) {
     }
 }
 
-/// « Élément choisi »: what the page says of the element clicked.
-fn chosen_panel(ui: &mut egui::Ui, chosen: Option<&Picked>, room: egui::Rect) {
+/// The session the element goes to, among `data.sessions`: the one chosen, else the first.
+fn target<'a>(b: &Browser, data: &Data<'a>) -> Option<&'a Writable> {
+    let chosen = data.sessions.iter().find(|s| Some(&s.run) == b.to.as_ref());
+    chosen.or(data.sessions.first())
+}
+
+/// What to change in the element chosen, for the session's AI now or for a step.
+fn wish(ui: &mut egui::Ui, b: &mut Browser, data: &Data) -> Option<Act> {
+    let mut act = None;
+    let name = crate::tr!("Ce que tu veux changer", "What you want to change");
+    say(ui, name, typo::medium(typo::CAPTION), palette::TEXT_FAINT);
+    let field = ui.add(
+        egui::TextEdit::multiline(&mut b.wish)
+            .id_salt("browser-wish")
+            .font(typo::text(13.5))
+            .hint_text(faces::hint(
+                ui,
+                crate::tr!("Ex. : plus grand, en vert…", "E.g. bigger, in green…"),
+            ))
+            .char_limit(design::ASK_MAX)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY),
+    );
+    field.widget_info(|| {
+        let mut i = egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, name);
+        i.current_text_value = Some(b.wish.clone());
+        i
+    });
+    if field.changed() {
+        b.told = None;
+    }
+    let to = target(b, data);
+    if data.sessions.len() > 1 {
+        for s in data.sessions {
+            let on = to.is_some_and(|t| t.run == s.run);
+            let label = if s.step.is_empty() {
+                s.agent.to_string()
+            } else {
+                format!("{} · {}", s.agent, s.step)
+            };
+            let words = RichText::new(crate::richtext::one_line(&label, 60))
+                .font(typo::text(12.5))
+                .color(palette::TEXT);
+            if ui.radio(on, words).on_hover_text(&label).clicked() {
+                b.to = Some(s.run.clone());
+                b.told = None;
+            }
+        }
+    }
+    let wished = !b.wish.trim().is_empty();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+        let on = wished && to.is_some_and(|s| s.write.is_ok());
+        let words = match to {
+            Some(s) => crate::trf!("Envoyer à {}", "Send to {}", s.agent),
+            None => crate::tr!("Envoyer à l'IA", "Send to the AI").into(),
+        };
+        let send = ui.add_enabled_ui(on, |ui| kit::button(ui, &words, true));
+        if on && send.inner.clicked() {
+            act = to.map(|s| Act::Tell(s.run.clone()));
+        }
+        let on = wished && data.can_add;
+        let step = crate::tr!("En faire une étape", "Make it a step");
+        let step = ui.add_enabled_ui(on, |ui| kit::button(ui, step, false));
+        if on && step.inner.clicked() {
+            act = Some(Act::Step);
+        }
+    });
+    // What came of the last click, else why nothing can be sent now.
+    let (line, color) = match (&b.told, to.map(|s| &s.write)) {
+        (Some(Ok(done)), _) => (done.as_str(), palette::DONE),
+        (Some(Err(why)), _) => (why.as_str(), palette::SENT_BACK),
+        (None, Some(Ok(()))) => return act,
+        (None, Some(Err(why))) => (why.as_str(), palette::TEXT_FAINT),
+        (None, None) => (
+            crate::tr!(
+                "Aucune session en cours à qui l'envoyer.",
+                "No live session to send it to."
+            ),
+            palette::TEXT_FAINT,
+        ),
+    };
+    say(ui, line, typo::text(typo::CAPTION), color);
+    act
+}
+
+/// « Élément choisi »: what the page says of the element clicked, and what to do about it.
+fn chosen_panel(ui: &mut egui::Ui, b: &mut Browser, data: &Data, room: egui::Rect) -> Option<Act> {
+    let mut act = None;
     let mut ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(room)
@@ -472,7 +582,7 @@ fn chosen_panel(ui: &mut egui::Ui, chosen: Option<&Picked>, room: egui::Rect) {
             typo::semibold(typo::CARD_TITLE),
             palette::TEXT,
         );
-        let Some(p) = chosen else {
+        let Some(p) = b.chosen.clone() else {
             say(
                 ui,
                 crate::tr!(
@@ -494,6 +604,7 @@ fn chosen_panel(ui: &mut egui::Ui, chosen: Option<&Picked>, room: egui::Rect) {
             .id_salt("browser-chosen")
             .auto_shrink(false)
             .show(ui, |ui| {
+                act = wish(ui, b, data);
                 let part = |ui: &mut egui::Ui, name: &str| {
                     ui.add_space(6.0);
                     say(ui, name, typo::medium(typo::CAPTION), palette::TEXT_FAINT);
@@ -515,6 +626,7 @@ fn chosen_panel(ui: &mut egui::Ui, chosen: Option<&Picked>, room: egui::Rect) {
                 say(ui, &p.html, typo::code(12.0), palette::TEXT);
             });
     });
+    act
 }
 
 /// The size, the server and what else can be done; `rtl`: from the right.
@@ -769,7 +881,7 @@ fn body(
             let mut room = room;
             if b.design {
                 let (page, side) = split(room);
-                chosen_panel(ui, b.chosen.as_ref(), side);
+                act = chosen_panel(ui, b, data, side);
                 room = page;
             }
             // Its size under it, the page above, centred.
@@ -957,10 +1069,16 @@ impl NotesApp {
         }
         .unwrap_or_else(|| pr.folder.trim().to_string());
         let sites = pr.preview.sites.clone();
+        let mut sessions = self.writable_sessions(&self.browser.project);
+        if let Some(from) = &self.browser.session {
+            sessions.retain(|s| &s.run == from);
+        }
         let data = Data {
             project: &title,
             folder: &folder,
             sites: &sites,
+            sessions: &sessions,
+            can_add: !pr.read_only,
         };
         let act = screen(ui, &mut self.browser, &data);
         if let Some(act) = act {
@@ -1012,6 +1130,41 @@ impl NotesApp {
                 term_ui::request(ctx, &title, folder, None);
             }
             Act::Again => self.browser.watch.again(),
+            Act::Tell(run) => {
+                let b = &self.browser;
+                let Some(p) = &b.chosen else {
+                    return;
+                };
+                let text = p.message(&b.address, &b.wish);
+                let sent = self.write_to_session(&run, &text);
+                self.browser.done(sent.map(|()| {
+                    crate::tr!(
+                        "Envoyé : l'IA le lit pendant son travail.",
+                        "Sent: the AI reads it while it works."
+                    )
+                }));
+            }
+            Act::Step => {
+                let b = &self.browser;
+                let Some(p) = &b.chosen else {
+                    return;
+                };
+                let (title, details) = p.step(&b.address, &b.wish);
+                let Some(page) = self.ws.page_mut(&b.project) else {
+                    return;
+                };
+                let Some(pr) = page.project.as_mut().filter(|pr| !pr.read_only) else {
+                    return;
+                };
+                let id = pr.add_step(&title, crate::project::SOURCE_PERSON);
+                pr.set_step_description(&id, &details);
+                page.touch();
+                self.dirty_since.get_or_insert_with(Instant::now);
+                self.browser.done(Ok(crate::tr!(
+                    "Étape ajoutée au projet.",
+                    "Step added to the project."
+                )));
+            }
         }
         ctx.request_repaint();
     }
@@ -1329,6 +1482,7 @@ mod tests {
         ready: bool,
         b: Browser,
         sites: Vec<String>,
+        sessions: Vec<Writable>,
         act: Option<Act>,
     }
 
@@ -1345,6 +1499,8 @@ mod tests {
                     project: "Site",
                     folder: "/tmp",
                     sites: &s.sites,
+                    sessions: &s.sessions,
+                    can_add: true,
                 };
                 if let Some(a) = screen(ui, &mut s.b, &data) {
                     s.act = Some(a);
@@ -1354,6 +1510,7 @@ mod tests {
                 ready: false,
                 b,
                 sites: sites.iter().map(|s| s.to_string()).collect(),
+                sessions: vec![],
                 act: None,
             },
         );
@@ -1469,6 +1626,69 @@ mod tests {
             h.state_mut().b.receive(vec![Event::Picked(picked())]);
             assert_eq!(h.state().b.chosen, None);
         }
+    }
+
+    /// The element chosen goes to the session chosen, only while it can be written to and
+    /// something is asked, or becomes a step.
+    #[test]
+    fn the_element_chosen_goes_to_the_ai_or_becomes_a_step() {
+        if !BUILT_IN {
+            return;
+        }
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/", server.local_addr().unwrap().port());
+        let mut h = shown(at(&url), &[], [1300.0, 700.0]);
+        settle(&mut h, "Le serveur répond");
+        h.state_mut().b.design = true;
+        h.state_mut().b.receive(vec![Event::Picked(picked())]);
+        let click = |h: &mut Harness<Shown>, label: &str| {
+            h.run_steps(2);
+            h.get_by_label(label).click();
+            h.run_steps(24);
+            h.state_mut().act.take()
+        };
+        // No session, then nothing asked: nothing goes.
+        h.state_mut().b.wish = "Plus grand".into();
+        assert_eq!(click(&mut h, "Envoyer à l'IA"), None);
+        h.get_by_label("Aucune session en cours à qui l'envoyer.");
+        assert_eq!(click(&mut h, "En faire une étape"), Some(Act::Step));
+        let session = |run: &str, step: &str| Writable {
+            run: run.into(),
+            agent: "Claude Code",
+            step: step.into(),
+            write: Ok(()),
+        };
+        h.state_mut().sessions = vec![session("r1", "")];
+        h.state_mut().b.wish = "  ".into();
+        assert_eq!(click(&mut h, "Envoyer à Claude Code"), None);
+        assert_eq!(click(&mut h, "En faire une étape"), None);
+
+        h.state_mut().b.wish = "Plus grand".into();
+        assert_eq!(
+            click(&mut h, "Envoyer à Claude Code"),
+            Some(Act::Tell("r1".into()))
+        );
+        // Several: the one chosen gets it.
+        h.state_mut().sessions = vec![session("r1", "Accueil"), session("r2", "Menu")];
+        click(&mut h, "Claude Code · Menu");
+        assert_eq!(
+            click(&mut h, "Envoyer à Claude Code"),
+            Some(Act::Tell("r2".into()))
+        );
+        // It can't be written to: said, and nothing goes.
+        h.state_mut().sessions[1].write = Err("En pause".into());
+        assert_eq!(click(&mut h, "Envoyer à Claude Code"), None);
+        h.get_by_label("En pause");
+
+        // Refused, the wish stays; sent, the field is free.
+        h.state_mut().b.done(Err("Réessaie".into()));
+        assert_eq!(h.state().b.wish, "Plus grand");
+        h.run_steps(2);
+        h.get_by_label("Réessaie");
+        h.state_mut().b.done(Ok("Envoyé"));
+        assert!(h.state().b.wish.is_empty());
+        h.run_steps(2);
+        h.get_by_label("Envoyé");
     }
 
     /// The element chosen stays while its page does, reloaded or not, and goes with it.

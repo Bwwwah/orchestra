@@ -11,6 +11,8 @@ use crate::app::style::{palette, typo};
 mod changes;
 mod follow;
 
+pub(in crate::app) use follow::Writable;
+
 /// The screen's widest.
 const MAX_W: f32 = 1080.0;
 /// Between two cards.

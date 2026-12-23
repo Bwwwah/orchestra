@@ -25,6 +25,7 @@ mod tests;
 use inbox::*;
 use overview::*;
 use sessions::*;
+pub(super) use board::Writable;
 pub(super) use inbox::{
     answer_draft, orch_questions, question_list, questions_count, show_message,
     take_removed_question, waiting_list,
