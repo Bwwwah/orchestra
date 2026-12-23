@@ -135,6 +135,38 @@ fn a_turn_still_running_is_left_alone() {
     assert_eq!(r.turns, 0);
 }
 
+/// A long turn goes on while the AI works; it is cut once nothing is written any more, or a
+/// limit is reached.
+#[test]
+fn a_long_turn_is_cut_only_when_stuck_or_at_a_limit() {
+    let (mut ws, p) = workspace();
+    let hours = 3 * 3600;
+    let long = |p: &str| {
+        let mut r = session(p, "");
+        r.reader.turn_over = false;
+        r
+    };
+    let mut r = long(&p);
+    frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(hours)));
+    assert!(matches!(r.phase, Phase::Working(_)));
+    assert_eq!((r.turns, r.stop.as_ref()), (0, None));
+
+    let mut cut = |mut r: LiveRun, why: Stop| {
+        frame(&mut ws, true, |t| t.running(&mut r, &seen(""), ago(hours)));
+        assert_eq!((r.turns, r.summarizing), (1, true));
+        assert_eq!(r.stop, Some(why.text()));
+    };
+    let mut r = long(&p);
+    r.reader.last_growth = Some(ago(26 * 60));
+    cut(r, Stop::TooLong);
+    let mut r = long(&p);
+    r.pct = 50.0;
+    cut(r, Stop::Budget(50.0));
+    let mut r = long(&p);
+    r.measured = false;
+    cut(r, Stop::Unmeasured);
+}
+
 /// The mission done: the AI writes its summary, and the session ends with it.
 #[test]
 fn a_finished_mission_is_summed_up_then_ends() {

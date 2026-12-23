@@ -364,6 +364,9 @@ type Paused = (String, String, Wait);
 /// A session that just ended: its place in `Orch::runs`, why, and its summary.
 type Finished = (usize, String, String);
 
+/// A turn longer than this is watched while it runs (`Tick::cut_turn`).
+const LONG_TURN: Duration = Duration::from_secs(25 * 60);
+
 /// One frame of the sessions: what moving each of them along needs of the app, and what
 /// comes of it.
 struct Tick<'a> {
@@ -573,16 +576,19 @@ impl Tick<'_> {
             .last_growth
             .is_some_and(|g| g.elapsed() > Duration::from_secs(2));
         let over = r.reader.turn_over && quiet && s.idle > Duration::from_millis(1500);
-        // A headless run cuts itself at 25 min (`--time-limit`): Orchestra steps in
-        // only past that, with Ctrl-C, should it not have stopped.
         let headless = r.agent.headless();
         let summary = matches!(r.phase, Phase::Summary(_));
-        let max_turn = if headless { 30 * 60 } else { 25 * 60 };
-        let too_long = t.elapsed() > Duration::from_secs(if summary { 300 } else { max_turn });
-        if !over && !too_long {
+        let cut = if over || summary {
+            None
+        } else {
+            self.cut_turn(r, s, t)
+        };
+        let summary_late = summary && !over && t.elapsed() > Duration::from_secs(300);
+        if !over && cut.is_none() && !summary_late {
             return;
         }
-        if too_long {
+        if !over {
+            // Ctrl-C or Esc.
             r.term.write(if headless { b"\x03" } else { b"\x1b" });
         }
         // The headless run failed without an answer (not signed in, Vibe
@@ -622,7 +628,57 @@ impl Tick<'_> {
             self.dirty_since.get_or_insert_with(Instant::now);
             return;
         }
-        self.end_turn(r, s, too_long);
+        self.end_turn(r, s, cut);
+    }
+
+    /// Why a turn running since `t` is cut before its end. However long, it goes on while
+    /// the AI writes to its session; but past `LONG_TURN` the limits, otherwise checked
+    /// between two turns, are checked during it.
+    fn cut_turn(&self, r: &LiveRun, s: &Seen, t: Instant) -> Option<Stop> {
+        // Vibe cuts itself at 25 min (`--time-limit`): leave it the time to.
+        let long = if r.agent.headless() {
+            LONG_TURN + Duration::from_secs(5 * 60)
+        } else {
+            LONG_TURN
+        };
+        if t.elapsed() <= long {
+            return None;
+        }
+        stop_reason(&TurnEnd {
+            too_long: r.reader.last_growth.is_none_or(|g| g.elapsed() > long),
+            // No figure to check the limits with: such a turn can't go on unwatched.
+            turns: r.turns.max(2),
+            max_turns: u32::MAX,
+            // What is left of this turn, not a whole one more.
+            week_turn: 0.0,
+            ..self.turn_end(r, s, Signal::Continue)
+        })
+    }
+
+    /// Where the session stands against its limits, for `stop_reason`.
+    fn turn_end(&self, r: &LiveRun, s: &Seen, signal: Signal) -> TurnEnd {
+        TurnEnd {
+            asked: r.stop.clone(),
+            too_long: false,
+            endless_end: None,
+            signal,
+            blocked_why: String::new(),
+            endless: r.endless.is_some(),
+            pct: r.pct,
+            limit: r.limit,
+            ceiling: r.ceiling,
+            five: s.fig.five,
+            global: s.global,
+            week: s.fig.week,
+            week_limit: s.week_limit,
+            week_turn: r.week_turn,
+            // Its dollars are a measure of their own in API mode.
+            measured: r.measured || r.budget_micro.is_some(),
+            turns: r.turns,
+            max_turns: r.max_turns,
+            spent_micro: r.reader.cost_micro,
+            budget_micro: r.budget_micro,
+        }
     }
 
     /// Claude Code's own limit is reached: no turn goes through until it resets, and the
@@ -691,8 +747,9 @@ impl Tick<'_> {
         true
     }
 
-    /// A turn is over: count it, then stop the session, pause it or send the AI on.
-    fn end_turn(&mut self, r: &mut LiveRun, s: &Seen, too_long: bool) {
+    /// A turn is over, or was cut (`cut`: why): count it, then stop the session, pause it or
+    /// send the AI on.
+    fn end_turn(&mut self, r: &mut LiveRun, s: &Seen, cut: Option<Stop>) {
         r.turns += 1;
         // What this turn took from the week (a reset in between counts for nothing).
         if let (Some(a), Some(b)) = (r.week_at_turn, s.fig.week)
@@ -738,31 +795,16 @@ impl Tick<'_> {
         } else {
             0
         };
-        let stop = stop_reason(&TurnEnd {
-            asked: r.stop.clone(),
-            too_long,
-            endless_end: self.endless_end(r),
-            signal: sig,
-            blocked_why: if sig == Signal::Blocked {
-                auto::block_reason(&r.reader.last_text)
-            } else {
-                String::new()
-            },
-            endless: r.endless.is_some(),
-            pct: r.pct,
-            limit: r.limit,
-            ceiling: r.ceiling,
-            five: s.fig.five,
-            global: s.global,
-            week: s.fig.week,
-            week_limit: s.week_limit,
-            week_turn: r.week_turn,
-            // Its dollars are a measure of their own in API mode.
-            measured: r.measured || r.budget_micro.is_some(),
-            turns: r.turns,
-            max_turns: r.max_turns,
-            spent_micro: r.reader.cost_micro,
-            budget_micro: r.budget_micro,
+        let stop = cut.or_else(|| {
+            stop_reason(&TurnEnd {
+                endless_end: self.endless_end(r),
+                blocked_why: if sig == Signal::Blocked {
+                    auto::block_reason(&r.reader.last_text)
+                } else {
+                    String::new()
+                },
+                ..self.turn_end(r, s, sig)
+            })
         });
         // Stopped by a quota: when it resets, to start again then.
         match stop.as_ref().map(Stop::quota) {
@@ -2796,6 +2838,7 @@ pub(super) fn measure_alert(
 pub(super) struct TurnEnd {
     /// A stop already asked (by the person, or a limit seen during the turn).
     pub(super) asked: Option<String>,
+    /// The turn is long and the AI has written nothing for as long.
     pub(super) too_long: bool,
     /// Endless mode: the end condition reached, if any.
     pub(super) endless_end: Option<String>,
@@ -2867,8 +2910,8 @@ impl Stop {
         match self {
             Stop::Asked(s) | Stop::EndlessEnd(s) => s.clone(),
             Stop::TooLong => crate::tr!(
-                "elle a mis trop de temps à répondre",
-                "it took too long to answer"
+                "l'IA ne donnait plus signe d'activité",
+                "the AI showed no more sign of activity"
             )
             .into(),
             Stop::MissionDone => crate::tr!("mission terminée", "mission complete").into(),

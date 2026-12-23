@@ -547,7 +547,7 @@ impl Agent {
 /// session's own home: for each prompt Orchestra leaves in `turn/next.md` (`send_turn`), one
 /// headless run of Vibe (`-p`, the prompt read from a file: never on a command line), which
 /// goes on with the same session from the second turn (`-c`; its home holds only this
-/// session) and is cut after 25 min (`--time-limit`, as the turns of Claude Code). Its answer
+/// session) and is cut after 25 min (`--time-limit`). Its answer
 /// (standard output) goes to `turn/answer.txt` and is shown, then its exit code to
 /// `turn/exit`, the end of the turn for `Reader`; both appear whole (written aside, renamed).
 const VIBE_TURNS: &str = r#"# Orchestra : un tour de Mistral Vibe pour chaque consigne déposée dans turn/next.md
