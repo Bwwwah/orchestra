@@ -1,14 +1,14 @@
 //! The new interface's Wiki (`Settings::new_ui`): the pages outside the projects, with a
 //! tree on the left (a filter, « Pages de l'espace », « README des dépôts », « Bases de
 //! données », the trash and its count, « Nouvelle page ») and the page in the middle, under a
-//! banner that says where it comes from. The navigation column is folded meanwhile (a page is
-//! on the second level, `nav_second_level`).
+//! banner that says where it comes from. The navigation column stays beside it, folded in a
+//! narrow window (`nav_column::asks_to_fold`).
 
 use super::icons::{self, Icon};
 use super::style::{palette, typo};
 use super::*;
 
-/// The tree's width, beside the folded column.
+/// The tree's width, beside the navigation column.
 pub(super) const TREE_WIDTH: f32 = 240.0;
 /// A row of the tree.
 const ROW_H: f32 = 30.0;

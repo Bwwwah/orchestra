@@ -20,6 +20,10 @@ pub(super) const VOLET_FOLDED_WIDTH: f32 = 136.0;
 /// The column folded to its icons.
 pub(super) const NAV_FOLDED_WIDTH: f32 = VOLET_FOLDED_WIDTH - RAIL_WIDTH;
 
+/// The narrowest window that keeps the column unfolded beside a page, a session or a debate:
+/// under it, a side panel of 340 px would leave less than 360 px to what one reads.
+const UNFOLDED_FROM: f32 = 1000.0;
+
 /// The column's width, folded or not.
 pub(super) fn nav_width(folded: bool) -> f32 {
     if folded { NAV_FOLDED_WIDTH } else { NAV_WIDTH }
@@ -725,6 +729,12 @@ pub(super) fn nav(
     pick
 }
 
+/// Whether a screen asks for the column folded: never by default; on the second level, when
+/// « Repli automatique » is on (`setting`) or the window is too narrow for both.
+fn asks_to_fold(second_level: bool, setting: bool, window: f32) -> bool {
+    second_level && (setting || window < UNFOLDED_FROM)
+}
+
 /// Folded or not: what the screen asks for (`auto`), unless the person's button chose
 /// otherwise while the screen asked for the same thing.
 fn folded_by(auto: bool, by_hand: Option<(bool, bool)>) -> bool {
@@ -789,7 +799,8 @@ impl NotesApp {
     /// Whether the screen shown is on the second level of navigation: a page (a project's, a
     /// wiki page, a database), its « Aperçu », the trash, the settings, a session followed, a debate. The first
     /// level is the column's own entries (dashboard, projects, tasks, sessions, inbox, debates);
-    /// a screen of the second level is where one works, so the column leaves it room.
+    /// a screen of the second level is where one works: the column leaves it room when asked
+    /// to (« Repli automatique ») or when the window is narrow.
     fn nav_second_level(&self) -> bool {
         self.settings_tab.is_some()
             || matches!(self.view, View::Page | View::Trash | View::Browser)
@@ -797,12 +808,19 @@ impl NotesApp {
             || self.debate_shown().is_some()
     }
 
-    /// Whether the column is folded to its icons: what the screen asks for (folded on the
-    /// second level unless « Repli automatique » is off), unless the person's button said
-    /// otherwise on this screen's level.
-    pub(super) fn nav_folded(&self) -> bool {
-        let auto = !self.ws.settings.nav_keep_unfolded && self.nav_second_level();
-        folded_by(auto, self.nav_fold_by_hand)
+    /// What the screen shown asks for, in the window as wide as it is: `asks_to_fold`.
+    fn nav_auto(&self, ctx: &egui::Context) -> bool {
+        asks_to_fold(
+            self.nav_second_level(),
+            self.ws.settings.nav_auto_fold,
+            ctx.content_rect().width(),
+        )
+    }
+
+    /// Whether the column is folded to its icons: what the screen asks for, unless the
+    /// person's button said otherwise while it asked for the same thing.
+    fn nav_folded(&self, ctx: &egui::Context) -> bool {
+        folded_by(self.nav_auto(ctx), self.nav_fold_by_hand)
     }
 
     fn nav_state(&self, ctx: &egui::Context) -> NavState {
@@ -871,7 +889,7 @@ impl NotesApp {
             current: if team_on.is_some() { None } else { current },
             teams: default_teams(),
             team_on,
-            folded: self.nav_folded(),
+            folded: self.nav_folded(ctx),
             rows,
             discussion: self.team_talk_unread(ctx),
             discussion_on: self.team_talk.open,
@@ -950,8 +968,7 @@ impl NotesApp {
             Some(NavPick::Settings) => self.open_settings(SettingsTab::General),
             Some(NavPick::Profile) => self.open_settings(SettingsTab::Collab),
             Some(NavPick::Fold) => {
-                let auto = !self.ws.settings.nav_keep_unfolded && self.nav_second_level();
-                self.nav_fold_by_hand = Some((auto, !state.folded));
+                self.nav_fold_by_hand = Some((self.nav_auto(ui.ctx()), !state.folded));
             }
             Some(NavPick::Team(i)) => {
                 if let Some(t) = state.teams.get(i) {
@@ -1214,6 +1231,20 @@ mod tests {
         h.get_by_label(SEARCH).click();
         h.run();
         assert_eq!(h.state().2, Some(NavPick::Search));
+    }
+
+    #[test]
+    fn the_column_stays_unfolded_unless_asked_or_short_of_room() {
+        // By default, on every screen: a wiki page, a session, the settings…
+        assert!(!asks_to_fold(true, false, 1440.0));
+        assert!(!asks_to_fold(true, false, UNFOLDED_FROM));
+        assert!(!asks_to_fold(false, false, 1440.0));
+        // « Repli automatique » on: only on the second level.
+        assert!(asks_to_fold(true, true, 1440.0));
+        assert!(!asks_to_fold(false, true, 1440.0));
+        // A narrow window: the page keeps its room.
+        assert!(asks_to_fold(true, false, UNFOLDED_FROM - 1.0));
+        assert!(!asks_to_fold(false, false, 640.0));
     }
 
     #[test]

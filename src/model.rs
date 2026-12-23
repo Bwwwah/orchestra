@@ -807,11 +807,15 @@ pub struct Settings {
     /// the usual one. Off by default, so going back is one click during the redesign.
     #[serde(default)]
     pub new_ui: bool,
-    /// Settings › Preferences « Repli automatique » (new interface): off, the navigation
-    /// column stays unfolded on the second level screens. Stored the other way round so the
-    /// default of a file without it is « on ».
+    /// No longer used: « Repli automatique » turned off while it was on by default. Read and
+    /// kept, `nav_auto_fold` took its place.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nav_keep_unfolded: bool,
+    /// Settings › Preferences « Repli automatique » (new interface): on, the navigation
+    /// column folds to its icons on the second level screens. Off by default: it stays
+    /// unfolded on every screen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nav_auto_fold: bool,
     /// The team discussion (discussion.rs): for each channel, how many messages of the others
     /// the person has seen here (`discussion::unread`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -4109,20 +4113,23 @@ mod tests {
         assert!(back.new_ui);
     }
 
-    /// « Repli automatique » is on in a file written before it, and nothing is written for it
-    /// while it is on.
+    /// « Repli automatique » is off in a file written before it, and nothing is written for it
+    /// while it is off. The former setting, on by default, is still read and kept.
     #[test]
-    fn the_column_folds_by_itself_unless_told_not_to() {
+    fn the_column_stays_unfolded_unless_told_to_fold() {
         use super::Settings;
         let old: Settings = serde_json::from_str(r#"{"dark": true}"#).unwrap();
-        assert!(!old.nav_keep_unfolded);
-        assert!(!serde_json::to_string(&old).unwrap().contains("nav_keep_unfolded"));
-        let off = Settings {
-            nav_keep_unfolded: true,
+        assert!(!old.nav_auto_fold);
+        assert!(!serde_json::to_string(&old).unwrap().contains("nav_"));
+        let on = Settings {
+            nav_auto_fold: true,
             ..Settings::default()
         };
-        let back: Settings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
-        assert!(back.nav_keep_unfolded);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert!(back.nav_auto_fold);
+        let former: Settings = serde_json::from_str(r#"{"nav_keep_unfolded": true}"#).unwrap();
+        assert!(!former.nav_auto_fold);
+        assert!(serde_json::to_string(&former).unwrap().contains("nav_keep_unfolded"));
     }
 
     /// Each use of an AI has its own choice, kept apart; automatic stays as before (the model

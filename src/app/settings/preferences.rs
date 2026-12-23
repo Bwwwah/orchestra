@@ -122,18 +122,18 @@ impl NotesApp {
                 }
             },
         );
-        let mut auto_fold = !self.ws.settings.nav_keep_unfolded;
+        let mut auto_fold = self.ws.settings.nav_auto_fold;
         row(
             ui,
             crate::tr!("Repli automatique", "Automatic folding"),
             crate::tr!(
-                "Nouvelle interface : la colonne de navigation ne garde que ses icônes sur une page, la corbeille et les réglages. Le bouton en haut de la colonne la déplie ou la replie à la main.",
-                "New interface: the navigation column keeps only its icons on a page, the trash and the settings. The button at the top of the column unfolds or folds it by hand."
+                "Nouvelle interface : la colonne de navigation ne garde que ses icônes sur une page, la corbeille et les réglages. Désactivé, elle reste dépliée partout, sauf dans une fenêtre étroite. Le bouton en haut de la colonne la déplie ou la replie à la main.",
+                "New interface: the navigation column keeps only its icons on a page, the trash and the settings. Off, it stays unfolded everywhere, except in a narrow window. The button at the top of the column unfolds or folds it by hand."
             ),
             t,
             |ui| {
                 if switch(ui, &mut auto_fold, l).changed() {
-                    self.ws.settings.nav_keep_unfolded = !auto_fold;
+                    self.ws.settings.nav_auto_fold = auto_fold;
                     self.nav_fold_by_hand = None;
                     self.dirty_since.get_or_insert_with(Instant::now);
                 }
