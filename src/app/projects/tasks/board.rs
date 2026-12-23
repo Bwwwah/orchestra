@@ -525,7 +525,7 @@ fn card_text(ui: &mut egui::Ui, s: &Step, t: &Tone) -> bool {
     } else {
         t.text
     };
-    let faces = faces::Faces::of(ui.ctx());
+    let faces = faces::Faces::OURS;
     let mut job = super::super::super::rich::inline_job(title, TEXT, color, false, faces);
     job.wrap.max_width = if theme.is_some() {
         ui.available_width()
@@ -745,7 +745,7 @@ fn card_more(
     card_popup(egui::Popup::menu(&resp), c, v, s, ids, folder, actions, changes);
 }
 
-/// The card's menu, under its « … » or the pointer: the common one in the new interface.
+/// The card's menu, under its « … » or the pointer.
 #[allow(clippy::too_many_arguments)]
 fn card_popup(
     popup: egui::Popup<'_>,
@@ -757,56 +757,11 @@ fn card_popup(
     actions: &mut Vec<Action>,
     changes: &mut Vec<Change>,
 ) {
-    if !crate::app::chrome::new_ui(popup.ctx()) {
-        popup.show(|ui| card_menu(ui, v, s, ids, changes));
-        return;
-    }
     let asked = crate::app::parts::kit::menu::show_in(popup, |m| {
         menu::rows(m, c, s, ids, folder, actions, changes)
     });
     if asked.is_some_and(|r| r.inner) {
         v.selected = Some(s.id.clone());
-    }
-}
-
-/// The old interface's: everything dragging does, and the details.
-fn card_menu(ui: &mut egui::Ui, v: &mut View, s: &Step, ids: &[String], changes: &mut Vec<Change>) {
-    ui.set_min_width(190.0);
-    if ui
-        .button(crate::tr!("Ouvrir le détail", "Open the details"))
-        .clicked()
-    {
-        v.selected = Some(s.id.clone());
-        ui.close();
-    }
-    ui.separator();
-    for st in StepStatus::ALL {
-        if st == s.status {
-            continue;
-        }
-        let text = crate::trf!("Passer à « {} »", "Move to « {} »", st.label());
-        if ui.button(text).clicked() {
-            changes.push(Change::Status(vec![s.id.clone()], st));
-            ui.close();
-        }
-    }
-    let Some(i) = ids.iter().position(|x| *x == s.id) else {
-        return;
-    };
-    if s.status == StepStatus::Done || ids.len() < 2 {
-        return;
-    }
-    ui.separator();
-    let up = egui::Button::new(crate::tr!("Monter", "Move up"));
-    if ui.add_enabled(i > 0, up).clicked() {
-        changes.extend(dropped(&s.id, s.status, s.status, ids, Some(&ids[i - 1])));
-        ui.close();
-    }
-    let down = egui::Button::new(crate::tr!("Descendre", "Move down"));
-    if ui.add_enabled(i + 1 < ids.len(), down).clicked() {
-        let before = ids.get(i + 2).map(String::as_str);
-        changes.extend(dropped(&s.id, s.status, s.status, ids, before));
-        ui.close();
     }
 }
 

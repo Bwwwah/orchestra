@@ -54,8 +54,6 @@ pub enum Item {
     Database(DbView),
     /// Today's date written in the block ("Date ou rappel" / "@today" in Notion).
     Today,
-    /// A live block of a project page (its steps, its versions…).
-    Live(LiveKind),
 }
 
 impl Item {
@@ -70,7 +68,6 @@ impl Item {
                 crate::tr!("Base de données - Liste", "Database - List")
             }
             Item::Today => crate::tr!("Date du jour", "Today's date"),
-            Item::Live(k) => k.label(),
         }
     }
     pub fn icon(self) -> Icon {
@@ -80,7 +77,6 @@ impl Item {
             Item::Database(DbView::Board) => Icon::Board,
             Item::Database(DbView::List) => Icon::BulletList,
             Item::Today => Icon::Calendar,
-            Item::Live(_) => Icon::Sparkle,
         }
     }
     fn keywords(self) -> &'static [&'static str] {
@@ -101,57 +97,6 @@ impl Item {
                 "jour",
                 "@today",
             ],
-            Item::Live(k) => match k {
-                LiveKind::Goal => &[
-                    "vivant",
-                    "live",
-                    "objectif",
-                    "but",
-                    "goal",
-                    "maestro",
-                ],
-                LiveKind::Summary => &["vivant", "live", "etat", "état", "lieux", "summary"],
-                LiveKind::Steps => &["vivant", "live", "etapes", "étapes", "steps"],
-                LiveKind::Activity => &[
-                    "vivant",
-                    "live",
-                    "activite",
-                    "activité",
-                    "activity",
-                    "sessions",
-                    "questions",
-                ],
-                LiveKind::Versions => &["vivant", "live", "versions", "git", "commit", "branche"],
-                LiveKind::Watch => &[
-                    "vivant",
-                    "live",
-                    "cve",
-                    "veille",
-                    "watch",
-                    "securite",
-                    "sécurité",
-                ],
-                LiveKind::Review => &[
-                    "vivant",
-                    "live",
-                    "regard",
-                    "exterieur",
-                    "extérieur",
-                    "review",
-                    "avis",
-                ],
-                LiveKind::Lessons => &["vivant", "live", "lecons", "leçons", "lessons"],
-                LiveKind::Pages => &["vivant", "live", "pages", "sous-pages", "documents"],
-                LiveKind::Members => &[
-                    "vivant",
-                    "live",
-                    "membres",
-                    "members",
-                    "equipe",
-                    "équipe",
-                    "team",
-                ],
-            },
         }
     }
 }
@@ -164,32 +109,13 @@ const VIEWS: [(Item, &str); 4] = [
     (Item::Today, "@"),
 ];
 
-/// The live blocks among `kinds` the "/" menu of `page` offers: those not on it yet, as a
-/// page draws each kind once.
-pub fn live_offer(page: &Page, kinds: &[LiveKind]) -> Vec<LiveKind> {
-    kinds
-        .iter()
-        .copied()
-        .filter(|k| !page.has_live(*k))
-        .collect()
-}
-
-/// Entries matching what was typed after "/", in menu order (no live block).
-#[cfg(test)]
+/// Entries matching what was typed after "/", in menu order.
 pub fn matches(text: &str) -> Vec<(Item, &'static str)> {
-    matches_with(text, &[])
-}
-
-/// The same, with the live blocks `live` at the end (a project page's, those not already on
-/// it), marked « vivant » on the right.
-pub fn matches_with(text: &str, live: &[LiveKind]) -> Vec<(Item, &'static str)> {
     let q = text.trim_start_matches('/').trim().to_lowercase();
-    let tag = crate::tr!("vivant", "live");
     ORDER
         .into_iter()
         .map(|(k, h)| (Item::Block(k), h))
         .chain(VIEWS)
-        .chain(live.iter().map(|k| (Item::Live(*k), tag)))
         .filter(|(k, _)| {
             q.is_empty()
                 || k.label().to_lowercase().contains(&q)
@@ -216,7 +142,6 @@ pub fn popup(
     id: egui::Id,
     anchor: egui::Rect,
     text: &str,
-    live: &[LiveKind],
     selected: usize,
     scroll_to_selected: bool,
 ) -> Option<SlashEvent> {
@@ -227,7 +152,7 @@ pub fn popup(
     } else {
         (Color32::WHITE, Color32::from_rgb(239, 238, 236))
     };
-    let list = matches_with(text, live);
+    let list = matches(text);
     let rows_h = if list.is_empty() {
         ROW
     } else {

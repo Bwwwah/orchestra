@@ -281,7 +281,7 @@ pub(super) fn ask_field(
             .id(id)
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
-            .font(faces::Faces::of(ui.ctx()).text(BODY))
+            .font(faces::Faces::OURS.text(BODY))
             .hint_text(faces::hint(ui, ask.hint).color(t.secondary))
             .char_limit(ask.max)
             .min_size(inner.size())

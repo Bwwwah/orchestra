@@ -4,7 +4,7 @@
 use super::*;
 
 impl NotesApp {
-    pub(super) fn tab_craft(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
+    pub(super) fn tab_craft(&mut self, ui: &mut egui::Ui, t: &Tone) {
         page_title(
             ui,
             crate::tr!("Apps Craft", "Crafting Apps"),
@@ -14,10 +14,6 @@ impl NotesApp {
             ),
             t,
         );
-        if self.ws.settings.new_ui {
-            self.craft_grid(ui, t);
-        } else {
-            self.craft_settings(ui, t, l);
-        }
+        self.craft_grid(ui, t);
     }
 }

@@ -797,7 +797,7 @@ pub(in crate::app) fn question_list(
         let q = if q.is_empty() { m.title.clone() } else { q };
         let mut job = egui::text::LayoutJob::single_section(
             q,
-            egui::TextFormat::simple(faces::Faces::of(ui.ctx()).text(13.5), t.text),
+            egui::TextFormat::simple(faces::Faces::OURS.text(13.5), t.text),
         );
         job.wrap.max_width = ui.available_width();
         job.wrap.max_rows = 3;
@@ -927,7 +927,7 @@ fn analysis_box(
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let faces = faces::Faces::of(ui.ctx());
+                let faces = faces::Faces::OURS;
                 faces.apply(ui);
                 ui.label(
                     RichText::new(crate::tr!("Analyse du répondeur", "Responder's analysis"))
@@ -1002,7 +1002,7 @@ pub(super) fn blocked_box(
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let faces = faces::Faces::of(ui.ctx());
+            let faces = faces::Faces::OURS;
             faces.apply(ui);
             ui.add(egui::Label::new(RichText::new(why).size(13.0).color(t.text)).wrap());
             if let Some(q) = question {
@@ -1090,7 +1090,7 @@ pub(super) fn answer_box(
     let mut out = None;
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            let faces = faces::Faces::of(ui.ctx());
+            let faces = faces::Faces::OURS;
             faces.apply(ui);
             ui.set_width(ui.available_width() - 30.0);
             if !m.answer.trim().is_empty() && !editing {
@@ -1241,7 +1241,7 @@ pub(super) fn answer_box(
 /// The responder's options for a question, the first one recommended; a click on the one
 /// picked gives it up.
 fn option_rows(ui: &mut egui::Ui, options: &[String], pick: &mut Option<usize>, t: &Tone) {
-    let faces = faces::Faces::of(ui.ctx());
+    let faces = faces::Faces::OURS;
     for (i, o) in options.iter().enumerate() {
         let mut label = egui::text::LayoutJob::default();
         label.append(
@@ -1295,7 +1295,7 @@ pub(in crate::app) fn waiting_list(
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let job = egui::text::LayoutJob::single_section(
                             crate::richtext::one_line(&q, usize::MAX),
-                            egui::TextFormat::simple(faces::Faces::of(ui.ctx()).text(14.0), t.secondary),
+                            egui::TextFormat::simple(faces::Faces::OURS.text(14.0), t.secondary),
                         );
                         let w = ui.available_width();
                         if super::projects::step_line(ui, job, w).clicked() {
@@ -1316,7 +1316,7 @@ pub(in crate::app) fn waiting_list(
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     let mut job = egui::text::LayoutJob::single_section(
                         q.clone(),
-                        egui::TextFormat::simple(faces::Faces::of(ui.ctx()).text(14.0), t.text),
+                        egui::TextFormat::simple(faces::Faces::OURS.text(14.0), t.text),
                     );
                     job.wrap.max_width = ui.available_width();
                     job.wrap.max_rows = 4;

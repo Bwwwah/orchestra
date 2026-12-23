@@ -81,53 +81,7 @@ pub(super) fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, 
 impl NotesApp {
     /// "Projets": every AI project as a card, most recent activity first.
     pub(in crate::app) fn projects_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        if self.ws.settings.new_ui {
-            return self.project_choice_view(ui, actions);
-        }
-        let t = tone(ui.visuals().dark_mode);
-        let avail = ui.available_width();
-        let width = 960.0f32.min(avail - 40.0).max(300.0);
-        ui.add_space(50.0);
-        ui.horizontal(|ui| {
-            ui.add_space(((avail - width) / 2.0).max(20.0));
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(crate::tr!("Projets", "Projects")).font(bold(crate::app::style::TITLE)).color(t.text));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.new_project.is_none() {
-                            let r = crate::app::style::primary(ui, crate::tr!("+ Nouveau projet", "+ New project"));
-                            crate::app::tutorial::mark(ui, "projects:new", r.rect);
-                            if r.clicked() {
-                                self.new_project = Some(NewProject::default());
-                            }
-                        }
-                        let busy = self.sync_dialog.is_some() || self.sync_run.is_some();
-                        let sync = ui
-                            .add_enabled_ui(!busy, |ui| crate::app::style::secondary(ui, crate::tr!("Synchroniser avec les IA", "Sync with the AIs")))
-                            .inner
-                            .on_hover_text(crate::tr!("Demande à Claude Code (ou Codex) de se brancher au tableau de bord et de faire l'état des lieux de vos projets", "Asks Claude Code (or Codex) to plug into the dashboard and write where each of your projects stands"));
-                        crate::app::tutorial::mark(ui, "projects:sync", sync.rect);
-                        if sync.clicked() {
-                            self.sync_dialog = Some(self.sync_candidates());
-                        }
-                    });
-                });
-                ui.label(RichText::new(crate::tr!("Où en est chaque projet et ce qu'il reste à faire.", "Where each project stands and what is left to do.")).color(t.secondary));
-                self.mcp_line(ui, &t);
-                ui.add_space(16.0);
-
-                self.project_forms(ui, width, &t, actions);
-
-                let projects: Vec<(String, String, String, Project, u64)> = self
-                    .ws
-                    .projects()
-                    .into_iter()
-                    .map(|p| (p.id.clone(), page_icon(p).to_string(), p.display_title(), p.project.clone().unwrap_or_default(), p.updated))
-                    .collect();
-                self.project_cards(ui, width, &t, actions, projects);
-            });
-        });
+        self.project_choice_view(ui, actions);
     }
 
     /// The forms above the projects, on both interfaces: the sync with the AIs while it is
@@ -174,7 +128,7 @@ impl NotesApp {
                                     let start = crate::project::normalize_folder(folder.trim());
                                     folder_picker::start(ui.ctx(), "new-project", crate::tr!("Dossier du projet", "Project folder"), start.is_dir().then_some(start).or_else(dirs::home_dir));
                                 }
-                                let fr = ui.add(egui::TextEdit::singleline(folder).hint_text(crate::tr!("~/Code/mon-projet", "~/Code/my-project")).font(faces::Faces::of(ui.ctx()).code(13.0)).desired_width(f32::INFINITY));
+                                let fr = ui.add(egui::TextEdit::singleline(folder).hint_text(crate::tr!("~/Code/mon-projet", "~/Code/my-project")).font(faces::Faces::OURS.code(13.0)).desired_width(f32::INFINITY));
                                 if title.is_empty() && folder.is_empty() && !fr.has_focus() && !busy {
                                     fr.request_focus();
                                 }

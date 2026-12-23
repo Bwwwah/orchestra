@@ -388,7 +388,7 @@ fn github_panel(ui: &mut egui::Ui, v: &mut Versions, c: &Card) {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.label(small(crate::tr!("Nom", "Name"), t.secondary));
-                        ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0).font(faces::Faces::of(ui.ctx()).code(12.5)));
+                        ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0).font(faces::Faces::OURS.code(12.5)));
                         ui.radio_value(&mut private, true, small(crate::tr!("Privé", "Private"), t.text));
                         ui.radio_value(&mut private, false, small(crate::tr!("Public", "Public"), t.text));
                     });
@@ -1235,7 +1235,7 @@ fn commit_form(
             .hint_text(faces::hint(ui, hint))
             .desired_rows(3)
             .desired_width(f32::INFINITY)
-            .font(faces::Faces::of(ui.ctx()).text(13.0)),
+            .font(faces::Faces::OURS.text(13.0)),
     );
     if let Some(line) = written_by(by, &msg, busy.is_some(), false) {
         ui.label(small(line, t.tertiary));
@@ -1308,7 +1308,7 @@ fn release_form(
         ui.add(
             egui::TextEdit::singleline(&mut version)
                 .desired_width(90.0)
-                .font(faces::Faces::of(ui.ctx()).code(13.0)),
+                .font(faces::Faces::OURS.code(13.0)),
         );
         for (label, val) in [
             ("correctif", &patch),
@@ -1351,7 +1351,7 @@ fn release_form(
             .hint_text(faces::hint(ui, hint))
             .desired_rows(6)
             .desired_width(f32::INFINITY)
-            .font(faces::Faces::of(ui.ctx()).text(13.0)),
+            .font(faces::Faces::OURS.text(13.0)),
     );
     if let Some(line) = written_by(by, &notes, busy.is_some(), true) {
         ui.label(small(line, t.tertiary));
@@ -1956,7 +1956,6 @@ fn branch_menu(
     t: &Tone,
 ) {
     let ctx = btn.ctx.clone();
-    let changes = !s.changes.is_empty();
     let switch = |v: &mut Versions, (branch, create): (String, bool)| {
         let root = s.root.clone();
         v.start(page_id, folder, crate::tr!("Changement de branche", "Switching branch"), &ctx, move || {
@@ -1964,63 +1963,18 @@ fn branch_menu(
         });
     };
     let key = egui::Id::unique(("new-branch", page_id));
-    if super::chrome::new_ui(&ctx) {
-        let mut name: String = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
-        let picked = menu::show(btn, |m| branch_rows(m, s, idle, &mut name));
-        if let Some(r) = picked {
-            ctx.data_mut(|d| d.insert_temp(key, name));
-            if let Some(pick) = r.inner {
-                ctx.data_mut(|d| d.remove::<String>(key));
-                switch(v, pick);
-            }
-        }
-        return;
-    }
-    egui::Popup::menu(btn).show(|ui| {
-        ui.set_min_width(240.0);
-        ui.label(small(crate::tr!("Travailler sur", "Work on"), t.tertiary));
-        let mut pick: Option<(String, bool)> = None;
-        for b in &s.branches {
-            let cur = *b == s.branch;
-            let label = if cur { format!("✔ {b}") } else { format!("    {b}") };
-            if ui.add_enabled(!cur && idle, egui::Button::new(RichText::new(label).size(13.0)).frame_when_inactive(false)).clicked() {
-                pick = Some((b.clone(), false));
-                ui.close();
-            }
-        }
-        if !s.remote_branches.is_empty() {
-            ui.separator();
-            ui.label(small(crate::tr!("Sur GitHub seulement", "Only on GitHub"), t.tertiary));
-            for b in &s.remote_branches {
-                if ui.add_enabled(idle, egui::Button::new(RichText::new(format!("    {b}")).size(13.0)).frame_when_inactive(false)).on_hover_text(crate::tr!("La récupère et la suit", "Fetches and follows it")).clicked() {
-                    pick = Some((b.clone(), false));
-                    ui.close();
-                }
-            }
-        }
-        ui.separator();
-        let mut name: String = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
-        ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(crate::tr!("nouvelle-branche", "new-branch")).desired_width(150.0).font(faces::Faces::of(ui.ctx()).code(12.5)));
-            let ok = crate::git::valid_branch(name.trim()) && !s.branches.iter().any(|b| b == name.trim());
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if (ui.add_enabled(ok && idle, egui::Button::new(RichText::new(crate::tr!("Créer", "Create")).size(13.0))).clicked() || (enter && ok)) && idle {
-                pick = Some((name.trim().to_string(), true));
-                ui.close();
-            }
-        });
-        ui.ctx().data_mut(|d| d.insert_temp(key, if pick.is_some() { String::new() } else { name }));
-        if changes {
-            ui.add_space(2.0);
-            ui.label(small(crate::tr!("Vos modifications non enregistrées vous suivent (git refuse s'il ne peut pas).", "Your unsaved changes come along (git refuses if it can't)."), t.tertiary));
-        }
-        if let Some(pick) = pick {
+    let mut name: String = ctx.data(|d| d.get_temp(key)).unwrap_or_default();
+    let picked = menu::show(btn, |m| branch_rows(m, s, idle, &mut name));
+    if let Some(r) = picked {
+        ctx.data_mut(|d| d.insert_temp(key, name));
+        if let Some(pick) = r.inner {
+            ctx.data_mut(|d| d.remove::<String>(key));
             switch(v, pick);
         }
-    });
+    }
 }
 
-/// The rows of the branch menu in the new interface; `name`: the new branch's, as typed.
+/// The rows of the branch menu; `name`: the new branch's, as typed.
 /// Gives the branch to work on, and whether it is to be made.
 fn branch_rows(m: &mut Menu, s: &GitState, idle: bool, name: &mut String) -> Option<(String, bool)> {
     let mut pick = None;

@@ -738,6 +738,7 @@ pub struct Settings {
     /// "system" (default, like Notion's "Use system setting"), "light" or "dark".
     #[serde(default)]
     pub theme: String,
+    /// No longer used: the reminder card at the bottom of the former sidebar. Read and kept.
     #[serde(default)]
     pub hide_connect_card: bool,
     /// The tutorial has been offered once (it starts by itself on the first use only).
@@ -747,6 +748,7 @@ pub struct Settings {
     /// the question comes back if Orchestra is quit before. Never set for older files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ai_choice_pending: bool,
+    /// No longer used: the width of the former sidebar. Read and kept.
     #[serde(default)]
     pub sidebar_width: f32,
     /// Start with no tabs restored (the original's onStartup "default_page").
@@ -803,15 +805,15 @@ pub struct Settings {
     /// "" or "auto" (the system's language), "fr", "en".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub language: String,
-    /// Settings › Preferences « Nouvelle interface »: the redesigned navigation instead of
-    /// the usual one. Off by default, so going back is one click during the redesign.
+    /// No longer used: « Nouvelle interface », while the former one could still be chosen.
+    /// Read and kept, so that an older version opening the file finds its choice.
     #[serde(default)]
     pub new_ui: bool,
     /// No longer used: « Repli automatique » turned off while it was on by default. Read and
     /// kept, `nav_auto_fold` took its place.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nav_keep_unfolded: bool,
-    /// Settings › Preferences « Repli automatique » (new interface): on, the navigation
+    /// Settings › Preferences « Repli automatique »: on, the navigation
     /// column folds to its icons on the second level screens. Off by default: it stays
     /// unfolded on every screen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -4103,9 +4105,10 @@ mod tests {
         assert!(super::same_open_question(&ws.inbox, "p", again).is_none());
     }
 
-    /// « Nouvelle interface » is off in a file written before it, and kept once switched on.
+    /// « Nouvelle interface », no longer used, is still read and kept: an older version may
+    /// open the file.
     #[test]
-    fn the_new_interface_is_off_until_chosen() {
+    fn the_former_choice_of_interface_is_read_and_kept() {
         use super::Settings;
         let old: Settings = serde_json::from_str(r#"{"dark": true}"#).unwrap();
         assert!(!old.new_ui);

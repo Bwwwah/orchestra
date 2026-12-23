@@ -14,11 +14,7 @@ impl NotesApp {
             ),
             t,
         );
-        if self.ws.settings.new_ui {
-            self.ai_cards(ui, t, l);
-        } else {
-            self.ai_list(ui, t, l);
-        }
+        self.ai_cards(ui, t, l);
         let mcp = crate::tr!("Autre client MCP", "Other MCP client");
         folded_section(ui, crate::tr!("Avancé", "Advanced"), &[mcp], t, l, |ui| {
             self.mcp_client_settings(ui, t, l);

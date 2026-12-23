@@ -43,7 +43,7 @@ pub(super) fn tag(ui: &mut egui::Ui, text: &str, index: usize) -> egui::Response
     let (bg, fg) = tag_colors(index, dark);
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_string(), Faces::of(ui.ctx()).text(14.0), fg);
+        .layout_no_wrap(text.to_string(), Faces::OURS.text(14.0), fg);
     let size = galley.size() + egui::vec2(12.0, 4.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     ui.painter().rect_filled(rect, 3.0, bg);
@@ -103,7 +103,7 @@ fn kind_rows(m: &mut Menu, kind: &mut ColumnKind) {
     });
 }
 
-/// « + Propriété » in the new interface: a click on a type adds the property typed.
+/// « + Propriété »: a click on a type adds the property typed.
 fn new_column_rows(m: &mut Menu, db: &mut Database, new_col: &mut (String, ColumnKind)) {
     m.text(&mut new_col.0, crate::tr!("Nom de la propriété", "Property name"));
     m.separator();
@@ -115,7 +115,7 @@ fn new_column_rows(m: &mut Menu, db: &mut Database, new_col: &mut (String, Colum
     }
 }
 
-/// « Trier » in the new interface.
+/// « Trier ».
 fn sort_rows(m: &mut Menu, db: &mut Database) {
     let none = Item::new(crate::tr!("Aucun tri", "No sorting"));
     if m.choice(none, db.sort.is_none()) {
@@ -133,7 +133,7 @@ fn sort_rows(m: &mut Menu, db: &mut Database) {
     }
 }
 
-/// The options of a cell in the new interface, each with its tag's colour.
+/// The options of a cell, each with its tag's colour.
 fn option_rows(m: &mut Menu, options: &[String], value: &mut String) {
     m.note(crate::tr!("Choisissez une option", "Choose an option"));
     for (i, o) in options.iter().enumerate() {
@@ -151,7 +151,7 @@ fn option_rows(m: &mut Menu, options: &[String], value: &mut String) {
     }
 }
 
-/// A property's menu in the new interface: its name, its type, its options. True when it is to
+/// A property's menu: its name, its type, its options. True when it is to
 /// be removed (`removable`: every one but the title).
 fn column_rows(m: &mut Menu, c: &mut Column, removable: bool) -> bool {
     m.text(&mut c.name, crate::tr!("Nom de la propriété", "Property name"));
@@ -187,7 +187,7 @@ enum RowAsk {
     Remove,
 }
 
-/// The menu of a row in the new interface; `ideas`: it can be debated.
+/// The menu of a row; `ideas`: it can be debated.
 fn row_rows(m: &mut Menu, ideas: bool) -> Option<RowAsk> {
     let mut ask = None;
     let open = Item::new(crate::tr!("Ouvrir comme page", "Open as page"));
@@ -224,81 +224,22 @@ pub(super) fn database_view(
     actions: &mut Vec<Action>,
 ) {
     let t = tone(ui.visuals().dark_mode);
-    let kit = chrome::new_ui(ui.ctx());
-    let own_styles = Faces::of(ui.ctx()).apply(ui);
-    // The debates' screen is the new interface's.
-    let ideas = ideas && kit;
-    // View tabs on the left (the active one underlined; in the new interface, a segmented
-    // group), tools on the right.
+    let own_styles = Faces::OURS.apply(ui);
+    // The views on the left (a segmented group), tools on the right.
     let bar = ui.horizontal(|ui| {
-        if kit {
-            let r = parts::kit::segmented(
-                ui,
-                &mut db.view,
-                &[
-                    (DbView::Board, crate::tr!("Kanban", "Kanban")),
-                    (DbView::Table, crate::tr!("Tableau", "Table")),
-                    (DbView::List, crate::tr!("Liste", "List")),
-                ],
-            );
-            note_first_line(ui, r.rect.center().y);
-        }
-        for (v, label) in [
-            (DbView::Table, crate::tr!("▦  Tableau", "▦  Table")),
-            (DbView::Board, crate::tr!("▥  Kanban", "▥  Kanban")),
-            (DbView::List, crate::tr!("☰  Liste", "☰  List")),
-        ]
-        .into_iter()
-        .filter(|_| !kit)
-        {
-            let active = db.view == v;
-            let color = if active { t.text } else { t.secondary };
-            let font = if active {
-                semibold(14.0)
-            } else {
-                FontId::proportional(14.0)
-            };
-            let r = ui.add(
-                egui::Button::new(RichText::new(label).font(font).color(color))
-                    .frame_when_inactive(false),
-            );
-            note_first_line(ui, r.rect.center().y);
-            if active {
-                ui.painter().hline(
-                    r.rect.x_range(),
-                    r.rect.bottom() + 5.0,
-                    egui::Stroke::new(2.0, t.text),
-                );
-            }
-            if r.clicked() {
-                db.view = v;
-            }
-        }
+        let r = parts::kit::segmented(
+            ui,
+            &mut db.view,
+            &[
+                (DbView::Board, crate::tr!("Kanban", "Kanban")),
+                (DbView::Table, crate::tr!("Tableau", "Table")),
+                (DbView::List, crate::tr!("Liste", "List")),
+            ],
+        );
+        note_first_line(ui, r.rect.center().y);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let add = flat_button(ui, crate::tr!("+ Propriété", "+ Property"), &t);
-            if kit {
-                menu::show(&add, |m| new_column_rows(m, db, new_col));
-            }
-            // The old interface's.
-            let old = (!kit).then(|| egui::Popup::menu(&add));
-            old.and_then(|popup| popup.show(|ui| {
-                ui.set_min_width(220.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut new_col.0)
-                        .hint_text(crate::tr!("Nom de la propriété", "Property name")),
-                );
-                for k in ColumnKind::ALL {
-                    ui.radio_value(
-                        &mut new_col.1,
-                        k,
-                        format!("{}  {}", kind_glyph(k), k.label()),
-                    );
-                }
-                if ui.button(crate::tr!("Ajouter", "Add")).clicked() {
-                    add_column(db, new_col);
-                    ui.close();
-                }
-            }));
+            menu::show(&add, |m| new_column_rows(m, db, new_col));
             let sort_label = match &db.sort {
                 Some((c, asc)) => format!(
                     "{} {}",
@@ -312,27 +253,7 @@ pub(super) fn database_view(
                 None => crate::tr!("Trier", "Sort").into(),
             };
             let sort_btn = flat_button(ui, sort_label, &t);
-            if kit {
-                menu::show(&sort_btn, |m| sort_rows(m, db));
-            }
-            let old = (!kit).then(|| egui::Popup::menu(&sort_btn));
-            old.and_then(|popup| popup.show(|ui| {
-                ui.set_min_width(200.0);
-                if ui.button(crate::tr!("Aucun tri", "No sorting")).clicked() {
-                    db.sort = None;
-                    ui.close();
-                }
-                for c in db.columns.clone() {
-                    if ui.button(format!("↑  {}", c.name)).clicked() {
-                        db.sort = Some((c.id.clone(), true));
-                        ui.close();
-                    }
-                    if ui.button(format!("↓  {}", c.name)).clicked() {
-                        db.sort = Some((c.id.clone(), false));
-                        ui.close();
-                    }
-                }
-            }));
+            menu::show(&sort_btn, |m| sort_rows(m, db));
             ui.add(
                 egui::TextEdit::singleline(&mut db.filter)
                     .hint_text(RichText::new(crate::tr!("Filtrer…", "Filter…")).color(t.tertiary))
@@ -354,7 +275,7 @@ pub(super) fn database_view(
     ui.add_space(12.0);
     match db.view {
         DbView::Table => table_view(ui, page_id, block_id, db, ideas, actions),
-        DbView::Board => board_view(ui, page_id, block_id, db, actions, kit, ideas),
+        DbView::Board => board_view(ui, page_id, block_id, db, actions, ideas),
         DbView::List => list_view(ui, page_id, block_id, db, ideas, actions),
     }
     faces::restore(ui, own_styles);
@@ -377,7 +298,7 @@ fn cell_editor(ui: &mut egui::Ui, col: &Column, value: &mut String, width: f32) 
                         r.left_center(),
                         egui::Align2::LEFT_CENTER,
                         crate::tr!("Choisir…", "Choose…"),
-                        Faces::of(ui.ctx()).text(14.0),
+                        Faces::OURS.text(14.0),
                         t.tertiary,
                     );
                 }
@@ -386,28 +307,7 @@ fn cell_editor(ui: &mut egui::Ui, col: &Column, value: &mut String, width: f32) 
                 let idx = col.options.iter().position(|o| o == value).unwrap_or(0);
                 tag(ui, value, idx)
             };
-            if chrome::new_ui(ui.ctx()) {
-                menu::show(&resp, |m| option_rows(m, &col.options, value));
-                return;
-            }
-            egui::Popup::menu(&resp).show(|ui| {
-                ui.set_min_width(180.0);
-                ui.label(
-                    RichText::new(crate::tr!("Choisissez une option", "Choose an option"))
-                        .small()
-                        .color(t.secondary),
-                );
-                for (i, o) in col.options.iter().enumerate() {
-                    if tag(ui, o, i).clicked() {
-                        *value = o.clone();
-                        ui.close();
-                    }
-                }
-                if !value.is_empty() && ui.button(crate::tr!("Effacer", "Clear")).clicked() {
-                    value.clear();
-                    ui.close();
-                }
-            });
+            menu::show(&resp, |m| option_rows(m, &col.options, value));
         }
         ColumnKind::Date | ColumnKind::Number | ColumnKind::Text => {
             let ok = col.kind != ColumnKind::Number
@@ -417,7 +317,7 @@ fn cell_editor(ui: &mut egui::Ui, col: &Column, value: &mut String, width: f32) 
             let mut te = egui::TextEdit::singleline(value)
                 .hint_text(RichText::new(hint).color(t.tertiary))
                 .frame(egui::Frame::NONE)
-                .font(Faces::of(ui.ctx()).text(14.0))
+                .font(Faces::OURS.text(14.0))
                 .text_color(if ok {
                     t.text
                 } else {
@@ -441,8 +341,7 @@ fn table_view(
     actions: &mut Vec<Action>,
 ) {
     let t = tone(ui.visuals().dark_mode);
-    let kit = chrome::new_ui(ui.ctx());
-    let faces = Faces::of(ui.ctx());
+    let faces = Faces::OURS;
     let mut remove_col: Option<usize> = None;
     let mut remove_row: Option<String> = None;
     let rows = db.visible_rows();
@@ -484,51 +383,10 @@ fn table_view(
                         faces.text(14.0),
                         t.secondary,
                     );
-                    if kit {
-                        let gone = menu::show(&resp, |m| column_rows(m, c, ci > 0));
-                        if gone.is_some_and(|r| r.inner) {
-                            remove_col = Some(ci);
-                        }
-                        continue;
+                    let gone = menu::show(&resp, |m| column_rows(m, c, ci > 0));
+                    if gone.is_some_and(|r| r.inner) {
+                        remove_col = Some(ci);
                     }
-                    egui::Popup::menu(&resp).show(|ui| {
-                        ui.set_min_width(220.0);
-                        ui.text_edit_singleline(&mut c.name);
-                        ui.label(
-                            RichText::new(crate::tr!("Type", "Type"))
-                                .small()
-                                .color(t.secondary),
-                        );
-                        for k in ColumnKind::ALL {
-                            ui.radio_value(
-                                &mut c.kind,
-                                k,
-                                format!("{}  {}", kind_glyph(k), k.label()),
-                            );
-                        }
-                        if c.kind == ColumnKind::Select {
-                            ui.label(
-                                RichText::new(crate::tr!(
-                                    "Options (séparées par des virgules)",
-                                    "Options (comma separated)"
-                                ))
-                                .small()
-                                .color(t.secondary),
-                            );
-                            let mut opts = c.options.join(", ");
-                            if ui.text_edit_singleline(&mut opts).changed() {
-                                c.options = split_options(&opts);
-                            }
-                        }
-                        if ci > 0
-                            && ui
-                                .button(crate::tr!("Retirer la propriété", "Remove the property"))
-                                .clicked()
-                        {
-                            remove_col = Some(ci);
-                            ui.close();
-                        }
-                    });
                 }
             });
             // Rows.
@@ -610,46 +468,19 @@ fn table_view(
                 let rr = row.response.rect;
                 ui.painter().hline(rr.x_range(), rr.top(), stroke);
                 let line = row.response.interact(egui::Sense::click());
-                if kit {
-                    let popup = egui::Popup::context_menu(&line);
-                    match menu::show_in(popup, |m| row_rows(m, ideas)).and_then(|r| r.inner) {
-                        Some(RowAsk::Debate) => {
-                            actions.push(Action::DebateIdea(page_id.into(), row_id));
-                        }
-                        Some(RowAsk::Open) => actions.push(Action::OpenRow {
-                            page: page_id.to_string(),
-                            block: block_id.map(str::to_string),
-                            row: row_id,
-                        }),
-                        Some(RowAsk::Remove) => remove_row = Some(row_id),
-                        None => {}
+                let popup = egui::Popup::context_menu(&line);
+                match menu::show_in(popup, |m| row_rows(m, ideas)).and_then(|r| r.inner) {
+                    Some(RowAsk::Debate) => {
+                        actions.push(Action::DebateIdea(page_id.into(), row_id));
                     }
-                    continue;
+                    Some(RowAsk::Open) => actions.push(Action::OpenRow {
+                        page: page_id.to_string(),
+                        block: block_id.map(str::to_string),
+                        row: row_id,
+                    }),
+                    Some(RowAsk::Remove) => remove_row = Some(row_id),
+                    None => {}
                 }
-                line.context_menu(|ui| {
-                        if ideas && ui.button(debate_label()).clicked() {
-                            actions.push(Action::DebateIdea(page_id.into(), row_id.clone()));
-                            ui.close();
-                        }
-                        if ui
-                            .button(crate::tr!("Ouvrir comme page", "Open as page"))
-                            .clicked()
-                        {
-                            actions.push(Action::OpenRow {
-                                page: page_id.to_string(),
-                                block: block_id.map(str::to_string),
-                                row: row_id.clone(),
-                            });
-                            ui.close();
-                        }
-                        if ui
-                            .button(crate::tr!("Retirer la ligne", "Remove the row"))
-                            .clicked()
-                        {
-                            remove_row = Some(row_id.clone());
-                            ui.close();
-                        }
-                    });
             }
             // "+ Nouveau" row.
             let (rect, resp) =
@@ -736,7 +567,7 @@ fn ai_named(who: &str) -> Option<crate::setup::Ai> {
     })
 }
 
-/// Under a Kanban card's title, in the new interface: its team (a dot of the team's colour
+/// Under a Kanban card's title: its team (a dot of the team's colour
 /// and its name) and its author (round for a person, a square of its colour for an AI),
 /// from the base's « Équipe » and « Auteur » columns. Nothing when the base has neither.
 pub(super) fn card_meta(ui: &mut egui::Ui, db: &Database, row: &Row) {

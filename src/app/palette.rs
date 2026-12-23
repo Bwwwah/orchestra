@@ -263,7 +263,7 @@ fn actions(q: &str, cx: &Cx) -> Vec<Hit> {
         .collect();
     if cx.writable {
         // The "/" menu finds its blocks by their own words too (« h1 », « todo »…).
-        out.extend(slash::matches_with(q, &[]).into_iter().map(|(item, hint)| {
+        out.extend(slash::matches(q).into_iter().map(|(item, hint)| {
             Hit {
                 kind: Kind::Action,
                 target: Target::Command(Command::Insert(item)),

@@ -129,44 +129,7 @@ impl NotesApp {
     }
 
     pub(in crate::app) fn orchestra_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        if self.ws.settings.new_ui {
-            return self.sessions_board(ui, actions);
-        }
-        let t = tone(ui.visuals().dark_mode);
-        let avail = ui.available_width();
-        let width = 1000.0f32.min(avail - 40.0).max(320.0);
-        ui.add_space(50.0);
-        ui.horizontal(|ui| {
-            ui.add_space(((avail - width) / 2.0).max(20.0));
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.label(RichText::new(crate::tr!("Orchestration", "Orchestration")).font(bold(super::style::TITLE)).color(t.text));
-                ui.label(RichText::new(crate::tr!("Ce qui tourne en ce moment : les IA au travail sur vos projets, chacune dans une copie à part.", "What is running right now: the AIs at work on your projects, each in a separate copy.")).color(t.secondary));
-                ui.add_space(14.0);
-                // Only what is running: the sessions at work or suspended, and what keeps them
-                // from working. Questions, copies to deal with and reports are in the inbox;
-                // settings and limits in Settings › AI.
-                self.screen_card(ui, &t);
-                self.measure_card(ui, &t);
-                let top = ui.cursor().min;
-                self.running_card(ui, &t, actions);
-                if !self.orch.runs.is_empty() {
-                    ui.add_space(14.0);
-                }
-                // Sessions waiting for the subscription's quota: still there, suspended.
-                let suspended = self.suspended_card(ui, &t, actions);
-                if suspended {
-                    ui.add_space(14.0);
-                }
-                if self.orch.runs.is_empty() && !suspended {
-                    self.quiet_card(ui, &t);
-                    ui.add_space(14.0);
-                }
-                mark_from(ui, "orch:running", top);
-                ui.add_space(40.0);
-            });
-        });
+        self.sessions_board(ui, actions);
     }
 
     /// Too many days of reports: said in the inbox, where the reports arrive, with the way to
@@ -1374,7 +1337,7 @@ impl NotesApp {
                             .hint_text(faces::hint(ui, default_mission()))
                             .desired_rows(2)
                             .desired_width(f32::INFINITY)
-                            .font(faces::Faces::of(ui.ctx()).text(13.0)),
+                            .font(faces::Faces::OURS.text(13.0)),
                     );
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;

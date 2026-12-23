@@ -1,4 +1,4 @@
-//! « Réglages du projet », the new interface's panel on the right, opened from the project's
+//! « Réglages du projet », the panel on the right, opened from the project's
 //! « … » menu: its folder and type, the modules it shows, how its sessions start. Everything
 //! is kept as it changes; nothing to save.
 
@@ -144,11 +144,56 @@ fn type_row(ui: &mut egui::Ui, pr: &mut Project) {
     });
 }
 
+/// A module's name and what it shows.
+fn module_texts(module: Module) -> (&'static str, &'static str) {
+    match module {
+        Module::Git => (
+            crate::tr!("Git", "Git"),
+            crate::tr!(
+                "Les onglets Versions et Veille CVE, et la veille automatique.",
+                "The Versions and CVE watch tabs, and the automatic watch."
+            ),
+        ),
+        Module::Terminal => (
+            crate::tr!("Terminal", "Terminal"),
+            crate::tr!(
+                "Le bouton « Terminal » en haut du projet.",
+                "The « Terminal » button at the top of the project."
+            ),
+        ),
+        Module::Autonomous => (
+            crate::tr!("Sessions autonomes", "Autonomous sessions"),
+            crate::tr!(
+                "Lancer une IA qui travaille seule, sur le projet ou sur une tâche, et la veille automatique.",
+                "Starting an AI that works on its own, on the project or on a task, and the automatic watch."
+            ),
+        ),
+        Module::Budget => (
+            crate::tr!("Budget", "Budget"),
+            crate::tr!(
+                "Les tokens et le coût estimé du projet et de ses sessions.",
+                "The tokens and estimated cost of the project and its sessions."
+            ),
+        ),
+        Module::Versions => (
+            crate::tr!("Versions", "Versions"),
+            crate::tr!("L'onglet Versions.", "The Versions tab."),
+        ),
+        Module::Craft => (
+            crate::tr!("Apps Craft", "Crafting Apps"),
+            crate::tr!(
+                "Donner aux sessions autonomes les apps Craft activées dans Réglages → IA. Leurs outils alourdissent chaque session : désactivé d'office pour un projet de code.",
+                "Giving the autonomous sessions the Crafting Apps switched on in Settings → AI. Their tools weigh on every session: off by default in a code project."
+            ),
+        ),
+    }
+}
+
 /// A switch per module, and the way back to the defaults once a choice was made.
 fn module_rows(ui: &mut egui::Ui, pr: &mut Project, t: &Tone, l: &Look) {
     let git = pr.has_module(Module::Git);
     for module in Module::ALL {
-        let (name, what) = settings_menu::module_texts(module);
+        let (name, what) = module_texts(module);
         // The Versions tab only comes with Git (`project_tabs`): off without it.
         let needs_git = module == Module::Versions && !git;
         let mut on = !needs_git && pr.has_module(module);

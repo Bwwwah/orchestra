@@ -1,4 +1,4 @@
-//! The new interface's Wiki (`Settings::new_ui`): the pages outside the projects, with a
+//! The Wiki: the pages outside the projects, with a
 //! tree on the left (a filter, « Pages de l'espace », « README des dépôts », « Bases de
 //! données », the trash and its count, « Nouvelle page ») and the page in the middle, under a
 //! banner that says where it comes from. The navigation column stays beside it, folded in a
@@ -621,10 +621,10 @@ pub(super) fn readme_banner(
 }
 
 impl NotesApp {
-    /// Whether page `id` can't be changed here: a project in « lecture seule », or in the
-    /// new interface a repository's README.
+    /// Whether page `id` can't be changed here: a project in « lecture seule », or a
+    /// repository's README.
     pub(super) fn page_locked(&self, id: &str) -> bool {
-        self.ws.is_locked(id) || (self.ws.settings.new_ui && repo_readme(&self.ws, id))
+        self.ws.is_locked(id) || repo_readme(&self.ws, id)
     }
 
     /// Does what the README's strip over page `id` asked for.
@@ -646,10 +646,9 @@ impl NotesApp {
         }
     }
 
-    /// Whether the page shown is one of the Wiki's, in the new interface.
+    /// Whether the page shown is one of the Wiki's.
     pub(super) fn wiki_shown(&self) -> bool {
-        self.ws.settings.new_ui
-            && self.view == View::Page
+        self.view == View::Page
             && self
                 .current
                 .as_deref()

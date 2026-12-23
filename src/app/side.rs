@@ -66,7 +66,7 @@ pub(super) fn user_bubble(ui: &mut egui::Ui, text: &str, t: &Tone) {
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let font = faces::Faces::of(ui.ctx()).text(13.5);
+            let font = faces::Faces::OURS.text(13.5);
             ui.add(egui::Label::new(RichText::new(text).font(font).color(t.text)).wrap());
         });
 }

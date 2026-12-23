@@ -571,7 +571,7 @@ fn toolbar(
                     .desired_width(W)
                     .margin(egui::vec2(6.0, 4.0))
                     .vertical_align(egui::Align::Center)
-                    .font(faces::Faces::of(ui.ctx()).text(13.0)),
+                    .font(faces::Faces::OURS.text(13.0)),
             );
             // Opened to type: the field takes the keys at once; Enter shows the list.
             if btn.clicked() {
@@ -983,7 +983,7 @@ fn task_list(
                 t.text
             };
             let text = split_theme(&s.title).1;
-            let mut job = super::super::rich::inline_job(text, TEXT, color, picked, faces::Faces::of(ui.ctx()));
+            let mut job = super::super::rich::inline_job(text, TEXT, color, picked, faces::Faces::OURS);
             if s.status == StepStatus::Done {
                 for sec in job.sections.iter_mut() {
                     sec.format.strikethrough = egui::Stroke::new(1.0, color);
@@ -993,7 +993,7 @@ fn task_list(
             if title.clicked() {
                 v.selected = if picked { None } else { Some(s.id.clone()) };
             }
-            if !ro && crate::app::chrome::new_ui(ui.ctx()) {
+            if !ro {
                 let near: Vec<String> = group.open.iter().map(|&i| pr.steps[i].id.clone()).collect();
                 let popup = egui::Popup::context_menu(&title);
                 let asked = crate::app::parts::kit::menu::show_in(popup, |m| {
@@ -1730,7 +1730,7 @@ fn edit_text(
     let r = ui.add(
         edit.id(id.with("field"))
             .hint_text(faces::hint(ui, hint))
-            .font(faces::Faces::of(ui.ctx()).text(size))
+            .font(faces::Faces::OURS.text(size))
             .desired_width(f32::INFINITY),
     );
     let esc = ui.input(|i| i.key_pressed(Key::Escape));
@@ -1976,7 +1976,7 @@ fn veto_field(
                 "Le motif : ce qui ne va pas, ce qu'il faut corriger…",
                 "The reason: what is wrong, what to fix…"
             )))
-            .font(faces::Faces::of(ui.ctx()).text(12.5))
+            .font(faces::Faces::OURS.text(12.5))
             .desired_width(f32::INFINITY),
     );
     ui.horizontal(|ui| {
@@ -2015,7 +2015,7 @@ fn due_field(ui: &mut egui::Ui, id: &str, due: &str, t: &Tone) -> Option<String>
                 .hint_text(faces::hint(ui, crate::tr!("AAAA-MM-JJ", "YYYY-MM-DD")))
                 .desired_width(100.0)
                 .text_color_opt((!ok).then_some(RED))
-                .font(faces::Faces::of(ui.ctx()).text(12.5)),
+                .font(faces::Faces::OURS.text(12.5)),
         );
         if r.lost_focus() {
             if ok && draft.trim() != due {
@@ -2069,112 +2069,16 @@ fn bulk_bar(
                     .strong()
                     .color(BLUE),
                 );
-                // The new interface has all of it in one menu.
-                if crate::app::chrome::new_ui(ui.ctx()) {
-                    let word = RichText::new(crate::tr!("Modifier ▾", "Change ▾")).size(12.5);
-                    let more = ui.button(word);
-                    let branches = (!folder.is_empty())
-                        .then(|| vers.branch_names(folder, ui.ctx()))
-                        .flatten();
-                    let gone = crate::app::parts::kit::menu::show(&more, |m| {
-                        menu::ticked_rows(m, &ids, teams, branches.as_ref(), changes)
-                    });
-                    if gone.is_some_and(|r| r.inner) {
-                        v.checked.clear();
-                    }
-                    tick_links(ui, v, pr, t);
-                    return;
-                }
-                ui.menu_button(
-                    RichText::new(crate::tr!("État ▾", "State ▾")).size(12.5),
-                    |ui| {
-                        for st in StepStatus::ALL {
-                            if ui.button(st.label()).clicked() {
-                                changes.push(Change::Status(ids.clone(), st));
-                                ui.close();
-                            }
-                        }
-                    },
-                );
-                ui.menu_button(
-                    RichText::new(crate::tr!("IA ▾", "AI ▾")).size(12.5),
-                    |ui| {
-                        if ui
-                            .button(crate::tr!("✨ N'importe quelle IA", "✨ Any AI"))
-                            .clicked()
-                        {
-                            changes.push(Change::Assign(ids.clone(), None, String::new()));
-                            ui.close();
-                        }
-                        for a in crate::auto::Agent::ALL.into_iter().filter(|a| a.ready()) {
-                            if ui.button(a.label()).clicked() {
-                                changes.push(Change::Assign(ids.clone(), Some(a), String::new()));
-                                ui.close();
-                            }
-                        }
-                    },
-                );
-                if !folder.is_empty()
-                    && let Some((current, local, remote)) = vers.branch_names(folder, ui.ctx())
-                {
-                    ui.menu_button(
-                        RichText::new(crate::tr!("Branche ▾", "Branch ▾")).size(12.5),
-                        |ui| {
-                            let folders = crate::trf!(
-                                "Celle du dossier ({current})",
-                                "The folder's ({current})"
-                            );
-                            if ui.button(folders).clicked() {
-                                changes.push(Change::Branch(ids.clone(), String::new()));
-                                ui.close();
-                            }
-                            ui.separator();
-                            for b in local.iter().chain(&remote) {
-                                if ui.button(b.as_str()).clicked() {
-                                    changes.push(Change::Branch(ids.clone(), b.clone()));
-                                    ui.close();
-                                }
-                            }
-                        },
-                    );
-                }
-                ui.menu_button(
-                    RichText::new(crate::tr!("Priorité ▾", "Priority ▾")).size(12.5),
-                    |ui| {
-                        for p in StepPriority::ALL {
-                            if ui.button(p.label()).clicked() {
-                                changes.push(Change::Priority(ids.clone(), p));
-                                ui.close();
-                            }
-                        }
-                    },
-                );
-                let confirm_key = ("tasks-bulk-delete", "");
-                if flag(ui, confirm_key) {
-                    if ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(crate::trf!(
-                                    "Confirmer : supprimer {n}",
-                                    "Confirm: delete {n}"
-                                ))
-                                .size(12.5)
-                                .color(RED),
-                            )
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        toggle_flag(ui, confirm_key);
-                        changes.push(Change::Remove(ids.clone()));
-                        v.checked.clear();
-                    }
-                    if quiet_link(ui, crate::tr!("Annuler", "Cancel"), t).clicked() {
-                        toggle_flag(ui, confirm_key);
-                    }
-                } else if quiet_link(ui, crate::tr!("Supprimer", "Delete"), t).clicked() {
-                    toggle_flag(ui, confirm_key);
+                let word = RichText::new(crate::tr!("Modifier ▾", "Change ▾")).size(12.5);
+                let more = ui.button(word);
+                let branches = (!folder.is_empty())
+                    .then(|| vers.branch_names(folder, ui.ctx()))
+                    .flatten();
+                let gone = crate::app::parts::kit::menu::show(&more, |m| {
+                    menu::ticked_rows(m, &ids, teams, branches.as_ref(), changes)
+                });
+                if gone.is_some_and(|r| r.inner) {
+                    v.checked.clear();
                 }
                 tick_links(ui, v, pr, t);
             });

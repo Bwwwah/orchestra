@@ -543,7 +543,7 @@ fn bubble(ui: &mut egui::Ui, m: &Message, t: &Tone) {
             .inner_margin(egui::Margin::symmetric(10, 7))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let font = faces::Faces::of(ui.ctx()).text(13.5);
+                let font = faces::Faces::OURS.text(13.5);
                 ui.add(egui::Label::new(RichText::new(&m.text).font(font).color(t.text)).wrap());
             });
         return;

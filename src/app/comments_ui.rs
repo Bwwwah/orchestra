@@ -265,7 +265,7 @@ fn field(ui: &mut egui::Ui, key: &str, hint: &str, take_focus: bool) -> Option<S
         egui::TextEdit::multiline(&mut draft)
             .id(id)
             .hint_text(faces::hint(ui, hint))
-            .font(faces::Faces::of(ui.ctx()).text(13.0))
+            .font(faces::Faces::OURS.text(13.0))
             .desired_rows(1)
             .desired_width(f32::INFINITY)
             .return_key(egui::KeyboardShortcut::new(
@@ -317,30 +317,21 @@ fn comment_row(
                     crate::tr!("Supprimer la réponse", "Delete the reply")
                 };
                 let mut delete = false;
-                if chrome::new_ui(ui.ctx()) {
-                    let question = if first {
-                        crate::tr!(
-                            "Supprimer ce commentaire et ses réponses ? Ils ne pourront pas être restaurés.",
-                            "Delete this comment and its replies? They can't be restored."
-                        )
-                    } else {
-                        crate::tr!(
-                            "Supprimer cette réponse ? Elle ne pourra pas être restaurée.",
-                            "Delete this reply? It can't be restored."
-                        )
-                    };
-                    menu::show(&more, |m| {
-                        let row = Item::new(label).icon(icons::Icon::Trash).danger();
-                        delete = m.confirm(row, question, crate::tr!("Supprimer", "Delete"));
-                    });
+                let question = if first {
+                    crate::tr!(
+                        "Supprimer ce commentaire et ses réponses ? Ils ne pourront pas être restaurés.",
+                        "Delete this comment and its replies? They can't be restored."
+                    )
                 } else {
-                    egui::Popup::menu(&more).show(|ui| {
-                        if ui.button(label).clicked() {
-                            delete = true;
-                            ui.close();
-                        }
-                    });
-                }
+                    crate::tr!(
+                        "Supprimer cette réponse ? Elle ne pourra pas être restaurée.",
+                        "Delete this reply? It can't be restored."
+                    )
+                };
+                menu::show(&more, |m| {
+                    let row = Item::new(label).icon(icons::Icon::Trash).danger();
+                    delete = m.confirm(row, question, crate::tr!("Supprimer", "Delete"));
+                });
                 if delete {
                     ops.push(Op::Delete { id: c.id.clone() });
                 }
@@ -824,8 +815,6 @@ mod tests {
                             None,
                             &mut new_col,
                             &mut actions,
-                            None,
-                            &[],
                             &[],
                         );
                         let column = ui.max_rect().x_range();

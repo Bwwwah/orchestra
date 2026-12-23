@@ -95,7 +95,7 @@ fn task_list(
                     if s.status == StepStatus::Doing {
                         chip(ui, s.status.label(), BLUE, egui::Sense::hover());
                     }
-                    let faces = faces::Faces::of(ui.ctx());
+                    let faces = faces::Faces::OURS;
                     let job = super::rich::inline_job(&s.title, BODY, t.text, false, faces);
                     let room = ui.available_width();
                     if step_line(ui, job, room).clicked() || icon.clicked() {

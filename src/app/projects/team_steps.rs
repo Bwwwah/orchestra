@@ -137,7 +137,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
     }
     ui.add_space(GAP);
     if mode == Mode::List {
-        columns(ui, cx, &[vec![CardKind::Steps]], 8.0);
+        steps_section(ui, cx);
         return;
     }
     let ro = cx.pr.read_only;

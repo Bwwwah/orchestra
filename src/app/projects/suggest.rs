@@ -101,7 +101,7 @@ pub(super) fn ai_steps(
                 .hint_text(faces::hint(ui, crate::tr!("Collez des notes, un mail, une liste en vrac… l'IA en fait des tâches claires.", "Paste notes, an email, a rough list… the AI turns it into clear tasks.")))
                 .desired_rows(5)
                 .desired_width(f32::INFINITY)
-                .font(faces::Faces::of(ui.ctx()).text(13.0)),
+                .font(faces::Faces::OURS.text(13.0)),
         );
         // Joined images (screenshots…): pasted from the clipboard or dropped on the window.
         let img_key = egui::Id::unique(("paste-images", page_id));
@@ -251,7 +251,10 @@ pub(super) fn more_tasks_menu(
     let folder = pr.folder.trim().to_string();
     let folder_ok = !folder.is_empty() && crate::project::normalize_folder(&folder).is_dir();
     let name = crate::tr!("Autres façons d'ajouter des tâches", "Other ways to add tasks");
-    panel::section_menu(ui, name, t, |ui| {
+    let more = icons::button(ui, icons::Icon::More, 24.0, t.secondary, t.hover, name);
+    more.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
+    egui::Popup::menu(&more).show(|ui| {
+        ui.set_min_width(200.0);
         let r = ui
             .add_enabled(folder_ok, egui::Button::new(suggest_label()))
             .on_hover_text(suggest_how(ai))

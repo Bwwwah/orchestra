@@ -6,14 +6,9 @@ use super::parts::kit::menu::{self, Item, Menu};
 use super::*;
 use egui::text_edit::TextEditOutput;
 
-/// What draws the content of a page's live blocks (a project page's cards): returns false
-/// for a kind it doesn't draw.
-pub(super) type LiveDraw<'a> = &'a mut dyn FnMut(&mut egui::Ui, LiveKind) -> bool;
-
 /// Draw the blocks of a page. Returns a block to focus next frame and whether the asked focus was used.
-/// `live` draws the live blocks' content; without it, they show their name only.
-/// `live_menu`: the live blocks the "/" menu may add (a project page's, empty elsewhere).
-/// `aside`: the live blocks drawn beside the text, in the page's side panel: left out here.
+/// `aside`: the live blocks left out, as a project page shows their cards in its tabs. The
+/// others show their name only.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn blocks_view(
     ui: &mut egui::Ui,
@@ -23,12 +18,10 @@ pub(super) fn blocks_view(
     focus: Option<&(String, Option<usize>)>,
     new_col: &mut (String, ColumnKind),
     actions: &mut Vec<Action>,
-    live: Option<LiveDraw>,
-    live_menu: &[LiveKind],
     aside: &[LiveKind],
 ) -> (Option<(String, Option<usize>)>, bool) {
     let dark = ui.visuals().dark_mode;
-    let faces = Faces::of(ui.ctx());
+    let faces = Faces::OURS;
     let own_styles = faces.apply(ui);
     let drag_key = egui::Id::unique(("block-drag", &page.id));
     let mut ed = Editor {
@@ -38,9 +31,6 @@ pub(super) fn blocks_view(
         focus,
         new_col,
         actions,
-        live,
-        live_menu: slash::live_offer(page, live_menu),
-        live_drawn: vec![],
         dark,
         t: tone(dark),
         faces,
@@ -113,7 +103,7 @@ pub(super) fn blocks_view(
 }
 
 /// The page being drawn, and what its blocks ask for meanwhile (done once all are drawn).
-struct Editor<'a, 'l> {
+struct Editor<'a> {
     page_id: String,
     /// How many blocks the page has.
     count: usize,
@@ -122,12 +112,6 @@ struct Editor<'a, 'l> {
     focus: Option<&'a (String, Option<usize>)>,
     new_col: &'a mut (String, ColumnKind),
     actions: &'a mut Vec<Action>,
-    live: Option<LiveDraw<'l>>,
-    /// The live blocks the "/" menu offers.
-    live_menu: Vec<LiveKind>,
-    /// Each kind of live block is drawn once per page: a second one would draw the same
-    /// card twice (the same widgets, the same ids).
-    live_drawn: Vec<LiveKind>,
     dark: bool,
     t: Tone,
     faces: Faces,
@@ -199,7 +183,7 @@ struct Typing {
     cursor: Option<usize>,
 }
 
-impl Editor<'_, '_> {
+impl Editor<'_> {
     /// One block: its "+" and handle, its content, then what opens under it. Returns its rect.
     fn row(&mut self, ui: &mut egui::Ui, b: &mut Block, at: &Place) -> egui::Rect {
         let row_key = edit_id(b).with("row");
@@ -274,71 +258,22 @@ impl Editor<'_, '_> {
         if handle.drag_stopped() {
             self.drag_stopped = true;
         }
-        if chrome::new_ui(ui.ctx()) {
-            menu::show(handle, |m| match block_rows(m, b) {
-                Some(BlockAsk::Comment) => comments_ui::start(ui.ctx(), &self.page_id, &b.id),
-                Some(BlockAsk::Duplicate) => {
-                    let mut c = b.clone();
-                    c.id = new_id();
-                    self.insert = Some((i + 1, c));
-                }
-                Some(BlockAsk::Remove) => self.remove = Some(i),
-                None => {}
-            });
-        } else {
-            egui::Popup::menu(handle).show(|ui| self.handle_menu(ui, b, i));
-        }
+        menu::show(handle, |m| match block_rows(m, b) {
+            Some(BlockAsk::Comment) => comments_ui::start(ui.ctx(), &self.page_id, &b.id),
+            Some(BlockAsk::Duplicate) => {
+                let mut c = b.clone();
+                c.id = new_id();
+                self.insert = Some((i + 1, c));
+            }
+            Some(BlockAsk::Remove) => self.remove = Some(i),
+            None => {}
+        });
     }
 
     /// Adds a block under block `i`, the caret at `caret` in it.
     fn insert_below(&mut self, i: usize, b: Block, caret: usize) {
         self.new_focus = Some((b.id.clone(), Some(caret)));
         self.insert = Some((i + 1, b));
-    }
-
-    /// The menu of a block's handle, in the old interface.
-    fn handle_menu(&mut self, ui: &mut egui::Ui, b: &mut Block, i: usize) {
-        ui.set_min_width(200.0);
-        // A live block's content is Orchestra's: it doesn't turn into a text line.
-        if b.kind != BlockKind::Live {
-            menu_title(ui, crate::tr!("Transformer en", "Turn into"), &self.t);
-            for k in BlockKind::ALL {
-                if k == BlockKind::PageLink {
-                    continue;
-                }
-                if ui.selectable_label(b.kind == k, k.label()).clicked() {
-                    b.kind = k;
-                    ui.close();
-                }
-            }
-            ui.separator();
-        }
-        if ui.button(crate::tr!("Commenter", "Comment")).clicked() {
-            comments_ui::start(ui.ctx(), &self.page_id, &b.id);
-            ui.close();
-        }
-        if !matches!(
-            b.kind,
-            BlockKind::Table
-                | BlockKind::Database
-                | BlockKind::Divider
-                | BlockKind::PageLink
-                | BlockKind::Live
-        ) {
-            ui.separator();
-            highlight_menu(ui, b, &self.t);
-        }
-        // A live block shows Orchestra's content: a copy would show it twice.
-        if b.kind != BlockKind::Live && ui.button(crate::tr!("Dupliquer", "Duplicate")).clicked() {
-            let mut c = b.clone();
-            c.id = new_id();
-            self.insert = Some((i + 1, c));
-            ui.close();
-        }
-        if ui.button(crate::tr!("Supprimer", "Delete")).clicked() {
-            self.remove = Some(i);
-            ui.close();
-        }
     }
 
     /// What a block shows right of its handle. `line`: the height of a line of its text.
@@ -371,7 +306,7 @@ impl Editor<'_, '_> {
                 return Drawn::default();
             }
             BlockKind::Live => {
-                self.live(ui, b);
+                live_block(ui, b, &self.t);
                 return Drawn::default();
             }
             BlockKind::Todo => todo_box(ui, &mut b.checked, &self.t),
@@ -424,24 +359,6 @@ impl Editor<'_, '_> {
         }
     }
 
-    fn live(&mut self, ui: &mut egui::Ui, b: &Block) {
-        let note = match b.live() {
-            Some(k) if self.live_drawn.contains(&k) => Some(crate::tr!(
-                "Déjà affiché plus haut dans la page.",
-                "Already shown higher up the page."
-            )),
-            Some(k) => {
-                self.live_drawn.push(k);
-                if self.live.as_mut().is_some_and(|draw| draw(ui, k)) {
-                    return;
-                }
-                None
-            }
-            None => None,
-        };
-        live_block(ui, b, note, &self.t);
-    }
-
     /// The text of a block and what is typed in it. Returns the "/" menu when it is open.
     fn text(
         &mut self,
@@ -458,7 +375,7 @@ impl Editor<'_, '_> {
             self.select_all |= select_all_again(ui, &b.text, edit_id);
             if !was_code {
                 nest_with_tab(ui, b, at.indent_limit);
-                slash = slash_keys(ui, &b.text, edit_id, &self.live_menu);
+                slash = slash_keys(ui, &b.text, edit_id);
             }
         }
         let query_bg = ui.painter().add(egui::Shape::Noop);
@@ -563,7 +480,7 @@ impl Editor<'_, '_> {
         let one_line = !b.text.contains('\n');
         let cursor = typing.cursor;
         let picked = slash.filter(|_| enter).and_then(|menu| {
-            let picks = slash::matches_with(&b.text, &self.live_menu);
+            let picks = slash::matches(&b.text);
             let last = picks.len().checked_sub(1)?;
             Some(picks[menu.sel.min(last)].0)
         });
@@ -642,7 +559,6 @@ impl Editor<'_, '_> {
             edit_id.with("slash-popup"),
             menu.anchor,
             &b.text,
-            &self.live_menu,
             menu.sel,
             menu.scroll,
         ) {
@@ -761,11 +677,6 @@ fn space_above(kind: BlockKind, i: usize) -> f32 {
     }
 }
 
-/// A small grey title in the menu of a block's handle.
-fn menu_title(ui: &mut egui::Ui, text: &str, t: &Tone) {
-    ui.label(RichText::new(text).small().color(t.secondary));
-}
-
 /// What a row of a block's menu asks of the page; the others change the block itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum BlockAsk {
@@ -786,7 +697,7 @@ fn has_text(kind: BlockKind) -> bool {
     )
 }
 
-/// The rows of a block's menu in the new interface. A live block shows Orchestra's content: it
+/// The rows of a block's menu. A live block shows Orchestra's content: it
 /// doesn't turn into a text line, and a copy would show it twice.
 fn block_rows(m: &mut Menu, b: &mut Block) -> Option<BlockAsk> {
     let mut ask = None;
@@ -829,28 +740,6 @@ fn block_rows(m: &mut Menu, b: &mut Block) -> Option<BlockAsk> {
         ask = Some(BlockAsk::Remove);
     }
     ask
-}
-
-/// The highlight colours in the menu of a block's handle.
-fn highlight_menu(ui: &mut egui::Ui, b: &mut Block, t: &Tone) {
-    menu_title(ui, crate::tr!("Surlignage", "Highlight"), t);
-    for color in HighlightColor::ALL {
-        if ui
-            .selectable_label(b.highlight == Some(color), color.label())
-            .clicked()
-        {
-            b.highlight = Some(color);
-            ui.close();
-        }
-    }
-    if b.highlight.is_some()
-        && ui
-            .button(crate::tr!("Aucune couleur", "No color"))
-            .clicked()
-    {
-        b.highlight = None;
-        ui.close();
-    }
 }
 
 fn divider(ui: &mut egui::Ui, t: &Tone) {
@@ -1012,18 +901,13 @@ fn nest_with_tab(ui: &egui::Ui, b: &mut Block, limit: u8) {
 
 /// "/" menu: open while the block starts with "/" (and Escape wasn't pressed on this text).
 /// Takes the arrows and Escape; its `anchor` is known once the text is drawn.
-fn slash_keys(
-    ui: &egui::Ui,
-    text: &str,
-    edit_id: egui::Id,
-    live_menu: &[LiveKind],
-) -> Option<SlashMenu> {
+fn slash_keys(ui: &egui::Ui, text: &str, edit_id: egui::Id) -> Option<SlashMenu> {
     let key = edit_id.with("slash");
     let dismissed: Option<String> = ui.data(|d| d.get_temp(key.with("off")));
     if !text.starts_with('/') || text.contains('\n') || dismissed.as_deref() == Some(text) {
         return None;
     }
-    let n = slash::matches_with(text, live_menu).len().max(1);
+    let n = slash::matches(text).len().max(1);
     let last_q: Option<String> = ui.data(|d| d.get_temp(key.with("q")));
     let mut sel: usize = if last_q.as_deref() == Some(text) {
         ui.data(|d| d.get_temp(key).unwrap_or(0))

@@ -100,17 +100,6 @@ enum Action {
     WatchRun(String),
     /// « Aperçu » of a project (its page id), from the live session given, if any.
     Preview(String, Option<String>),
-    /// Open a project's « Réglages de lancement ».
-    LaunchSettings(String),
-    /// The « … › Skills » menu of a project's page is open: read the skills of Orchestra for
-    /// that project (again when old).
-    ReadSkills(String),
-    /// A skill of Orchestra (its folder) switched on (true) or off for that project only, from
-    /// its page's « … › Skills ».
-    SwitchSkill(String, std::path::PathBuf, bool),
-    /// « Créer le skill » (true) under a recurring lesson of that project: its skill written,
-    /// scanned and switched on for the project only; « Annuler » (false): removed.
-    LessonSkill(String, crate::model::RecurringLesson, bool),
     /// « Gérer les skills… »: Settings › AI › Skills.
     ShowSkills,
     /// « Brancher une IA » on a project's page, while none can work alone: Settings › AI.
@@ -148,7 +137,7 @@ pub struct NotesApp {
     /// The tutorial in progress (see tutorial.rs).
     tour: Option<tutorial::Tour>,
     /// The first use's question about the AI to use, while it is on screen (first_run.rs).
-    first_run: Option<first_run::FirstRun>,
+    first_run: Option<Box<first_run::wizard::Wizard>>,
     /// That question is answered: the tutorial starts as soon as the terminal is done.
     tour_waits: bool,
     /// Messages raised while the workspace is borrowed, shown at the end of the frame.
@@ -518,13 +507,13 @@ impl NotesApp {
             app.dirty_since = Some(Instant::now());
         }
         if app.ws.settings.ai_choice_pending && !unattended {
-            app.first_run = Some(first_run::FirstRun::new(app.ws.settings.new_ui));
+            app.first_run = Some(Default::default());
         }
         // Developer aid for screenshots:
         // ORCHESTRA_DEMO=first-run | settings | ai | skills | collab | slash[:text].
         if let Ok(demo) = std::env::var("ORCHESTRA_DEMO") {
             match demo.split(':').next().unwrap_or("") {
-                "first-run" => app.first_run = Some(first_run::FirstRun::new(app.ws.settings.new_ui)),
+                "first-run" => app.first_run = Some(Default::default()),
                 "settings" => app.settings_tab = Some(SettingsTab::Preferences),
                 "sidebar-settings" => app.settings_tab = Some(SettingsTab::Sidebar),
                 "ai" => app.settings_tab = Some(SettingsTab::Ai),
@@ -709,7 +698,6 @@ impl NotesApp {
         forget_versions(&app.ws.purge_trash(now_ms()));
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
-        set_page_fill(&cc.egui_ctx, app.ws.settings.new_ui);
         // Apply the chosen theme before the first frame (not the system's).
         let pref = app.theme_preference();
         cc.egui_ctx.set_theme(pref);
@@ -1355,16 +1343,6 @@ impl NotesApp {
                     self.leave_settings();
                     self.open_browser(id, session);
                 }
-                // The new interface has them in the project's settings.
-                Action::LaunchSettings(id) if self.ws.settings.new_ui => {
-                    self.open_project_settings(id);
-                }
-                Action::LaunchSettings(id) => self.launch_settings = Some(id),
-                Action::ReadSkills(id) => {
-                    self.project_skills(&id);
-                }
-                Action::SwitchSkill(id, dir, on) => self.switch_project_skill(&id, &dir, on),
-                Action::LessonSkill(id, lesson, on) => self.lesson_skill(&id, &lesson, on),
                 Action::ShowSkills => self.show_skills(),
                 Action::ShowAiSettings => self.open_settings(SettingsTab::Ai),
                 Action::PageVersions(id) => self.page_versions = Some(page_versions::Open::of(&self.ws, &id)),
@@ -1459,32 +1437,23 @@ impl NotesApp {
             .collect();
         let move_choices = self.move_choices(&cur);
         let who = self.comment_author(ui.ctx(), &cur);
-        // The new interface shows the comments in a panel on the right, when it has room:
-        // drawn first, to take the whole height. Whether it has, None in the old interface.
-        let panel_room = self
-            .ws
-            .settings
-            .new_ui
-            .then(|| comments_ui::panel::fits(ui.available_width()));
-        if let Some(room) = panel_room {
-            self.page_panel(ui, &cur, &who, room);
-        }
+        // The comments are in a panel on the right, when it has room: drawn first, to take
+        // the whole height.
+        let panel_room = comments_ui::panel::fits(ui.available_width());
+        self.page_panel(ui, &cur, &who, panel_room);
         self.page_top_bar(ui, &cur, &path, &move_choices, actions);
         self.page_members_notice(ui, &cur);
         // An old version chosen in the history takes the page's place.
-        if panel_room == Some(true) && self.version_view(ui, &cur) {
+        if panel_room && self.version_view(ui, &cur) {
             return;
         }
 
         let full = self.ws.page(&cur).map(|p| p.full_width).unwrap_or(false);
-        // Project pages get a wide column so their cards can sit side by side.
+        // A project's cards are in tabs under its head, not in live blocks of its text.
         let project_page = self.ws.page(&cur).is_some_and(|p| p.project.is_some());
         let locked = self.page_locked(&cur);
         // A README mirrored in the Wiki says so in its own strip.
-        let readme = self.ws.settings.new_ui && wiki::repo_readme(&self.ws, &cur);
-        // The new interface shows a project's cards in tabs under its head, as on a page in
-        // « Lecture seule »: no side panel, no live blocks in its text.
-        let project_tabs = project_page && self.ws.settings.new_ui;
+        let readme = wiki::repo_readme(&self.ws, &cur);
         let tree = if project_page {
             projects::page_tree(&self.ws, &cur)
         } else {
@@ -1520,73 +1489,25 @@ impl NotesApp {
         } else {
             vec![]
         };
-        // Its latest reports and its team discussion, for its Activity block.
-        // And its « Leçons » page, for its Lessons block.
-        let (reports, chat, lessons, recurring) = if project_page {
-            let mut chat: Vec<crate::model::ChatMsg> =
-                self.ws.chat.values().filter(|m| m.project == cur).cloned().collect();
-            chat.sort_by_key(|m| m.at);
-            let lessons = (self.ws.lessons_page(&cur), self.ws.lessons(&cur));
-            let recurring = self.recurring_lessons(ui.ctx(), &cur, lessons.0.as_deref());
-            (self.ws.project_reports(&cur, 4), chat, lessons, recurring)
-        } else {
-            (None, vec![], (None, vec![]), vec![])
-        };
-        // The live blocks a project page's side panel takes, when it has room for one. Not
-        // in « Lecture seule », whose cards are in tabs.
-        let side: Vec<LiveKind> = match self.ws.page_mut(&cur) {
-            Some(page) if project_page && !locked && !project_tabs => {
-                // Before the layout is chosen: a new project opens as it stays.
-                page.seed_live_blocks();
-                projects::panel::side_kinds(page)
-            }
-            _ => vec![],
-        };
-        // The tasks as a kanban take the whole width: the panel's sections go under them.
-        let board = project_page
-            && !locked
-            && !project_tabs
-            && projects::as_board(ui.ctx(), &cur)
-            && self.ws.page(&cur).is_some_and(|p| p.has_live(LiveKind::Steps));
         // A Wiki page says where it comes from, over its title.
         let wiki_origin = self.wiki_shown().then(|| wiki::origin(&self.ws, &cur));
         let mut answered: Option<(String, String)> = None;
         let mut readme_act = None;
-        // The « … » button of a project's head, in the new interface.
+        // The « … » button of a project's head.
         let mut project_more = None;
         let focus = self.focus.take();
         let mut new_focus: Option<(String, Option<usize>)> = None;
         let mut focus_used = false;
-        let edge = ui.available_rect_before_wrap().right();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt(("page", &cur))
             .show(ui, |ui| {
-                // On a wide window, a project's page keeps a panel on its right: where it
-                // stands and its sessions. The column is then laid out in what is left.
-                let whole = ui.available_rect_before_wrap();
-                let side_w = projects::panel::side_width(whole.width())
-                    .filter(|_| !side.is_empty() && !board)
-                    .unwrap_or_default();
-                let side_rect = (side_w > 0.0).then(|| {
-                    egui::Rect::from_min_max(
-                        egui::pos2(whole.right() - side_w, whole.top()),
-                        whole.max,
-                    )
+                let avail = ui.available_width();
+                // The numbers of the commented passages stand right of the column: a narrow
+                // window keeps room for them.
+                let numbered = self.ws.page(&cur).is_some_and(|p| {
+                    !p.threads().is_empty() || comments_ui::wants_margin(ui.ctx(), p, &who)
                 });
-                let side: &[LiveKind] = if side_rect.is_some() || board { &side } else { &[] };
-                if let Some(r) = side_rect {
-                    projects::panel::side_back(ui, r, edge);
-                }
-                // Between the column and the panel, room for a block's comment bubble.
-                let apart = if side_w > 0.0 { 22.0 } else { 0.0 };
-                let avail = whole.width() - side_w - apart;
-                // The new interface's numbers of the commented passages stand right of the
-                // column: a narrow window keeps room for them.
-                let numbered = panel_room.is_some()
-                    && self.ws.page(&cur).is_some_and(|p| {
-                        !p.threads().is_empty() || comments_ui::wants_margin(ui.ctx(), p, &who)
-                    });
                 let avail = if numbered {
                     avail - comments_ui::NUMBER_ROOM
                 } else {
@@ -1596,37 +1517,12 @@ impl NotesApp {
                 // 44 px block gutter on the left. Full width keeps 96 px padding.
                 let gutter = BLOCK_GUTTER;
                 let width = page_column_width(avail, full, gutter);
-                // A kanban gives its columns all there is, the gutter's width kept blank on
-                // the right too.
-                let width = if board {
-                    (avail - 10.0 - gutter).min(projects::BOARD_MAX + gutter).max(240.0)
-                } else {
-                    width
-                };
                 let margin = ((avail - width - gutter) / 2.0).max(10.0);
-                // A page with comments leaves them room on the right when it can.
-                let commented = panel_room.is_none()
-                    && self
-                        .ws
-                        .page(&cur)
-                        .is_some_and(|p| comments_ui::wants_margin(ui.ctx(), p, &who));
-                let (margin, width, comment_margin) = if commented {
-                    let min = if project_page {
-                        comments_ui::MIN_PROJECT
-                    } else {
-                        comments_ui::MIN_TEXT
-                    };
-                    comments_ui::place(avail, margin, width, min + gutter)
+                let comments = if panel_room {
+                    comments_ui::Shown::Panel
                 } else {
-                    (margin, width, false)
+                    comments_ui::Shown::Numbered
                 };
-                let comments = match panel_room {
-                    Some(true) => comments_ui::Shown::Panel,
-                    Some(false) => comments_ui::Shown::Numbered,
-                    None if comment_margin => comments_ui::Shown::Margin,
-                    None => comments_ui::Shown::Bubbles,
-                };
-                let mut side_bottom = whole.top();
                 ui.horizontal_top(|ui| {
                     ui.add_space(margin);
                     ui.vertical(|ui| {
@@ -1640,16 +1536,13 @@ impl NotesApp {
                             .and_then(|p| p.project.as_ref())
                             .map(|pr| self.orch.step_sessions(&cur, &pr.steps, &self.ws.runs))
                             .unwrap_or_default();
-                        // And all its sessions at work, for the new interface's overview.
-                        let run_sessions = if project_tabs {
-                            self.ws
-                                .page(&cur)
-                                .and_then(|p| p.project.as_ref())
-                                .map(|pr| self.orch.live_sessions(&cur, &pr.steps, &self.ws.runs))
-                                .unwrap_or_default()
-                        } else {
-                            vec![]
-                        };
+                        // And all its sessions at work, for its overview.
+                        let run_sessions = self
+                            .ws
+                            .page(&cur)
+                            .and_then(|p| p.project.as_ref())
+                            .map(|pr| self.orch.live_sessions(&cur, &pr.steps, &self.ws.runs))
+                            .unwrap_or_default();
                         let step_runs = projects::step_runs(&self.ws.runs, &cur);
                         // The session this page is the report of, if it is one.
                         let report_of = self
@@ -1659,8 +1552,6 @@ impl NotesApp {
                             .find(|r| r.report.as_deref() == Some(cur.as_str()))
                             .map(|r| r.id.clone());
                         let small_tasks = self.ws.settings.small_tasks_choice();
-                        let skills_seen = self.project_skills_seen(&cur);
-                        let new_ui = self.ws.settings.new_ui;
                         let page = self.ws.page_mut(&cur).unwrap();
                         let header_key = egui::Id::unique(("page-header", &page.id));
                         let header_hovered = ui
@@ -1676,9 +1567,9 @@ impl NotesApp {
                         }
                         // A short gap from the page bar to the icon (the glyph already has room above it).
                         ui.add_space(if page.icon.is_empty() { head.top_bare } else { head.top_icon });
-                        // The new interface says where a project's page is: « Projets › nom »,
-                        // « Projets » going back to the choice of the project.
-                        if new_ui && page.project.is_some() {
+                        // Where a project's page is: « Projets › nom », « Projets » going back
+                        // to the choice of the project.
+                        if page.project.is_some() {
                             ui.horizontal(|ui| {
                                 ui.add_space(gutter);
                                 if projects::crumbs(ui, &page.display_title()) {
@@ -1720,7 +1611,7 @@ impl NotesApp {
                                     egui::TextEdit::singleline(&mut page.title)
                                         .id(title_id)
                                         .interactive(!locked)
-                                        .font(faces::Faces::of(ui.ctx()).title(head.title))
+                                        .font(faces::Faces::OURS.title(head.title))
                                         .text_color(t.text)
                                         .hint_text(
                                             RichText::new(crate::tr!("Sans titre", "Untitled"))
@@ -1749,10 +1640,9 @@ impl NotesApp {
                         ui.add_space(head.below_title);
                         let page_id = page.id.clone();
                         let page_title = page.display_title();
-                        // A project page shows its state of play and its steps in live
-                        // blocks of its text, put there by itself (`Page::seed_live_blocks`).
-                        // A page in « Lecture seule » can't be changed nor clicked in: its
-                        // cards stay in their tabs.
+                        // A project page keeps live blocks in its text, put there by itself
+                        // (`Page::seed_live_blocks`): the tabs show their cards here, the
+                        // page read as Markdown and the other versions of Orchestra use them.
                         if !locked {
                             page.seed_live_blocks();
                             // And its versions, when its folder is a Git repository (read
@@ -1768,14 +1658,8 @@ impl NotesApp {
                             // And its members, in a team space.
                             page.seed_members_block();
                         }
-                        let in_page: Vec<LiveKind> = if locked || project_tabs {
-                            vec![]
-                        } else {
-                            LiveKind::ALL.into_iter().filter(|k| page.has_live(*k)).collect()
-                        };
-                        // The project is taken out of the page while the page is drawn: its
-                        // cards, above the text and in its live blocks, change it while the
-                        // text is edited. Put back once the text is drawn.
+                        // The project is taken out of the page while its cards, above the
+                        // text, are drawn. Put back once the text is drawn.
                         let mut project = page.project.take();
                         let mut cards_actions: Vec<Action> = vec![];
                         let mut cx = project.as_mut().map(|pr| {
@@ -1801,7 +1685,7 @@ impl NotesApp {
                             };
                             projects::Cx {
                                 team,
-                                teams: if new_ui { teams.clone() } else { vec![] },
+                                teams: teams.clone(),
                                 page_id: &page_id,
                                 pr,
                                 new_step: &mut self.new_step,
@@ -1824,16 +1708,6 @@ impl NotesApp {
                                 ai: &mut self.ai,
                                 questions: &questions,
                                 answered: &mut answered,
-                                in_page,
-                                tabs: locked || project_tabs,
-                                side: side_rect.is_some() || board,
-                                side_ask: None,
-                                reports: reports.clone(),
-                                chat: chat.clone(),
-                                lessons: lessons.clone(),
-                                recurring: recurring.clone(),
-                                skills: skills_seen.clone(),
-                                new_ui,
                                 menu_button: None,
                             }
                         });
@@ -1851,9 +1725,7 @@ impl NotesApp {
                                         self.said.push(m);
                                     }
                                 });
-                            // Without tabs, the page's blocks follow; the first one brings
-                            // its own space above (`SECTION_PAD`): the page's 12 px rhythm.
-                            ui.add_space(if cx.tabs { 16.0 } else { 0.0 });
+                            ui.add_space(16.0);
                         }
                         if let Some(src) = page.source.clone() {
                             egui::Frame::new()
@@ -1904,7 +1776,6 @@ impl NotesApp {
                         if comments != comments_ui::Shown::Panel {
                             comments_ui::resolved_link(ui, page, gutter, &t);
                         }
-                        let mut drawn: Vec<(LiveKind, egui::Rect)> = vec![];
                         // Lecture seule: the text is shown as usual but can't be changed.
                         let (nf, used) = ui
                             .scope(|ui| {
@@ -1915,24 +1786,6 @@ impl NotesApp {
                                     ui.disable();
                                 }
                                 let _p = Section::start("texte de la page");
-                                // A project page's "/" menu offers its live blocks.
-                                let live_menu: &[LiveKind] = if cx.is_some() && !locked && !project_tabs {
-                                    &LiveKind::ALL
-                                } else {
-                                    &[]
-                                };
-                                // The live blocks show the project's cards.
-                                let mut draw_live = |ui: &mut egui::Ui, kind: LiveKind| match cx.as_mut() {
-                                    Some(cx) if !locked && board && kind == LiveKind::Steps => {
-                                        ui.vertical(|ui| {
-                                            projects::live_card(ui, cx, kind);
-                                            drawn = projects::panel::under_board(ui, cx, side);
-                                        });
-                                        true
-                                    }
-                                    Some(cx) if !locked => projects::live_card(ui, cx, kind),
-                                    _ => false,
-                                };
                                 blocks_view(
                                     ui,
                                     page,
@@ -1941,48 +1794,16 @@ impl NotesApp {
                                     focus.as_ref(),
                                     &mut self.new_col,
                                     actions,
-                                    Some(&mut draw_live),
-                                    live_menu,
-                                    // In tabs, the cards aren't drawn in the text too.
-                                    if project_tabs { &LiveKind::ALL } else { side },
+                                    // The tabs show the cards: not in the text too.
+                                    if cx.is_some() { &LiveKind::ALL } else { &[] },
                                 )
                             })
                             .inner;
-                        let mut side_ask = None;
-                        if let Some(cx) = cx.as_mut() {
-                            if let Some(r) = side_rect {
-                                let _p = Section::start("volet du projet");
-                                (side_bottom, drawn) =
-                                    projects::panel::side_panel(ui, r, cx, side);
-                            }
-                            side_ask = cx.side_ask.take();
-                            // Where its sections are, for the comments on their blocks.
-                            for b in page.blocks.iter() {
-                                let here = b.live().and_then(|k| drawn.iter().find(|d| d.0 == k));
-                                if let Some((_, rect)) = here {
-                                    let key = egui::Id::unique(("block", &b.id)).with("row");
-                                    ui.data_mut(|d| d.insert_temp(key, *rect));
-                                }
-                            }
-                        }
                         if let Some(cx) = cx {
                             actions.append(cx.actions);
                             project_more = cx.menu_button;
                         }
                         page.project = project;
-                        if let Some((kind, ask)) = side_ask {
-                            use projects::panel::SideAsk;
-                            match ask {
-                                SideAsk::Remove => page.blocks.retain(|b| b.live() != Some(kind)),
-                                SideAsk::Comment => {
-                                    if let Some(b) =
-                                        page.blocks.iter().find(|b| b.live() == Some(kind))
-                                    {
-                                        comments_ui::start(ui.ctx(), &page_id, &b.id);
-                                    }
-                                }
-                            }
-                        }
                         focus_used |= used;
                         if nf.is_some() {
                             new_focus = nf;
@@ -2014,10 +1835,6 @@ impl NotesApp {
                         comments_ui::show(ui, page, &who, column, comments, &t);
                     });
                 });
-                // The page scrolls to the end of the panel when it is the longer one.
-                if let Some(r) = side_rect {
-                    ui.expand_to_include_rect(r.with_max_y(side_bottom.max(r.top())));
-                }
             });
         if let Some(more) = project_more {
             self.project_menu(&more, &cur, actions);
@@ -2113,169 +1930,6 @@ impl NotesApp {
         }
     }
 
-    // ---------------------------------------------------------------- other views
-
-    /// The trash, laid out like the other pages: a centred column, one row per page with its
-    /// parent and last edit, and nothing deleted for good on a single click.
-    fn trash_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let t = tone(ui.visuals().dark_mode);
-        let mut roots: Vec<(String, String, String, u64)> = self
-            .ws
-            .pages
-            .iter()
-            .filter(|p| {
-                p.trashed
-                    && p.parent
-                        .as_deref()
-                        .and_then(|pp| self.ws.page(pp))
-                        .map(|pp| !pp.trashed)
-                        .unwrap_or(true)
-            })
-            .map(|p| {
-                let parent = p
-                    .parent
-                    .as_deref()
-                    .and_then(|pp| self.ws.page(pp))
-                    .map(|pp| pp.display_title())
-                    .unwrap_or_default();
-                (p.id.clone(), title_with_icon(p), parent, p.updated)
-            })
-            .collect();
-        roots.sort_by_key(|r| std::cmp::Reverse(r.3));
-        // The row (or "*" for the whole trash) waiting for its second click.
-        let confirm_id = egui::Id::unique("trash-confirm");
-        let mut confirm: Option<String> = ui.ctx().data(|d| d.get_temp(confirm_id));
-        let avail = ui.available_width();
-        let width = 708.0f32.min(avail - 40.0).max(300.0);
-        ui.add_space(50.0);
-        ui.horizontal(|ui| {
-            ui.add_space(((avail - width) / 2.0).max(20.0));
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(crate::tr!("Corbeille", "Trash"))
-                            .font(bold(30.0))
-                            .color(t.text),
-                    );
-                    if !roots.is_empty() {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let all = confirm.as_deref() == Some("*");
-                            let text = if all {
-                                crate::trf!(
-                                    "Confirmer : supprimer {} page(s) pour de bon",
-                                    "Confirm: delete {} page(s) for good",
-                                    roots.len()
-                                )
-                            } else {
-                                crate::tr!("Vider la corbeille", "Empty the trash").to_string()
-                            };
-                            let color = if all { projects::ORANGE } else { t.text };
-                            if ui
-                                .button(RichText::new(text).size(14.0).color(color))
-                                .clicked()
-                            {
-                                if all {
-                                    actions.extend(
-                                        roots.iter().map(|r| Action::DeleteForever(r.0.clone())),
-                                    );
-                                    confirm = None;
-                                } else {
-                                    confirm = Some("*".into());
-                                }
-                            }
-                        });
-                    }
-                });
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "Les pages restent ici 30 jours, puis sont supprimées définitivement.",
-                        "Pages stay here 30 days, then are deleted for good."
-                    ))
-                    .color(t.secondary),
-                );
-                ui.add_space(20.0);
-                if roots.is_empty() {
-                    ui.label(
-                        RichText::new(crate::tr!("La corbeille est vide.", "The trash is empty."))
-                            .color(t.tertiary)
-                            .italics(),
-                    );
-                    return;
-                }
-                for (id, title, parent, updated) in &roots {
-                    let bg = projects::hover_begin(ui);
-                    let row = ui.horizontal(|ui| {
-                        ui.set_min_height(30.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(RichText::new(title).size(14.5).color(t.text));
-                            let when = chrome::relative_time(*updated);
-                            let info = if parent.is_empty() {
-                                when
-                            } else {
-                                crate::trf!("dans {parent} · {when}", "in {parent} · {when}")
-                            };
-                            ui.label(RichText::new(info).size(12.0).color(t.tertiary));
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if confirm.as_deref() == Some(id.as_str()) {
-                                if projects::quiet_link(ui, crate::tr!("Annuler", "Cancel"), &t)
-                                    .clicked()
-                                {
-                                    confirm = None;
-                                }
-                                if ui
-                                    .button(
-                                        RichText::new(crate::tr!(
-                                            "Confirmer la suppression",
-                                            "Confirm the deletion"
-                                        ))
-                                        .size(13.0)
-                                        .color(projects::ORANGE),
-                                    )
-                                    .clicked()
-                                {
-                                    actions.push(Action::DeleteForever(id.clone()));
-                                    confirm = None;
-                                }
-                            } else {
-                                if projects::quiet_link(
-                                    ui,
-                                    crate::tr!("Supprimer définitivement", "Delete for good"),
-                                    &t,
-                                )
-                                .clicked()
-                                {
-                                    confirm = Some(id.clone());
-                                }
-                                if projects::action_link(ui, crate::tr!("Restaurer", "Restore"))
-                                    .clicked()
-                                {
-                                    actions.push(Action::Restore(id.clone()));
-                                }
-                            }
-                        });
-                    });
-                    projects::hover_end(
-                        ui,
-                        bg,
-                        row.response.rect,
-                        egui::Id::unique(("trash-row", id)),
-                        &t,
-                    );
-                    ui.add_space(6.0);
-                }
-            });
-        });
-        ui.ctx().data_mut(|d| {
-            if let Some(c) = confirm {
-                d.insert_temp(confirm_id, c);
-            } else {
-                d.remove::<String>(confirm_id);
-            }
-        });
-    }
 }
 
 /// Forget the versions kept of pages deleted for good.
@@ -2354,7 +2008,6 @@ impl eframe::App for NotesApp {
             ctx.set_theme(pref);
             self.applied_theme = Some(pref);
         }
-        set_page_fill(&ctx, self.ws.settings.new_ui);
         self.poll_file();
         self.messaging_tick();
         if let Some(w) = &self.watcher {
@@ -2446,63 +2099,23 @@ impl eframe::App for NotesApp {
             self.term_focus = self.term_open;
         }
         let dark = ctx.global_style().visuals.dark_mode;
-        let side_fill = chrome::side_fill(dark);
-        let page_fill = page_fill(dark, self.ws.settings.new_ui);
-        // The new interface's bar of spaces before all: down the window's left edge, with
-        // the window buttons at its top.
-        chrome::set_rail_shown(&ctx, self.ws.settings.new_ui);
-        if self.ws.settings.new_ui {
+        let page_fill = page_fill(dark);
+        // The bar of spaces before all: down the window's left edge, with the window
+        // buttons at its top.
+        {
             let _p = Section::start("barre des espaces");
             self.space_rail(ui);
-            // Then its navigation column, in place of the sidebar (hidden like it).
-            if !self.ws.settings.sidebar_hidden {
-                let _p = Section::start("colonne de navigation");
-                self.nav_column(ui, &mut actions);
-            }
         }
-        // Sidebar first: it runs the full height, beside the window buttons.
-        if !self.ws.settings.new_ui && !self.ws.settings.sidebar_hidden {
-            let w = if self.ws.settings.sidebar_width >= 200.0 {
-                self.ws.settings.sidebar_width
-            } else {
-                SIDEBAR_WIDTH
-            };
-            let _p = Section::start("barre latérale");
-            let resp = egui::Panel::left("sidebar")
-                .default_size(w)
-                .size_range(220.0..=480.0)
-                .frame(
-                    egui::Frame::new()
-                        .fill(side_fill)
-                        .inner_margin(egui::Margin {
-                            left: 10,
-                            right: 10,
-                            top: 0,
-                            bottom: 8,
-                        }),
-                )
-                .show(ui, |ui| self.sidebar(ui, &mut actions));
-            // A thin violet-grey line sets the sidebar apart from the page.
-            let r = resp.response.rect;
-            ui.painter().vline(
-                r.right() - 0.5,
-                r.y_range(),
-                egui::Stroke::new(1.0, chrome::side_tone(dark).border),
-            );
-            let now = resp.response.rect.width();
-            if (now - self.ws.settings.sidebar_width).abs() > 1.0
-                && ctx.input(|i| !i.pointer.any_down())
-            {
-                self.ws.settings.sidebar_width = now;
-            }
+        if !self.ws.settings.sidebar_hidden {
+            let _p = Section::start("colonne de navigation");
+            self.nav_column(ui, &mut actions);
         }
         // A test version says so above everything on the page's side.
         if let Some(m) = crate::test_copy::current() {
-            let lights = self.ws.settings.sidebar_hidden;
             egui::Panel::top("test-copy")
                 .exact_size(chrome::TEST_BANNER_HEIGHT)
                 .frame(egui::Frame::new().fill(page_fill))
-                .show(ui, |ui| chrome::test_banner(ui, &m, lights));
+                .show(ui, |ui| chrome::test_banner(ui, &m));
         }
         // Tab strip over the page only.
         egui::Panel::top("tabs")
@@ -2514,47 +2127,29 @@ impl eframe::App for NotesApp {
         self.dock_h = 0.0;
         self.terminal_dock(ui, page_fill);
         self.side_panel(ui, page_fill);
-        if self.ws.settings.new_ui {
-            self.team_talk_panel(ui, &mut actions);
-            self.project_settings_panel(ui);
-        }
-        let pad = egui::Frame::new().inner_margin(egui::Margin::symmetric(32, 16));
+        self.team_talk_panel(ui, &mut actions);
+        self.project_settings_panel(ui);
         let _p = Section::start("page entière");
-        // What the sidebar, the terminal and the side panel leave to the page.
+        // What the navigation column, the terminal and the side panel leave to the page.
         let page_room = ui.available_rect_before_wrap();
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(page_fill))
             .show(ui, |ui| match self.view {
-                // The new interface's settings, in place of any other screen.
+                // The settings, in place of any other screen.
                 _ if self.settings_shown() => self.settings_screen(ui, &mut actions),
-                // The new interface's Wiki: its tree beside the page.
+                // The Wiki: its tree beside the page.
                 View::Page if self.wiki_shown() => self.wiki_screen(ui, &mut actions),
                 View::Page => self.page_view(ui, &mut actions),
-                // The new home paints its background under its own ScrollArea.
-                View::Home if self.ws.settings.new_ui => self.morning_screen(ui, &mut actions),
-                View::Home => {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| self.home_view(ui, &mut actions));
-                }
-                // The new trash paints its background under its own ScrollArea.
-                View::Trash if self.ws.settings.new_ui => self.trash_screen(ui, &mut actions),
-                View::Trash => {
-                    pad.show(ui, |ui| self.trash_view(ui, &mut actions));
-                }
+                // The home paints its background under its own ScrollArea, as the trash and
+                // « Mes tâches » do.
+                View::Home => self.morning_screen(ui, &mut actions),
+                View::Trash => self.trash_screen(ui, &mut actions),
                 View::Projects => {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| self.projects_view(ui, &mut actions));
                 }
-                // The new screen paints its background under its own ScrollArea.
-                View::Tasks if self.ws.settings.new_ui => self.my_tasks_screen(ui, &mut actions),
-                View::Tasks => {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .id_salt("my-tasks")
-                        .show(ui, |ui| self.my_tasks_view(ui, &mut actions));
-                }
+                View::Tasks => self.my_tasks_screen(ui, &mut actions),
                 // A session followed fills the screen, its parts scroll on their own.
                 View::Orchestra if self.follows_session() => {
                     self.session_follow(ui, &mut actions)
@@ -2568,20 +2163,10 @@ impl eframe::App for NotesApp {
                 View::Debates => self.debates_screen(ui, &mut actions),
                 View::Skills => self.skills_screen(ui),
                 View::Browser => self.browser_screen(ui, &mut actions),
-                // The new inbox's list and message scroll on their own.
-                View::Inbox if self.ws.settings.new_ui => self.inbox_screen(ui, &mut actions),
-                View::Inbox => {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .id_salt("inbox")
-                        .show(ui, |ui| self.inbox_view(ui, &mut actions));
-                }
+                // The inbox's list and message scroll on their own.
+                View::Inbox => self.inbox_screen(ui, &mut actions),
             });
-        let fab = if self.ws.settings.new_ui {
-            self.ai_bubble(&ctx, page_room)
-        } else {
-            self.ai_button(&ctx, page_room)
-        };
+        let fab = self.ai_bubble(&ctx, page_room);
         for m in std::mem::take(&mut self.said) {
             self.notice(m);
         }
@@ -2589,7 +2174,7 @@ impl eframe::App for NotesApp {
         self.first_run_ui(&ctx);
         self.tutorial_ui(&ctx);
         self.search_window(&ctx, &mut actions);
-        self.settings_window(&ctx, &mut actions);
+        self.settings_upkeep(&ctx);
         self.launch_settings_window(&ctx);
         self.page_versions_window(&ctx);
         self.team_admin_window(&ctx);
@@ -2834,18 +2419,6 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name(SEMIBOLD.into()))
 }
 
-/// Block sizes: body 16 px, headings 1.875 / 1.5 / 1.25 em (estimated: the editor isn't in the package).
-/// Line height of a block: 1.5 for text (24 px at 16 px), 1.3 for headings (estimated).
-fn block_line_height(kind: BlockKind) -> f32 {
-    match kind {
-        BlockKind::Heading1 => 39.0,
-        BlockKind::Heading2 => 31.0,
-        BlockKind::Heading3 => 26.0,
-        BlockKind::Code => 21.0,
-        _ => 24.0,
-    }
-}
-
 /// Inline styles inside a block, written in Markdown: `**gras**`, `*italique*`, `` `code` ``,
 /// `~~barré~~`. Returns (start, end, marker length, style) as byte ranges, markers included.
 #[derive(Clone, Copy, PartialEq)]
@@ -2960,16 +2533,6 @@ fn block_job(
     }
     plain(&mut job, &text[pos..]);
     job
-}
-
-fn block_font(kind: BlockKind) -> FontId {
-    match kind {
-        BlockKind::Heading1 => semibold(30.0),
-        BlockKind::Heading2 => semibold(24.0),
-        BlockKind::Heading3 => semibold(20.0),
-        BlockKind::Code => FontId::monospace(14.0),
-        _ => FontId::proportional(16.0),
-    }
 }
 
 fn highlight_fill(color: HighlightColor, dark: bool) -> Color32 {
@@ -3317,19 +2880,6 @@ fn apply_item(
             b.text = format!("{} ", ai_ui::today_label());
             *new_focus = Some((b.id.clone(), Some(b.text.chars().count())));
         }
-        slash::Item::Live(k) => {
-            // The line becomes the live block; writing goes on in a new line under it, as
-            // its content isn't text.
-            let live = Block::new_live(k);
-            b.text.clear();
-            b.kind = live.kind;
-            b.extra = live.extra;
-            b.table.clear();
-            b.database = None;
-            let nb = Block::new(BlockKind::Paragraph, "");
-            *new_focus = Some((nb.id.clone(), Some(0)));
-            *insert = Some((i + 1, nb));
-        }
     }
 }
 
@@ -3364,16 +2914,14 @@ fn apply_kind(
     }
 }
 
-/// A live block (`BlockKind::Live`) whose content isn't drawn here: a frame with its name,
-/// and `note` under it when there is one.
-fn live_block(ui: &mut egui::Ui, b: &Block, note: Option<&str>, t: &Tone) {
-    let note = note.or_else(|| {
-        b.live().map(|_| {
-            crate::tr!(
-                "Son contenu s'affiche dans la page d'un projet, ou dans son onglet quand la page est en lecture seule.",
-                "Its content shows on a project's page, or in its tab when the page is read-only."
-            )
-        })
+/// A live block (`BlockKind::Live`) out of a project's page: a frame with its name, and where
+/// its content is.
+fn live_block(ui: &mut egui::Ui, b: &Block, t: &Tone) {
+    let note = b.live().map(|_| {
+        crate::tr!(
+            "Son contenu s'affiche dans les onglets de la page d'un projet.",
+            "Its content shows in the tabs of a project's page."
+        )
     });
     let title = match b.live() {
         Some(k) => k.label().to_string(),
@@ -3462,7 +3010,6 @@ use settings::SettingsTab;
 mod database;
 mod icons;
 use blocks::blocks_view;
-use chrome::SIDEBAR_WIDTH;
 use database::database_view;
 
 fn board_view(
@@ -3471,16 +3018,10 @@ fn board_view(
     block_id: Option<&str>,
     db: &mut Database,
     actions: &mut Vec<Action>,
-    // The new interface's look: grouped by « Statut », cards with their team and author.
-    kit: bool,
     ideas: bool,
 ) {
-    let group = if kit {
-        db.status_col()
-    } else {
-        db.columns.iter().find(|c| c.kind == ColumnKind::Select)
-    };
-    let Some(group) = group.cloned() else {
+    // Grouped by « Statut ».
+    let Some(group) = db.status_col().cloned() else {
         ui.label(
             RichText::new(crate::tr!(
                 "Ajoutez une colonne « Sélection » pour regrouper les lignes en Kanban.",
@@ -3518,36 +3059,26 @@ fn board_view(
                         } else {
                             g.as_str()
                         };
-                        if kit {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(name)
-                                        .font(style::typo::semibold(13.0))
-                                        .color(style::palette::TEXT),
-                                );
-                                ui.label(
-                                    RichText::new(in_group.len().to_string())
-                                        .font(style::typo::medium(12.0))
-                                        .color(style::palette::TEXT_FAINT),
-                                );
-                            });
-                            ui.add_space(4.0);
-                        } else {
+                        ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(format!("{name}  {}", in_group.len())).strong(),
+                                RichText::new(name)
+                                    .font(style::typo::semibold(13.0))
+                                    .color(style::palette::TEXT),
                             );
-                        }
+                            ui.label(
+                                RichText::new(in_group.len().to_string())
+                                    .font(style::typo::medium(12.0))
+                                    .color(style::palette::TEXT_FAINT),
+                            );
+                        });
+                        ui.add_space(4.0);
                         for r in in_group {
                             let rid = db.rows[r].id.clone();
-                            let frame = if kit {
-                                egui::Frame::new()
-                                    .fill(style::palette::CARD)
-                                    .stroke(egui::Stroke::new(1.0, style::palette::BORDER))
-                                    .corner_radius(10.0)
-                                    .inner_margin(egui::Margin::same(10))
-                            } else {
-                                egui::Frame::group(ui.style())
-                            };
+                            let frame = egui::Frame::new()
+                                .fill(style::palette::CARD)
+                                .stroke(egui::Stroke::new(1.0, style::palette::BORDER))
+                                .corner_radius(10.0)
+                                .inner_margin(egui::Margin::same(10));
                             frame.show(ui, |ui| {
                                 ui.set_width(205.0);
                                 let t = db.rows[r].cells.entry(title_id.clone()).or_default();
@@ -3559,9 +3090,7 @@ fn board_view(
                                             .desired_width(200.0),
                                     );
                                 });
-                                if kit {
-                                    database::card_meta(ui, db, &db.rows[r]);
-                                }
+                                database::card_meta(ui, db, &db.rows[r]);
                                 ui.horizontal(|ui| {
                                     if gi > 1 && ui.small_button("◀").clicked() {
                                         moves.push((rid.clone(), groups[gi - 1].clone()));
@@ -3759,9 +3288,10 @@ fn setup_style(ctx: &egui::Context) {
         s.spacing.item_spacing = egui::vec2(6.0, 5.0);
     });
     ctx.style_mut_of(egui::Theme::Dark, |s| {
-        s.visuals.panel_fill = rgb(d::BACKGROUND);
+        // What blends into the page: the open tab, a field.
+        s.visuals.panel_fill = page_fill(true);
         s.visuals.window_fill = rgb(d::SIDEBAR);
-        s.visuals.extreme_bg_color = rgb(d::BACKGROUND);
+        s.visuals.extreme_bg_color = page_fill(true);
         s.visuals.faint_bg_color = rgb(d::SIDEBAR);
         s.visuals.override_text_color = Some(rgb(d::TEXT));
         s.visuals.weak_text_color = Some(rgb(d::TEXT_SECONDARY));
@@ -3836,25 +3366,12 @@ fn setup_style(ctx: &egui::Context) {
     }
 }
 
-/// Behind a page, the tab strip and the docks. The new interface has its own dark one, that of
-/// its screens; its light theme is still the old interface's.
-fn page_fill(dark: bool, new_ui: bool) -> Color32 {
-    match (dark, new_ui) {
-        (true, true) => style::palette::BG,
-        (true, false) => rgb(original::dark::BACKGROUND),
-        (false, _) => rgb(original::light::BACKGROUND),
-    }
-}
-
-/// Gives the dark theme the page's fill of the interface shown, for what blends into the page
-/// (the open tab, a field). Called each frame: the interface can change in the settings.
-fn set_page_fill(ctx: &egui::Context, new_ui: bool) {
-    let fill = page_fill(true, new_ui);
-    if ctx.style_of(egui::Theme::Dark).visuals.panel_fill != fill {
-        ctx.style_mut_of(egui::Theme::Dark, |s| {
-            s.visuals.panel_fill = fill;
-            s.visuals.extreme_bg_color = fill;
-        });
+/// Behind a page, the tab strip and the docks: the screens' background in the dark theme.
+fn page_fill(dark: bool) -> Color32 {
+    if dark {
+        style::palette::BG
+    } else {
+        rgb(original::light::BACKGROUND)
     }
 }
 
@@ -4085,25 +3602,19 @@ mod tests {
         assert_eq!(page_column_width(2400.0, true, g), 2400.0 - 192.0 + g);
     }
 
-    /// The new interface's dark pages are on its screens' background, back and forth with the
-    /// old interface; the light theme is the same in both.
+    /// The dark pages are on the screens' background, and what blends into them too.
     #[test]
-    fn the_page_fill_follows_the_interface() {
+    fn the_page_fill_is_the_screens_background() {
         let ctx = egui::Context::default();
         setup_style(&ctx);
         let fills = |theme| {
             let v = ctx.style_of(theme).visuals.clone();
             (v.panel_fill, v.extreme_bg_color)
         };
-        let old = rgb(original::dark::BACKGROUND);
-        let light = rgb(original::light::BACKGROUND);
-        for (new_ui, dark) in [(false, old), (true, style::palette::BG), (false, old)] {
-            set_page_fill(&ctx, new_ui);
-            assert_eq!(fills(egui::Theme::Dark), (dark, dark));
-            assert_eq!(fills(egui::Theme::Light), (light, light));
-            assert_eq!(page_fill(true, new_ui), dark);
-            assert_eq!(page_fill(false, new_ui), light);
-        }
+        let (dark, light) = (style::palette::BG, rgb(original::light::BACKGROUND));
+        assert_eq!(fills(egui::Theme::Dark), (dark, dark));
+        assert_eq!(fills(egui::Theme::Light), (light, light));
+        assert_eq!((page_fill(true), page_fill(false)), (dark, light));
     }
 
     #[test]
@@ -4163,8 +3674,6 @@ mod tests {
                     None,
                     &mut new_col,
                     &mut actions,
-                    None,
-                    &[],
                     &[],
                 );
             },
@@ -4193,8 +3702,6 @@ mod tests {
                     None,
                     &mut new_col,
                     &mut actions,
-                    None,
-                    &[],
                     &[],
                 );
             },
@@ -4393,7 +3900,7 @@ mod tests {
             let got = handle_middle(h.output()).unwrap_or_else(|| panic!("{kind:?}: no handle"));
             assert!((got - want).abs() < 1.0, "{kind:?}: {got} for {want}");
             if matches!(kind, BlockKind::Paragraph | BlockKind::Heading1 | BlockKind::Bullet) {
-                let line = block_line_height(kind);
+                let line = faces::Faces::OURS.line(kind);
                 assert!((got - row.top() - line / 2.0).abs() < 0.5, "{kind:?}: it moved");
             }
             h.event(egui::Event::PointerGone);
@@ -4431,7 +3938,7 @@ mod tests {
         let spans = inline_spans(t);
         let styles: Vec<Inline> = spans.iter().map(|s| s.3).collect();
         assert!(styles == [Inline::Code, Inline::Bold, Inline::Italic, Inline::Strike]);
-        let faces = faces::Faces::of(&egui::Context::default());
+        let faces = faces::Faces::OURS;
         let job = block_job(t, BlockKind::Paragraph, false, false, faces, &tone(false));
         assert_eq!(job.text, t);
     }
@@ -4517,70 +4024,6 @@ mod tests {
         for q in ["/date", "/aujourd", "/today"] {
             assert!(slash::matches(q).iter().any(|x| x.0 == Item::Today), "{q}");
         }
-    }
-
-    #[test]
-    fn slash_offers_a_project_pages_live_blocks_not_on_it_yet() {
-        use slash::Item;
-        // Elsewhere than on a project page: none.
-        assert!(slash::matches("/vivant").is_empty());
-        let all = slash::matches_with("/", &LiveKind::ALL);
-        assert_eq!(all.len(), 18 + LiveKind::ALL.len());
-        assert_eq!(all[18].0, Item::Live(LiveKind::Goal));
-        assert!(all[18..].iter().all(|x| x.1 == "vivant" || x.1 == "live"));
-        let live: Vec<Item> = slash::matches_with("/vivant", &LiveKind::ALL)
-            .into_iter()
-            .map(|x| x.0)
-            .collect();
-        assert_eq!(live, LiveKind::ALL.map(Item::Live));
-        for (q, k) in [
-            ("/étapes", LiveKind::Steps),
-            ("/etapes", LiveKind::Steps),
-            ("/git", LiveKind::Versions),
-            ("/cve", LiveKind::Watch),
-            ("/regard", LiveKind::Review),
-            ("/lecons", LiveKind::Lessons),
-            ("/état", LiveKind::Summary),
-            ("/activ", LiveKind::Activity),
-            ("/objectif", LiveKind::Goal),
-            ("/goal", LiveKind::Goal),
-        ] {
-            let got = slash::matches_with(q, &LiveKind::ALL);
-            assert!(got.iter().any(|x| x.0 == Item::Live(k)), "{q}");
-        }
-        // Typing an ordinary block's name finds the same entries as before.
-        assert_eq!(
-            slash::matches_with("/liste", &LiveKind::ALL),
-            slash::matches("/liste")
-        );
-        // Those already on the page aren't offered again.
-        let mut page = Page::new("Projet", None);
-        page.blocks.push(Block::new_live(LiveKind::Steps));
-        page.blocks.push(Block::new_live(LiveKind::Lessons));
-        let offer = slash::live_offer(&page, &LiveKind::ALL);
-        assert!(!offer.contains(&LiveKind::Steps) && !offer.contains(&LiveKind::Lessons));
-        assert_eq!(offer.len(), LiveKind::ALL.len() - 2);
-        assert!(slash::live_offer(&page, &[]).is_empty());
-    }
-
-    #[test]
-    fn slash_live_block_turns_the_line_into_it_and_writing_goes_on_below() {
-        let mut block = Block::new(BlockKind::Paragraph, "/veille");
-        let (mut actions, mut insert, mut focus) = (vec![], None, None);
-        apply_item(
-            &mut block,
-            slash::Item::Live(LiveKind::Watch),
-            3,
-            "page",
-            &mut actions,
-            &mut insert,
-            &mut focus,
-        );
-        assert_eq!(block.live(), Some(LiveKind::Watch));
-        assert!(block.text.is_empty() && actions.is_empty());
-        let (at, nb) = insert.expect("a line under it");
-        assert_eq!((at, nb.kind), (4, BlockKind::Paragraph));
-        assert_eq!(focus, Some((nb.id.clone(), Some(0))));
     }
 
     #[test]
@@ -4695,8 +4138,6 @@ mod tests {
                     focus.as_ref(),
                     &mut new_col,
                     &mut vec![],
-                    None,
-                    &[],
                     &[],
                 );
                 if used {

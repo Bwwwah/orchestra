@@ -1,18 +1,20 @@
-//! The Objectif and Lessons live blocks of a project's page: what the person wants to obtain,
-//! the maestro's plan for it, and what the sessions learned along the way.
+//! « Objectif » : what the person wants to obtain from a project, and the maestro's plan for it.
+//! No page shows it since the former interface was removed: where it goes in the new one is the
+//! person's choice, asked in the inbox (step « Nettoyage : retirer l'ancienne interface »).
 
 use super::*;
 
-/// The longest goal the Objectif block keeps (characters): a few paragraphs.
+/// The longest goal the card keeps (characters): a few paragraphs.
 const GOAL_MAX: usize = 4000;
 
-/// The id of the Objectif block's text field on a project page.
+/// The id of the goal's text field on a project page.
 pub(super) fn goal_edit_id(page_id: &str) -> egui::Id {
     egui::Id::unique(("goal-edit", page_id))
 }
 
-/// The Objectif live block: what the person wants to obtain, written in their words, right
-/// in the block (`Project::goal`). The AIs read it with the project's state.
+/// What the person wants to obtain, written in their words, right in the card
+/// (`Project::goal`), then the maestro's plan. The AIs read it with the project's state.
+#[allow(dead_code)] // Kept, with its tests, until its place is chosen (see above).
 pub(super) fn goal_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
     let t = cx.t;
     let id = goal_edit_id(cx.page_id);
@@ -40,12 +42,10 @@ pub(super) fn goal_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
                 )))
                 .desired_rows(3)
                 .desired_width(f32::INFINITY)
-                .font(faces::Faces::of(ui.ctx()).text(TEXT)),
+                .font(faces::Faces::OURS.text(TEXT)),
         );
-        if !cx.tabs {
-            ui.add_space(8.0);
-            goal_plan(ui, cx);
-        }
+        ui.add_space(8.0);
+        goal_plan(ui, cx);
     })
 }
 
@@ -281,158 +281,5 @@ fn goal_plan(ui: &mut egui::Ui, cx: &mut Cx) {
         });
     if r.clicked() && ready {
         ask(ui, &cx.pr.goal);
-    }
-}
-
-/// The lessons a Lessons block shows, at most: the latest (the page adds them at its end).
-const LESSONS_SHOWN: usize = 8;
-
-/// The Lessons live block: what the project's « Leçons » page says (the lessons sessions
-/// left, what the person wrote there), the latest ones, and a link to the page.
-pub(super) fn lessons_card(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
-    let t = cx.t;
-    let (page, lessons) = cx.lessons.clone();
-    let n = lessons.len();
-    card(ui, t, 0.0, |ui| {
-        card_title(
-            ui,
-            crate::tr!("Leçons", "Lessons"),
-            &if n > 0 { n.to_string() } else { String::new() },
-            t,
-        );
-        if n == 0 {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(crate::tr!(
-                        "Pas encore de leçon : chaque session autonome en laisse quelques-unes à la fin, pour les suivantes.",
-                        "No lesson yet: each autonomous session leaves a few when it ends, for the next ones."
-                    ))
-                    .color(t.tertiary)
-                    .italics(),
-                )
-                .wrap(),
-            );
-        }
-        // The lessons that keep coming back first: the sessions keep learning them.
-        for r in &cx.recurring {
-            ui.horizontal_top(|ui| {
-                ui.label(RichText::new("↻").size(TEXT).color(t.secondary));
-                ui.vertical(|ui| {
-                    let text = RichText::new(&r.text).size(TEXT).color(t.text);
-                    ui.add(egui::Label::new(text).wrap());
-                    ui.label(
-                        RichText::new(crate::trf!(
-                            "Revient dans {} sessions",
-                            "Back in {} sessions",
-                            r.sessions
-                        ))
-                        .size(crate::app::style::SMALL)
-                        .color(t.secondary),
-                    );
-                    lesson_skill_offer(ui, cx.pr, cx.actions, cx.page_id, r, t);
-                });
-            });
-            ui.add_space(4.0);
-        }
-        if !cx.recurring.is_empty() && n > 0 {
-            card_rule(ui, t);
-            ui.add_space(4.0);
-        }
-        for lesson in lessons
-            .iter()
-            .skip(n.saturating_sub(LESSONS_SHOWN))
-            .filter(|l| !cx.recurring.iter().any(|r| r.text == **l))
-        {
-            ui.horizontal_top(|ui| {
-                ui.label(RichText::new("•").size(TEXT).color(t.tertiary));
-                ui.add(egui::Label::new(RichText::new(lesson).size(TEXT).color(t.text)).wrap());
-            });
-            ui.add_space(2.0);
-        }
-        if let Some(page) = page {
-            ui.add_space(4.0);
-            let label = if n > LESSONS_SHOWN {
-                crate::trf!(
-                    "Toutes les leçons ({})",
-                    "All the lessons ({})",
-                    n
-                )
-            } else {
-                crate::tr!("Ouvrir la page Leçons", "Open the Lessons page").to_string()
-            };
-            if link(ui, &label) {
-                cx.actions.push(Action::Open(page));
-            }
-        }
-    })
-}
-
-/// Under a recurring lesson: the offer to make it a skill of the project, to accept or refuse,
-/// or the answer given, which can be taken back. Accepted, the skill is written for this
-/// project (`Action::LessonSkill`); taken back, it is removed.
-fn lesson_skill_offer(
-    ui: &mut egui::Ui,
-    pr: &mut Project,
-    actions: &mut Vec<Action>,
-    page_id: &str,
-    r: &crate::model::RecurringLesson,
-    t: &Tone,
-) {
-    let small = |s: &str| {
-        RichText::new(s)
-            .size(crate::app::style::SMALL)
-            .color(t.secondary)
-    };
-    match pr.lesson_skill(&r.blocks) {
-        None => {
-            ui.add_space(2.0);
-            ui.add(
-                egui::Label::new(small(crate::tr!(
-                    "En faire un skill du projet ? Les sessions le liront au lieu de le réapprendre.",
-                    "Make it a skill of the project? Sessions will read it instead of learning it again."
-                )))
-                .wrap(),
-            );
-            ui.horizontal(|ui| {
-                let yes = action_link(ui, crate::tr!("Créer le skill", "Create the skill"))
-                    .on_hover_text(crate::tr!(
-                        "Le skill sera écrit pour ce projet seulement, après la vérification de sécurité.",
-                        "The skill will be written for this project only, after the security check."
-                    ));
-                if yes.clicked() {
-                    pr.choose_lesson_skill(&r.blocks, Some(true));
-                    actions.push(Action::LessonSkill(page_id.to_string(), r.clone(), true));
-                }
-                if link(ui, crate::tr!("Non merci", "No thanks")) {
-                    pr.choose_lesson_skill(&r.blocks, Some(false));
-                }
-            });
-        }
-        Some(accepted) => {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(small(if accepted {
-                    crate::tr!(
-                        "Skill accepté : il sera écrit pour ce projet.",
-                        "Skill accepted: it will be written for this project."
-                    )
-                } else {
-                    crate::tr!(
-                        "Pas de skill pour cette leçon.",
-                        "No skill for this lesson."
-                    )
-                }));
-                let undo = if accepted {
-                    crate::tr!("Annuler", "Undo")
-                } else {
-                    crate::tr!("Proposer de nouveau", "Offer again")
-                };
-                if link(ui, undo) {
-                    pr.choose_lesson_skill(&r.blocks, None);
-                    if accepted {
-                        actions.push(Action::LessonSkill(page_id.to_string(), r.clone(), false));
-                    }
-                }
-            });
-        }
     }
 }

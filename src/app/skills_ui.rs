@@ -1,7 +1,7 @@
 //! Settings › AI › Skills: the skills of this computer and of Orchestra, adding one (GitHub,
 //! a folder, the skills.sh catalog, packs), switching it on for all projects or one, making it
 //! usable in autonomous sessions, updating and removing it. The rows and controls come from
-//! `settings`. The new interface has its own screen instead (`screen`), over the same logic.
+//! `settings`; the screen itself is `screen`, over this logic.
 
 use super::settings::{Look, button, cancel_button, dropdown, field, named, row};
 use super::*;
@@ -325,9 +325,9 @@ impl SkillAdd {
     }
 
     /// The addition running or the last one was started from the window « Ajouter un skill »,
-    /// which also holds the sets for a kind of project in the new interface.
-    fn windowed(&self, new_ui: bool) -> bool {
-        self.from.in_window() || (new_ui && matches!(self.from, AddFrom::Pack(_)))
+    /// which also holds the sets for a kind of project.
+    fn windowed(&self) -> bool {
+        self.from.in_window() || matches!(self.from, AddFrom::Pack(_))
     }
 
     /// Reads the skills of Orchestra (in `store`), and keeps those of `projects` whose folder is
@@ -1780,63 +1780,13 @@ fn switch_menu(
     btn: &egui::Response,
     spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
     projects: &[(String, String, &Spots)],
-    t: &Tone,
 ) -> Option<(Option<String>, bool)> {
-    use super::conversation::menu_row;
-    let mut chosen = None;
     let popup = egui::Popup::menu(btn).id(btn.id.with("skill-switch"));
-    if super::chrome::new_ui(&btn.ctx) {
-        return super::parts::kit::menu::show_in(popup, |m| switch_rows(m, spots, projects))
-            .and_then(|r| r.inner);
-    }
-    popup.show(|ui| {
-            const W: f32 = 300.0;
-            ui.set_width(W);
-            // Each row says what a click does: a row already ticked switches off.
-            let on = any_on(spots);
-            let all = switch_menu_label(None, on);
-            if menu_row(ui, &all, "", &all, on, W, t).clicked() {
-                chosen = Some((None, !on));
-                ui.close();
-            }
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(crate::tr!("Un seul projet", "One project only"))
-                    .size(11.5)
-                    .color(t.tertiary),
-            );
-            if projects.is_empty() {
-                ui.label(
-                    RichText::new(crate::tr!(
-                        "Aucun projet n'a de dossier sur cet ordinateur.",
-                        "No project has a folder on this computer."
-                    ))
-                    .size(12.0)
-                    .color(t.tertiary),
-                );
-            }
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    for (id, title, s) in projects {
-                        let on = any_on(s);
-                        let name = switch_menu_label(Some(title), on);
-                        let detail = if on {
-                            crate::tr!("désactiver", "switch off")
-                        } else {
-                            crate::tr!("activer", "switch on")
-                        };
-                        if menu_row(ui, title, detail, &name, on, W, t).clicked() {
-                            chosen = Some((Some(id.clone()), !on));
-                            ui.close();
-                        }
-                    }
-                });
-        });
-    chosen
+    super::parts::kit::menu::show_in(popup, |m| switch_rows(m, spots, projects))
+        .and_then(|r| r.inner)
 }
 
-/// The same menu's rows in the new interface: a box per place, ticked where the skill is on.
+/// That menu's rows: a box per place, ticked where the skill is on.
 fn switch_rows(
     m: &mut super::parts::kit::menu::Menu,
     spots: &[(crate::skills::link::Root, crate::skills::link::Spot)],
@@ -3437,11 +3387,8 @@ impl NotesApp {
                             self.skill_from_catalog(ui, t, l);
                             ui.add_space(8.0);
                             self.skill_selection(ui, t, l);
-                            // The new interface has no page of suggestions.
-                            if self.ws.settings.new_ui {
-                                ui.add_space(16.0);
-                                self.skill_packs(ui, t, l);
-                            }
+                            ui.add_space(16.0);
+                            self.skill_packs(ui, t, l);
                         }
                         AddTab::Github => self.skill_github_tab(ui, t, l),
                         AddTab::Folder => self.skill_folder_tab(ui, t, l),
@@ -3474,7 +3421,7 @@ impl NotesApp {
     /// Closes the window « Ajouter un skill »: the skills it fetched and not added are let go.
     fn close_skill_add(&mut self) {
         self.skill_add.adding = false;
-        if self.skill_add.windowed(self.ws.settings.new_ui) && !self.skill_add.busy {
+        if self.skill_add.windowed() && !self.skill_add.busy {
             self.skill_add.pending = None;
         }
     }
@@ -3598,8 +3545,7 @@ impl NotesApp {
         let mut autonomous: Option<(usize, bool)> = None;
         let (mut autonomous_yes, mut autonomous_no) = (false, false);
         let no_spots = Vec::new();
-        let new_ui = self.ws.settings.new_ui;
-        // Filed by category, a heading above each; in their usual order within it.
+        // Filed by category; in their usual order within it.
         let mut order: Vec<(crate::skills::category::Category, usize)> = self
             .skill_add
             .added
@@ -3609,13 +3555,7 @@ impl NotesApp {
             .map(|(i, a)| (crate::skills::category::of(&a.fetched.name, &a.description), i))
             .collect();
         order.sort();
-        let mut above = None;
-        for &(category, i) in &order {
-            // The new interface shows one skill at a time, in its window.
-            if above.replace(category) != Some(category) && !new_ui {
-                let n = order.iter().filter(|(c, _)| *c == category).count();
-                list::group_heading(ui, category.label(), n, t);
-            }
+        for &(_, i) in &order {
             let a = &self.skill_add.added[i];
             let new_version = has_new_version(&self.skill_add, &a.dir);
             let busy = self.skill_add.busy;
@@ -3645,12 +3585,7 @@ impl NotesApp {
                 .filter(|(_, _, s)| any_on(s))
                 .map(|(_, title, _)| title.clone())
                 .collect();
-            // The new interface says where each comes from, and always shows its scan.
-            let meta = if new_ui {
-                skill_source(&a.fetched)
-            } else {
-                String::new()
-            };
+            let meta = skill_source(&a.fetched);
             let line = list::skill_row(ui, &a.dir, &a.fetched.name, &desc, &meta, open, t, |ui| {
                 let mut on = global;
                 if skill_switch(ui, &a.fetched.name, &mut on, !busy, l)
@@ -3662,19 +3597,9 @@ impl NotesApp {
                 {
                     switch = Some((i, None, on));
                 }
-                use crate::skills::scan::Verdict;
-                if new_ui {
-                    if let Some(r) = &a.fetched.scan {
-                        ui.add_space(8.0);
-                        kit_scan_badge(ui, r);
-                    }
-                } else if let Some(r) = a.fetched.scan.as_ref().filter(|r| match r.verdict() {
-                    Verdict::Danger => true,
-                    Verdict::Review => !global && in_projects.is_empty(),
-                    Verdict::Clean => false,
-                }) {
+                if let Some(r) = &a.fetched.scan {
                     ui.add_space(8.0);
-                    scan_badge(ui, r);
+                    kit_scan_badge(ui, r);
                 }
                 let small = |text: String, color: Color32| {
                     RichText::new(text).size(super::style::SMALL).color(color)
@@ -3721,7 +3646,7 @@ impl NotesApp {
                             "Activer ou désactiver ce skill pour tous les projets, ou pour un seul projet.",
                             "Switch this skill on or off for all projects, or for one project only."
                         ));
-                        if let Some(s) = switch_menu(&btn, spots, &projects, t) {
+                        if let Some(s) = switch_menu(&btn, spots, &projects) {
                             switch = Some((i, s.0, s.1));
                         }
                         if new_version {
@@ -4404,7 +4329,7 @@ impl NotesApp {
                         self.skill_add.url.clear();
                     }
                     // Added from the window: back to the list, the sentence under the button.
-                    if self.skill_add.windowed(self.ws.settings.new_ui) {
+                    if self.skill_add.windowed() {
                         self.skill_add.adding = false;
                     }
                     // Up to date now: no « new version » left on them, and the sentence goes

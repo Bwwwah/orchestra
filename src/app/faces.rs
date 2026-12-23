@@ -1,5 +1,5 @@
-//! The typefaces and sizes of a page and of a base: those of `style::typo` in the new
-//! interface, the system's font in the old one.
+//! The typefaces and sizes of a page and of a base: those of `style::typo`. The windows over
+//! the screens that `style::skin` wasn't put on keep the system's font (`Faces::in_ui`).
 
 use super::*;
 use std::collections::BTreeMap;
@@ -7,38 +7,32 @@ use style::typo;
 
 #[derive(Clone, Copy)]
 pub(super) struct Faces {
-    new_ui: bool,
+    /// Those of `style::typo`, else the system's.
+    ours: bool,
 }
 
 impl Faces {
-    /// The faces of the interface drawn this frame.
-    pub(super) fn of(ctx: &egui::Context) -> Faces {
-        Faces {
-            new_ui: chrome::new_ui(ctx),
-        }
-    }
+    /// The faces of the screens and the pages.
+    pub(super) const OURS: Faces = Faces { ours: true };
 
-    /// The faces of `ui` itself: the new interface's where `style::skin` was put on.
+    /// The faces of `ui` itself: ours where `style::skin` was put on.
     pub(super) fn in_ui(ui: &egui::Ui) -> Faces {
         Faces {
-            new_ui: style::skinned(ui),
+            ours: style::skinned(ui),
         }
     }
 
-    /// A page's title. The new interface's is a screen's title, smaller when `old` is (a
-    /// project in a narrow window).
-    pub(super) fn title(self, old: f32) -> FontId {
-        if !self.new_ui {
-            bold(old)
-        } else if old < PROJECT_TITLE {
-            typo::title(old)
+    /// A page's title: a screen's title, smaller when `size` is (a project in a narrow window).
+    pub(super) fn title(self, size: f32) -> FontId {
+        if size < PROJECT_TITLE {
+            typo::title(size)
         } else {
             typo::title(typo::SCREEN_TITLE)
         }
     }
 
     pub(super) fn text(self, size: f32) -> FontId {
-        if self.new_ui {
+        if self.ours {
             typo::text(size)
         } else {
             FontId::proportional(size)
@@ -46,7 +40,7 @@ impl Faces {
     }
 
     pub(super) fn strong(self, size: f32) -> FontId {
-        if self.new_ui {
+        if self.ours {
             typo::semibold(size)
         } else {
             semibold(size)
@@ -54,7 +48,7 @@ impl Faces {
     }
 
     pub(super) fn code(self, size: f32) -> FontId {
-        if self.new_ui {
+        if self.ours {
             typo::code(size)
         } else {
             FontId::monospace(size)
@@ -63,9 +57,6 @@ impl Faces {
 
     /// The text of a block.
     pub(super) fn block(self, kind: BlockKind) -> FontId {
-        if !self.new_ui {
-            return block_font(kind);
-        }
         match kind {
             BlockKind::Heading1 => typo::title(24.0),
             BlockKind::Heading2 => typo::title(20.0),
@@ -75,37 +66,34 @@ impl Faces {
         }
     }
 
-    /// Bold words in the text of a block: a heading of the new interface is already so.
+    /// Bold words in the text of a block: a heading is already so.
     pub(super) fn bold_in(self, kind: BlockKind) -> FontId {
         let font = self.block(kind);
         let heading = matches!(
             kind,
             BlockKind::Heading1 | BlockKind::Heading2 | BlockKind::Heading3
         );
-        if self.new_ui && heading {
+        if heading {
             font
         } else {
             self.strong(font.size)
         }
     }
 
-    /// The height of a line of a block. Text keeps 24 px in both: the to-do boxes and the
-    /// handles beside it are that tall.
+    /// The height of a line of a block. Text has 24 px: the to-do boxes and the handles
+    /// beside it are that tall.
     pub(super) fn line(self, kind: BlockKind) -> f32 {
         match kind {
-            BlockKind::Heading1 if self.new_ui => 32.0,
-            BlockKind::Heading2 if self.new_ui => 27.0,
-            BlockKind::Heading3 if self.new_ui => 24.0,
-            _ => block_line_height(kind),
+            BlockKind::Heading1 => 32.0,
+            BlockKind::Heading2 => 27.0,
+            BlockKind::Code => 21.0,
+            _ => 24.0,
         }
     }
 
-    /// Gives `ui` these faces for the text that names no font (labels, buttons, fields),
+    /// Gives `ui` our faces for the text that names no font (labels, buttons, fields),
     /// sizes unchanged. Returns what to give back to `restore` once it is drawn.
-    pub(super) fn apply(self, ui: &mut egui::Ui) -> Option<BTreeMap<egui::TextStyle, FontId>> {
-        if !self.new_ui {
-            return None;
-        }
+    pub(super) fn apply(self, ui: &mut egui::Ui) -> BTreeMap<egui::TextStyle, FontId> {
         let before = ui.style().text_styles.clone();
         for font in ui.style_mut().text_styles.values_mut() {
             *font = if font.family == egui::FontFamily::Monospace {
@@ -114,15 +102,14 @@ impl Faces {
                 typo::text(font.size)
             };
         }
-        Some(before)
+        before
     }
 }
 
-/// The font of a text field that asks for no size: the body's in `ui`, in the face of the
-/// interface shown.
+/// The font of a text field that asks for no size: the body's in `ui`.
 pub(super) fn field(ui: &egui::Ui) -> FontId {
     let size = egui::TextStyle::Body.resolve(ui.style()).size;
-    Faces::of(ui.ctx()).text(size)
+    Faces::OURS.text(size)
 }
 
 /// The hint of a text field: egui draws it in the body's font, whatever the field's own.
@@ -131,10 +118,8 @@ pub(super) fn hint(ui: &egui::Ui, text: impl Into<String>) -> RichText {
 }
 
 /// Ends `Faces::apply`: what comes after in `ui` is in its own faces again.
-pub(super) fn restore(ui: &mut egui::Ui, before: Option<BTreeMap<egui::TextStyle, FontId>>) {
-    if let Some(styles) = before {
-        ui.style_mut().text_styles = styles;
-    }
+pub(super) fn restore(ui: &mut egui::Ui, before: BTreeMap<egui::TextStyle, FontId>) {
+    ui.style_mut().text_styles = before;
 }
 
 #[cfg(test)]
@@ -142,9 +127,8 @@ mod tests {
     use super::*;
     use egui_kittest::Harness;
 
-    /// The font families of all the text drawn for a page with every kind of text and a base,
-    /// in one interface or the other.
-    fn families(new_ui: bool, view: DbView) -> Vec<(String, FontId)> {
+    /// The font families of all the text drawn for a page with every kind of text and a base.
+    fn families(view: DbView) -> Vec<(String, FontId)> {
         let mut page = Page::new("Essai", None);
         page.blocks = [
             (BlockKind::Heading1, "Un titre"),
@@ -174,7 +158,6 @@ mod tests {
                         *ready = true;
                         return;
                     }
-                    chrome::set_rail_shown(ui.ctx(), new_ui);
                     let mut actions = vec![];
                     database_view(ui, "p", None, &mut db, &mut new_col, false, &mut actions);
                     let (no_titles, no_trash) = (HashMap::new(), HashSet::new());
@@ -186,8 +169,6 @@ mod tests {
                         None,
                         &mut new_col,
                         &mut actions,
-                        None,
-                        &[],
                         &[],
                     );
                     ui.label("Après");
@@ -227,9 +208,9 @@ mod tests {
     }
 
     #[test]
-    fn the_new_interface_draws_pages_and_bases_in_its_own_faces() {
+    fn pages_and_bases_are_drawn_in_our_faces() {
         for view in [DbView::Table, DbView::Board, DbView::List] {
-            let drawn = families(true, view);
+            let drawn = families(view);
             let font = |text: &str| {
                 let found = drawn.iter().find(|(t, _)| t == text);
                 found
@@ -251,25 +232,10 @@ mod tests {
     }
 
     #[test]
-    fn the_old_interface_keeps_the_system_font_and_its_sizes() {
-        for view in [DbView::Table, DbView::Board, DbView::List] {
-            let drawn = families(false, view);
-            for (text, f) in &drawn {
-                assert!(is_system(f), "« {text} » is in {f:?}");
-            }
-            let has = |text: &str, font: FontId| drawn.contains(&(text.to_string(), font));
-            assert!(has("Un titre", semibold(30.0)));
-            assert!(has("Du texte, du ", FontId::proportional(16.0)));
-            assert!(has("let x = 1;", FontId::monospace(14.0)));
-        }
-    }
-
-    #[test]
     fn a_title_is_a_screens_title_but_in_a_narrow_window() {
-        let new = Faces { new_ui: true };
-        assert_eq!(new.title(40.0), typo::title(32.0));
-        assert_eq!(new.title(PROJECT_TITLE), typo::title(32.0));
-        assert_eq!(new.title(22.0), typo::title(22.0));
-        assert_eq!(Faces { new_ui: false }.title(40.0), bold(40.0));
+        let faces = Faces::OURS;
+        assert_eq!(faces.title(40.0), typo::title(32.0));
+        assert_eq!(faces.title(PROJECT_TITLE), typo::title(32.0));
+        assert_eq!(faces.title(22.0), typo::title(22.0));
     }
 }

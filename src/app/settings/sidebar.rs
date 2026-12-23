@@ -1,5 +1,4 @@
-//! Settings › Toi › Volet de gauche: whether the sidebar shows, its reminder card and its
-//! width.
+//! Settings › Toi › Volet de gauche: whether the navigation column shows.
 
 use super::*;
 
@@ -21,38 +20,6 @@ impl NotesApp {
             |ui| {
                 if switch(ui, &mut shown, l).changed() {
                     self.ws.settings.sidebar_hidden = !shown;
-                }
-            },
-        );
-        let mut card = !self.ws.settings.hide_connect_card;
-        row(
-            ui,
-            crate::tr!(
-                "Carte « Brancher la collaboration »",
-                "« Set up collaboration » card"
-            ),
-            crate::tr!(
-                "Rappel en bas de la barre latérale tant qu'aucun branchement n'est choisi.",
-                "Reminder at the bottom of the sidebar while no collaboration is chosen."
-            ),
-            t,
-            |ui| {
-                if switch(ui, &mut card, l).changed() {
-                    self.ws.settings.hide_connect_card = !card;
-                }
-            },
-        );
-        row(
-            ui,
-            crate::tr!("Largeur", "Width"),
-            crate::tr!(
-                "Glissez le bord de la barre latérale pour l'élargir.",
-                "Drag the sidebar's edge to widen it."
-            ),
-            t,
-            |ui| {
-                if button(ui, crate::tr!("Rétablir", "Reset"), t, l).clicked() {
-                    self.ws.settings.sidebar_width = 0.0;
                 }
             },
         );

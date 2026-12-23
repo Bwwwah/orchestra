@@ -1,7 +1,6 @@
-//! The versions kept for a page on this computer (history.rs), newest first. The new
-//! interface lists them in the « Historique » tab of the page's right panel
-//! (`comments_ui::panel`) and shows the chosen one in place of the page. The old interface,
-//! and a window too narrow for the panel, list them in a window.
+//! The versions kept for a page on this computer (history.rs), newest first: listed in the
+//! « Historique » tab of the page's right panel (`comments_ui::panel`), the chosen one shown
+//! in place of the page. A window too narrow for the panel lists them in a window.
 
 use super::comments_ui::panel::{self, Ask};
 use super::parts::kit;
@@ -34,7 +33,7 @@ impl Open {
             notes: vec![],
             stamp: None,
             shown: None,
-            in_panel: ws.settings.new_ui,
+            in_panel: true,
         };
         open.read(&crate::history::dir());
         open
@@ -394,7 +393,7 @@ impl NotesApp {
                                 ui.label(RichText::new(&old.icon).size(head.icon));
                             }
                             let title = old.display_title();
-                            let font = faces::Faces::of(ui.ctx()).title(head.title);
+                            let font = faces::Faces::OURS.title(head.title);
                             ui.label(RichText::new(title).font(font).color(t.text));
                         });
                         ui.add_space(10.0);
@@ -416,8 +415,6 @@ impl NotesApp {
                             None,
                             &mut new_col,
                             &mut vec![],
-                            None,
-                            &[],
                             // Live blocks show today's project: not part of a version.
                             &LiveKind::ALL,
                         );

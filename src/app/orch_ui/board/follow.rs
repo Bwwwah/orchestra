@@ -534,11 +534,9 @@ impl NotesApp {
             .tell(text)
     }
 
-    /// Whether « Sessions IA » follows one session now: the new interface, and a session
-    /// watched that still runs.
+    /// Whether « Sessions IA » follows one session now: one is watched, and still runs.
     pub(in crate::app) fn follows_session(&self) -> bool {
-        self.ws.settings.new_ui
-            && self.view == View::Orchestra
+        self.view == View::Orchestra
             && self
                 .orch
                 .watching

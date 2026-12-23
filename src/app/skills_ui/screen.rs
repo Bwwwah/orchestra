@@ -720,7 +720,7 @@ fn screen(
 }
 
 impl NotesApp {
-    /// Shows the screen Skills in place of Settings › Skills (`settings_window`), with what was
+    /// Shows the screen Skills in place of Settings › Skills (`settings_upkeep`), with what was
     /// asked there: the sets of a project template, or a danger to confirm.
     pub(in crate::app) fn skills_screen_asked(&mut self) {
         self.view = View::Skills;
@@ -932,7 +932,7 @@ impl NotesApp {
     /// opens it again, on the skills to check.
     fn skill_added_said(&mut self) {
         let s = &mut self.skill_add;
-        if s.adding || s.busy || !s.windowed(true) {
+        if s.adding || s.busy || !s.windowed() {
             return;
         }
         if s.pending.is_some() {

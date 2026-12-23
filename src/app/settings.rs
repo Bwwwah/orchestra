@@ -1,11 +1,9 @@
 //! Settings: a search box and grouped sections on the left; a big title, a subtitle and rows
 //! of "setting / description / control" on the right.
 //!
-//! In the new interface (`Settings::new_ui`) they are a screen of the second level, in place of
-//! the one behind (`settings_screen`), in the mockup's colours and typefaces (`screen_look`,
-//! `style::skin`). In the old one they are a large window over the dimmed app
-//! (`settings_window`), like the reference picture. Colours sampled on the reference (dark): window #191919, left column #202020, open item
-//! #2C2C2C, 1 px border #383836, drop-down list border #30302E, switch off #4E4F4F, 44 % backdrop.
+//! They are a screen of the second level, in place of the one behind (`settings_screen`), in the
+//! mockup's colours and typefaces (`screen_look`, `style::skin`). The windows over the app use
+//! the same widgets, either so or in the theme's own colours (`look`).
 //!
 //! The tabs are grouped in Toi, IA, Équipe and Application (`groups`); each tab's page is in
 //! its own file under `settings/`, and the widgets they share are here.
@@ -113,10 +111,6 @@ impl SettingsTab {
                 (tr!("Langue · Language", "Language · Langue"), "français anglais english"),
                 (tr!("Zoom", "Zoom"), "taille agrandir police texte"),
                 (
-                    tr!("Nouvelle interface", "New interface"),
-                    "refonte navigation design new ui",
-                ),
-                (
                     tr!("Rouvrir les onglets de la dernière fois", "Reopen last time's tabs"),
                     "démarrage lancement",
                 ),
@@ -155,11 +149,6 @@ impl SettingsTab {
             ],
             SettingsTab::Sidebar => vec![
                 (tr!("Afficher la barre latérale", "Show the sidebar"), "masquer cacher"),
-                (
-                    tr!("Carte « Brancher la collaboration »", "« Set up collaboration » card"),
-                    "rappel",
-                ),
-                (tr!("Largeur", "Width"), "taille élargir"),
             ],
             SettingsTab::ImportExport => vec![
                 (tr!("Toutes les pages en Markdown", "All pages as Markdown"), "exporter sauvegarde md"),
@@ -318,7 +307,7 @@ fn reveal_if_asked(ui: &egui::Ui, title: &str, rect: egui::Rect) {
     if asked.as_deref() != Some(title) {
         return;
     }
-    // Forgotten at the end of the frame (`settings_window`).
+    // Forgotten at the end of the frame (`settings_inside`).
     ui.scroll_to_rect(rect, Some(egui::Align::TOP));
     // A soft blue tint over what was found, fading after a moment.
     let until = ui.ctx().input(|i| i.time) + 1.6;
@@ -346,7 +335,7 @@ fn found_mark(ui: &egui::Ui, title: &str, rect: egui::Rect) {
     ui.ctx().request_repaint();
 }
 
-/// Colours of the settings window for the current theme.
+/// The colours of the settings' widgets, on their screen and in the windows over the app.
 pub(super) struct Look {
     pub(super) window: Color32,
     nav: Color32,
@@ -355,12 +344,12 @@ pub(super) struct Look {
     control_border: Color32,
     field: Color32,
     switch_off: Color32,
-    /// The new interface's settings: its typefaces, its accent, its button.
-    new_ui: bool,
+    /// Drawn where `style::skin` was put on: our typefaces, accent and button.
+    skinned: bool,
 }
 
-/// The look of the settings as a screen of the new interface, dark whatever the theme. What
-/// is drawn with it is in a `ui` that `style::skin` was put on.
+/// The look of the settings' screen, dark whatever the theme. What is drawn with it is in a
+/// `ui` that `style::skin` was put on.
 pub(super) fn screen_look() -> (Tone, Look) {
     let t = Tone {
         text: palette::TEXT,
@@ -381,15 +370,16 @@ pub(super) fn screen_look() -> (Tone, Look) {
         control_border: palette::BUTTON_BORDER,
         field: palette::CARD,
         switch_off: palette::BUTTON_BORDER,
-        new_ui: true,
+        skinned: true,
     };
     (t, l)
 }
 
+/// The look of a window over the app in the theme's own colours, without `style::skin`.
 pub(super) fn look(dark: bool) -> Look {
     if dark {
         Look {
-            new_ui: false,
+            skinned: false,
             window: Color32::from_rgb(25, 25, 25),
             nav: Color32::from_rgb(32, 32, 32),
             nav_selected: Color32::from_rgb(44, 44, 44),
@@ -401,7 +391,7 @@ pub(super) fn look(dark: bool) -> Look {
     } else {
         // Light values estimated from the design tokens.
         Look {
-            new_ui: false,
+            skinned: false,
             window: Color32::WHITE,
             nav: Color32::from_rgb(249, 248, 247),
             nav_selected: Color32::from_rgb(239, 238, 236),
@@ -709,7 +699,7 @@ pub(super) fn dropdown(
         info
     });
     let p = ui.painter();
-    if l.new_ui {
+    if l.skinned {
         let lit = resp.hovered();
         let fill = if lit { palette::RAISED } else { palette::BUTTON };
         p.rect_filled(rect, round, fill);
@@ -738,14 +728,14 @@ pub(super) fn dropdown(
     );
     let mut picked = None;
     let mut menu = egui::Popup::menu(&resp).id(egui::Id::unique(("settings-dd", id)));
-    if l.new_ui {
+    if l.skinned {
         // A menu takes the theme's own frame, light in the light theme.
         let frame = egui::Frame::menu(ui.style()).fill(palette::CARD);
         menu = menu.frame(frame.stroke(egui::Stroke::new(1.0, l.control_border)));
     }
     menu.show(|ui| {
             let least = rect.width().max(200.0);
-            if l.new_ui {
+            if l.skinned {
                 super::style::skin(ui);
                 // As wide as its longest choice, with its tick: a menu else takes 600 points.
                 let font = Faces::in_ui(ui).text(MENU_TEXT);
@@ -825,7 +815,7 @@ pub(super) fn menu_item(
 impl Look {
     /// The height of a button or a menu, and its corners.
     fn control(&self) -> (f32, f32) {
-        if self.new_ui {
+        if self.skinned {
             (kit::BUTTON_H, 8.0)
         } else {
             (30.0, 6.0)
@@ -834,7 +824,7 @@ impl Look {
 
     /// A switch that is on.
     fn switch_on(&self) -> Color32 {
-        if self.new_ui {
+        if self.skinned {
             palette::ACCENT
         } else {
             super::style::BLUE
@@ -883,13 +873,13 @@ pub(super) fn field<'a>(
     t: &Tone,
     l: &Look,
 ) -> egui::TextEdit<'a> {
-    let font = if l.new_ui {
+    let font = if l.skinned {
         typo::text(typo::TEXT)
     } else {
         FontId::proportional(14.0)
     };
     // As high as the button beside it.
-    let (round, pad) = if l.new_ui { (8.0, 9) } else { (6.0, 6) };
+    let (round, pad) = if l.skinned { (8.0, 9) } else { (6.0, 6) };
     egui::TextEdit::singleline(text)
         // The hint has the typed text's size: otherwise the text moves down on the first letter.
         .hint_text(
@@ -910,7 +900,7 @@ pub(super) fn field<'a>(
 }
 
 /// The main action of a settings page, or beside it another one that isn't in a row
-/// (`main` false): the kit's button in the new interface.
+/// (`main` false): the kit's button where `style::skin` was put on.
 pub(super) fn action_button(ui: &mut egui::Ui, text: &str, main: bool) -> egui::Response {
     if super::style::skinned(ui) {
         kit::button(ui, text, main)
@@ -921,9 +911,9 @@ pub(super) fn action_button(ui: &mut egui::Ui, text: &str, main: bool) -> egui::
     }
 }
 
-/// Flat button with a border; the new interface's is the kit's.
+/// Flat button with a border; the kit's where `style::skin` was put on.
 pub(super) fn button(ui: &mut egui::Ui, text: &str, t: &Tone, l: &Look) -> egui::Response {
-    if l.new_ui {
+    if l.skinned {
         return kit::button(ui, text, false);
     }
     let g = ui
@@ -1301,7 +1291,9 @@ impl NotesApp {
         self.settings_tab = Some(tab);
     }
 
-    pub(super) fn settings_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    /// Each frame, whether the settings show or not: forgets what only holds on their open
+    /// page, and sends the skills' tab to its screen.
+    pub(super) fn settings_upkeep(&mut self, ctx: &egui::Context) {
         // Leaving a danger zone's page disarms what waited for a confirmation.
         if !matches!(
             self.settings_tab,
@@ -1312,77 +1304,24 @@ impl NotesApp {
         if self.settings_tab != Some(SettingsTab::General) {
             self.saved_copies = None;
         }
-        let Some(tab) = self.settings_tab else { return };
-        // The new interface's skills have their own screen: every way to this tab leads there.
-        if tab == SettingsTab::Skills && self.ws.settings.new_ui {
+        // The skills have their own screen: every way to this tab leads there.
+        if self.settings_tab == Some(SettingsTab::Skills) {
             self.settings_tab = None;
             self.skills_screen_asked();
             ctx.request_repaint();
-            return;
-        }
-        // Its other tabs are a screen (`settings_screen`).
-        if self.ws.settings.new_ui {
-            return;
-        }
-        let dark = ctx.global_style().visuals.dark_mode;
-        let t = tone(dark);
-        let l = look(dark);
-        let screen = ctx.content_rect();
-        // Measured on the reference: 66 px side margins, about 724 px high on an 857 px window.
-        // Smaller windows (half a screen) keep small margins and never overflow.
-        let mx = if screen.width() >= 1000.0 {
-            66.0
-        } else if screen.width() >= 600.0 {
-            24.0
-        } else {
-            8.0
-        };
-        let my = if screen.height() >= 800.0 { 66.0 } else { 16.0 };
-        let size = egui::vec2(
-            (screen.width() - 2.0 * mx).clamp(240.0, 1190.0),
-            (screen.height() - 2.0 * my).clamp(240.0, 725.0),
-        );
-        let mut close = false;
-        let area = egui::Modal::default_area(egui::Id::unique("settings-modal"))
-            .default_size(size)
-            .anchor(
-                egui::Align2::CENTER_CENTER,
-                egui::vec2(0.0, if my > 20.0 { 18.0 } else { 0.0 }),
-            );
-        let resp = egui::Modal::new(egui::Id::unique("settings-modal"))
-            .area(area)
-            .backdrop_color(Color32::from_black_alpha(112))
-            .frame(
-                egui::Frame::new()
-                    .fill(l.window)
-                    .stroke(egui::Stroke::new(1.0, l.border))
-                    .corner_radius(12.0),
-            )
-            .show(ctx, |ui| {
-                ui.set_min_size(size);
-                ui.set_max_size(size);
-                let full = ui.max_rect();
-                close = self.settings_inside(ui, full, tab, &t, &l, actions);
-            });
-        if resp.should_close() || close {
-            self.settings_tab = None;
         }
     }
 
-    /// Whether the settings are the screen shown, in place of the one behind them (new
-    /// interface). Not the skills' tab, which has its own screen (`settings_window`).
+    /// Whether the settings are the screen shown, in place of the one behind them. Not the
+    /// skills' tab, which has its own screen (`settings_upkeep`).
     pub(super) fn settings_shown(&self) -> bool {
-        self.ws.settings.new_ui
-            && self
-                .settings_tab
-                .is_some_and(|tab| tab != SettingsTab::Skills)
+        self.settings_tab
+            .is_some_and(|tab| tab != SettingsTab::Skills)
     }
 
     /// Leaves the settings' screen for the one asked, which may be the very one behind it.
     pub(super) fn leave_settings(&mut self) {
-        if self.ws.settings.new_ui {
-            self.settings_tab = None;
-        }
+        self.settings_tab = None;
     }
 
     /// Before the screen is drawn: the settings go once another one was chosen since they
@@ -1397,8 +1336,8 @@ impl NotesApp {
         }
     }
 
-    /// The settings of the new interface: a screen of the second level, closed by its cross,
-    /// by Escape, or by going elsewhere.
+    /// The settings: a screen of the second level, closed by its cross, by Escape, or by going
+    /// elsewhere.
     pub(super) fn settings_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let Some(tab) = self.settings_tab else { return };
         let ctx = ui.ctx().clone();
@@ -1423,8 +1362,8 @@ impl NotesApp {
         }
     }
 
-    /// The left column and the open tab's page, filling `full`: the same in the window and on
-    /// the screen, in the look `t`, `l`. True when the cross was clicked.
+    /// The left column and the open tab's page, filling `full`, in the look `t`, `l`. True
+    /// when the cross was clicked.
     fn settings_inside(
         &mut self,
         ui: &mut egui::Ui,
@@ -1437,14 +1376,6 @@ impl NotesApp {
         let size = full.size();
         let compact = size.x < 720.0;
         let faces = Faces::in_ui(ui);
-        // The window's corners; a screen has none.
-        let round = if l.new_ui { 0 } else { 12 };
-        // The new interface's column is wider, and its lines higher.
-        let (nav_share, nav_most, line_h) = if l.new_ui {
-            (0.28, NAV_W, 34.0)
-        } else {
-            (0.26, 240.0, 30.0)
-        };
         let mut close = false;
         ui.scope_builder(
             egui::UiBuilder::new().max_rect(full),
@@ -1464,23 +1395,10 @@ impl NotesApp {
                 } else if compact {
                     56.0
                 } else {
-                    (size.x * nav_share).clamp(200.0, nav_most)
+                    (size.x * 0.28).clamp(200.0, NAV_W)
                 };
                 let nav_rect = egui::Rect::from_min_size(full.min, egui::vec2(nav_w, size.y));
-                ui.painter().rect_filled(
-                    nav_rect,
-                    if searching {
-                        egui::CornerRadius::same(round)
-                    } else {
-                        egui::CornerRadius {
-                            nw: round,
-                            sw: round,
-                            ne: 0,
-                            se: 0,
-                        }
-                    },
-                    l.nav,
-                );
+                ui.painter().rect_filled(nav_rect, 0.0, l.nav);
                 let mut nav_inner = nav_rect.shrink2(egui::vec2(8.0, 10.0));
                 if searching {
                     // Clear of the close button, top right.
@@ -1596,7 +1514,7 @@ impl NotesApp {
                             for (x, entries) in shown {
                                 let w = ui.available_width();
                                 let (rect, r) = ui
-                                    .allocate_exact_size(egui::vec2(w, line_h), egui::Sense::click());
+                                    .allocate_exact_size(egui::vec2(w, 34.0), egui::Sense::click());
                                 r.widget_info(|| {
                                     let role = egui::Role::Button;
                                     egui::WidgetInfo::selected(role, true, x == tab, x.label())
@@ -1613,7 +1531,7 @@ impl NotesApp {
                                         egui::vec2(18.0, 18.0),
                                     ),
                                     x.icon(),
-                                    if x == tab && l.new_ui {
+                                    if x == tab {
                                         palette::ACCENT_LIGHT
                                     } else {
                                         t.secondary
@@ -1803,7 +1721,7 @@ impl NotesApp {
                             SettingsTab::About => self.tab_about(ui, t, l),
                             SettingsTab::Updates => self.tab_updates(ui, t, l),
                             SettingsTab::Ai => self.tab_ai(ui, t, l),
-                            SettingsTab::Craft => self.tab_craft(ui, t, l),
+                            SettingsTab::Craft => self.tab_craft(ui, t),
                             SettingsTab::Sessions => self.tab_sessions(ui, t, l),
                             SettingsTab::Assistants => self.tab_assistants(ui, t, l),
                             SettingsTab::Skills => self.skills_settings(ui, t, l),
@@ -1955,9 +1873,9 @@ mod look_tests {
     use super::*;
     use egui_kittest::Harness;
 
-    /// What a page with every shared widget draws, in one interface or the other: the font
-    /// families of its texts, and its colours.
-    fn drawn(new_ui: bool) -> (Vec<(String, FontId)>, Vec<Color32>) {
+    /// What a page with every shared widget draws, on the settings' screen (`skinned`) or in a
+    /// window in the theme's colours: the font families of its texts, and its colours.
+    fn drawn(skinned: bool) -> (Vec<(String, FontId)>, Vec<Color32>) {
         let mut h = Harness::builder()
             .with_size([900.0, 700.0])
             // The bare field has no name to tell: not what is looked at here.
@@ -1966,12 +1884,12 @@ mod look_tests {
                 move |ui, ready: &mut bool| {
                     if !*ready {
                         setup_fonts(ui.ctx());
-                        // The new interface is dark in the light theme too.
+                        // The screen is dark in the light theme too.
                         ui.ctx().set_theme(egui::Theme::Light);
                         *ready = true;
                         return;
                     }
-                    let (t, l) = if new_ui {
+                    let (t, l) = if skinned {
                         super::super::style::skin(ui);
                         screen_look()
                     } else {
@@ -2025,7 +1943,7 @@ mod look_tests {
     }
 
     #[test]
-    fn the_new_interface_has_its_own_faces_and_accent() {
+    fn the_screen_is_in_our_faces_and_accent() {
         let (texts, colours) = drawn(true);
         assert!(texts.len() >= 12, "{texts:?}");
         for (text, f) in &texts {
@@ -2036,15 +1954,15 @@ mod look_tests {
         assert_eq!(font("Section"), typo::title(typo::CARD_TITLE));
         assert!(colours.contains(&palette::ACCENT));
         assert!(!colours.contains(&super::super::style::BLUE));
-        // Nothing of the old window's greys.
-        let old = look(true);
-        for c in [old.window, old.nav, old.field, old.switch_off] {
+        // Nothing of the theme's greys.
+        let plain = look(true);
+        for c in [plain.window, plain.nav, plain.field, plain.switch_off] {
             assert!(!colours.contains(&c), "{c:?}");
         }
     }
 
     #[test]
-    fn the_old_interface_keeps_its_own() {
+    fn a_window_without_the_skin_keeps_the_system_faces() {
         let (texts, colours) = drawn(false);
         for (text, f) in &texts {
             assert!(is_system(f), "« {text} » is in {f:?}");

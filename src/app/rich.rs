@@ -158,7 +158,7 @@ fn list_line(
             r.left_center() + egui::vec2(2.0, 0.0),
             egui::Align2::LEFT_CENTER,
             marker,
-            Faces::of(ui.ctx()).text(size),
+            Faces::OURS.text(size),
             marker_color,
         );
         wrapped(ui, job);
@@ -178,7 +178,7 @@ fn code_head(ui: &mut egui::Ui, lang: &str, code: &str, i: usize, t: &Tone) {
         .data(|d| d.get_temp::<f64>(key))
         .is_some_and(|at| now - at < COPIED_FOR);
     ui.horizontal(|ui| {
-        Faces::of(ui.ctx()).apply(ui);
+        Faces::OURS.apply(ui);
         ui.label(RichText::new(lang).size(11.5).color(t.tertiary));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let label = if copied {
@@ -202,7 +202,7 @@ fn code_head(ui: &mut egui::Ui, lang: &str, code: &str, i: usize, t: &Tone) {
 /// Draw AI Markdown at `size` px (body text).
 pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
     ui.spacing_mut().item_spacing.y = 3.0;
-    let faces = Faces::of(ui.ctx());
+    let faces = Faces::OURS;
     // Parsing on every frame is wasted work: keep the last results, keyed by the text.
     let key = egui::Id::unique(("md-cache", md));
     let blocks: std::sync::Arc<Vec<RBlock>> = match ui
@@ -379,8 +379,8 @@ mod tests {
     use super::*;
 
     /// The font families of all the text drawn for a Markdown text of every kind, a field and
-    /// a message of the person's, in one interface or the other.
-    fn families(new_ui: bool) -> Vec<(String, egui::FontFamily)> {
+    /// a message of the person's.
+    fn families() -> Vec<(String, egui::FontFamily)> {
         use egui_kittest::Harness;
         fn read(shape: &egui::Shape, out: &mut Vec<(String, egui::FontFamily)>) {
             match shape {
@@ -408,7 +408,6 @@ mod tests {
                     *ready = true;
                     return;
                 }
-                chrome::set_rail_shown(ui.ctx(), new_ui);
                 markdown(ui, md, 14.0, &t);
                 side::user_bubble(ui, "Mon message", &t);
                 side::composer(ui, typed, "Écrire…", true);
@@ -424,17 +423,17 @@ mod tests {
     }
 
     #[test]
-    fn messages_and_fields_are_in_the_faces_of_the_interface_shown() {
+    fn messages_and_fields_are_in_our_faces() {
         use style::typo;
         let system = [
             FontId::proportional(1.0).family,
             FontId::monospace(1.0).family,
             semibold(1.0).family,
         ];
-        let new = families(true);
+        let drawn = families();
         let font = |text: &str| {
-            let found = new.iter().find(|(t, _)| t == text);
-            found.unwrap_or_else(|| panic!("{text} in {new:?}")).1.clone()
+            let found = drawn.iter().find(|(t, _)| t == text);
+            found.unwrap_or_else(|| panic!("{text} in {drawn:?}")).1.clone()
         };
         assert_eq!(font("Texte "), typo::text(1.0).family);
         assert_eq!(font("gras"), typo::semibold(1.0).family);
@@ -442,11 +441,8 @@ mod tests {
         assert_eq!(font("cargo test"), typo::code(1.0).family);
         assert_eq!(font("Mon message"), typo::text(1.0).family);
         assert_eq!(font("Écrire…"), typo::text(1.0).family);
-        for (text, f) in new.iter().filter(|(t, _)| t != "Envoyer") {
+        for (text, f) in drawn.iter().filter(|(t, _)| t != "Envoyer") {
             assert!(!system.contains(f), "« {text} » is in {f:?}");
-        }
-        for (text, f) in families(false) {
-            assert!(system.contains(&f), "« {text} » is in {f:?}");
         }
     }
 
