@@ -1062,7 +1062,7 @@ fn question_answer(ui: &mut egui::Ui, m: &InboxMsg, debated: bool, t: &Tone) -> 
             .desired_rows(3)
             .desired_width(f32::INFINITY)
             .font(typo::text(typo::TEXT))
-            .hint_text(hint),
+            .hint_text(crate::app::faces::hint(ui, hint)),
     );
     let send_key =
         te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);

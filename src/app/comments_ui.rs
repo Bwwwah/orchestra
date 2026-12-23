@@ -263,8 +263,8 @@ fn field(ui: &mut egui::Ui, key: &str, hint: &str, take_focus: bool) -> Option<S
     let r = ui.add(
         egui::TextEdit::multiline(&mut draft)
             .id(id)
-            .hint_text(hint)
-            .font(FontId::proportional(13.0))
+            .hint_text(faces::hint(ui, hint))
+            .font(faces::Faces::of(ui.ctx()).text(13.0))
             .desired_rows(1)
             .desired_width(f32::INFINITY)
             .return_key(egui::KeyboardShortcut::new(

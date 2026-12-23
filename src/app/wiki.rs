@@ -376,7 +376,7 @@ pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option
     ui.add_space(14.0);
     ui.add(
         egui::TextEdit::singleline(filter)
-            .hint_text(crate::tr!("Chercher une page", "Find a page"))
+            .hint_text(faces::hint(ui, crate::tr!("Chercher une page", "Find a page")))
             .font(typo::text(13.0))
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(10, 7)),

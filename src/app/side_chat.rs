@@ -493,7 +493,8 @@ impl NotesApp {
             let r = ui.add(
                 egui::TextEdit::multiline(&mut talk.draft)
                     .id_salt(("talk-draft", pid))
-                    .hint_text(hint)
+                    .hint_text(faces::hint(ui, hint))
+                    .font(faces::field(ui))
                     .char_limit(MESSAGE_MAX)
                     .return_key(egui::KeyboardShortcut::new(
                         egui::Modifiers::SHIFT,
@@ -542,7 +543,8 @@ fn bubble(ui: &mut egui::Ui, m: &Message, t: &Tone) {
             .inner_margin(egui::Margin::symmetric(10, 7))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(RichText::new(&m.text).size(13.5).color(t.text)).wrap());
+                let font = faces::Faces::of(ui.ctx()).text(13.5);
+                ui.add(egui::Label::new(RichText::new(&m.text).font(font).color(t.text)).wrap());
             });
         return;
     }

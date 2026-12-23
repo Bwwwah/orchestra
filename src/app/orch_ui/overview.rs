@@ -1371,10 +1371,10 @@ impl NotesApp {
                     ui.label(RichText::new(crate::tr!("Consigne (facultatif)", "Mission (optional)")).size(12.5).color(t.secondary));
                     ui.add(
                         egui::TextEdit::multiline(&mut d.mission)
-                            .hint_text(default_mission())
+                            .hint_text(faces::hint(ui, default_mission()))
                             .desired_rows(2)
                             .desired_width(f32::INFINITY)
-                            .font(FontId::proportional(13.0)),
+                            .font(faces::Faces::of(ui.ctx()).text(13.0)),
                     );
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;

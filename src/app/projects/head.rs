@@ -521,11 +521,11 @@ fn head_tail(
     if !pr.read_only && (editing || pr.folder.trim().is_empty()) {
         let r = ui.add(
             egui::TextEdit::singleline(&mut pr.folder)
-                .hint_text(crate::tr!(
+                .hint_text(faces::hint(ui, crate::tr!(
                     "Dossier du projet, ex. ~/Code/mon-projet",
                     "Project folder, e.g. ~/Code/my-project"
-                ))
-                .font(FontId::monospace(12.5))
+                )))
+                .font(faces::Faces::of(ui.ctx()).code(12.5))
                 .desired_width(f32::INFINITY),
         );
         if r.lost_focus() && !pr.folder.trim().is_empty() && editing {

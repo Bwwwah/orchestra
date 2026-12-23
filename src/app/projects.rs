@@ -749,7 +749,7 @@ fn quiet_link_in(
     lit: Color32,
     inset: f32,
 ) -> egui::Response {
-    let font = FontId::proportional(12.5);
+    let font = faces::Faces::of(ui.ctx()).text(12.5);
     let g = ui.painter().layout_no_wrap(text.to_string(), font, rest);
     let (rect, resp) =
         ui.allocate_exact_size(g.size() + egui::vec2(4.0, 8.0), egui::Sense::click());
@@ -4833,9 +4833,9 @@ fn new_step_edit_id(page_id: &str) -> egui::Id {
 }
 
 /// A frameless one-line field, as tall as its row, its text centred vertically.
-fn inline_edit(edit: egui::TextEdit<'_>) -> egui::TextEdit<'_> {
+fn inline_edit<'t>(ui: &egui::Ui, edit: egui::TextEdit<'t>) -> egui::TextEdit<'t> {
     edit.frame(egui::Frame::NONE)
-        .font(FontId::proportional(TEXT))
+        .font(faces::Faces::of(ui.ctx()).text(TEXT))
         .margin(egui::Margin::symmetric(4, 0))
         .min_size(egui::vec2(0.0, INLINE_H))
         .align(egui::Align2::LEFT_CENTER)

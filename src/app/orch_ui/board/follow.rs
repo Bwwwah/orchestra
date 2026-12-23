@@ -286,7 +286,8 @@ fn conversation(
         let field = ui.add_enabled(
             can,
             egui::TextEdit::singleline(draft)
-                .hint_text(hint)
+                .hint_text(faces::hint(ui, hint))
+                .font(faces::field(ui))
                 .desired_width(field_w)
                 .align(egui::Align2::LEFT_CENTER)
                 .min_size(egui::vec2(0.0, kit::BUTTON_H)),

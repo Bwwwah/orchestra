@@ -554,11 +554,11 @@ fn toolbar(
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut v.query)
                     .id(search_id(page_id))
-                    .hint_text(crate::tr!("Rechercher", "Search"))
+                    .hint_text(faces::hint(ui, crate::tr!("Rechercher", "Search")))
                     .desired_width(W)
                     .margin(egui::vec2(6.0, 4.0))
                     .vertical_align(egui::Align::Center)
-                    .font(FontId::proportional(13.0)),
+                    .font(faces::Faces::of(ui.ctx()).text(13.0)),
             );
             // Opened to type: the field takes the keys at once; Enter shows the list.
             if btn.clicked() {
@@ -697,17 +697,17 @@ pub(super) fn add_row(
         // (by Enter, or by an AI) or the arrival hint fading would give the field a new
         // id and take its focus away while typing.
         let edit = ui.add(
-            inline_edit(egui::TextEdit::singleline(new_step))
+            inline_edit(ui, egui::TextEdit::singleline(new_step))
                 .id(new_step_edit_id(page_id))
                 // In a kanban's column, only the start fits.
-                .hint_text(if ui.available_width() < 400.0 {
+                .hint_text(faces::hint(ui, if ui.available_width() < 400.0 {
                     crate::tr!("Thème : action, puis Entrée", "Theme: action, then Enter")
                 } else {
                     crate::tr!(
                         "Nouvelle tâche, puis Entrée (« Thème : action » pour la ranger)",
                         "New task, then Enter (« Theme: action » to file it)"
                     )
-                })
+                }))
                 .desired_width(f32::INFINITY),
         );
         if !edit.has_focus()
@@ -970,7 +970,7 @@ fn task_list(
                 t.text
             };
             let text = split_theme(&s.title).1;
-            let mut job = super::super::rich::inline_job(text, TEXT, color, picked, t);
+            let mut job = super::super::rich::inline_job(text, TEXT, color, picked, faces::Faces::of(ui.ctx()));
             if s.status == StepStatus::Done {
                 for sec in job.sections.iter_mut() {
                     sec.format.strikethrough = egui::Stroke::new(1.0, color);
@@ -1706,8 +1706,8 @@ fn edit_text(
     };
     let r = ui.add(
         edit.id(id.with("field"))
-            .hint_text(hint)
-            .font(FontId::proportional(size))
+            .hint_text(faces::hint(ui, hint))
+            .font(faces::Faces::of(ui.ctx()).text(size))
             .desired_width(f32::INFINITY),
     );
     let esc = ui.input(|i| i.key_pressed(Key::Escape));
@@ -1949,11 +1949,11 @@ fn veto_field(
         egui::TextEdit::multiline(&mut draft)
             .id(draft_id.with("field"))
             .desired_rows(2)
-            .hint_text(crate::tr!(
+            .hint_text(faces::hint(ui, crate::tr!(
                 "Le motif : ce qui ne va pas, ce qu'il faut corriger…",
                 "The reason: what is wrong, what to fix…"
-            ))
-            .font(FontId::proportional(12.5))
+            )))
+            .font(faces::Faces::of(ui.ctx()).text(12.5))
             .desired_width(f32::INFINITY),
     );
     ui.horizontal(|ui| {
@@ -1989,10 +1989,10 @@ fn due_field(ui: &mut egui::Ui, id: &str, due: &str, t: &Tone) -> Option<String>
         let r = ui.add(
             egui::TextEdit::singleline(&mut draft)
                 .id(key.with("field"))
-                .hint_text(crate::tr!("AAAA-MM-JJ", "YYYY-MM-DD"))
+                .hint_text(faces::hint(ui, crate::tr!("AAAA-MM-JJ", "YYYY-MM-DD")))
                 .desired_width(100.0)
                 .text_color_opt((!ok).then_some(RED))
-                .font(FontId::proportional(12.5)),
+                .font(faces::Faces::of(ui.ctx()).text(12.5)),
         );
         if r.lost_focus() {
             if ok && draft.trim() != due {

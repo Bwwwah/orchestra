@@ -643,10 +643,10 @@ pub(super) fn panel(
         ui.add_space(10.0);
         let edit = ui.add(
             egui::TextEdit::singleline(query)
-                .hint_text(crate::tr!(
+                .hint_text(faces::hint(ui, crate::tr!(
                     "Chercher une action, une étape, une page, un message…",
                     "Search an action, a step, a page, a message…"
-                ))
+                )))
                 .font(typo::text(17.0))
                 .text_color(palette::TEXT)
                 .frame(egui::Frame::NONE)

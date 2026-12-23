@@ -66,7 +66,8 @@ pub(super) fn user_bubble(ui: &mut egui::Ui, text: &str, t: &Tone) {
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(text).size(13.5).color(t.text)).wrap());
+            let font = faces::Faces::of(ui.ctx()).text(13.5);
+            ui.add(egui::Label::new(RichText::new(text).font(font).color(t.text)).wrap());
         });
 }
 
@@ -346,7 +347,8 @@ pub(super) fn composer_beside(
     ui.add_enabled_ui(enabled, |ui| {
         let r = ui.add(
             egui::TextEdit::multiline(draft)
-                .hint_text(hint)
+                .hint_text(faces::hint(ui, hint))
+                .font(faces::field(ui))
                 .desired_rows(2)
                 .desired_width(f32::INFINITY),
         );

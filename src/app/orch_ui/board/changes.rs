@@ -662,10 +662,10 @@ fn thread(ui: &mut egui::Ui, t: &Thread, ai: &str, drafts: &mut [Draft]) -> Opti
                 egui::TextEdit::multiline(&mut d.note.text)
                     .id(egui::Id::unique(("changes-draft", &d.note.id)))
                     .font(typo::text(13.5))
-                    .hint_text(crate::tr!(
+                    .hint_text(crate::app::faces::hint(ui, crate::tr!(
                         "Ce que l'IA doit changer ici…",
                         "What the AI should change here…"
-                    ))
+                    )))
                     .desired_rows(2)
                     .desired_width(f32::INFINITY),
             );

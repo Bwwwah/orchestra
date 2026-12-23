@@ -666,10 +666,10 @@ impl NotesApp {
                                         !none_plugged,
                                         egui::TextEdit::singleline(&mut b.draft)
                                             .id_salt("ai-bubble-field")
-                                            .hint_text(crate::tr!(
+                                            .hint_text(faces::hint(ui, crate::tr!(
                                                 "Pose ta question…",
                                                 "Ask your question…"
-                                            ))
+                                            )))
                                             .font(typo::text(13.5))
                                             .text_color(palette::TEXT)
                                             .frame(egui::Frame::NONE)

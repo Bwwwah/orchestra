@@ -525,7 +525,8 @@ fn card_text(ui: &mut egui::Ui, s: &Step, t: &Tone) -> bool {
     } else {
         t.text
     };
-    let mut job = super::super::super::rich::inline_job(title, TEXT, color, false, t);
+    let faces = faces::Faces::of(ui.ctx());
+    let mut job = super::super::super::rich::inline_job(title, TEXT, color, false, faces);
     job.wrap.max_width = if theme.is_some() {
         ui.available_width()
     } else {

@@ -174,7 +174,7 @@ impl NotesApp {
                                     let start = crate::project::normalize_folder(folder.trim());
                                     folder_picker::start(ui.ctx(), "new-project", crate::tr!("Dossier du projet", "Project folder"), start.is_dir().then_some(start).or_else(dirs::home_dir));
                                 }
-                                let fr = ui.add(egui::TextEdit::singleline(folder).hint_text(crate::tr!("~/Code/mon-projet", "~/Code/my-project")).font(FontId::monospace(13.0)).desired_width(f32::INFINITY));
+                                let fr = ui.add(egui::TextEdit::singleline(folder).hint_text(crate::tr!("~/Code/mon-projet", "~/Code/my-project")).font(faces::Faces::of(ui.ctx()).code(13.0)).desired_width(f32::INFINITY));
                                 if title.is_empty() && folder.is_empty() && !fr.has_focus() && !busy {
                                     fr.request_focus();
                                 }
@@ -182,7 +182,7 @@ impl NotesApp {
                             ui.end_row();
                             ui.label(crate::tr!("Nom", "Name"));
                             let auto = std::path::Path::new(folder.trim()).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                            ui.add(egui::TextEdit::singleline(title).hint_text(if auto.is_empty() { crate::tr!("Mon projet", "My project").to_string() } else { auto }).desired_width(f32::INFINITY));
+                            ui.add(egui::TextEdit::singleline(title).hint_text(if auto.is_empty() { crate::tr!("Mon projet", "My project").to_string() } else { auto }).font(faces::field(ui)).desired_width(f32::INFINITY));
                             ui.end_row();
                         });
                         ui.add_space(8.0);

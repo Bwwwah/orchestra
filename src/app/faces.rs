@@ -111,6 +111,18 @@ impl Faces {
     }
 }
 
+/// The font of a text field that asks for no size: the body's in `ui`, in the face of the
+/// interface shown.
+pub(super) fn field(ui: &egui::Ui) -> FontId {
+    let size = egui::TextStyle::Body.resolve(ui.style()).size;
+    Faces::of(ui.ctx()).text(size)
+}
+
+/// The hint of a text field: egui draws it in the body's font, whatever the field's own.
+pub(super) fn hint(ui: &egui::Ui, text: impl Into<String>) -> RichText {
+    RichText::new(text).font(field(ui))
+}
+
 /// Ends `Faces::apply`: what comes after in `ui` is in its own faces again.
 pub(super) fn restore(ui: &mut egui::Ui, before: Option<BTreeMap<egui::TextStyle, FontId>>) {
     if let Some(styles) = before {

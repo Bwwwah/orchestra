@@ -386,7 +386,7 @@ fn github_panel(ui: &mut egui::Ui, v: &mut Versions, c: &Card) {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.label(small(crate::tr!("Nom", "Name"), t.secondary));
-                        ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0).font(FontId::monospace(12.5)));
+                        ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0).font(faces::Faces::of(ui.ctx()).code(12.5)));
                         ui.radio_value(&mut private, true, small(crate::tr!("Privé", "Private"), t.text));
                         ui.radio_value(&mut private, false, small(crate::tr!("Public", "Public"), t.text));
                     });
@@ -1230,10 +1230,10 @@ fn commit_form(
     ui.add_enabled(
         idle,
         egui::TextEdit::multiline(&mut msg)
-            .hint_text(hint)
+            .hint_text(faces::hint(ui, hint))
             .desired_rows(3)
             .desired_width(f32::INFINITY)
-            .font(FontId::proportional(13.0)),
+            .font(faces::Faces::of(ui.ctx()).text(13.0)),
     );
     if let Some(line) = written_by(by, &msg, busy.is_some(), false) {
         ui.label(small(line, t.tertiary));
@@ -1306,7 +1306,7 @@ fn release_form(
         ui.add(
             egui::TextEdit::singleline(&mut version)
                 .desired_width(90.0)
-                .font(FontId::monospace(13.0)),
+                .font(faces::Faces::of(ui.ctx()).code(13.0)),
         );
         for (label, val) in [
             ("correctif", &patch),
@@ -1346,10 +1346,10 @@ fn release_form(
     ui.add_enabled(
         idle,
         egui::TextEdit::multiline(&mut notes)
-            .hint_text(hint)
+            .hint_text(faces::hint(ui, hint))
             .desired_rows(6)
             .desired_width(f32::INFINITY)
-            .font(FontId::proportional(13.0)),
+            .font(faces::Faces::of(ui.ctx()).text(13.0)),
     );
     if let Some(line) = written_by(by, &notes, busy.is_some(), true) {
         ui.label(small(line, t.tertiary));
@@ -1981,7 +1981,7 @@ fn branch_menu(
         let key = egui::Id::unique(("new-branch", page_id));
         let mut name: String = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(crate::tr!("nouvelle-branche", "new-branch")).desired_width(150.0).font(FontId::monospace(12.5)));
+            let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(crate::tr!("nouvelle-branche", "new-branch")).desired_width(150.0).font(faces::Faces::of(ui.ctx()).code(12.5)));
             let ok = crate::git::valid_branch(name.trim()) && !s.branches.iter().any(|b| b == name.trim());
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if (ui.add_enabled(ok && idle, egui::Button::new(RichText::new(crate::tr!("Créer", "Create")).size(13.0))).clicked() || (enter && ok)) && idle {
