@@ -500,14 +500,16 @@ pub(super) fn ball(ctx: &egui::Context, page: egui::Rect, b: &Ball) -> Option<eg
 }
 
 /// The building blocks of the new interface (`Settings::new_ui`): a card, a state's dot, a
-/// counter's badge, a member's chip, a tab bar, a segmented group, a setting's row and the
-/// teams' flow.
+/// counter's badge, a member's chip, a tab bar, a segmented group, a setting's row, the
+/// teams' flow and the menu (`kit::menu`).
 /// Colours and typefaces come from `style::palette` and `style::typo`, never from the old
 /// interface's constants.
 #[allow(dead_code)] // the redesign's screens use them as they land
 pub(super) mod kit {
     use crate::app::style::{palette, typo};
     use eframe::egui::{self, Color32, InnerResponse, Response, Sense, Ui};
+
+    pub mod menu;
 
     /// A card's corners, and the room between its border and what it holds.
     pub const CARD_ROUND: f32 = 14.0;
@@ -812,6 +814,17 @@ pub(super) mod kit {
         } else {
             (palette::BUTTON, palette::TEXT, palette::BUTTON_BORDER)
         };
+        filled_button(ui, text, fill, ink, stroke)
+    }
+
+    /// `button` in colours of its own: its fill, its words and its border.
+    fn filled_button(
+        ui: &mut Ui,
+        text: &str,
+        fill: Color32,
+        ink: Color32,
+        stroke: Color32,
+    ) -> Response {
         let words = egui::RichText::new(text)
             .font(typo::semibold(13.0))
             .color(ink);
@@ -1006,7 +1019,7 @@ pub(super) mod kit {
 
         /// A harness whose first frame only loads the app's fonts (the redesign's are named
         /// families, unknown to a bare egui).
-        fn harness<S: 'static>(
+        pub(super) fn harness<S: 'static>(
             state: S,
             draw: impl Fn(&mut Ui, &mut S) + 'static,
         ) -> Harness<'static, (bool, S)> {
