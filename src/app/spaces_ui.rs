@@ -511,6 +511,7 @@ impl NotesApp {
             .iter()
             .find(|p| !p.trashed && p.parent.is_none())
             .map(|p| p.id.clone());
+        self.leave_settings();
         self.view = if first.is_some() {
             View::Page
         } else {

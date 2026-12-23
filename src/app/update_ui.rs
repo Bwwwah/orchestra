@@ -337,7 +337,7 @@ impl NotesApp {
         if let Some(r) = &self.upd.last {
             let (text, color) = match r {
                 Ok(m) => (m.clone(), t.secondary),
-                Err(e) => (e.clone(), super::projects::ORANGE),
+                Err(e) => (e.clone(), super::style::hues(ui).orange),
             };
             ui.label(RichText::new(text).size(13.0).color(color));
         }
@@ -375,9 +375,10 @@ impl NotesApp {
                     ui.set_width(ui.available_width());
                     match &self.upd.latest {
                         Some(rel) => {
+                            let font = super::faces::Faces::in_ui(ui).strong(14.0);
                             ui.label(
                                 RichText::new(rel.tag.as_str())
-                                    .font(semibold(14.0))
+                                    .font(font)
                                     .color(t.text),
                             );
                             if rel.notes.trim().is_empty() {

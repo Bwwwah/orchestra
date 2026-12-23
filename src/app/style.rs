@@ -205,6 +205,71 @@ pub mod palette {
     }
 }
 
+/// Gives `ui` and what is drawn in it the new interface's colours and typefaces, dark
+/// whatever the theme: for a screen whose widgets serve both interfaces (the settings). They
+/// ask `skinned`, `hues` and `Faces::in_ui` which one they are in.
+pub(super) fn skin(ui: &mut egui::Ui) {
+    ui.set_style(ui.ctx().style_of(egui::Theme::Dark));
+    let v = ui.visuals_mut();
+    v.override_text_color = Some(palette::TEXT);
+    v.weak_text_color = Some(palette::TEXT_SECOND);
+    v.hyperlink_color = palette::ACCENT_LIGHT;
+    v.selection.bg_fill = palette::ACCENT.gamma_multiply(0.35);
+    v.panel_fill = palette::BG;
+    v.window_fill = palette::CARD;
+    v.window_stroke = egui::Stroke::new(1.0, palette::BORDER);
+    v.extreme_bg_color = palette::CARD;
+    v.faint_bg_color = palette::CARD;
+    v.text_cursor.stroke.color = palette::TEXT;
+    let w = &mut v.widgets;
+    w.noninteractive.bg_stroke.color = palette::BORDER;
+    w.noninteractive.fg_stroke.color = palette::TEXT;
+    for (state, fill) in [
+        (&mut w.inactive, palette::BUTTON),
+        (&mut w.hovered, palette::RAISED),
+        (&mut w.active, palette::RAISED),
+        (&mut w.open, palette::RAISED),
+    ] {
+        state.weak_bg_fill = fill;
+        state.bg_fill = fill;
+        state.bg_stroke = egui::Stroke::new(1.0, palette::BUTTON_BORDER);
+        state.fg_stroke.color = palette::TEXT;
+        state.corner_radius = egui::CornerRadius::same(8);
+    }
+    faces::Faces::in_ui(ui).apply(ui);
+}
+
+/// Whether `ui` was given the new interface's look by `skin`.
+pub(super) fn skinned(ui: &egui::Ui) -> bool {
+    ui.visuals().hyperlink_color == palette::ACCENT_LIGHT
+}
+
+/// The colours that carry a meaning, in the interface `ui` is drawn in.
+pub(super) struct Hues {
+    pub accent: Color32,
+    pub green: Color32,
+    pub orange: Color32,
+    pub red: Color32,
+}
+
+pub(super) fn hues(ui: &egui::Ui) -> Hues {
+    if skinned(ui) {
+        Hues {
+            accent: palette::ACCENT,
+            green: palette::DONE,
+            orange: palette::BLOCKED,
+            red: palette::SENT_BACK,
+        }
+    } else {
+        Hues {
+            accent: BLUE,
+            green: GREEN,
+            orange: ORANGE,
+            red: RED,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Primary,
@@ -258,11 +323,16 @@ pub fn button(ui: &mut egui::Ui, kind: Kind, text: &str) -> egui::Response {
 
 /// `button`, at least `min_width` wide: buttons of a column that line up whatever they say.
 pub fn button_min(ui: &mut egui::Ui, kind: Kind, text: &str, min_width: f32) -> egui::Response {
-    let t = tone(ui.visuals().dark_mode);
+    let t = if skinned(ui) {
+        super::settings::screen_look().0
+    } else {
+        tone(ui.visuals().dark_mode)
+    };
     let enabled = ui.is_enabled();
+    let faces = faces::Faces::in_ui(ui);
     let font = match kind {
-        Kind::Primary => semibold(13.5),
-        _ => FontId::proportional(13.5),
+        Kind::Primary => faces.strong(13.5),
+        _ => faces.text(13.5),
     };
     let g = ui.painter().layout_no_wrap(text.to_string(), font, t.text);
     let pad = if kind == Kind::Quiet { 10.0 } else { 14.0 };

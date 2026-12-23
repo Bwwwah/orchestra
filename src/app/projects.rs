@@ -803,10 +803,17 @@ pub(super) fn action_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
 /// then no longer wraps the link and lets it run past its column.
 pub(super) fn action_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     let arrow = !text.starts_with('+') && !text.ends_with('▾') && !text.ends_with('▴');
-    let font = FontId::proportional(12.5);
+    // The settings of the new interface have its accent and its typeface.
+    let (ink, lit, font) = if super::style::skinned(ui) {
+        use super::style::{palette, typo};
+        (palette::ACCENT_LIGHT, palette::TEXT, typo::medium(12.5))
+    } else {
+        let lit = Color32::from_rgb(120, 180, 255);
+        (BLUE, lit, FontId::proportional(12.5))
+    };
     let g = ui
         .painter()
-        .layout_no_wrap(text.to_string(), font.clone(), BLUE);
+        .layout_no_wrap(text.to_string(), font.clone(), ink);
     let extra = if arrow { 14.0 } else { 0.0 };
     let size = g.size() + egui::vec2(18.0 + extra, 8.0);
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
@@ -822,16 +829,16 @@ pub(super) fn action_link_enabled(ui: &mut egui::Ui, text: &str, enabled: bool) 
     );
     let r = rect.shrink(1.2 * down);
     let p = ui.painter();
-    p.rect_filled(r, 8.0, BLUE.gamma_multiply((0.10 + 0.14 * a) * fade));
+    p.rect_filled(r, 8.0, ink.gamma_multiply((0.10 + 0.14 * a) * fade));
     if a > 0.0 {
         p.rect_stroke(
             r,
             8.0,
-            egui::Stroke::new(1.0, BLUE.gamma_multiply(0.45 * a)),
+            egui::Stroke::new(1.0, ink.gamma_multiply(0.45 * a)),
             egui::StrokeKind::Inside,
         );
     }
-    let color = BLUE.lerp_to_gamma(Color32::from_rgb(120, 180, 255), a * 0.6);
+    let color = ink.lerp_to_gamma(lit, a * 0.6);
     let pos = egui::pos2(r.left() + 9.0, r.center().y - g.size().y / 2.0);
     p.galley(pos, g, color.gamma_multiply(fade));
     if arrow {

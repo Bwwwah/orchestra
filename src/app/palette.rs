@@ -911,7 +911,10 @@ impl NotesApp {
             Target::Command(Command::Go(e)) => self.go_to_entry(e, actions),
             Target::Command(Command::NewPage) => actions.push(Action::NewPage(None)),
             Target::Command(Command::Settings) => self.open_settings(SettingsTab::Preferences),
-            Target::Command(Command::Trash) => self.view = View::Trash,
+            Target::Command(Command::Trash) => {
+                self.leave_settings();
+                self.view = View::Trash;
+            }
             Target::Command(Command::Sidebar) => {
                 self.ws.settings.sidebar_hidden = !self.ws.settings.sidebar_hidden
             }
@@ -945,7 +948,10 @@ impl NotesApp {
                         _ if kind != "question" && !project.is_empty() => {
                             actions.push(Action::Open(project))
                         }
-                        _ => self.view = View::Inbox,
+                        _ => {
+                            self.leave_settings();
+                            self.view = View::Inbox;
+                        }
                     }
                 }
             }

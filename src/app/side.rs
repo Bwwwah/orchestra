@@ -404,7 +404,7 @@ impl NotesApp {
     /// The right-hand panel, when open. A page that belongs to no project has no discussion:
     /// open on it, the panel is out of sight there and back in the next project.
     pub(super) fn side_panel(&mut self, ui: &mut egui::Ui, page_fill: Color32) {
-        if !self.side_open || self.view != View::Page {
+        if !self.side_open || self.view != View::Page || self.settings_shown() {
             return;
         }
         let Some(cur) = self.current.clone() else {

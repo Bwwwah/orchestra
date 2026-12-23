@@ -18,6 +18,13 @@ impl Faces {
         }
     }
 
+    /// The faces of `ui` itself: the new interface's where `style::skin` was put on.
+    pub(super) fn in_ui(ui: &egui::Ui) -> Faces {
+        Faces {
+            new_ui: style::skinned(ui),
+        }
+    }
+
     /// A page's title. The new interface's is a screen's title, smaller when `old` is (a
     /// project in a narrow window).
     pub(super) fn title(self, old: f32) -> FontId {

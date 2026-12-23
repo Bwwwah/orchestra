@@ -743,7 +743,11 @@ pub(super) fn capitalized(s: &str) -> String {
 
 impl NotesApp {
     /// The entry of the screen shown: Projets on a project's page, Wiki on another page.
+    /// None on the settings, which have their own button.
     fn nav_current(&self) -> Option<Entry> {
+        if self.settings_shown() {
+            return None;
+        }
         match self.view {
             View::Home => Some(Entry::Dashboard),
             View::Projects => Some(Entry::Projects),
@@ -884,6 +888,7 @@ impl NotesApp {
 
     /// Shows the screen of entry `e` (the column's rows, the ⌘K palette's actions).
     pub(super) fn go_to_entry(&mut self, e: Entry, actions: &mut Vec<Action>) {
+        self.leave_settings();
         match e {
             Entry::Dashboard => {
                 self.view = View::Home;
@@ -949,6 +954,7 @@ impl NotesApp {
             }
             Some(NavPick::Team(i)) => {
                 if let Some(t) = state.teams.get(i) {
+                    self.leave_settings();
                     self.view = View::Home;
                     self.dashboard_team = Some(t.id.clone());
                 }

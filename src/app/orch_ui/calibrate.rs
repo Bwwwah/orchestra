@@ -132,7 +132,8 @@ impl NotesApp {
                     if button(ui, crate::tr!("Annuler", "Cancel"), t, l).clicked() {
                         go = Some(false);
                     }
-                    if super::style::primary(ui, crate::tr!("Lancer", "Start")).clicked() {
+                    let start = crate::tr!("Lancer", "Start");
+                    if super::settings::action_button(ui, start, true).clicked() {
                         go = Some(true);
                     }
                 },
@@ -180,10 +181,9 @@ impl NotesApp {
                 }
             }
         }
+        let orange = super::style::hues(ui).orange;
         for e in &self.orch.calib.errors {
-            ui.add(
-                egui::Label::new(RichText::new(e).size(12.5).color(super::projects::ORANGE)).wrap(),
-            );
+            ui.add(egui::Label::new(RichText::new(e).size(12.5).color(orange)).wrap());
         }
         calibration_table(ui, &self.ws.calibration, t);
     }

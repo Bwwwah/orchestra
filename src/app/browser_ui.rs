@@ -1171,7 +1171,7 @@ impl NotesApp {
 
     /// Once everything is drawn: where the web view goes this frame (None: no page to show).
     pub(super) fn browser_placement(&mut self, ctx: &egui::Context) -> Option<Placement> {
-        if self.view != View::Browser {
+        if self.view != View::Browser || self.settings_shown() {
             self.browser.spot = None;
             return None;
         }

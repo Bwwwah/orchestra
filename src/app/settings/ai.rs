@@ -55,7 +55,8 @@ impl NotesApp {
             },
         );
         let mut c = cmd.clone();
-        ui.add(field(&mut c, "", f32::INFINITY, t, l).font(FontId::monospace(13.0)));
+        let code = Faces::in_ui(ui).code(13.0);
+        ui.add(field(&mut c, "", f32::INFINITY, t, l).font(code.clone()));
         ui.add_space(8.0);
         row(
             ui,
@@ -75,7 +76,7 @@ impl NotesApp {
         let mut cfg = config.clone();
         ui.add(
             egui::TextEdit::multiline(&mut cfg)
-                .font(FontId::monospace(13.0))
+                .font(code)
                 .desired_width(f32::INFINITY)
                 .desired_rows(8)
                 .frame(

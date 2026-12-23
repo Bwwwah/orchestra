@@ -1236,7 +1236,10 @@ impl NotesApp {
                 };
                 // The open tab shows the view on screen (Accueil, Projets…) rather than the
                 // page it last held: the title always says what is shown.
-                let view_title = if i == self.active_tab {
+                let view_title = if i == self.active_tab && self.settings_shown() {
+                    // As the column's button names them.
+                    Some(crate::tr!("Réglages", "Settings"))
+                } else if i == self.active_tab {
                     view_label(self.view, self.ws.settings.new_ui)
                 } else {
                     None

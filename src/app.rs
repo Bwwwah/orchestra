@@ -173,6 +173,8 @@ pub struct NotesApp {
     applied_theme: Option<egui::ThemePreference>,
     shot: Option<crate::shot::Shot>,
     settings_tab: Option<SettingsTab>,
+    /// The screen the settings were opened over (new interface): they go when it changes.
+    settings_over: Option<View>,
     settings_search: String,
     /// Settings › AI › Skills: the skills found and when, read again every few seconds
     /// while the tab is shown (see skills.rs).
@@ -385,6 +387,7 @@ impl NotesApp {
             applied_theme: None,
             shot: crate::shot::Shot::from_env(),
             settings_tab: None,
+            settings_over: None,
             settings_search: String::new(),
             skills_seen: None,
             skills_all: Default::default(),
@@ -873,6 +876,7 @@ impl NotesApp {
 
     /// Show a page in the active tab, remembering where we came from.
     fn navigate(&mut self, id: String) {
+        self.leave_settings();
         self.view = View::Page;
         if self.current.as_deref() == Some(id.as_str()) {
             return;
@@ -903,6 +907,7 @@ impl NotesApp {
                     t.fwd.push(c);
                 }
                 self.current = Some(prev);
+                self.leave_settings();
                 self.view = View::Page;
                 return;
             }
@@ -926,6 +931,7 @@ impl NotesApp {
                     t.back.push(c);
                 }
                 self.current = Some(next);
+                self.leave_settings();
                 self.view = View::Page;
                 return;
             }
@@ -937,6 +943,7 @@ impl NotesApp {
         if self.tabs.is_empty() {
             return;
         }
+        self.leave_settings();
         let i = i.min(self.tabs.len() - 1);
         self.tabs[self.active_tab].page = self.current.clone();
         self.active_tab = i;
@@ -946,6 +953,7 @@ impl NotesApp {
 
     /// New tab (CmdOrCtrl+T). isNewTabSearchEnabled is on by default: it opens on search.
     fn new_tab(&mut self) {
+        self.leave_settings();
         self.tabs[self.active_tab].page = self.current.clone();
         self.tabs.insert(self.active_tab + 1, Tab::default());
         self.active_tab += 1;
@@ -957,6 +965,9 @@ impl NotesApp {
 
     /// Close a tab (CmdOrCtrl+W). The last tab stays, emptied of nothing: it keeps its page.
     fn close_tab(&mut self, i: usize) {
+        if i == self.active_tab {
+            self.leave_settings();
+        }
         if self.tabs.len() <= 1 {
             // The last tab stays, emptied: it shows the home page.
             if let Some(t) = self.tabs.first().cloned() {
@@ -984,6 +995,7 @@ impl NotesApp {
     /// Reopen the last closed tab (CmdOrCtrl+Shift+T).
     fn reopen_tab(&mut self) {
         if let Some(t) = self.closed_tabs.pop() {
+            self.leave_settings();
             self.tabs[self.active_tab].page = self.current.clone();
             self.tabs.insert(self.active_tab + 1, t);
             self.active_tab += 1;
@@ -1320,11 +1332,26 @@ impl NotesApp {
                 | Action::LaunchAll(_)
                 | Action::LaunchPlan(_)
                 | Action::LaunchStep(..) => {}
-                Action::ShowOrchestra => self.view = View::Orchestra,
-                Action::ShowProjects => self.view = View::Projects,
-                Action::ShowInbox => self.view = View::Inbox,
-                Action::WatchRun(run) => self.watch_run(run),
-                Action::Preview(id, session) => self.open_browser(id, session),
+                Action::ShowOrchestra => {
+                    self.leave_settings();
+                    self.view = View::Orchestra;
+                }
+                Action::ShowProjects => {
+                    self.leave_settings();
+                    self.view = View::Projects;
+                }
+                Action::ShowInbox => {
+                    self.leave_settings();
+                    self.view = View::Inbox;
+                }
+                Action::WatchRun(run) => {
+                    self.leave_settings();
+                    self.watch_run(run);
+                }
+                Action::Preview(id, session) => {
+                    self.leave_settings();
+                    self.open_browser(id, session);
+                }
                 Action::LaunchSettings(id) => self.launch_settings = Some(id),
                 Action::ReadSkills(id) => {
                     self.project_skills(&id);
@@ -2474,6 +2501,7 @@ impl eframe::App for NotesApp {
             .exact_size(original::TAB_BAR_HEIGHT)
             .frame(egui::Frame::new().fill(page_fill))
             .show(ui, |ui| self.tab_strip(ui));
+        self.settings_give_way(&ctx);
         self.side_w = 0.0;
         self.dock_h = 0.0;
         self.terminal_dock(ui, page_fill);
@@ -2488,6 +2516,8 @@ impl eframe::App for NotesApp {
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(page_fill))
             .show(ui, |ui| match self.view {
+                // The new interface's settings, in place of any other screen.
+                _ if self.settings_shown() => self.settings_screen(ui, &mut actions),
                 // The new interface's Wiki: its tree beside the page.
                 View::Page if self.wiki_shown() => self.wiki_screen(ui, &mut actions),
                 View::Page => self.page_view(ui, &mut actions),
