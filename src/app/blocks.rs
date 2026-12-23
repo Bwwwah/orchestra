@@ -1,5 +1,6 @@
 //! The block editor: draws the blocks of a page, one row each, and does what they ask.
 
+use super::faces::{self, Faces};
 use super::*;
 use egui::text_edit::TextEditOutput;
 
@@ -25,6 +26,8 @@ pub(super) fn blocks_view(
     aside: &[LiveKind],
 ) -> (Option<(String, Option<usize>)>, bool) {
     let dark = ui.visuals().dark_mode;
+    let faces = Faces::of(ui.ctx());
+    let own_styles = faces.apply(ui);
     let drag_key = egui::Id::unique(("block-drag", &page.id));
     let mut ed = Editor {
         page_id: page.id.clone(),
@@ -38,6 +41,7 @@ pub(super) fn blocks_view(
         live_drawn: vec![],
         dark,
         t: tone(dark),
+        faces,
         pointer: ui.input(|i| i.pointer.hover_pos()),
         remote_carets: remote_carets(ui, &page.id),
         jump_to: caret_to_show(ui, &page.id),
@@ -74,6 +78,7 @@ pub(super) fn blocks_view(
         let at = Place::of(&page.blocks, i, number);
         rows.push(ed.row(ui, &mut page.blocks[i], &at));
     }
+    faces::restore(ui, own_styles);
 
     let delete = block_selection(
         ui,
@@ -123,6 +128,7 @@ struct Editor<'a, 'l> {
     live_drawn: Vec<LiveKind>,
     dark: bool,
     t: Tone,
+    faces: Faces,
     pointer: Option<egui::Pos2>,
     /// A team space: where the others' carets are on this page (block, character, name).
     remote_carets: Vec<(String, usize, String)>,
@@ -202,7 +208,7 @@ impl Editor<'_, '_> {
         if above > 0.0 {
             ui.add_space(above);
         }
-        let line = block_line_height(b.kind);
+        let line = self.faces.line(b.kind);
         let middle_key = middle_key(&b.id);
         let middle: f32 = ui.data(|d| d.get_temp(middle_key)).unwrap_or(line / 2.0);
         ui.data_mut(|d| d.remove::<f32>(first_line_key()));
@@ -236,7 +242,7 @@ impl Editor<'_, '_> {
             d.insert_temp(middle_key, middle);
         });
         if b.kind == BlockKind::Toggle && b.checked {
-            toggle_content(ui, &mut b.extra, &self.t);
+            toggle_content(ui, &mut b.extra, self.faces, &self.t);
         }
         if let Some(menu) = &row.inner.slash {
             self.slash_popup(ui, b, at.i, menu);
@@ -329,7 +335,7 @@ impl Editor<'_, '_> {
                 return Drawn::default();
             }
             BlockKind::Table => {
-                table(ui, b, &self.t);
+                table(ui, b, self.faces, &self.t);
                 return Drawn::default();
             }
             BlockKind::Database => {
@@ -364,7 +370,7 @@ impl Editor<'_, '_> {
                     r.center(),
                     egui::Align2::CENTER_CENTER,
                     format!("{}.", at.number),
-                    FontId::proportional(16.0),
+                    self.faces.block(b.kind),
                     self.t.text,
                 );
             }
@@ -386,7 +392,7 @@ impl Editor<'_, '_> {
             .add(
                 egui::Label::new(
                     RichText::new(label)
-                        .size(16.0)
+                        .font(self.faces.block(b.kind))
                         .underline()
                         .color(self.t.text),
                 )
@@ -441,7 +447,7 @@ impl Editor<'_, '_> {
             }
         }
         let query_bg = ui.painter().add(egui::Shape::Noop);
-        let out = text_field(ui, b, edit_id, focused, self.dark, &self.t);
+        let out = text_field(ui, b, edit_id, focused, self.dark, self.faces, &self.t);
         note_first_line(ui, out.galley_pos.y + line / 2.0);
         if let Some(menu) = &mut slash {
             menu.anchor = egui::Rect::from_min_size(out.galley_pos, out.galley.size());
@@ -693,7 +699,7 @@ impl Editor<'_, '_> {
         let painter = ui.ctx().layer_painter(layer);
         let galley = painter.layout_no_wrap(
             label,
-            FontId::proportional(16.0),
+            self.faces.block(BlockKind::Paragraph),
             self.t.text.gamma_multiply(0.5),
         );
         let pos = p + egui::vec2(14.0, -10.0);
@@ -780,7 +786,7 @@ fn marker(ui: &mut egui::Ui, width: f32, height: f32) -> egui::Rect {
         .0
 }
 
-fn table(ui: &mut egui::Ui, b: &mut Block, t: &Tone) {
+fn table(ui: &mut egui::Ui, b: &mut Block, faces: Faces, t: &Tone) {
     if b.table.is_empty() {
         b.table = vec![vec![String::new(); 2]; 2];
     }
@@ -799,9 +805,9 @@ fn table(ui: &mut egui::Ui, b: &mut Block, t: &Tone) {
                 .show(ui, |ui| {
                     for (row_index, row) in b.table.iter_mut().enumerate() {
                         let font = if row_index == 0 {
-                            semibold(14.0)
+                            faces.strong(14.0)
                         } else {
-                            FontId::proportional(14.0)
+                            faces.text(14.0)
                         };
                         for cell in row {
                             let r = ui.add(
@@ -853,7 +859,7 @@ fn toggle_arrow(ui: &mut egui::Ui, open: &mut bool, line: f32, t: &Tone) {
 }
 
 /// What an open toggle list holds.
-fn toggle_content(ui: &mut egui::Ui, text: &mut String, t: &Tone) {
+fn toggle_content(ui: &mut egui::Ui, text: &mut String, faces: Faces, t: &Tone) {
     ui.horizontal(|ui| {
         ui.add_space(70.0);
         ui.add(
@@ -866,7 +872,7 @@ fn toggle_content(ui: &mut egui::Ui, text: &mut String, t: &Tone) {
                     .color(t.tertiary),
                 )
                 .frame(egui::Frame::NONE)
-                .font(FontId::proportional(16.0))
+                .font(faces.block(BlockKind::Paragraph))
                 .desired_rows(1)
                 .desired_width(f32::INFINITY),
         );
@@ -979,19 +985,20 @@ fn text_field(
     edit_id: egui::Id,
     focused: bool,
     dark: bool,
+    faces: Faces,
     t: &Tone,
 ) -> TextEditOutput {
     let kind = b.kind;
     let done = kind == BlockKind::Todo && b.checked;
     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-        let mut job = block_job(buf.as_str(), kind, done, focused, t);
+        let mut job = block_job(buf.as_str(), kind, done, focused, faces, t);
         job.wrap.max_width = wrap;
         ui.fonts_mut(|f| f.layout_job(job))
     };
     let highlight = b.highlight.map(|color| highlight_fill(color, dark));
     let mut te = egui::TextEdit::multiline(&mut b.text)
         .id(edit_id)
-        .font(block_font(kind))
+        .font(faces.block(kind))
         .text_color(if done { t.tertiary } else { t.text })
         .desired_rows(1)
         .desired_width(f32::INFINITY)

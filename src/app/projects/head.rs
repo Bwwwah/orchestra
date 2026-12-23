@@ -197,7 +197,7 @@ pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     } else {
         (tilde(&folder), tilde(&folder))
     };
-    let path_font = FontId::monospace(12.0);
+    let path_font = typo::code(typo::CAPTION);
     // Where the project lives, on one wrapping line, its path in at most `max` characters.
     // Gives back the width of what follows the path.
     let place = |ui: &mut egui::Ui, cx: &mut Cx, max: usize| {

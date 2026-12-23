@@ -1695,7 +1695,7 @@ impl NotesApp {
                                     egui::TextEdit::singleline(&mut page.title)
                                         .id(title_id)
                                         .interactive(!locked)
-                                        .font(bold(head.title))
+                                        .font(faces::Faces::of(ui.ctx()).title(head.title))
                                         .text_color(t.text)
                                         .hint_text(
                                             RichText::new(crate::tr!("Sans titre", "Untitled"))
@@ -2857,10 +2857,11 @@ fn block_job(
     kind: BlockKind,
     done: bool,
     editing: bool,
+    faces: faces::Faces,
     t: &Tone,
 ) -> egui::text::LayoutJob {
-    let font = block_font(kind);
-    let lh = block_line_height(kind);
+    let font = faces.block(kind);
+    let lh = faces.line(kind);
     let base_color = if done { t.tertiary } else { t.text };
     let fmt = |font: FontId, color: Color32| egui::TextFormat {
         font_id: font,
@@ -2888,7 +2889,7 @@ fn block_job(
         if editing {
             fmt(font.clone(), t.tertiary)
         } else {
-            fmt(FontId::proportional(1.0), Color32::TRANSPARENT)
+            fmt(faces.text(1.0), Color32::TRANSPARENT)
         }
     };
     let mut pos = 0;
@@ -2898,12 +2899,12 @@ fn block_job(
         let inner = &text[start + m..end - m];
         let mut f = fmt(font.clone(), base_color);
         match style {
-            Inline::Bold => f.font_id = semibold(font.size),
+            Inline::Bold => f.font_id = faces.bold_in(kind),
             Inline::Italic => f.italics = true,
             Inline::Strike => f.strikethrough = egui::Stroke::new(1.0, base_color),
             Inline::Code => {
                 // Inline code: red text on a light grey wash, 85 % size (estimated).
-                f.font_id = FontId::monospace(font.size * 0.85);
+                f.font_id = faces.code(font.size * 0.85);
                 f.color = Color32::from_rgb(235, 87, 87);
                 f.background = Color32::from_rgba_unmultiplied(135, 131, 120, 38);
             }
@@ -3377,6 +3378,7 @@ mod conductor;
 mod conversation;
 mod craft_ui;
 mod debate_ui;
+mod faces;
 mod first_run;
 mod host_ui;
 mod invite_ui;
@@ -3662,6 +3664,9 @@ struct HeaderSizes {
 /// Under this column width, gutter included, a project's title takes its small size.
 const PROJECT_TITLE_FROM: f32 = 420.0;
 
+/// The size of a project's title, in a window wide enough.
+const PROJECT_TITLE: f32 = 28.0;
+
 /// Notion's large header for a document; a compact one for a project page,
 /// whose cards should show without scrolling.
 fn header_sizes(project: bool) -> HeaderSizes {
@@ -3672,7 +3677,7 @@ fn header_sizes(project: bool) -> HeaderSizes {
             // Beside the title.
             icon: 26.0,
             below_icon: 8.0,
-            title: 28.0,
+            title: PROJECT_TITLE,
             below_title: 12.0,
         }
     } else {
@@ -4383,7 +4388,8 @@ mod tests {
         let spans = inline_spans(t);
         let styles: Vec<Inline> = spans.iter().map(|s| s.3).collect();
         assert!(styles == [Inline::Code, Inline::Bold, Inline::Italic, Inline::Strike]);
-        let job = block_job(t, BlockKind::Paragraph, false, false, &tone(false));
+        let faces = faces::Faces::of(&egui::Context::default());
+        let job = block_job(t, BlockKind::Paragraph, false, false, faces, &tone(false));
         assert_eq!(job.text, t);
     }
 

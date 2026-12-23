@@ -1,6 +1,7 @@
 //! Database views view tabs, a flat toolbar, a table with grey
 //! headers, thin grid lines, coloured tags and a "+ Nouveau" row.
 
+use super::faces::{self, Faces};
 use super::*;
 
 /// Tag colours for select options, cycling default/brown/orange/yellow/green/
@@ -41,7 +42,7 @@ pub(super) fn tag(ui: &mut egui::Ui, text: &str, index: usize) -> egui::Response
     let (bg, fg) = tag_colors(index, dark);
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_string(), FontId::proportional(14.0), fg);
+        .layout_no_wrap(text.to_string(), Faces::of(ui.ctx()).text(14.0), fg);
     let size = galley.size() + egui::vec2(12.0, 4.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     ui.painter().rect_filled(rect, 3.0, bg);
@@ -80,6 +81,7 @@ pub(super) fn database_view(
 ) {
     let t = tone(ui.visuals().dark_mode);
     let kit = chrome::new_ui(ui.ctx());
+    let own_styles = Faces::of(ui.ctx()).apply(ui);
     // The debates' screen is the new interface's.
     let ideas = ideas && kit;
     // View tabs on the left (the active one underlined; in the new interface, a segmented
@@ -218,6 +220,7 @@ pub(super) fn database_view(
         DbView::Board => board_view(ui, page_id, block_id, db, actions, kit, ideas),
         DbView::List => list_view(ui, page_id, block_id, db, ideas, actions),
     }
+    faces::restore(ui, own_styles);
 }
 
 fn cell_editor(ui: &mut egui::Ui, col: &Column, value: &mut String, width: f32) {
@@ -237,7 +240,7 @@ fn cell_editor(ui: &mut egui::Ui, col: &Column, value: &mut String, width: f32) 
                         r.left_center(),
                         egui::Align2::LEFT_CENTER,
                         crate::tr!("Choisir…", "Choose…"),
-                        FontId::proportional(14.0),
+                        Faces::of(ui.ctx()).text(14.0),
                         t.tertiary,
                     );
                 }
@@ -273,7 +276,7 @@ fn cell_editor(ui: &mut egui::Ui, col: &Column, value: &mut String, width: f32) 
             let mut te = egui::TextEdit::singleline(value)
                 .hint_text(RichText::new(hint).color(t.tertiary))
                 .frame(egui::Frame::NONE)
-                .font(FontId::proportional(14.0))
+                .font(Faces::of(ui.ctx()).text(14.0))
                 .text_color(if ok {
                     t.text
                 } else {
@@ -297,6 +300,7 @@ fn table_view(
     actions: &mut Vec<Action>,
 ) {
     let t = tone(ui.visuals().dark_mode);
+    let faces = Faces::of(ui.ctx());
     let mut remove_col: Option<usize> = None;
     let mut remove_row: Option<String> = None;
     let rows = db.visible_rows();
@@ -335,7 +339,7 @@ fn table_view(
                         rect.left_center() + egui::vec2(8.0, 0.0),
                         egui::Align2::LEFT_CENTER,
                         format!("{}  {}", kind_glyph(c.kind), c.name),
-                        FontId::proportional(14.0),
+                        faces.text(14.0),
                         t.secondary,
                     );
                     egui::Popup::menu(&resp).show(|ui| {
@@ -412,7 +416,7 @@ fn table_view(
                                             .color(t.tertiary),
                                     )
                                     .frame(egui::Frame::NONE)
-                                    .font(semibold(14.0))
+                                    .font(faces.strong(14.0))
                                     .text_color(t.text)
                                     .desired_width(edit_w),
                             );
@@ -438,7 +442,7 @@ fn table_view(
                                     b.center(),
                                     egui::Align2::CENTER_CENTER,
                                     name,
-                                    semibold(11.0),
+                                    faces.strong(11.0),
                                     t.secondary,
                                 );
                                 r.clicked()
@@ -498,7 +502,7 @@ fn table_view(
                 rect.left_center() + egui::vec2(8.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 crate::tr!("+  Nouveau", "+  New"),
-                FontId::proportional(14.0),
+                faces.text(14.0),
                 t.tertiary,
             );
             if resp.clicked() {
