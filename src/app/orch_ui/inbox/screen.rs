@@ -18,7 +18,7 @@ const PAD: f32 = 24.0;
 const GAP: f32 = 16.0;
 /// The list's width, within these bounds, as a share of the room.
 const LIST_MIN_W: f32 = 300.0;
-const LIST_MAX_W: f32 = 420.0;
+const LIST_MAX_W: f32 = 380.0;
 const LIST_SHARE: f32 = 0.4;
 /// Below this width, the list and the message go one at a time.
 const TWO_PANES_W: f32 = 720.0;
@@ -205,6 +205,11 @@ pub(in crate::app) fn key_facts(
     v
 }
 
+/// The list's width beside the message, in a room `room` wide.
+fn list_width(room: f32) -> f32 {
+    (room * LIST_SHARE).clamp(LIST_MIN_W, LIST_MAX_W)
+}
+
 fn selected_key() -> egui::Id {
     egui::Id::unique("inbox-selected")
 }
@@ -286,7 +291,7 @@ impl NotesApp {
         let alone =
             !wide && current.is_some() && ctx.data(|d| d.get_temp(narrow_key())).unwrap_or(false);
         let (list_rect, detail_rect) = if wide {
-            let lw = (body.width() * LIST_SHARE).clamp(LIST_MIN_W, LIST_MAX_W);
+            let lw = list_width(body.width());
             let split = body.left() + lw;
             (
                 Some(egui::Rect::from_min_max(
@@ -1436,6 +1441,14 @@ mod tests {
         let qs = listed(&ib[..7], Filter::All);
         assert_eq!(after_later(&ib[..7], &qs, pos("q1")), Some(pos("f1")));
         assert_eq!(after_later(&ib, &[pos("q1")], pos("q1")), None);
+    }
+
+    #[test]
+    fn the_list_is_380_wide_on_a_large_window_and_never_under_300() {
+        // A 1440 window, less the spaces and the side column (300) and the margins.
+        assert_eq!(list_width(1440.0 - 300.0 - 2.0 * PAD), 380.0);
+        assert_eq!(list_width(2400.0), 380.0);
+        assert_eq!(list_width(TWO_PANES_W), 300.0);
     }
 
     #[test]
