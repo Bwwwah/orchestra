@@ -11,9 +11,14 @@
 //! What stays shared: `cargo clippy` sets that variable to its own program, so its warnings
 //! (not what is built or tested) can be another copy's; and the programs copied out under
 //! their plain name (`target/debug/<name>`) are those of the copy that built last.
+//!
+//! What a copy built of its own crates is of no use once it is gone, and Cargo never deletes
+//! it (several GB per copy): `clean_later` does, and leaves the dependencies.
 
 use crate::auto::Agent;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// The script's name, in the folder of the copy's settings (`Agent::config_dir`).
 const WRAPPER: &str = "rustc-copy";
@@ -99,6 +104,167 @@ fn write_wrapper(dir: &Path) -> std::io::Result<PathBuf> {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(file)
+}
+
+/// What the project's own crates left in the shared folders and wasn't written for this long
+/// goes even while an old copy is still there; that copy would only compile them again.
+const KEPT: Duration = Duration::from_secs(3 * 24 * 3600);
+
+/// In the background, delete what the copies now gone built in the shared folders: at start,
+/// and each time a copy is removed.
+pub fn clean_later() {
+    // The tests' data folder may be the person's own.
+    if cfg!(test) {
+        return;
+    }
+    std::thread::spawn(|| {
+        // One at a time: the last one sees every copy already removed.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = crate::LockOrRecover::lock_or_recover(&ONE);
+        clean(&crate::store::data_dir());
+    });
+}
+
+fn clean(data: &Path) {
+    for target in entries(&data.join("targets")) {
+        // `debug`, `release`…, or the same inside a platform's folder.
+        let profiles: Vec<PathBuf> = entries(&target)
+            .into_iter()
+            .flat_map(|d| {
+                let inside = entries(&d);
+                std::iter::once(d).chain(inside)
+            })
+            .filter(|d| d.join("deps").is_dir())
+            .collect();
+        // Only the workspace's own crates are compiled incrementally, never the dependencies.
+        let own: HashSet<String> = profiles
+            .iter()
+            .flat_map(|p| entries(&p.join("incremental")))
+            .filter_map(|d| Some(file_name(&d).rsplit_once('-')?.0.to_string()))
+            .collect();
+        for profile in profiles {
+            let Some(_locks) = lock_builds(&profile) else {
+                eprintln!("orchestra: {} is in use, not cleaned", profile.display());
+                continue;
+            };
+            // Read once no build runs: a copy made since writes files newer than this.
+            clean_profile(&profile, &own, cutoff(data, SystemTime::now()));
+        }
+    }
+}
+
+/// Files last written before this belong to no copy still there (or to none for `KEPT`).
+fn cutoff(data: &Path, now: SystemTime) -> SystemTime {
+    entries(&data.join("worktrees"))
+        .iter()
+        // Written by git when it makes the copy.
+        .filter_map(|c| c.join(".git").metadata().ok()?.modified().ok())
+        .min()
+        .map_or(now, |oldest| oldest.max(now - KEPT))
+}
+
+/// Cargo's own locks on a profile's folder, all of them, waiting for the builds under way to
+/// end; `None` after an hour. Never holds one while waiting for another, as Cargo may.
+fn lock_builds(profile: &Path) -> Option<Vec<std::fs::File>> {
+    let files = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+    for attempt in 0..360 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_secs(10));
+        }
+        let locks: Option<Vec<_>> = files
+            .iter()
+            .filter_map(|f| std::fs::File::open(profile.join(f)).ok())
+            .map(|f| f.try_lock().is_ok().then_some(f))
+            .collect();
+        if locks.is_some() {
+            return locks;
+        }
+    }
+    None
+}
+
+/// Delete from a profile's folder the builds of the crates `own` last written before `cutoff`.
+fn clean_profile(profile: &Path, own: &HashSet<String>, cutoff: SystemTime) {
+    // A build is all that carries its fingerprint, over these folders. `.fingerprint` first:
+    // stopped halfway, Cargo compiles again rather than trust what is left.
+    let mut builds: HashMap<String, (bool, SystemTime, Vec<PathBuf>)> = HashMap::new();
+    for folder in [".fingerprint", "deps", "examples", "build"] {
+        for path in entries(&profile.join(folder)) {
+            let Some((name, hash)) = crate_and_hash(&file_name(&path)) else {
+                continue;
+            };
+            let b = builds
+                .entry(hash)
+                .or_insert((false, SystemTime::UNIX_EPOCH, vec![]));
+            b.0 |= own.contains(&name);
+            b.1 = b.1.max(written(&path));
+            b.2.push(path);
+        }
+    }
+    let old = builds
+        .into_values()
+        .filter(|(own, last, _)| *own && *last < cutoff)
+        .flat_map(|(_, _, paths)| paths);
+    let incremental = entries(&profile.join("incremental"))
+        .into_iter()
+        .filter(|d| written(d) < cutoff);
+    for path in old.chain(incremental) {
+        let done = if path.is_dir() && !path.is_symlink() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(e) = done {
+            eprintln!("orchestra: {} not cleaned ({e})", path.display());
+        }
+    }
+}
+
+/// `libmy_app-0123456789abcdef.rlib` → (`my_app`, `0123456789abcdef`). Folders carry the
+/// package's name, with its dashes.
+fn crate_and_hash(file: &str) -> Option<(String, String)> {
+    let stem = file.split('.').next()?;
+    let (name, hash) = stem.rsplit_once('-')?;
+    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    // Only a library's files (`.rlib`, `.rmeta`…) have the prefix.
+    let name = match name.strip_prefix("lib") {
+        Some(n) if file.contains('.') => n,
+        _ => name,
+    };
+    Some((name.replace('-', "_"), hash.to_string()))
+}
+
+/// When a file was last written; for a folder, it or anything right inside. Unreadable: now,
+/// so that it is kept.
+fn written(path: &Path) -> SystemTime {
+    let of = |p: &Path| {
+        p.symlink_metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or_else(|_| SystemTime::now())
+    };
+    let inside = if path.is_symlink() {
+        vec![]
+    } else {
+        entries(path)
+    };
+    inside.iter().map(|p| of(p)).fold(of(path), SystemTime::max)
+}
+
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Whether every local crate of this root `Cargo.toml` is one of the workspace's own, the
@@ -254,6 +420,95 @@ mod tests {
         assert_eq!(run(&b), "code of b");
         assert_eq!(run(&a), "code of a");
         assert!(!a.join("target").exists() && !b.join("target").exists());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_build_is_known_by_its_file_names() {
+        let of = |f: &str| crate_and_hash(f).map(|(n, _)| n);
+        assert_eq!(of("my_app-0123456789abcdef").unwrap(), "my_app");
+        assert_eq!(of("my-app-0123456789abcdef").unwrap(), "my_app");
+        assert_eq!(of("libmy_app-0123456789abcdef.rlib").unwrap(), "my_app");
+        assert_eq!(of("app-0123456789abcdef.1x2y.rcgu.o").unwrap(), "app");
+        assert_eq!(of("libloading-0123456789abcdef").unwrap(), "libloading");
+        assert_eq!(of("orchestra.d"), None);
+        assert_eq!(of("orchestra-3hu348mxwc65d"), None);
+    }
+
+    /// With the real Cargo: the builds of a copy that is gone are deleted, those of the copy
+    /// still there and the dependencies are not.
+    #[cfg(unix)]
+    #[test]
+    fn a_gone_copy_s_builds_are_deleted_and_nothing_else() {
+        let data = temp();
+        let copies = data.join("worktrees");
+        let (a, b) = (copies.join("a"), copies.join("b"));
+        let build = |copy: &Path| {
+            let o = std::process::Command::new(env!("CARGO"))
+                .args(["build", "--offline", "--quiet"])
+                .current_dir(copy)
+                .envs(vars_in(
+                    &data,
+                    &data.join("agents").join(file_name(copy)),
+                    "/code/app",
+                    &copy.display().to_string(),
+                ))
+                .env_remove("CARGO_BUILD_TARGET")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        };
+        project(&a, "a");
+        std::fs::write(a.join(".git"), "").unwrap();
+        build(&a);
+        let debug = target_dir(&data, "/code/app").join("debug");
+        let files = |folder: &str| -> HashSet<PathBuf> {
+            entries(&debug.join(folder)).into_iter().collect()
+        };
+        let folders = ["deps", ".fingerprint", "incremental"];
+        let of_a = folders.map(files);
+        assert!(of_a.iter().all(|f| !f.is_empty()));
+        // A dependency, as old as the first copy.
+        let dep = debug.join("deps/libserde-0123456789abcdef.rlib");
+        std::fs::write(&dep, "").unwrap();
+
+        std::thread::sleep(Duration::from_millis(50));
+        project(&b, "b");
+        std::fs::write(b.join(".git"), "").unwrap();
+        build(&b);
+        let both = folders.map(files);
+
+        // Both copies there: nothing goes.
+        clean(&data);
+        assert_eq!(folders.map(files), both);
+
+        std::fs::remove_dir_all(&a).unwrap();
+        clean(&data);
+        for ((left, both), a) in folders.map(files).iter().zip(&both).zip(&of_a) {
+            assert_eq!(left, &both.difference(a).cloned().collect::<HashSet<_>>());
+        }
+        assert!(dep.exists());
+
+        std::fs::remove_dir_all(&b).unwrap();
+        clean(&data);
+        assert_eq!(files("deps"), HashSet::from([dep]));
+        assert!(files("incremental").is_empty());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// A copy left there for long doesn't keep everything built since.
+    #[test]
+    fn an_old_copy_keeps_only_the_last_days() {
+        let data = temp();
+        let now = SystemTime::now();
+        assert_eq!(cutoff(&data, now), now);
+        let copy = data.join("worktrees/a");
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(copy.join(".git"), "").unwrap();
+        let made = copy.join(".git").metadata().unwrap().modified().unwrap();
+        assert_eq!(cutoff(&data, now), made);
+        let later = made + KEPT * 2;
+        assert_eq!(cutoff(&data, later), later - KEPT);
         let _ = std::fs::remove_dir_all(data);
     }
 }

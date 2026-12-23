@@ -279,6 +279,8 @@ impl NotesApp {
         // Copies no session needs any more (merged, discarded, or forgotten): removed
         // if they hold nothing uncommitted, their branches kept.
         auto::clean_copies_later(auto::stale_copies(&self.ws.runs));
+        // And what the copies already gone built, a removal cut short included.
+        crate::cargo_share::clean_later();
     }
 
     /// Developer aid: ORCHESTRA_AUTO_RUN=<project id> starts a session once Claude Code is

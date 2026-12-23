@@ -215,7 +215,11 @@ fn drop_copy(rd: &Path, wt: &str, force: bool) -> Result<String, String> {
         args.push("--force");
     }
     args.push(wt);
-    git(rd, &args)
+    let done = git(rd, &args);
+    if done.is_ok() && w.starts_with(crate::store::data_dir().join("worktrees")) {
+        crate::cargo_share::clean_later();
+    }
+    done
 }
 
 /// The folder of the worktree that has `branch` checked out, if any (the main one included).
