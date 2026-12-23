@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex};
 /// Around the screen.
 const PAD: f32 = 24.0;
 /// The right column.
-const SIDE_W: f32 = 300.0;
+const SIDE_W: f32 = 340.0;
 /// Below this width, the right column goes behind a switch over the conversation.
-const SIDE_MIN_W: f32 = 860.0;
+const SIDE_MIN_W: f32 = 900.0;
 /// Below this width, the head's buttons go under its title.
 const HEAD_ONE_ROW_W: f32 = 760.0;
 /// The terminal's part of the height, and its least height.
@@ -342,6 +342,16 @@ fn side_card(
         add(ui);
     });
     ui.add_space(12.0);
+}
+
+/// « Voir les changements » under the changed files. `action_link` serves both interfaces: the
+/// skin gives it the new one's accent.
+fn changes_link(ui: &mut egui::Ui) -> egui::Response {
+    ui.scope(|ui| {
+        crate::app::style::skin(ui);
+        crate::app::projects::action_link(ui, crate::tr!("Voir les changements", "See the changes"))
+    })
+    .inner
 }
 
 /// The « Tests » tab.
@@ -956,13 +966,7 @@ impl NotesApp {
                                     palette::TEXT_FAINT,
                                 );
                             }
-                            if safe_rev(&f.base)
-                                && crate::app::projects::action_link(
-                                    ui,
-                                    crate::tr!("Voir les changements", "See the changes"),
-                                )
-                                .clicked()
-                            {
+                            if safe_rev(&f.base) && changes_link(ui).clicked() {
                                 todo = Some(Do::Changes);
                             }
                         }
@@ -1468,6 +1472,38 @@ mod tests {
         // A low window: the conversation keeps its least height, then the terminal its own.
         assert_eq!(dock_height(400.0), 400.0 - TALK_MIN_H - GAP);
         assert_eq!(dock_height(200.0), DOCK_MIN_H);
+    }
+
+    #[test]
+    fn the_link_to_the_changes_has_the_accent_and_not_the_old_blue() {
+        let mut h = Harness::builder().with_size([340.0, 60.0]).build_ui_state(
+            |ui, ready: &mut bool| {
+                if !*ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    *ready = true;
+                    return;
+                }
+                changes_link(ui);
+            },
+            false,
+        );
+        h.run();
+        h.get_by_label("Voir les changements");
+        let inks: Vec<Color32> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.sections[0].format.color),
+                _ => None,
+            })
+            .collect();
+        assert!(!inks.is_empty());
+        assert!(
+            inks.iter().all(|c| *c != crate::app::style::BLUE),
+            "{inks:?}"
+        );
+        assert!(inks.contains(&palette::ACCENT_LIGHT), "{inks:?}");
     }
 
     #[test]
