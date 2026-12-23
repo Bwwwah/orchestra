@@ -1496,19 +1496,23 @@ impl NotesApp {
                 ui.add_space(8.0);
                 // Named, so it isn't mistaken for the « Actions du projet » of a project's head.
                 let name = crate::tr!("Options de la page", "Page options");
-                let more = icons::button(ui, Icon::More, 28.0, t.text, t.hover, name);
-                more.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
-                // Gone meanwhile (deleted from another window or by an AI): nothing to show.
                 // A repository's README lives where its file is: not moved, copied nor trashed here.
                 let new_ui = self.ws.settings.new_ui;
                 let readme = new_ui && super::wiki::repo_readme(&self.ws, cur);
+                // Gone meanwhile (deleted from another window or by an AI): nothing to show.
                 let Some(page) = self.ws.page_mut(cur) else { return };
+                // The new interface has one menu for a project, on its head (`project_menu`).
+                let more = (!new_ui || page.project.is_none()).then(|| {
+                    let more = icons::button(ui, Icon::More, 28.0, t.text, t.hover, name);
+                    more.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
+                    more
+                });
                 let words: usize = page.blocks.iter().map(|b| b.text.split_whitespace().count()).sum();
                 let mut reformatted = None;
                 let mut share = None;
                 let mut local_copy = false;
                 let mut account = None;
-                egui::Popup::menu(&more).show(|ui| {
+                more.as_ref().map(egui::Popup::menu).and_then(|popup| popup.show(|ui| {
                     ui.set_min_width(230.0);
                     if let Some(pr) = page.project.as_mut() {
                         super::projects::project_menu(ui, pr, &mut share, &mut local_copy);
@@ -1567,7 +1571,7 @@ impl NotesApp {
                         ui.separator();
                     }
                     ui.label(RichText::new(crate::trf!("{words} mots · modifiée {}", "{words} words · edited {}", relative_time(page.updated))).small().color(t.tertiary));
-                });
+                }));
                 let fav = page.favorite;
                 if icons::button(ui, if fav { Icon::StarFilled } else { Icon::Star }, 28.0, if fav { Color32::from_rgb(232, 179, 52) } else { t.text }, t.hover, crate::tr!("Ajouter aux favoris", "Add to favorites")).clicked() {
                     page.favorite = !fav;

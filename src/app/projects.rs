@@ -23,6 +23,7 @@ mod outside_view;
 mod overview;
 mod pages;
 pub(super) mod panel;
+mod project_menu;
 mod settings_menu;
 mod suggest;
 mod summary;
@@ -1312,6 +1313,9 @@ pub(super) struct Cx<'a> {
     pub skills: Option<super::skills_ui::ProjectSkills>,
     /// The new interface is on (`Settings::new_ui`): the page's head is `new_project_head`.
     pub new_ui: bool,
+    /// The « … » button of that head, for the caller to put the menu under
+    /// (`NotesApp::project_menu`).
+    pub menu_button: Option<egui::Response>,
 }
 
 /// An autonomous session that is over, as a task's history lists it.
@@ -4268,6 +4272,7 @@ mod new_step_field_tests {
                     recurring: s.recurring.clone(),
                     skills: s.skills.clone(),
                     new_ui: s.new_ui,
+                    menu_button: None,
                 };
                 // The gutter a page keeps left of its blocks, where the tasks' handles are.
                 egui::Frame::new()

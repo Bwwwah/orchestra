@@ -325,7 +325,10 @@ pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
         ui.ctx().request_discard("the project head's widths changed");
         ui.ctx().request_repaint();
     }
-    head_tail(ui, cx, &more, launch, filling, &mut asks);
+    launch_blocked(ui, &launch, t, &mut asks);
+    // Its menu is drawn once the page is done with the project (`NotesApp::project_menu`).
+    cx.menu_button = Some(more);
+    folder_field(ui, cx);
     // The teams the project's steps go through, up to the merge: its route among the
     // space's teams (the four of a new space while it has none).
     ui.add_space(14.0);
@@ -344,13 +347,7 @@ pub(super) fn new_project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
             tasks: s.tasks,
         })
         .collect();
-    ui.horizontal_wrapped(|ui| {
-        crate::app::parts::kit::team_flow(ui, &stages);
-        if !cx.teams.is_empty() && !cx.pr.read_only {
-            ui.add_space(12.0);
-            route_menu(ui, cx.pr, &cx.teams);
-        }
-    });
+    crate::app::parts::kit::team_flow(ui, &stages);
     asks
 }
 
@@ -365,43 +362,6 @@ pub(super) fn route_teams(
         .filter_map(|id| teams.iter().find(|t| t.id == *id))
         .map(crate::app::nav_column::NavTeam::of)
         .collect()
-}
-
-/// « Régler le parcours »: a box per team of the space, ticked when the project's steps go
-/// through it (the last one can't be taken out), and what the route does.
-fn route_menu(ui: &mut egui::Ui, pr: &mut crate::project::Project, teams: &[crate::model::Team]) {
-    use crate::app::style::{palette, typo};
-    let label = crate::tr!("Régler le parcours", "Set the route");
-    ui.menu_button(RichText::new(label).font(typo::medium(typo::CAPTION)).color(palette::TEXT_SECOND), |ui| {
-        ui.set_min_width(260.0);
-        ui.set_max_width(320.0);
-        ui.label(
-            RichText::new(crate::tr!(
-                "Quand une équipe finit une étape, l'étape passe à l'équipe suivante du parcours. Après la dernière, elle attend la fusion sur main, que seul le manager fait.",
-                "When a team finishes a step, the step goes to the next team of the route. After the last one, it waits for the merge on main, which only the manager does."
-            ))
-            .font(typo::text(typo::CAPTION))
-            .color(palette::TEXT_FAINT),
-        );
-        ui.add_space(4.0);
-        let route = crate::teams::route(pr, teams);
-        for t in teams {
-            let mut on = route.contains(&t.id);
-            let last = on && route.len() == 1;
-            let r = ui.add_enabled(!last, egui::Checkbox::new(&mut on, &t.name));
-            let r = if last {
-                r.on_disabled_hover_text(crate::tr!(
-                    "Le parcours garde au moins une équipe.",
-                    "The route keeps at least one team."
-                ))
-            } else {
-                r
-            };
-            if r.changed() {
-                crate::teams::toggle_in_route(pr, teams, &t.id);
-            }
-        }
-    });
 }
 
 /// The most characters of the folder's path in the new head; the whole of it shows on hover.
@@ -483,8 +443,8 @@ pub(in crate::app) fn crumbs(ui: &mut egui::Ui, name: &str) -> bool {
     back.clicked()
 }
 
-/// What follows both heads: why the start is greyed out, the « … » menu under `more`, the
-/// code review, and the folder's field while there is none or while it is being changed.
+/// What follows the old head: why the start is greyed out, the « … » menu under `more`, the
+/// code review, and the folder's field.
 fn head_tail(
     ui: &mut egui::Ui,
     cx: &mut Cx,
@@ -494,16 +454,7 @@ fn head_tail(
     asks: &mut HeadAsks,
 ) {
     let (page_id, t) = (cx.page_id, cx.t);
-    // Why « Lancer une IA » is greyed out: said under it, not only on hover. With no AI
-    // plugged in, the button is « Brancher une IA » and says it by itself.
-    if let HeadLaunch::Launch {
-        blocked: Some(why), ..
-    } = launch
-        && why != LaunchBlock::NoAi
-        && launch_block_line(ui, why, t)
-    {
-        asks.add_step = true;
-    }
+    launch_blocked(ui, &launch, t, asks);
     let mut review = false;
     egui::Popup::menu(more).show(|ui| {
         ui.set_min_width(260.0);
@@ -513,9 +464,28 @@ fn head_tail(
     if offers_code_review(cx.pr) {
         let existing: Vec<String> = cx.pr.steps.iter().map(|s| s.title.clone()).collect();
         let folder = cx.pr.folder.clone();
-        code_review_popup(more, review, t, &folder, (&mut *cx.ai, page_id, &existing));
+        let id = more.id.with("code-review");
+        code_review_popup(more, id, review, t, &folder, (&mut *cx.ai, page_id, &existing));
     }
-    // The folder: set here when there is none yet, else changed from the menu.
+    folder_field(ui, cx);
+}
+
+/// Why « Lancer une IA » is greyed out: said under it, not only on hover. With no AI plugged
+/// in, the button is « Brancher une IA » and says it by itself.
+fn launch_blocked(ui: &mut egui::Ui, launch: &HeadLaunch, t: &Tone, asks: &mut HeadAsks) {
+    if let HeadLaunch::Launch {
+        blocked: Some(why), ..
+    } = launch
+        && *why != LaunchBlock::NoAi
+        && launch_block_line(ui, *why, t)
+    {
+        asks.add_step = true;
+    }
+}
+
+/// The project's folder: set here when there is none yet, else changed from the menu.
+fn folder_field(ui: &mut egui::Ui, cx: &mut Cx) {
+    let page_id = cx.page_id;
     let pr = &mut *cx.pr;
     let editing = flag(ui, ("edit-folder", page_id));
     if !pr.read_only && (editing || pr.folder.trim().is_empty()) {

@@ -1450,20 +1450,7 @@ impl NotesApp {
             .filter(|p| p.trashed)
             .map(|p| p.id.clone())
             .collect();
-        let move_choices: Vec<(String, String)> = {
-            let banned: HashSet<String> = self
-                .ws
-                .descendants(&cur)
-                .into_iter()
-                .chain(std::iter::once(cur.clone()))
-                .collect();
-            self.ws
-                .pages
-                .iter()
-                .filter(|p| !p.trashed && !banned.contains(&p.id) && p.database.is_none())
-                .map(|p| (p.id.clone(), title_with_icon(p)))
-                .collect()
-        };
+        let move_choices = self.move_choices(&cur);
         let who = self.comment_author(ui.ctx(), &cur);
         // The new interface shows the comments in a panel on the right, when it has room:
         // drawn first, to take the whole height. Whether it has, None in the old interface.
@@ -1558,6 +1545,8 @@ impl NotesApp {
         let wiki_origin = self.wiki_shown().then(|| wiki::origin(&self.ws, &cur));
         let mut answered: Option<(String, String)> = None;
         let mut readme_act = None;
+        // The « … » button of a project's head, in the new interface.
+        let mut project_more = None;
         let focus = self.focus.take();
         let mut new_focus: Option<(String, Option<usize>)> = None;
         let mut focus_used = false;
@@ -1838,6 +1827,7 @@ impl NotesApp {
                                 recurring: recurring.clone(),
                                 skills: skills_seen.clone(),
                                 new_ui,
+                                menu_button: None,
                             }
                         });
                         if let Some(cx) = cx.as_mut() {
@@ -1970,6 +1960,7 @@ impl NotesApp {
                         }
                         if let Some(cx) = cx {
                             actions.append(cx.actions);
+                            project_more = cx.menu_button;
                         }
                         page.project = project;
                         if let Some((kind, ask)) = side_ask {
@@ -2021,6 +2012,9 @@ impl NotesApp {
                     ui.expand_to_include_rect(r.with_max_y(side_bottom.max(r.top())));
                 }
             });
+        if let Some(more) = project_more {
+            self.project_menu(&more, &cur, actions);
+        }
         if let Some((id, text)) = answered {
             self.save_answer_to(&id, text);
         }
@@ -2040,6 +2034,22 @@ impl NotesApp {
             // The target wasn't drawn yet (a new page appears next frame): keep asking.
             self.focus = focus;
         }
+    }
+
+    /// The pages that page `id` can be moved under (id, title): not itself, nor one of its own.
+    fn move_choices(&self, id: &str) -> Vec<(String, String)> {
+        let banned: HashSet<String> = self
+            .ws
+            .descendants(id)
+            .into_iter()
+            .chain(std::iter::once(id.to_string()))
+            .collect();
+        self.ws
+            .pages
+            .iter()
+            .filter(|p| !p.trashed && !banned.contains(&p.id) && p.database.is_none())
+            .map(|p| (p.id.clone(), title_with_icon(p)))
+            .collect()
     }
 
     /// The recurring lessons of `project` (`Workspace::recurring_lessons`), read again only

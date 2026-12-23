@@ -1,10 +1,10 @@
-//! A project's settings in its page's « … » menu: read-only, code or not, its modules, and who
-//! sees it.
+//! The old interface's settings of a project in its page's « … » menu: read-only, code or not,
+//! its modules, and who sees it. The new interface has one menu for all (`project_menu.rs`).
 
 use super::*;
 
 /// A module's name and what it shows, in the « Modules » menu.
-fn module_texts(module: Module) -> (&'static str, &'static str) {
+pub(super) fn module_texts(module: Module) -> (&'static str, &'static str) {
     match module {
         Module::Git => (
             crate::tr!("Git", "Git"),

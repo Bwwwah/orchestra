@@ -538,6 +538,33 @@ pub(super) fn project_menu(ui: &mut egui::Ui, choices: &[Choice]) -> Option<(Age
     picked
 }
 
+/// The same lines in the new interface's menu of a project (`kit::menu`).
+pub(super) fn project_rows(
+    m: &mut super::parts::kit::menu::Menu,
+    choices: &[Choice],
+) -> Option<(Agent, Option<String>)> {
+    use super::parts::kit::menu::Item;
+    let mut picked = None;
+    for c in choices {
+        let by_default = crate::trf!("Par défaut ({})", "Default ({})", c.name(&c.default));
+        let now = c.project.as_ref().map_or(by_default.as_str(), |id| c.name(id));
+        let label = crate::trf!("Compte {}", "{} account", c.agent.label());
+        let row = Item::new(&label).value(now).help(crate::tr!(
+            "Le compte des prochaines sessions, questions et ouvertures de cette IA dans ce projet, sur cet ordinateur. Une conversation déjà commencée reste sur le sien.",
+            "The account of this AI's next sessions, questions and terminals in this project, on this computer. A conversation already started stays on its own."
+        ));
+        m.sub(row, |m| {
+            let own = ids(c).into_iter().map(|id| (Some(id), c.name(id)));
+            for (id, name) in std::iter::once((None, by_default.as_str())).chain(own) {
+                if m.choice(Item::new(name), c.project.as_deref() == id) {
+                    picked = Some((c.agent, id.map(String::from)));
+                }
+            }
+        });
+    }
+    picked
+}
+
 /// What to do in the browser, which is often still signed in to the usual account: said
 /// before it opens, as it then covers the window.
 fn browser_hint() -> &'static str {

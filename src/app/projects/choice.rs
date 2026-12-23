@@ -286,12 +286,25 @@ fn chips(ui: &mut egui::Ui, members: &[kit::Member]) {
     }
 }
 
-/// A project's card; clicked: open the project.
-fn card_ui(ui: &mut egui::Ui, c: &ProjectCard) -> egui::Response {
+/// A project's card; clicked: open the project. Its « … » button is given back inside, for
+/// the project's menu (`NotesApp::project_menu`).
+fn card_ui(ui: &mut egui::Ui, c: &ProjectCard) -> egui::InnerResponse<egui::Response> {
     kit::card_button(ui, &c.title, |ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
-        ui.horizontal(|ui| {
+        let more = ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let name = crate::trf!("Actions du projet {}", "Actions of project {}", c.title);
+                let more = icons::button(
+                    ui,
+                    icons::Icon::More,
+                    28.0,
+                    palette::TEXT_SECOND,
+                    palette::RAISED,
+                    crate::tr!("Actions du projet", "Project actions"),
+                );
+                more.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, &name)
+                });
                 if c.mine > 0 {
                     let text = crate::trf!("{} pour toi", "{} for you", c.mine);
                     pill(ui, &text, palette::ACCENT_LIGHT).on_hover_text(crate::tr!(
@@ -310,7 +323,9 @@ fn card_ui(ui: &mut egui::Ui, c: &ProjectCard) -> egui::Response {
                         .truncate(),
                     );
                 });
-            });
+                more
+            })
+            .inner
         });
         // The goal, on two lines at most, with room for two even when shorter: the bars
         // of the cards of a row stay level.
@@ -388,8 +403,8 @@ fn card_ui(ui: &mut egui::Ui, c: &ProjectCard) -> egui::Response {
                 chips(ui, &who);
             });
         });
+        more.inner
     })
-    .response
 }
 
 /// One figure of the space at a glance: the number big, what it counts under it.
@@ -798,11 +813,12 @@ impl NotesApp {
                                 })
                                 .inner;
                             if i == 0 && j == 0 {
-                                crate::app::tutorial::mark(ui, "projects:card", r.rect);
+                                crate::app::tutorial::mark(ui, "projects:card", r.response.rect);
                             }
-                            if r.clicked() {
+                            if r.response.clicked() {
                                 actions.push(Action::Open(c.id.clone()));
                             }
+                            self.project_menu(&r.inner, &c.id, actions);
                         }
                     });
                     ui.add_space(GAP);
@@ -994,7 +1010,9 @@ mod tests {
                     *ready = true;
                     return;
                 }
-                if card_ui(ui, &card()).clicked() {
+                let r = card_ui(ui, &card());
+                assert!(!(r.inner.clicked() && r.response.clicked()));
+                if r.response.clicked() {
                     *clicked = true;
                 }
             },
@@ -1005,6 +1023,9 @@ mod tests {
         h.get_by_label("Toutes les étapes : 3 sur 7");
         h.get_by_label("Claude Code (IA)");
         h.get_by_label("Camille Martin");
+        h.get_by_label("Actions du projet Orchestra").click();
+        h.run();
+        assert!(!h.state().1, "its « … » button doesn't open it");
         h.get_by_label("Orchestra").click();
         h.run();
         assert!(h.state().1);
