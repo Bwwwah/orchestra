@@ -25,6 +25,7 @@ mod project_menu;
 mod settings_panel;
 mod suggest;
 mod sync_ui;
+mod task_cards;
 mod tasks;
 pub(super) use tasks::set_status;
 mod team_steps;
@@ -1338,7 +1339,7 @@ pub(super) fn show_steps(ctx: &egui::Context, page_id: &str) {
 }
 
 /// For a project about to be opened on step `step` (the new « Mes tâches »): its Steps tab,
-/// in its « Détails » list (the team cards have no details), the step chosen there.
+/// in its « Liste détaillée » (the cards have no details), the step chosen there.
 pub(super) fn show_step_details(ctx: &egui::Context, page_id: &str, step: &str) {
     show_steps(ctx, page_id);
     select_task(ctx, page_id, step);
@@ -1346,7 +1347,7 @@ pub(super) fn show_step_details(ctx: &egui::Context, page_id: &str, step: &str) 
 }
 
 /// For a project about to be opened on what an AI proposes: the maestro's plan, at the top of
-/// its overview, else the steps to tick, in the « Détails » list of its Steps tab.
+/// its overview, else the steps to tick, in the « Liste détaillée » of its Steps tab.
 pub(super) fn show_plan(ctx: &egui::Context, page_id: &str, maestro: bool) {
     if maestro {
         let key = egui::Id::unique(("project-tab", page_id));
@@ -1382,7 +1383,7 @@ impl ProjectTab {
     fn label(self) -> &'static str {
         match self {
             ProjectTab::Overview => crate::tr!("Vue d'ensemble", "Overview"),
-            ProjectTab::Steps => crate::tr!("Étapes", "Steps"),
+            ProjectTab::Steps => crate::tr!("Tâches", "Tasks"),
             ProjectTab::Versions => crate::tr!("Versions", "Versions"),
             ProjectTab::Watch => crate::tr!("Veille CVE", "CVE watch"),
             ProjectTab::Pages => crate::tr!("Pages", "Pages"),
@@ -3231,13 +3232,71 @@ mod new_step_field_tests {
         h.get_by_label("Relire · À faire").click();
         h.run_steps(4);
         assert!(h.query_by_label("Prochaines étapes").is_none());
-        // The « Détails » list, with its own views.
+        // The « Liste détaillée », with its own views.
         h.get_by_label("Kanban");
         let mut h = new_overview_harness();
         h.get_by_label("Voir toutes les étapes").click();
         h.run_steps(4);
         assert!(h.query_by_label("Prochaines étapes").is_none());
         h.get_by_label("Par équipe");
+    }
+
+    /// « Tâches »: the team's button gives the task to another one, said with « Annuler »,
+    /// which puts it back. The two views and the detailed list are a click away.
+    #[test]
+    fn the_tasks_tab_changes_a_team_and_undoes_it() {
+        let mut h = new_tab_harness(ProjectTab::Steps);
+        h.set_size(egui::vec2(1000.0, 800.0));
+        let s = h.state_mut();
+        s.teams = crate::teams::defaults();
+        let id = s.pr.add_step("Relire", "moi");
+        s.pr.set_step_team(&id, Some("dev"));
+        h.run_steps(4);
+        h.get_by_label("Équipe de « Relire » : Développement").click();
+        h.run_steps(24);
+        h.get_by_label("Tests").click();
+        h.run_steps(24);
+        assert_eq!(h.state().pr.steps[0].team_id.as_deref(), Some("tests"));
+        h.get_by_label("« Relire » passe à l'équipe Tests.");
+        h.get_by_label("Annuler").click();
+        h.run_steps(24);
+        assert_eq!(h.state().pr.steps[0].team_id.as_deref(), Some("dev"));
+        assert!(h.query_by_label("Annuler").is_none());
+        // Without a team; the message goes by itself.
+        h.get_by_label("Équipe de « Relire » : Développement").click();
+        h.run_steps(24);
+        h.get_by_label("Sans équipe").click();
+        h.run_steps(4);
+        assert_eq!(h.state().pr.steps[0].team_id, None);
+        h.get_by_label("« Relire » n'a plus d'équipe.");
+        h.run_steps(60);
+        assert!(h.query_by_label("Annuler").is_none());
+        // The detailed list, then back.
+        h.get_by_label("Liste détaillée").click();
+        h.run_steps(24);
+        h.get_by_label("Kanban");
+        h.get_by_label("Par tâche").click();
+        h.run_steps(24);
+        assert!(h.query_by_label("Kanban").is_none());
+        // A click on the title opens its details, in the list.
+        h.get_by_role_and_label(egui::Role::Label, "Relire").click();
+        h.run_steps(24);
+        h.get_by_label("Fermer le détail");
+    }
+
+    /// « + Ajouter une tâche » opens the field at the top of the tab, in both views.
+    #[test]
+    fn the_tasks_tab_adds_a_task() {
+        let mut h = new_tab_harness(ProjectTab::Steps);
+        h.run_steps(4);
+        h.get_by_label("Aucune tâche pour l'instant.");
+        h.get_by_label("+ Ajouter une tâche").click();
+        h.run_steps(6);
+        h.event(egui::Event::Text("Relire".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert_eq!(h.state().pr.steps[0].title, "Relire");
     }
 
     /// « Répondre autrement » opens a field; « Tout lire » the whole state of play; a card

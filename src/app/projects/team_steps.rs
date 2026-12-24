@@ -1,8 +1,9 @@
-//! The « Étapes » tab of a project's page: a
-//! card per team, a line of the team's colour along its top, « 4 sur 7 » and its steps as
-//! boxes to tick (those finished in grey); the steps waiting for the merge in a « Fusion » card,
-//! those of no team in a « Sans équipe » card, and « + Ajouter des étapes » under the cards. « Détails » shows the full Tasks card
-//! (filters, details, kanban), and so does a click on a step's title, with its details.
+//! The « Tâches » tab of a project's page. « Par tâche » shows a card per task with its
+//! sub-tasks (task_cards.rs). « Par équipe », a card per team, a line of the team's colour along
+//! its top, « 4 sur 7 » and its steps as boxes to tick (those finished in grey); the steps
+//! waiting for the merge in a « Fusion » card, those of no team in a « Sans équipe » card.
+//! « Liste détaillée » shows the full Tasks card (filters, details, several ticked at once,
+//! kanban), and so does a click on a step's title, with its details.
 
 use super::*;
 use crate::app::nav_column::{NavTeam, default_teams};
@@ -24,8 +25,10 @@ const BOX: f32 = 16.0;
 /// How the tab shows the steps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Mode {
-    /// A card per team.
+    /// A card per task, with its sub-tasks.
     #[default]
+    Tasks,
+    /// A card per team.
     Teams,
     /// The full Tasks card, with all its tools.
     List,
@@ -107,64 +110,72 @@ pub(super) fn count(steps: &[Step]) -> String {
 
 /// What a click in the cards asks.
 #[derive(Debug, PartialEq)]
-enum Asked {
+pub(super) enum Asked {
     /// The step's box: finished, or open again.
     Tick(String),
     /// The step's title: its details, in the list.
     Open(String),
-    /// « + Ajouter des étapes ».
-    Add,
+    /// Another team for the step, or none.
+    Team(String, Option<String>),
+    /// The project's changes, in its « Versions » tab.
+    Changes,
 }
 
 /// Draws a step's menu in a popup: the step, and its open neighbours in its card.
-type StepMenu<'a> = dyn FnMut(egui::Popup<'_>, &Step, &[String]) + 'a;
+pub(super) type StepMenu<'a> = dyn FnMut(egui::Popup<'_>, &Step, &[String]) + 'a;
 
 /// The tab of the project of `cx`.
 pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
     let page_id = cx.page_id;
-    let mut mode: Mode = ui
+    let mode: Mode = ui
         .ctx()
         .data(|d| d.get_temp(mode_id(page_id)))
         .unwrap_or_default();
-    let choices = [
-        (Mode::Teams, crate::tr!("Par équipe", "By team")),
-        // Not « Liste »: the Tasks card has its own « Kanban » and « Liste ».
-        (Mode::List, crate::tr!("Détails", "Details")),
-    ];
-    if kit::segmented(ui, &mut mode, &choices).changed() {
-        set_mode(ui.ctx(), page_id, mode);
+    let ro = cx.pr.read_only;
+    // The field of a new step, open with « + Ajouter une tâche » or from elsewhere
+    // (`open_new_step`), brought into view then. The list has its own.
+    if mode != Mode::List
+        && ui
+            .ctx()
+            .data_mut(|d| d.remove_temp::<bool>(steps_scroll_key(page_id)))
+            .is_some()
+    {
+        ui.scroll_to_cursor(Some(egui::Align::TOP));
     }
+    views(ui, page_id, mode, ro);
     ui.add_space(GAP);
     if mode == Mode::List {
         steps_section(ui, cx);
         return;
     }
-    let ro = cx.pr.read_only;
-    let merges = cx.pr.role_of(&cx.team.me).may_merge();
+    if !ro {
+        tasks::add_row(ui, page_id, cx.pr, cx.new_step, StepStatus::Todo, cx.t);
+    }
     let mut picked = tasks::Picked::default();
     let asked = {
         let cx = &*cx;
         let mut menu = |popup: egui::Popup<'_>, s: &Step, ids: &[String]| {
             tasks::step_menu(popup, cx, s, ids, &mut picked);
         };
-        let teams = cards(&cx.teams);
-        team_cards(ui, page_id, &cx.pr.steps, &teams, |s| s.team_id.as_deref(), ro, merges, &mut menu)
+        if mode == Mode::Tasks {
+            let board = task_cards::Board {
+                page_id,
+                pr: cx.pr,
+                teams: &cx.teams,
+                sessions: &cx.step_sessions,
+                me: &cx.team.me,
+                versions: project_tabs(false, &cx.pr.modules()).contains(&ProjectTab::Versions),
+            };
+            task_cards::task_cards(ui, &board, &mut menu)
+        } else {
+            let teams = cards(&cx.teams);
+            let merges = cx.pr.role_of(&cx.team.me).may_merge();
+            team_cards(ui, page_id, &cx.pr.steps, &teams, |s| s.team_id.as_deref(), ro, merges, &mut menu)
+        }
     };
     let asked = asked.or(picked.open.take().map(Asked::Open));
     tasks::apply_picked(cx, picked);
-    // The field of a new step, open with « + Ajouter des étapes » or from elsewhere
-    // (`open_new_step`), brought into view then.
-    if ui
-        .ctx()
-        .data_mut(|d| d.remove_temp::<bool>(steps_scroll_key(page_id)))
-        .is_some()
-    {
-        ui.scroll_to_cursor(Some(egui::Align::TOP));
-    }
-    if !ro {
-        ui.add_space(8.0);
-        tasks::add_row(ui, page_id, cx.pr, cx.new_step, StepStatus::Todo, cx.t);
-    }
+    moved_message(ui, page_id, cx.pr);
     match asked {
         Some(Asked::Tick(id)) => {
             let done = cx
@@ -183,9 +194,124 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             select_task(ui.ctx(), page_id, &id);
             set_mode(ui.ctx(), page_id, Mode::List);
         }
-        Some(Asked::Add) => open_new_step(ui.ctx(), page_id),
+        Some(Asked::Team(id, team)) => change_team(ui, page_id, cx.pr, &cx.teams, &id, team),
+        Some(Asked::Changes) => {
+            let key = egui::Id::unique(("project-tab", page_id));
+            ui.data_mut(|d| d.insert_temp(key, ProjectTab::Versions));
+            ui.ctx().request_repaint();
+        }
         None => {}
     }
+}
+
+/// The two views, and at the right the full list and « + Ajouter une tâche », which the list
+/// has too.
+fn views(ui: &mut egui::Ui, page_id: &str, mode: Mode, ro: bool) {
+    // As high as its buttons from the start: the views, lower, are centred on them.
+    let size = egui::vec2(ui.available_width(), kit::BUTTON_H);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let mut shown = mode;
+        let choices = [
+            (Mode::Tasks, crate::tr!("Par tâche", "By task")),
+            (Mode::Teams, crate::tr!("Par équipe", "By team")),
+        ];
+        // From the list, neither is chosen: a click on one goes back to it.
+        if kit::segmented(ui, &mut shown, &choices).changed() {
+            set_mode(ui.ctx(), page_id, shown);
+        }
+        if mode == Mode::List {
+            return;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if !ro && kit::button(ui, crate::tr!("+ Ajouter une tâche", "+ Add a task"), false).clicked() {
+                open_new_step(ui.ctx(), page_id);
+            }
+            let list = kit::button(ui, crate::tr!("Liste détaillée", "Detailed list"), false);
+            let help = crate::tr!(
+                "Filtrer, cocher plusieurs tâches à la fois, changer l'ordre",
+                "Filter, tick several tasks at once, change the order"
+            );
+            if list.on_hover_text(help).clicked() {
+                set_mode(ui.ctx(), page_id, Mode::List);
+            }
+        });
+    });
+}
+
+/// How long « … passe à l'équipe Tests » stays, with its « Annuler ».
+const MOVED_SECS: f64 = 10.0;
+
+/// The last step given to another team, to be undone.
+#[derive(Clone)]
+struct Moved {
+    step: String,
+    from: Option<String>,
+    to: Option<String>,
+    said: String,
+    until: f64,
+}
+
+fn moved_key(page_id: &str) -> egui::Id {
+    egui::Id::unique(("task-moved", page_id))
+}
+
+/// Gives step `id` to `team`, and says so with « Annuler ».
+fn change_team(
+    ui: &egui::Ui,
+    page_id: &str,
+    pr: &mut Project,
+    teams: &[crate::model::Team],
+    id: &str,
+    team: Option<String>,
+) {
+    let Some(s) = pr.steps.iter().find(|s| s.id == id) else {
+        return;
+    };
+    let said = match teams.iter().find(|t| team.as_deref() == Some(t.id.as_str())) {
+        Some(t) => crate::trf!("« {} » passe à l'équipe {}.", "« {} » goes to the {} team.", s.title, t.name),
+        None => crate::trf!("« {} » n'a plus d'équipe.", "« {} » no longer has a team.", s.title),
+    };
+    let moved = Moved {
+        step: id.to_string(),
+        from: s.team_id.clone(),
+        to: team.clone(),
+        said,
+        until: ui.input(|i| i.time) + MOVED_SECS,
+    };
+    pr.set_step_team(id, team.as_deref());
+    ui.data_mut(|d| d.insert_temp(moved_key(page_id), moved));
+}
+
+/// What `change_team` did, over the bottom of the page wherever it is scrolled, until its time
+/// is up or the step changes team again.
+fn moved_message(ui: &egui::Ui, page_id: &str, pr: &mut Project) {
+    let key = moved_key(page_id);
+    let Some(m) = ui.data(|d| d.get_temp::<Moved>(key)) else {
+        return;
+    };
+    let left = m.until - ui.input(|i| i.time);
+    let same = pr.steps.iter().any(|s| s.id == m.step && s.team_id == m.to);
+    if left <= 0.0 || !same {
+        ui.data_mut(|d| d.remove::<Moved>(key));
+        return;
+    }
+    let seen = ui.clip_rect();
+    let undo = egui::Area::new(key.with("message"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(seen.center_bottom() - egui::vec2(0.0, 20.0))
+        .show(ui.ctx(), |ui| {
+            ui.set_width((seen.width() - 40.0).clamp(200.0, 520.0));
+            kit::done_message(ui, &m.said)
+        })
+        .inner;
+    if undo {
+        pr.set_step_team(&m.step, m.from.as_deref());
+        ui.data_mut(|d| d.remove::<Moved>(key));
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs_f64(left));
 }
 
 /// The cards the tab can show: the space's `teams` (the four of a new space while it has
@@ -205,10 +331,10 @@ pub(super) fn cards(teams: &[crate::model::Team]) -> Vec<NavTeam> {
     out
 }
 
-/// The cards of `steps`, two by two on a wide page, and « + Ajouter des étapes » under
-/// them (not on a read-only project); returns what a click asked. `merges`: the person may
-/// finish the steps of the « Fusion » card, whose boxes are locked otherwise. `menu`: the
-/// menu of a step, on every card of a project that isn't read-only.
+/// The cards of `steps`, two by two on a wide page; returns what a click asked. `ro`: the
+/// project is read-only. `merges`: the person may finish the steps of the « Fusion » card,
+/// whose boxes are locked otherwise. `menu`: the menu of a step, on every card of a project
+/// that isn't read-only.
 #[allow(clippy::too_many_arguments)]
 fn team_cards(
     ui: &mut egui::Ui,
@@ -224,11 +350,13 @@ fn team_cards(
     let groups = groups(steps, teams, team_of);
     let mut asked = None;
     if groups.is_empty() {
-        ui.label(
-            egui::RichText::new(crate::tr!("Aucune étape pour l'instant.", "No steps yet."))
-                .font(typo::text(typo::TEXT))
-                .color(palette::TEXT_FAINT),
-        );
+        kit::card(ui, |ui| {
+            ui.label(
+                egui::RichText::new(crate::tr!("Aucune tâche pour l'instant.", "No tasks yet."))
+                    .font(typo::text(typo::TEXT))
+                    .color(palette::TEXT_FAINT),
+            );
+        });
     }
     let w = ui.available_width();
     if w >= SIDE_BY_SIDE && groups.len() > 1 {
@@ -252,9 +380,6 @@ fn team_cards(
             asked = asked.take().or(card);
             ui.add_space(GAP);
         }
-    }
-    if !ro && kit::button(ui, crate::tr!("+ Ajouter des étapes", "+ Add steps"), false).clicked() {
-        asked = Some(Asked::Add);
     }
     asked
 }
@@ -310,11 +435,11 @@ fn team_card(
         }
         if done > DONE_SHOWN {
             let link = if unfolded {
-                crate::tr!("Masquer les étapes finies", "Hide finished steps").to_string()
+                crate::tr!("Masquer les tâches finies", "Hide finished tasks").to_string()
             } else {
                 crate::trf!(
-                    "Voir les {} étapes finies",
-                    "Show the {} finished steps",
+                    "Voir les {} tâches finies",
+                    "Show the {} finished tasks",
                     done
                 )
             };
@@ -397,9 +522,14 @@ fn step_row(
             asked = Some(Asked::Open(s.id.clone()));
         }
     });
-    // Sent back by Security or Tests (`teams::send_back`): said in red under the title,
-    // with why on one line (all of it on hover).
-    if let Some(b) = s.sent_back.as_ref().filter(|_| !done) {
+    sent_back_line(ui, s);
+    asked
+}
+
+/// Under the title of `s`, sent back by Security or Tests (`teams::send_back`) and not finished
+/// since: why, in red on one line (all of it on hover).
+pub(super) fn sent_back_line(ui: &mut egui::Ui, s: &Step) {
+    if let Some(b) = s.sent_back.as_ref().filter(|_| s.status != StepStatus::Done) {
         ui.horizontal(|ui| {
             // Lined up with the title, after the box.
             ui.add_space(BOX + 10.0);
@@ -410,12 +540,11 @@ fn step_row(
             ui.add(egui::Label::new(words).truncate());
         });
     }
-    asked
 }
 
 /// The « … » of the step `title`, seen when the pointer is on its row (`hot`), with the
 /// keyboard, or while its menu is open.
-fn more_button(ui: &mut egui::Ui, hot: bool, title: &str) -> egui::Response {
+pub(super) fn more_button(ui: &mut egui::Ui, hot: bool, title: &str) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let p = ui.painter();
@@ -590,9 +719,9 @@ mod tests {
         h.get_by_label("8 sur 9");
         // More than five finished: they fold under a link.
         assert!(h.query_by_label("Tâche f0").is_none());
-        h.get_by_label("Voir les 8 étapes finies").click();
+        h.get_by_label("Voir les 8 tâches finies").click();
         h.run();
-        h.get_by_label("Masquer les étapes finies");
+        h.get_by_label("Masquer les tâches finies");
         h.query_all_by_label("Tâche f0").next().unwrap();
         // The open step's box ticks it; its title opens it.
         h.get_by_role_and_label(egui::Role::CheckBox, "Tâche o")
@@ -603,9 +732,6 @@ mod tests {
             .click();
         h.run();
         assert_eq!(*h.state(), Some(Asked::Open("o".into())));
-        h.get_by_label("+ Ajouter des étapes").click();
-        h.run();
-        assert_eq!(*h.state(), Some(Asked::Add));
     }
 
     #[test]
@@ -625,10 +751,9 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_project_ticks_nothing_and_adds_nothing() {
+    fn a_read_only_project_ticks_nothing() {
         let mut h = harness(vec![step("o", StepStatus::Todo)], true);
         h.run();
-        assert!(h.query_by_label("+ Ajouter des étapes").is_none());
         h.get_by_role_and_label(egui::Role::CheckBox, "Tâche o")
             .click();
         h.run();

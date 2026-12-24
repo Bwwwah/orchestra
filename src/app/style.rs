@@ -179,6 +179,7 @@ pub mod palette {
     /// Behind an orange icon, and behind a message saying something is done.
     pub const BLOCKED_FILL: Color32 = Color32::from_rgb(0x33, 0x27, 0x0F);
     pub const DONE_FILL: Color32 = Color32::from_rgb(0x14, 0x20, 0x1A);
+    pub const DONE_BORDER: Color32 = Color32::from_rgb(0x1F, 0x3A, 0x2A);
     /// Gone to an AI, which hasn't dealt with it yet.
     pub const SENT: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
 

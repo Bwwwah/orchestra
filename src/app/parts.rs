@@ -430,6 +430,33 @@ pub(super) mod kit {
         filled_button(ui, text, fill, ink, stroke)
     }
 
+    /// The green message after an action, `said`, with « Annuler »; whether it was clicked.
+    pub fn done_message(ui: &mut Ui, said: &str) -> bool {
+        let frame = egui::Frame::new()
+            .fill(palette::DONE_FILL)
+            .stroke(egui::Stroke::new(1.0, palette::DONE_BORDER))
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::symmetric(12, 8));
+        let row = |ui: &mut Ui| {
+            ui.set_width(ui.available_width());
+            let undo = button(ui, crate::tr!("Annuler", "Undo"), false).clicked();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let said = egui::RichText::new(said)
+                    .font(typo::text(13.0))
+                    .color(palette::DONE);
+                ui.add(egui::Label::new(said).wrap());
+            });
+            undo
+        };
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        frame
+            .show(ui, |ui| {
+                let size = egui::vec2(ui.available_width(), BUTTON_H);
+                ui.allocate_ui_with_layout(size, layout, row).inner
+            })
+            .inner
+    }
+
     /// `button` in colours of its own: its fill, its words and its border.
     fn filled_button(
         ui: &mut Ui,
