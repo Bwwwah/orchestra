@@ -42,6 +42,19 @@ impl Board<'_> {
         !self.pr.read_only && self.pr.role_of(self.me).may_merge()
     }
 
+    /// Every team has finished `s` and the rest of its group, if it has one.
+    pub fn all_finished(&self, s: &Step) -> bool {
+        match self.pr.group_of(s) {
+            Some(g) => self.pr.subtasks(&g.id).into_iter().all(finished),
+            None => finished(s),
+        }
+    }
+
+    /// Why `s` can't change team now (`tasks::team_locked`).
+    pub fn team_locked(&self, s: &Step) -> Option<String> {
+        tasks::team_locked(self.sessions, s)
+    }
+
     /// The colour and the name of the team of `s`; the one that finished it when it waits for
     /// the merge.
     fn team(&self, s: &Step) -> (egui::Color32, String) {
@@ -109,7 +122,7 @@ fn finished(s: &Step) -> bool {
 }
 
 /// Where `s` stands, in a few words and their colour.
-fn state(b: &Board, s: &Step) -> (egui::Color32, String) {
+pub(super) fn state(b: &Board, s: &Step) -> (egui::Color32, String) {
     let works = |ai: &str| crate::trf!("{ai} y travaille", "{ai} is on it");
     if s.status == StepStatus::Done {
         return (palette::DONE, crate::tr!("fini", "done").into());
@@ -164,7 +177,7 @@ pub(super) fn task_cards(
     let ids: Vec<String> = open.iter().filter_map(|e| e.anchor(b.pr)).collect();
     for e in &open {
         let got = match e {
-            Entry::Alone(s) => kit::card(ui, |ui| task_row(ui, b, s, &ids, menu)).inner,
+            Entry::Alone(s) => kit::card(ui, |ui| task_row(ui, b, s, &ids, true, menu)).inner,
             Entry::Group(g, subs) => group_card(ui, b, g, subs, menu),
         };
         asked = asked.or(got);
@@ -238,7 +251,7 @@ fn group_card(
                 .map(|s| s.id.clone())
                 .collect();
             for s in subs {
-                asked = asked.take().or(task_row(ui, b, s, &ids, menu));
+                asked = asked.take().or(task_row(ui, b, s, &ids, false, menu));
             }
         }
     });
@@ -294,11 +307,13 @@ fn review_button(ui: &mut egui::Ui, b: &Board, s: &Step) -> Option<Asked> {
 
 /// A task on one line: its box, its title, where it stands, its team and its « ⋯ » (also a
 /// right click on the title); why it was sent back, under it. `ids`: its open neighbours.
-fn task_row(
+/// `alone`: no title above says that it can be merged, so the row does.
+pub(super) fn task_row(
     ui: &mut egui::Ui,
     b: &Board,
     s: &Step,
     ids: &[String],
+    alone: bool,
     menu: &mut StepMenu<'_>,
 ) -> Option<Asked> {
     let ro = b.pr.read_only;
@@ -321,8 +336,7 @@ fn task_row(
                 if let Some(team) = team_pick(ui, b, s) {
                     asked = Some(Asked::Team(s.id.clone(), team));
                 }
-                // On its own, no title above says that it can be merged.
-                let review = if s.awaiting_merge() && b.pr.group_of(s).is_none() {
+                let review = if s.awaiting_merge() && alone {
                     review_button(ui, b, s)
                 } else {
                     None
@@ -354,10 +368,13 @@ fn task_row(
 }
 
 /// The team of `s` in a button, whose menu gives it another one or none: Some(the new one).
-/// Only words once `s` is finished, waits for the merge, or can't be changed.
+/// Only words once `s` is finished, waits for the merge, or can't be changed (why, on hover,
+/// while an AI is at work on it).
 fn team_pick(ui: &mut egui::Ui, b: &Board, s: &Step) -> Option<Option<String>> {
     let (color, name) = b.team(s);
-    let free = !b.pr.read_only && !finished(s) && !b.teams.is_empty();
+    let open = !b.pr.read_only && !finished(s) && !b.teams.is_empty();
+    let locked = b.team_locked(s).filter(|_| open);
+    let free = open && locked.is_none();
     let sense = if free { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, r) = ui.allocate_exact_size(egui::vec2(TEAM_W, TEAM_H), sense);
     let p = ui.painter();
@@ -379,6 +396,9 @@ fn team_pick(ui: &mut egui::Ui, b: &Board, s: &Step) -> Option<Option<String>> {
     let said = crate::trf!("Équipe de « {} » : {name}", "Team of « {} »: {name}", s.title);
     r.widget_info(|| egui::WidgetInfo::labeled(role, true, &said));
     if !free {
+        if let Some(why) = locked {
+            r.on_hover_text(why);
+        }
         return None;
     }
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -425,7 +445,7 @@ fn done_card(
         if open {
             for e in done {
                 if let Entry::Alone(s) = e {
-                    asked = asked.take().or(task_row(ui, b, s, &[], menu));
+                    asked = asked.take().or(task_row(ui, b, s, &[], true, menu));
                 }
             }
         }

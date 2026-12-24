@@ -15,6 +15,25 @@ pub(in crate::app::projects) struct Picked {
     actions: Vec<Action>,
 }
 
+impl Picked {
+    /// The team asked for a task of `pr`, for the screens that say it with « Annuler ». Left
+    /// out when the task waits for its merge: `apply` says who may take it out of there.
+    pub(in crate::app::projects) fn take_team(
+        &mut self,
+        pr: &Project,
+    ) -> Option<(String, Option<String>)> {
+        let merges = |id: &str| pr.steps.iter().any(|s| s.id == id && s.awaiting_merge());
+        let i = self
+            .changes
+            .iter()
+            .position(|c| matches!(c, Change::Team(id, _) if !merges(id)))?;
+        match self.changes.remove(i) {
+            Change::Team(id, team) => Some((id, team)),
+            _ => None,
+        }
+    }
+}
+
 /// The rows of task `s`, whose neighbours are `ids` (its column, its theme or its team, in the
 /// order shown). True when its details are asked for.
 #[allow(clippy::too_many_arguments)]
@@ -37,7 +56,8 @@ pub(super) fn rows(
         changes.push(Change::Status(one(), st));
     }
     if open {
-        if let Some(team) = team_rows(m, c.teams, Some(s.team_id.as_deref())) {
+        let locked = team_locked(c.sessions, s);
+        if let Some(team) = team_rows(m, c.teams, Some(s.team_id.as_deref()), locked.as_deref()) {
             changes.push(Change::Team(s.id.clone(), team));
         }
         if let Some(p) = priority_rows(m, Some(s.priority)) {
@@ -112,12 +132,13 @@ fn state_rows(m: &mut Menu, now: Option<StepStatus>) -> Option<StepStatus> {
     .flatten()
 }
 
-/// « Équipe »: none or one of `teams`, `now` ticked (None: several tasks). Nothing in a space
-/// without teams.
+/// « Équipe »: none or one of `teams`, `now` ticked (None: several tasks). Greyed out when it is
+/// `locked`, with why. Nothing in a space without teams.
 fn team_rows(
     m: &mut Menu,
     teams: &[crate::model::Team],
     now: Option<Option<&str>>,
+    locked: Option<&str>,
 ) -> Option<Option<String>> {
     if teams.is_empty() {
         return None;
@@ -131,7 +152,11 @@ fn team_rows(
             .find(|t| Some(t.id.as_str()) == id)
             .map_or(none, |t| t.name.as_str()),
     };
-    let row = Item::new(crate::tr!("Équipe", "Team")).icon(Icon::People).value(name);
+    let row = Item::new(crate::tr!("Équipe", "Team"))
+        .icon(Icon::People)
+        .value(name)
+        .help(locked.unwrap_or_default())
+        .enabled(locked.is_none());
     m.sub(row, |m| {
         let mut picked = None;
         if pick(m, Item::new(none), now.map(|n| n.is_none())) {
@@ -204,7 +229,7 @@ pub(super) fn ticked_rows(
     if let Some(st) = state_rows(m, None) {
         changes.push(Change::Status(ids.to_vec(), st));
     }
-    if let Some(team) = team_rows(m, teams, None) {
+    if let Some(team) = team_rows(m, teams, None, None) {
         changes.extend(ids.iter().map(|id| Change::Team(id.clone(), team.clone())));
     }
     m.sub(Item::new(crate::tr!("IA", "AI")).icon(Icon::Sparkle), |m| {
@@ -461,6 +486,20 @@ mod tests {
             s.pr.set_step_team(&id, Some(crate::teams::MERGE));
         });
         assert!(seen(&h, "Équipe : Fusion") && !seen(&h, "Lancer une session"));
+    }
+
+    /// The team doesn't change under an AI at work: the row is there, greyed out.
+    #[test]
+    fn a_task_an_ai_is_at_work_on_keeps_its_team() {
+        for busy in [true, false] {
+            let mut h = opened(|s| {
+                let step = s.pr.steps[usize::from(busy)].id.clone();
+                s.sessions.push(StepSession { step, ..Default::default() });
+            });
+            click(&mut h, "Équipe : Aucune");
+            let team = h.state().teams[0].name.clone();
+            assert_eq!(seen(&h, &team), !busy, "the submenu opens, busy: {busy}");
+        }
     }
 
     /// A sub-task whose turn hasn't come: the row is there, greyed out.

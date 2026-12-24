@@ -28,6 +28,7 @@ mod sync_ui;
 mod task_cards;
 mod tasks;
 pub(super) use tasks::set_status;
+mod team_board;
 mod team_steps;
 use assign::{
     FIELD_W, assignee_face, assignee_name, field_label, step_assign_pick, step_assignee_pick,
@@ -3282,6 +3283,52 @@ mod new_step_field_tests {
         h.get_by_role_and_label(egui::Role::Label, "Relire").click();
         h.run_steps(24);
         h.get_by_label("Fermer le détail");
+    }
+
+    /// « Par équipe »: a card dropped in another column, or the « Équipe » of its menu, gives
+    /// the task to that team, said with « Annuler ». The order of the steps never changes.
+    #[test]
+    fn a_card_dragged_to_another_team_is_said_and_undone() {
+        let mut h = new_tab_harness(ProjectTab::Steps);
+        h.set_size(egui::vec2(1200.0, 800.0));
+        let s = h.state_mut();
+        s.teams = crate::teams::defaults();
+        let g = s.pr.add_group("Export", None);
+        let code = s.pr.add_step("Coder", "moi");
+        let tests = s.pr.add_step("Essayer", "moi");
+        s.pr.set_step_team(&code, Some("dev"));
+        s.pr.set_step_team(&tests, Some("tests"));
+        assert!(s.pr.set_step_group(&code, Some(&g), &[]));
+        assert!(s.pr.set_step_group(&tests, Some(&g), std::slice::from_ref(&code)));
+        team_steps::set_mode(&h.ctx, "p1", team_steps::Mode::Teams);
+        h.run_steps(4);
+        let team = |h: &Harness<S>| h.state().pr.steps[0].team_id.clone();
+        let to = h.get_by_label("Sécurité : 0 tâches ouvertes").rect().center();
+        // Its lower right corner, away from what the card holds.
+        let from = h.get_by_role_and_label(egui::Role::Button, "Coder").rect().right_bottom()
+            - egui::vec2(16.0, 5.0);
+        drag_card(&mut h, from, to + egui::vec2(-20.0, 30.0));
+        assert_eq!(team(&h).as_deref(), Some("security"));
+        h.get_by_label("« Coder » passe à l'équipe Sécurité.");
+        let order: Vec<String> =
+            h.state().pr.subtasks(&g).iter().map(|s| s.id.clone()).collect();
+        assert_eq!(order, [code.clone(), tests]);
+        assert_eq!(h.state().pr.steps[1].after, [code]);
+        h.get_by_label("Annuler").click();
+        h.run_steps(24);
+        assert_eq!(team(&h).as_deref(), Some("dev"));
+        // The same from its « … ».
+        h.get_by_label("Actions : Coder").click();
+        h.run_steps(24);
+        h.get_by_label("Équipe : Développement").click();
+        h.run_steps(24);
+        h.get_by_label("Aucune").click();
+        h.run_steps(4);
+        assert_eq!(team(&h), None);
+        h.get_by_label("« Coder » n'a plus d'équipe.");
+        h.get_by_label("Annuler").click();
+        h.run_steps(24);
+        assert_eq!(team(&h).as_deref(), Some("dev"));
     }
 
     /// « + Ajouter une tâche » opens the field at the top of the tab, in both views.

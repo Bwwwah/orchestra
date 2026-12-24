@@ -128,6 +128,8 @@ pub mod palette {
     pub const BG: Color32 = Color32::from_rgb(0x0F, 0x10, 0x12);
     /// Behind the navigation column.
     pub const SIDE: Color32 = Color32::from_rgb(0x12, 0x13, 0x16);
+    /// Behind the cards of a team's column.
+    pub const COLUMN: Color32 = Color32::from_rgb(0x13, 0x14, 0x18);
     /// A card, a panel, a field.
     pub const CARD: Color32 = Color32::from_rgb(0x17, 0x18, 0x1C);
     /// A card under the pointer.

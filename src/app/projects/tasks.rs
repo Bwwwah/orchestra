@@ -8,9 +8,33 @@ use crate::project::{Step, StepPriority};
 use std::collections::BTreeSet;
 
 mod board;
+pub(super) mod drag;
 mod menu;
 pub(in crate::app) use board::as_board;
 pub(super) use menu::{Picked, apply_picked, step_menu};
+
+/// Why task `s` can't change team now: an AI is at work on it, in one of the `sessions` here or
+/// from another computer. None: it can.
+pub(super) fn team_locked(sessions: &[StepSession], s: &Step) -> Option<String> {
+    let ai = match sessions.iter().find(|x| x.step == s.id) {
+        Some(x) => x.ai.clone(),
+        // Whoever holds it, this computer's AIs included.
+        None if s.held_elsewhere("", crate::model::now_ms()) => {
+            let holder = s.held_by.split_once('#').map_or("", |(_, ai)| ai);
+            crate::auto::Agent::ALL
+                .into_iter()
+                .find(|a| !holder.is_empty() && a.holder() == holder)
+                .map(|a| a.label().to_string())
+                .unwrap_or_default()
+        }
+        None => return None,
+    };
+    let ai = if ai.is_empty() { crate::tr!("Une IA", "An AI").to_string() } else { ai };
+    Some(crate::trf!(
+        "{ai} s'occupe de cette tâche : elle changera d'équipe quand l'IA aura fini.",
+        "{ai} is at work on this task: it can change team once the AI is done."
+    ))
+}
 
 /// Below this width the details open under the task's row rather than beside the list.
 const SIDE_PANEL_MIN: f32 = 760.0;
