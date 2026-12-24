@@ -127,13 +127,10 @@ impl NotesApp {
         let mut reopen = !self.ws.settings.start_fresh;
         row(
             ui,
+            crate::tr!("Rouvrir le dernier écran", "Reopen the last screen"),
             crate::tr!(
-                "Rouvrir les onglets de la dernière fois",
-                "Reopen last time's tabs"
-            ),
-            crate::tr!(
-                "Au lancement, les pages ouvertes à la fermeture reviennent dans leurs onglets.",
-                "At launch, the pages open when you quit come back in their tabs."
+                "Au lancement, l'écran ou la page affiché à la fermeture revient. Désactivé, Orchestra s'ouvre sur la première page.",
+                "At launch, the screen or page shown when you quit comes back. Off, Orchestra opens on the first page."
             ),
             t,
             |ui| {

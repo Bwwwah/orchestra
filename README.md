@@ -88,7 +88,7 @@ Sous Linux, installez d'abord les bibliothèques de fenêtrage :
 ## Ligne de commande
 
 ```text
-orchestra ouvrir                    ouvre la fenêtre (onglets de la dernière fois)
+orchestra ouvrir                    ouvre la fenêtre (sur le dernier écran)
 orchestra orchestra://page/<id>     ouvre la fenêtre sur cette page
 orchestra mcp                       serveur MCP (stdio) pour brancher une IA
 orchestra statusline                ligne d'état de Claude Code (relève l'utilisation de l'abonnement)

@@ -948,7 +948,7 @@ impl NotesApp {
             .resizable(false)
             .frame(egui::Frame::new().fill(palette::SIDE))
             .show(ui, |ui| {
-                // Its top moves the window, like the tab strip beside it.
+                // Its top moves the window, like the strip beside it.
                 let top = ui.max_rect().min;
                 let drag = egui::Rect::from_min_size(
                     top,

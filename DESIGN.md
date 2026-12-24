@@ -247,8 +247,8 @@ graisse de la police variable), jamais par une seconde police.
 ## Layout
 
 Une fenêtre en deux colonnes : la barre latérale à gauche (268 px, redimensionnable, sur
-toute la hauteur à côté des boutons de fenêtre de macOS), et à droite les onglets (36 px) au
-dessus de la page. Une page du wiki centre une colonne de texte de 760 px, avec une gouttière
+toute la hauteur à côté des boutons de fenêtre de macOS), et à droite l'écran, sous
+une bande de 36 px sans onglets (Retour, Suivant, et la place pour déplacer la fenêtre). Une page du wiki centre une colonne de texte de 760 px, avec une gouttière
 de 44 px pour les poignées des blocs ; « pleine largeur » garde 96 px de chaque côté. La page
 d'un projet prend toute la largeur moins 32 px de chaque côté, sans réglage : les poignées de
 ses blocs, plus serrées, tiennent dans cette marge, et les cases du flux des équipes se
@@ -385,8 +385,9 @@ Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en de
   survol et sélection teintés de violet en 6 px de coin, une barre violette devant l'élément
   ouvert. Sections (« Projets », « Pages ») en petit titre gris, avec « + Ajouter » en encre
   tertiaire. En bas : la carte de l'IA, Corbeille, Paramètres et le sélecteur d'espace.
-- **Onglets:** 36 px de haut, 36 à 200 px de large, traits fins entre eux ; l'onglet ouvert se
-  fond dans la page.
+- **Bande du haut:** 36 px, du fond de l'écran affiché, sans trait dessous. À gauche, le bouton
+  de la barre latérale quand elle est masquée, puis Retour et Suivant, éteints quand ils ne
+  mènent nulle part. Pas d'onglets : un seul écran ouvert à la fois.
 - **Barre de page:** fil d'Ariane à gauche ; à droite, partage, lien, favori et « ••• ». Sous
   560 px, « Conversation » et « Inviter » n'ont plus que leur icône, et les noms du fil
   d'Ariane sont coupés par « … » à la place qui reste.

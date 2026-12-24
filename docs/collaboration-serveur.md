@@ -108,7 +108,7 @@ accès au code). La documentation d'hébergement doit le dire.
     travaille (session autonome, réponse, état des lieux) ou qu'un terminal est ouvert. La
     fenêtre rouvre le dernier espace choisi.
   * [x] Réglages personnels communs à tous les espaces : ils vivent dans `Mon espace` et y
-    retournent quand ils changent ailleurs ; les onglets ouverts restent propres à chaque espace.
+    retournent quand ils changent ailleurs ; le dernier écran affiché reste propre à chaque espace.
   * [x] « Cet espace › » dans le sélecteur : renommer, règle d'IA (réglable à la main en
     attendant le serveur), retirer de la liste (deux clics ; les fichiers restent sur le disque).
   * [x] Supprimer un espace : Paramètres › Général › « Zone de danger », une ligne par espace

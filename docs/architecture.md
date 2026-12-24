@@ -47,7 +47,8 @@ découpé par zone :
 | Module | Rôle |
 |---|---|
 | `app/space_rail.rs`, `app/nav_column.rs` | à gauche de la fenêtre : la barre des espaces, puis la colonne de navigation |
-| `app/chrome.rs` | onglets, en-tête de page |
+| `app/chrome.rs` | bande du haut (Retour, Suivant), en-tête de page |
+| `app/places.rs` | l'historique des écrans, l'écran rouvert au démarrage |
 | `app/morning.rs` | l'accueil, « Tableau du matin » |
 | `app/projects.rs`, `app/projects/` | « Projets » (`choice.rs`), la page d'un projet et ses onglets, ses réglages (`settings_panel.rs`) |
 | `app/ai_fill.rs` | « Remplir avec l'IA », « Suggérer des étapes », texte → étapes |

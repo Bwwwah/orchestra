@@ -111,13 +111,13 @@ impl SettingsTab {
                 (tr!("Langue · Language", "Language · Langue"), "français anglais english"),
                 (tr!("Zoom", "Zoom"), "taille agrandir police texte"),
                 (
-                    tr!("Rouvrir les onglets de la dernière fois", "Reopen last time's tabs"),
+                    tr!("Rouvrir le dernier écran", "Reopen the last screen"),
                     "démarrage lancement",
                 ),
                 (tr!("Tutoriel", "Tutorial"), "tuto visite guidée aide"),
             ],
             SettingsTab::Shortcuts => vec![
-                (tr!("Fenêtre et onglets", "Window and tabs"), "clavier touche cmd ctrl"),
+                (tr!("Fenêtre", "Window"), "clavier touche cmd ctrl retour suivant"),
                 (tr!("Pages", "Pages"), "recherche lien"),
                 (tr!("Blocs", "Blocks"), "markdown titre liste"),
             ],

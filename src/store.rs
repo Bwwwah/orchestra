@@ -209,10 +209,9 @@ pub fn personal_settings() -> crate::model::Settings {
 /// live; only when they changed since the last time.
 fn keep_personal(settings: &crate::model::Settings) -> std::io::Result<()> {
     static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-    // The open tabs are pages of the space shown: "Mon espace" keeps its own.
+    // The last screen and its page are the shown space's: "Mon espace" keeps its own.
     let mut personal = settings.clone();
-    personal.open_tabs.clear();
-    personal.active_tab = 0;
+    personal.take_place(&Default::default());
     let text = serde_json::to_string(&personal).unwrap_or_default();
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if *last == text {
@@ -222,8 +221,7 @@ fn keep_personal(settings: &crate::model::Settings) -> std::io::Result<()> {
     let path = workspace_path_in(crate::space::LOCAL);
     let mut local = load_from(&path);
     refuse_stand_in(&local, &path)?;
-    personal.open_tabs = std::mem::take(&mut local.settings.open_tabs);
-    personal.active_tab = local.settings.active_tab;
+    personal.take_place(&local.settings);
     local.settings = personal;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;

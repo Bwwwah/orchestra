@@ -195,9 +195,8 @@ pub struct NotesApp {
     space_dialog: Option<spaces_ui::SpaceDialog>,
     /// The team space's server, while the app runs it (host_ui.rs).
     server: Option<crate::team::Server>,
-    tabs: Vec<Tab>,
-    active_tab: usize,
-    closed_tabs: Vec<Tab>,
+    /// The screens behind and ahead, for « Retour » and « Suivant » (places.rs).
+    trail: places::Trail,
     /// The « Nouveau projet » form, when open.
     new_project: Option<projects::NewProject>,
     /// The project whose « Réglages de lancement » window is open.
@@ -282,15 +281,6 @@ pub struct NotesApp {
     dock_h: f32,
 }
 
-/// One tab: the page it shows and its back/forward history
-/// (isNavigationHistoryEnabled is on by default in the original).
-#[derive(Clone, Default)]
-struct Tab {
-    page: Option<String>,
-    back: Vec<String>,
-    fwd: Vec<String>,
-}
-
 impl NotesApp {
     fn inbox_badges_visible(&self) -> bool {
         let elapsed = self
@@ -319,12 +309,9 @@ impl NotesApp {
         // A team space: every block gets its document before anyone edits it.
         crate::collab::give_documents(&mut ws, None, true);
         if spaces.active != crate::space::LOCAL {
-            // The person's settings, with this space's own open tabs.
-            let tabs = std::mem::take(&mut ws.settings.open_tabs);
-            let active = ws.settings.active_tab;
-            ws.settings = store::personal_settings();
-            ws.settings.open_tabs = tabs;
-            ws.settings.active_tab = active;
+            // The person's settings, with this space's own last screen.
+            let own = std::mem::replace(&mut ws.settings, store::personal_settings());
+            ws.settings.take_place(&own);
         }
         if had_workspace {
             ws.settings.tutorial_seen = true;
@@ -396,9 +383,7 @@ impl NotesApp {
             lan: None,
             space_dialog: None,
             server: None,
-            tabs: vec![],
-            active_tab: 0,
-            closed_tabs: vec![],
+            trail: Default::default(),
             new_project: None,
             launch_settings: None,
             project_settings: Default::default(),
@@ -468,31 +453,14 @@ impl NotesApp {
                 ctx.request_repaint()
             }));
         }
-        // onStartup "continue": reopen the tabs that were open last time.
-        let alive = |id: &String| app.ws.page(id).map(|p| !p.trashed).unwrap_or(false);
-        let restored: Vec<Tab> = app
-            .ws
-            .settings
-            .open_tabs
-            .iter()
-            .filter(|id| alive(id))
-            .map(|id| Tab {
-                page: Some(id.clone()),
-                ..Default::default()
-            })
-            .collect();
-        if restored.is_empty() || app.ws.settings.start_fresh {
-            app.tabs = vec![Tab {
-                page: app.current.clone(),
-                ..Default::default()
-            }];
-            app.active_tab = 0;
-        } else {
-            app.active_tab = app.ws.settings.active_tab.min(restored.len() - 1);
-            app.tabs = restored;
-            app.current = app.tabs[app.active_tab].page.clone();
+        // The screen shown last time comes back.
+        if let Some(p) = places::at_start(&app.ws) {
+            app.show_place(p);
         }
-        if let Some(id) = open.filter(|id| alive(id)) {
+        if let Some(id) = open.filter(|id| app.ws.page(id).is_some_and(|p| !p.trashed)) {
+            // « Retour » leads from the page asked for to that screen.
+            let last = app.place();
+            app.trail.arrive(last);
             app.navigate(id);
         }
         // First use: Orchestra asks which AI to use, then the tutorial starts by itself, once.
@@ -863,134 +831,11 @@ impl NotesApp {
         }
     }
 
-    /// Show a page in the active tab, remembering where we came from.
+    /// Shows a page in place of the screen; « Retour » leads back to it (`remember_place`).
     fn navigate(&mut self, id: String) {
         self.leave_settings();
         self.view = View::Page;
-        if self.current.as_deref() == Some(id.as_str()) {
-            return;
-        }
-        if let Some(prev) = self.current.take()
-            && let Some(t) = self.tabs.get_mut(self.active_tab)
-        {
-            t.back.push(prev);
-            t.fwd.clear();
-        }
         self.current = Some(id);
-    }
-
-    fn go_back(&mut self) {
-        let alive: Vec<String> = self
-            .ws
-            .pages
-            .iter()
-            .filter(|p| !p.trashed)
-            .map(|p| p.id.clone())
-            .collect();
-        let Some(t) = self.tabs.get_mut(self.active_tab) else {
-            return;
-        };
-        while let Some(prev) = t.back.pop() {
-            if alive.contains(&prev) {
-                if let Some(c) = self.current.take() {
-                    t.fwd.push(c);
-                }
-                self.current = Some(prev);
-                self.leave_settings();
-                self.view = View::Page;
-                return;
-            }
-        }
-    }
-
-    fn go_forward(&mut self) {
-        let alive: Vec<String> = self
-            .ws
-            .pages
-            .iter()
-            .filter(|p| !p.trashed)
-            .map(|p| p.id.clone())
-            .collect();
-        let Some(t) = self.tabs.get_mut(self.active_tab) else {
-            return;
-        };
-        while let Some(next) = t.fwd.pop() {
-            if alive.contains(&next) {
-                if let Some(c) = self.current.take() {
-                    t.back.push(c);
-                }
-                self.current = Some(next);
-                self.leave_settings();
-                self.view = View::Page;
-                return;
-            }
-        }
-    }
-
-    /// Store the active tab's page back into the tab list, then switch.
-    fn select_tab(&mut self, i: usize) {
-        if self.tabs.is_empty() {
-            return;
-        }
-        self.leave_settings();
-        let i = i.min(self.tabs.len() - 1);
-        self.tabs[self.active_tab].page = self.current.clone();
-        self.active_tab = i;
-        self.current = self.tabs[i].page.clone();
-        self.view = View::Page;
-    }
-
-    /// New tab (CmdOrCtrl+T). isNewTabSearchEnabled is on by default: it opens on search.
-    fn new_tab(&mut self) {
-        self.leave_settings();
-        self.tabs[self.active_tab].page = self.current.clone();
-        self.tabs.insert(self.active_tab + 1, Tab::default());
-        self.active_tab += 1;
-        self.current = None;
-        self.view = View::Page;
-        self.search_open = true;
-        self.search_focus = true;
-    }
-
-    /// Close a tab (CmdOrCtrl+W). The last tab stays, emptied of nothing: it keeps its page.
-    fn close_tab(&mut self, i: usize) {
-        if i == self.active_tab {
-            self.leave_settings();
-        }
-        if self.tabs.len() <= 1 {
-            // The last tab stays, emptied: it shows the home page.
-            if let Some(t) = self.tabs.first().cloned() {
-                let mut t = t;
-                t.page = self.current.clone();
-                self.closed_tabs.push(t);
-            }
-            self.current = None;
-            if let Some(t) = self.tabs.first_mut() {
-                t.page = None;
-                t.back.clear();
-                t.fwd.clear();
-            }
-            return;
-        }
-        self.tabs[self.active_tab].page = self.current.clone();
-        let t = self.tabs.remove(i);
-        self.closed_tabs.push(t);
-        if self.active_tab > i || self.active_tab >= self.tabs.len() {
-            self.active_tab = self.active_tab.saturating_sub(1);
-        }
-        self.current = self.tabs[self.active_tab].page.clone();
-    }
-
-    /// Reopen the last closed tab (CmdOrCtrl+Shift+T).
-    fn reopen_tab(&mut self) {
-        if let Some(t) = self.closed_tabs.pop() {
-            self.leave_settings();
-            self.tabs[self.active_tab].page = self.current.clone();
-            self.tabs.insert(self.active_tab + 1, t);
-            self.active_tab += 1;
-            self.current = self.tabs[self.active_tab].page.clone();
-            self.view = View::Page;
-        }
     }
 
     fn set_zoom(&mut self, ctx: &egui::Context, z: f32) {
@@ -1004,11 +849,7 @@ impl NotesApp {
     fn shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         use egui::Modifiers as M;
         let cmd = M::COMMAND;
-        let cmd_shift = M::COMMAND | M::SHIFT;
         let cmd_alt = M::COMMAND | M::ALT;
-        let ctrl = M::CTRL;
-        let ctrl_shift = M::CTRL | M::SHIFT;
-        let mac = cfg!(target_os = "macos");
         let mut ev: Vec<&'static str> = vec![];
         ctx.input_mut(|i| {
             let mut k = |m: M, key: Key, name: &'static str| {
@@ -1017,19 +858,7 @@ impl NotesApp {
                 }
             };
             // Order matters: the longer combinations first.
-            k(cmd_shift, Key::T, "reopen_tab");
-            if mac {
-                // Hidden macOS-only menu items in the original (j = darwin).
-                k(cmd_shift, Key::OpenBracket, "prev_tab");
-                k(cmd_shift, Key::CloseBracket, "next_tab");
-                k(cmd_alt, Key::ArrowLeft, "prev_tab");
-                k(cmd_alt, Key::ArrowRight, "next_tab");
-            }
-            k(ctrl_shift, Key::Tab, "prev_tab");
-            k(ctrl, Key::Tab, "next_tab");
             k(cmd_alt, Key::L, "copy_named_link");
-            k(cmd, Key::T, "new_tab");
-            k(cmd, Key::W, "close_tab");
             k(cmd, Key::L, "copy_link");
             k(cmd, Key::Backslash, "sidebar");
             k(cmd, Key::OpenBracket, "back");
@@ -1042,39 +871,9 @@ impl NotesApp {
             k(cmd, Key::K, "search");
             k(cmd, Key::N, "new_page");
             k(cmd, Key::Comma, "settings");
-            let names = [
-                "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8",
-            ];
-            for (n, key) in [
-                Key::Num1,
-                Key::Num2,
-                Key::Num3,
-                Key::Num4,
-                Key::Num5,
-                Key::Num6,
-                Key::Num7,
-                Key::Num8,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                k(cmd, key, names[n]);
-            }
-            k(cmd, Key::Num9, "last_tab");
         });
         for e in ev {
             match e {
-                "reopen_tab" => self.reopen_tab(),
-                "prev_tab" => {
-                    let n = self.tabs.len();
-                    self.select_tab((self.active_tab + n - 1) % n);
-                }
-                "next_tab" => {
-                    let n = self.tabs.len();
-                    self.select_tab((self.active_tab + 1) % n);
-                }
-                "new_tab" => self.new_tab(),
-                "close_tab" => self.close_tab(self.active_tab),
                 "copy_link" | "copy_named_link" => {
                     if let Some(p) = self.current.as_ref().and_then(|c| self.ws.page(c)) {
                         let link = format!("orchestra://page/{}", p.id);
@@ -1088,8 +887,8 @@ impl NotesApp {
                     }
                 }
                 "sidebar" => self.ws.settings.sidebar_hidden = !self.ws.settings.sidebar_hidden,
-                "back" => self.go_back(),
-                "forward" => self.go_forward(),
+                "back" => self.go(true),
+                "forward" => self.go(false),
                 "zoom_in" => self.set_zoom(ctx, ctx.zoom_factor() + original::ZOOM_STEP),
                 "zoom_out" => self.set_zoom(ctx, ctx.zoom_factor() - original::ZOOM_STEP),
                 "zoom_reset" => self.set_zoom(ctx, original::ZOOM_DEFAULT),
@@ -1101,13 +900,6 @@ impl NotesApp {
                 // ⌘, as on macOS: the settings, on their first page.
                 "settings" if self.settings_tab.is_none() => {
                     self.open_settings(SettingsTab::Preferences)
-                }
-                "last_tab" => self.select_tab(self.tabs.len() - 1),
-                t if t.starts_with("tab") => {
-                    let n: usize = t[3..].parse().unwrap_or(1);
-                    if n <= self.tabs.len() {
-                        self.select_tab(n - 1);
-                    }
                 }
                 _ => {}
             }
@@ -2088,12 +1880,24 @@ impl eframe::App for NotesApp {
                 .frame(egui::Frame::new().fill(page_fill))
                 .show(ui, |ui| chrome::test_banner(ui, &m));
         }
-        // Tab strip over the page only.
-        egui::Panel::top("tabs")
-            .exact_size(original::TAB_BAR_HEIGHT)
-            .frame(egui::Frame::new().fill(page_fill))
-            .show(ui, |ui| self.tab_strip(ui));
         self.settings_give_way(&ctx);
+        // « Retour » and « Suivant » over the screen, on its own ground: only the pages follow
+        // the theme, and in the Wiki the arrows are over its tree, always dark.
+        let themed = self.view == View::Page && !self.settings_shown() && !self.wiki_shown();
+        egui::Panel::top("top-strip")
+            .exact_size(original::TOP_STRIP_HEIGHT)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(if themed {
+                page_fill
+            } else {
+                style::palette::BG
+            }))
+            .show(ui, |ui| {
+                if !themed {
+                    style::skin(ui);
+                }
+                self.top_strip(ui)
+            });
         self.side_w = 0.0;
         self.dock_h = 0.0;
         self.terminal_dock(ui, page_fill);
@@ -2176,22 +1980,8 @@ impl eframe::App for NotesApp {
                 self.notice(n);
             }
         }
-        // Keep the active tab and the list of open tabs in the settings (restored at start).
-        if let Some(t) = self.tabs.get_mut(self.active_tab) {
-            t.page = self.current.clone();
-        }
         self.remember_terminals();
-        let open: Vec<String> = self.tabs.iter().filter_map(|t| t.page.clone()).collect();
-        let active = self
-            .tabs
-            .iter()
-            .take(self.active_tab)
-            .filter(|t| t.page.is_some())
-            .count();
-        if open != self.ws.settings.open_tabs || active != self.ws.settings.active_tab {
-            self.ws.settings.open_tabs = open;
-            self.ws.settings.active_tab = active;
-        }
+        self.remember_place();
 
         // Only events that can edit something: scrolling or moving the mouse never does, and
         // looking for edits means comparing every page, too slow to do on each scroll frame.
@@ -2988,6 +2778,7 @@ mod page_menu;
 mod page_versions;
 mod parts;
 mod palette;
+mod places;
 mod previews_ui;
 mod projects;
 mod rich;
