@@ -36,6 +36,9 @@ pub(super) struct Board<'a> {
     pub versions: bool,
     /// Where the debates on its tasks stand.
     pub debates: &'a [GroupDebate],
+    /// The debated groups whose sub-tasks are being worked out or proposed, shown above
+    /// (new_task.rs).
+    pub busy: Vec<String>,
 }
 
 impl Board<'_> {
@@ -201,7 +204,7 @@ pub(super) fn words(
 
 /// Whether the card `key` is unfolded (`default` until the person chose), and its arrow before
 /// `title`, a click on either turning it.
-fn fold(ui: &mut egui::Ui, open: &mut bool, title: &str, head: egui::Label) {
+pub(super) fn fold(ui: &mut egui::Ui, open: &mut bool, title: &str, head: egui::Label) {
     let (r, arrow) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::click());
     let icon = if *open { Icon::ChevronDown } else { Icon::ChevronRight };
     let ink = if arrow.hovered() || arrow.has_focus() { palette::TEXT } else { palette::TEXT_SECOND };
@@ -540,6 +543,7 @@ mod tests {
                     me: &s.me,
                     versions: true,
                     debates: &[],
+                    busy: vec![],
                 };
                 let near = &mut s.near;
                 let got = task_cards(ui, &board, &mut |_, step, ids| {

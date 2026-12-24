@@ -1,7 +1,8 @@
 //! The « Tâches » tab of a project's page. At its top, the field of a new task and what the AI
 //! proposes for it (new_task.rs). « Par tâche » shows a card per task with its sub-tasks
 //! (task_cards.rs). « Par équipe », a column per team, whose cards are dragged from
-//! one to another (team_board.rs). Over both, the tasks being debated (task_debate.rs).
+//! one to another (team_board.rs). Over both, the tasks being debated, and
+//! under both, those given up (task_debate.rs).
 //! « Liste détaillée » shows the full Tasks card (filters, details, several ticked at once,
 //! kanban), and so does a click on a step's title, with its details.
 
@@ -118,8 +119,11 @@ pub(super) enum Asked {
     OpenDebate(String),
     /// Another debate on a task whose own is gone (its group).
     Debate(String),
-    /// A debated task goes to the teams: the AI's proposal is shown again (its group).
+    /// A debated task goes to the teams: the AI's proposal is shown again (its group), after it
+    /// took into account what was decided.
     ToTeams(String),
+    /// A task given up after its debate is open again (its group).
+    Reopen(String),
 }
 
 /// Draws a step's menu in a popup: the step, and its open neighbours in its card.
@@ -169,6 +173,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             me: &cx.team.me,
             versions: project_tabs(false, &cx.pr.modules()).contains(&ProjectTab::Versions),
             debates: cx.debates,
+            busy: if ro { vec![] } else { cx.ai.preparing(page_id) },
         };
         let debated = task_debate::debated_cards(ui, &board);
         let asked = if mode == Mode::Tasks {
@@ -176,7 +181,8 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         } else {
             team_board::team_board(ui, &board, &mut menu)
         };
-        debated.or(asked)
+        let dropped = task_debate::dropped_card(ui, &board);
+        debated.or(asked).or(dropped)
     };
     let asked = asked.or(picked.open.take().map(Asked::Open));
     // A team changed from the « … » is said, and undone, like a card dropped.
@@ -213,6 +219,13 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
                 cx.actions.push(Action::DebateTask(page_id.to_string(), Box::new(p)));
             }
         }
+        Some(Asked::Reopen(group)) => {
+            cx.pr.set_group_closed(&group, false);
+        }
+        Some(Asked::ToTeams(group)) if decision_awaited(cx.pr, cx.debates, &group) => {
+            cx.actions.push(Action::PrepareTask(page_id.to_string(), group));
+            show_new_task(ui.ctx(), page_id);
+        }
         Some(Asked::ToTeams(group)) => {
             let list = cx.ai.splits.entry(page_id.to_string()).or_default();
             if !list.iter().any(|p| p.group.as_ref() == Some(&group)) {
@@ -222,6 +235,17 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         }
         None => {}
     }
+}
+
+/// The debate on `group` is accepted, but the sub-tasks proposed don't follow it yet.
+fn decision_awaited(pr: &Project, debates: &[GroupDebate], group: &str) -> bool {
+    let Some(g) = pr.debated().find(|g| g.id == group) else {
+        return false;
+    };
+    let accepted = |(id, s): &GroupDebate| {
+        Some(id) == g.debate.as_ref() && *s == crate::debate::Status::Accepted
+    };
+    g.plan.as_ref().is_some_and(|p| p.decided.is_empty()) && debates.iter().any(accepted)
 }
 
 /// What the AI proposed for the debated `group`.

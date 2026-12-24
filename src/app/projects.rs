@@ -1098,7 +1098,10 @@ pub(super) fn group_debates(ws: &Workspace, page_id: &str) -> Vec<GroupDebate> {
     let Some(pr) = ws.page(page_id).and_then(|p| p.project.as_ref()) else {
         return vec![];
     };
-    let about = |id: &String| pr.debated().any(|g| g.debate.as_ref() == Some(id));
+    let about = |id: &String| {
+        let mut tasks = pr.debated().chain(pr.dropped());
+        tasks.any(|g| g.debate.as_ref() == Some(id))
+    };
     let found = ws.debates.iter().filter(|d| about(&d.id));
     found.map(|d| (d.id.clone(), d.status)).collect()
 }
@@ -3425,7 +3428,8 @@ mod new_step_field_tests {
         assert_eq!(sent(&h), ["Un export PDF"]);
         assert!(h.state().pr.steps.is_empty());
         // The app has taken the request in (`NotesApp::start_sort`).
-        h.state_mut().ai.sort_forever("p1", "Un export PDF", None);
+        let new = super::super::ai_sort::Target::New;
+        h.state_mut().ai.sort_forever("p1", "Un export PDF", new);
         h.run_steps(2);
         h.get_by_label("L'IA cherche les équipes pour « Un export PDF »");
         ask_task(&mut h, "Relire");
@@ -3469,6 +3473,7 @@ mod new_step_field_tests {
             }],
             step: None,
             group: None,
+            decided: String::new(),
         };
         h.state_mut().ai.splits.insert("p1".into(), vec![p]);
         h.run_steps(3);
@@ -3570,7 +3575,7 @@ mod new_step_field_tests {
             text: p.text.clone(),
             subtasks: p.subtasks.clone(),
             skipped: p.skipped.clone(),
-            received: false,
+            ..Default::default()
         };
         s.pr.set_group_plan(&g, Some(plan));
         s.debates = vec![("d1".into(), Status::Debating)];
@@ -3613,6 +3618,101 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Passer aux équipes").is_none());
     }
 
+    /// A project with « Export », whose debate « d1 » stands at `status`.
+    fn debated_tab(status: crate::debate::Status) -> (Harness<'static, S>, String) {
+        let mut h = tasks_tab();
+        propose(&mut h);
+        let s = h.state_mut();
+        let p = s.ai.splits.remove("p1").unwrap().remove(0);
+        let g = s.pr.add_group("Export", Some("d1"));
+        let plan = crate::project::GroupPlan {
+            text: p.text,
+            subtasks: p.subtasks,
+            skipped: p.skipped,
+            ..Default::default()
+        };
+        s.pr.set_group_plan(&g, Some(plan));
+        s.debates = vec![("d1".into(), status)];
+        h.run_steps(3);
+        (h, g)
+    }
+
+    /// Its debate accepted: the app is asked for the sub-tasks, waited for and proposed in the
+    /// place of the task's card, and added once accepted.
+    #[test]
+    fn an_accepted_task_gets_its_sub_tasks_from_the_debate() {
+        use super::super::ai_sort::{Proposal, Target};
+        let (mut h, g) = debated_tab(crate::debate::Status::Accepted);
+        h.get_by_label("acceptée");
+        click(&mut h, "Passer aux équipes");
+        let asked = h.state_mut().actions.pop();
+        assert!(matches!(asked, Some(Action::PrepareTask(p, id)) if p == "p1" && id == g));
+        assert!(h.state().ai.splits.is_empty(), "not what was proposed before the debate");
+
+        // The app has asked the AI (`NotesApp::prepare_debated`).
+        h.state_mut().ai.sort_forever("p1", "Un export PDF", Target::Group(g.clone()));
+        h.run_steps(3);
+        h.get_by_label("L'IA prépare les sous-tâches de « Export » d'après le débat");
+        assert!(h.query_by_label("acceptée").is_none(), "shown once");
+        click(&mut h, "Annuler");
+        h.get_by_label("acceptée");
+
+        // Answered: kept with the task, and proposed.
+        let s = h.state_mut();
+        let mut plan = s.pr.debated().next().unwrap().plan.clone().unwrap();
+        plan.decided = "Sans les images.".into();
+        s.pr.set_group_plan(&g, Some(plan));
+        let p = Proposal::of_group(s.pr.debated().next().unwrap()).unwrap();
+        s.ai.splits.insert("p1".into(), vec![p]);
+        h.run_steps(3);
+        h.get_by_label("Découpage proposé après le débat");
+        assert!(h.query_by_label("acceptée").is_none());
+        assert!(h.query_by_label("Lancer un débat").is_none());
+        // Put off: found again without asking the AI.
+        click(&mut h, "Annuler");
+        click(&mut h, "Passer aux équipes");
+        assert!(h.state().actions.is_empty());
+        click(&mut h, "Ajouter les 2 sous-tâches");
+        let subs = h.state().pr.subtasks(&g);
+        assert_eq!(subs.len(), 2);
+        assert_eq!(
+            subs[1].description,
+            "Un export PDF\n\nDécidé après débat : Sans les images."
+        );
+    }
+
+    /// Given up: closed without sub-tasks, under both views, until it is opened again.
+    #[test]
+    fn a_task_given_up_is_closed_and_can_be_opened_again() {
+        let (mut h, g) = debated_tab(crate::debate::Status::Dropped);
+        h.state_mut().pr.set_group_closed(&g, true);
+        for mode in [team_steps::Mode::Teams, team_steps::Mode::Tasks] {
+            team_steps::set_mode(&h.ctx, "p1", mode);
+            h.run_steps(3);
+            h.get_by_label("Déplier : 1 tâche abandonnée");
+            assert!(h.query_by_label("Export").is_none());
+        }
+        h.get_by_label("Aucune tâche pour l'instant.");
+        click(&mut h, "Déplier : 1 tâche abandonnée");
+        h.get_by_label("Export");
+        h.get_by_label("Abandonnée après débat");
+        click(&mut h, "Ouvrir le débat");
+        assert!(matches!(h.state_mut().actions.pop(), Some(Action::OpenDebate(d)) if d == "d1"));
+        // Only read: it stays closed.
+        h.state_mut().pr.read_only = true;
+        h.run_steps(3);
+        assert!(h.query_by_label("Rouvrir").is_none());
+        h.state_mut().pr.read_only = false;
+        h.run_steps(3);
+        click(&mut h, "Rouvrir");
+        assert_eq!((h.state().pr.debated().count(), h.state().pr.dropped().count()), (1, 0));
+        assert!(h.query_by_label("Abandonnée après débat").is_none());
+        h.get_by_label("rouverte");
+        // Without another debate, it goes to the teams as it was proposed.
+        click(&mut h, "Passer aux équipes");
+        h.get_by_label("Ajouter les 2 sous-tâches");
+    }
+
     /// « L'IA range et découpe »: only the question is asked, the sub-tasks aren't shown to be
     /// read over.
     #[test]
@@ -3643,7 +3743,8 @@ mod new_step_field_tests {
 
         // The app has taken the request in (`NotesApp::start_split`).
         let text = "Export : écrire le PDF\n\nAvec les images";
-        h.state_mut().ai.sort_forever("p1", text, Some(&id));
+        let split = super::super::ai_sort::Target::Step(id.clone());
+        h.state_mut().ai.sort_forever("p1", text, split);
         h.run_steps(2);
         h.get_by_label("L'IA cherche comment découper « Export : écrire le PDF »");
         click(&mut h, "Annuler");

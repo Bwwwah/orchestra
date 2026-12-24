@@ -7,7 +7,7 @@
 use super::task_cards::{TEAM_H, TEAM_W, no_team, team_button, team_menu, words};
 use super::*;
 use crate::app::ai_fill::{self, AiReq};
-use crate::app::ai_sort::{self, Added, Proposal};
+use crate::app::ai_sort::{self, Added, Proposal, Target};
 use crate::app::icons::Icon;
 use crate::app::nav_column::NavTeam;
 use crate::app::parts::kit::{self, menu};
@@ -50,9 +50,17 @@ pub(super) fn new_task(ui: &mut egui::Ui, cx: &mut Cx) {
     let mut draft: String = ui.data(|d| d.get_temp(draft_key(page_id))).unwrap_or_default();
     field(ui, cx, &mut draft);
     let mut given_up = None;
-    for (i, (text, step)) in cx.ai.sorting_in(page_id).iter().enumerate() {
-        let said = match step {
-            Some(id) => {
+    for (i, (text, of)) in cx.ai.sorting_in(page_id).iter().enumerate() {
+        let said = match of {
+            Target::Group(id) => {
+                let group = cx.pr.debated().find(|g| g.id == *id);
+                crate::trf!(
+                    "L'IA prépare les sous-tâches de « {} » d'après le débat",
+                    "The AI is preparing the sub-tasks of « {} » from the debate",
+                    group.map_or(text, |g| &g.title)
+                )
+            }
+            Target::Step(id) => {
                 let task = cx.pr.steps.iter().find(|s| s.id == *id);
                 crate::trf!(
                     "L'IA cherche comment découper « {} »",
@@ -60,14 +68,14 @@ pub(super) fn new_task(ui: &mut egui::Ui, cx: &mut Cx) {
                     task.map_or(text, |s| &s.title)
                 )
             }
-            None => crate::trf!(
+            Target::New => crate::trf!(
                 "L'IA cherche les équipes pour « {text} »",
                 "The AI is finding the teams for « {text} »"
             ),
         };
         if waiting_row(ui, &said) {
-            // A task to split is still there: its text has no place in the field.
-            given_up = cx.ai.cancel_sort(page_id, i).filter(|_| step.is_none());
+            // A task to split, or debated, is still there: its text has no place in the field.
+            given_up = cx.ai.cancel_sort(page_id, i).filter(|_| *of == Target::New);
         }
     }
     let mut list = cx.ai.splits.remove(page_id).unwrap_or_default();
@@ -389,11 +397,15 @@ fn proposal_card(
     ai_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
-        let head = crate::tr!("L'IA propose de découper", "The AI proposes to split");
+        let head = if p.decided.is_empty() {
+            crate::tr!("L'IA propose de découper", "The AI proposes to split")
+        } else {
+            crate::tr!("Découpage proposé après le débat", "Split proposed after the debate")
+        };
         ui.label(words(head, typo::medium(typo::CAPTION), palette::ACCENT_LIGHT));
         let title = task.map_or(&p.title, |t| &t.title);
         let title = words(title, typo::semibold(typo::CARD_TITLE), palette::TEXT);
-        ui.add(egui::Label::new(title).truncate()).on_hover_text(&p.text);
+        ui.add(egui::Label::new(title).truncate()).on_hover_text(p.details());
         if p.debatable() {
             if debate_line(ui) {
                 choice = Some(Choice::Debate);

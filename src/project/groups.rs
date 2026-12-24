@@ -27,6 +27,14 @@ pub struct GroupPlan {
     pub subtasks: Vec<Subtask>,
     #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub skipped: Vec<Skipped>,
+    /// What its debate decided (`Synthesis::outcome`), once the sub-tasks take it into account
+    /// (empty: they were proposed before the debate).
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub decided: String,
     /// It comes from another person's copy: so will its sub-tasks (`Step::received`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub received: bool,
@@ -36,6 +44,7 @@ impl GroupPlan {
     /// As received from another person: cleaned like their steps.
     fn received(mut self) -> GroupPlan {
         self.text = super::clean_description(&self.text);
+        self.decided = super::clean_description(&self.decided);
         self.subtasks.truncate(AFTER_MAX);
         for s in &mut self.subtasks {
             s.title = crate::richtext::step_title(&s.title, RECEIVED_STEP_MAX);
@@ -71,6 +80,14 @@ pub struct TaskGroup {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub plan: Option<GroupPlan>,
+    /// Given up after its debate, without sub-tasks (`Project::dropped`); it can be opened
+    /// again.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub closed: bool,
     #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub created: u64,
     #[serde(default, deserialize_with = "crate::lenient::or_default")]
@@ -122,6 +139,7 @@ impl Project {
             title: crate::richtext::step_title(title, STEP_MAX),
             debate: debate.map(str::to_string),
             plan: None,
+            closed: false,
             created: t,
             updated: t,
             ai_returns: Vec::new(),
@@ -140,18 +158,46 @@ impl Project {
         }
     }
 
-    /// The groups being debated: they have the AI's proposal, and no sub-task yet.
-    pub fn debated(&self) -> impl Iterator<Item = &TaskGroup> {
+    /// The groups that still keep the AI's proposal, and have no sub-task yet.
+    fn planned(&self) -> impl Iterator<Item = &TaskGroup> {
         let has_step = |g: &TaskGroup| self.steps.iter().any(|s| s.group_id.as_ref() == Some(&g.id));
         self.groups.iter().filter(move |g| g.plan.is_some() && !has_step(g))
     }
 
-    /// Group `id` is debated in `debate` from now on. False: no such group.
+    /// The groups being debated, or whose debate is over but whose sub-tasks are still to add.
+    pub fn debated(&self) -> impl Iterator<Item = &TaskGroup> {
+        self.planned().filter(|g| !g.closed)
+    }
+
+    /// The groups given up after their debate.
+    pub fn dropped(&self) -> impl Iterator<Item = &TaskGroup> {
+        self.planned().filter(|g| g.closed)
+    }
+
+    /// Close group `id`, given up after its debate, or open it again. False: nothing changed.
+    pub fn set_group_closed(&mut self, id: &str, closed: bool) -> bool {
+        let found = self.groups.iter_mut().find(|g| g.id == id);
+        let Some(g) = found.filter(|g| g.closed != closed) else {
+            return false;
+        };
+        g.closed = closed;
+        g.updated = now_ms();
+        self.touch();
+        true
+    }
+
+    /// Group `id` is debated in `debate` from now on, open again if it was given up. False: no
+    /// such group.
     pub fn set_group_debate(&mut self, id: &str, debate: &str) -> bool {
         let Some(g) = self.groups.iter_mut().find(|g| g.id == id) else {
             return false;
         };
         g.debate = Some(debate.to_string());
+        g.closed = false;
+        if let Some(plan) = &mut g.plan {
+            // What the debate before it decided no longer holds.
+            plan.decided.clear();
+        }
         g.updated = now_ms();
         self.touch();
         true
@@ -636,6 +682,7 @@ mod tests {
                 team: "design".into(),
                 reason: "rien à l'écran".into(),
             }],
+            decided: "Le faire en deux temps.".into(),
             received: false,
         };
         let mut pr = Project::default();
@@ -663,6 +710,16 @@ mod tests {
         // Another debate, then its sub-tasks: even deleted since, it is no longer debated.
         assert!(pr.set_group_debate(&g, "d2") && !pr.set_group_debate("absent", "d2"));
         assert_eq!(pr.groups[0].debate.as_deref(), Some("d2"));
+        assert_eq!(pr.groups[0].plan.as_ref().unwrap().decided, "", "to be decided again");
+        // Given up: closed, on the other copies too, until it is opened again.
+        assert!(pr.set_group_closed(&g, true) && !pr.set_group_closed(&g, true));
+        assert_eq!((pr.debated().count(), pr.dropped().count()), (0, 1));
+        pr.groups[0].updated += 10;
+        let mut other = back;
+        other.merge_groups(&pr.groups, true);
+        assert_eq!((other.debated().count(), other.dropped().count()), (0, 1));
+        assert!(pr.set_group_closed(&g, false));
+        assert_eq!((pr.debated().count(), pr.dropped().count()), (1, 0));
         let id = pr.add_step("Écrire", "moi");
         pr.set_step_group(&id, Some(&g), &[]);
         assert_eq!(pr.debated().count(), 0);

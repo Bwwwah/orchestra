@@ -499,6 +499,7 @@ mod tests {
                     me: "",
                     versions: true,
                     debates: &[],
+                    busy: vec![],
                 };
                 let got = team_board(ui, &board, &mut |_, _, _| {});
                 if got.is_some() {

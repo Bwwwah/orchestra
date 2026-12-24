@@ -378,6 +378,7 @@ fn inbox_kind(kind: &str) -> &'static str {
         "erreur" => crate::tr!("Erreur", "Error"),
         crate::mentions::KIND => "Mention",
         crate::assignments::KIND => crate::tr!("Tâche", "Task"),
+        crate::debate::TASK_KIND => crate::tr!("Débat", "Debate"),
         _ => crate::tr!("Info", "Info"),
     }
 }
@@ -955,6 +956,9 @@ impl NotesApp {
                     self.dirty_since.get_or_insert_with(Instant::now);
                     if kind == crate::assignments::KIND {
                         projects::show_steps(ctx, &project);
+                    } else if kind == crate::debate::TASK_KIND {
+                        projects::show_steps(ctx, &project);
+                        projects::show_new_task(ctx, &project);
                     }
                     // A question is answered in the inbox, where it opens.
                     if kind == "question" {

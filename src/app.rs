@@ -93,6 +93,9 @@ enum Action {
     /// « Lancer un débat » on what the AI proposed for a new task (project id): it waits for the
     /// debate, which is shown.
     DebateTask(String, Box<ai_sort::Proposal>),
+    /// « Passer aux équipes » on a debated task (project id, its group) whose debate is
+    /// accepted: the AI proposes its sub-tasks from what was decided.
+    PrepareTask(String, String),
     /// « Ouvrir le débat » (its id).
     OpenDebate(String),
     /// Show the Orchestration page.
@@ -1119,7 +1122,8 @@ impl NotesApp {
                 | Action::LaunchAll(_)
                 | Action::LaunchPlan(_)
                 | Action::LaunchStep(..)
-                | Action::SplitStep(..) => {}
+                | Action::SplitStep(..)
+                | Action::PrepareTask(..) => {}
                 Action::ShowOrchestra => {
                     self.leave_settings();
                     self.view = View::Orchestra;
@@ -1997,7 +2001,17 @@ impl eframe::App for NotesApp {
                 _ => None,
             })
             .collect();
+        let debated: Vec<(String, String)> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::PrepareTask(id, group) => Some((id.clone(), group.clone())),
+                _ => None,
+            })
+            .collect();
         self.apply(actions);
+        for (id, group) in debated {
+            self.prepare_debated(&ctx, &id, &group);
+        }
         for (id, step) in splits {
             self.start_split(&ctx, &id, &step);
         }
@@ -2791,6 +2805,7 @@ mod comments_ui;
 mod conductor;
 mod conversation;
 mod craft_ui;
+mod debate_tasks;
 mod debate_ui;
 mod faces;
 mod first_run;
