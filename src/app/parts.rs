@@ -430,6 +430,11 @@ pub(super) mod kit {
         filled_button(ui, text, fill, ink, stroke)
     }
 
+    /// A button a step under the main action, in faint violet with a violet border.
+    pub fn accent_button(ui: &mut Ui, text: &str) -> Response {
+        filled_button(ui, text, palette::ACCENT_FILL, palette::ACCENT_LIGHT, palette::ACCENT)
+    }
+
     /// The green message after an action, `said`, with « Annuler »; whether it was clicked.
     pub fn done_message(ui: &mut Ui, said: &str) -> bool {
         let frame = egui::Frame::new()

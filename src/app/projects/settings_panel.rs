@@ -240,8 +240,8 @@ fn new_tasks_texts(choice: NewTasks) -> (&'static str, &'static str) {
         NewTasks::Auto => (
             crate::tr!("L'IA range et découpe", "The AI files and splits"),
             crate::tr!(
-                "Elle ajoute tout directement, tu corriges après.",
-                "It adds everything at once, you correct afterwards."
+                "Elle ajoute tout directement, tu corriges après. Pour une nouvelle fonctionnalité, elle demande seulement s'il faut en débattre.",
+                "It adds everything at once, you correct afterwards. For a new feature, it only asks whether to debate it."
             ),
         ),
         NewTasks::Ask => (

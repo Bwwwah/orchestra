@@ -34,6 +34,8 @@ pub(super) struct Board<'a> {
     pub me: &'a str,
     /// The project has its « Versions » tab, where the changes are read.
     pub versions: bool,
+    /// Where the debates on its tasks stand.
+    pub debates: &'a [GroupDebate],
 }
 
 impl Board<'_> {
@@ -164,7 +166,8 @@ pub(super) fn task_cards(
     let (open, done) = entries(b.pr);
     let mut asked = None;
     ui.spacing_mut().item_spacing.y = GAP;
-    if open.is_empty() {
+    // A task being debated is over the cards (task_debate.rs): there is something to do.
+    if open.is_empty() && b.pr.debated().next().is_none() {
         let said = if done.is_empty() {
             crate::tr!("Aucune tâche pour l'instant.", "No tasks yet.")
         } else {
@@ -536,6 +539,7 @@ mod tests {
                     sessions: &s.sessions,
                     me: &s.me,
                     versions: true,
+                    debates: &[],
                 };
                 let near = &mut s.near;
                 let got = task_cards(ui, &board, &mut |_, step, ids| {

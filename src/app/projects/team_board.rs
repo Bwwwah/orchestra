@@ -498,6 +498,7 @@ mod tests {
                     sessions: &s.sessions,
                     me: "",
                     versions: true,
+                    debates: &[],
                 };
                 let got = team_board(ui, &board, &mut |_, _, _| {});
                 if got.is_some() {

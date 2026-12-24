@@ -3,13 +3,16 @@
 //! the person to accept. Without an answer in time, or a readable one, the task is added as it
 //! was written, « Sans équipe »: nothing the person wrote is lost.
 //!
+//! A new feature can be debated first (`debate_task`): it then waits in the project as a group
+//! without sub-tasks, which keeps the proposal for when the debate is over.
+//!
 //! A task already there is split the same way when the person asks (« Découper avec l'IA »):
 //! always proposed first, and left as it is unless they accept.
 
 use super::ai_fill::{AiJobs, Slot, spawn};
 use super::*;
 use crate::model::Team;
-use crate::project::{DESCRIPTION_MAX, NewTasks, Project, STEP_MAX, Step, StepStatus};
+use crate::project::{DESCRIPTION_MAX, GroupPlan, NewTasks, Project, STEP_MAX, Step, StepStatus, TaskGroup};
 use crate::sessions::Tool;
 use crate::setup::Ai;
 use crate::sync::openai::OpenAi;
@@ -38,6 +41,8 @@ pub struct Proposal {
     pub skipped: Vec<Skipped>,
     /// The task it splits (None: a new one).
     pub step: Option<String>,
+    /// The debated group its sub-tasks go to (None: a new one).
+    pub group: Option<String>,
 }
 
 /// What a request became in the project's steps: a task, or a group and its sub-tasks.
@@ -47,11 +52,13 @@ pub struct Added {
     pub group: Option<String>,
     /// The task they take the place of, and where it was.
     pub replaced: Option<Box<(usize, Step)>>,
+    /// The debated group they joined, and the proposal it kept until then.
+    pub planned: Option<(String, Box<GroupPlan>)>,
 }
 
 impl Added {
     pub fn one(step: String) -> Added {
-        Added { steps: vec![step], group: None, replaced: None }
+        Added { steps: vec![step], group: None, replaced: None, planned: None }
     }
 
     /// Take them away again.
@@ -64,6 +71,9 @@ impl Added {
         }
         if let Some((at, step)) = self.replaced.as_deref() {
             pr.put_back_step(step.clone(), *at);
+        }
+        if let Some((g, plan)) = &self.planned {
+            pr.set_group_plan(g, Some(plan.as_ref().clone()));
         }
     }
 }
@@ -138,6 +148,12 @@ impl Proposal {
     /// What the person wrote is kept in the details of each, whose title may not say it all.
     pub fn add_to(&self, pr: &mut Project, teams: &[Team]) -> Added {
         let group = (self.subtasks.len() > 1).then(|| pr.add_group(&self.title, None));
+        let steps = self.add_steps(pr, teams, group.as_deref());
+        Added { steps, group, replaced: None, planned: None }
+    }
+
+    /// Add its sub-tasks to `group`, or as ordinary tasks; their ids.
+    fn add_steps(&self, pr: &mut Project, teams: &[Team], group: Option<&str>) -> Vec<String> {
         let mut steps: Vec<String> = Vec::with_capacity(self.subtasks.len());
         for s in &self.subtasks {
             let id = add_task(pr, &s.title, s.team.as_deref(), teams);
@@ -145,11 +161,50 @@ impl Proposal {
             if group.is_some() {
                 let after: Vec<String> =
                     s.after.iter().filter_map(|i| steps.get(*i).cloned()).collect();
-                pr.set_step_group(&id, group.as_deref(), &after);
+                pr.set_step_group(&id, group, &after);
             }
             steps.push(id);
         }
-        Added { steps, group, replaced: None }
+        steps
+    }
+
+    /// Add its sub-tasks to the debated group it is for: the teams can start. None, nothing
+    /// changed: that group is no longer debated (another copy added its sub-tasks).
+    pub fn add_to_group(&self, pr: &mut Project, teams: &[Team]) -> Option<Added> {
+        let g = pr.debated().find(|g| Some(&g.id) == self.group.as_ref())?.id.clone();
+        let plan = pr.set_group_plan(&g, None)?;
+        let steps = self.add_steps(pr, teams, Some(&g));
+        for s in pr.steps.iter_mut().filter(|s| steps.contains(&s.id)) {
+            // Still someone else's words: the AIs are told so.
+            s.received = plan.received;
+        }
+        Some(Added { steps, group: None, replaced: None, planned: Some((g, Box::new(plan))) })
+    }
+
+    /// The proposal a debated group kept. Without a sub-task that can be read, the request is
+    /// one.
+    pub fn of_group(g: &TaskGroup) -> Option<Proposal> {
+        let plan = g.plan.clone()?;
+        let mut subtasks = plan.subtasks;
+        for (i, s) in subtasks.iter_mut().enumerate() {
+            s.after.retain(|n| *n < i);
+        }
+        if subtasks.is_empty() {
+            subtasks.push(Subtask { title: g.title.clone(), team: None, after: vec![] });
+        }
+        Some(Proposal {
+            text: plan.text,
+            title: g.title.clone(),
+            subtasks,
+            skipped: plan.skipped,
+            step: None,
+            group: Some(g.id.clone()),
+        })
+    }
+
+    /// The person may debate it first: a new feature, for several teams.
+    pub fn debatable(&self) -> bool {
+        self.step.is_none() && self.group.is_none() && self.subtasks.len() > 1
     }
 
     /// Put a group of its sub-tasks in the place of the task it splits, under the task's
@@ -183,6 +238,44 @@ impl Proposal {
         added.replaced = Some(Box::new((at, task)));
         Some(added)
     }
+}
+
+/// Start the debate on what `p` was asked for, in project `page_id`: the request becomes a group
+/// without sub-tasks, so that no team starts, and keeps the proposal. One already debated goes
+/// on in the new debate. Returns the debate's id. Err: why not, nothing changed.
+pub(super) fn debate_task(ws: &mut Workspace, page_id: &str, p: &Proposal) -> Result<String, String> {
+    let gone = || crate::tr!("Ce projet n'existe plus.", "This project no longer exists.").to_string();
+    let pr = ws.page(page_id).and_then(|x| x.project.as_ref()).ok_or_else(gone)?;
+    if pr.read_only {
+        return Err(crate::tr!("Ce projet est en lecture seule.", "This project is read-only.").into());
+    }
+    if p.group.is_some() && !pr.debated().any(|g| Some(&g.id) == p.group.as_ref()) {
+        return Err(crate::tr!(
+            "Cette tâche n'est plus à débattre : ses sous-tâches sont déjà là.",
+            "This task is no longer to be debated: its sub-tasks are already there."
+        )
+        .into());
+    }
+    let debate = crate::debate::start::from_text(ws, &p.text, page_id)?;
+    let page = ws.page_mut(page_id).ok_or_else(gone)?;
+    let pr = page.project.as_mut().ok_or_else(gone)?;
+    match &p.group {
+        Some(g) => {
+            pr.set_group_debate(g, &debate);
+        }
+        None => {
+            let g = pr.add_group(&p.title, Some(&debate));
+            let plan = GroupPlan {
+                text: p.text.clone(),
+                subtasks: p.subtasks.clone(),
+                skipped: p.skipped.clone(),
+                received: false,
+            };
+            pr.set_group_plan(&g, Some(plan));
+        }
+    }
+    page.touch();
+    Ok(debate)
 }
 
 /// All that task `s` says: its title, then its details (alone when both don't fit in the
@@ -326,8 +419,9 @@ enum Settled {
     Proposed(Proposal),
 }
 
-/// Add the request `text` to the project as the AI sorted it. A feature is only proposed,
-/// unless the project lets the AI split by itself (`NewTasks::Auto`).
+/// Add the request `text` to the project as the AI sorted it. A feature is only proposed, even
+/// when the project lets the AI split by itself (`NewTasks::Auto`): the person may want to
+/// debate it first.
 fn settle(
     pr: &mut Project,
     teams: &[Team],
@@ -339,24 +433,14 @@ fn settle(
             title,
             subtasks,
             skipped,
-        }) => {
-            let n = subtasks.len();
-            let proposal = Proposal {
-                text,
-                title,
-                subtasks,
-                skipped,
-                step: None,
-            };
-            if pr.new_tasks != NewTasks::Auto {
-                return Settled::Proposed(proposal);
-            }
-            let said = crate::trf!(
-                "L'IA l'a découpée en {n} sous-tâches",
-                "The AI split it into {n} sub-tasks"
-            );
-            Settled::Added(proposal.add_to(pr, teams), said)
-        }
+        }) => Settled::Proposed(Proposal {
+            text,
+            title,
+            subtasks,
+            skipped,
+            step: None,
+            group: None,
+        }),
         Ok(Split::Simple { team }) => {
             let id = add_task(pr, &text, team.as_deref(), teams);
             let said = match teams.iter().find(|t| Some(&t.id) == team.as_ref()) {
@@ -409,6 +493,7 @@ fn settle_split(
             subtasks,
             skipped,
             step: Some(step),
+            group: None,
         }),
         Ok(Split::Simple { .. }) => Err(crate::trf!(
             "L'IA ne découpe pas « {name} » : une seule équipe suffit.",
@@ -554,9 +639,9 @@ impl NotesApp {
         }
     }
 
-    /// The request `text` is sorted: added, or proposed to the person when it is a feature
-    /// (with « L'IA range et découpe », that is added too). Said on the project's « Tâches »
-    /// tab, with « Annuler », and in a popup while another screen is shown.
+    /// The request `text` is sorted: added, or proposed to the person when it is a feature.
+    /// Said on the project's « Tâches » tab, with « Annuler », and in a popup while another
+    /// screen is shown.
     fn sorted(
         &mut self,
         ctx: &egui::Context,
@@ -688,6 +773,7 @@ mod tests {
                 reason: "rien à l'écran".into(),
             }],
             step: None,
+            group: None,
         }
     }
 
@@ -856,7 +942,7 @@ mod tests {
     }
 
     #[test]
-    fn a_feature_is_proposed_unless_the_ai_may_split_by_itself() {
+    fn a_feature_is_always_proposed_and_a_simple_task_never() {
         let teams = crate::teams::defaults();
         let mut pr = Project::default();
         let feature = || {
@@ -868,17 +954,15 @@ mod tests {
             })
         };
         let text = || "Un export PDF, avec les images".to_string();
-        let Settled::Proposed(p) = settle(&mut pr, &teams, text(), feature()) else {
-            panic!("added without asking");
-        };
-        assert_eq!(p, proposal(&[("dev", &[]), ("tests", &[0])]));
-        assert!(pr.steps.is_empty());
-        pr.new_tasks = NewTasks::Auto;
-        let Settled::Added(added, said) = settle(&mut pr, &teams, text(), feature()) else {
-            panic!("only proposed");
-        };
-        assert_eq!((added.steps.len(), added.group.is_some()), (2, true));
-        assert_eq!(said, "L'IA l'a découpée en 2 sous-tâches");
+        // Even when the AI may split by itself: it can be debated first.
+        for choice in [NewTasks::Ask, NewTasks::Auto] {
+            pr.new_tasks = choice;
+            let Settled::Proposed(p) = settle(&mut pr, &teams, text(), feature()) else {
+                panic!("added without asking");
+            };
+            assert_eq!(p, proposal(&[("dev", &[]), ("tests", &[0])]));
+            assert!(p.debatable() && pr.steps.is_empty());
+        }
         // A simple task joins its team; no answer: without one, and why.
         let mut one = |answer| match settle(&mut pr, &teams, "Relire".into(), answer) {
             Settled::Added(a, said) => {
@@ -892,6 +976,77 @@ mod tests {
         assert_eq!(simple, (team, "L'IA l'a rangée dans Tests".to_string()));
         let failed = one(Err("aucune IA".into()));
         assert_eq!(failed, (None, "Tâche ajoutée sans équipe : aucune IA".to_string()));
+    }
+
+    #[test]
+    fn only_a_new_feature_of_several_teams_is_debated() {
+        let feature = proposal(&[("dev", &[]), ("tests", &[0])]);
+        assert!(feature.debatable());
+        assert!(!proposal(&[("dev", &[])]).debatable());
+        assert!(!Proposal { step: Some("s".into()), ..feature.clone() }.debatable());
+        assert!(!Proposal { group: Some("g".into()), ..feature }.debatable());
+    }
+
+    #[test]
+    fn a_feature_debated_first_waits_without_sub_tasks_then_goes_to_its_teams() {
+        let teams = crate::teams::defaults();
+        let mut ws = Workspace::default();
+        let site = ws.create_project("Site", "");
+        let p = proposal(&[("dev", &[]), ("tests", &[0])]);
+        let debate = debate_task(&mut ws, &site, &p).unwrap();
+        let d = &ws.debates[0];
+        assert_eq!((&d.id, &d.project), (&debate, &site));
+        assert_eq!(d.subject, "Un export PDF, avec les images");
+        fn project<'a>(ws: &'a mut Workspace, id: &str) -> &'a mut Project {
+            ws.page_mut(id).unwrap().project.as_mut().unwrap()
+        }
+        let pr = project(&mut ws, &site);
+        assert!(pr.steps.is_empty(), "no team starts");
+        let g = pr.debated().next().unwrap().clone();
+        assert_eq!((g.title.as_str(), g.debate.as_ref()), ("Export", Some(&debate)));
+
+        // Its debate gone, another one takes its place on the same task.
+        let kept = Proposal::of_group(&g).unwrap();
+        assert_eq!(kept, Proposal { group: Some(g.id.clone()), ..p.clone() });
+        ws.debates.clear();
+        let second = debate_task(&mut ws, &site, &kept).unwrap();
+        let pr = project(&mut ws, &site);
+        assert_eq!((pr.groups.len(), pr.groups[0].debate.as_ref()), (1, Some(&second)));
+
+        // To the teams, undone, then again: the group is the same one.
+        pr.groups[0].plan.as_mut().unwrap().received = true;
+        let added = kept.add_to_group(pr, &teams).unwrap();
+        assert_eq!((pr.subtasks(&g.id).len(), pr.debated().count()), (2, 0));
+        assert_eq!(pr.steps[1].after, [pr.steps[0].id.clone()]);
+        assert!(pr.steps.iter().all(|s| s.received), "still someone else's words");
+        assert!(kept.add_to_group(pr, &teams).is_none(), "once");
+        added.undo(pr);
+        assert_eq!((pr.steps.len(), pr.debated().count()), (0, 1));
+        assert!(kept.add_to_group(pr, &teams).is_some());
+        assert!(debate_task(&mut ws, &site, &kept).is_err());
+        assert_eq!(ws.debates.len(), 1);
+
+        // Nothing starts in a project that is only read, or gone.
+        project(&mut ws, &site).read_only = true;
+        assert!(debate_task(&mut ws, &site, &p).is_err());
+        assert!(debate_task(&mut ws, "absent", &p).is_err());
+        assert_eq!(ws.debates.len(), 1);
+    }
+
+    #[test]
+    fn a_proposal_whose_sub_tasks_were_lost_is_the_request_itself() {
+        let mut pr = Project::default();
+        let id = pr.add_group("Export", None);
+        assert_eq!(Proposal::of_group(&pr.groups[0]), None);
+        pr.set_group_plan(&id, Some(GroupPlan::default()));
+        let p = Proposal::of_group(&pr.groups[0]).unwrap();
+        assert_eq!((p.subtasks.len(), p.subtasks[0].title.as_str()), (1, "Export"));
+        // An order that names what comes later is not followed.
+        let mut plan = GroupPlan::default();
+        plan.subtasks = proposal(&[("dev", &[1, 7]), ("tests", &[0])]).subtasks;
+        pr.set_group_plan(&id, Some(plan));
+        let p = Proposal::of_group(&pr.groups[0]).unwrap();
+        assert_eq!(order(&p), [("dev", &[][..]), ("tests", &[0][..])]);
     }
 
     #[test]

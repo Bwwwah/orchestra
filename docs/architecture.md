@@ -29,14 +29,16 @@ vient d'écrire par MCP, une synchronisation est passée).
   réception dit quelle équipe prend le relais (`Workspace::notify_relays`, `teams.rs`). Une étape
   sans groupe est finie dès que son équipe l'a finie (`teams::finish`) ; renvoyée par la Sécurité
   puis refaite, elle attend la fusion. `Project::team_route`, l'ancien parcours commun à toutes les
-  étapes, n'est plus suivi : il est gardé pour les étapes qui l'avaient fait.
+  étapes, n'est plus suivi : il est gardé pour les étapes qui l'avaient fait. Une nouvelle
+  fonctionnalité dont on débat d'abord est un groupe sans sous-tâche (`Project::debated`), qui garde
+  la proposition de l'IA (`TaskGroup::plan`) jusqu'à l'ajout de ses sous-tâches.
 - La **boîte de réception** (`Workspace::inbox`) et les **sessions autonomes**
   (`Workspace::runs`) vivent aussi dans l'espace de travail.
 - `debate.rs` : les débats sur une proposition (`Workspace::debates`) : deux rôles opposés, leurs
   arguments tour par tour, la synthèse, la décision, et la fusion de deux copies ; `debate/ask.rs` :
   ce qui est demandé aux IA d'un débat et la lecture de la synthèse ; `debate/start.rs` : d'où vient
   un débat (une idée de la base « Idées de fonctionnalités », reconnue à son nom, une question de la
-  boîte de réception, ou « /débat » dans la discussion) et le statut de l'idée, qui suit la décision ;
+  boîte de réception, une nouvelle tâche, ou « /débat » dans la discussion) et le statut de l'idée, qui suit la décision ;
   `debate/share.rs` : leur partage entre les membres d'un espace d'équipe
 - `changes.rs` : ce qu'une session a changé dans sa copie, fichier par fichier et ligne par ligne ;
   `changes/comments.rs` : les commentaires de la personne sur ces lignes

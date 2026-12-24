@@ -1,12 +1,12 @@
 //! The « Tâches » tab of a project's page. At its top, the field of a new task and what the AI
 //! proposes for it (new_task.rs). « Par tâche » shows a card per task with its sub-tasks
 //! (task_cards.rs). « Par équipe », a column per team, whose cards are dragged from
-//! one to another (team_board.rs).
+//! one to another (team_board.rs). Over both, the tasks being debated (task_debate.rs).
 //! « Liste détaillée » shows the full Tasks card (filters, details, several ticked at once,
 //! kanban), and so does a click on a step's title, with its details.
 
 use super::*;
-use crate::app::ai_sort::Added;
+use crate::app::ai_sort::{Added, Proposal};
 use crate::app::nav_column::{NavTeam, default_teams};
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
@@ -114,6 +114,12 @@ pub(super) enum Asked {
     Team(String, Option<String>),
     /// The project's changes, in its « Versions » tab.
     Changes,
+    /// The debate on a task (its id).
+    OpenDebate(String),
+    /// Another debate on a task whose own is gone (its group).
+    Debate(String),
+    /// A debated task goes to the teams: the AI's proposal is shown again (its group).
+    ToTeams(String),
 }
 
 /// Draws a step's menu in a popup: the step, and its open neighbours in its card.
@@ -162,12 +168,15 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             sessions: &cx.step_sessions,
             me: &cx.team.me,
             versions: project_tabs(false, &cx.pr.modules()).contains(&ProjectTab::Versions),
+            debates: cx.debates,
         };
-        if mode == Mode::Tasks {
+        let debated = task_debate::debated_cards(ui, &board);
+        let asked = if mode == Mode::Tasks {
             task_cards::task_cards(ui, &board, &mut menu)
         } else {
             team_board::team_board(ui, &board, &mut menu)
-        }
+        };
+        debated.or(asked)
     };
     let asked = asked.or(picked.open.take().map(Asked::Open));
     // A team changed from the « … » is said, and undone, like a card dropped.
@@ -198,8 +207,26 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             ui.data_mut(|d| d.insert_temp(key, ProjectTab::Versions));
             ui.ctx().request_repaint();
         }
+        Some(Asked::OpenDebate(id)) => cx.actions.push(Action::OpenDebate(id)),
+        Some(Asked::Debate(group)) => {
+            if let Some(p) = kept_proposal(cx.pr, &group) {
+                cx.actions.push(Action::DebateTask(page_id.to_string(), Box::new(p)));
+            }
+        }
+        Some(Asked::ToTeams(group)) => {
+            let list = cx.ai.splits.entry(page_id.to_string()).or_default();
+            if !list.iter().any(|p| p.group.as_ref() == Some(&group)) {
+                list.extend(kept_proposal(cx.pr, &group));
+            }
+            show_new_task(ui.ctx(), page_id);
+        }
         None => {}
     }
+}
+
+/// What the AI proposed for the debated `group`.
+fn kept_proposal(pr: &Project, group: &str) -> Option<Proposal> {
+    Proposal::of_group(pr.debated().find(|g| g.id == group)?)
 }
 
 /// The two views, and at the right the full list.

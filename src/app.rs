@@ -90,6 +90,11 @@ enum Action {
     LaunchStep(String, String),
     /// « Découper avec l'IA » on a step (project id, step id): the AI proposes sub-tasks.
     SplitStep(String, String),
+    /// « Lancer un débat » on what the AI proposed for a new task (project id): it waits for the
+    /// debate, which is shown.
+    DebateTask(String, Box<ai_sort::Proposal>),
+    /// « Ouvrir le débat » (its id).
+    OpenDebate(String),
     /// Show the Orchestration page.
     ShowOrchestra,
     /// « Projets » in the path above a project's title: the projects.
@@ -1053,6 +1058,15 @@ impl NotesApp {
                     let made = crate::debate::start::from_idea(&mut self.ws, &idea);
                     self.show_started(made);
                 }
+                Action::DebateTask(page, p) => {
+                    let made = ai_sort::debate_task(&mut self.ws, &page, &p);
+                    if made.is_err() && p.group.is_none() {
+                        // Nothing the person wrote is lost.
+                        self.ai.splits.entry(page).or_default().push(*p);
+                    }
+                    self.show_started(made);
+                }
+                Action::OpenDebate(id) => self.show_debate(id),
                 Action::OpenRow { page, block, row } => {
                     let found = self
                         .ws
@@ -1251,6 +1265,8 @@ impl NotesApp {
             .map(|s| (s.rel.clone(), projects::page_tree(&self.ws, &cur)));
         // The space's teams, offered for a task of the project.
         let teams = if project_page { self.ws.teams.clone() } else { vec![] };
+        // Where the debates on its tasks stand.
+        let debates = projects::group_debates(&self.ws, &cur);
         // The AIs' questions about this project, and the answers given (inbox).
         let questions: Vec<crate::model::InboxMsg> = if project_page {
             let mine: Vec<crate::model::InboxMsg> = self
@@ -1480,6 +1496,7 @@ impl NotesApp {
                                 title: page_title.clone(),
                                 ai: &mut self.ai,
                                 questions: &questions,
+                                debates: &debates,
                                 answered: &mut answered,
                                 menu_button: None,
                             }

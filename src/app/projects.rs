@@ -27,6 +27,7 @@ mod settings_panel;
 mod suggest;
 mod sync_ui;
 mod task_cards;
+mod task_debate;
 mod tasks;
 pub(super) use tasks::set_status;
 mod team_board;
@@ -1076,6 +1077,8 @@ pub(super) struct Cx<'a> {
     pub ai: &'a mut super::ai_fill::AiJobs,
     /// The AIs' questions about this project (waiting first, then answered), from the inbox.
     pub questions: &'a [crate::model::InboxMsg],
+    /// The debates on its tasks (`group_debates`).
+    pub debates: &'a [GroupDebate],
     /// An answer typed in the Questions card: (inbox message id, text), saved by the caller.
     pub answered: &'a mut Option<(String, String)>,
     /// The team space of a project with members (`Project::members`), for their card.
@@ -1085,6 +1088,19 @@ pub(super) struct Cx<'a> {
     /// The « … » button of that head, for the caller to put the menu under
     /// (`NotesApp::project_menu`).
     pub menu_button: Option<egui::Response>,
+}
+
+/// A debate on a task of a project: its id, and where it stands.
+pub(super) type GroupDebate = (String, crate::debate::Status);
+
+/// The debates on the tasks of project `page_id` that are still there.
+pub(super) fn group_debates(ws: &Workspace, page_id: &str) -> Vec<GroupDebate> {
+    let Some(pr) = ws.page(page_id).and_then(|p| p.project.as_ref()) else {
+        return vec![];
+    };
+    let about = |id: &String| pr.debated().any(|g| g.debate.as_ref() == Some(id));
+    let found = ws.debates.iter().filter(|d| about(&d.id));
+    found.map(|d| (d.id.clone(), d.status)).collect()
 }
 
 /// An autonomous session that is over, as a task's history lists it.
@@ -2853,6 +2869,7 @@ mod new_step_field_tests {
         runs: Vec<StepRun>,
         answered: Option<(String, String)>,
         questions: Vec<crate::model::InboxMsg>,
+        debates: Vec<GroupDebate>,
         /// The space's teams, offered for a task.
         teams: Vec<crate::model::Team>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
@@ -2892,6 +2909,7 @@ mod new_step_field_tests {
                     small_tasks: None,
                     ai: &mut s.ai,
                     questions: &s.questions,
+                    debates: &s.debates,
                     answered: &mut s.answered,
                     team: Default::default(),
                     teams: s.teams.clone(),
@@ -3450,6 +3468,7 @@ mod new_step_field_tests {
                 reason: "rien ne change à l'écran".into(),
             }],
             step: None,
+            group: None,
         };
         h.state_mut().ai.splits.insert("p1".into(), vec![p]);
         h.run_steps(3);
@@ -3471,17 +3490,17 @@ mod new_step_field_tests {
         click(&mut h, "Équipe de « Export : essayer un document vide » : Tests");
         click(&mut h, "Sécurité");
         click(&mut h, "Sans Tests");
-        h.get_by_label("Ajouter les 4 sous-tâches");
+        h.get_by_label("Sans débat, ajouter les 4 sous-tâches");
         click(&mut h, "Retirer : Export : partie Tests");
         // Another screen meanwhile: the proposal is as it was left.
         let tab = egui::Id::unique(("project-tab", "p1"));
         h.ctx.data_mut(|d| d.insert_temp(tab, ProjectTab::Pages));
         h.run_steps(3);
-        assert!(h.query_by_label("Ajouter les 3 sous-tâches").is_none());
+        assert!(h.query_by_label("Sans débat, ajouter les 3 sous-tâches").is_none());
         assert!(!tasks_shown(&h.ctx, "p1"));
         h.ctx.data_mut(|d| d.insert_temp(tab, ProjectTab::Steps));
         h.run_steps(3);
-        click(&mut h, "Ajouter les 3 sous-tâches");
+        click(&mut h, "Sans débat, ajouter les 3 sous-tâches");
         let pr = &h.state().pr;
         let subs = pr.subtasks(&pr.groups[0].id);
         let got: Vec<_> = subs.iter().map(|s| (s.title.as_str(), s.team_id.as_deref())).collect();
@@ -3526,6 +3545,87 @@ mod new_step_field_tests {
         let pr = &h.state().pr;
         assert_eq!((pr.steps.len(), pr.groups.len()), (1, 0));
         assert_eq!(pr.steps[0].team_id.as_deref(), Some("tests"));
+    }
+
+    /// « Lancer un débat »: asked of the app, which adds the task without sub-tasks. It says
+    /// where its debate stands; once that is gone, it is debated again or goes to the teams.
+    #[test]
+    fn a_new_feature_is_debated_before_its_teams_start() {
+        use crate::debate::Status;
+        let mut h = tasks_tab();
+        propose(&mut h);
+        h.get_by_label("C'est une nouvelle fonctionnalité. En débattre d'abord ?");
+        h.get_by_label("Sinon, 2 équipes se suivent");
+        click(&mut h, "Lancer un débat");
+        assert!(h.state().ai.splits.is_empty() && h.state().pr.steps.is_empty());
+        let Some(Action::DebateTask(page, p)) = h.state_mut().actions.pop() else {
+            panic!("no debate asked");
+        };
+        assert_eq!((page.as_str(), p.title.as_str()), ("p1", "Export"));
+
+        // The app has started it (`ai_sort::debate_task`).
+        let s = h.state_mut();
+        let g = s.pr.add_group("Export", Some("d1"));
+        let plan = crate::project::GroupPlan {
+            text: p.text.clone(),
+            subtasks: p.subtasks.clone(),
+            skipped: p.skipped.clone(),
+            received: false,
+        };
+        s.pr.set_group_plan(&g, Some(plan));
+        s.debates = vec![("d1".into(), Status::Debating)];
+        h.run_steps(3);
+        assert!(h.query_by_label("Aucune tâche pour l'instant.").is_none());
+        for mode in [team_steps::Mode::Teams, team_steps::Mode::Tasks] {
+            team_steps::set_mode(&h.ctx, "p1", mode);
+            h.run_steps(3);
+            h.get_by_label("Export");
+            h.get_by_label("en débat");
+        }
+        assert!(h.query_by_label("Passer aux équipes").is_none());
+        click(&mut h, "Ouvrir le débat");
+        assert!(matches!(h.state_mut().actions.pop(), Some(Action::OpenDebate(d)) if d == "d1"));
+
+        // Its debate is gone.
+        h.state_mut().debates.clear();
+        h.run_steps(3);
+        h.get_by_label("débat introuvable");
+        assert!(h.query_by_label("Ouvrir le débat").is_none());
+        click(&mut h, "Relancer un débat");
+        let again = h.state_mut().actions.pop();
+        assert!(matches!(again, Some(Action::DebateTask(_, p)) if p.group.as_ref() == Some(&g)));
+        click(&mut h, "Passer aux équipes");
+        // The proposal is back, to correct or to add; it isn't debated from there.
+        assert!(h.query_by_label("Lancer un débat").is_none());
+        click(&mut h, "Annuler");
+        assert_eq!(h.state().pr.debated().count(), 1);
+        click(&mut h, "Passer aux équipes");
+        click(&mut h, "Ajouter les 2 sous-tâches");
+        assert_eq!(h.state().pr.subtasks(&g).len(), 2);
+        assert!(h.query_by_label("débat introuvable").is_none());
+        h.get_by_label("2 sous-tâches ajoutées");
+        click(&mut h, "Annuler");
+        assert_eq!((h.state().pr.steps.len(), h.state().pr.debated().count()), (0, 1));
+        // Only read: nothing to change.
+        h.state_mut().pr.read_only = true;
+        h.run_steps(3);
+        h.get_by_label("débat introuvable");
+        assert!(h.query_by_label("Passer aux équipes").is_none());
+    }
+
+    /// « L'IA range et découpe »: only the question is asked, the sub-tasks aren't shown to be
+    /// read over.
+    #[test]
+    fn an_ai_that_splits_by_itself_still_asks_about_the_debate() {
+        let mut h = tasks_tab();
+        h.state_mut().pr.new_tasks = crate::project::NewTasks::Auto;
+        propose(&mut h);
+        h.get_by_label("C'est une nouvelle fonctionnalité. En débattre d'abord ?");
+        h.get_by_label("Sinon, 2 équipes se suivent : Développement, Tests");
+        assert!(h.query_by_label_contains("Retirer :").is_none());
+        assert!(h.query_by_label("Garder une seule tâche").is_none());
+        click(&mut h, "Sans débat, ajouter les 2 sous-tâches");
+        assert_eq!(h.state().pr.steps.len(), 2);
     }
 
     /// « Découper avec l'IA »: asked from the task's menu, waited for at the top of the tab,

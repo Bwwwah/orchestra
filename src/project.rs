@@ -13,7 +13,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 mod groups;
-pub use groups::TaskGroup;
+pub use groups::{GroupPlan, TaskGroup};
 
 /// Longest state of play kept (characters), and longest step title. Step titles are what
 /// the AIs work from, so they are kept whole (the window shows one line, a click shows all).
@@ -812,7 +812,8 @@ pub struct Project {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NewTasks {
-    /// It finds the team and splits a big task by itself.
+    /// It finds the team; for a new feature, it only asks whether to debate it first, then
+    /// adds its sub-tasks as it split them.
     Auto,
     /// It finds the team, and asks before splitting.
     #[default]

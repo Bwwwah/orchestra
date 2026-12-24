@@ -1,7 +1,8 @@
 //! The top of the « Tâches » tab: the person writes what they want, and the AI finds who does
 //! it (`ai_sort`). A team chosen beside the field, or « Je fais tout moi-même », adds the task
 //! without any AI. Under the field, what the AI is still sorting, then each feature it split:
-//! a row per sub-task, to correct before adding them.
+//! a row per sub-task, to correct before adding them. A new feature can be debated first; with
+//! « L'IA range et découpe », that is all the person is asked, without the rows.
 
 use super::task_cards::{TEAM_H, TEAM_W, no_team, team_button, team_menu, words};
 use super::*;
@@ -77,19 +78,28 @@ pub(super) fn new_task(ui: &mut egui::Ui, cx: &mut Cx) {
             let free = s.can_split() && tasks::team_locked(&cx.step_sessions, s).is_none();
             Some(Task { title: s.title.clone(), free })
         });
-        // Deleted since: nothing left to split.
-        if matches!(task, Some(None)) {
+        // Deleted since: nothing left to split. Nor when a debated task went to its teams from
+        // another copy.
+        let debated = |g: &String| cx.pr.debated().any(|x| x.id == *g);
+        if matches!(task, Some(None)) || !p.group.as_ref().is_none_or(debated) {
             return false;
         }
         let task = task.flatten();
-        let choice = proposal_card(ui, page_id, n, p, task.as_ref(), &cx.teams);
+        let short = p.debatable() && cx.pr.new_tasks == NewTasks::Auto;
+        let choice = proposal_card(ui, page_id, n, p, task.as_ref(), short, &cx.teams);
         n += 1;
         let (added, said) = match choice {
             None => return true,
             Some(Choice::Cancel) => {
-                if task.is_none() {
+                // A task to split, or debated, is still there.
+                if task.is_none() && p.group.is_none() {
                     given_up = Some(std::mem::take(&mut p.text));
                 }
+                return false;
+            }
+            Some(Choice::Debate) => {
+                let ask = Action::DebateTask(page_id.to_string(), Box::new(p.clone()));
+                cx.actions.push(ask);
                 return false;
             }
             Some(Choice::Split) if task.is_some() => {
@@ -112,7 +122,15 @@ pub(super) fn new_task(ui: &mut egui::Ui, cx: &mut Cx) {
                     let team = p.subtasks.first().and_then(|s| s.team.as_deref());
                     ai_sort::added_said(find(&cx.teams, team))
                 };
-                (p.add_to(cx.pr, &cx.teams), said)
+                let added = if p.group.is_some() {
+                    let Some(added) = p.add_to_group(cx.pr, &cx.teams) else {
+                        return false;
+                    };
+                    added
+                } else {
+                    p.add_to(cx.pr, &cx.teams)
+                };
+                (added, said)
             }
             Some(Choice::Single) => {
                 let id = ai_sort::add_task(cx.pr, &p.text, None, &cx.teams);
@@ -297,16 +315,74 @@ enum Choice {
     Split,
     /// Add what they wrote as one task.
     Single,
+    /// Debate it before any team starts.
+    Debate,
     Cancel,
 }
 
+/// « C'est une nouvelle fonctionnalité. En débattre d'abord ? »; whether the person does.
+fn debate_line(ui: &mut egui::Ui) -> bool {
+    let row = |ui: &mut egui::Ui| {
+        let start = crate::tr!("Lancer un débat", "Start a debate");
+        let help = crate::tr!(
+            "Deux IA en discutent, puis tu tranches. Aucune équipe ne commence avant.",
+            "Two AIs discuss it, then you decide. No team starts before that."
+        );
+        let start = kit::accent_button(ui, start).on_hover_text(help).clicked();
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let said = crate::tr!(
+                "C'est une nouvelle fonctionnalité. En débattre d'abord ?",
+                "This is a new feature. Debate it first?"
+            );
+            let said = words(said, typo::text(typo::TEXT), palette::TEXT);
+            ui.add(egui::Label::new(said).truncate());
+        });
+        start
+    };
+    egui::Frame::new()
+        .fill(palette::AI_ROW)
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            let size = egui::vec2(ui.available_width(), kit::BUTTON_H);
+            let layout = egui::Layout::right_to_left(egui::Align::Center);
+            ui.allocate_ui_with_layout(size, layout, row).inner
+        })
+        .inner
+}
+
+/// « Sinon, 4 équipes se suivent », with their names when the rows don't show them (`named`).
+fn otherwise(p: &Proposal, teams: &[Team], named: bool) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for t in p.subtasks.iter().filter_map(|s| find(teams, s.team.as_deref())) {
+        if !names.contains(&t.name.as_str()) {
+            names.push(&t.name);
+        }
+    }
+    let said = match names.len() {
+        // One team, or none: nothing to say of teams that follow each other.
+        0 | 1 => {
+            let k = p.subtasks.len();
+            crate::trf!("Sinon, {k} sous-tâches", "Otherwise, {k} sub-tasks")
+        }
+        k => crate::trf!("Sinon, {k} équipes se suivent", "Otherwise, {k} teams follow each other"),
+    };
+    if named && !names.is_empty() {
+        crate::trf!("{said} : {}", "{said}: {}", names.join(", "))
+    } else {
+        said
+    }
+}
+
 /// The `n`th proposal of the project, which the person can correct; `task`: the one it splits.
+/// `short`: only whether to debate it is asked, the sub-tasks aren't there to be corrected.
 fn proposal_card(
     ui: &mut egui::Ui,
     page_id: &str,
     n: usize,
     p: &mut Proposal,
     task: Option<&Task>,
+    short: bool,
     teams: &[Team],
 ) -> Option<Choice> {
     let mut choice = None;
@@ -318,27 +394,15 @@ fn proposal_card(
         let title = task.map_or(&p.title, |t| &t.title);
         let title = words(title, typo::semibold(typo::CARD_TITLE), palette::TEXT);
         ui.add(egui::Label::new(title).truncate()).on_hover_text(&p.text);
-        let mut gone = None;
-        // A task isn't split into a single one.
-        let fixed = p.subtasks.len() <= if task.is_some() { 2 } else { 1 };
-        for i in 0..p.subtasks.len() {
-            if subtask_row(ui, title_id(page_id, n, i), p, i, fixed, teams) {
-                gone = Some(i);
+        if p.debatable() {
+            if debate_line(ui) {
+                choice = Some(Choice::Debate);
             }
+            let said = otherwise(p, teams, short);
+            ui.label(words(said, typo::medium(13.0), palette::TEXT_SECOND));
         }
-        if let Some(i) = gone {
-            p.remove(i);
-        }
-        let mut back = None;
-        for (team, why) in p.left_out(teams) {
-            if left_out_line(ui, &team, &why) {
-                back = Some(team);
-            }
-        }
-        if let Some(team) = back {
-            // Its title is only a start: ready to be written.
-            let i = p.put_back(&team, teams);
-            ui.memory_mut(|m| m.request_focus(title_id(page_id, n, i)));
+        if !short {
+            subtask_rows(ui, page_id, n, p, task.is_some(), teams);
         }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -346,6 +410,11 @@ fn proposal_card(
             let k = p.subtasks.len();
             let add = if task.is_some() {
                 crate::trf!("Découper en {k} sous-tâches", "Split into {k} sub-tasks")
+            } else if p.debatable() {
+                crate::trf!(
+                    "Sans débat, ajouter les {k} sous-tâches",
+                    "Without a debate, add the {k} sub-tasks"
+                )
             } else if k > 1 {
                 crate::trf!("Ajouter les {k} sous-tâches", "Add the {k} sub-tasks")
             } else {
@@ -369,7 +438,8 @@ fn proposal_card(
                 choice = Some(Choice::Split);
             }
             let single = crate::tr!("Garder une seule tâche", "Keep a single task");
-            if task.is_none() && kit::button(ui, single, false).clicked() {
+            let whole = task.is_none() && p.group.is_none() && !short;
+            if whole && kit::button(ui, single, false).clicked() {
                 choice = Some(Choice::Single);
             }
             if kit::button(ui, crate::tr!("Annuler", "Cancel"), false).clicked() {
@@ -378,6 +448,39 @@ fn proposal_card(
         });
     });
     choice
+}
+
+/// The sub-tasks of the `n`th proposal, then the teams left out: each can be changed, taken out
+/// or put back. `splits`: it splits a task, which isn't into a single one.
+fn subtask_rows(
+    ui: &mut egui::Ui,
+    page_id: &str,
+    n: usize,
+    p: &mut Proposal,
+    splits: bool,
+    teams: &[Team],
+) {
+    let mut gone = None;
+    let fixed = p.subtasks.len() <= if splits { 2 } else { 1 };
+    for i in 0..p.subtasks.len() {
+        if subtask_row(ui, title_id(page_id, n, i), p, i, fixed, teams) {
+            gone = Some(i);
+        }
+    }
+    if let Some(i) = gone {
+        p.remove(i);
+    }
+    let mut back = None;
+    for (team, why) in p.left_out(teams) {
+        if left_out_line(ui, &team, &why) {
+            back = Some(team);
+        }
+    }
+    if let Some(team) = back {
+        // Its title is only a start: ready to be written.
+        let i = p.put_back(&team, teams);
+        ui.memory_mut(|m| m.request_focus(title_id(page_id, n, i)));
+    }
 }
 
 /// When sub-task `i` starts: right away, or after which teams.

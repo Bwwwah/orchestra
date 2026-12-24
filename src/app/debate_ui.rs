@@ -368,8 +368,8 @@ fn list(ui: &mut egui::Ui, ws: &Workspace) -> Option<Act> {
     caption(
         ui,
         crate::tr!(
-            "Un débat se lance depuis une idée, une question de la boîte de réception, ou avec « /débat » dans la discussion.",
-            "A debate starts from an idea, a question of the inbox, or with “/debate” in the discussion."
+            "Un débat se lance depuis une idée, une question de la boîte de réception, une nouvelle tâche, ou avec « /débat » dans la discussion.",
+            "A debate starts from an idea, a question of the inbox, a new task, or with “/debate” in the discussion."
         ),
     );
     if small_button(ui, crate::tr!("Idées de fonctionnalités", "Feature ideas")) {
@@ -1111,6 +1111,7 @@ impl NotesApp {
             Act::Again(first, second) => {
                 let again = d.again(&first, &second);
                 self.debates.show(Some(again.id.clone()));
+                start::follow_tasks(&mut self.ws, &d.id, &again.id);
                 self.ws.debates.push(again);
                 if let Some(idea) = &d.idea {
                     start::follow_idea(&mut self.ws, idea);

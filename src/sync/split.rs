@@ -13,7 +13,7 @@ use super::provider::{self, Request};
 use super::{Weight, brief, detect_headless, page, shell_path};
 use crate::model::Team;
 use crate::sessions::Tool;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// The longest the person waits: past it, the task is added without a team.
@@ -45,23 +45,26 @@ pub struct About {
     pub open: Vec<String>,
 }
 
-/// One sub-task of a feature.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One sub-task of a feature. Kept in the project while it is debated (`project::GroupPlan`):
+/// the names of its fields are final.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subtask {
     /// « Theme : action » (`project::ai_step`).
     pub title: String,
     /// `Team::id`; None: « Sans équipe ».
+    #[serde(default)]
     pub team: Option<String>,
     /// The sub-tasks to finish before it, by their place in the list: always earlier ones.
     pub after: Vec<usize>,
 }
 
-/// A team that has nothing to do in a feature.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A team that has nothing to do in a feature. Kept like `Subtask`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skipped {
     /// `Team::id`.
     pub team: String,
     /// Why, in a few words; empty when the AI didn't say.
+    #[serde(default)]
     pub reason: String,
 }
 

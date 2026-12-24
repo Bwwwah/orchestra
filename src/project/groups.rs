@@ -9,11 +9,47 @@
 
 use super::{Project, RECEIVED_STEP_MAX, STEP_MAX, Step, StepStatus};
 use crate::model::{new_id, now_ms};
+use crate::sync::split::{Skipped, Subtask};
 use serde::{Deserialize, Serialize};
 
 /// Longest id, and most sub-tasks to wait for, taken from another computer.
 const ID_MAX: usize = 80;
 const AFTER_MAX: usize = 20;
+
+/// What the AI proposed for a request (`sync::split`), kept while it is debated.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupPlan {
+    /// What the person wrote.
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
+    pub text: String,
+    /// All of them or none: `Subtask::after` counts places in the list.
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
+    pub subtasks: Vec<Subtask>,
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
+    pub skipped: Vec<Skipped>,
+    /// It comes from another person's copy: so will its sub-tasks (`Step::received`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub received: bool,
+}
+
+impl GroupPlan {
+    /// As received from another person: cleaned like their steps.
+    fn received(mut self) -> GroupPlan {
+        self.text = super::clean_description(&self.text);
+        self.subtasks.truncate(AFTER_MAX);
+        for s in &mut self.subtasks {
+            s.title = crate::richtext::step_title(&s.title, RECEIVED_STEP_MAX);
+            s.team = s.team.take().filter(|id| valid_id(id));
+        }
+        self.skipped.truncate(AFTER_MAX);
+        self.skipped.retain(|s| valid_id(&s.team));
+        for s in &mut self.skipped {
+            s.reason = crate::richtext::one_line(&s.reason, RECEIVED_STEP_MAX);
+        }
+        self.received = true;
+        self
+    }
+}
 
 /// The request some steps are the sub-tasks of (`Project::groups`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +64,13 @@ pub struct TaskGroup {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub debate: Option<String>,
+    /// What the AI proposed, while the request is debated (None: its sub-tasks were added).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub plan: Option<GroupPlan>,
     #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub created: u64,
     #[serde(default, deserialize_with = "crate::lenient::or_default")]
@@ -78,6 +121,7 @@ impl Project {
             id: id.clone(),
             title: crate::richtext::step_title(title, STEP_MAX),
             debate: debate.map(str::to_string),
+            plan: None,
             created: t,
             updated: t,
             ai_returns: Vec::new(),
@@ -87,12 +131,40 @@ impl Project {
     }
 
     /// Drop group `id`, which has no sub-task left (its adding is undone). Not shared: a copy
-    /// that already has it keeps it empty, and an empty group is shown nowhere.
+    /// that already has it keeps it empty, and an empty group is shown nowhere, unless it is
+    /// debated (`debated`).
     pub fn remove_empty_group(&mut self, id: &str) {
         if !self.steps.iter().any(|s| s.group_id.as_deref() == Some(id)) {
             self.groups.retain(|g| g.id != id);
             self.touch();
         }
+    }
+
+    /// The groups being debated: they have the AI's proposal, and no sub-task yet.
+    pub fn debated(&self) -> impl Iterator<Item = &TaskGroup> {
+        let has_step = |g: &TaskGroup| self.steps.iter().any(|s| s.group_id.as_ref() == Some(&g.id));
+        self.groups.iter().filter(move |g| g.plan.is_some() && !has_step(g))
+    }
+
+    /// Group `id` is debated in `debate` from now on. False: no such group.
+    pub fn set_group_debate(&mut self, id: &str, debate: &str) -> bool {
+        let Some(g) = self.groups.iter_mut().find(|g| g.id == id) else {
+            return false;
+        };
+        g.debate = Some(debate.to_string());
+        g.updated = now_ms();
+        self.touch();
+        true
+    }
+
+    /// Keep `plan` with group `id`, or none once its sub-tasks are added. Returns the one it
+    /// had.
+    pub fn set_group_plan(&mut self, id: &str, plan: Option<GroupPlan>) -> Option<GroupPlan> {
+        let g = self.groups.iter_mut().find(|g| g.id == id)?;
+        let before = std::mem::replace(&mut g.plan, plan);
+        g.updated = now_ms();
+        self.touch();
+        before
     }
 
     /// Make step `id` a sub-task of `group`, to do after the sub-tasks `after`; None: an
@@ -452,6 +524,7 @@ impl Project {
                 t.title = crate::richtext::step_title(&t.title, RECEIVED_STEP_MAX);
                 t.debate = t.debate.filter(|id| valid_id(id));
                 t.ai_returns.truncate(AFTER_MAX);
+                t.plan = t.plan.map(GroupPlan::received);
                 if !valid_id(&t.id) || t.title.is_empty() {
                     continue;
                 }
@@ -547,6 +620,76 @@ mod tests {
                 (&b.id, &b.group_id, &b.after)
             );
         }
+    }
+
+    /// A request being debated, with the AI's proposal: Développement, then Tests.
+    fn debated() -> (Project, String) {
+        let subtask = |title: &str, team: &str, after: &[usize]| Subtask {
+            title: title.into(),
+            team: Some(team.into()),
+            after: after.to_vec(),
+        };
+        let plan = GroupPlan {
+            text: "Un export PDF\navec les images".into(),
+            subtasks: vec![subtask("Export : écrire", "dev", &[]), subtask("Export : essayer", "tests", &[0])],
+            skipped: vec![Skipped {
+                team: "design".into(),
+                reason: "rien à l'écran".into(),
+            }],
+            received: false,
+        };
+        let mut pr = Project::default();
+        let g = pr.add_group("Export", Some("d1"));
+        assert_eq!(pr.set_group_plan(&g, Some(plan)), None);
+        (pr, g)
+    }
+
+    #[test]
+    fn a_debated_request_keeps_its_proposal_until_its_sub_tasks_are_added() {
+        let (mut pr, g) = debated();
+        assert_eq!(pr.debated().count(), 1);
+        assert_eq!(pr.progress(), (0, 0));
+        let json = serde_json::to_string(&pr).unwrap();
+        // Written names are final.
+        let names = r#""subtasks":[{"title":"Export : écrire","team":"dev","after":[]}"#;
+        assert!(json.contains(names), "{json}");
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.groups, pr.groups);
+        // One sub-task that can't be read: none, since the others count its place.
+        let odd = json.replace(r#""after":[0]"#, r#""after":"0""#);
+        let odd: Project = serde_json::from_str(&odd).unwrap();
+        let plan = odd.groups[0].plan.as_ref().unwrap();
+        assert!(plan.subtasks.is_empty() && plan.text.starts_with("Un export PDF"));
+        // Another debate, then its sub-tasks: even deleted since, it is no longer debated.
+        assert!(pr.set_group_debate(&g, "d2") && !pr.set_group_debate("absent", "d2"));
+        assert_eq!(pr.groups[0].debate.as_deref(), Some("d2"));
+        let id = pr.add_step("Écrire", "moi");
+        pr.set_step_group(&id, Some(&g), &[]);
+        assert_eq!(pr.debated().count(), 0);
+        assert!(pr.set_group_plan(&g, None).is_some());
+        pr.remove_step(&id);
+        assert_eq!(pr.debated().count(), 0);
+    }
+
+    #[test]
+    fn a_proposal_from_another_person_is_cleaned_and_marked() {
+        let (mut theirs, _) = debated();
+        let plan = theirs.groups[0].plan.as_mut().unwrap();
+        plan.subtasks[0].title = "a\nb".repeat(RECEIVED_STEP_MAX);
+        plan.subtasks[1].team = Some("x\ny".into());
+        plan.skipped[0].team = String::new();
+        let mut ours = Project::default();
+        ours.merge_groups(&theirs.groups, true);
+        let got = ours.groups[0].plan.as_ref().unwrap();
+        assert!(got.received && got.skipped.is_empty());
+        assert!(got.subtasks[0].title.chars().count() <= RECEIVED_STEP_MAX + 1);
+        assert!(!got.subtasks[0].title.contains('\n'));
+        assert_eq!(got.subtasks[1].team, None);
+        assert!(got.text.contains("avec les images"));
+        // The person's own copy on disk is taken as it is.
+        let mut disk = Project::default();
+        disk.merge_groups(&theirs.groups, false);
+        assert_eq!(disk.groups, theirs.groups);
     }
 
     #[test]
