@@ -1,10 +1,12 @@
-//! The « Tâches » tab of a project's page. « Par tâche » shows a card per task with its
-//! sub-tasks (task_cards.rs). « Par équipe », a column per team, whose cards are dragged from
+//! The « Tâches » tab of a project's page. At its top, the field of a new task and what the AI
+//! proposes for it (new_task.rs). « Par tâche » shows a card per task with its sub-tasks
+//! (task_cards.rs). « Par équipe », a column per team, whose cards are dragged from
 //! one to another (team_board.rs).
 //! « Liste détaillée » shows the full Tasks card (filters, details, several ticked at once,
 //! kanban), and so does a click on a step's title, with its details.
 
 use super::*;
+use crate::app::ai_sort::Added;
 use crate::app::nav_column::{NavTeam, default_teams};
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
@@ -113,8 +115,8 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         .data(|d| d.get_temp(mode_id(page_id)))
         .unwrap_or_default();
     let ro = cx.pr.read_only;
-    // The field of a new step, open with « + Ajouter une tâche » or from elsewhere
-    // (`open_new_step`), brought into view then. The list has its own.
+    // The field of a new task, brought into view when asked for from elsewhere
+    // (`open_new_step`). The list has its own.
     if mode != Mode::List
         && ui
             .ctx()
@@ -123,15 +125,18 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
     {
         ui.scroll_to_cursor(Some(egui::Align::TOP));
     }
-    views(ui, page_id, mode, ro);
+    if mode != Mode::List && !ro {
+        new_task::new_task(ui, cx);
+        ui.add_space(GAP);
+    }
+    views(ui, page_id, mode);
     ui.add_space(GAP);
     if mode == Mode::List {
         steps_section(ui, cx);
         return;
     }
-    if !ro {
-        tasks::add_row(ui, page_id, cx.pr, cx.new_step, StepStatus::Todo, cx.t);
-    }
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(shown_key(page_id), pass));
     let mut picked = tasks::Picked::default();
     let asked = {
         let cx = &*cx;
@@ -156,7 +161,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
     // A team changed from the « … » is said, and undone, like a card dropped.
     let asked = asked.or(picked.take_team(cx.pr).map(|(id, team)| Asked::Team(id, team)));
     tasks::apply_picked(cx, picked);
-    moved_message(ui, page_id, cx.pr, &cx.step_sessions);
+    said_message(ui, page_id, cx.pr, &cx.step_sessions);
     match asked {
         Some(Asked::Tick(id)) => {
             let done = cx
@@ -185,9 +190,8 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
     }
 }
 
-/// The two views, and at the right the full list and « + Ajouter une tâche », which the list
-/// has too.
-fn views(ui: &mut egui::Ui, page_id: &str, mode: Mode, ro: bool) {
+/// The two views, and at the right the full list.
+fn views(ui: &mut egui::Ui, page_id: &str, mode: Mode) {
     // As high as its buttons from the start: the views, lower, are centred on them.
     let size = egui::vec2(ui.available_width(), kit::BUTTON_H);
     ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -205,9 +209,6 @@ fn views(ui: &mut egui::Ui, page_id: &str, mode: Mode, ro: bool) {
             return;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if !ro && kit::button(ui, crate::tr!("+ Ajouter une tâche", "+ Add a task"), false).clicked() {
-                open_new_step(ui.ctx(), page_id);
-            }
             let list = kit::button(ui, crate::tr!("Liste détaillée", "Detailed list"), false);
             let help = crate::tr!(
                 "Filtrer, cocher plusieurs tâches à la fois, changer l'ordre",
@@ -221,20 +222,58 @@ fn views(ui: &mut egui::Ui, page_id: &str, mode: Mode, ro: bool) {
 }
 
 /// How long « … passe à l'équipe Tests » stays, with its « Annuler ».
-const MOVED_SECS: f64 = 10.0;
+const SAID_SECS: f64 = 10.0;
 
-/// The last step given to another team, to be undone.
+/// What the last action on the tasks was, to be undone.
 #[derive(Clone)]
-struct Moved {
-    step: String,
-    from: Option<String>,
-    to: Option<String>,
-    said: String,
-    until: f64,
+enum Act {
+    /// A step given to another team, or to none.
+    Team {
+        step: String,
+        from: Option<String>,
+        to: Option<String>,
+    },
+    /// A request added, whole or as sub-tasks.
+    Added(Added),
 }
 
-fn moved_key(page_id: &str) -> egui::Id {
-    egui::Id::unique(("task-moved", page_id))
+/// That action, said with « Annuler ».
+#[derive(Clone)]
+struct Said {
+    act: Act,
+    said: String,
+    /// When it goes; None: not shown yet (the AI answered while another screen was open).
+    until: Option<f64>,
+}
+
+fn said_key(page_id: &str) -> egui::Id {
+    egui::Id::unique(("task-said", page_id))
+}
+
+fn say(ctx: &egui::Context, page_id: &str, act: Act, said: String) {
+    let said = Said {
+        act,
+        said,
+        until: None,
+    };
+    ctx.data_mut(|d| d.insert_temp(said_key(page_id), said));
+    ctx.request_repaint();
+}
+
+/// `added` has just joined the steps of project `page_id`: says so with « Annuler », as soon
+/// as its cards are on screen.
+pub(in crate::app) fn note_added(ctx: &egui::Context, page_id: &str, added: Added, said: String) {
+    say(ctx, page_id, Act::Added(added), said);
+}
+
+fn shown_key(page_id: &str) -> egui::Id {
+    egui::Id::unique(("tasks-shown", page_id))
+}
+
+/// The cards of project `page_id` were on screen at the last pass: what is said there is seen.
+pub(in crate::app) fn tasks_shown(ctx: &egui::Context, page_id: &str) -> bool {
+    let last: Option<u64> = ctx.data(|d| d.get_temp(shown_key(page_id)));
+    last.is_some_and(|n| n + 1 >= ctx.cumulative_pass_nr())
 }
 
 /// Gives step `id` to `team`, and says so with « Annuler ».
@@ -253,30 +292,39 @@ fn change_team(
         Some(t) => crate::trf!("« {} » passe à l'équipe {}.", "« {} » goes to the {} team.", s.title, t.name),
         None => crate::trf!("« {} » n'a plus d'équipe.", "« {} » no longer has a team.", s.title),
     };
-    let moved = Moved {
+    let act = Act::Team {
         step: id.to_string(),
         from: s.team_id.clone(),
         to: team.clone(),
-        said,
-        until: ui.input(|i| i.time) + MOVED_SECS,
     };
     pr.set_step_team(id, team.as_deref());
-    ui.data_mut(|d| d.insert_temp(moved_key(page_id), moved));
+    say(ui.ctx(), page_id, act, said);
 }
 
-/// What `change_team` did, over the bottom of the page wherever it is scrolled, until its time
-/// is up, the step changes team again or an AI starts on it.
-fn moved_message(ui: &egui::Ui, page_id: &str, pr: &mut Project, sessions: &[StepSession]) {
-    let key = moved_key(page_id);
-    let Some(m) = ui.data(|d| d.get_temp::<Moved>(key)) else {
+/// The last action, over the bottom of the page wherever it is scrolled, until its time is up,
+/// what it did is changed again or an AI starts on it.
+fn said_message(ui: &egui::Ui, page_id: &str, pr: &mut Project, sessions: &[StepSession]) {
+    let key = said_key(page_id);
+    let Some(mut m) = ui.data(|d| d.get_temp::<Said>(key)) else {
         return;
     };
-    let left = m.until - ui.input(|i| i.time);
-    let same = pr.steps.iter().any(|s| {
-        s.id == m.step && s.team_id == m.to && tasks::team_locked(sessions, s).is_none()
-    });
+    let now = ui.input(|i| i.time);
+    let until = *m.until.get_or_insert(now + SAID_SECS);
+    ui.data_mut(|d| d.insert_temp(key, m.clone()));
+    let left = until - now;
+    let still = |id: &str, as_left: &dyn Fn(&Step) -> bool| {
+        let s = pr.steps.iter().find(|s| s.id == id);
+        s.is_some_and(|s| as_left(s) && tasks::team_locked(sessions, s).is_none())
+    };
+    let same = match &m.act {
+        Act::Team { step, to, .. } => still(step, &|s| s.team_id == *to),
+        Act::Added(a) => a
+            .steps
+            .iter()
+            .all(|id| still(id, &|s| s.status == StepStatus::Todo)),
+    };
     if left <= 0.0 || !same {
-        ui.data_mut(|d| d.remove::<Moved>(key));
+        ui.data_mut(|d| d.remove::<Said>(key));
         return;
     }
     let seen = ui.clip_rect();
@@ -290,8 +338,13 @@ fn moved_message(ui: &egui::Ui, page_id: &str, pr: &mut Project, sessions: &[Ste
         })
         .inner;
     if undo {
-        pr.set_step_team(&m.step, m.from.as_deref());
-        ui.data_mut(|d| d.remove::<Moved>(key));
+        match &m.act {
+            Act::Team { step, from, .. } => {
+                pr.set_step_team(step, from.as_deref());
+            }
+            Act::Added(a) => a.undo(pr),
+        }
+        ui.data_mut(|d| d.remove::<Said>(key));
     }
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_secs_f64(left));

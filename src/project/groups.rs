@@ -86,6 +86,15 @@ impl Project {
         id
     }
 
+    /// Drop group `id`, which has no sub-task left (its adding is undone). Not shared: a copy
+    /// that already has it keeps it empty, and an empty group is shown nowhere.
+    pub fn remove_empty_group(&mut self, id: &str) {
+        if !self.steps.iter().any(|s| s.group_id.as_deref() == Some(id)) {
+            self.groups.retain(|g| g.id != id);
+            self.touch();
+        }
+    }
+
     /// Make step `id` a sub-task of `group`, to do after the sub-tasks `after`; None: an
     /// ordinary step again. Shared like the team. False: no such step or group, or an order
     /// that can't be followed (an id that isn't a sub-task of the group, or a circle);
@@ -699,6 +708,8 @@ mod tests {
         let (mut here, mut there) = (base.clone(), base.clone());
         assert_eq!(here.finish_subtask(&tests), Some(false));
         assert_eq!(there.finish_subtask(&security), Some(false));
+        // Finished after the team was set, even when both fall in the same millisecond.
+        edit(&mut here, &tests).updated += 1;
         edit(&mut there, &security).updated += 5;
         let (h, t) = (here.clone(), there.clone());
         here.merge_steps(&t.steps, &t.deleted_steps);
@@ -711,6 +722,8 @@ mod tests {
         assert_eq!(step(&here, &security).updated, step(&there, &security).updated);
         // Merged since: nothing waits again, even with the other copy joined once more.
         here.finish_step(&security);
+        // Later than the other copy's date, put forward above.
+        edit(&mut here, &security).updated += 10;
         let t = there.clone();
         here.merge_steps(&t.steps, &t.deleted_steps);
         assert_eq!(here.progress(), (4, 4));

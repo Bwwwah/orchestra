@@ -165,6 +165,9 @@ pub mod palette {
     pub const CHOSEN_CARD: Color32 = Color32::from_rgb(0x1F, 0x1B, 0x33);
     /// Behind what an AI says or asks, full width: a question waiting, a recommendation.
     pub const AI_CARD: Color32 = Color32::from_rgb(0x1A, 0x17, 0x29);
+    /// The border of such a card, and the rows of what it proposes.
+    pub const AI_BORDER: Color32 = Color32::from_rgb(0x3A, 0x32, 0x60);
+    pub const AI_ROW: Color32 = Color32::from_rgb(0x22, 0x1E, 0x36);
 
     /// The four teams, in the order of their flow.
     pub const TEAM_DESIGN: Color32 = Color32::from_rgb(0xF4, 0x72, 0xB6);

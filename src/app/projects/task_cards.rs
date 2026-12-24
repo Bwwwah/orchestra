@@ -14,8 +14,8 @@ use crate::project::{Step, TaskGroup};
 /// Between two cards.
 const GAP: f32 = 12.0;
 /// A task's team, in a button that changes it.
-const TEAM_W: f32 = 152.0;
-const TEAM_H: f32 = 30.0;
+pub(super) const TEAM_W: f32 = 152.0;
+pub(super) const TEAM_H: f32 = 30.0;
 /// The bars of a group: their height, the widest one, and the room they share.
 const BAR_H: f32 = 6.0;
 const BAR_W: f32 = 28.0;
@@ -67,7 +67,7 @@ impl Board<'_> {
     }
 }
 
-fn no_team() -> &'static str {
+pub(super) fn no_team() -> &'static str {
     crate::tr!("Sans équipe", "No team")
 }
 
@@ -188,7 +188,11 @@ pub(super) fn task_cards(
     asked
 }
 
-fn words(text: impl Into<String>, font: egui::FontId, ink: egui::Color32) -> RichText {
+pub(super) fn words(
+    text: impl Into<String>,
+    font: egui::FontId,
+    ink: egui::Color32,
+) -> RichText {
     RichText::new(text).font(font).color(ink)
 }
 
@@ -375,8 +379,29 @@ fn team_pick(ui: &mut egui::Ui, b: &Board, s: &Step) -> Option<Option<String>> {
     let open = !b.pr.read_only && !finished(s) && !b.teams.is_empty();
     let locked = b.team_locked(s).filter(|_| open);
     let free = open && locked.is_none();
+    let ink = if finished(s) { palette::TEXT_FAINT } else { palette::TEXT };
+    let said = crate::trf!("Équipe de « {} » : {name}", "Team of « {} »: {name}", s.title);
+    let r = team_button(ui, egui::vec2(TEAM_W, TEAM_H), (color, &name, ink), free, &said);
+    if !free {
+        if let Some(why) = locked {
+            r.on_hover_text(why);
+        }
+        return None;
+    }
+    team_menu(&r, b.teams, s.team_id.as_deref())
+}
+
+/// A team in a button: its dot, its name in `ink`, and an arrow when a click opens a menu
+/// (`free`), else only words. `said`: what it is, for screen readers.
+pub(super) fn team_button(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    (color, name, ink): (egui::Color32, &str, egui::Color32),
+    free: bool,
+    said: &str,
+) -> egui::Response {
     let sense = if free { egui::Sense::click() } else { egui::Sense::hover() };
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(TEAM_W, TEAM_H), sense);
+    let (rect, r) = ui.allocate_exact_size(size, sense);
     let p = ui.painter();
     if free {
         let fill = if r.hovered() { palette::RAISED } else { palette::BUTTON };
@@ -387,32 +412,33 @@ fn team_pick(ui: &mut egui::Ui, b: &Board, s: &Step) -> Option<Option<String>> {
         icons::paint(p, arrow, Icon::ChevronDown, palette::TEXT_FAINT);
     }
     p.circle_filled(egui::pos2(rect.left() + 14.0, rect.center().y), kit::DOT / 2.0, color);
-    let ink = if finished(s) { palette::TEXT_FAINT } else { palette::TEXT };
-    let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), typo::medium(13.0), ink);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(TEAM_W - 24.0 - 26.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.into(), typo::medium(13.0), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(size.x - 24.0 - 26.0);
     let g = p.layout_job(job);
     p.galley(egui::pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g, ink);
     let role = if free { egui::Role::Button } else { egui::Role::Label };
-    let said = crate::trf!("Équipe de « {} » : {name}", "Team of « {} »: {name}", s.title);
-    r.widget_info(|| egui::WidgetInfo::labeled(role, true, &said));
-    if !free {
-        if let Some(why) = locked {
-            r.on_hover_text(why);
-        }
-        return None;
-    }
-    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-    menu::show(&r, |m| {
-        let known = |t: &crate::model::Team| s.team_id.as_deref() == Some(t.id.as_str());
+    r.widget_info(|| egui::WidgetInfo::labeled(role, true, said));
+    if free { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r }
+}
+
+/// The menu of `button`: the `teams`, then none; the one it has `now` is ticked. Some(the new
+/// one).
+pub(super) fn team_menu(
+    button: &egui::Response,
+    teams: &[crate::model::Team],
+    now: Option<&str>,
+) -> Option<Option<String>> {
+    menu::show(button, |m| {
+        let known = |t: &crate::model::Team| now == Some(t.id.as_str());
         let mut picked = None;
-        for t in b.teams {
+        for t in teams {
             let row = menu::Item::new(&t.name).dot(NavTeam::of(t).color);
             if m.choice(row, known(t)) && !known(t) {
                 picked = Some(Some(t.id.clone()));
             }
         }
         m.separator();
-        let none = !b.teams.iter().any(known);
+        let none = !teams.iter().any(known);
         if m.choice(menu::Item::new(no_team()).dot(palette::TEXT_FAINT), none) && !none {
             picked = Some(None);
         }

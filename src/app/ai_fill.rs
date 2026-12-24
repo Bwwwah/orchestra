@@ -54,7 +54,6 @@ pub enum AiReq {
     },
     /// Find who should do what the person wrote: a team, or several that follow each other
     /// (`ai_sort`).
-    #[allow(dead_code)] // sent by the Tâches screen, to come
     Sort {
         page_id: String,
         text: String,
@@ -104,6 +103,11 @@ fn req_key() -> egui::Id {
 /// Ask for something from anywhere in the interface.
 pub fn request(ctx: &egui::Context, r: AiReq) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<AiReq>>(req_key()).push(r));
+}
+
+/// What was asked for since the last call.
+pub(super) fn take_requests(ctx: &egui::Context) -> Vec<AiReq> {
+    ctx.data_mut(|d| d.remove_temp(req_key())).unwrap_or_default()
 }
 
 /// A page filled by an AI, and who did it, once done.
@@ -482,10 +486,7 @@ impl NotesApp {
         self.ai.text_model.clone_from(&self.ws.settings.text_model);
         self.ai.fill_via = model_via(&self.ws.settings, AiTask::Fill);
         self.ai.steps_via = model_via(&self.ws.settings, AiTask::Steps);
-        let reqs: Vec<AiReq> = ctx
-            .data_mut(|d| d.remove_temp::<Vec<AiReq>>(req_key()))
-            .unwrap_or_default();
-        for r in reqs {
+        for r in take_requests(ctx) {
             match r {
                 AiReq::Fill {
                     page_id,
@@ -854,7 +855,7 @@ impl NotesApp {
                 )),
             }
         }
-        self.sort_tick();
+        self.sort_tick(ctx);
         if self.ai.any() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }

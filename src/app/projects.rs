@@ -18,6 +18,7 @@ mod folded;
 mod goal;
 mod head;
 mod launch;
+mod new_task;
 mod outside_view;
 mod overview;
 mod pages;
@@ -52,7 +53,7 @@ pub(super) use settings_panel::SettingsPanel;
 use suggest::{ai_steps, more_tasks_menu};
 pub(super) use tasks::select_task;
 use tasks::steps_card;
-pub(super) use team_steps::check_box;
+pub(super) use team_steps::{check_box, note_added, tasks_shown};
 
 /// The live sessions sorted by project (the deepest project folder holding their `cwd`),
 /// recomputed only when the sessions or the projects' folders change.
@@ -3331,19 +3332,209 @@ mod new_step_field_tests {
         assert_eq!(team(&h).as_deref(), Some("dev"));
     }
 
-    /// « + Ajouter une tâche » opens the field at the top of the tab, in both views.
-    #[test]
-    fn the_tasks_tab_adds_a_task() {
-        let mut h = new_tab_harness(ProjectTab::Steps);
-        h.run_steps(4);
-        h.get_by_label("Aucune tâche pour l'instant.");
-        h.get_by_label("+ Ajouter une tâche").click();
-        h.run_steps(6);
-        h.event(egui::Event::Text("Relire".into()));
+    /// Writes `text` in the field at the top of the « Tâches » tab, asked for like from
+    /// elsewhere, and sends it with Enter.
+    fn ask_task(h: &mut Harness<S>, text: &str) {
+        super::open_new_step(&h.ctx, "p1");
+        h.run_steps(3);
+        h.event(egui::Event::Text(text.into()));
         h.run_steps(2);
         h.key_press(Key::Enter);
         h.run_steps(4);
+    }
+
+    /// The « Tâches » tab of a space with its four teams.
+    fn tasks_tab() -> Harness<'static, S> {
+        let mut h = new_tab_harness(ProjectTab::Steps);
+        h.set_size(egui::vec2(1100.0, 900.0));
+        h.state_mut().teams = crate::teams::defaults();
+        h.run_steps(4);
+        h
+    }
+
+    fn click(h: &mut Harness<S>, label: &str) {
+        h.get_by_label(label).click();
+        h.run_steps(24);
+    }
+
+    /// The texts sent to the AI for project « p1 » since the last call.
+    fn sent(h: &Harness<S>) -> Vec<String> {
+        use super::super::ai_fill::{AiReq, take_requests};
+        let sort = |r| match r {
+            AiReq::Sort { page_id, text, .. } if page_id == "p1" => Some(text),
+            _ => None,
+        };
+        take_requests(&h.ctx).into_iter().filter_map(sort).collect()
+    }
+
+    /// Without teams, or with « Je fais tout moi-même », the task is added as it is written; so
+    /// is one given to a team. No AI is asked, « Annuler » takes it back.
+    #[test]
+    fn the_tasks_tab_adds_a_task_without_the_ai() {
+        let mut h = new_tab_harness(ProjectTab::Steps);
+        h.run_steps(4);
+        h.get_by_label("Aucune tâche pour l'instant.");
+        ask_task(&mut h, "Relire");
         assert_eq!(h.state().pr.steps[0].title, "Relire");
+
+        let mut h = tasks_tab();
+        click(&mut h, "Équipe de la nouvelle tâche : L'IA choisit l'équipe");
+        click(&mut h, "Tests");
+        ask_task(&mut h, "Essayer l'export");
+        let s = &h.state().pr.steps[0];
+        assert_eq!((s.title.as_str(), s.team_id.as_deref()), ("Essayer l'export", Some("tests")));
+        h.get_by_label("Tâche ajoutée dans Tests");
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty());
+        // The team stays chosen for the next one, until the person changes it.
+        click(&mut h, "Équipe de la nouvelle tâche : Tests");
+        click(&mut h, "L'IA choisit l'équipe");
+        h.state_mut().pr.new_tasks = crate::project::NewTasks::Manual;
+        h.run_steps(2);
+        h.get_by_label("Équipe de la nouvelle tâche : Sans équipe");
+        ask_task(&mut h, "Publier");
+        assert_eq!(h.state().pr.steps[0].team_id, None);
+        h.get_by_label("Tâche ajoutée sans équipe");
+        assert!(sent(&h).is_empty());
+    }
+
+    /// The AI is asked: the field is free for the next one, and waiting can be given up, which
+    /// gives the text back. What it added is said with « Annuler ».
+    #[test]
+    fn the_tasks_tab_asks_the_ai_and_waits() {
+        let mut h = tasks_tab();
+        ask_task(&mut h, "Un export PDF");
+        assert_eq!(sent(&h), ["Un export PDF"]);
+        assert!(h.state().pr.steps.is_empty());
+        // The app has taken the request in (`NotesApp::start_sort`).
+        h.state_mut().ai.sort_forever("p1", "Un export PDF");
+        h.run_steps(2);
+        h.get_by_label("L'IA cherche les équipes pour « Un export PDF »");
+        ask_task(&mut h, "Relire");
+        assert_eq!(sent(&h), ["Relire"]);
+        click(&mut h, "Annuler");
+        assert!(h.state().ai.sorting_in("p1").is_empty());
+        // Its text is back in the field.
+        ask_task(&mut h, "");
+        assert_eq!(sent(&h), ["Un export PDF"]);
+
+        let pr = &mut h.state_mut().pr;
+        let id = pr.add_step("Relire", "moi");
+        pr.set_step_team(&id, Some("tests"));
+        let added = super::super::ai_sort::Added::one(id);
+        note_added(&h.ctx, "p1", added, "L'IA l'a rangée dans Tests".into());
+        h.run_steps(2);
+        assert!(tasks_shown(&h.ctx, "p1"));
+        h.get_by_label("L'IA l'a rangée dans Tests");
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty());
+    }
+
+    /// « Export »: Développement, then Tests, Design left out by the AI.
+    fn propose(h: &mut Harness<S>) {
+        use crate::sync::split::{Skipped, Subtask};
+        let subtask = |title: &str, team: &str, after: &[usize]| Subtask {
+            title: title.into(),
+            team: Some(team.into()),
+            after: after.to_vec(),
+        };
+        let p = super::super::ai_sort::Proposal {
+            text: "Un export PDF".into(),
+            title: "Export".into(),
+            subtasks: vec![
+                subtask("Export : écrire le PDF", "dev", &[]),
+                subtask("Export : essayer un document vide", "tests", &[0]),
+            ],
+            skipped: vec![Skipped {
+                team: "design".into(),
+                reason: "rien ne change à l'écran".into(),
+            }],
+        };
+        h.state_mut().ai.splits.insert("p1".into(), vec![p]);
+        h.run_steps(3);
+    }
+
+    /// A feature is proposed: teams and titles are changed, a team left out is put back,
+    /// another taken out, then all is added at once and undone at once.
+    #[test]
+    fn a_proposal_is_corrected_then_added() {
+        let mut h = tasks_tab();
+        propose(&mut h);
+        h.get_by_label("commence tout de suite");
+        h.get_by_label("après Développement");
+        click(&mut h, "Sans Design : rien ne change à l'écran");
+        h.get_by_label("après Design");
+        // Its title has the keyboard, to be written.
+        h.event(egui::Event::Text(" des boutons".into()));
+        h.run_steps(2);
+        click(&mut h, "Équipe de « Export : essayer un document vide » : Tests");
+        click(&mut h, "Sécurité");
+        click(&mut h, "Sans Tests");
+        h.get_by_label("Ajouter les 4 sous-tâches");
+        click(&mut h, "Retirer : Export : partie Tests");
+        // Another screen meanwhile: the proposal is as it was left.
+        let tab = egui::Id::unique(("project-tab", "p1"));
+        h.ctx.data_mut(|d| d.insert_temp(tab, ProjectTab::Pages));
+        h.run_steps(3);
+        assert!(h.query_by_label("Ajouter les 3 sous-tâches").is_none());
+        assert!(!tasks_shown(&h.ctx, "p1"));
+        h.ctx.data_mut(|d| d.insert_temp(tab, ProjectTab::Steps));
+        h.run_steps(3);
+        click(&mut h, "Ajouter les 3 sous-tâches");
+        let pr = &h.state().pr;
+        let subs = pr.subtasks(&pr.groups[0].id);
+        let got: Vec<_> = subs.iter().map(|s| (s.title.as_str(), s.team_id.as_deref())).collect();
+        assert_eq!(
+            got,
+            [
+                ("Export : partie Design des boutons", Some("design")),
+                ("Export : écrire le PDF", Some("dev")),
+                ("Export : essayer un document vide", Some("security")),
+            ]
+        );
+        assert_eq!(subs[2].after, [subs[1].id.clone()]);
+        assert!(h.state().ai.splits.is_empty());
+        h.get_by_label("3 sous-tâches ajoutées");
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty() && h.state().pr.groups.is_empty());
+    }
+
+    /// The two other ways out: one task as it was written, or nothing, the text given back.
+    /// A last sub-task can't be taken out, and is added as an ordinary task.
+    #[test]
+    fn a_proposal_is_kept_whole_or_given_up() {
+        let mut h = tasks_tab();
+        propose(&mut h);
+        click(&mut h, "Garder une seule tâche");
+        let s = &h.state().pr.steps[0];
+        assert_eq!((s.title.as_str(), s.team_id.as_deref()), ("Un export PDF", None));
+        assert!(h.state().ai.splits.is_empty());
+        click(&mut h, "Annuler");
+
+        propose(&mut h);
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty() && h.state().ai.splits.is_empty());
+        ask_task(&mut h, "");
+        assert_eq!(sent(&h), ["Un export PDF"]);
+
+        propose(&mut h);
+        click(&mut h, "Retirer : Export : écrire le PDF");
+        h.get_by_label("commence tout de suite");
+        assert!(h.query_by_label_contains("Retirer :").is_none());
+        click(&mut h, "Ajouter cette tâche");
+        let pr = &h.state().pr;
+        assert_eq!((pr.steps.len(), pr.groups.len()), (1, 0));
+        assert_eq!(pr.steps[0].team_id.as_deref(), Some("tests"));
+    }
+
+    /// Nothing can be asked for in a project that is only read.
+    #[test]
+    fn a_read_only_project_has_no_new_task_field() {
+        let mut h = tasks_tab();
+        h.get_by_label("Ajouter");
+        h.state_mut().pr.read_only = true;
+        h.run_steps(3);
+        assert!(h.query_by_label("Ajouter").is_none());
     }
 
     /// « Répondre autrement » opens a field; « Tout lire » the whole state of play; a card
