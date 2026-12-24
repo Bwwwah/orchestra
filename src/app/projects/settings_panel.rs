@@ -8,6 +8,7 @@ use crate::app::orch_ui::{AccountPick, forget_auto_warning};
 use crate::app::parts::kit;
 use crate::app::settings::{Look, button, named, screen_look, switch};
 use crate::app::style::{hues, palette, skin, typo};
+use crate::project::NewTasks;
 
 const WIDTH: f32 = 420.0;
 /// What a narrow window keeps for the screen, and the narrowest panel.
@@ -233,6 +234,80 @@ fn module_rows(ui: &mut egui::Ui, pr: &mut Project, t: &Tone, l: &Look) {
     }
 }
 
+/// What the AI may do with a new task, and what that means for the person.
+fn new_tasks_texts(choice: NewTasks) -> (&'static str, &'static str) {
+    match choice {
+        NewTasks::Auto => (
+            crate::tr!("L'IA range et découpe", "The AI files and splits"),
+            crate::tr!(
+                "Elle ajoute tout directement, tu corriges après.",
+                "It adds everything at once, you correct afterwards."
+            ),
+        ),
+        NewTasks::Ask => (
+            crate::tr!(
+                "L'IA range, et me demande avant de découper",
+                "The AI files, and asks me before splitting"
+            ),
+            crate::tr!(
+                "Une tâche simple part dans son équipe, une grosse tâche attend ton accord.",
+                "A simple task goes to its team, a big one waits for your go-ahead."
+            ),
+        ),
+        NewTasks::Manual => (
+            crate::tr!("Je fais tout moi-même", "I do it all myself"),
+            crate::tr!(
+                "Aucune IA n'est appelée : tu choisis l'équipe, ou aucune.",
+                "No AI is called: you pick the team, or none."
+            ),
+        ),
+    }
+}
+
+/// « Nouvelles tâches »: a card per choice, the one kept in violet.
+fn new_tasks_group(ui: &mut egui::Ui, pr: &mut Project) {
+    group(ui, crate::tr!("Nouvelles tâches", "New tasks"));
+    for choice in NewTasks::ALL {
+        let on = pr.new_tasks == choice;
+        let (name, what) = new_tasks_texts(choice);
+        ui.add_space(8.0);
+        let r = ui.scope_builder(
+            egui::UiBuilder::new()
+                .id_salt(name)
+                .sense(egui::Sense::click()),
+            |ui| {
+                let (fill, border) = if on {
+                    (palette::CHOSEN_CARD, palette::ACCENT)
+                } else if ui.response().contains_pointer() {
+                    (palette::CARD_HOVER, palette::BORDER)
+                } else {
+                    (palette::CARD, palette::BORDER)
+                };
+                kit::card_frame()
+                    .fill(fill)
+                    .stroke((1.0, border))
+                    .inner_margin(egui::Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        // The card takes the click, not its words.
+                        ui.style_mut().interaction.selectable_labels = false;
+                        text(ui, name, typo::medium(typo::TEXT), palette::TEXT);
+                        text(ui, what, typo::text(typo::CAPTION), palette::TEXT_SECOND);
+                    });
+            },
+        );
+        let enabled = ui.is_enabled();
+        r.response
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, on, name));
+        let r = r.response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if r.clicked() && !on {
+            pr.new_tasks = choice;
+            pr.touch();
+        }
+    }
+}
+
 impl NotesApp {
     /// Opens the panel on the project `id`. One panel on the right at a time.
     pub(in crate::app) fn open_project_settings(&mut self, id: String) {
@@ -334,7 +409,10 @@ impl NotesApp {
         }
         let pick = ui
             .add_enabled_ui(editable, |ui| {
-                project_groups(ui, pr, folder_picker::busy(), &t, &l)
+                let pick = project_groups(ui, pr, folder_picker::busy(), &t, &l);
+                line(ui);
+                new_tasks_group(ui, pr);
+                pick
             })
             .inner;
         let autonomous = pr.has_module(Module::Autonomous);
@@ -408,6 +486,7 @@ mod tests {
                     let (t, l) = screen_look();
                     s.closed |= head(ui, "Orchestra");
                     s.picked |= project_groups(ui, &mut s.pr, false, &t, &l);
+                    new_tasks_group(ui, &mut s.pr);
                 },
                 s,
             );
@@ -475,6 +554,22 @@ mod tests {
         click(&mut h, "Fermer les réglages du projet");
         assert!(h.state().picked && h.state().closed);
         shown(code()).get_by_label("Choisir");
+    }
+
+    #[test]
+    fn what_the_ai_does_with_new_tasks_is_chosen_by_card() {
+        let mut h = shown(code());
+        assert_eq!(h.state().pr.new_tasks, NewTasks::Ask);
+        for choice in NewTasks::ALL {
+            let name = new_tasks_texts(choice).0;
+            h.get_by_role_and_label(egui::Role::RadioButton, name)
+                .click();
+            h.run();
+            assert_eq!(h.state().pr.new_tasks, choice);
+        }
+        // A click on a card's words is a click on the card.
+        click(&mut h, new_tasks_texts(NewTasks::Auto).1);
+        assert_eq!(h.state().pr.new_tasks, NewTasks::Auto);
     }
 
     /// Nothing runs past the panel's edges, long path and long words included.

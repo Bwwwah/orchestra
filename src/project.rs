@@ -758,6 +758,35 @@ pub struct Project {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub preview: Preview,
+    /// « Nouvelles tâches »: what the AI does with a task the person adds. This computer's
+    /// own, like the launch choices: it decides when this person's AI is called.
+    #[serde(
+        default,
+        skip_serializing_if = "NewTasks::is_ask",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub new_tasks: NewTasks,
+}
+
+/// What the AI does with a new task (`Project::new_tasks`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NewTasks {
+    /// It finds the team and splits a big task by itself.
+    Auto,
+    /// It finds the team, and asks before splitting.
+    #[default]
+    Ask,
+    /// No AI is called: the person picks the team, or none.
+    Manual,
+}
+
+impl NewTasks {
+    pub const ALL: [NewTasks; 3] = [NewTasks::Auto, NewTasks::Ask, NewTasks::Manual];
+
+    fn is_ask(&self) -> bool {
+        *self == NewTasks::Ask
+    }
 }
 
 /// What « Aperçu » (src/browser.rs) knows of a project.
@@ -1048,6 +1077,7 @@ impl Project {
         self.cve_seen = 0;
         self.members.clear();
         self.preview = Preview::default();
+        self.new_tasks = NewTasks::default();
     }
 
     /// A project received from another person, with what only this computer decides put
@@ -1077,6 +1107,7 @@ impl Project {
                 self.cve_seen = o.cve_seen;
                 self.members = o.members.clone();
                 self.preview = o.preview.clone();
+                self.new_tasks = o.new_tasks;
                 // Never changes; theirs lacks it when it went through an older version.
                 self.template = o.template.or(self.template);
                 // Each copy counts its own sessions: the most either saw.
@@ -3802,6 +3833,31 @@ mod tests {
         assert_eq!(back.decisions, p.decisions);
         let empty = serde_json::to_string(&Project::default()).unwrap();
         assert!(!empty.contains("decisions"));
+    }
+
+    #[test]
+    fn new_tasks_ask_by_default_and_the_choice_is_kept_here_only() {
+        // Written before the setting, or by a version with another choice: the default.
+        for json in ["{}", r#"{"new_tasks":"plus-tard"}"#, r#"{"new_tasks":7}"#] {
+            let pr: Project = serde_json::from_str(json).unwrap();
+            assert_eq!(pr.new_tasks, NewTasks::Ask, "{json}");
+            let back = serde_json::to_value(&pr).unwrap();
+            assert!(back.get("new_tasks").is_none(), "{json}");
+        }
+        for choice in NewTasks::ALL {
+            let mut pr = Project::default();
+            pr.new_tasks = choice;
+            let json = serde_json::to_string(&pr).unwrap();
+            let back: Project = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.new_tasks, choice, "{json}");
+            // Another member's copy never changes it, and ours doesn't leave.
+            let mut theirs = Project::default();
+            theirs.new_tasks = NewTasks::Auto;
+            theirs.keep_local(Some(&pr));
+            assert_eq!(theirs.new_tasks, choice);
+            pr.strip_local();
+            assert_eq!(pr.new_tasks, NewTasks::Ask);
+        }
     }
 
     /// Two copies each add a decision: after the merge, both have both, once, by date.
