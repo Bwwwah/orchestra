@@ -53,7 +53,7 @@ pub(super) use settings_panel::SettingsPanel;
 use suggest::{ai_steps, more_tasks_menu};
 pub(super) use tasks::select_task;
 use tasks::steps_card;
-pub(super) use team_steps::{check_box, note_added, tasks_shown};
+pub(super) use team_steps::{check_box, note_added, show_new_task, tasks_shown};
 
 /// The live sessions sorted by project (the deepest project folder holding their `cwd`),
 /// recomputed only when the sessions or the projects' folders change.
@@ -3407,7 +3407,7 @@ mod new_step_field_tests {
         assert_eq!(sent(&h), ["Un export PDF"]);
         assert!(h.state().pr.steps.is_empty());
         // The app has taken the request in (`NotesApp::start_sort`).
-        h.state_mut().ai.sort_forever("p1", "Un export PDF");
+        h.state_mut().ai.sort_forever("p1", "Un export PDF", None);
         h.run_steps(2);
         h.get_by_label("L'IA cherche les équipes pour « Un export PDF »");
         ask_task(&mut h, "Relire");
@@ -3449,6 +3449,7 @@ mod new_step_field_tests {
                 team: "design".into(),
                 reason: "rien ne change à l'écran".into(),
             }],
+            step: None,
         };
         h.state_mut().ai.splits.insert("p1".into(), vec![p]);
         h.run_steps(3);
@@ -3525,6 +3526,84 @@ mod new_step_field_tests {
         let pr = &h.state().pr;
         assert_eq!((pr.steps.len(), pr.groups.len()), (1, 0));
         assert_eq!(pr.steps[0].team_id.as_deref(), Some("tests"));
+    }
+
+    /// « Découper avec l'IA »: asked from the task's menu, waited for at the top of the tab,
+    /// then the task gives its place to the sub-tasks accepted; « Annuler » puts it back.
+    #[test]
+    fn a_task_is_split_from_its_menu() {
+        let mut h = tasks_tab();
+        let id = h.state_mut().pr.add_step("Export : écrire le PDF", "moi");
+        h.state_mut().pr.set_step_description(&id, "Avec les images");
+        h.run_steps(3);
+        click(&mut h, "Actions : Export : écrire le PDF");
+        click(&mut h, "Découper avec l'IA");
+        let asked = |a: &Action| matches!(a, Action::SplitStep(p, s) if p == "p1" && *s == id);
+        assert!(h.state().actions.iter().any(asked));
+
+        // The app has taken the request in (`NotesApp::start_split`).
+        let text = "Export : écrire le PDF\n\nAvec les images";
+        h.state_mut().ai.sort_forever("p1", text, Some(&id));
+        h.run_steps(2);
+        h.get_by_label("L'IA cherche comment découper « Export : écrire le PDF »");
+        click(&mut h, "Annuler");
+        assert!(h.state().ai.sorting_in("p1").is_empty());
+        // Nothing is left in the field: the task is still there.
+        ask_task(&mut h, "");
+        assert!(sent(&h).is_empty());
+
+        let split = |h: &mut Harness<S>| {
+            propose(h);
+            h.state_mut().ai.splits.get_mut("p1").unwrap()[0].step = Some(id.clone());
+            h.run_steps(3);
+        };
+        split(&mut h);
+        assert!(h.query_by_label("Garder une seule tâche").is_none());
+        // Two at least.
+        assert!(h.query_by_label_contains("Retirer :").is_none());
+        click(&mut h, "Annuler");
+        assert!(h.state().ai.splits.is_empty());
+        assert_eq!(h.state().pr.steps.len(), 1);
+
+        split(&mut h);
+        // An AI took it meanwhile.
+        h.state_mut().pr.set_step_status(&id, StepStatus::Doing);
+        h.run_steps(2);
+        click(&mut h, "Découper en 2 sous-tâches");
+        assert!(h.state().pr.groups.is_empty());
+        h.state_mut().pr.set_step_status(&id, StepStatus::Todo);
+        h.run_steps(2);
+        click(&mut h, "Découper en 2 sous-tâches");
+        let pr = &h.state().pr;
+        assert_eq!((pr.steps.len(), pr.groups[0].title.as_str()), (2, "Export : écrire le PDF"));
+        assert!(h.state().ai.splits.is_empty());
+        h.get_by_label("« Export : écrire le PDF » découpée en 2 sous-tâches");
+        click(&mut h, "Annuler");
+        let pr = &h.state().pr;
+        assert_eq!((pr.steps.len(), pr.groups.len()), (1, 0));
+        assert_eq!((&pr.steps[0].id, pr.steps[0].description.as_str()), (&id, "Avec les images"));
+        // Deleted meanwhile: the proposal goes with it.
+        split(&mut h);
+        h.state_mut().pr.remove_step(&id);
+        h.run_steps(2);
+        assert!(h.state().ai.splits.is_empty());
+    }
+
+    /// From the detailed list, the cards are shown, where the proposal comes.
+    #[test]
+    fn splitting_a_task_leaves_the_detailed_list() {
+        let mut h = tasks_tab();
+        team_steps::set_mode(&h.ctx, "p1", team_steps::Mode::List);
+        h.run_steps(4);
+        h.get_by_label("Kanban");
+        show_new_task(&h.ctx, "p1");
+        h.run_steps(4);
+        assert!(h.query_by_label("Kanban").is_none());
+        // « Par équipe » shows proposals too: it stays.
+        team_steps::set_mode(&h.ctx, "p1", team_steps::Mode::Teams);
+        show_new_task(&h.ctx, "p1");
+        h.run_steps(4);
+        h.get_by_label("Sécurité : 0 tâches ouvertes");
     }
 
     /// Nothing can be asked for in a project that is only read.

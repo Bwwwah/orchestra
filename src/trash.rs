@@ -305,7 +305,7 @@ impl Workspace {
             Trashed::Step {
                 project,
                 index,
-                mut step,
+                step,
                 waited_by,
             } => {
                 let Some(pr) = self.page_mut(&project).and_then(|p| p.project.as_mut()) else {
@@ -315,24 +315,13 @@ impl Workspace {
                     )
                     .into());
                 };
-                // A shared project's other copies keep the step deleted: it comes back as
-                // a new one.
-                if pr.shared {
-                    step.id = crate::model::new_id();
-                } else {
-                    pr.deleted_steps.remove(&step.id);
-                }
-                step.updated = now_ms();
+                let back = pr.put_back_step(step, index);
                 for s in pr.steps.iter_mut().filter(|s| waited_by.contains(&s.id)) {
-                    if !s.after.contains(&step.id) {
-                        s.after.push(step.id.clone());
-                        s.updated = step.updated;
+                    if !s.after.contains(&back) {
+                        s.after.push(back.clone());
+                        s.updated = now_ms();
                     }
                 }
-                if !pr.steps.iter().any(|s| s.id == step.id) {
-                    pr.steps.insert(index.min(pr.steps.len()), step);
-                }
-                pr.touch();
             }
         }
         self.trash.remove(at);

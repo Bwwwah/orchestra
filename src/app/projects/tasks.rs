@@ -306,6 +306,9 @@ struct Ctx<'a> {
     teams: &'a [crate::model::Team],
     /// The sub-tasks no session can start yet, and why (`waiting`).
     waiting: Vec<(String, String)>,
+    /// The tasks the AI is splitting or has proposed to, and why it can't (`AiJobs`).
+    splitting: Vec<String>,
+    no_split: Option<String>,
 }
 
 /// « Cette tâche attend Design. », for the teams `teams::waits_for` gives.
@@ -372,6 +375,8 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         runs: cx.step_runs.as_slice(),
         teams: cx.teams.as_slice(),
         waiting: waiting(cx.pr, &cx.teams),
+        splitting: cx.ai.splitting(page_id),
+        no_split: cx.ai.no_split.clone(),
     };
     let pr = &mut *cx.pr;
     let new_step = &mut *cx.new_step;

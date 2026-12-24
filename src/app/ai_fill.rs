@@ -129,6 +129,9 @@ pub struct AiJobs {
     pub(super) sorting: Vec<super::ai_sort::Sorting>,
     /// The features it split, per project, waiting for the person's choice.
     pub splits: HashMap<String, Vec<super::ai_sort::Proposal>>,
+    /// Why no AI can split a task here (None: one can), refreshed at each tick for the tasks'
+    /// menu.
+    pub no_split: Option<String>,
     /// Plans being made by the maestro, per project: the steps and their difficulty, and the
     /// AIs plugged in when asked with their models (the person's first), to choose from.
     plannings: HashMap<String, PlanSlot>,
@@ -486,6 +489,7 @@ impl NotesApp {
         self.ai.text_model.clone_from(&self.ws.settings.text_model);
         self.ai.fill_via = model_via(&self.ws.settings, AiTask::Fill);
         self.ai.steps_via = model_via(&self.ws.settings, AiTask::Steps);
+        self.ai.no_split = self.no_split();
         for r in take_requests(ctx) {
             match r {
                 AiReq::Fill {

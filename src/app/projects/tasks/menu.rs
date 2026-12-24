@@ -51,6 +51,7 @@ pub(super) fn rows(
     let details = Item::new(crate::tr!("Ouvrir le détail", "Open the details")).icon(Icon::Page);
     let asked = m.item(details);
     launch_row(m, c, s, folder, actions);
+    split_row(m, c, s, actions);
     m.separator();
     if let Some(st) = state_rows(m, Some(s.status)) {
         changes.push(Change::Status(one(), st));
@@ -111,6 +112,39 @@ fn launch_row(m: &mut Menu, c: &Ctx, s: &Step, folder: &str, actions: &mut Vec<A
         .enabled(why.is_none());
     if m.item(row) {
         actions.push(Action::LaunchStep(c.page_id.to_string(), s.id.clone()));
+    }
+}
+
+/// « Découper avec l'IA »: sub-tasks are proposed at the top of the tab, nothing changes before
+/// the person accepts them. Greyed out with why when it can't be done now. Nothing for a task
+/// at work, finished, waiting for its merge or already split, nor in a space without teams.
+fn split_row(m: &mut Menu, c: &Ctx, s: &Step, actions: &mut Vec<Action>) {
+    if c.ro || c.teams.is_empty() || !s.can_split() || c.sessions.iter().any(|x| x.step == s.id) {
+        return;
+    }
+    let why = if c.splitting.contains(&s.id) {
+        Some(crate::tr!(
+            "L'IA s'en occupe déjà : regarde en haut de l'onglet Tâches.",
+            "The AI is already on it: look at the top of the Tasks tab."
+        ))
+    } else if s.sent_back.is_some() {
+        // Splitting it would lose the refusal and its reason.
+        Some(crate::tr!(
+            "Cette tâche a été renvoyée : elle se corrige d'abord.",
+            "This task was sent back: it is to be fixed first."
+        ))
+    } else {
+        c.no_split.as_deref()
+    };
+    let row = Item::new(crate::tr!("Découper avec l'IA", "Split with the AI"))
+        .icon(Icon::BulletList)
+        .help(why.unwrap_or(crate::tr!(
+            "L'IA propose une sous-tâche par équipe. Rien ne change avant ton accord.",
+            "The AI proposes a sub-task per team. Nothing changes before you agree."
+        )))
+        .enabled(why.is_none());
+    if m.item(row) {
+        actions.push(Action::SplitStep(c.page_id.to_string(), s.id.clone()));
     }
 }
 
@@ -289,6 +323,8 @@ pub(in crate::app::projects) fn step_menu(
         runs: cx.step_runs.as_slice(),
         teams: cx.teams.as_slice(),
         waiting: waiting(cx.pr, &cx.teams),
+        splitting: cx.ai.splitting(cx.page_id),
+        no_split: cx.ai.no_split.clone(),
     };
     let folder = cx.pr.folder.trim();
     let open = menu::show_in(popup, |m| {
@@ -318,6 +354,8 @@ mod tests {
         /// The tasks ticked; empty: the menu is the second task's.
         ticked: Vec<String>,
         sessions: Vec<StepSession>,
+        splitting: Vec<String>,
+        no_split: Option<String>,
         opened: bool,
         gone: bool,
         actions: Vec<Action>,
@@ -349,6 +387,8 @@ mod tests {
             teams: crate::teams::defaults(),
             ticked: vec![],
             sessions: vec![],
+            splitting: vec![],
+            no_split: None,
             opened: false,
             gone: false,
             actions: vec![],
@@ -378,6 +418,8 @@ mod tests {
                         runs: &[],
                         teams: &s.teams,
                         waiting: waiting(&s.pr, &s.teams),
+                        splitting: s.splitting.clone(),
+                        no_split: s.no_split.clone(),
                     };
                     let ids: Vec<String> = s.pr.steps.iter().map(|s| s.id.clone()).collect();
                     let step = s.pr.steps.iter().find(|s| s.title == "B").unwrap();
@@ -408,6 +450,7 @@ mod tests {
         let tops: Vec<f32> = [
             "Ouvrir le détail",
             "Lancer une session",
+            "Découper avec l'IA",
             "État : À faire",
             "Équipe : Aucune",
             "Priorité : Normale",
@@ -486,6 +529,50 @@ mod tests {
             s.pr.set_step_team(&id, Some(crate::teams::MERGE));
         });
         assert!(seen(&h, "Équipe : Fusion") && !seen(&h, "Lancer une session"));
+    }
+
+    /// « Découper avec l'IA » only on a task nobody has started, greyed out with why.
+    #[test]
+    fn a_task_is_split_only_when_it_can_be() {
+        const ROW: &str = "Découper avec l'IA";
+        let mut h = opened(|_| {});
+        click(&mut h, ROW);
+        let b = h.state().pr.steps[1].id.clone();
+        assert!(matches!(&h.state().actions[..], [Action::SplitStep(p, s)] if p == "p" && *s == b));
+        assert_eq!(h.state().pr.steps.len(), 3, "nothing changes yet");
+
+        let absent: [fn(&mut Tested); 6] = [
+            |s| s.teams.clear(),
+            |s| s.pr.steps[1].status = StepStatus::Doing,
+            |s| s.pr.steps[1].status = StepStatus::Done,
+            |s| s.pr.steps[1].team_id = Some(crate::teams::MERGE.into()),
+            |s| {
+                let (id, g) = (s.pr.steps[1].id.clone(), s.pr.add_group("Demande", None));
+                assert!(s.pr.set_step_group(&id, Some(&g), &[]));
+            },
+            |s| {
+                let step = s.pr.steps[1].id.clone();
+                s.sessions.push(StepSession { step, ..Default::default() });
+            },
+        ];
+        for (i, change) in absent.into_iter().enumerate() {
+            assert!(!seen(&opened(change), ROW), "case {i}");
+        }
+        let greyed: [fn(&mut Tested); 3] = [
+            |s| s.no_split = Some("Aucune IA disponible".into()),
+            |s| s.splitting.push(s.pr.steps[1].id.clone()),
+            |s| s.pr.steps[1].sent_back = Some(Default::default()),
+        ];
+        for (i, change) in greyed.into_iter().enumerate() {
+            let mut h = opened(change);
+            click(&mut h, ROW);
+            assert!(h.state().actions.is_empty(), "case {i}");
+        }
+        // Why, on hover.
+        let mut h = opened(greyed[0]);
+        h.get_by_label(ROW).hover();
+        h.run_steps(60);
+        h.get_by_label_contains("Aucune IA disponible");
     }
 
     /// The team doesn't change under an AI at work: the row is there, greyed out.

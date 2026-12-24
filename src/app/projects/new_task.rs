@@ -49,21 +49,60 @@ pub(super) fn new_task(ui: &mut egui::Ui, cx: &mut Cx) {
     let mut draft: String = ui.data(|d| d.get_temp(draft_key(page_id))).unwrap_or_default();
     field(ui, cx, &mut draft);
     let mut given_up = None;
-    for (i, text) in cx.ai.sorting_in(page_id).iter().enumerate() {
-        if waiting_row(ui, text) {
-            given_up = cx.ai.cancel_sort(page_id, i);
+    for (i, (text, step)) in cx.ai.sorting_in(page_id).iter().enumerate() {
+        let said = match step {
+            Some(id) => {
+                let task = cx.pr.steps.iter().find(|s| s.id == *id);
+                crate::trf!(
+                    "L'IA cherche comment découper « {} »",
+                    "The AI is finding how to split « {} »",
+                    task.map_or(text, |s| &s.title)
+                )
+            }
+            None => crate::trf!(
+                "L'IA cherche les équipes pour « {text} »",
+                "The AI is finding the teams for « {text} »"
+            ),
+        };
+        if waiting_row(ui, &said) {
+            // A task to split is still there: its text has no place in the field.
+            given_up = cx.ai.cancel_sort(page_id, i).filter(|_| step.is_none());
         }
     }
     let mut list = cx.ai.splits.remove(page_id).unwrap_or_default();
     let mut n = 0;
     list.retain_mut(|p| {
-        let choice = proposal_card(ui, page_id, n, p, &cx.teams);
+        let task = p.step.as_ref().map(|id| {
+            let s = cx.pr.steps.iter().find(|s| s.id == *id)?;
+            let free = s.can_split() && tasks::team_locked(&cx.step_sessions, s).is_none();
+            Some(Task { title: s.title.clone(), free })
+        });
+        // Deleted since: nothing left to split.
+        if matches!(task, Some(None)) {
+            return false;
+        }
+        let task = task.flatten();
+        let choice = proposal_card(ui, page_id, n, p, task.as_ref(), &cx.teams);
         n += 1;
         let (added, said) = match choice {
             None => return true,
             Some(Choice::Cancel) => {
-                given_up = Some(std::mem::take(&mut p.text));
+                if task.is_none() {
+                    given_up = Some(std::mem::take(&mut p.text));
+                }
                 return false;
+            }
+            Some(Choice::Split) if task.is_some() => {
+                let Some(added) = p.replace(cx.pr, &cx.teams) else {
+                    return true;
+                };
+                let title = task.map(|t| t.title).unwrap_or_default();
+                let k = added.steps.len();
+                let said = crate::trf!(
+                    "« {title} » découpée en {k} sous-tâches",
+                    "« {title} » split into {k} sub-tasks"
+                );
+                (added, said)
             }
             Some(Choice::Split) => {
                 let k = p.subtasks.len();
@@ -224,17 +263,13 @@ fn ai_frame() -> egui::Frame {
         .stroke(egui::Stroke::new(1.0, palette::AI_BORDER))
 }
 
-/// The request `text`, which the AI is sorting; whether the person gives it up.
-fn waiting_row(ui: &mut egui::Ui, text: &str) -> bool {
+/// What the AI is sorting, as `said`; whether the person gives it up.
+fn waiting_row(ui: &mut egui::Ui, said: &str) -> bool {
     let row = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let stop = kit::button(ui, crate::tr!("Annuler", "Cancel"), false).clicked();
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.add(egui::Spinner::new().size(16.0).color(palette::ACCENT_LIGHT));
-            let said = crate::trf!(
-                "L'IA cherche les équipes pour « {text} »",
-                "The AI is finding the teams for « {text} »"
-            );
             let said = words(said, typo::text(typo::TEXT), palette::TEXT_SECOND);
             ui.add(egui::Label::new(said).truncate());
         });
@@ -249,21 +284,29 @@ fn waiting_row(ui: &mut egui::Ui, text: &str) -> bool {
         .inner
 }
 
+/// The task a proposal splits.
+struct Task {
+    title: String,
+    /// Nobody has started it since.
+    free: bool,
+}
+
 /// What the person does with a proposal.
 enum Choice {
-    /// Add its sub-tasks, as they are now.
+    /// Add its sub-tasks, as they are now, in the place of the task it splits if any.
     Split,
     /// Add what they wrote as one task.
     Single,
     Cancel,
 }
 
-/// The `n`th proposal of the project, which the person can correct.
+/// The `n`th proposal of the project, which the person can correct; `task`: the one it splits.
 fn proposal_card(
     ui: &mut egui::Ui,
     page_id: &str,
     n: usize,
     p: &mut Proposal,
+    task: Option<&Task>,
     teams: &[Team],
 ) -> Option<Choice> {
     let mut choice = None;
@@ -272,11 +315,14 @@ fn proposal_card(
         ui.spacing_mut().item_spacing.y = 8.0;
         let head = crate::tr!("L'IA propose de découper", "The AI proposes to split");
         ui.label(words(head, typo::medium(typo::CAPTION), palette::ACCENT_LIGHT));
-        let title = words(&p.title, typo::semibold(typo::CARD_TITLE), palette::TEXT);
+        let title = task.map_or(&p.title, |t| &t.title);
+        let title = words(title, typo::semibold(typo::CARD_TITLE), palette::TEXT);
         ui.add(egui::Label::new(title).truncate()).on_hover_text(&p.text);
         let mut gone = None;
+        // A task isn't split into a single one.
+        let fixed = p.subtasks.len() <= if task.is_some() { 2 } else { 1 };
         for i in 0..p.subtasks.len() {
-            if subtask_row(ui, title_id(page_id, n, i), p, i, teams) {
+            if subtask_row(ui, title_id(page_id, n, i), p, i, fixed, teams) {
                 gone = Some(i);
             }
         }
@@ -298,23 +344,32 @@ fn proposal_card(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let k = p.subtasks.len();
-            let add = if k > 1 {
+            let add = if task.is_some() {
+                crate::trf!("Découper en {k} sous-tâches", "Split into {k} sub-tasks")
+            } else if k > 1 {
                 crate::trf!("Ajouter les {k} sous-tâches", "Add the {k} sub-tasks")
             } else {
                 crate::tr!("Ajouter cette tâche", "Add this task").into()
             };
             let titled = p.subtasks.iter().all(|s| !s.title.trim().is_empty());
+            let free = task.is_none_or(|t| t.free);
+            let why = if free {
+                crate::tr!("Une sous-tâche n'a pas de titre", "A sub-task has no title")
+            } else {
+                crate::tr!(
+                    "Cette tâche a avancé entre-temps : elle n'est plus à découper",
+                    "This task has moved on meanwhile: it is no longer to be split"
+                )
+            };
             let split = ui
-                .add_enabled_ui(titled, |ui| kit::button(ui, &add, true))
+                .add_enabled_ui(titled && free, |ui| kit::button(ui, &add, true))
                 .inner
-                .on_disabled_hover_text(crate::tr!(
-                    "Une sous-tâche n'a pas de titre",
-                    "A sub-task has no title"
-                ));
+                .on_disabled_hover_text(why);
             if split.clicked() {
                 choice = Some(Choice::Split);
             }
-            if kit::button(ui, crate::tr!("Garder une seule tâche", "Keep a single task"), false).clicked() {
+            let single = crate::tr!("Garder une seule tâche", "Keep a single task");
+            if task.is_none() && kit::button(ui, single, false).clicked() {
                 choice = Some(Choice::Single);
             }
             if kit::button(ui, crate::tr!("Annuler", "Cancel"), false).clicked() {
@@ -344,16 +399,16 @@ fn starts(p: &Proposal, i: usize, teams: &[Team]) -> String {
 }
 
 /// Sub-task `i` of `p`: its team, its title (on several lines when it is long), when it
-/// starts, and a cross to take it out (not the last one left). True: taken out.
+/// starts, and a cross to take it out (unless `fixed`). True: taken out.
 fn subtask_row(
     ui: &mut egui::Ui,
     id: egui::Id,
     p: &mut Proposal,
     i: usize,
+    fixed: bool,
     teams: &[Team],
 ) -> bool {
     let when = starts(p, i, teams);
-    let alone = p.subtasks.len() == 1;
     let s = &mut p.subtasks[i];
     let mut out = false;
     let row = |ui: &mut egui::Ui| {
@@ -389,7 +444,7 @@ fn subtask_row(
         said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, when.text()));
         let at = egui::pos2(r.left(), r.center().y - when.size().y / 2.0);
         ui.painter().galley(at, when, palette::TEXT_FAINT);
-        if !alone {
+        if !fixed {
             let said = crate::trf!("Retirer : {}", "Remove: {}", s.title);
             let ink = palette::TEXT_SECOND;
             ui.add_space((ui.available_width() - CROSS).max(0.0));

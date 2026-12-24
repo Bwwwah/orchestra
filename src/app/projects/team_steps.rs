@@ -38,6 +38,18 @@ pub(super) fn set_mode(ctx: &egui::Context, page_id: &str, mode: Mode) {
     ctx.data_mut(|d| d.insert_temp(mode_id(page_id), mode));
 }
 
+/// Brings the top of project `page_id`'s cards into view, where the AI's proposals are: out
+/// of the detailed list, which doesn't show them.
+pub(in crate::app) fn show_new_task(ctx: &egui::Context, page_id: &str) {
+    ctx.data_mut(|d| {
+        if d.get_temp(mode_id(page_id)) == Some(Mode::List) {
+            d.insert_temp(mode_id(page_id), Mode::Tasks);
+        }
+        d.insert_temp(steps_scroll_key(page_id), true);
+    });
+    ctx.request_repaint();
+}
+
 /// The steps of one team, or of none.
 #[derive(Debug)]
 pub(super) struct Group<'a> {

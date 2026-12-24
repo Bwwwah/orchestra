@@ -88,6 +88,8 @@ enum Action {
     /// « Lancer » on a step entrusted to an AI, or « Lancer avec mon IA » on one of the
     /// person's (project id, step id): a session on it alone.
     LaunchStep(String, String),
+    /// « Découper avec l'IA » on a step (project id, step id): the AI proposes sub-tasks.
+    SplitStep(String, String),
     /// Show the Orchestration page.
     ShowOrchestra,
     /// « Projets » in the path above a project's title: the projects.
@@ -1102,7 +1104,8 @@ impl NotesApp {
                 Action::LaunchAuto(_)
                 | Action::LaunchAll(_)
                 | Action::LaunchPlan(_)
-                | Action::LaunchStep(..) => {}
+                | Action::LaunchStep(..)
+                | Action::SplitStep(..) => {}
                 Action::ShowOrchestra => {
                     self.leave_settings();
                     self.view = View::Orchestra;
@@ -1970,7 +1973,17 @@ impl eframe::App for NotesApp {
                 _ => None,
             })
             .collect();
+        let splits: Vec<(String, String)> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::SplitStep(id, step) => Some((id.clone(), step.clone())),
+                _ => None,
+            })
+            .collect();
         self.apply(actions);
+        for (id, step) in splits {
+            self.start_split(&ctx, &id, &step);
+        }
         for (id, step, all) in launches {
             if let Some(person_ships) = all {
                 for n in self.launch_all_from_project(&ctx, &id, person_ships) {

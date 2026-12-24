@@ -572,6 +572,12 @@ fn takes_theirs(ours: &Step, theirs: &Step) -> bool {
 pub const HOLD_MS: u64 = 3 * 3600 * 1000;
 
 impl Step {
+    /// It can be split into sub-tasks: not started nor finished, not a sub-task already, and
+    /// not waiting for its merge.
+    pub fn can_split(&self) -> bool {
+        self.status == StepStatus::Todo && self.group_id.is_none() && !self.awaiting_merge()
+    }
+
     /// Reserved by an AI on another computer, and still within `HOLD_MS` at `now`.
     pub fn held_elsewhere(&self, me: &str, now: u64) -> bool {
         self.status == StepStatus::Doing
@@ -1343,6 +1349,24 @@ impl Project {
         self.pass_on_wait(&gone, Some(t));
         self.touch();
         true
+    }
+
+    /// Put back `step`, removed by `remove_step` when it was at `index`, as it was. Returns
+    /// its id: the other copies of a shared project keep it deleted, so there it comes back as
+    /// a new one.
+    pub fn put_back_step(&mut self, mut step: Step, index: usize) -> String {
+        if self.shared {
+            step.id = new_id();
+        } else {
+            self.deleted_steps.remove(&step.id);
+        }
+        step.updated = now_ms();
+        let id = step.id.clone();
+        if !self.steps.iter().any(|s| s.id == id) {
+            self.steps.insert(index.min(self.steps.len()), step);
+        }
+        self.touch();
+        id
     }
 
     pub fn new(folder: impl Into<String>) -> Self {
