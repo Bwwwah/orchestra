@@ -1033,6 +1033,11 @@ impl NotesApp {
         self.view = View::Browser;
     }
 
+    /// The project « Aperçu » shows, or showed last (its page id, empty: none yet).
+    pub(super) fn browser_project(&self) -> &str {
+        &self.browser.project
+    }
+
     /// Whether « Aperçu » was opened from a live session.
     pub(super) fn browser_from_session(&self) -> bool {
         self.browser.session.is_some()

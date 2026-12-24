@@ -18,6 +18,7 @@ mod folded;
 mod goal;
 mod head;
 mod launch;
+mod new_task;
 mod outside_view;
 mod overview;
 mod pages;
@@ -25,8 +26,11 @@ mod project_menu;
 mod settings_panel;
 mod suggest;
 mod sync_ui;
+mod task_cards;
+mod task_debate;
 mod tasks;
 pub(super) use tasks::set_status;
+mod team_board;
 mod team_steps;
 use assign::{
     FIELD_W, assignee_face, assignee_name, field_label, step_assign_pick, step_assignee_pick,
@@ -50,7 +54,7 @@ pub(super) use settings_panel::SettingsPanel;
 use suggest::{ai_steps, more_tasks_menu};
 pub(super) use tasks::select_task;
 use tasks::steps_card;
-pub(super) use team_steps::check_box;
+pub(super) use team_steps::{check_box, note_added, show_new_task, tasks_shown};
 
 /// The live sessions sorted by project (the deepest project folder holding their `cwd`),
 /// recomputed only when the sessions or the projects' folders change.
@@ -1073,6 +1077,8 @@ pub(super) struct Cx<'a> {
     pub ai: &'a mut super::ai_fill::AiJobs,
     /// The AIs' questions about this project (waiting first, then answered), from the inbox.
     pub questions: &'a [crate::model::InboxMsg],
+    /// The debates on its tasks (`group_debates`).
+    pub debates: &'a [GroupDebate],
     /// An answer typed in the Questions card: (inbox message id, text), saved by the caller.
     pub answered: &'a mut Option<(String, String)>,
     /// The team space of a project with members (`Project::members`), for their card.
@@ -1082,6 +1088,22 @@ pub(super) struct Cx<'a> {
     /// The « … » button of that head, for the caller to put the menu under
     /// (`NotesApp::project_menu`).
     pub menu_button: Option<egui::Response>,
+}
+
+/// A debate on a task of a project: its id, and where it stands.
+pub(super) type GroupDebate = (String, crate::debate::Status);
+
+/// The debates on the tasks of project `page_id` that are still there.
+pub(super) fn group_debates(ws: &Workspace, page_id: &str) -> Vec<GroupDebate> {
+    let Some(pr) = ws.page(page_id).and_then(|p| p.project.as_ref()) else {
+        return vec![];
+    };
+    let about = |id: &String| {
+        let mut tasks = pr.debated().chain(pr.dropped());
+        tasks.any(|g| g.debate.as_ref() == Some(id))
+    };
+    let found = ws.debates.iter().filter(|d| about(&d.id));
+    found.map(|d| (d.id.clone(), d.status)).collect()
 }
 
 /// An autonomous session that is over, as a task's history lists it.
@@ -1338,7 +1360,7 @@ pub(super) fn show_steps(ctx: &egui::Context, page_id: &str) {
 }
 
 /// For a project about to be opened on step `step` (the new « Mes tâches »): its Steps tab,
-/// in its « Détails » list (the team cards have no details), the step chosen there.
+/// in its « Liste détaillée » (the cards have no details), the step chosen there.
 pub(super) fn show_step_details(ctx: &egui::Context, page_id: &str, step: &str) {
     show_steps(ctx, page_id);
     select_task(ctx, page_id, step);
@@ -1346,7 +1368,7 @@ pub(super) fn show_step_details(ctx: &egui::Context, page_id: &str, step: &str) 
 }
 
 /// For a project about to be opened on what an AI proposes: the maestro's plan, at the top of
-/// its overview, else the steps to tick, in the « Détails » list of its Steps tab.
+/// its overview, else the steps to tick, in the « Liste détaillée » of its Steps tab.
 pub(super) fn show_plan(ctx: &egui::Context, page_id: &str, maestro: bool) {
     if maestro {
         let key = egui::Id::unique(("project-tab", page_id));
@@ -1382,7 +1404,7 @@ impl ProjectTab {
     fn label(self) -> &'static str {
         match self {
             ProjectTab::Overview => crate::tr!("Vue d'ensemble", "Overview"),
-            ProjectTab::Steps => crate::tr!("Étapes", "Steps"),
+            ProjectTab::Steps => crate::tr!("Tâches", "Tasks"),
             ProjectTab::Versions => crate::tr!("Versions", "Versions"),
             ProjectTab::Watch => crate::tr!("Veille CVE", "CVE watch"),
             ProjectTab::Pages => crate::tr!("Pages", "Pages"),
@@ -1863,26 +1885,26 @@ mod new_step_field_tests {
         assert_eq!(stages[4].color, super::super::style::palette::ACCENT);
     }
 
-    /// The flow follows the project's route among the space's teams, and counts there the
-    /// open steps of each team and those waiting for the merge.
+    /// The flow counts the open steps of each team, and those waiting for the merge.
     #[test]
-    fn the_flow_follows_the_projects_route() {
-        let teams = crate::teams::defaults();
+    fn the_flow_counts_each_team_and_the_merge() {
         let mut pr = Project::default();
-        let a = pr.add_step("Relire", "moi");
-        let b = pr.add_step("Fusionner", "moi");
-        pr.set_step_team(&a, Some("dev"));
-        pr.set_step_team(&b, Some("security"));
-        crate::teams::toggle_in_route(&mut pr, &teams, "design");
-        crate::teams::finish(&mut pr, &b, &teams);
-        let flow = head::route_teams(&pr, &teams);
-        let stages = head::flow_stages(&pr.steps, &flow);
+        for team in ["dev", "security", crate::teams::MERGE] {
+            let id = pr.add_step("Relire", "moi");
+            pr.set_step_team(&id, Some(team));
+        }
+        // Finished by its team: no longer counted anywhere.
+        let security = pr.steps[1].id.clone();
+        crate::teams::finish(&mut pr, &security);
+        let teams: Vec<_> =
+            crate::teams::defaults().iter().map(super::super::nav_column::NavTeam::of).collect();
+        let stages = head::flow_stages(&pr.steps, &teams);
         let got: Vec<(&str, usize)> = stages.iter().map(|s| (s.name.as_str(), s.tasks)).collect();
         assert_eq!(
             got,
-            [("Développement", 1), ("Tests", 0), ("Sécurité", 0), ("Fusion", 1)]
+            [("Design", 0), ("Développement", 1), ("Tests", 0), ("Sécurité", 0), ("Fusion", 1)]
         );
-        assert_eq!(stages[0].color, egui::Color32::from_rgb(0x60, 0xA5, 0xFA));
+        assert_eq!(stages[1].color, egui::Color32::from_rgb(0x60, 0xA5, 0xFA));
     }
 
     /// A long path in the new head keeps its end, the folder's own name.
@@ -2749,6 +2771,26 @@ mod new_step_field_tests {
         assert_eq!(h.state().pr.steps[0].team_id.as_deref(), Some("dev"));
     }
 
+    /// The details of a step say that it waits for the merge, and no longer show a route.
+    #[test]
+    fn a_task_waiting_for_the_merge_says_so() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        h.state_mut().teams = crate::teams::defaults();
+        let id = h.state_mut().pr.add_step("Relire", "moi");
+        h.state_mut().pr.set_step_team(&id, Some("dev"));
+        h.run();
+        h.get_by_label("Relire").click();
+        h.run();
+        h.get_by_label("Équipe");
+        assert!(h.query_by_label("Parcours").is_none());
+        assert!(h.query_by_label_contains("elle attend la fusion sur main").is_none());
+        h.state_mut().pr.set_step_team(&id, Some(crate::teams::MERGE));
+        h.run();
+        h.get_by_label_contains("Les équipes ont fini : elle attend la fusion sur main");
+    }
+
     #[test]
     fn security_sends_a_task_back_with_a_reason() {
         let mut h = harness(|ui, cx| {
@@ -2782,6 +2824,42 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Renvoyer à Développement…").is_none());
     }
 
+    /// In a group, a Tests sub-task offers it too, once its turn has come; the one to do
+    /// again says why.
+    #[test]
+    fn tests_sends_the_development_sub_task_back() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        let teams = crate::teams::defaults();
+        h.state_mut().teams = teams.clone();
+        let pr = &mut h.state_mut().pr;
+        let g = pr.add_group("Demande", None);
+        let dev = pr.add_step("Coder", "moi");
+        let tests = pr.add_step("Relire", "moi");
+        pr.set_step_team(&dev, Some("dev"));
+        pr.set_step_team(&tests, Some("tests"));
+        assert!(pr.set_step_group(&dev, Some(&g), &[]));
+        assert!(pr.set_step_group(&tests, Some(&g), std::slice::from_ref(&dev)));
+        h.run();
+        h.get_by_label("Relire").click();
+        h.run();
+        assert!(h.query_by_label("Renvoyer à Développement…").is_none());
+        crate::teams::finish(&mut h.state_mut().pr, &dev);
+        h.run();
+        h.get_by_label("Renvoyer à Développement…");
+        let pr = &mut h.state_mut().pr;
+        crate::teams::send_back(pr, &tests, &teams, "Bouton mort", "Ana").unwrap();
+        h.run();
+        assert!(h.query_by_label("Renvoyer à Développement…").is_none());
+        for _ in 0..24 {
+            h.step();
+        }
+        h.get_by_label("Coder").click();
+        h.run();
+        h.get_by_label("Renvoyée par les Tests (Ana) : Bouton mort");
+    }
+
     #[derive(Default)]
     struct S {
         pr: Project,
@@ -2794,6 +2872,7 @@ mod new_step_field_tests {
         runs: Vec<StepRun>,
         answered: Option<(String, String)>,
         questions: Vec<crate::model::InboxMsg>,
+        debates: Vec<GroupDebate>,
         /// The space's teams, offered for a task.
         teams: Vec<crate::model::Team>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
@@ -2833,6 +2912,7 @@ mod new_step_field_tests {
                     small_tasks: None,
                     ai: &mut s.ai,
                     questions: &s.questions,
+                    debates: &s.debates,
                     answered: &mut s.answered,
                     team: Default::default(),
                     teams: s.teams.clone(),
@@ -3175,13 +3255,566 @@ mod new_step_field_tests {
         h.get_by_label("Relire · À faire").click();
         h.run_steps(4);
         assert!(h.query_by_label("Prochaines étapes").is_none());
-        // The « Détails » list, with its own views.
+        // The « Liste détaillée », with its own views.
         h.get_by_label("Kanban");
         let mut h = new_overview_harness();
         h.get_by_label("Voir toutes les étapes").click();
         h.run_steps(4);
         assert!(h.query_by_label("Prochaines étapes").is_none());
         h.get_by_label("Par équipe");
+    }
+
+    /// « Tâches »: the team's button gives the task to another one, said with « Annuler »,
+    /// which puts it back. The two views and the detailed list are a click away.
+    #[test]
+    fn the_tasks_tab_changes_a_team_and_undoes_it() {
+        let mut h = new_tab_harness(ProjectTab::Steps);
+        h.set_size(egui::vec2(1000.0, 800.0));
+        let s = h.state_mut();
+        s.teams = crate::teams::defaults();
+        let id = s.pr.add_step("Relire", "moi");
+        s.pr.set_step_team(&id, Some("dev"));
+        h.run_steps(4);
+        h.get_by_label("Équipe de « Relire » : Développement").click();
+        h.run_steps(24);
+        h.get_by_label("Tests").click();
+        h.run_steps(24);
+        assert_eq!(h.state().pr.steps[0].team_id.as_deref(), Some("tests"));
+        h.get_by_label("« Relire » passe à l'équipe Tests.");
+        h.get_by_label("Annuler").click();
+        h.run_steps(24);
+        assert_eq!(h.state().pr.steps[0].team_id.as_deref(), Some("dev"));
+        assert!(h.query_by_label("Annuler").is_none());
+        // Without a team; the message goes by itself.
+        h.get_by_label("Équipe de « Relire » : Développement").click();
+        h.run_steps(24);
+        h.get_by_label("Sans équipe").click();
+        h.run_steps(4);
+        assert_eq!(h.state().pr.steps[0].team_id, None);
+        h.get_by_label("« Relire » n'a plus d'équipe.");
+        h.run_steps(60);
+        assert!(h.query_by_label("Annuler").is_none());
+        // The detailed list, then back.
+        h.get_by_label("Liste détaillée").click();
+        h.run_steps(24);
+        h.get_by_label("Kanban");
+        h.get_by_label("Par tâche").click();
+        h.run_steps(24);
+        assert!(h.query_by_label("Kanban").is_none());
+        // A click on the title opens its details, in the list.
+        h.get_by_role_and_label(egui::Role::Label, "Relire").click();
+        h.run_steps(24);
+        h.get_by_label("Fermer le détail");
+    }
+
+    /// « Par équipe »: a card dropped in another column, or the « Équipe » of its menu, gives
+    /// the task to that team, said with « Annuler ». The order of the steps never changes.
+    #[test]
+    fn a_card_dragged_to_another_team_is_said_and_undone() {
+        let mut h = new_tab_harness(ProjectTab::Steps);
+        h.set_size(egui::vec2(1200.0, 800.0));
+        let s = h.state_mut();
+        s.teams = crate::teams::defaults();
+        let g = s.pr.add_group("Export", None);
+        let code = s.pr.add_step("Coder", "moi");
+        let tests = s.pr.add_step("Essayer", "moi");
+        s.pr.set_step_team(&code, Some("dev"));
+        s.pr.set_step_team(&tests, Some("tests"));
+        assert!(s.pr.set_step_group(&code, Some(&g), &[]));
+        assert!(s.pr.set_step_group(&tests, Some(&g), std::slice::from_ref(&code)));
+        team_steps::set_mode(&h.ctx, "p1", team_steps::Mode::Teams);
+        h.run_steps(4);
+        let team = |h: &Harness<S>| h.state().pr.steps[0].team_id.clone();
+        let to = h.get_by_label("Sécurité : 0 tâches ouvertes").rect().center();
+        // Its lower right corner, away from what the card holds.
+        let from = h.get_by_role_and_label(egui::Role::Button, "Coder").rect().right_bottom()
+            - egui::vec2(16.0, 5.0);
+        drag_card(&mut h, from, to + egui::vec2(-20.0, 30.0));
+        assert_eq!(team(&h).as_deref(), Some("security"));
+        h.get_by_label("« Coder » passe à l'équipe Sécurité.");
+        let order: Vec<String> =
+            h.state().pr.subtasks(&g).iter().map(|s| s.id.clone()).collect();
+        assert_eq!(order, [code.clone(), tests]);
+        assert_eq!(h.state().pr.steps[1].after, [code]);
+        h.get_by_label("Annuler").click();
+        h.run_steps(24);
+        assert_eq!(team(&h).as_deref(), Some("dev"));
+        // The same from its « … ».
+        h.get_by_label("Actions : Coder").click();
+        h.run_steps(24);
+        h.get_by_label("Équipe : Développement").click();
+        h.run_steps(24);
+        h.get_by_label("Aucune").click();
+        h.run_steps(4);
+        assert_eq!(team(&h), None);
+        h.get_by_label("« Coder » n'a plus d'équipe.");
+        h.get_by_label("Annuler").click();
+        h.run_steps(24);
+        assert_eq!(team(&h).as_deref(), Some("dev"));
+    }
+
+    /// Writes `text` in the field at the top of the « Tâches » tab, asked for like from
+    /// elsewhere, and sends it with Enter.
+    fn ask_task(h: &mut Harness<S>, text: &str) {
+        super::open_new_step(&h.ctx, "p1");
+        h.run_steps(3);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+    }
+
+    /// The « Tâches » tab of a space with its four teams.
+    fn tasks_tab() -> Harness<'static, S> {
+        let mut h = new_tab_harness(ProjectTab::Steps);
+        h.set_size(egui::vec2(1100.0, 900.0));
+        h.state_mut().teams = crate::teams::defaults();
+        h.run_steps(4);
+        h
+    }
+
+    fn click(h: &mut Harness<S>, label: &str) {
+        h.get_by_label(label).click();
+        h.run_steps(24);
+    }
+
+    /// The texts sent to the AI for project « p1 » since the last call.
+    fn sent(h: &Harness<S>) -> Vec<String> {
+        use super::super::ai_fill::{AiReq, take_requests};
+        let sort = |r| match r {
+            AiReq::Sort { page_id, text, .. } if page_id == "p1" => Some(text),
+            _ => None,
+        };
+        take_requests(&h.ctx).into_iter().filter_map(sort).collect()
+    }
+
+    /// Without teams, or with « Je fais tout moi-même », the task is added as it is written; so
+    /// is one given to a team. No AI is asked, « Annuler » takes it back.
+    #[test]
+    fn the_tasks_tab_adds_a_task_without_the_ai() {
+        let mut h = new_tab_harness(ProjectTab::Steps);
+        h.run_steps(4);
+        h.get_by_label("Aucune tâche pour l'instant.");
+        ask_task(&mut h, "Relire");
+        assert_eq!(h.state().pr.steps[0].title, "Relire");
+
+        let mut h = tasks_tab();
+        click(&mut h, "Équipe de la nouvelle tâche : L'IA choisit l'équipe");
+        click(&mut h, "Tests");
+        ask_task(&mut h, "Essayer l'export");
+        let s = &h.state().pr.steps[0];
+        assert_eq!((s.title.as_str(), s.team_id.as_deref()), ("Essayer l'export", Some("tests")));
+        h.get_by_label("Tâche ajoutée dans Tests");
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty());
+        // The team stays chosen for the next one, until the person changes it.
+        click(&mut h, "Équipe de la nouvelle tâche : Tests");
+        click(&mut h, "L'IA choisit l'équipe");
+        h.state_mut().pr.new_tasks = crate::project::NewTasks::Manual;
+        h.run_steps(2);
+        h.get_by_label("Équipe de la nouvelle tâche : Sans équipe");
+        ask_task(&mut h, "Publier");
+        assert_eq!(h.state().pr.steps[0].team_id, None);
+        h.get_by_label("Tâche ajoutée sans équipe");
+        assert!(sent(&h).is_empty());
+    }
+
+    /// The AI is asked: the field is free for the next one, and waiting can be given up, which
+    /// gives the text back. What it added is said with « Annuler ».
+    #[test]
+    fn the_tasks_tab_asks_the_ai_and_waits() {
+        let mut h = tasks_tab();
+        ask_task(&mut h, "Un export PDF");
+        assert_eq!(sent(&h), ["Un export PDF"]);
+        assert!(h.state().pr.steps.is_empty());
+        // The app has taken the request in (`NotesApp::start_sort`).
+        let new = super::super::ai_sort::Target::New;
+        h.state_mut().ai.sort_forever("p1", "Un export PDF", new);
+        h.run_steps(2);
+        h.get_by_label("L'IA cherche les équipes pour « Un export PDF »");
+        ask_task(&mut h, "Relire");
+        assert_eq!(sent(&h), ["Relire"]);
+        click(&mut h, "Annuler");
+        assert!(h.state().ai.sorting_in("p1").is_empty());
+        // Its text is back in the field.
+        ask_task(&mut h, "");
+        assert_eq!(sent(&h), ["Un export PDF"]);
+
+        let pr = &mut h.state_mut().pr;
+        let id = pr.add_step("Relire", "moi");
+        pr.set_step_team(&id, Some("tests"));
+        let added = super::super::ai_sort::Added::one(id);
+        note_added(&h.ctx, "p1", added, "L'IA l'a rangée dans Tests".into());
+        h.run_steps(2);
+        assert!(tasks_shown(&h.ctx, "p1"));
+        h.get_by_label("L'IA l'a rangée dans Tests");
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty());
+    }
+
+    /// « Export »: Développement, then Tests, Design left out by the AI.
+    fn propose(h: &mut Harness<S>) {
+        use crate::sync::split::{Skipped, Subtask};
+        let subtask = |title: &str, team: &str, after: &[usize]| Subtask {
+            title: title.into(),
+            team: Some(team.into()),
+            after: after.to_vec(),
+        };
+        let p = super::super::ai_sort::Proposal {
+            text: "Un export PDF".into(),
+            title: "Export".into(),
+            subtasks: vec![
+                subtask("Export : écrire le PDF", "dev", &[]),
+                subtask("Export : essayer un document vide", "tests", &[0]),
+            ],
+            skipped: vec![Skipped {
+                team: "design".into(),
+                reason: "rien ne change à l'écran".into(),
+            }],
+            step: None,
+            group: None,
+            decided: String::new(),
+        };
+        h.state_mut().ai.splits.insert("p1".into(), vec![p]);
+        h.run_steps(3);
+    }
+
+    /// A feature is proposed: teams and titles are changed, a team left out is put back,
+    /// another taken out, then all is added at once and undone at once.
+    #[test]
+    fn a_proposal_is_corrected_then_added() {
+        let mut h = tasks_tab();
+        propose(&mut h);
+        h.get_by_label("commence tout de suite");
+        h.get_by_label("après Développement");
+        click(&mut h, "Sans Design : rien ne change à l'écran");
+        h.get_by_label("après Design");
+        // Its title has the keyboard, to be written.
+        h.event(egui::Event::Text(" des boutons".into()));
+        h.run_steps(2);
+        click(&mut h, "Équipe de « Export : essayer un document vide » : Tests");
+        click(&mut h, "Sécurité");
+        click(&mut h, "Sans Tests");
+        h.get_by_label("Sans débat, ajouter les 4 sous-tâches");
+        click(&mut h, "Retirer : Export : partie Tests");
+        // Another screen meanwhile: the proposal is as it was left.
+        let tab = egui::Id::unique(("project-tab", "p1"));
+        h.ctx.data_mut(|d| d.insert_temp(tab, ProjectTab::Pages));
+        h.run_steps(3);
+        assert!(h.query_by_label("Sans débat, ajouter les 3 sous-tâches").is_none());
+        assert!(!tasks_shown(&h.ctx, "p1"));
+        h.ctx.data_mut(|d| d.insert_temp(tab, ProjectTab::Steps));
+        h.run_steps(3);
+        click(&mut h, "Sans débat, ajouter les 3 sous-tâches");
+        let pr = &h.state().pr;
+        let subs = pr.subtasks(&pr.groups[0].id);
+        let got: Vec<_> = subs.iter().map(|s| (s.title.as_str(), s.team_id.as_deref())).collect();
+        assert_eq!(
+            got,
+            [
+                ("Export : partie Design des boutons", Some("design")),
+                ("Export : écrire le PDF", Some("dev")),
+                ("Export : essayer un document vide", Some("security")),
+            ]
+        );
+        assert_eq!(subs[2].after, [subs[1].id.clone()]);
+        assert!(h.state().ai.splits.is_empty());
+        h.get_by_label("3 sous-tâches ajoutées");
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty() && h.state().pr.groups.is_empty());
+    }
+
+    /// The two other ways out: one task as it was written, or nothing, the text given back.
+    /// A last sub-task can't be taken out, and is added as an ordinary task.
+    #[test]
+    fn a_proposal_is_kept_whole_or_given_up() {
+        let mut h = tasks_tab();
+        propose(&mut h);
+        click(&mut h, "Garder une seule tâche");
+        let s = &h.state().pr.steps[0];
+        assert_eq!((s.title.as_str(), s.team_id.as_deref()), ("Un export PDF", None));
+        assert!(h.state().ai.splits.is_empty());
+        click(&mut h, "Annuler");
+
+        propose(&mut h);
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty() && h.state().ai.splits.is_empty());
+        ask_task(&mut h, "");
+        assert_eq!(sent(&h), ["Un export PDF"]);
+
+        propose(&mut h);
+        click(&mut h, "Retirer : Export : écrire le PDF");
+        h.get_by_label("commence tout de suite");
+        assert!(h.query_by_label_contains("Retirer :").is_none());
+        click(&mut h, "Ajouter cette tâche");
+        let pr = &h.state().pr;
+        assert_eq!((pr.steps.len(), pr.groups.len()), (1, 0));
+        assert_eq!(pr.steps[0].team_id.as_deref(), Some("tests"));
+    }
+
+    /// « Lancer un débat »: asked of the app, which adds the task without sub-tasks. It says
+    /// where its debate stands; once that is gone, it is debated again or goes to the teams.
+    #[test]
+    fn a_new_feature_is_debated_before_its_teams_start() {
+        use crate::debate::Status;
+        let mut h = tasks_tab();
+        propose(&mut h);
+        h.get_by_label("C'est une nouvelle fonctionnalité. En débattre d'abord ?");
+        h.get_by_label("Sinon, 2 équipes se suivent");
+        click(&mut h, "Lancer un débat");
+        assert!(h.state().ai.splits.is_empty() && h.state().pr.steps.is_empty());
+        let Some(Action::DebateTask(page, p)) = h.state_mut().actions.pop() else {
+            panic!("no debate asked");
+        };
+        assert_eq!((page.as_str(), p.title.as_str()), ("p1", "Export"));
+
+        // The app has started it (`ai_sort::debate_task`).
+        let s = h.state_mut();
+        let g = s.pr.add_group("Export", Some("d1"));
+        let plan = crate::project::GroupPlan {
+            text: p.text.clone(),
+            subtasks: p.subtasks.clone(),
+            skipped: p.skipped.clone(),
+            ..Default::default()
+        };
+        s.pr.set_group_plan(&g, Some(plan));
+        s.debates = vec![("d1".into(), Status::Debating)];
+        h.run_steps(3);
+        assert!(h.query_by_label("Aucune tâche pour l'instant.").is_none());
+        for mode in [team_steps::Mode::Teams, team_steps::Mode::Tasks] {
+            team_steps::set_mode(&h.ctx, "p1", mode);
+            h.run_steps(3);
+            h.get_by_label("Export");
+            h.get_by_label("en débat");
+        }
+        assert!(h.query_by_label("Passer aux équipes").is_none());
+        click(&mut h, "Ouvrir le débat");
+        assert!(matches!(h.state_mut().actions.pop(), Some(Action::OpenDebate(d)) if d == "d1"));
+
+        // Its debate is gone.
+        h.state_mut().debates.clear();
+        h.run_steps(3);
+        h.get_by_label("débat introuvable");
+        assert!(h.query_by_label("Ouvrir le débat").is_none());
+        click(&mut h, "Relancer un débat");
+        let again = h.state_mut().actions.pop();
+        assert!(matches!(again, Some(Action::DebateTask(_, p)) if p.group.as_ref() == Some(&g)));
+        click(&mut h, "Passer aux équipes");
+        // The proposal is back, to correct or to add; it isn't debated from there.
+        assert!(h.query_by_label("Lancer un débat").is_none());
+        click(&mut h, "Annuler");
+        assert_eq!(h.state().pr.debated().count(), 1);
+        click(&mut h, "Passer aux équipes");
+        click(&mut h, "Ajouter les 2 sous-tâches");
+        assert_eq!(h.state().pr.subtasks(&g).len(), 2);
+        assert!(h.query_by_label("débat introuvable").is_none());
+        h.get_by_label("2 sous-tâches ajoutées");
+        click(&mut h, "Annuler");
+        assert_eq!((h.state().pr.steps.len(), h.state().pr.debated().count()), (0, 1));
+        // Only read: nothing to change.
+        h.state_mut().pr.read_only = true;
+        h.run_steps(3);
+        h.get_by_label("débat introuvable");
+        assert!(h.query_by_label("Passer aux équipes").is_none());
+    }
+
+    /// A project with « Export », whose debate « d1 » stands at `status`.
+    fn debated_tab(status: crate::debate::Status) -> (Harness<'static, S>, String) {
+        let mut h = tasks_tab();
+        propose(&mut h);
+        let s = h.state_mut();
+        let p = s.ai.splits.remove("p1").unwrap().remove(0);
+        let g = s.pr.add_group("Export", Some("d1"));
+        let plan = crate::project::GroupPlan {
+            text: p.text,
+            subtasks: p.subtasks,
+            skipped: p.skipped,
+            ..Default::default()
+        };
+        s.pr.set_group_plan(&g, Some(plan));
+        s.debates = vec![("d1".into(), status)];
+        h.run_steps(3);
+        (h, g)
+    }
+
+    /// Its debate accepted: the app is asked for the sub-tasks, waited for and proposed in the
+    /// place of the task's card, and added once accepted.
+    #[test]
+    fn an_accepted_task_gets_its_sub_tasks_from_the_debate() {
+        use super::super::ai_sort::{Proposal, Target};
+        let (mut h, g) = debated_tab(crate::debate::Status::Accepted);
+        h.get_by_label("acceptée");
+        click(&mut h, "Passer aux équipes");
+        let asked = h.state_mut().actions.pop();
+        assert!(matches!(asked, Some(Action::PrepareTask(p, id)) if p == "p1" && id == g));
+        assert!(h.state().ai.splits.is_empty(), "not what was proposed before the debate");
+
+        // The app has asked the AI (`NotesApp::prepare_debated`).
+        h.state_mut().ai.sort_forever("p1", "Un export PDF", Target::Group(g.clone()));
+        h.run_steps(3);
+        h.get_by_label("L'IA prépare les sous-tâches de « Export » d'après le débat");
+        assert!(h.query_by_label("acceptée").is_none(), "shown once");
+        click(&mut h, "Annuler");
+        h.get_by_label("acceptée");
+
+        // Answered: kept with the task, and proposed.
+        let s = h.state_mut();
+        let mut plan = s.pr.debated().next().unwrap().plan.clone().unwrap();
+        plan.decided = "Sans les images.".into();
+        s.pr.set_group_plan(&g, Some(plan));
+        let p = Proposal::of_group(s.pr.debated().next().unwrap()).unwrap();
+        s.ai.splits.insert("p1".into(), vec![p]);
+        h.run_steps(3);
+        h.get_by_label("Découpage proposé après le débat");
+        assert!(h.query_by_label("acceptée").is_none());
+        assert!(h.query_by_label("Lancer un débat").is_none());
+        // Put off: found again without asking the AI.
+        click(&mut h, "Annuler");
+        click(&mut h, "Passer aux équipes");
+        assert!(h.state().actions.is_empty());
+        click(&mut h, "Ajouter les 2 sous-tâches");
+        let subs = h.state().pr.subtasks(&g);
+        assert_eq!(subs.len(), 2);
+        assert_eq!(
+            subs[1].description,
+            "Un export PDF\n\nDécidé après débat : Sans les images."
+        );
+    }
+
+    /// Given up: closed without sub-tasks, under both views, until it is opened again.
+    #[test]
+    fn a_task_given_up_is_closed_and_can_be_opened_again() {
+        let (mut h, g) = debated_tab(crate::debate::Status::Dropped);
+        h.state_mut().pr.set_group_closed(&g, true);
+        for mode in [team_steps::Mode::Teams, team_steps::Mode::Tasks] {
+            team_steps::set_mode(&h.ctx, "p1", mode);
+            h.run_steps(3);
+            h.get_by_label("Déplier : 1 tâche abandonnée");
+            assert!(h.query_by_label("Export").is_none());
+        }
+        h.get_by_label("Aucune tâche pour l'instant.");
+        click(&mut h, "Déplier : 1 tâche abandonnée");
+        h.get_by_label("Export");
+        h.get_by_label("Abandonnée après débat");
+        click(&mut h, "Ouvrir le débat");
+        assert!(matches!(h.state_mut().actions.pop(), Some(Action::OpenDebate(d)) if d == "d1"));
+        // Only read: it stays closed.
+        h.state_mut().pr.read_only = true;
+        h.run_steps(3);
+        assert!(h.query_by_label("Rouvrir").is_none());
+        h.state_mut().pr.read_only = false;
+        h.run_steps(3);
+        click(&mut h, "Rouvrir");
+        assert_eq!((h.state().pr.debated().count(), h.state().pr.dropped().count()), (1, 0));
+        assert!(h.query_by_label("Abandonnée après débat").is_none());
+        h.get_by_label("rouverte");
+        // Without another debate, it goes to the teams as it was proposed.
+        click(&mut h, "Passer aux équipes");
+        h.get_by_label("Ajouter les 2 sous-tâches");
+    }
+
+    /// « L'IA range et découpe »: only the question is asked, the sub-tasks aren't shown to be
+    /// read over.
+    #[test]
+    fn an_ai_that_splits_by_itself_still_asks_about_the_debate() {
+        let mut h = tasks_tab();
+        h.state_mut().pr.new_tasks = crate::project::NewTasks::Auto;
+        propose(&mut h);
+        h.get_by_label("C'est une nouvelle fonctionnalité. En débattre d'abord ?");
+        h.get_by_label("Sinon, 2 équipes se suivent : Développement, Tests");
+        assert!(h.query_by_label_contains("Retirer :").is_none());
+        assert!(h.query_by_label("Garder une seule tâche").is_none());
+        click(&mut h, "Sans débat, ajouter les 2 sous-tâches");
+        assert_eq!(h.state().pr.steps.len(), 2);
+    }
+
+    /// « Découper avec l'IA »: asked from the task's menu, waited for at the top of the tab,
+    /// then the task gives its place to the sub-tasks accepted; « Annuler » puts it back.
+    #[test]
+    fn a_task_is_split_from_its_menu() {
+        let mut h = tasks_tab();
+        let id = h.state_mut().pr.add_step("Export : écrire le PDF", "moi");
+        h.state_mut().pr.set_step_description(&id, "Avec les images");
+        h.run_steps(3);
+        click(&mut h, "Actions : Export : écrire le PDF");
+        click(&mut h, "Découper avec l'IA");
+        let asked = |a: &Action| matches!(a, Action::SplitStep(p, s) if p == "p1" && *s == id);
+        assert!(h.state().actions.iter().any(asked));
+
+        // The app has taken the request in (`NotesApp::start_split`).
+        let text = "Export : écrire le PDF\n\nAvec les images";
+        let split = super::super::ai_sort::Target::Step(id.clone());
+        h.state_mut().ai.sort_forever("p1", text, split);
+        h.run_steps(2);
+        h.get_by_label("L'IA cherche comment découper « Export : écrire le PDF »");
+        click(&mut h, "Annuler");
+        assert!(h.state().ai.sorting_in("p1").is_empty());
+        // Nothing is left in the field: the task is still there.
+        ask_task(&mut h, "");
+        assert!(sent(&h).is_empty());
+
+        let split = |h: &mut Harness<S>| {
+            propose(h);
+            h.state_mut().ai.splits.get_mut("p1").unwrap()[0].step = Some(id.clone());
+            h.run_steps(3);
+        };
+        split(&mut h);
+        assert!(h.query_by_label("Garder une seule tâche").is_none());
+        // Two at least.
+        assert!(h.query_by_label_contains("Retirer :").is_none());
+        click(&mut h, "Annuler");
+        assert!(h.state().ai.splits.is_empty());
+        assert_eq!(h.state().pr.steps.len(), 1);
+
+        split(&mut h);
+        // An AI took it meanwhile.
+        h.state_mut().pr.set_step_status(&id, StepStatus::Doing);
+        h.run_steps(2);
+        click(&mut h, "Découper en 2 sous-tâches");
+        assert!(h.state().pr.groups.is_empty());
+        h.state_mut().pr.set_step_status(&id, StepStatus::Todo);
+        h.run_steps(2);
+        click(&mut h, "Découper en 2 sous-tâches");
+        let pr = &h.state().pr;
+        assert_eq!((pr.steps.len(), pr.groups[0].title.as_str()), (2, "Export : écrire le PDF"));
+        assert!(h.state().ai.splits.is_empty());
+        h.get_by_label("« Export : écrire le PDF » découpée en 2 sous-tâches");
+        click(&mut h, "Annuler");
+        let pr = &h.state().pr;
+        assert_eq!((pr.steps.len(), pr.groups.len()), (1, 0));
+        assert_eq!((&pr.steps[0].id, pr.steps[0].description.as_str()), (&id, "Avec les images"));
+        // Deleted meanwhile: the proposal goes with it.
+        split(&mut h);
+        h.state_mut().pr.remove_step(&id);
+        h.run_steps(2);
+        assert!(h.state().ai.splits.is_empty());
+    }
+
+    /// From the detailed list, the cards are shown, where the proposal comes.
+    #[test]
+    fn splitting_a_task_leaves_the_detailed_list() {
+        let mut h = tasks_tab();
+        team_steps::set_mode(&h.ctx, "p1", team_steps::Mode::List);
+        h.run_steps(4);
+        h.get_by_label("Kanban");
+        show_new_task(&h.ctx, "p1");
+        h.run_steps(4);
+        assert!(h.query_by_label("Kanban").is_none());
+        // « Par équipe » shows proposals too: it stays.
+        team_steps::set_mode(&h.ctx, "p1", team_steps::Mode::Teams);
+        show_new_task(&h.ctx, "p1");
+        h.run_steps(4);
+        h.get_by_label("Sécurité : 0 tâches ouvertes");
+    }
+
+    /// Nothing can be asked for in a project that is only read.
+    #[test]
+    fn a_read_only_project_has_no_new_task_field() {
+        let mut h = tasks_tab();
+        h.get_by_label("Ajouter");
+        h.state_mut().pr.read_only = true;
+        h.run_steps(3);
+        assert!(h.query_by_label("Ajouter").is_none());
     }
 
     /// « Répondre autrement » opens a field; « Tout lire » the whole state of play; a card

@@ -56,7 +56,7 @@ Réussite : la personne sait en un coup d'œil où en est chaque projet, ce qui 
   un terminal intégré et les sessions en direct dans un volet latéral.
 - Boîte de réception pour les questions des IA, avec une « analyse du répondeur » qui
   recommande une option ; messagerie (bot Telegram ou Discord) pour répondre de loin.
-- Raccourcis clavier partout (onglets, recherche ⌘K, zoom) ; thème clair, sombre ou système.
+- Raccourcis clavier partout (retour, recherche ⌘K, zoom) ; thème clair, sombre ou système.
 
 ## Capabilities and Constraints
 

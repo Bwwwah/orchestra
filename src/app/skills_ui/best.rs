@@ -4,7 +4,7 @@
 //! dangerous one is never proposed. Nothing is read on GitHub before a click. Another one
 //! fetches those ticked and switches them on for this project only; « Annuler » takes them back.
 
-use super::clean::{done, head, line, text};
+use super::clean::{head, line, text};
 use super::*;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
@@ -164,7 +164,7 @@ pub(super) fn card(ui: &mut egui::Ui, c: &Card) -> Option<Asked> {
         );
         ui.add_space(4.0);
         if let Some(said) = &c.done
-            && done(ui, said)
+            && kit::done_message(ui, said)
         {
             asked = Some(Asked::Undo);
         }

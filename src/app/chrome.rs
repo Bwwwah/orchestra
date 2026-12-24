@@ -1,5 +1,5 @@
-//! The window's frame beside the navigation: the tab strip above the page only and the page
-//! bar ("Partagée", "Inviter", link, star, •••). The window buttons are in the bar of spaces.
+//! The window's frame beside the navigation: the strip over the screen (« Retour »,
+//! « Suivant », and room to move the window) and the page bar ("Partagée", "Inviter", link, star, •••). The window buttons are in the bar of spaces.
 
 use super::icons::{self, Icon};
 use super::page_menu::PageFacts;
@@ -42,12 +42,12 @@ pub fn window_drag_area(ui: &mut egui::Ui, rect: egui::Rect, id: egui::Id) {
     }
 }
 
-/// Height of the strip a test version shows above its tabs.
+/// Height of the strip a test version shows above its screens.
 pub const TEST_BANNER_HEIGHT: f32 = 30.0;
 
 /// A test version started by « ▶ TEST » (`test_copy::current`): an orange strip above the
-/// tabs, always there, says the window works on a copy and which branch it runs. Its empty
-/// parts move the window like the tab strip.
+/// screens, always there, says the window works on a copy and which branch it runs. Its empty
+/// parts move the window like the strip below it.
 pub fn test_banner(ui: &mut egui::Ui, m: &crate::test_copy::Marker) {
     let t = tone(ui.visuals().dark_mode);
     let orange = super::style::ORANGE;
@@ -173,20 +173,51 @@ fn toggle_discussion(open: bool, tab: u8) -> (bool, u8) {
     (!discussion_shown(open, tab), 0)
 }
 
-/// The name of a view that isn't a page, for the open tab's title.
-fn view_label(v: View) -> Option<&'static str> {
-    match v {
-        View::Page => None,
-        View::Home => Some(crate::tr!("Accueil", "Home")),
-        View::Trash => Some(crate::tr!("Corbeille", "Trash")),
-        View::Projects => Some(crate::tr!("Projets", "Projects")),
-        View::Tasks => Some(crate::tr!("Mes tâches", "My tasks")),
-        View::Orchestra => Some(crate::tr!("Sessions IA", "AI sessions")),
-        View::Inbox => Some(crate::tr!("Boîte de réception", "Inbox")),
-        View::Debates => Some(crate::tr!("Débats", "Debates")),
-        View::Skills => Some("Skills"),
-        View::Browser => Some(crate::tr!("Aperçu", "Preview")),
-    }
+/// What was clicked in the strip over the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StripPick {
+    ShowColumn,
+    Go { back: bool },
+}
+
+/// The strip's content: `hidden`, the navigation column is, so its button comes first;
+/// `can_back` and `can_fwd`, whether the arrows lead somewhere.
+fn strip(ui: &mut egui::Ui, hidden: bool, can_back: bool, can_fwd: bool) -> Option<StripPick> {
+    let t = tone(ui.visuals().dark_mode);
+    let full = ui.max_rect();
+    let mut pick = None;
+    let end_x = ui
+        .horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let mut button = |ui: &mut egui::Ui, icon, on: bool, name: &str, what| {
+                let color = if on { t.secondary } else { t.border };
+                let hover = if on { t.hover } else { Color32::TRANSPARENT };
+                let r = icons::button(ui, icon, 26.0, color, hover, name);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, on, name));
+                if on && r.clicked() {
+                    pick = Some(what);
+                }
+            };
+            ui.add_space(6.0);
+            if hidden {
+                let name = crate::tr!(
+                    "Afficher la barre latérale (Cmd/Ctrl+\\)",
+                    "Show the sidebar (Cmd/Ctrl+\\)"
+                );
+                button(ui, Icon::Sidebar, true, name, StripPick::ShowColumn);
+            }
+            let name = crate::tr!("Retour (Cmd/Ctrl+[)", "Back (Cmd/Ctrl+[)");
+            let back = StripPick::Go { back: true };
+            button(ui, Icon::ChevronLeft, can_back, name, back);
+            let name = crate::tr!("Suivant (Cmd/Ctrl+])", "Forward (Cmd/Ctrl+])");
+            let fwd = StripPick::Go { back: false };
+            button(ui, Icon::ChevronRight, can_fwd, name, fwd);
+            ui.cursor().left()
+        })
+        .inner;
+    let drag = egui::Rect::from_min_max(egui::pos2(end_x + 4.0, full.top()), full.max);
+    window_drag_area(ui, drag, ui.scope_id().with("strip-drag"));
+    pick
 }
 
 pub(super) fn relative_time(ms: u64) -> String {
@@ -201,252 +232,14 @@ pub(super) fn relative_time(ms: u64) -> String {
 }
 
 impl NotesApp {
-    /// The tab strip: back/forward, Firefox-like tabs (the open one is a rounded card joining the page),
-    /// "+", and the rest of the strip moves the window.
-    pub(super) fn tab_strip(&mut self, ui: &mut egui::Ui) {
-        let t = tone(ui.visuals().dark_mode);
-        let full = ui.max_rect();
-        let mut select = None;
-        let mut close = None;
-        let mut add = false;
-        let mut end_x = full.left();
-        let mut active_span: Option<egui::Rangef> = None;
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            if self.ws.settings.sidebar_hidden {
-                ui.add_space(4.0);
-                if icons::button(
-                    ui,
-                    Icon::Sidebar,
-                    26.0,
-                    t.secondary,
-                    t.hover,
-                    crate::tr!(
-                        "Afficher la barre latérale (Cmd/Ctrl+\\)",
-                        "Show the sidebar (Cmd/Ctrl+\\)"
-                    ),
-                )
-                .clicked()
-                {
-                    self.ws.settings.sidebar_hidden = false;
-                }
-            }
-            ui.add_space(6.0);
-            let can_back = self
-                .tabs
-                .get(self.active_tab)
-                .map(|t| !t.back.is_empty())
-                .unwrap_or(false);
-            let can_fwd = self
-                .tabs
-                .get(self.active_tab)
-                .map(|t| !t.fwd.is_empty())
-                .unwrap_or(false);
-            if icons::button(
-                ui,
-                Icon::ChevronLeft,
-                26.0,
-                if can_back { t.secondary } else { t.border },
-                t.hover,
-                crate::tr!("Retour (Cmd/Ctrl+[)", "Back (Cmd/Ctrl+[)"),
-            )
-            .clicked()
-            {
-                self.go_back();
-            }
-            if icons::button(
-                ui,
-                Icon::ChevronRight,
-                26.0,
-                if can_fwd { t.secondary } else { t.border },
-                t.hover,
-                crate::tr!("Suivant (Cmd/Ctrl+])", "Forward (Cmd/Ctrl+])"),
-            )
-            .clicked()
-            {
-                self.go_forward();
-            }
-            ui.add_space(8.0);
-            let n = self.tabs.len().max(1) as f32;
-            let avail = (ui.available_width() - 60.0).max(40.0);
-            let w = (avail / n).clamp(original::TAB_MIN_WIDTH, original::TAB_MAX_WIDTH);
-            // Firefox-like tabs: the open one is a card with rounded top corners that
-            // joins the page; the others stay flat, with short separators between them.
-            let mut spans: Vec<(egui::Rect, bool)> = Vec::new();
-            for i in 0..self.tabs.len() {
-                let page = if i == self.active_tab {
-                    self.current.clone()
-                } else {
-                    self.tabs[i].page.clone()
-                };
-                // The open tab shows the view on screen (Accueil, Projets…) rather than the
-                // page it last held: the title always says what is shown.
-                let view_title = if i == self.active_tab && self.settings_shown() {
-                    // As the column's button names them.
-                    Some(crate::tr!("Réglages", "Settings"))
-                } else if i == self.active_tab {
-                    view_label(self.view)
-                } else {
-                    None
-                };
-                let (icon, title) = match view_title {
-                    Some(v) => ("".to_string(), v.to_string()),
-                    None => page
-                        .and_then(|id| {
-                            self.ws
-                                .page(&id)
-                                .map(|p| (page_icon(p).to_string(), p.display_title()))
-                        })
-                        .unwrap_or_else(|| {
-                            ("".into(), crate::tr!("Nouvel onglet", "New tab").into())
-                        }),
-                };
-                let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(w, full.height()), egui::Sense::click());
-                let active = i == self.active_tab;
-                // The close button covers part of the tab: the tab itself is no longer
-                // "hovered" under it, so test the pointer against the tab's rect.
-                let over = ui.rect_contains_pointer(rect);
-                let card = egui::Rect::from_min_max(
-                    egui::pos2(rect.left(), full.top() + 6.0),
-                    egui::pos2(rect.right(), full.bottom()),
-                );
-                // Text sits in the middle of the card; quiet tabs centre it above the gap left at the bottom.
-                let mid_y = if active {
-                    card.center().y
-                } else {
-                    card.center().y - 2.5
-                };
-                if active {
-                    ui.painter().rect_filled(
-                        card,
-                        egui::CornerRadius {
-                            nw: 8,
-                            ne: 8,
-                            sw: 0,
-                            se: 0,
-                        },
-                        t.border,
-                    );
-                    let inner = egui::Rect::from_min_max(
-                        card.min + egui::vec2(1.0, 1.0),
-                        egui::pos2(card.right() - 1.0, card.bottom() + 1.0),
-                    );
-                    ui.painter().rect_filled(
-                        inner,
-                        egui::CornerRadius {
-                            nw: 7,
-                            ne: 7,
-                            sw: 0,
-                            se: 0,
-                        },
-                        ui.visuals().panel_fill,
-                    );
-                    active_span = Some(card.x_range());
-                } else if over {
-                    let pill = egui::Rect::from_min_max(
-                        card.min + egui::vec2(2.0, 0.0),
-                        egui::pos2(card.right() - 2.0, card.bottom() - 5.0),
-                    );
-                    ui.painter().rect_filled(pill, 7.0, t.hover);
-                }
-                spans.push((card, active || over));
-                let color = if active { t.text } else { t.secondary };
-                let label = if icon.is_empty() {
-                    title.clone()
-                } else {
-                    format!("{icon}  {title}")
-                };
-                let mut job = egui::text::LayoutJob::single_section(
-                    label,
-                    egui::TextFormat::simple(FontId::proportional(14.0), color),
-                );
-                job.wrap = egui::text::TextWrapping::truncate_at_width(w - 40.0);
-                let g = ui.fonts_mut(|f| f.layout_job(job));
-                ui.painter().galley(
-                    egui::pos2(rect.left() + 12.0, mid_y - g.size().y / 2.0),
-                    g,
-                    color,
-                );
-                if over && (self.tabs.len() > 1 || self.current.is_some()) {
-                    let cr = egui::Rect::from_center_size(
-                        egui::pos2(rect.right() - 16.0, mid_y),
-                        egui::vec2(18.0, 18.0),
-                    );
-                    let c = ui.interact(
-                        cr,
-                        ui.scope_id().with(("tab-close", i)),
-                        egui::Sense::click(),
-                    );
-                    if c.hovered() {
-                        ui.painter().rect_filled(cr, 4.0, t.hover);
-                    }
-                    icons::paint(ui.painter(), cr.shrink(3.0), Icon::Close, t.secondary);
-                    if c.clicked() {
-                        close = Some(i);
-                    }
-                }
-                if resp.middle_clicked() {
-                    close = Some(i);
-                } else if resp.clicked() && close.is_none() {
-                    select = Some(i);
-                }
-                resp.on_hover_text(title);
-            }
-            // Separators only between two quiet tabs, as in Firefox.
-            for pair in spans.windows(2) {
-                let ((a, a_lit), (_, b_lit)) = (pair[0], pair[1]);
-                if !a_lit && !b_lit {
-                    let c = a.center().y - 2.5;
-                    ui.painter().vline(
-                        a.right() + 1.0,
-                        egui::Rangef::new(c - 8.0, c + 8.0),
-                        egui::Stroke::new(1.0, t.border),
-                    );
-                }
-            }
-            ui.add_space(6.0);
-            if icons::button(
-                ui,
-                Icon::Plus,
-                28.0,
-                t.secondary,
-                t.hover,
-                crate::tr!("Nouvel onglet (Cmd/Ctrl+T)", "New tab (Cmd/Ctrl+T)"),
-            )
-            .clicked()
-            {
-                add = true;
-            }
-            end_x = ui.cursor().left();
-        });
-        // Bottom line, open under the active tab so it joins the page.
-        let y = full.bottom() - 0.5;
-        let stroke = egui::Stroke::new(1.0, t.border);
-        match active_span {
-            Some(span) => {
-                ui.painter()
-                    .hline(egui::Rangef::new(full.left(), span.min - 1.0), y, stroke);
-                ui.painter()
-                    .hline(egui::Rangef::new(span.max + 1.0, full.right()), y, stroke);
-            }
-            None => {
-                ui.painter().hline(full.x_range(), y, stroke);
-            }
-        }
-        let drag = egui::Rect::from_min_max(
-            egui::pos2(end_x + 4.0, full.top()),
-            egui::pos2(full.right(), full.bottom() - 1.0),
-        );
-        window_drag_area(ui, drag, ui.scope_id().with("tab-drag"));
-        if let Some(i) = select {
-            self.select_tab(i);
-        }
-        if let Some(i) = close {
-            self.close_tab(i);
-        }
-        if add {
-            self.new_tab();
+    /// The strip over the screen: the hidden column's button, « Retour », « Suivant », and the
+    /// rest moves the window.
+    pub(super) fn top_strip(&mut self, ui: &mut egui::Ui) {
+        let hidden = self.ws.settings.sidebar_hidden;
+        match strip(ui, hidden, self.can_go(true), self.can_go(false)) {
+            Some(StripPick::ShowColumn) => self.ws.settings.sidebar_hidden = false,
+            Some(StripPick::Go { back }) => self.go(back),
+            None => {}
         }
     }
 
@@ -646,6 +439,42 @@ mod bar_tests {
         h.state_mut().0 = true;
         h.run();
         assert_eq!(h.get_by_label("Inviter").rect().width(), 28.0);
+    }
+
+    /// The strip over the screen: the arrows answer only when they lead somewhere, and the
+    /// column's button is there only while the column is hidden.
+    #[test]
+    fn the_strip_goes_back_and_shows_the_column_again() {
+        type S = ((bool, bool, bool), Option<StripPick>);
+        let mut h = Harness::builder().with_size([400.0, 36.0]).build_ui_state(
+            |ui, (s, pick): &mut S| {
+                if let Some(p) = strip(ui, s.0, s.1, s.2) {
+                    *pick = Some(p);
+                }
+            },
+            ((false, false, false), None),
+        );
+        let (back, fwd) = ("Retour (Cmd/Ctrl+[)", "Suivant (Cmd/Ctrl+])");
+        let column = "Afficher la barre latérale (Cmd/Ctrl+\\)";
+        h.run();
+        assert!(h.query_by_label(column).is_none());
+        let left = h.get_by_label(back).rect();
+        assert!(left.left() < 20.0 && left.right() < h.get_by_label(fwd).rect().left());
+        h.get_by_label(back).click();
+        h.run();
+        assert_eq!(h.state().1, None, "nowhere to go back to");
+
+        h.state_mut().0 = (true, true, true);
+        h.run_steps(24);
+        for (name, what) in [
+            (back, StripPick::Go { back: true }),
+            (fwd, StripPick::Go { back: false }),
+            (column, StripPick::ShowColumn),
+        ] {
+            h.get_by_label(name).click();
+            h.run_steps(24);
+            assert_eq!(h.state_mut().1.take(), Some(what));
+        }
     }
 
     /// The « people » icon only ever opens the discussion, and is lit only while it shows.

@@ -14,21 +14,15 @@ Zoom goes from 0.5 to 4.9 in steps of 0.1, default 1. Bound to CmdOrCtrl+Plus / 
 CmdOrCtrl+- / CmdOrCtrl+0. The zoom factor is saved in the settings and rounded to one decimal so
 repeated steps don't drift.
 
-### Tabs
+### Back and forward
 
-Tab strip 36 px high. Tab width = available width ÷ tab count, clamped to [36, 200]. Each tab has
-its own back/forward history, and the tabs open last time come back at start.
+No tabs, unlike the original: one screen at a time. A 36 px strip over it holds back and forward,
+which go through the screens as well as the pages, and the screen shown last comes back at start.
 
 ### Menu shortcuts
 
 | Shortcut | Action |
 |---|---|
-| CmdOrCtrl+T | new tab |
-| CmdOrCtrl+W | close tab |
-| CmdOrCtrl+Shift+T | reopen last closed tab |
-| Ctrl+Tab / Ctrl+Shift+Tab | next / previous tab |
-| Cmd+Option+Right/Left, Cmd+Shift+] / [ (macOS only) | next / previous tab |
-| CmdOrCtrl+1…8, CmdOrCtrl+9 | tab n / last tab |
 | CmdOrCtrl+[ / CmdOrCtrl+] | history back / forward |
 | CmdOrCtrl+\ | show/hide sidebar |
 | CmdOrCtrl+L | copy link to current page |
@@ -144,16 +138,14 @@ Kinds: text, heading 1/2/3, to-do, bulleted, numbered, toggle, quote, callout, c
 
 ### Main window
 
-* Window: the sidebar runs the full height beside the macOS window buttons. Tabs sit only above the
-  page. The build hides the title bar and lets the empty part of the tab strip move the window
-  (double-click maximises).
+* Window: the sidebar runs the full height beside the macOS window buttons. A 36 px
+  strip sits only above the screen, with back and forward. The build hides the title bar and lets
+  the empty part of the strip move the window (double-click maximises).
 * Sidebar 268 px wide (resizable, remembered). Rows about 31 px apart, and the search box is
   32 px high with a ⌘K badge. Order: "Accueil" pill (always shaded) with two icon shortcuts,
   Nouvelle page, a second item, Projets, Orchestration, Boîte de réception (no Bibliothèque
   any more), the sections, then the bottom items, a card and
   the workspace switcher. Line icons, not emoji, except page icons.
-* Tabs at most 200 px wide. Tab strip 36 px tall, with thin lines between tabs; the
-  open tab joins the page.
 * Page bar: breadcrumb, then lock and "Privée" ⌄ (or "Partagée" when a connector is set). On
   the right: lock and "Partager" (opens Collaboration), copy link, star, •••.
 * Page: icon top about 95 px below the page bar and about 36 px between icon and title, both

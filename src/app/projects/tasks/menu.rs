@@ -15,6 +15,25 @@ pub(in crate::app::projects) struct Picked {
     actions: Vec<Action>,
 }
 
+impl Picked {
+    /// The team asked for a task of `pr`, for the screens that say it with « Annuler ». Left
+    /// out when the task waits for its merge: `apply` says who may take it out of there.
+    pub(in crate::app::projects) fn take_team(
+        &mut self,
+        pr: &Project,
+    ) -> Option<(String, Option<String>)> {
+        let merges = |id: &str| pr.steps.iter().any(|s| s.id == id && s.awaiting_merge());
+        let i = self
+            .changes
+            .iter()
+            .position(|c| matches!(c, Change::Team(id, _) if !merges(id)))?;
+        match self.changes.remove(i) {
+            Change::Team(id, team) => Some((id, team)),
+            _ => None,
+        }
+    }
+}
+
 /// The rows of task `s`, whose neighbours are `ids` (its column, its theme or its team, in the
 /// order shown). True when its details are asked for.
 #[allow(clippy::too_many_arguments)]
@@ -32,12 +51,14 @@ pub(super) fn rows(
     let details = Item::new(crate::tr!("Ouvrir le détail", "Open the details")).icon(Icon::Page);
     let asked = m.item(details);
     launch_row(m, c, s, folder, actions);
+    split_row(m, c, s, actions);
     m.separator();
     if let Some(st) = state_rows(m, Some(s.status)) {
         changes.push(Change::Status(one(), st));
     }
     if open {
-        if let Some(team) = team_rows(m, c.teams, Some(s.team_id.as_deref())) {
+        let locked = team_locked(c.sessions, s);
+        if let Some(team) = team_rows(m, c.teams, Some(s.team_id.as_deref()), locked.as_deref()) {
             changes.push(Change::Team(s.id.clone(), team));
         }
         if let Some(p) = priority_rows(m, Some(s.priority)) {
@@ -78,7 +99,10 @@ fn launch_row(m: &mut Menu, c: &Ctx, s: &Step, folder: &str, actions: &mut Vec<A
         return;
     }
     let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
-    let why = step_launch_block(c.can_launch, !folder.is_empty(), held);
+    let waits = c.waits(s);
+    let why = waits
+        .as_deref()
+        .or_else(|| step_launch_block(c.can_launch, !folder.is_empty(), held));
     let row = Item::new(crate::tr!("Lancer une session", "Start a session"))
         .icon(Icon::Sparkle)
         .help(why.unwrap_or(crate::tr!(
@@ -88,6 +112,39 @@ fn launch_row(m: &mut Menu, c: &Ctx, s: &Step, folder: &str, actions: &mut Vec<A
         .enabled(why.is_none());
     if m.item(row) {
         actions.push(Action::LaunchStep(c.page_id.to_string(), s.id.clone()));
+    }
+}
+
+/// « Découper avec l'IA »: sub-tasks are proposed at the top of the tab, nothing changes before
+/// the person accepts them. Greyed out with why when it can't be done now. Nothing for a task
+/// at work, finished, waiting for its merge or already split, nor in a space without teams.
+fn split_row(m: &mut Menu, c: &Ctx, s: &Step, actions: &mut Vec<Action>) {
+    if c.ro || c.teams.is_empty() || !s.can_split() || c.sessions.iter().any(|x| x.step == s.id) {
+        return;
+    }
+    let why = if c.splitting.contains(&s.id) {
+        Some(crate::tr!(
+            "L'IA s'en occupe déjà : regarde en haut de l'onglet Tâches.",
+            "The AI is already on it: look at the top of the Tasks tab."
+        ))
+    } else if s.sent_back.is_some() {
+        // Splitting it would lose the refusal and its reason.
+        Some(crate::tr!(
+            "Cette tâche a été renvoyée : elle se corrige d'abord.",
+            "This task was sent back: it is to be fixed first."
+        ))
+    } else {
+        c.no_split.as_deref()
+    };
+    let row = Item::new(crate::tr!("Découper avec l'IA", "Split with the AI"))
+        .icon(Icon::BulletList)
+        .help(why.unwrap_or(crate::tr!(
+            "L'IA propose une sous-tâche par équipe. Rien ne change avant ton accord.",
+            "The AI proposes a sub-task per team. Nothing changes before you agree."
+        )))
+        .enabled(why.is_none());
+    if m.item(row) {
+        actions.push(Action::SplitStep(c.page_id.to_string(), s.id.clone()));
     }
 }
 
@@ -109,12 +166,13 @@ fn state_rows(m: &mut Menu, now: Option<StepStatus>) -> Option<StepStatus> {
     .flatten()
 }
 
-/// « Équipe »: none or one of `teams`, `now` ticked (None: several tasks). Nothing in a space
-/// without teams.
+/// « Équipe »: none or one of `teams`, `now` ticked (None: several tasks). Greyed out when it is
+/// `locked`, with why. Nothing in a space without teams.
 fn team_rows(
     m: &mut Menu,
     teams: &[crate::model::Team],
     now: Option<Option<&str>>,
+    locked: Option<&str>,
 ) -> Option<Option<String>> {
     if teams.is_empty() {
         return None;
@@ -128,7 +186,11 @@ fn team_rows(
             .find(|t| Some(t.id.as_str()) == id)
             .map_or(none, |t| t.name.as_str()),
     };
-    let row = Item::new(crate::tr!("Équipe", "Team")).icon(Icon::People).value(name);
+    let row = Item::new(crate::tr!("Équipe", "Team"))
+        .icon(Icon::People)
+        .value(name)
+        .help(locked.unwrap_or_default())
+        .enabled(locked.is_none());
     m.sub(row, |m| {
         let mut picked = None;
         if pick(m, Item::new(none), now.map(|n| n.is_none())) {
@@ -201,7 +263,7 @@ pub(super) fn ticked_rows(
     if let Some(st) = state_rows(m, None) {
         changes.push(Change::Status(ids.to_vec(), st));
     }
-    if let Some(team) = team_rows(m, teams, None) {
+    if let Some(team) = team_rows(m, teams, None, None) {
         changes.extend(ids.iter().map(|id| Change::Team(id.clone(), team.clone())));
     }
     m.sub(Item::new(crate::tr!("IA", "AI")).icon(Icon::Sparkle), |m| {
@@ -260,6 +322,9 @@ pub(in crate::app::projects) fn step_menu(
         sessions: cx.step_sessions.as_slice(),
         runs: cx.step_runs.as_slice(),
         teams: cx.teams.as_slice(),
+        waiting: waiting(cx.pr, &cx.teams),
+        splitting: cx.ai.splitting(cx.page_id),
+        no_split: cx.ai.no_split.clone(),
     };
     let folder = cx.pr.folder.trim();
     let open = menu::show_in(popup, |m| {
@@ -289,6 +354,8 @@ mod tests {
         /// The tasks ticked; empty: the menu is the second task's.
         ticked: Vec<String>,
         sessions: Vec<StepSession>,
+        splitting: Vec<String>,
+        no_split: Option<String>,
         opened: bool,
         gone: bool,
         actions: Vec<Action>,
@@ -320,6 +387,8 @@ mod tests {
             teams: crate::teams::defaults(),
             ticked: vec![],
             sessions: vec![],
+            splitting: vec![],
+            no_split: None,
             opened: false,
             gone: false,
             actions: vec![],
@@ -348,6 +417,9 @@ mod tests {
                         sessions: &s.sessions,
                         runs: &[],
                         teams: &s.teams,
+                        waiting: waiting(&s.pr, &s.teams),
+                        splitting: s.splitting.clone(),
+                        no_split: s.no_split.clone(),
                     };
                     let ids: Vec<String> = s.pr.steps.iter().map(|s| s.id.clone()).collect();
                     let step = s.pr.steps.iter().find(|s| s.title == "B").unwrap();
@@ -378,6 +450,7 @@ mod tests {
         let tops: Vec<f32> = [
             "Ouvrir le détail",
             "Lancer une session",
+            "Découper avec l'IA",
             "État : À faire",
             "Équipe : Aucune",
             "Priorité : Normale",
@@ -456,6 +529,89 @@ mod tests {
             s.pr.set_step_team(&id, Some(crate::teams::MERGE));
         });
         assert!(seen(&h, "Équipe : Fusion") && !seen(&h, "Lancer une session"));
+    }
+
+    /// « Découper avec l'IA » only on a task nobody has started, greyed out with why.
+    #[test]
+    fn a_task_is_split_only_when_it_can_be() {
+        const ROW: &str = "Découper avec l'IA";
+        let mut h = opened(|_| {});
+        click(&mut h, ROW);
+        let b = h.state().pr.steps[1].id.clone();
+        assert!(matches!(&h.state().actions[..], [Action::SplitStep(p, s)] if p == "p" && *s == b));
+        assert_eq!(h.state().pr.steps.len(), 3, "nothing changes yet");
+
+        let absent: [fn(&mut Tested); 6] = [
+            |s| s.teams.clear(),
+            |s| s.pr.steps[1].status = StepStatus::Doing,
+            |s| s.pr.steps[1].status = StepStatus::Done,
+            |s| s.pr.steps[1].team_id = Some(crate::teams::MERGE.into()),
+            |s| {
+                let (id, g) = (s.pr.steps[1].id.clone(), s.pr.add_group("Demande", None));
+                assert!(s.pr.set_step_group(&id, Some(&g), &[]));
+            },
+            |s| {
+                let step = s.pr.steps[1].id.clone();
+                s.sessions.push(StepSession { step, ..Default::default() });
+            },
+        ];
+        for (i, change) in absent.into_iter().enumerate() {
+            assert!(!seen(&opened(change), ROW), "case {i}");
+        }
+        let greyed: [fn(&mut Tested); 3] = [
+            |s| s.no_split = Some("Aucune IA disponible".into()),
+            |s| s.splitting.push(s.pr.steps[1].id.clone()),
+            |s| s.pr.steps[1].sent_back = Some(Default::default()),
+        ];
+        for (i, change) in greyed.into_iter().enumerate() {
+            let mut h = opened(change);
+            click(&mut h, ROW);
+            assert!(h.state().actions.is_empty(), "case {i}");
+        }
+        // Why, on hover.
+        let mut h = opened(greyed[0]);
+        h.get_by_label(ROW).hover();
+        h.run_steps(60);
+        h.get_by_label_contains("Aucune IA disponible");
+    }
+
+    /// The team doesn't change under an AI at work: the row is there, greyed out.
+    #[test]
+    fn a_task_an_ai_is_at_work_on_keeps_its_team() {
+        for busy in [true, false] {
+            let mut h = opened(|s| {
+                let step = s.pr.steps[usize::from(busy)].id.clone();
+                s.sessions.push(StepSession { step, ..Default::default() });
+            });
+            click(&mut h, "Équipe : Aucune");
+            let team = h.state().teams[0].name.clone();
+            assert_eq!(seen(&h, &team), !busy, "the submenu opens, busy: {busy}");
+        }
+    }
+
+    /// A sub-task whose turn hasn't come: the row is there, greyed out.
+    #[test]
+    fn a_session_waits_for_the_sub_tasks_before() {
+        let relay = |done: bool| {
+            opened(move |s| {
+                let ids: Vec<String> = s.pr.steps.iter().map(|s| s.id.clone()).collect();
+                let g = s.pr.add_group("Demande", None);
+                s.pr.set_step_team(&ids[0], Some("design"));
+                assert!(s.pr.set_step_group(&ids[0], Some(&g), &[]));
+                assert!(s.pr.set_step_group(&ids[1], Some(&g), &ids[..1]));
+                let says = waiting(&s.pr, &s.teams);
+                assert_eq!(says.len(), 1);
+                assert_eq!(says[0].1, "Cette tâche attend Design.");
+                if done {
+                    s.pr.finish_step(&ids[0]);
+                }
+            })
+        };
+        for (done, starts) in [(false, 0), (true, 1)] {
+            let mut h = relay(done);
+            click(&mut h, "Lancer une session");
+            assert_eq!(h.state().actions.len(), starts, "Design finished: {done}");
+        }
     }
 
     #[test]

@@ -26,6 +26,9 @@ const TEXT_MAX: usize = 6000;
 /// Longest role's name (characters).
 pub const ROLE_MAX: usize = 60;
 
+/// The kind of an inbox message about a debated task whose sub-tasks wait for the person.
+pub const TASK_KIND: &str = "debat";
+
 fn rounds() -> u32 {
     ROUNDS
 }
@@ -122,6 +125,67 @@ pub struct Synthesis {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub ai: String,
     pub at: u64,
+}
+
+/// What tells a security risk in the words of a synthesis (lowercase), in either language.
+const SECURITY_WORDS: [&str; 24] = [
+    "sécurité",
+    "securite",
+    "security",
+    "faille",
+    "vulnérab",
+    "vulnerab",
+    "mot de passe",
+    "mots de passe",
+    "password",
+    "injection",
+    "secret",
+    "chiffrement",
+    "encrypt",
+    "fuite",
+    "leak",
+    "pirat",
+    "hack",
+    "attaque",
+    "attack",
+    "données personnelles",
+    "personal data",
+    "rgpd",
+    "gdpr",
+    "non autorisé",
+];
+
+impl Synthesis {
+    /// What the work has to follow, in one text: the recommendation, then what is still
+    /// disputed and the risks.
+    pub fn outcome(&self) -> String {
+        let mut text = self.recommendation.trim().to_string();
+        let lists = [
+            (
+                crate::tr!("Désaccords à trancher :", "Disagreements to settle:"),
+                &self.disagreements,
+            ),
+            (
+                crate::tr!("Risques à couvrir :", "Risks to cover:"),
+                &self.risks,
+            ),
+        ];
+        for (title, points) in lists.into_iter().filter(|(_, p)| !p.is_empty()) {
+            text.push_str(&format!("\n\n{title}"));
+            for p in points {
+                text.push_str(&format!("\n- {p}"));
+            }
+        }
+        text
+    }
+
+    /// One of its risks is about security: the Security team has to look at the work.
+    pub fn security_risk(&self) -> bool {
+        self.risks.iter().any(|r| {
+            let r = r.to_lowercase();
+            SECURITY_WORDS.iter().any(|w| r.contains(w))
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -557,6 +621,34 @@ mod tests {
         .unwrap();
         assert!(!serde_json::to_string(&d).unwrap().contains(&key));
         assert_eq!(d.arguments[1].text.chars().count(), TEXT_MAX + 1);
+    }
+
+    #[test]
+    fn a_synthesis_says_what_to_follow_and_whether_security_is_at_stake() {
+        let mut s = Synthesis {
+            risks: vec!["Deux thèmes à tenir".into()],
+            recommendation: "Le faire.".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            s.outcome(),
+            "Le faire.\n\nRisques à couvrir :\n- Deux thèmes à tenir"
+        );
+        assert!(!s.security_risk());
+        s.disagreements = vec!["Le délai".into()];
+        s.risks.clear();
+        assert_eq!(
+            s.outcome(),
+            "Le faire.\n\nDésaccords à trancher :\n- Le délai"
+        );
+        for risk in [
+            "Une faille dans l'envoi",
+            "Fuite de Données Personnelles",
+            "A password in clear",
+        ] {
+            s.risks = vec!["Lent".into(), risk.into()];
+            assert!(s.security_risk(), "{risk}");
+        }
     }
 
     #[test]

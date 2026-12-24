@@ -64,6 +64,13 @@ impl<'a> Launch<'a> {
         let Some(id) = self.step else {
             return Ok(Cow::Borrowed(pr));
         };
+        let step = pr.steps.iter().find(|s| s.id == id);
+        if let Some(before) = step.and_then(|s| pr.waiting_titles(s)) {
+            return Err(crate::trf!(
+                "cette étape attend {before}, à finir avant elle",
+                "this step waits for {before}, to finish before it"
+            ));
+        }
         let aim = pr
             .focused_on(id, &crate::store::computer_id(), crate::model::now_ms())
             .ok_or(crate::tr!(
@@ -96,8 +103,8 @@ impl<'a> Launch<'a> {
                 .is_none()
         {
             return Err(crate::trf!(
-                "aucune étape pour {} : celles qui restent sont confiées à une autre IA ou données à un autre membre",
-                "no step for {}: those left are entrusted to another AI or given to another member",
+                "aucune étape pour {} : celles qui restent sont confiées à une autre IA, données à un autre membre, ou attendent une autre équipe",
+                "no step for {}: those left are entrusted to another AI, given to another member, or wait for another team",
                 agent.label()
             ));
         }
@@ -225,14 +232,18 @@ impl<'a> Launch<'a> {
     }
 
     /// The mission kept in the record, to start again (on one step, only what completes its
-    /// mission), and the one the AI is given.
-    fn missions(&self) -> (String, String) {
+    /// mission), and the one the AI is given: with why, for a step of `pr` sent back.
+    fn missions(&self, pr: &Project) -> (String, String) {
         let kept = match self.step {
             None if self.mission.trim().is_empty() => default_mission().to_string(),
             _ => self.mission.trim().to_string(),
         };
         let given = match self.step {
-            Some(id) => auto::step_mission(id, &kept),
+            Some(id) => {
+                let step = pr.steps.iter().find(|s| s.id == id);
+                let back = step.and_then(|s| s.sent_back.as_ref());
+                auto::step_mission(id, back, &kept)
+            }
             None => kept.clone(),
         };
         (kept, given)
@@ -709,7 +720,7 @@ impl NotesApp {
             .as_ref()
             .and_then(|t| crate::team_ai::skills_left_out(t, &crate::team_ai::ready_skills()));
         let id = crate::model::new_id();
-        let (kept, mission) = start.l.missions();
+        let (kept, mission) = start.l.missions(pr);
         let first_prompt = start.prompt(&self.ws, &mission);
         let rec = start.record(&id, kept);
         let live = start.live(id, term, first_prompt, &self.ws.settings);

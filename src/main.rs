@@ -93,7 +93,7 @@ impl<T> LockOrRecover<T> for std::sync::Mutex<T> {
 const HELP: &str = "Orchestra — pages, blocs et bases de données, sur votre ordinateur.
 
 Utilisation :
-  orchestra ouvrir          ouvre la fenêtre (onglets de la dernière fois)
+  orchestra ouvrir          ouvre la fenêtre (sur le dernier écran)
   orchestra orchestra://page/<id>  ouvre la fenêtre sur cette page
   orchestra mcp             serveur MCP (stdio) pour brancher une IA
   orchestra statusline      ligne d'état de Claude Code (relève l'utilisation de l'abonnement)

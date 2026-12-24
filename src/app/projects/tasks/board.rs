@@ -76,14 +76,8 @@ pub(super) fn dropped(
     ))
 }
 
-/// The card being dragged: its task, its state, and where it was taken.
-#[derive(Clone)]
-struct Held {
-    id: String,
-    from: StepStatus,
-    grab: egui::Vec2,
-    width: f32,
-}
+/// The card being dragged, taken from the column of its state.
+type Held = super::drag::Held<StepStatus>;
 
 /// « Kanban » and « Liste », beside the title. Some(true) when the kanban is asked for.
 pub(super) fn view_switch(ui: &mut egui::Ui, board: bool, t: &Tone) -> Option<bool> {
@@ -183,14 +177,9 @@ fn columns(
     let filter = board_filter(v.filter);
     let filtered = filter != Filter::default() || !query.is_empty();
     let drag_key = egui::Id::unique(("card-drag", c.page_id));
-    let mut held: Option<Held> = ui.ctx().data(|d| d.get_temp(drag_key));
-    // A card gone, or moved by an AI while it was held: let go.
-    if held.as_ref().is_some_and(|h| {
-        !pr.steps.iter().any(|s| s.id == h.id && s.status == h.from)
-            || ui.input(|i| i.key_pressed(Key::Escape))
-    }) {
-        held = None;
-    }
+    let mut held = Held::load(ui, drag_key, |h| {
+        pr.steps.iter().any(|s| s.id == h.id && s.status == h.from)
+    });
     let mut cols: Vec<Column> = vec![];
     let row = ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = COL_GAP;
@@ -222,16 +211,7 @@ fn columns(
                             };
                             let mine = held.as_ref().is_some_and(|h| h.id == *id);
                             let resp = card(ui, c, v, pr, s, &ids, mine, folder, actions, changes);
-                            if resp.drag_started()
-                                && let Some(at) = ui.input(|i| i.pointer.press_origin())
-                            {
-                                held = Some(Held {
-                                    id: id.clone(),
-                                    from: st,
-                                    grab: at - resp.rect.min,
-                                    width: resp.rect.width(),
-                                });
-                            }
+                            held = Held::start(ui, &resp, id, st).or(held.take());
                             cards.push((id.clone(), resp.rect));
                             ui.add_space(CARD_GAP);
                         }
@@ -292,22 +272,16 @@ fn columns(
             p.rect_stroke(col.rect, 12.0, s, egui::StrokeKind::Inside);
         }
     }
-    if let Some(h) = &held {
-        if ui.input(|i| i.pointer.any_released() || !i.pointer.primary_down()) {
-            if let Some((i, before)) = over {
-                let col = &cols[i];
-                changes.extend(dropped(&h.id, h.from, col.st, &col.ids, before.as_deref()));
-            }
-            held = None;
+    if Held::released(ui)
+        && let Some(h) = held.take()
+    {
+        if let Some((i, before)) = over {
+            let col = &cols[i];
+            changes.extend(dropped(&h.id, h.from, col.st, &col.ids, before.as_deref()));
         }
         ui.ctx().request_repaint();
     }
-    ui.ctx().data_mut(|d| match held {
-        Some(h) => {
-            d.insert_temp(drag_key, h);
-        }
-        None => d.remove::<Held>(drag_key),
-    });
+    Held::store(ui, drag_key, held);
 }
 
 /// A column as drawn: its tasks, and the cards seen with where they are.
@@ -331,29 +305,16 @@ fn drag(
     let pos = ui.ctx().pointer_latest_pos()?;
     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     if let Some(s) = pr.steps.iter().find(|s| s.id == h.id) {
-        egui::Area::new(egui::Id::unique("card-held"))
-            .order(egui::Order::Tooltip)
-            .interactable(false)
-            .constrain(false)
-            .fixed_pos(pos - h.grab)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(card_fill(ui.visuals().dark_mode, t))
-                    .stroke(egui::Stroke::new(1.0, t.tertiary))
-                    .corner_radius(10.0)
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 6],
-                        blur: 16,
-                        spread: 0,
-                        color: Color32::from_black_alpha(48),
-                    })
-                    .inner_margin(egui::Margin::symmetric(12, 10))
-                    .show(ui, |ui| {
-                        ui.set_width(h.width - 24.0);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        card_text(ui, s, t);
-                    });
-            });
+        let frame = egui::Frame::new()
+            .fill(card_fill(ui.visuals().dark_mode, t))
+            .stroke(egui::Stroke::new(1.0, t.tertiary))
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::symmetric(12, 10));
+        h.show(ui, frame, |ui| {
+            ui.set_width(h.width - 24.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            card_text(ui, s, t);
+        });
     }
     let i = cols.iter().position(|col| {
         col.rect
@@ -629,7 +590,8 @@ fn card_state(ui: &mut egui::Ui, c: &Ctx, s: &Step, actions: &mut Vec<Action>) {
         ui.add_space(6.0);
         let font = FontId::proportional(crate::app::style::SMALL);
         let mut job = egui::text::LayoutJob::default();
-        let word = egui::TextFormat::simple(semibold(crate::app::style::SMALL), RED);
+        let red = crate::app::style::palette::SENT_BACK;
+        let word = egui::TextFormat::simple(semibold(crate::app::style::SMALL), red);
         job.append(crate::tr!("Renvoyée", "Sent back"), 0.0, word);
         let why = egui::TextFormat::simple(font, c.t.secondary);
         job.append(&format!(" · {}", b.reason), 0.0, why);

@@ -128,6 +128,8 @@ pub mod palette {
     pub const BG: Color32 = Color32::from_rgb(0x0F, 0x10, 0x12);
     /// Behind the navigation column.
     pub const SIDE: Color32 = Color32::from_rgb(0x12, 0x13, 0x16);
+    /// Behind the cards of a team's column.
+    pub const COLUMN: Color32 = Color32::from_rgb(0x13, 0x14, 0x18);
     /// A card, a panel, a field.
     pub const CARD: Color32 = Color32::from_rgb(0x17, 0x18, 0x1C);
     /// A card under the pointer.
@@ -159,8 +161,13 @@ pub mod palette {
     pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0xB4, 0xA9, 0xFF);
     /// Behind the choice made among several, and behind the light accent.
     pub const ACCENT_FILL: Color32 = Color32::from_rgb(0x24, 0x1F, 0x3D);
+    /// Behind the chosen card among several full width ones, whose words stay readable.
+    pub const CHOSEN_CARD: Color32 = Color32::from_rgb(0x1F, 0x1B, 0x33);
     /// Behind what an AI says or asks, full width: a question waiting, a recommendation.
     pub const AI_CARD: Color32 = Color32::from_rgb(0x1A, 0x17, 0x29);
+    /// The border of such a card, and the rows of what it proposes.
+    pub const AI_BORDER: Color32 = Color32::from_rgb(0x3A, 0x32, 0x60);
+    pub const AI_ROW: Color32 = Color32::from_rgb(0x22, 0x1E, 0x36);
 
     /// The four teams, in the order of their flow.
     pub const TEAM_DESIGN: Color32 = Color32::from_rgb(0xF4, 0x72, 0xB6);
@@ -177,6 +184,7 @@ pub mod palette {
     /// Behind an orange icon, and behind a message saying something is done.
     pub const BLOCKED_FILL: Color32 = Color32::from_rgb(0x33, 0x27, 0x0F);
     pub const DONE_FILL: Color32 = Color32::from_rgb(0x14, 0x20, 0x1A);
+    pub const DONE_BORDER: Color32 = Color32::from_rgb(0x1F, 0x3A, 0x2A);
     /// Gone to an AI, which hasn't dealt with it yet.
     pub const SENT: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
 
@@ -423,6 +431,7 @@ mod palette_tests {
             (ACCENT, "#8B7CF6"),
             (ACCENT_LIGHT, "#B4A9FF"),
             (ACCENT_FILL, "#241F3D"),
+            (CHOSEN_CARD, "#1F1B33"),
             (TEAM_DESIGN, "#F472B6"),
             (TEAM_DEV, "#60A5FA"),
             (TEAM_TESTS, "#4ADE80"),

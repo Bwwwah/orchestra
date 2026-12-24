@@ -725,11 +725,18 @@ pub struct Settings {
     pub collab: CollabSettings,
     #[serde(default)]
     pub workspace_name: String,
-    /// Pages open in tabs, restored at start ("continue", the original's default `onStartup`).
+    /// No longer written: the pages open while there were tabs, and which one was shown. Read
+    /// (the first start after it reopens that page) and kept.
     #[serde(default)]
     pub open_tabs: Vec<String>,
     #[serde(default)]
     pub active_tab: usize,
+    /// The screen shown last, reopened at start, and its page (names: `app/places.rs`). Empty:
+    /// a file older than these fields.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_screen: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_page: String,
     /// Zoom factor; 0 means never set (default 1.0).
     #[serde(default)]
     pub zoom: f32,
@@ -830,6 +837,15 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Takes from `other` what belongs to a space rather than to the person: the pages and the
+    /// screen open in it.
+    pub fn take_place(&mut self, other: &Settings) {
+        self.open_tabs = other.open_tabs.clone();
+        self.active_tab = other.active_tab;
+        self.last_screen = other.last_screen.clone();
+        self.last_page = other.last_page.clone();
+    }
+
     /// The agent chosen for the small tasks (commit messages, release notes, splitting a
     /// text into tasks); None: automatic, or a choice this version doesn't know.
     pub fn small_tasks_choice(&self) -> Option<crate::sessions::Tool> {
@@ -877,6 +893,20 @@ impl Settings {
             TaskAi::Model => (prefer, true),
             TaskAi::Agent(t) => (Some(t), false),
         }
+    }
+
+    /// Who splits a text into tasks, or sorts a request into teams: as `task_route`. It is
+    /// proposing steps, and a small task too: the agent chosen for those goes first, and the
+    /// model then doesn't answer.
+    pub fn split_route(
+        &self,
+        prefer: Option<crate::sessions::Tool>,
+    ) -> (Option<crate::sessions::Tool>, bool) {
+        let (prefer, use_model) = self.task_route(AiTask::Steps, prefer);
+        (
+            self.small_tasks_agent(prefer),
+            use_model && self.small_tasks_choice().is_none(),
+        )
     }
 
     /// This AI (its `setup::Ai::key`) runs with an API key rather than the subscription.
@@ -1004,10 +1034,8 @@ pub mod original {
     pub const ZOOM_MAX: f32 = 4.9;
     pub const ZOOM_STEP: f32 = 0.1;
     pub const ZOOM_DEFAULT: f32 = 1.0;
-    /// TAB_BAR_HEIGHT_PX, MAX_TAB_WIDTH_PX, MIN_TAB_WIDTH_PX, offset 0x2c73.
-    pub const TAB_BAR_HEIGHT: f32 = 36.0;
-    pub const TAB_MAX_WIDTH: f32 = 200.0;
-    pub const TAB_MIN_WIDTH: f32 = 36.0;
+    /// TAB_BAR_HEIGHT_PX, offset 0x2c73: the strip over the screens, without tabs here.
+    pub const TOP_STRIP_HEIGHT: f32 = 36.0;
 
     /// Clamp a zoom factor the way setZoom does, rounding to one decimal.
     pub fn clamp_zoom(z: f32) -> f32 {
@@ -4075,6 +4103,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.task_route(AiTask::Fill, None), (None, true));
+        // Splitting a text: as the steps, but the agent chosen for small tasks goes first and
+        // the model then doesn't answer.
+        s.set_task_ai(AiTask::Steps, TaskAi::Auto);
+        assert_eq!(s.split_route(Some(Tool::Codex)), (Some(Tool::Codex), true));
+        s.small_tasks_ai = Tool::Vibe.name().into();
+        assert_eq!(s.split_route(Some(Tool::Codex)), (Some(Tool::Vibe), false));
         assert_eq!(TaskAi::from_key("demain"), TaskAi::Auto);
         for o in TaskAi::all() {
             assert_eq!(TaskAi::from_key(&o.key()), o);

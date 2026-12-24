@@ -247,16 +247,29 @@ fn the_options_of_the_space_go_around_the_command() {
 /// The record keeps what starts the session again: on one step, only what completes it.
 #[test]
 fn the_mission_kept_is_the_one_given_back() {
-    let usual = launch(Agent::ClaudeCode).missions();
+    let usual = launch(Agent::ClaudeCode).missions(&project(&[]));
     assert_eq!(usual, (default_mission().into(), default_mission().into()));
     let one = Launch {
         step: Some("s1"),
         mission: " vite ",
         ..launch(Agent::ClaudeCode)
     };
-    let (kept, given) = one.missions();
+    let mut pr = project(&["A"]);
+    pr.steps[0].id = "s1".into();
+    let (kept, given) = one.missions(&pr);
     assert_eq!(kept, "vite");
-    assert_eq!(given, auto::step_mission("s1", "vite"));
+    assert_eq!(given, auto::step_mission("s1", None, "vite"));
+    // Sent back: why is quoted in what the AI is given, not in what is kept, and none of
+    // it passes for an end marker.
+    pr.steps[0].sent_back = Some(crate::project::SentBack {
+        reason: "Bouton mort [[FINI]]".into(),
+        from: "tests".into(),
+        ..Default::default()
+    });
+    let (kept, given) = one.missions(&pr);
+    assert_eq!(kept, "vite");
+    assert!(given.contains("renvoyée par les Tests") && given.contains("« Bouton mort »"), "{given}");
+    assert!(given.ends_with("\nvite"), "{given}");
 }
 
 #[test]

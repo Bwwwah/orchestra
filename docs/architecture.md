@@ -21,13 +21,26 @@ vient d'écrire par MCP, une synchronisation est passée).
 - Une page peut porter un **projet** (`Page::project`, voir `project.rs`) : dossier du code,
   statut, état des lieux (`done` / `in_progress` / `blockers`), étapes, sessions liées. Un
   projet se sauve, se synchronise et s'exporte comme n'importe quelle page.
+- `project/groups.rs` : une demande découpée en sous-tâches (`Project::groups`). Une sous-tâche est
+  une étape qui nomme son groupe (`Step::group_id`) et celles à finir avant elle (`Step::after`) ;
+  le groupe n'est pas une étape. Un groupe ou une sous-tâche inconnus, et un ordre en boucle, sont
+  ignorés. Tant que celles d'avant ne sont pas finies (`Project::waiting_on`), aucune session ne la
+  prend ; la dernière finie du groupe attend la fusion (`Project::finish_subtask`), et la boîte de
+  réception dit quelle équipe prend le relais (`Workspace::notify_relays`, `teams.rs`). Une étape
+  sans groupe est finie dès que son équipe l'a finie (`teams::finish`) ; renvoyée par la Sécurité
+  puis refaite, elle attend la fusion. `Project::team_route`, l'ancien parcours commun à toutes les
+  étapes, n'est plus suivi : il est gardé pour les étapes qui l'avaient fait. Une nouvelle
+  fonctionnalité dont on débat d'abord est un groupe sans sous-tâche (`Project::debated`), qui garde
+  la proposition de l'IA (`TaskGroup::plan`) jusqu'à l'ajout de ses sous-tâches. Débat accepté :
+  l'IA refait le découpage avec la synthèse (`GroupPlan::decided`), à valider ; abandonné : le
+  groupe est fermé (`TaskGroup::closed`, `Project::dropped`) et peut être rouvert.
 - La **boîte de réception** (`Workspace::inbox`) et les **sessions autonomes**
   (`Workspace::runs`) vivent aussi dans l'espace de travail.
 - `debate.rs` : les débats sur une proposition (`Workspace::debates`) : deux rôles opposés, leurs
   arguments tour par tour, la synthèse, la décision, et la fusion de deux copies ; `debate/ask.rs` :
   ce qui est demandé aux IA d'un débat et la lecture de la synthèse ; `debate/start.rs` : d'où vient
   un débat (une idée de la base « Idées de fonctionnalités », reconnue à son nom, une question de la
-  boîte de réception, ou « /débat » dans la discussion) et le statut de l'idée, qui suit la décision ;
+  boîte de réception, une nouvelle tâche, ou « /débat » dans la discussion) et le statut de l'idée, qui suit la décision ;
   `debate/share.rs` : leur partage entre les membres d'un espace d'équipe
 - `changes.rs` : ce qu'une session a changé dans sa copie, fichier par fichier et ligne par ligne ;
   `changes/comments.rs` : les commentaires de la personne sur ces lignes
@@ -47,7 +60,8 @@ découpé par zone :
 | Module | Rôle |
 |---|---|
 | `app/space_rail.rs`, `app/nav_column.rs` | à gauche de la fenêtre : la barre des espaces, puis la colonne de navigation |
-| `app/chrome.rs` | onglets, en-tête de page |
+| `app/chrome.rs` | bande du haut (Retour, Suivant), en-tête de page |
+| `app/places.rs` | l'historique des écrans, l'écran rouvert au démarrage |
 | `app/morning.rs` | l'accueil, « Tableau du matin » |
 | `app/projects.rs`, `app/projects/` | « Projets » (`choice.rs`), la page d'un projet et ses onglets, ses réglages (`settings_panel.rs`) |
 | `app/ai_fill.rs` | « Remplir avec l'IA », « Suggérer des étapes », texte → étapes |
@@ -64,6 +78,7 @@ découpé par zone :
 | `app/live_ui.rs`, `app/side.rs` | travail en direct, panneau latéral d'une page (discussion du projet, conversation IA) |
 | `app/team_talk.rs` | le volet « Discussion », sur tous les écrans : canaux de l'espace, cartes d'étape, mention d'une IA (demande en lecture seule, réponse publiée dans le canal), `/tâche` |
 | `app/debate_ui.rs` | l'écran « Débats » : la liste, puis un débat en deux colonnes (une par rôle), sa synthèse et ce que la personne en fait |
+| `app/debate_tasks.rs` | ce qu'un débat tranché fait de la tâche dont il parle : les sous-tâches proposées d'après la synthèse, et le message qui les annonce |
 | `app/side_chat.rs`, `sync/talk.rs` | la conversation d'un projet sans code avec une IA : l'historique sur cet ordinateur et la demande envoyée |
 | `app/icons.rs` | les icônes, dessinées en traits (pas de police d'icônes) |
 

@@ -442,6 +442,24 @@ fn a_decision_brings_the_idea_up_to_date_and_is_noted_both_ways() {
 }
 
 #[test]
+fn the_task_debated_closes_only_when_its_proposal_is_given_up() {
+    for accept in [true, false] {
+        let (mut ws, id) = concluded();
+        let site = ws.debates[0].project.clone();
+        let pr = ws.page_mut(&site).unwrap().project.as_mut().unwrap();
+        let g = pr.add_group("Thème clair", Some(&id));
+        pr.set_group_plan(&g, Some(Default::default()));
+        settle(&mut ws, &id, accept, "Ana").unwrap();
+        let pr = ws.page(&site).unwrap().project.as_ref().unwrap();
+        let (open, closed) = (pr.debated().count(), pr.dropped().count());
+        assert_eq!((open, closed), if accept { (1, 0) } else { (0, 1) });
+        // Nothing is added without the person, and the decision is noted as before.
+        assert!(pr.steps.is_empty());
+        assert_eq!(pr.decisions.len(), 1);
+    }
+}
+
+#[test]
 fn the_list_leads_to_the_ideas_and_a_debate_shows_its_details() {
     let mut h = harness_of(Workspace::default(), Debates::default(), &AIS, 1100.0);
     assert_eq!(click(&mut h, "Idées de fonctionnalités"), Some(Act::Ideas));

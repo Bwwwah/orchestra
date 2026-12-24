@@ -8,9 +8,33 @@ use crate::project::{Step, StepPriority};
 use std::collections::BTreeSet;
 
 mod board;
+pub(super) mod drag;
 mod menu;
 pub(in crate::app) use board::as_board;
 pub(super) use menu::{Picked, apply_picked, step_menu};
+
+/// Why task `s` can't change team now: an AI is at work on it, in one of the `sessions` here or
+/// from another computer. None: it can.
+pub(super) fn team_locked(sessions: &[StepSession], s: &Step) -> Option<String> {
+    let ai = match sessions.iter().find(|x| x.step == s.id) {
+        Some(x) => x.ai.clone(),
+        // Whoever holds it, this computer's AIs included.
+        None if s.held_elsewhere("", crate::model::now_ms()) => {
+            let holder = s.held_by.split_once('#').map_or("", |(_, ai)| ai);
+            crate::auto::Agent::ALL
+                .into_iter()
+                .find(|a| !holder.is_empty() && a.holder() == holder)
+                .map(|a| a.label().to_string())
+                .unwrap_or_default()
+        }
+        None => return None,
+    };
+    let ai = if ai.is_empty() { crate::tr!("Une IA", "An AI").to_string() } else { ai };
+    Some(crate::trf!(
+        "{ai} s'occupe de cette tâche : elle changera d'équipe quand l'IA aura fini.",
+        "{ai} is at work on this task: it can change team once the AI is done."
+    ))
+}
 
 /// Below this width the details open under the task's row rather than beside the list.
 const SIDE_PANEL_MIN: f32 = 760.0;
@@ -137,22 +161,15 @@ enum Change {
     Place(String, StepStatus, Option<String>),
 }
 
-/// Step `id` set to `st`. Finished, a step of a team goes on to the next team of the
-/// project's route among the space's `teams` (`teams::finish`). One waiting for the merge
-/// is finished by a manager only (`me`: the person's key): nothing changes for the others.
-pub(in crate::app) fn set_status(
-    pr: &mut Project,
-    id: &str,
-    st: StepStatus,
-    me: &str,
-    teams: &[crate::model::Team],
-) {
+/// Step `id` set to `st`, finished as `teams::finish` says. One waiting for the merge is
+/// finished by a manager only (`me`: the person's key): nothing changes for the others.
+pub(in crate::app) fn set_status(pr: &mut Project, id: &str, st: StepStatus, me: &str) {
     if st == StepStatus::Done {
         let merge = pr.steps.iter().any(|s| s.id == id && s.awaiting_merge());
         if merge && !pr.role_of(me).may_merge() {
             return;
         }
-        crate::teams::finish(pr, id, teams);
+        crate::teams::finish(pr, id);
     } else {
         pr.set_step_status(id, st);
     }
@@ -172,11 +189,11 @@ fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team
                 StepStatus::Doing => StepStatus::Done,
                 StepStatus::Done => StepStatus::Todo,
             };
-            set_status(pr, &id, next, me, teams);
+            set_status(pr, &id, next, me);
         }
         Change::Status(ids, st) => {
             for id in ids {
-                set_status(pr, &id, st, me, teams);
+                set_status(pr, &id, st, me);
             }
         }
         Change::Remove(ids) => {
@@ -248,7 +265,7 @@ fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team
             }
         }
         Change::Place(id, st, before) => {
-            set_status(pr, &id, st, me, teams);
+            set_status(pr, &id, st, me);
             if st != StepStatus::Done {
                 pr.move_step(&id, before.as_deref());
             }
@@ -287,9 +304,37 @@ struct Ctx<'a> {
     runs: &'a [StepRun],
     /// The space's teams, offered in a task's details (empty: no choice shown).
     teams: &'a [crate::model::Team],
+    /// The sub-tasks no session can start yet, and why (`waiting`).
+    waiting: Vec<(String, String)>,
+    /// The tasks the AI is splitting or has proposed to, and why it can't (`AiJobs`).
+    splitting: Vec<String>,
+    no_split: Option<String>,
+}
+
+/// « Cette tâche attend Design. », for the teams `teams::waits_for` gives.
+fn waits_line(teams: &str) -> String {
+    crate::trf!("Cette tâche attend {teams}.", "This task waits for {teams}.")
+}
+
+/// The sub-tasks of `pr` that wait for others: their id, and `waits_line`.
+fn waiting(pr: &Project, teams: &[crate::model::Team]) -> Vec<(String, String)> {
+    pr.steps
+        .iter()
+        .filter(|s| s.status != StepStatus::Done)
+        .filter_map(|s| {
+            let waits = crate::teams::waits_for(pr, s, teams)?;
+            Some((s.id.clone(), waits_line(&waits)))
+        })
+        .collect()
 }
 
 impl Ctx<'_> {
+    /// Why `s` can't start before other sub-tasks (None: its turn has come).
+    fn waits(&self, s: &Step) -> Option<String> {
+        let found = self.waiting.iter().find(|(id, _)| *id == s.id);
+        found.map(|(_, why)| why.clone())
+    }
+
     /// « Lancer » on this task: on an open task with an AI, one of the person's own, or one
     /// done on a branch of its own (which only a session sent on it alone takes); not on
     /// the task a session already works on. Some(true): « Lancer avec mon IA ».
@@ -329,6 +374,9 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         sessions: cx.step_sessions.as_slice(),
         runs: cx.step_runs.as_slice(),
         teams: cx.teams.as_slice(),
+        waiting: waiting(cx.pr, &cx.teams),
+        splitting: cx.ai.splitting(page_id),
+        no_split: cx.ai.no_split.clone(),
     };
     let pr = &mut *cx.pr;
     let new_step = &mut *cx.new_step;
@@ -1219,7 +1267,7 @@ fn row_tag(ui: &mut egui::Ui, tag: RowTag, s: &Step, pr: &Project, c: &Ctx) {
         }
         RowTag::SentBack => {
             let why = s.sent_back.as_ref().map_or("", |b| b.reason.as_str());
-            quiet_tag(ui, &text, RED, t).on_hover_text(why);
+            quiet_tag(ui, &text, crate::app::style::palette::SENT_BACK, t).on_hover_text(why);
         }
         RowTag::Due(late) => {
             let color = if late { RED } else { t.secondary };
@@ -1343,11 +1391,11 @@ fn launch_button(
     folder: &str,
     actions: &mut Vec<Action>,
 ) {
-    let why = step_launch_block(
-        c.can_launch,
-        !folder.is_empty(),
-        s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms()),
-    );
+    let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
+    let waits = c.waits(s);
+    let why = waits
+        .as_deref()
+        .or_else(|| step_launch_block(c.can_launch, !folder.is_empty(), held));
     let label = if mine {
         crate::tr!("Lancer avec mon IA", "Start with my AI")
     } else {
@@ -1512,10 +1560,10 @@ fn task_panel(
                 changes.push(Change::Team(id.to_string(), team));
             }
             let role = pr.role_of(c.me);
-            route_line(ui, pr, c.teams, s, role, t);
-            if crate::teams::can_send_back(s)
+            waiting_line(ui, pr, c.teams, s, role, t);
+            if crate::teams::can_send_back(pr, s)
                 && role.may_veto()
-                && let Some(why) = veto_field(ui, pr, c.teams, id, t)
+                && let Some(why) = veto_field(ui, pr, c.teams, s, t)
             {
                 changes.push(Change::SendBack(id.to_string(), why));
             }
@@ -1561,11 +1609,13 @@ fn task_panel(
             format!(" ({})", b.by)
         };
         let why = crate::trf!(
-            "Renvoyée par la Sécurité{by} : {}",
-            "Sent back by Security{by}: {}",
+            "Renvoyée par {}{by} : {}",
+            "Sent back by {}{by}: {}",
+            b.sender_name(),
             b.reason
         );
-        ui.add(egui::Label::new(RichText::new(why).size(12.5).color(RED)).wrap());
+        let red = crate::app::style::palette::SENT_BACK;
+        ui.add(egui::Label::new(RichText::new(why).size(12.5).color(red)).wrap());
     }
     // The details.
     ui.add_space(8.0);
@@ -1854,7 +1904,7 @@ fn team_pick(
 ) {
     let none = crate::tr!("Aucune", "None");
     let shown = match team.as_deref() {
-        // Through every team of its route (`teams::finish`); choosing a team sends it back.
+        // Its teams have finished (`teams::finish`); choosing a team gives it back to one.
         Some(crate::teams::MERGE) => crate::tr!("Fusion", "Merge"),
         _ => teams
             .iter()
@@ -1880,10 +1930,9 @@ fn team_pick(
     });
 }
 
-/// « Parcours »: the teams of the project's route, then « Fusion », the step's stage in
-/// bold; and, waiting for the merge, that it is the manager's. Nothing for a step of no
-/// team, or of a team out of the route.
-fn route_line(
+/// What step `s` waits for: the sub-tasks before it, or the merge, which is the manager's.
+/// Nothing for another step.
+fn waiting_line(
     ui: &mut egui::Ui,
     pr: &Project,
     teams: &[crate::model::Team],
@@ -1891,24 +1940,9 @@ fn route_line(
     role: crate::team::Role,
     t: &Tone,
 ) {
-    let (names, Some(at)) = crate::teams::stages(pr, teams, s) else {
-        return;
-    };
-    ui.horizontal_wrapped(|ui| {
-        field_label(ui, crate::tr!("Parcours", "Route"), t);
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (i, name) in names.iter().enumerate() {
-            if i > 0 {
-                ui.label(RichText::new("›").size(12.0).color(t.tertiary));
-            }
-            let word = RichText::new(name).size(12.0);
-            ui.label(if i == at {
-                word.strong().color(t.text)
-            } else {
-                word.color(t.tertiary)
-            });
-        }
-    });
+    if let Some(waits) = crate::teams::waits_for(pr, s, teams) {
+        ui.label(RichText::new(waits_line(&waits)).size(12.0).color(t.secondary));
+    }
     if s.awaiting_merge() && s.sent_back.is_some() {
         ui.label(
             RichText::new(crate::tr!(
@@ -1922,13 +1956,13 @@ fn route_line(
         ui.label(
             RichText::new(if role.may_merge() {
                 crate::tr!(
-                    "Toutes les équipes du parcours l'ont finie : elle attend la fusion sur main, que seul le manager fait (« Terminé » quand c'est fait).",
-                    "Every team of the route finished it: it waits for the merge on main, which only the manager does (« Done » once it is)."
+                    "Les équipes ont fini : elle attend la fusion sur main, que seul le manager fait (« Terminé » quand c'est fait).",
+                    "The teams have finished: it waits for the merge on main, which only the manager does (« Done » once it is)."
                 )
             } else {
                 crate::tr!(
-                    "Toutes les équipes du parcours l'ont finie : elle attend la fusion sur main. Seul un manager de l'espace la termine.",
-                    "Every team of the route finished it: it waits for the merge on main. Only a manager of the space finishes it."
+                    "Les équipes ont fini : elle attend la fusion sur main. Seul un manager de l'espace la termine.",
+                    "The teams have finished: it waits for the merge on main. Only a manager of the space finishes it."
                 )
             })
             .size(12.0)
@@ -1938,25 +1972,34 @@ fn route_line(
 }
 
 /// The Security team's veto (`teams::send_back`), for a task at its stage or waiting for
-/// the merge: « Renvoyer à <équipe>… » opens a field for why; Some: the reason, sent.
+/// the merge, or for a sub-task at Tests' too: « Renvoyer à <équipe>… » opens a field for
+/// why; Some: the reason, sent.
 fn veto_field(
     ui: &mut egui::Ui,
     pr: &Project,
     teams: &[crate::model::Team],
-    id: &str,
+    s: &Step,
     t: &Tone,
 ) -> Option<String> {
-    let to = crate::teams::back_to(pr, teams)?;
-    let team = teams.iter().find(|x| x.id == to).map_or(to.as_str(), |x| x.name.as_str());
+    let id = s.id.as_str();
+    let team = crate::teams::goes_back_to(pr, s, teams)?;
     let key = ("task-veto", id);
     if !flag(ui, key) {
         let label = crate::trf!("Renvoyer à {team}…", "Send back to {team}…");
+        let says = if pr.group_of(s).is_some() {
+            crate::tr!(
+                "Le travail est refusé, avec le motif : il est à refaire, puis les sous-tâches qui le suivent, dans l'ordre. Pas de fusion avant.",
+                "The work is refused, with the reason: it is to do again, then the sub-tasks that follow it, in order. No merge before that."
+            )
+        } else {
+            crate::tr!(
+                "Le droit de veto de l'équipe Sécurité : la tâche revient à faire, avec le motif, et ne peut pas être fusionnée avant d'être reprise.",
+                "The Security team's veto: the task goes back to do, with the reason, and can't be merged before it is taken up again."
+            )
+        };
         ui.horizontal(|ui| {
             if quiet_link(ui, &label, t)
-                .on_hover_text(crate::tr!(
-                    "Le droit de veto de l'équipe Sécurité : la tâche revient à faire, avec le motif, et ne peut pas être fusionnée avant d'être reprise.",
-                    "The Security team's veto: the task goes back to do, with the reason, and can't be merged before it is taken up again."
-                ))
+                .on_hover_text(says)
                 .clicked()
             {
                 toggle_flag(ui, key);

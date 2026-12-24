@@ -1,4 +1,4 @@
-//! Settings › Toi › Raccourcis clavier: the shortcuts of tabs, pages and blocks.
+//! Settings › Toi › Raccourcis clavier: the shortcuts of the window, pages and blocks.
 
 use super::*;
 
@@ -8,45 +8,24 @@ impl NotesApp {
             ui,
             crate::tr!("Raccourcis clavier", "Keyboard shortcuts"),
             crate::tr!(
-                "Les raccourcis des onglets, des pages et des blocs",
-                "The shortcuts of tabs, pages and blocks"
+                "Les raccourcis de la fenêtre, des pages et des blocs",
+                "The shortcuts of the window, pages and blocks"
             ),
             t,
         );
         for (title, list) in [
             (
-                crate::tr!("Fenêtre et onglets", "Window and tabs"),
+                crate::tr!("Fenêtre", "Window"),
                 vec![
                     (
                         "Cmd/Ctrl + ,",
                         crate::tr!("Ouvrir les paramètres", "Open the settings"),
                     ),
-                    ("Cmd/Ctrl + T", crate::tr!("Nouvel onglet", "New tab")),
-                    (
-                        "Cmd/Ctrl + W",
-                        crate::tr!("Fermer l'onglet", "Close the tab"),
-                    ),
-                    (
-                        crate::tr!("Cmd/Ctrl + Maj + T", "Cmd/Ctrl + Shift + T"),
-                        crate::tr!(
-                            "Rouvrir le dernier onglet fermé",
-                            "Reopen the last closed tab"
-                        ),
-                    ),
-                    ("Ctrl + Tab", crate::tr!("Onglet suivant", "Next tab")),
-                    (
-                        crate::tr!("Ctrl + Maj + Tab", "Ctrl + Shift + Tab"),
-                        crate::tr!("Onglet précédent", "Previous tab"),
-                    ),
-                    (
-                        "Cmd/Ctrl + 1…9",
-                        crate::tr!("Aller à un onglet", "Go to a tab"),
-                    ),
                     (
                         "Cmd/Ctrl + [",
-                        crate::tr!("Page précédente", "Previous page"),
+                        crate::tr!("Écran précédent", "Previous screen"),
                     ),
-                    ("Cmd/Ctrl + ]", crate::tr!("Page suivante", "Next page")),
+                    ("Cmd/Ctrl + ]", crate::tr!("Écran suivant", "Next screen")),
                     (
                         "Cmd/Ctrl + \\",
                         crate::tr!(

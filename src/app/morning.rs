@@ -267,8 +267,8 @@ fn day_string(days: i64) -> String {
 struct TeamDay {
     id: String,
     name: String,
-    /// Steps it finished or passed on to the next team: « title · project ».
-    passed: Vec<String>,
+    /// Steps it finished: « title · project ».
+    finished: Vec<String>,
     /// Steps it sent back: « title · project — reason ».
     sent_back: Vec<String>,
     /// The checks (build, tests) of the sessions that finished its steps, first line each.
@@ -277,27 +277,29 @@ struct TeamDay {
 
 impl TeamDay {
     fn moved(&self) -> usize {
-        self.passed.len() + self.sent_back.len()
+        self.finished.len() + self.sent_back.len()
     }
 }
 
-/// The team that moved step `s` on along `route`: the one that finished it, or the one just
-/// before the team it waits at (the last one when it waits for the merge). None: a step
-/// without a team of the route, at the route's first team, sent back, or merged.
-fn mover<'a>(s: &Step, route: &'a [String]) -> Option<&'a str> {
-    let k = place(s, route)?;
-    if s.status == StepStatus::Done {
-        route.get(k).map(String::as_str)
-    } else if k > 0 && s.status == StepStatus::Todo && s.sent_back.is_none() {
-        route.get(k - 1).map(String::as_str)
+/// The team whose work moved step `s` last: the one that finished it. None once it is merged,
+/// which is the manager's.
+fn mover(s: &Step) -> Option<&str> {
+    let merged = s.status == StepStatus::Done && s.finished_by.is_some();
+    finished_team(s).filter(|_| !merged)
+}
+
+/// The team that finished step `s` (None: still open, or finished by no team).
+fn finished_team(s: &Step) -> Option<&str> {
+    if s.awaiting_merge() || s.finished_by.is_some() {
+        s.finished_by.as_deref()
     } else {
-        None
+        s.team_id.as_deref().filter(|_| s.status == StepStatus::Done)
     }
 }
 
 /// What each of `teams` did on local day `day` in `projects`, with the sessions `runs` that
 /// ended that day: the teams that moved, at most `DIGEST_TEAMS` (the busiest), in the
-/// space's order. A step sent back counts for the Security team.
+/// space's order. A step sent back counts for the team that did it.
 fn team_days(
     teams: &[crate::model::Team],
     projects: &[ProjectIn],
@@ -319,17 +321,16 @@ fn team_days(
         }
     };
     for p in projects {
-        let route = crate::teams::route(p.pr, teams);
         for s in &p.pr.steps {
             if on_day(s.updated)
-                && let Some(id) = mover(s, &route)
+                && let Some(id) = mover(s)
             {
                 let line = format!("{} · {}", s.title, p.name);
-                push(&mut out, id, &|t| t.passed.push(line.clone()));
+                push(&mut out, id, &|t| t.finished.push(line.clone()));
             }
             if let Some(b) = s.sent_back.as_ref().filter(|b| on_day(b.at)) {
                 let line = format!("{} · {} — {}", s.title, p.name, b.reason.trim());
-                push(&mut out, crate::teams::VETO, &|t| {
+                push(&mut out, b.sender(), &|t| {
                     t.sent_back.push(line.clone())
                 });
             }
@@ -342,12 +343,11 @@ fn team_days(
         let Some(p) = projects.iter().find(|p| p.id == r.project) else {
             continue;
         };
-        let route = crate::teams::route(p.pr, teams);
         let mut ids: Vec<&str> = r
             .steps_done
             .iter()
             .filter_map(|title| p.pr.steps.iter().find(|s| s.title == *title))
-            .filter_map(|s| mover(s, &route))
+            .filter_map(mover)
             .collect();
         ids.dedup();
         for id in ids {
@@ -409,10 +409,10 @@ fn digest_prompt(day: &str, teams: &[TeamDay], report: &str) -> String {
         facts(
             &mut s,
             crate::tr!(
-                "Finies ou passées à l'équipe suivante :",
-                "Finished or passed on:"
+                "Finies :",
+                "Finished:"
             ),
-            &t.passed,
+            &t.finished,
         );
         facts(
             &mut s,
@@ -496,17 +496,25 @@ enum TaskState {
     Blocked,
     SentBack,
     Doing,
+    /// A sub-task whose turn has come: the teams before have finished.
+    Relay,
     Todo,
+    /// A sub-task whose turn hasn't come (`TaskCard::waits`).
+    Waiting,
 }
 
 impl TaskState {
-    fn of(s: &Step) -> TaskState {
+    fn of(pr: &Project, s: &Step) -> TaskState {
         if !s.blocked.trim().is_empty() {
             TaskState::Blocked
         } else if s.sent_back.is_some() {
             TaskState::SentBack
         } else if s.status == StepStatus::Doing {
             TaskState::Doing
+        } else if !pr.waiting_on(s).is_empty() {
+            TaskState::Waiting
+        } else if !pr.prerequisites(s).is_empty() {
+            TaskState::Relay
         } else {
             TaskState::Todo
         }
@@ -517,7 +525,9 @@ impl TaskState {
             TaskState::Blocked => crate::tr!("Bloquée", "Blocked"),
             TaskState::SentBack => crate::tr!("Renvoyée", "Sent back"),
             TaskState::Doing => crate::tr!("En cours", "In progress"),
+            TaskState::Relay => crate::tr!("Prend le relais", "Takes over"),
             TaskState::Todo => crate::tr!("À faire", "To do"),
+            TaskState::Waiting => crate::tr!("En attente", "Waiting"),
         }
     }
 
@@ -526,7 +536,8 @@ impl TaskState {
             TaskState::Blocked => palette::BLOCKED,
             TaskState::SentBack => palette::SENT_BACK,
             TaskState::Doing => palette::ACCENT,
-            TaskState::Todo => palette::TEXT_FAINT,
+            TaskState::Relay => palette::ACCENT_LIGHT,
+            TaskState::Todo | TaskState::Waiting => palette::TEXT_FAINT,
         }
     }
 }
@@ -539,8 +550,22 @@ struct TaskCard {
     title: String,
     project: String,
     state: TaskState,
+    /// The teams it waits for, « Design » (`teams::waits_for`).
+    waits: Option<String>,
     /// The AI chosen for it, if one is.
     ai: Option<crate::auto::Agent>,
+}
+
+impl TaskCard {
+    /// Its state in words: « Attend Design » for a sub-task whose turn hasn't come.
+    fn says(&self) -> String {
+        match &self.waits {
+            Some(teams) if self.state == TaskState::Waiting => {
+                crate::trf!("Attend {teams}", "Waits for {teams}")
+            }
+            _ => self.state.label().to_string(),
+        }
+    }
 }
 
 /// A team's column.
@@ -551,15 +576,15 @@ struct Column {
     members: Vec<(String, Option<Color32>)>,
     doing: usize,
     blocked: usize,
-    /// Steps it passed on: at a later team of their project's route, waiting for the merge,
-    /// or finished at or after it.
+    /// Steps it finished, merged or not.
     finished: usize,
-    /// Its open steps, blocked first, then sent back, in progress, to do.
+    /// Its open steps, blocked first, then sent back, in progress, taking over, to do and
+    /// waiting for another team.
     tasks: Vec<TaskCard>,
     skills: Vec<String>,
 }
 
-/// One project as the columns read it: its page, its name, its steps and route.
+/// One project as the columns read it: its page, its name and its steps.
 struct ProjectIn<'a> {
     id: &'a str,
     name: String,
@@ -580,16 +605,6 @@ fn projects_in<'a>(pages: &[&'a Page]) -> Vec<ProjectIn<'a>> {
         .collect()
 }
 
-/// Where step `s` stands on `route`: its team's place, the route's length when it waits for
-/// the merge, None when it has no team of the route.
-fn place(s: &Step, route: &[String]) -> Option<usize> {
-    match s.team_id.as_deref() {
-        Some(crate::teams::MERGE) => Some(route.len()),
-        Some(id) => route.iter().position(|t| t == id),
-        None => None,
-    }
-}
-
 /// The team `team`'s figures and open tasks over `projects`, with the space's `teams`.
 fn column_figures(
     team: &crate::model::Team,
@@ -599,12 +614,9 @@ fn column_figures(
     let (mut doing, mut blocked, mut finished) = (0, 0, 0);
     let mut tasks = Vec::new();
     for p in projects {
-        let route = crate::teams::route(p.pr, teams);
-        let at = route.iter().position(|t| *t == team.id);
         for s in &p.pr.steps {
-            let open = s.status != StepStatus::Done;
-            if open && s.team_id.as_deref() == Some(team.id.as_str()) {
-                let state = TaskState::of(s);
+            if s.status != StepStatus::Done && s.team_id.as_deref() == Some(team.id.as_str()) {
+                let state = TaskState::of(p.pr, s);
                 match state {
                     TaskState::Blocked => blocked += 1,
                     TaskState::Doing => doing += 1,
@@ -616,11 +628,12 @@ fn column_figures(
                     title: s.title.clone(),
                     project: p.name.clone(),
                     state,
+                    waits: crate::teams::waits_for(p.pr, s, teams),
                     ai: s.agent,
                 });
             }
-            if let (Some(k), Some(pos)) = (at, place(s, &route))
-                && (pos > k || (!open && pos == k))
+            if finished_team(s) == Some(team.id.as_str())
+                || crate::teams::went_through(p.pr, s, teams, &team.id)
             {
                 finished += 1;
             }
@@ -1107,17 +1120,28 @@ fn counter(ui: &mut egui::Ui, n: usize, label: &str, color: Color32) {
 /// A task's card in a column; clicked: its details.
 fn task_card(ui: &mut egui::Ui, t: &TaskCard) -> egui::Response {
     let name = format!("{} · {}", t.title, t.project);
+    let state = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let says = t.says();
+        kit::status_dot(ui, t.state.color(), &says);
+        let words = RichText::new(says)
+            .font(typo::medium(11.5))
+            .color(t.state.color());
+        ui.add(egui::Label::new(words).truncate());
+    };
     kit::card_button(ui, &name, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         cut(ui, &t.title, typo::medium(13.0), palette::TEXT, 2);
+        // The teams waited for can be long: on a line of their own, cut at the card's edge.
+        let alone = t.state == TaskState::Waiting;
+        if alone {
+            ui.horizontal(state);
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            kit::status_dot(ui, t.state.color(), t.state.label());
-            ui.label(
-                RichText::new(t.state.label())
-                    .font(typo::medium(11.5))
-                    .color(t.state.color()),
-            );
+            if !alone {
+                state(ui);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(a) = t.ai {
                     kit::member_chip(
@@ -1665,6 +1689,7 @@ mod tests {
             by: "Claude".into(),
             at: now - day,
             to: "dev".into(),
+            ..Default::default()
         });
         pr.steps = vec![done, today, back];
         let runs = vec![
@@ -1694,7 +1719,7 @@ mod tests {
     }
 
     #[test]
-    fn a_column_counts_its_steps_and_what_it_passed_on() {
+    fn a_column_counts_its_steps_and_what_it_finished() {
         let teams = crate::teams::defaults();
         let mut pr = Project::default();
         let mut blocked = step("b", StepStatus::Doing, Some("dev"));
@@ -1703,9 +1728,9 @@ mod tests {
             step("d1", StepStatus::Doing, Some("dev")),
             blocked,
             step("t1", StepStatus::Todo, Some("dev")),
-            // Passed on by Design and Développement.
+            // Another team's: Développement has nothing to do with it.
             step("t2", StepStatus::Todo, Some("tests")),
-            // Through every team.
+            // Through every team, when steps still went from one to the next.
             step("m", StepStatus::Todo, Some(crate::teams::MERGE)),
             step("x", StepStatus::Done, Some(crate::teams::MERGE)),
             // Finished at Développement.
@@ -1733,7 +1758,7 @@ mod tests {
         let cols = columns(&teams, &projects, &people, None);
         assert_eq!(cols.len(), 4);
         let dev = cols.iter().find(|c| c.team.id == "dev").unwrap();
-        assert_eq!((dev.doing, dev.blocked, dev.finished), (1, 1, 4));
+        assert_eq!((dev.doing, dev.blocked, dev.finished), (1, 1, 3));
         let order: Vec<&str> = dev.tasks.iter().map(|t| t.step_id.as_str()).collect();
         assert_eq!(order, ["b", "d1", "t1"]);
         assert_eq!(dev.members[0], ("Camille".to_string(), None));
@@ -1750,6 +1775,55 @@ mod tests {
         let only = columns(&teams, &projects, &people, Some("tests"));
         assert_eq!(only.len(), 1);
         assert_eq!(only[0].team.id, "tests");
+    }
+
+    /// Sub-tasks: each team's card says whether its turn has come, and only the team that
+    /// finished one counts it.
+    #[test]
+    fn a_column_says_when_a_team_takes_over() {
+        let teams = crate::teams::defaults();
+        let mut pr = Project::default();
+        let g = pr.add_group("Demande", None);
+        let ids: Vec<String> = ["design", "dev", "tests"]
+            .iter()
+            .map(|t| {
+                let id = pr.add_step(t, "moi");
+                pr.set_step_team(&id, Some(t));
+                id
+            })
+            .collect();
+        for i in 0..3 {
+            assert!(pr.set_step_group(&ids[i], Some(&g), &ids[i.saturating_sub(1)..i]));
+        }
+        let seen = |pr: &Project| -> Vec<(usize, Vec<String>)> {
+            let projects = vec![ProjectIn { id: "p1", name: "Atelier".into(), pr }];
+            columns(&teams, &projects, &[], None)
+                .iter()
+                .map(|c| (c.finished, c.tasks.iter().map(TaskCard::says).collect()))
+                .collect()
+        };
+        let says = |t: &str| vec![t.to_string()];
+        assert_eq!(
+            seen(&pr),
+            [
+                (0, says("À faire")),
+                (0, says("Attend Design")),
+                (0, says("Attend Développement")),
+                (0, vec![]),
+            ]
+        );
+        crate::teams::finish(&mut pr, &ids[0]);
+        let now = seen(&pr);
+        assert_eq!(now[0], (1, vec![]));
+        assert_eq!(now[1], (0, says("Prend le relais")));
+        assert_eq!(now[2], (0, says("Attend Développement")));
+        // The last one waits for the merge, and stays its team's work.
+        crate::teams::finish(&mut pr, &ids[1]);
+        crate::teams::finish(&mut pr, &ids[2]);
+        assert!(pr.steps[2].awaiting_merge());
+        assert_eq!(mover(&pr.steps[2]), Some("tests"));
+        let counts: Vec<usize> = seen(&pr).iter().map(|c| c.0).collect();
+        assert_eq!(counts, [1, 1, 1, 0]);
     }
 
     #[test]
@@ -1845,6 +1919,21 @@ mod tests {
         assert_eq!(h.state().2, Some(Asked::NewGoal));
     }
 
+    /// Waiting for several teams, a card stays as wide as the others of its column.
+    #[test]
+    fn a_card_that_waits_for_many_teams_keeps_its_columns_width() {
+        let mut m = morning();
+        let dev = m.columns.iter_mut().find(|c| c.team.id == "dev").unwrap();
+        let mut waits = dev.tasks[0].clone();
+        waits.title = "Vérifier".into();
+        waits.state = TaskState::Waiting;
+        waits.waits = Some("Design, Développement, Tests, Sécurité, Marketing".into());
+        dev.tasks.push(waits);
+        let h = harness(m, 956.0);
+        let width = |label: &str| h.get_by_label(label).rect().width();
+        assert_eq!(width("Vérifier · Atelier"), width("Brancher l'export · Atelier"));
+    }
+
     #[test]
     fn a_narrow_screen_and_a_space_without_teams_still_read() {
         let mut m = morning();
@@ -1874,21 +1963,24 @@ mod tests {
             by: "Claude".into(),
             at: now - day,
             to: "dev".into(),
+            ..Default::default()
         });
+        let mut waits = step("d", StepStatus::Todo, Some(crate::teams::MERGE));
+        waits.finished_by = Some("dev".into());
+        let mut merged = waits.clone();
+        merged.status = StepStatus::Done;
         let mut pr = Project::default();
         pr.steps = vec![
             // Finished by Développement.
             at(step("a", StepStatus::Done, Some("dev")), now - day),
-            // Passed on by Développement to Tests.
+            // To do: finished by nobody.
             at(step("b", StepStatus::Todo, Some("tests")), now - day),
-            // Passed on by Design.
-            at(step("c", StepStatus::Todo, Some("dev")), now - day),
-            // Passed on by Sécurité, the last team, to the merge.
-            at(
-                step("d", StepStatus::Todo, Some(crate::teams::MERGE)),
-                now - day,
-            ),
-            // Sent back by Sécurité: not passed on by anyone.
+            // Finished by Design.
+            at(step("c", StepStatus::Done, Some("design")), now - day),
+            // Finished by Développement again, it waits for the merge; then one merged.
+            at(waits, now - day),
+            at(merged, now - day),
+            // Sent back by Sécurité: finished by nobody.
             at(back, now - day),
             // Not yesterday, or not moved.
             at(step("old", StepStatus::Done, Some("dev")), now - 3 * day),
@@ -1911,16 +2003,18 @@ mod tests {
         let days = team_days(&teams, &projects, &runs, yesterday);
         let ids: Vec<&str> = days.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["design", "dev", "security"]);
-        assert_eq!(days[0].passed, ["c · Atelier"]);
-        assert_eq!(days[1].passed, ["a · Atelier", "b · Atelier"]);
+        assert_eq!(days[0].finished, ["c · Atelier"]);
+        assert_eq!(days[1].finished, ["a · Atelier", "d · Atelier"]);
         assert_eq!(days[1].checks, ["✓ cargo test", "✗ cargo build"]);
-        assert_eq!(days[2].passed, ["d · Atelier"]);
+        assert!(days[2].finished.is_empty());
         assert_eq!(days[2].sent_back, ["e · Atelier — faille XSS"]);
         // Nothing the day after.
         assert!(team_days(&teams, &projects, &runs, yesterday + 2).is_empty());
         // A fourth team moving: the three busiest are kept, in the space's order.
-        pr.steps
-            .push(at(step("g", StepStatus::Todo, Some("security")), now - day));
+        for team in ["tests", "security"] {
+            pr.steps
+                .push(at(step("g", StepStatus::Done, Some(team)), now - day));
+        }
         let projects = vec![ProjectIn {
             id: "p1",
             name: "Atelier".into(),
@@ -1934,7 +2028,7 @@ mod tests {
         let p = digest_prompt("2026-12-20", &days, "# Bilan de la journée · 2026-12-20");
         assert!(p.contains("une seule phrase par équipe ci-dessous (3 au plus)"));
         assert!(p.contains(
-            "### Développement\n- Finies ou passées à l'équipe suivante :\n  - a · Atelier\n"
+            "### Développement\n- Finies :\n  - a · Atelier\n"
         ));
         assert!(p.contains("  - e · Atelier — faille XSS\n"));
         assert!(p.contains("- Vérifications :\n  - ✓ cargo test\n"));

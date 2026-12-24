@@ -803,19 +803,15 @@ impl NotesApp {
         }
     }
 
-    /// The page « Wiki » opens until it has its own screen: the page shown if it is outside
-    /// the projects, else the first such page at the top.
+    /// The page « Wiki » opens: the last page shown if it is one of the Wiki's, else the first
+    /// one at the top, else the first one of a project.
     fn wiki_page(&self) -> Option<String> {
-        let outside = |id: &str| {
-            self.ws.page(id).is_some_and(|p| !p.trashed) && self.ws.project_of(id).is_none()
-        };
-        if let Some(id) = self.current.as_deref().filter(|id| outside(id)) {
-            return Some(id.to_string());
-        }
-        self.ws
-            .children(None)
-            .iter()
-            .find(|p| p.project.is_none())
+        let listed = |p: &&crate::model::Page| !p.trashed && super::wiki::in_wiki(&self.ws, &p.id);
+        let shown = self.current.as_deref().and_then(|id| self.ws.page(id));
+        shown
+            .filter(listed)
+            .or_else(|| self.ws.children(None).into_iter().find(listed))
+            .or_else(|| self.ws.pages.iter().find(listed))
             .map(|p| p.id.clone())
     }
 
@@ -948,7 +944,7 @@ impl NotesApp {
             .resizable(false)
             .frame(egui::Frame::new().fill(palette::SIDE))
             .show(ui, |ui| {
-                // Its top moves the window, like the tab strip beside it.
+                // Its top moves the window, like the strip beside it.
                 let top = ui.max_rect().min;
                 let drag = egui::Rect::from_min_size(
                     top,

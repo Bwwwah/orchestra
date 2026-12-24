@@ -157,7 +157,7 @@ pub(super) fn card(ui: &mut egui::Ui, c: &Card) -> Option<Asked> {
         );
         ui.add_space(4.0);
         if let Some(said) = &c.done
-            && done(ui, said)
+            && kit::done_message(ui, said)
         {
             asked = Some(Asked::Undo);
         }
@@ -192,29 +192,6 @@ pub(super) fn card(ui: &mut egui::Ui, c: &Card) -> Option<Asked> {
         }
     });
     asked
-}
-
-/// The green message, with « Annuler »; whether it was clicked.
-pub(super) fn done(ui: &mut egui::Ui, said: &str) -> bool {
-    let frame = egui::Frame::new()
-        .fill(palette::DONE_FILL)
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::symmetric(12, 8));
-    let row = |ui: &mut egui::Ui| {
-        ui.set_width(ui.available_width());
-        let undo = kit::button(ui, crate::tr!("Annuler", "Undo"), false).clicked();
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            text(ui, said, 13.0, palette::DONE);
-        });
-        undo
-    };
-    let layout = egui::Layout::right_to_left(egui::Align::Center);
-    frame
-        .show(ui, |ui| {
-            let size = egui::vec2(ui.available_width(), kit::BUTTON_H);
-            ui.allocate_ui_with_layout(size, layout, row).inner
-        })
-        .inner
 }
 
 /// A skill proposed: its box, its `name` (`hover` over it, if any), and `why` drawn under it;

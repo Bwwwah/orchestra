@@ -251,15 +251,15 @@ impl NotesApp {
             .resizable(false)
             .frame(egui::Frame::new().fill(palette::BG))
             .show(ui, |ui| {
-                // The window buttons' row, which moves the window like the tab strip.
+                // The window buttons' row, which moves the window like the strip over the screen.
                 let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
                 let top = if cfg!(target_os = "macos") && !full {
                     let row = egui::Rect::from_min_size(
                         ui.max_rect().min,
-                        egui::vec2(RAIL_WIDTH, original::TAB_BAR_HEIGHT),
+                        egui::vec2(RAIL_WIDTH, original::TOP_STRIP_HEIGHT),
                     );
                     chrome::window_drag_area(ui, row, ui.scope_id().with("rail-drag"));
-                    original::TAB_BAR_HEIGHT
+                    original::TOP_STRIP_HEIGHT
                 } else {
                     8.0
                 };

@@ -1,5 +1,6 @@
 //! Where a debate comes from: an idea (a row of a base named « Idées de fonctionnalités »), a
-//! question of the inbox, or a text typed in the discussion. An idea or a question has one
+//! question of the inbox, a text typed in the discussion, or a new task the AI took for a
+//! feature (`app/ai_sort.rs`). An idea or a question has one
 //! debate going at a time: starting it again gives the one there is.
 //!
 //! The idea's « Statut » follows its debates (`follow_idea`): « En débat », then « Acceptée »
@@ -192,7 +193,42 @@ fn add(ws: &mut Workspace, d: Debate) -> String {
     id
 }
 
-/// The debate on what was typed in the discussion; its id. `project` may be empty.
+/// Debate `new` was started again from `old`: the tasks debated in `old` go on in `new`, open
+/// again if they were closed with it.
+pub fn follow_tasks(ws: &mut Workspace, old: &str, new: &str) {
+    for pr in ws.pages.iter_mut().filter_map(|p| p.project.as_mut()) {
+        let mine = pr.debated().chain(pr.dropped());
+        let mine = mine.filter(|g| g.debate.as_deref() == Some(old));
+        for id in mine.map(|g| g.id.clone()).collect::<Vec<_>>() {
+            pr.set_group_debate(&id, new);
+        }
+    }
+}
+
+/// Debate `id` was given up: the tasks it was about are closed, without sub-tasks. True when
+/// there was one.
+pub fn close_tasks(ws: &mut Workspace, id: &str) -> bool {
+    let mut closed = false;
+    for page in ws.pages.iter_mut().filter(|p| !p.trashed) {
+        let Some(pr) = page.project.as_mut().filter(|pr| !pr.read_only) else {
+            continue;
+        };
+        let mine = pr.debated().filter(|g| g.debate.as_deref() == Some(id));
+        let mine: Vec<String> = mine.map(|g| g.id.clone()).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        for g in &mine {
+            pr.set_group_closed(g, true);
+        }
+        page.touch();
+        closed = true;
+    }
+    closed
+}
+
+/// The debate on what was typed in the discussion, or asked for as a new task; its id.
+/// `project` may be empty.
 pub fn from_text(ws: &mut Workspace, text: &str, project: &str) -> Result<String, String> {
     let d = on(text, project)?;
     Ok(add(ws, d))
@@ -431,6 +467,48 @@ mod tests {
         assert_eq!(from_question(&mut ws, "q1").unwrap(), id);
         assert_eq!(of_question(&ws, "q1"), Some(id));
         assert!(from_question(&mut ws, "absent").is_err());
+    }
+
+    #[test]
+    fn a_task_follows_its_debate_started_again() {
+        let (mut ws, _, site) = space();
+        let pr = ws.page_mut(&site).unwrap().project.as_mut().unwrap();
+        let debated = pr.add_group("Export", Some("a"));
+        pr.set_group_plan(&debated, Some(Default::default()));
+        // Its sub-tasks are already there: its debate stays the one they come from.
+        pr.add_group("Import", Some("a"));
+        follow_tasks(&mut ws, "autre", "b");
+        follow_tasks(&mut ws, "a", "b");
+        let pr = ws.page(&site).unwrap().project.as_ref().unwrap();
+        let debates: Vec<_> = pr.groups.iter().map(|g| g.debate.as_deref()).collect();
+        assert_eq!(debates, [Some("b"), Some("a")]);
+    }
+
+    #[test]
+    fn a_task_closes_with_its_debate_and_opens_again_with_the_next() {
+        let (mut ws, _, site) = space();
+        let pr = ws.page_mut(&site).unwrap().project.as_mut().unwrap();
+        let g = pr.add_group("Export", Some("a"));
+        pr.set_group_plan(&g, Some(Default::default()));
+        // Already with its teams: they go on.
+        let started = pr.add_group("Import", Some("a"));
+        let step = pr.add_step("Import : lire", "moi");
+        pr.set_step_group(&step, Some(&started), &[]);
+        let count = |ws: &Workspace| {
+            let pr = ws.page(&site).unwrap().project.as_ref().unwrap();
+            (pr.debated().count(), pr.dropped().count(), pr.steps.len())
+        };
+        assert!(!close_tasks(&mut ws, "autre"));
+        assert!(close_tasks(&mut ws, "a"));
+        assert_eq!(count(&ws), (0, 1, 1));
+        assert!(!close_tasks(&mut ws, "a"), "once");
+        follow_tasks(&mut ws, "a", "b");
+        assert_eq!(count(&ws), (1, 0, 1));
+        // A project that is only read stays as it is.
+        let pr = ws.page_mut(&site).unwrap().project.as_mut().unwrap();
+        pr.read_only = true;
+        assert!(!close_tasks(&mut ws, "b"));
+        assert_eq!(count(&ws), (1, 0, 1));
     }
 
     #[test]

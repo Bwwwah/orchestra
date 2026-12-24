@@ -8,6 +8,7 @@
 //! They are asked in the background and only read (`team_talk::ask_reading`). A round cut short
 //! (a failure, the app closed) goes on from where it was.
 
+use super::debate_tasks::{Linked, task_of};
 use super::parts::kit;
 use super::style::{palette, typo};
 use super::team_talk::{
@@ -223,8 +224,8 @@ fn receive(ws: &mut Workspace, state: &mut Debates) -> (bool, Vec<String>) {
     (changed, go_on)
 }
 
-/// Accepts the debate, or gives its proposal up; notes it as a decision of its project, and
-/// brings the idea it comes from up to date. Err: why not.
+/// Accepts the debate, or gives its proposal up; notes it as a decision of its project, brings
+/// the idea it comes from up to date, and closes the task it gives up. Err: why not.
 fn settle(ws: &mut Workspace, id: &str, accept: bool, author: &str) -> Result<(), String> {
     let d = ws
         .debates
@@ -268,6 +269,9 @@ fn settle(ws: &mut Workspace, id: &str, accept: bool, author: &str) -> Result<()
     *d = settled;
     if let Some(idea) = idea {
         start::follow_idea(ws, &idea);
+    }
+    if !accept {
+        start::close_tasks(ws, id);
     }
     Ok(())
 }
@@ -368,8 +372,8 @@ fn list(ui: &mut egui::Ui, ws: &Workspace) -> Option<Act> {
     caption(
         ui,
         crate::tr!(
-            "Un débat se lance depuis une idée, une question de la boîte de réception, ou avec « /débat » dans la discussion.",
-            "A debate starts from an idea, a question of the inbox, or with “/debate” in the discussion."
+            "Un débat se lance depuis une idée, une question de la boîte de réception, une nouvelle tâche, ou avec « /débat » dans la discussion.",
+            "A debate starts from an idea, a question of the inbox, a new task, or with “/debate” in the discussion."
         ),
     );
     if small_button(ui, crate::tr!("Idées de fonctionnalités", "Feature ideas")) {
@@ -1027,9 +1031,29 @@ impl NotesApp {
         });
     }
 
-    /// « Créer les tâches »: an AI splits the recommendation; its proposals wait in the
-    /// project's steps, where the person chooses.
+    /// « Créer les tâches »: the task the debate is about gets its sub-tasks, once; without one,
+    /// an AI splits the recommendation. Its proposals wait in the project's steps, where the
+    /// person chooses.
     fn debate_tasks(&mut self, ctx: &egui::Context, d: &Debate, actions: &mut Vec<Action>) {
+        if let Some(task) = task_of(&self.ws, &d.id) {
+            let page = match task {
+                Linked::Waiting(page, group) => {
+                    self.prepare_debated(ctx, &page, &group);
+                    page
+                }
+                Linked::Started(page) => {
+                    self.ack(crate::tr!(
+                        "Les sous-tâches de ce débat sont déjà dans le projet.",
+                        "The sub-tasks of this debate are already in the project."
+                    ));
+                    page
+                }
+            };
+            projects::show_steps(ctx, &page);
+            projects::show_new_task(ctx, &page);
+            actions.push(Action::Open(page));
+            return;
+        }
         let (Some(p), Some(s)) = (project_of(d, &self.ws), &d.synthesis) else {
             return;
         };
@@ -1061,7 +1085,11 @@ impl NotesApp {
         let data = Data {
             ws: &self.ws,
             ais: self.debate_ais(),
-            tasking: shown.as_ref().is_some_and(|d| self.ai.tasking(&d.project)),
+            tasking: shown.as_ref().is_some_and(|d| match task_of(&self.ws, &d.id) {
+                Some(Linked::Waiting(page, group)) => self.ai.sorting_group(&page, &group),
+                Some(Linked::Started(_)) => false,
+                None => self.ai.tasking(&d.project),
+            }),
         };
         let act = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1094,7 +1122,13 @@ impl NotesApp {
             Act::Accept => {
                 let author = self.my_name();
                 settle(&mut self.ws, &d.id, true, &author).map(|()| {
-                    if draft_answer(ctx, &self.ws, d) {
+                    if let Some(Linked::Waiting(page, group)) = task_of(&self.ws, &d.id) {
+                        self.prepare_debated(ctx, &page, &group);
+                        self.ack(crate::tr!(
+                            "Décision notée. Les sous-tâches à valider arrivent dans la boîte de réception.",
+                            "Decision noted. The sub-tasks to accept are coming to the inbox."
+                        ));
+                    } else if draft_answer(ctx, &self.ws, d) {
                         self.ack(crate::tr!(
                             "Proposition acceptée. La réponse à la question est prête dans la boîte de réception : relis-la et envoie-la.",
                             "Proposal accepted. The answer to the question is ready in the inbox: read it over and send it."
@@ -1111,6 +1145,10 @@ impl NotesApp {
             Act::Again(first, second) => {
                 let again = d.again(&first, &second);
                 self.debates.show(Some(again.id.clone()));
+                if let Some(Linked::Waiting(page, group)) = task_of(&self.ws, &d.id) {
+                    self.forget_debated(&page, &group);
+                }
+                start::follow_tasks(&mut self.ws, &d.id, &again.id);
                 self.ws.debates.push(again);
                 if let Some(idea) = &d.idea {
                     start::follow_idea(&mut self.ws, idea);
@@ -1125,7 +1163,15 @@ impl NotesApp {
             Act::Drop => {
                 self.debates.dropping = false;
                 let author = self.my_name();
-                settle(&mut self.ws, &d.id, false, &author)
+                let task = matches!(task_of(&self.ws, &d.id), Some(Linked::Waiting(..)));
+                settle(&mut self.ws, &d.id, false, &author).map(|()| {
+                    if task {
+                        self.ack(crate::tr!(
+                            "Proposition abandonnée. Sa tâche est fermée, tu peux la rouvrir dans le projet.",
+                            "Proposal given up. Its task is closed, you can open it again in the project."
+                        ));
+                    }
+                })
             }
         };
         match done {

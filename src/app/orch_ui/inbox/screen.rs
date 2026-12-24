@@ -130,7 +130,9 @@ pub(in crate::app) fn kind_look(kind: &str) -> (Color32, &'static str) {
         crate::mentions::KIND => (palette::BLOCKED, "Mention"),
         crate::assignments::KIND => (palette::TEAM_DEV, crate::tr!("Tâche", "Task")),
         crate::teams::SENT_BACK_KIND => (palette::SENT_BACK, crate::tr!("Renvoi", "Sent back")),
+        crate::teams::RELAY_KIND => (palette::ACCENT_LIGHT, crate::tr!("Relais", "Relay")),
         crate::skills::monthly::KIND => (palette::BLOCKED, "Skills"),
+        crate::debate::TASK_KIND => (palette::ACCENT_LIGHT, crate::tr!("Débat", "Debate")),
         _ => (palette::TEXT_FAINT, crate::tr!("Info", "Info")),
     }
 }
@@ -725,6 +727,10 @@ impl NotesApp {
                 m.read = true;
                 if m.kind == crate::assignments::KIND {
                     super::super::projects::show_steps(&ctx, &m.project);
+                } else if m.kind == crate::debate::TASK_KIND {
+                    // Where the sub-tasks are proposed.
+                    super::super::projects::show_steps(&ctx, &m.project);
+                    super::super::projects::show_new_task(&ctx, &m.project);
                 }
                 if let Some(p) = m.page.clone().filter(|p| !p.is_empty()) {
                     actions.push(Action::Open(p));

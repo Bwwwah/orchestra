@@ -1637,6 +1637,7 @@ impl NotesApp {
             return;
         }
         let holder = holder_of(agent_of(rec), &crate::store::computer_id());
+        let relays = self.ws.page(&rec.project).map(crate::teams::relays_in);
         if let Some(pr) = self
             .ws
             .page_mut(&rec.project)
@@ -1644,6 +1645,8 @@ impl NotesApp {
             && pr.end_step(&rec.step, &holder, issue)
         {
             self.dirty_since.get_or_insert_with(Instant::now);
+            self.ws
+                .notify_relays(&rec.project, &relays.unwrap_or_default(), &self.inbox_removed);
         }
     }
 
@@ -2357,8 +2360,8 @@ pub(super) fn hold_for_check(
     }
 }
 
-/// The checks are over: the steps still held are marked done. One the person or an AI
-/// moved in the meantime is left alone.
+/// The checks are over: the steps still held are marked done (the last sub-task of a group
+/// waits for the merge). One the person or an AI moved in the meantime is left alone.
 pub(super) fn release_checked(
     pr: &mut crate::project::Project,
     steps: &[(String, String)],
@@ -2366,7 +2369,7 @@ pub(super) fn release_checked(
 ) {
     for (id, _) in steps {
         if held_by_session(pr, id, holder) {
-            pr.set_step_status(id, crate::project::StepStatus::Done);
+            pr.finish_step(id);
         }
     }
 }
@@ -2605,6 +2608,7 @@ fn end_check(
             .note(check.steps.iter().map(|(id, _)| id.as_str()), o);
     }
     let (mut kept, mut tries) = (vec![], 0);
+    let relays = ws.page(&r.project).map(crate::teams::relays_in);
     if let Some(page) = ws.page_mut(&r.project)
         && let Some(pr) = page.project.as_mut()
     {
@@ -2618,6 +2622,7 @@ fn end_check(
         );
         page.touch();
     }
+    ws.notify_relays(&r.project, &relays.unwrap_or_default(), &Default::default());
     let result = match &outcome {
         Some(o) => o.line(),
         None => crate::tr!(

@@ -362,13 +362,13 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "update_step",
-            "Change a step's status (todo, doing, done), title, description, priority, due day or responsible person. Steps are named by step_id (from get_project_state) or by their title. A new title is written « Theme: action », one action, like in add_steps. A team's step set done goes on to the next team of the project's route (to do), and after the last one waits for the merge on main, which only the manager does.",
+            "Change a step's status (todo, doing, done), title, description, priority, due day or responsible person. Steps are named by step_id (from get_project_state) or by their title. A new title is written « Theme: action », one action, like in add_steps. A step set done is finished, whatever its team: it doesn't go on to another team. The last sub-task of a group, and a step done again after the Security team sent it back, wait for the merge on main instead, which only the manager does.",
             json!({"project": project, "step":{"type":"string","description":"step_id or title"},"status":{"type":"string","enum":["todo","doing","done"]},"title":{"type":"string"},
                 "description":{"type":"string","description":"The step's details (empty: none)"},
                 "priority":{"type":"string","enum":["high","normal","low"]},
                 "due":{"type":"string","description":"YYYY-MM-DD (empty: no date)"},
                 "assignee": assignee("The person responsible for the step (empty: nobody)"),
-                "send_back":{"type":"string","description":"The Security team's veto, with why: a step at the Security team's stage or waiting for the merge goes back to the Development team (to do, shown « Renvoyée »), and can't be merged until that team finishes it again. Only for an AI of the Security team, in a session Orchestra started for it. Not with `status`."}}),
+                "send_back":{"type":"string","description":"Refuse the work, with why (required). A step at the Security team's stage or waiting for the merge goes back to the Development team (to do, shown « Renvoyée »), and can't be merged until that team finishes it again. For a sub-task of a group, name your own sub-task (Tests or Security, once its turn has come): the group's Development sub-task is to do again with your reason (without one, the sub-task before yours), then yours and those that follow, in order; don't set yours done. After three returns in a row by AIs on the same group, the person is asked instead. Only for an AI of the Security team, or of the Tests team at a Tests sub-task, in a session Orchestra started for it. Not with `status`."}}),
             &["project", "step"],
         ),
         tool(
@@ -1334,7 +1334,16 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         runs.find(|r| r.project == id && r.tool == a.label())
             .map(|r| r.account.clone())
     });
+    let relays = ws.page(&id).map(crate::teams::relays_in).unwrap_or_default();
+    // The questions the person answered, by id: `teams::returns_question`'s among them.
+    let answered: Vec<String> = ws
+        .inbox
+        .iter()
+        .filter(|m| m.kind == "question" && m.project == id && !m.answer.trim().is_empty())
+        .map(|m| m.id.clone())
+        .collect();
     let p = ws.page_mut(&id).unwrap();
+    let project_title = p.display_title();
     let pr = p.project.as_mut().unwrap();
     let sid = find_step(pr, need(args, "step")?)?;
     // Checked before anything changes; applied once the rest went through.
@@ -1350,14 +1359,60 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             ));
         }
         // Who vetoes is the AI Orchestra started this session for, not what the caller
-        // says of itself (`source`): it must be one of the Security team's AIs.
+        // says of itself (`source`): it must be one of the AIs of the team that refuses.
         let holder = session_holder();
-        crate::teams::may_veto(&teams, &holder)?;
-        sent_back = Some(crate::teams::send_back(pr, &sid, &teams, why, &holder)?);
+        if let Some(x) = pr.steps.iter().find(|x| x.id == sid) {
+            crate::teams::may_send_back(pr, x, &teams, &holder)?;
+        }
+        let reason = crate::teams::check_send_back(pr, &sid, why)?;
+        // Too many times in a row: the person decides, and their answer lets the AIs go on.
+        if crate::teams::asks_person_first(pr, &sid)
+            && let Some(q) = crate::teams::returns_question(
+                &id,
+                &project_title,
+                pr,
+                &sid,
+                &reason,
+                &holder,
+            )
+        {
+            if answered.contains(&q.id) {
+                pr.note_ai_return(&sid, None);
+            } else {
+                let waits = crate::trf!(
+                    "déjà renvoyée {} fois de suite par des IA, la personne doit trancher ; motif : {reason}",
+                    "already sent back {} times in a row by AIs, the person has to decide; reason: {reason}",
+                    crate::teams::MAX_AI_RETURNS
+                );
+                let me = crate::store::holder_id();
+                pr.end_step(&sid, &me, &project::StepIssue::Blocked(waits));
+                p.touch();
+                if ws.inbox.iter().all(|m| m.id != q.id) {
+                    ws.push_inbox(q);
+                }
+                save(ws)?;
+                return Ok(format!(
+                    "step {sid} NOT sent back: AIs already did it {} times in a row on this group, so the person is asked instead. Leave this step (it is marked blocked) and go on with something else; their answer will show up in get_project_state",
+                    crate::teams::MAX_AI_RETURNS
+                ));
+            }
+        }
+        sent_back = Some(crate::teams::send_back_by_ai(pr, &sid, &teams, why, &holder)?);
     }
     if let Some(st) = s(args, "status") {
         let st = project::StepStatus::from_name(st)
             .ok_or_else(|| format!("unknown step status {st}"))?;
+        // A sub-task whose turn hasn't come is neither taken nor finished by an AI.
+        if st != project::StepStatus::Todo
+            && let Some(x) = pr.steps.iter().find(|x| x.id == sid)
+            && let Some(before) = crate::teams::waits_for(pr, x, &teams)
+        {
+            return Err(ToolError::Failed(crate::trf!(
+                "l'étape « {} » attend {before} : ne la fais pas, prends une autre étape ouverte",
+                "the step « {} » waits for {before}: don't do it, take another open step",
+                x.title
+            )));
+        }
         if st == project::StepStatus::Doing {
             // Reserved for this computer's AI; refused if another computer's AI has it.
             let me = crate::store::holder_id();
@@ -1384,8 +1439,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                     x.title
                 )));
             }
-            // A team's step goes on to the next team of the project's route.
-            handoff = crate::teams::finish(pr, &sid, &teams);
+            handoff = crate::teams::finish(pr, &sid);
         } else {
             pr.set_step_status(&sid, st);
         }
@@ -1429,29 +1483,34 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     }
     p.touch();
     // The veto is told to the manager, in the inbox.
-    let told = sent_back.as_ref().and_then(|_| {
-        let st = p.project.as_ref()?.steps.iter().find(|x| x.id == sid)?;
-        crate::teams::sent_back_msg(&id, &p.display_title(), st, &teams)
+    let again = sent_back.as_ref().and_then(|b| {
+        let steps = &p.project.as_ref()?.steps;
+        steps.iter().find(|x| x.id == b.step).cloned()
     });
-    let card = p.project.as_ref().and_then(|pr| {
-        let st = pr.steps.iter().find(|x| x.id == sid)?;
-        Some((st.title.clone(), st.sent_back.as_ref()?.reason.clone()))
-    });
+    let told = again
+        .as_ref()
+        .and_then(|st| crate::teams::sent_back_msg(&id, &project_title, st, &teams));
     if let Some(m) = told {
         ws.push_inbox(m);
     }
+    // So is the team that takes over, once the sub-tasks before its own are finished.
+    ws.notify_relays(&id, &relays, &Default::default());
     // And to the team it went back to, in its channel of the team discussion.
-    if let (Some(team), Some((title, reason))) = (&sent_back, card) {
+    // A team this space has: a sub-task of none has no channel.
+    if let Some(b) = &sent_back
+        && teams.iter().any(|t| t.id == b.team)
+        && let Some((st, why)) = again.as_ref().and_then(|x| Some((x, x.sent_back.as_ref()?)))
+    {
         let msg = crate::discussion::TeamMsg {
-            text: crate::trf!("Étape renvoyée : {reason}", "Step sent back: {reason}"),
+            text: crate::trf!("Étape renvoyée : {}", "Step sent back: {}", why.reason),
             card: Some(crate::discussion::MsgCard {
                 kind: crate::discussion::CARD_STEP.into(),
                 project: id.clone(),
-                id: sid.clone(),
-                title,
+                id: b.step.clone(),
+                title: st.title.clone(),
             }),
-            team: crate::teams::VETO.into(),
-            ..discussion_author(ws, team)
+            team: why.sender().into(),
+            ..discussion_author(ws, &b.team)
         };
         crate::discussion::post(ws, msg)?;
     }
@@ -1462,22 +1521,30 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             .find(|t| t.id == id)
             .map_or(id.to_string(), |t| t.name.clone())
     };
-    if let Some(t) = sent_back {
-        return Ok(format!(
-            "step {sid} sent back to the team {} (to do), with your reason; the manager is told, and it can't be merged until that team finishes it again",
-            name(&t)
-        ));
+    if let Some(b) = sent_back {
+        let team = if b.team.is_empty() {
+            String::new()
+        } else {
+            format!(" to the team {}", name(&b.team))
+        };
+        // A sub-task that sends back another one waits for it, then has its turn again.
+        return Ok(if b.step == sid {
+            format!(
+                "step {sid} sent back{team} (to do), with your reason; the manager is told, and it can't be merged until that team finishes it again"
+            )
+        } else {
+            format!(
+                "sub-task {} sent back{team} (to do), with your reason; the manager is told. Your sub-task {sid} is to do again once it is finished: leave it for now, don't set it done",
+                b.step
+            )
+        });
     }
     Ok(match handoff {
         Some(crate::teams::Handoff::SentBack) => format!(
             "step {sid} not merged: the Security team sent it back, and the team it went back to hasn't finished it since"
         ),
-        Some(crate::teams::Handoff::Next(t)) => format!(
-            "step {sid} updated: its team finished, it goes to the team {} (to do)",
-            name(&t)
-        ),
         Some(crate::teams::Handoff::Merge) => format!(
-            "step {sid} updated: every team of the route finished it, it waits for the merge on main by the manager"
+            "step {sid} updated: its teams have finished, it waits for the merge on main by the manager"
         ),
         _ => format!("step {sid} updated{skills}"),
     })
@@ -2481,7 +2548,7 @@ mod tests {
     }
 
     #[test]
-    fn update_step_done_gives_a_teams_step_to_the_next_team_but_never_merges() {
+    fn update_step_done_finishes_a_teams_step_but_never_merges() {
         let _g = fresh_workspace();
         let pid = project_with_steps(&[]);
         let mut ws = store::load();
@@ -2491,13 +2558,15 @@ mod tests {
         call("add_steps", json!({"project": pid, "steps": ["Test : faire deux"]})).unwrap();
         let ids: Vec<String> = steps(&pid).into_iter().map(|s| s.id).collect();
         let done = |sid: &str| call("update_step", json!({"project": pid, "step": sid, "status": "done"}));
-        let said = done(&ids[0]).unwrap();
-        assert!(said.contains("Sécurité"), "{said}");
+        assert_eq!(done(&ids[0]).unwrap(), format!("step {} updated", ids[0]));
         let s = &steps(&pid)[0];
-        assert_eq!((s.team_id.as_deref(), s.status), (Some("security"), project::StepStatus::Todo));
-        let said = done(&ids[0]).unwrap();
-        assert!(said.contains("merge"), "{said}");
-        assert!(steps(&pid)[0].awaiting_merge());
+        assert_eq!((s.team_id.as_deref(), s.status), (Some("tests"), project::StepStatus::Done));
+        // One that waits for the merge since before.
+        let mut ws = store::load();
+        let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+        pr.set_step_status(&ids[0], project::StepStatus::Todo);
+        pr.set_step_team(&ids[0], Some(crate::teams::MERGE));
+        save(&ws).unwrap();
         // The merge is the manager's: neither taken nor finished by an AI.
         for st in ["done", "doing"] {
             let err = call("update_step", json!({"project": pid, "step": ids[0], "status": st})).unwrap_err();
@@ -2509,6 +2578,46 @@ mod tests {
         // A step of no team is simply done.
         assert_eq!(done(&ids[1]).unwrap(), format!("step {} updated", ids[1]));
         assert_eq!(steps(&pid)[1].status, project::StepStatus::Done);
+    }
+
+    /// Sub-tasks: one whose turn hasn't come is refused with why, and finishing the one before
+    /// frees it and tells the inbox.
+    #[test]
+    fn a_blocked_sub_task_is_refused_until_the_team_before_finishes() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let mut ws = store::load();
+        ws.teams = crate::teams::defaults();
+        let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+        let g = pr.add_group("Demande", None);
+        let design = pr.add_step("Écran : dessiner", "moi");
+        let dev = pr.add_step("Écran : coder", "moi");
+        pr.set_step_team(&design, Some("design"));
+        pr.set_step_team(&dev, Some("dev"));
+        assert!(pr.set_step_group(&design, Some(&g), &[]));
+        assert!(pr.set_step_group(&dev, Some(&g), std::slice::from_ref(&design)));
+        save(&ws).unwrap();
+        let set = |sid: &str, st: &str| call("update_step", json!({"project": pid, "step": sid, "status": st}));
+        for st in ["doing", "done"] {
+            let err = set(&dev, st).unwrap_err();
+            assert!(err.contains("attend Design"), "{st}: {err}");
+        }
+        let md = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(md.contains("attend « Écran : dessiner » : ne la prends pas encore"), "{md}");
+        let told = || -> Vec<String> {
+            let inbox = store::load().inbox;
+            inbox.into_iter().filter(|m| m.kind == crate::teams::RELAY_KIND).map(|m| m.title).collect()
+        };
+        assert!(told().is_empty());
+        set(&design, "done").unwrap();
+        assert_eq!(told().len(), 1);
+        assert!(told()[0].starts_with("Développement prend le relais"), "{:?}", told());
+        set(&dev, "doing").unwrap();
+        assert_eq!(told().len(), 1, "started: nothing more to say");
+        let said = set(&dev, "done").unwrap();
+        assert!(said.contains("merge"), "{said}");
+        assert!(steps(&pid)[1].awaiting_merge());
+        assert_eq!(told().len(), 2, "the merge is to do");
     }
 
     /// An autonomous session leaves the steps of a team that works with other AIs, and the
@@ -2568,7 +2677,10 @@ mod tests {
         holder(Some("codex"));
         // At the Tests' stage: not Security's to send back.
         assert!(back("Fuite").unwrap_err().contains("Security"));
-        call("update_step", json!({"project": pid, "step": sid, "status": "done"})).unwrap();
+        let mut ws = store::load();
+        let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+        pr.set_step_team(&sid, Some("security"));
+        save(&ws).unwrap();
         let err = call(
             "update_step",
             json!({"project": pid, "step": sid, "send_back": "x", "status": "todo"}),
@@ -2601,6 +2713,77 @@ mod tests {
         assert_eq!(said[0].card.as_ref().unwrap().id, sid);
         let md = call("get_project_state", json!({"project": pid})).unwrap();
         assert!(md.contains("motif : « Le jeton est écrit dans les journaux »"), "{md}");
+        // Done again: the manager's to merge, not closed.
+        holder(Some("claude-code"));
+        let said = call("update_step", json!({"project": pid, "step": sid, "status": "done"})).unwrap();
+        assert!(said.contains("merge"), "{said}");
+        assert!(steps(&pid)[0].awaiting_merge() && steps(&pid)[0].sent_back.is_none());
+        holder(None);
+    }
+
+    /// The Tests team's AI refuses at its own sub-task: the Development one is to do again,
+    /// with why. The fourth time in a row the person is asked, and their answer lets it go on.
+    #[test]
+    fn the_tests_ai_sends_the_development_back_until_the_person_is_asked() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let mut ws = store::load();
+        ws.teams = crate::teams::defaults();
+        ws.teams.iter_mut().find(|t| t.id == "tests").unwrap().add_ai("codex");
+        let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+        let g = pr.add_group("Demande", None);
+        let dev = pr.add_step("Écran : coder", "moi");
+        let tests = pr.add_step("Écran : tester", "moi");
+        pr.set_step_team(&dev, Some("dev"));
+        pr.set_step_team(&tests, Some("tests"));
+        assert!(pr.set_step_group(&dev, Some(&g), &[]));
+        assert!(pr.set_step_group(&tests, Some(&g), std::slice::from_ref(&dev)));
+        save(&ws).unwrap();
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        let finish_dev = || {
+            holder(Some(""));
+            call("update_step", json!({"project": pid, "step": dev, "status": "done"})).unwrap();
+        };
+        let back = |ai: &str, why: &str| {
+            holder(Some(ai));
+            call("update_step", json!({"project": pid, "step": tests, "send_back": why}))
+        };
+        let kinds = |kind: &str| store::load().inbox.iter().filter(|m| m.kind == kind).count();
+        // Its turn hasn't come; then, not another AI's to refuse; then, a reason.
+        assert!(back("codex", "Bouton mort").is_err());
+        finish_dev();
+        assert!(back("claude-code", "Bouton mort").unwrap_err().contains("Tests team"));
+        assert!(back("codex", " ").is_err());
+        assert_eq!(steps(&pid)[0].status, project::StepStatus::Done);
+        for i in 1..=3 {
+            let said = back("codex", "Bouton mort").unwrap();
+            assert!(said.contains(&dev) && said.contains("Développement"), "{said}");
+            let s = steps(&pid);
+            assert_eq!(s[0].status, project::StepStatus::Todo);
+            assert_eq!(s[0].sent_back.as_ref().unwrap().reason, "Bouton mort");
+            assert_eq!(kinds(crate::teams::SENT_BACK_KIND), i);
+            finish_dev();
+        }
+        let said = store::load().discussion.pop().unwrap();
+        assert_eq!((said.channel.as_str(), said.team.as_str()), ("dev", "tests"));
+        assert_eq!(said.card.unwrap().id, dev);
+        // Past three: one question, however often it tries, and nothing sent back.
+        for _ in 0..2 {
+            assert!(back("codex", "Bouton mort").unwrap().contains("NOT sent back"));
+            assert_eq!(kinds("question"), 1);
+            let s = steps(&pid);
+            assert_eq!(s[0].status, project::StepStatus::Done);
+            assert!(s[1].blocked.contains("Bouton mort"), "{}", s[1].blocked);
+        }
+        let mut ws = store::load();
+        let q = ws.inbox.iter_mut().find(|m| m.kind == "question").unwrap();
+        assert!(q.waits_for_person() && q.text.contains("Demande"), "{}", q.text);
+        q.answer = "Renvoie encore".into();
+        save(&ws).unwrap();
+        assert!(back("codex", "Bouton mort").unwrap().contains("Développement"));
+        assert_eq!(steps(&pid)[0].status, project::StepStatus::Todo);
+        let md = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(md.contains("renvoyée par l'équipe Tests, motif : « Bouton mort »"), "{md}");
         holder(None);
     }
 

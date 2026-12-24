@@ -190,7 +190,9 @@ impl NotesApp {
         } else {
             Workspace::default()
         };
-        ws.settings = settings;
+        // The person's settings, with that space's own last screen.
+        let own = std::mem::replace(&mut ws.settings, settings);
+        ws.settings.take_place(&own);
         // A team space: all its pages are the team's (a new one too, made empty here).
         ws.whole_shared = space::current().server().is_some();
         crate::collab::give_documents(&mut ws, None, true);
@@ -217,13 +219,8 @@ impl NotesApp {
         } else {
             View::Home
         };
-        self.current = first.clone();
-        self.tabs = vec![Tab {
-            page: first,
-            ..Default::default()
-        }];
-        self.active_tab = 0;
-        self.closed_tabs.clear();
+        self.current = first;
+        self.trail = Default::default();
         self.expanded.clear();
         self.focus = None;
         self.search_open = false;

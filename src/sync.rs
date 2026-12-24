@@ -17,6 +17,7 @@ pub mod handover;
 pub mod openai;
 pub mod page;
 pub mod provider;
+pub mod split;
 pub mod talk;
 
 use crate::LockOrRecover;
@@ -458,7 +459,7 @@ fn run_agent(
     path: &str,
     cancel: &AtomicBool,
 ) -> Result<Reply, String> {
-    let Request { folder, resume, limit, .. } = *request;
+    let Request { folder, account_of, resume, limit, .. } = *request;
     let dir = crate::project::normalize_folder(folder);
     if !dir.is_dir() {
         return Err(crate::tr!("dossier introuvable", "folder not found").into());
@@ -474,7 +475,10 @@ fn run_agent(
     let who = crate::auto::Agent::ALL.into_iter().find(|a| a.ai().key() == name);
     let account = match (&space_ai, who, resume) {
         (None, Some(a), Some(id)) => crate::accounts::of_session(a, id),
-        (None, Some(a), None) => crate::accounts::chosen_for_folder(a, &dir)?,
+        (None, Some(a), None) => {
+            let of = account_of.map(crate::project::normalize_folder);
+            crate::accounts::chosen_for_folder(a, of.as_ref().unwrap_or(&dir))?
+        }
         _ => None,
     };
     if let Some(a) = &account {
