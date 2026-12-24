@@ -283,8 +283,13 @@ impl TeamDay {
 
 /// The team that moved step `s` on along `route`: the one that finished it, or the one just
 /// before the team it waits at (the last one when it waits for the merge). None: a step
-/// without a team of the route, at the route's first team, sent back, or merged.
-fn mover<'a>(s: &Step, route: &'a [String]) -> Option<&'a str> {
+/// without a team of the route, at the route's first team, sent back, or merged. A sub-task
+/// of `pr` doesn't follow the route: the team that finished it.
+fn mover<'a>(pr: &Project, s: &'a Step, route: &'a [String]) -> Option<&'a str> {
+    if pr.group_of(s).is_some() {
+        let merged = s.status == StepStatus::Done && s.finished_by.is_some();
+        return sub_task_team(s).filter(|_| !merged);
+    }
     let k = place(s, route)?;
     if s.status == StepStatus::Done {
         route.get(k).map(String::as_str)
@@ -292,6 +297,15 @@ fn mover<'a>(s: &Step, route: &'a [String]) -> Option<&'a str> {
         route.get(k - 1).map(String::as_str)
     } else {
         None
+    }
+}
+
+/// The team that finished sub-task `s` (None: still open, or finished by no team).
+fn sub_task_team(s: &Step) -> Option<&str> {
+    if s.awaiting_merge() || s.finished_by.is_some() {
+        s.finished_by.as_deref()
+    } else {
+        s.team_id.as_deref().filter(|_| s.status == StepStatus::Done)
     }
 }
 
@@ -322,7 +336,7 @@ fn team_days(
         let route = crate::teams::route(p.pr, teams);
         for s in &p.pr.steps {
             if on_day(s.updated)
-                && let Some(id) = mover(s, &route)
+                && let Some(id) = mover(p.pr, s, &route)
             {
                 let line = format!("{} · {}", s.title, p.name);
                 push(&mut out, id, &|t| t.passed.push(line.clone()));
@@ -347,7 +361,7 @@ fn team_days(
             .steps_done
             .iter()
             .filter_map(|title| p.pr.steps.iter().find(|s| s.title == *title))
-            .filter_map(|s| mover(s, &route))
+            .filter_map(|s| mover(p.pr, s, &route))
             .collect();
         ids.dedup();
         for id in ids {
@@ -496,17 +510,25 @@ enum TaskState {
     Blocked,
     SentBack,
     Doing,
+    /// A sub-task whose turn has come: the teams before have finished.
+    Relay,
     Todo,
+    /// A sub-task whose turn hasn't come (`TaskCard::waits`).
+    Waiting,
 }
 
 impl TaskState {
-    fn of(s: &Step) -> TaskState {
+    fn of(pr: &Project, s: &Step) -> TaskState {
         if !s.blocked.trim().is_empty() {
             TaskState::Blocked
         } else if s.sent_back.is_some() {
             TaskState::SentBack
         } else if s.status == StepStatus::Doing {
             TaskState::Doing
+        } else if !pr.waiting_on(s).is_empty() {
+            TaskState::Waiting
+        } else if !pr.prerequisites(s).is_empty() {
+            TaskState::Relay
         } else {
             TaskState::Todo
         }
@@ -517,7 +539,9 @@ impl TaskState {
             TaskState::Blocked => crate::tr!("Bloquée", "Blocked"),
             TaskState::SentBack => crate::tr!("Renvoyée", "Sent back"),
             TaskState::Doing => crate::tr!("En cours", "In progress"),
+            TaskState::Relay => crate::tr!("Prend le relais", "Takes over"),
             TaskState::Todo => crate::tr!("À faire", "To do"),
+            TaskState::Waiting => crate::tr!("En attente", "Waiting"),
         }
     }
 
@@ -526,7 +550,8 @@ impl TaskState {
             TaskState::Blocked => palette::BLOCKED,
             TaskState::SentBack => palette::SENT_BACK,
             TaskState::Doing => palette::ACCENT,
-            TaskState::Todo => palette::TEXT_FAINT,
+            TaskState::Relay => palette::ACCENT_LIGHT,
+            TaskState::Todo | TaskState::Waiting => palette::TEXT_FAINT,
         }
     }
 }
@@ -539,8 +564,22 @@ struct TaskCard {
     title: String,
     project: String,
     state: TaskState,
+    /// The teams it waits for, « Design » (`teams::waits_for`).
+    waits: Option<String>,
     /// The AI chosen for it, if one is.
     ai: Option<crate::auto::Agent>,
+}
+
+impl TaskCard {
+    /// Its state in words: « Attend Design » for a sub-task whose turn hasn't come.
+    fn says(&self) -> String {
+        match &self.waits {
+            Some(teams) if self.state == TaskState::Waiting => {
+                crate::trf!("Attend {teams}", "Waits for {teams}")
+            }
+            _ => self.state.label().to_string(),
+        }
+    }
 }
 
 /// A team's column.
@@ -552,9 +591,10 @@ struct Column {
     doing: usize,
     blocked: usize,
     /// Steps it passed on: at a later team of their project's route, waiting for the merge,
-    /// or finished at or after it.
+    /// or finished at or after it; and the sub-tasks it finished.
     finished: usize,
-    /// Its open steps, blocked first, then sent back, in progress, to do.
+    /// Its open steps, blocked first, then sent back, in progress, taking over, to do and
+    /// waiting for another team.
     tasks: Vec<TaskCard>,
     skills: Vec<String>,
 }
@@ -604,7 +644,7 @@ fn column_figures(
         for s in &p.pr.steps {
             let open = s.status != StepStatus::Done;
             if open && s.team_id.as_deref() == Some(team.id.as_str()) {
-                let state = TaskState::of(s);
+                let state = TaskState::of(p.pr, s);
                 match state {
                     TaskState::Blocked => blocked += 1,
                     TaskState::Doing => doing += 1,
@@ -616,10 +656,15 @@ fn column_figures(
                     title: s.title.clone(),
                     project: p.name.clone(),
                     state,
+                    waits: crate::teams::waits_for(p.pr, s, teams),
                     ai: s.agent,
                 });
             }
-            if let (Some(k), Some(pos)) = (at, place(s, &route))
+            if p.pr.group_of(s).is_some() {
+                if sub_task_team(s) == Some(team.id.as_str()) {
+                    finished += 1;
+                }
+            } else if let (Some(k), Some(pos)) = (at, place(s, &route))
                 && (pos > k || (!open && pos == k))
             {
                 finished += 1;
@@ -1107,17 +1152,28 @@ fn counter(ui: &mut egui::Ui, n: usize, label: &str, color: Color32) {
 /// A task's card in a column; clicked: its details.
 fn task_card(ui: &mut egui::Ui, t: &TaskCard) -> egui::Response {
     let name = format!("{} · {}", t.title, t.project);
+    let state = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let says = t.says();
+        kit::status_dot(ui, t.state.color(), &says);
+        let words = RichText::new(says)
+            .font(typo::medium(11.5))
+            .color(t.state.color());
+        ui.add(egui::Label::new(words).truncate());
+    };
     kit::card_button(ui, &name, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         cut(ui, &t.title, typo::medium(13.0), palette::TEXT, 2);
+        // The teams waited for can be long: on a line of their own, cut at the card's edge.
+        let alone = t.state == TaskState::Waiting;
+        if alone {
+            ui.horizontal(state);
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            kit::status_dot(ui, t.state.color(), t.state.label());
-            ui.label(
-                RichText::new(t.state.label())
-                    .font(typo::medium(11.5))
-                    .color(t.state.color()),
-            );
+            if !alone {
+                state(ui);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(a) = t.ai {
                     kit::member_chip(
@@ -1752,6 +1808,55 @@ mod tests {
         assert_eq!(only[0].team.id, "tests");
     }
 
+    /// Sub-tasks: each team's card says whether its turn has come, and only the team that
+    /// finished one counts it.
+    #[test]
+    fn a_column_says_when_a_team_takes_over() {
+        let teams = crate::teams::defaults();
+        let mut pr = Project::default();
+        let g = pr.add_group("Demande", None);
+        let ids: Vec<String> = ["design", "dev", "tests"]
+            .iter()
+            .map(|t| {
+                let id = pr.add_step(t, "moi");
+                pr.set_step_team(&id, Some(t));
+                id
+            })
+            .collect();
+        for i in 0..3 {
+            assert!(pr.set_step_group(&ids[i], Some(&g), &ids[i.saturating_sub(1)..i]));
+        }
+        let seen = |pr: &Project| -> Vec<(usize, Vec<String>)> {
+            let projects = vec![ProjectIn { id: "p1", name: "Atelier".into(), pr }];
+            columns(&teams, &projects, &[], None)
+                .iter()
+                .map(|c| (c.finished, c.tasks.iter().map(TaskCard::says).collect()))
+                .collect()
+        };
+        let says = |t: &str| vec![t.to_string()];
+        assert_eq!(
+            seen(&pr),
+            [
+                (0, says("À faire")),
+                (0, says("Attend Design")),
+                (0, says("Attend Développement")),
+                (0, vec![]),
+            ]
+        );
+        crate::teams::finish(&mut pr, &ids[0], &teams);
+        let now = seen(&pr);
+        assert_eq!(now[0], (1, vec![]));
+        assert_eq!(now[1], (0, says("Prend le relais")));
+        assert_eq!(now[2], (0, says("Attend Développement")));
+        // The last one waits for the merge, and stays its team's work.
+        crate::teams::finish(&mut pr, &ids[1], &teams);
+        crate::teams::finish(&mut pr, &ids[2], &teams);
+        assert!(pr.steps[2].awaiting_merge());
+        assert_eq!(mover(&pr, &pr.steps[2], &[]), Some("tests"));
+        let counts: Vec<usize> = seen(&pr).iter().map(|c| c.0).collect();
+        assert_eq!(counts, [1, 1, 1, 0]);
+    }
+
     #[test]
     fn the_columns_wrap_on_a_narrow_screen() {
         assert_eq!(grid(1160.0, 4).0, 4);
@@ -1843,6 +1948,21 @@ mod tests {
         h.get_by_label("+ Nouvel objectif").click();
         h.run();
         assert_eq!(h.state().2, Some(Asked::NewGoal));
+    }
+
+    /// Waiting for several teams, a card stays as wide as the others of its column.
+    #[test]
+    fn a_card_that_waits_for_many_teams_keeps_its_columns_width() {
+        let mut m = morning();
+        let dev = m.columns.iter_mut().find(|c| c.team.id == "dev").unwrap();
+        let mut waits = dev.tasks[0].clone();
+        waits.title = "Vérifier".into();
+        waits.state = TaskState::Waiting;
+        waits.waits = Some("Design, Développement, Tests, Sécurité, Marketing".into());
+        dev.tasks.push(waits);
+        let h = harness(m, 956.0);
+        let width = |label: &str| h.get_by_label(label).rect().width();
+        assert_eq!(width("Vérifier · Atelier"), width("Brancher l'export · Atelier"));
     }
 
     #[test]

@@ -46,10 +46,11 @@ impl Step {
         self.after
             .retain(|id| valid_id(id) && seen.insert(id.clone()));
         self.after.truncate(AFTER_MAX);
+        self.finished_by = self.finished_by.take().filter(|id| valid_id(id));
     }
 }
 
-#[allow(dead_code)] // the teams' relay and the Tâches screen use them as they land
+#[allow(dead_code)] // the Tâches screen uses the rest as it lands
 impl Project {
     /// Make a group, without sub-tasks yet, about debate `debate` if any. Returns its id.
     pub fn add_group(&mut self, title: &str, debate: Option<&str>) -> String {
@@ -140,11 +141,105 @@ impl Project {
         found
     }
 
-    /// The sub-tasks to finish before `s` can start. Empty: nothing holds it back.
+    /// The sub-tasks to finish before `s` can start: neither done, nor finished by their
+    /// team and waiting for the merge. Empty: nothing holds it back.
     pub fn waiting_on(&self, s: &Step) -> Vec<&Step> {
         let mut before = self.prerequisites(s);
-        before.retain(|p| p.status != StepStatus::Done);
+        before.retain(|p| p.status != StepStatus::Done && !p.awaiting_merge());
         before
+    }
+
+    /// The titles of `waiting_on`: « A », « B ». None: nothing holds `s` back.
+    pub fn waiting_titles(&self, s: &Step) -> Option<String> {
+        let titles: Vec<String> = self
+            .waiting_on(s)
+            .iter()
+            .map(|p| format!("« {} »", p.title))
+            .collect();
+        (!titles.is_empty()).then(|| titles.join(", "))
+    }
+
+    /// Sub-task `id` is finished: done, which frees those that waited for it. The last one
+    /// of its group waits for the merge instead (`teams::MERGE`), for the whole group; once
+    /// merged, it is done like the others. Some(true): it now waits for the merge. None: not
+    /// a sub-task, nothing changed.
+    pub fn finish_subtask(&mut self, id: &str) -> Option<bool> {
+        let s = self.steps.iter().find(|s| s.id == id)?;
+        let group = self.group_of(s)?.id.clone();
+        let last = s.status != StepStatus::Done
+            && !s.awaiting_merge()
+            && self
+                .steps
+                .iter()
+                .filter(|x| x.id != id && x.group_id.as_deref() == Some(group.as_str()))
+                .all(|x| x.status == StepStatus::Done);
+        if last {
+            self.await_merge(id);
+        } else {
+            self.set_step_status(id, StepStatus::Done);
+        }
+        Some(last)
+    }
+
+    /// Step `id` is finished, by a session or its checks: `finish_subtask`, or simply done.
+    pub fn finish_step(&mut self, id: &str) -> bool {
+        self.finish_subtask(id).is_some() || self.set_step_status(id, StepStatus::Done)
+    }
+
+    /// Sub-task `id` waits for the merge, which no AI takes; its team is remembered.
+    fn await_merge(&mut self, id: &str) {
+        self.set_step_status(id, StepStatus::Todo);
+        self.set_step_agent(id, None);
+        self.set_step_model(id, "");
+        let team = self.steps.iter().find(|s| s.id == id).and_then(|s| s.team_id.clone());
+        self.set_step_team(id, Some(crate::teams::MERGE));
+        if let Some(s) = self.steps.iter_mut().find(|s| s.id == id) {
+            s.finished_by = team;
+        }
+    }
+
+    /// The sub-tasks still open, with their group: what `settle_groups` compares with.
+    pub(super) fn open_subtasks(&self) -> Vec<(String, String)> {
+        self.steps
+            .iter()
+            .filter(|s| s.status != StepStatus::Done)
+            .filter_map(|s| Some((self.group_of(s)?.id.clone(), s.id.clone())))
+            .collect()
+    }
+
+    /// After a merge of two copies: the last two sub-tasks of a group, finished at the same
+    /// time on each, are both done and nothing waits for the group's merge. The latest one
+    /// then does. `open`: `open_subtasks` before the merge. Every copy picks the same one,
+    /// with the same date.
+    pub(super) fn settle_groups(&mut self, open: &[(String, String)]) {
+        for (i, (group, _)) in open.iter().enumerate() {
+            if open[..i].iter().any(|(g, _)| g == group) {
+                continue;
+            }
+            // One deleted meanwhile finished nothing.
+            let kept = open
+                .iter()
+                .filter(|(g, _)| g == group)
+                .all(|(_, id)| self.steps.iter().any(|s| s.id == *id));
+            let all: Vec<&Step> = self
+                .steps
+                .iter()
+                .filter(|s| s.group_id.as_deref() == Some(group.as_str()))
+                .collect();
+            let lost = kept
+                && all.iter().all(|s| {
+                    s.status == StepStatus::Done
+                        && s.team_id.as_deref() != Some(crate::teams::MERGE)
+                });
+            let Some(last) = all.iter().max_by_key(|s| (s.updated, &s.id)).filter(|_| lost) else {
+                continue;
+            };
+            let (id, at) = (last.id.clone(), last.updated + 1);
+            self.await_merge(&id);
+            if let Some(s) = self.steps.iter_mut().find(|s| s.id == id) {
+                s.updated = at;
+            }
+        }
     }
 
     /// Whether `s` is step `target`, or waits for it, directly or through others of its group.
@@ -460,6 +555,42 @@ mod tests {
         assert_eq!(bad.groups.len(), 1);
         assert_eq!(step(&bad, &tests).group_id, None);
         assert_eq!(step(&bad, &tests).after, [dev.clone()]);
+    }
+
+    /// The last two sub-tasks finished at the same time, one on each copy: the merge isn't
+    /// lost, and both copies agree on which one waits for it.
+    #[test]
+    fn a_group_finished_on_two_copies_still_waits_for_its_merge() {
+        let (mut base, g, [design, dev, tests, security]) = relay();
+        assert!(base.set_step_group(&security, Some(&g), std::slice::from_ref(&dev)));
+        base.set_step_team(&tests, Some("tests"));
+        base.set_step_team(&security, Some("security"));
+        base.finish_step(&design);
+        base.finish_step(&dev);
+        let (mut here, mut there) = (base.clone(), base.clone());
+        assert_eq!(here.finish_subtask(&tests), Some(false));
+        assert_eq!(there.finish_subtask(&security), Some(false));
+        edit(&mut there, &security).updated += 5;
+        let (h, t) = (here.clone(), there.clone());
+        here.merge_steps(&t.steps, &t.deleted_steps);
+        there.merge_disk(None, &h);
+        for pr in [&here, &there] {
+            let s = step(pr, &security);
+            assert!(s.awaiting_merge() && step(pr, &tests).status == StepStatus::Done);
+            assert_eq!(s.finished_by.as_deref(), Some("security"));
+        }
+        assert_eq!(step(&here, &security).updated, step(&there, &security).updated);
+        // Merged since: nothing waits again, even with the other copy joined once more.
+        here.finish_step(&security);
+        let t = there.clone();
+        here.merge_steps(&t.steps, &t.deleted_steps);
+        assert_eq!(here.progress(), (4, 4));
+        // The last open one deleted elsewhere: nobody finished it.
+        let (mut here, mut there) = (base.clone(), base);
+        there.finish_step(&tests);
+        there.remove_step(&security);
+        here.merge_steps(&there.steps, &there.deleted_steps);
+        assert!(!here.steps.iter().any(Step::awaiting_merge));
     }
 
     /// Développement deleted here while Tests, that waits for it, is edited there: Tests

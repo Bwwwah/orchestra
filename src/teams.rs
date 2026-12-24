@@ -434,6 +434,9 @@ pub fn send_back(
 /// after the last, waits for the merge. A step of no team, of a team out of the route, or
 /// waiting for the merge (the manager merged it) is simply done. None: no such step.
 ///
+/// A sub-task doesn't follow the route: it is done, which frees those that waited for it,
+/// and the last one of its group waits for the merge (`Project::finish_subtask`).
+///
 /// A step the Security team sent back (`send_back`): finished by the team it went back to,
 /// the veto is dealt with (lifted); until then it can't be merged (`Handoff::SentBack`).
 pub fn finish(pr: &mut Project, id: &str, teams: &[Team]) -> Option<Handoff> {
@@ -447,6 +450,10 @@ pub fn finish(pr: &mut Project, id: &str, teams: &[Team]) -> Option<Handoff> {
         if s.team_id.as_deref() == Some(b.to.as_str()) {
             pr.set_step_sent_back(id, None);
         }
+    }
+    // A sub-task has its own order, whatever the project's route.
+    if let Some(merge) = pr.finish_subtask(id) {
+        return Some(if merge { Handoff::Merge } else { Handoff::Done });
     }
     let s = pr.steps.iter().find(|s| s.id == id)?;
     let route = route(pr, teams);
@@ -552,10 +559,141 @@ impl Workspace {
     }
 }
 
+/// The teams sub-task `s` waits for, as « Attend Design » says them (a sub-task of no team is
+/// named by its title). None: nothing holds it back.
+pub fn waits_for(pr: &Project, s: &Step, teams: &[Team]) -> Option<String> {
+    let mut names: Vec<&str> = Vec::new();
+    for p in pr.waiting_on(s) {
+        let name = crate::team_ai::team_of(p, teams).map_or(p.title.as_str(), |t| t.name.as_str());
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// The kind of an inbox message about a team that takes over in a group of sub-tasks.
+pub const RELAY_KIND: &str = "relais";
+
+/// The sub-tasks of `page` whose turn has come (all they waited for is finished) and those
+/// that wait for their group's merge, with their team: `notify_relays` tells the ones that
+/// weren't there before. One started or not is the same turn.
+pub fn relays_in(page: &Page) -> BTreeSet<(String, Option<String>)> {
+    let Some(pr) = &page.project else {
+        return BTreeSet::new();
+    };
+    pr.steps
+        .iter()
+        .filter(|s| s.status != StepStatus::Done && pr.group_of(s).is_some())
+        .filter(|s| {
+            s.awaiting_merge() || (!pr.prerequisites(s).is_empty() && pr.waiting_on(s).is_empty())
+        })
+        .map(|s| (s.id.clone(), s.team_id.clone()))
+        .collect()
+}
+
+/// The inbox message saying that the turn of sub-task `s` of project `title` (page `page`)
+/// has come, or that its group waits for the merge. Its id names what came before it: told
+/// once for each time that is finished.
+fn relay_msg(page: &str, title: &str, pr: &Project, s: &Step, teams: &[Team]) -> Option<InboxMsg> {
+    let group = pr.group_of(s)?;
+    let (id, head, text) = if s.awaiting_merge() {
+        (
+            format!("{RELAY_KIND}-{}-{MERGE}-{}", s.id, s.updated),
+            crate::trf!("Fusion à faire dans « {title} »", "Merge to do in « {title} »"),
+            crate::trf!(
+                "« {} » : toutes les équipes ont fini, la fusion attend le manager.",
+                "« {} »: every team has finished, the merge waits for the manager.",
+                group.title
+            ),
+        )
+    } else {
+        let before = pr.prerequisites(s);
+        let at = before.iter().map(|p| p.updated).max()?;
+        let done: Vec<String> = before.iter().map(|p| format!("« {} »", p.title)).collect();
+        let head = match crate::team_ai::team_of(s, teams) {
+            Some(t) => crate::trf!(
+                "{} prend le relais dans « {title} »",
+                "{} takes over in « {title} »",
+                t.name
+            ),
+            None => crate::trf!(
+                "Une sous-tâche peut commencer dans « {title} »",
+                "A sub-task can start in « {title} »"
+            ),
+        };
+        (
+            format!("{RELAY_KIND}-{}-{at}", s.id),
+            head,
+            crate::trf!(
+                "« {} » peut commencer : {} est fini.",
+                "« {} » can start: {} is finished.",
+                s.title,
+                done.join(", ")
+            ),
+        )
+    };
+    Some(InboxMsg {
+        id,
+        at: crate::model::now_ms(),
+        kind: RELAY_KIND.into(),
+        project: page.to_string(),
+        title: head,
+        text,
+        ..Default::default()
+    })
+}
+
+impl Workspace {
+    /// After steps of page `id` were finished by an AI, or received: tell in the inbox the
+    /// sub-tasks whose turn came since `before` (`relays_in` then). One already told and not
+    /// read yet isn't told again. `removed`: the messages the person deleted. Returns how
+    /// many were told.
+    pub fn notify_relays(
+        &mut self,
+        id: &str,
+        before: &BTreeSet<(String, Option<String>)>,
+        removed: &HashSet<String>,
+    ) -> usize {
+        let Some(page) = self.page(id).filter(|p| !p.trashed) else {
+            return 0;
+        };
+        let Some(pr) = &page.project else {
+            return 0;
+        };
+        let title = page.display_title();
+        let now = relays_in(page);
+        let found: Vec<InboxMsg> = pr
+            .steps
+            .iter()
+            .filter(|s| {
+                let key = (s.id.clone(), s.team_id.clone());
+                now.contains(&key) && !before.contains(&key)
+            })
+            .filter_map(|s| relay_msg(id, &title, pr, s, &self.teams))
+            .collect();
+        let mut told = 0;
+        for msg in found {
+            let known = self.inbox.iter().any(|m| {
+                m.id == msg.id
+                    || (!m.read && m.kind == RELAY_KIND && m.project == msg.project && m.text == msg.text)
+            });
+            if !known && !removed.contains(&msg.id) {
+                self.push_inbox(msg);
+                told += 1;
+            }
+        }
+        told
+    }
+}
+
 /// Where a step stands on the route of `pr`, for the window: the route's team names, then
-/// « Fusion », with the index of the step's stage among them (None: a step of no team, or of
-/// a team out of the route, has no stage).
+/// « Fusion », with the index of the step's stage among them (None: a sub-task, a step of no
+/// team, or of a team out of the route, has no stage).
 pub fn stages(pr: &Project, teams: &[Team], step: &Step) -> (Vec<String>, Option<usize>) {
+    if pr.group_of(step).is_some() {
+        return (Vec::new(), None);
+    }
     let route = route(pr, teams);
     let mut names: Vec<String> = route
         .iter()
@@ -782,6 +920,114 @@ mod tests {
         // Done already: it stays done.
         assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Done));
         assert_eq!(finish(&mut pr, "nope", &teams), None);
+    }
+
+    /// A group of one sub-task per team of `teams`, each after the one before it.
+    fn relay(pr: &mut Project, teams: &[&str]) -> Vec<String> {
+        let g = pr.add_group("Répondre aux IA", None);
+        let ids: Vec<String> = teams.iter().map(|t| team_step(pr, Some(t))).collect();
+        for i in 0..ids.len() {
+            assert!(pr.set_step_group(&ids[i], Some(&g), &ids[i.saturating_sub(1)..i]));
+        }
+        ids
+    }
+
+    #[test]
+    fn the_teams_of_a_group_follow_each_other_up_to_the_merge() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        let ids = relay(&mut pr, &["design", "dev", "tests", "security"]);
+        let names = ["Design", "Développement", "Tests"];
+        for (i, id) in ids.iter().enumerate() {
+            // Only this one can be chosen or launched; the next ones say what they wait for.
+            assert_eq!(pr.next_step_for("pc#claude", 0).map(|s| &s.id), Some(id));
+            assert_eq!(pr.launch_plan("pc", "", 0), [(None, 1)]);
+            assert!(pr.focused_on(id, "pc", 0).is_some());
+            assert_eq!(waits_for(&pr, &pr.steps[i], &teams), None);
+            for later in i + 1..4 {
+                let sid = &ids[later];
+                assert_eq!(waits_for(&pr, &pr.steps[later], &teams).as_deref(), Some(names[later - 1]));
+                assert!(pr.focused_on(sid, "pc", 0).is_none());
+                assert!(!pr.start_step(sid, "pc#claude"));
+                let err = pr.claim_step(sid, "pc#claude").unwrap_err();
+                assert!(err.contains("attend"), "{err}");
+                assert_eq!(pr.steps[later].status, StepStatus::Todo);
+            }
+            pr.claim_step(id, "pc#claude").unwrap();
+            let last = i == 3;
+            let did = if last { Handoff::Merge } else { Handoff::Done };
+            assert_eq!(finish(&mut pr, id, &teams), Some(did));
+            // Finished, a sub-task stays its team's: it doesn't follow the project's route.
+            let team = if last { MERGE } else { ["design", "dev", "tests"][i] };
+            assert_eq!(pr.steps[i].team_id.as_deref(), Some(team));
+        }
+        assert!(pr.steps[3].awaiting_merge());
+        assert_eq!(pr.steps[3].finished_by.as_deref(), Some("security"));
+        assert!(pr.next_step_for("pc#claude", 0).is_none());
+        assert!(pr.launch_plan("pc", "", 0).is_empty());
+        assert!(pr.claim_step(&ids[3], "pc#claude").unwrap_err().contains("manager"));
+        // The manager merged it: the whole group is done.
+        assert_eq!(finish(&mut pr, &ids[3], &teams), Some(Handoff::Done));
+        assert_eq!(pr.progress(), (4, 4));
+    }
+
+    #[test]
+    fn two_sub_tasks_that_wait_for_the_same_one_start_together() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        let ids = relay(&mut pr, &["dev", "tests", "security"]);
+        let g = pr.groups[0].id.clone();
+        assert!(pr.set_step_group(&ids[2], Some(&g), &ids[..1]));
+        assert_eq!(pr.launch_plan("pc", "", 0), [(None, 1)]);
+        finish(&mut pr, &ids[0], &teams);
+        assert_eq!(pr.launch_plan("pc", "", 0), [(None, 2)], "both can start");
+        // Whichever ends last waits for the merge, alone.
+        assert_eq!(finish(&mut pr, &ids[2], &teams), Some(Handoff::Done));
+        assert_eq!(finish(&mut pr, &ids[1], &teams), Some(Handoff::Merge));
+        let waiting = pr.steps.iter().filter(|s| s.awaiting_merge()).count();
+        assert_eq!(waiting, 1);
+    }
+
+    /// A session sent on the last sub-task, or the end of its checks, goes through the merge
+    /// too.
+    #[test]
+    fn a_session_never_finishes_a_group_without_its_merge() {
+        let mut pr = Project::default();
+        let ids = relay(&mut pr, &["dev", "tests"]);
+        assert!(pr.start_step(&ids[0], "pc#claude"));
+        assert!(pr.end_step(&ids[0], "pc#claude", &crate::project::StepIssue::Finished));
+        assert_eq!(pr.steps[0].status, StepStatus::Done);
+        assert!(pr.start_step(&ids[1], "pc#claude"));
+        assert!(pr.end_step(&ids[1], "pc#claude", &crate::project::StepIssue::Finished));
+        assert!(pr.steps[1].awaiting_merge());
+        // An ordinary step is simply done.
+        let free = team_step(&mut pr, None);
+        assert!(pr.finish_step(&free));
+        assert_eq!(at(&pr, &free).1, StepStatus::Done);
+    }
+
+    #[test]
+    fn the_inbox_says_once_which_team_takes_over() {
+        let mut ws = space();
+        let page = ws.create_project("Site", "");
+        let teams = ws.teams.clone();
+        let pr = ws.page_mut(&page).unwrap().project.as_mut().unwrap();
+        let ids = relay(pr, &["design", "dev"]);
+        let none = HashSet::new();
+        let end = |ws: &mut Workspace, id: &str| {
+            let before = relays_in(ws.page(&page).unwrap());
+            finish(ws.page_mut(&page).unwrap().project.as_mut().unwrap(), id, &teams);
+            let told = ws.notify_relays(&page, &before, &none);
+            assert_eq!(ws.notify_relays(&page, &before, &none), 0, "told once");
+            told
+        };
+        assert_eq!(end(&mut ws, &ids[0]), 1);
+        let m = ws.inbox.last().unwrap();
+        assert_eq!(m.kind, RELAY_KIND);
+        assert!(m.title.contains("Développement prend le relais") && m.title.contains("Site"));
+        assert_eq!(end(&mut ws, &ids[1]), 1);
+        let m = ws.inbox.last().unwrap();
+        assert!(m.title.contains("Fusion") && m.text.contains("Répondre aux IA"), "{}", m.text);
     }
 
     #[test]

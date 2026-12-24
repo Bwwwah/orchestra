@@ -78,7 +78,10 @@ fn launch_row(m: &mut Menu, c: &Ctx, s: &Step, folder: &str, actions: &mut Vec<A
         return;
     }
     let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
-    let why = step_launch_block(c.can_launch, !folder.is_empty(), held);
+    let waits = c.waits(s);
+    let why = waits
+        .as_deref()
+        .or_else(|| step_launch_block(c.can_launch, !folder.is_empty(), held));
     let row = Item::new(crate::tr!("Lancer une session", "Start a session"))
         .icon(Icon::Sparkle)
         .help(why.unwrap_or(crate::tr!(
@@ -260,6 +263,7 @@ pub(in crate::app::projects) fn step_menu(
         sessions: cx.step_sessions.as_slice(),
         runs: cx.step_runs.as_slice(),
         teams: cx.teams.as_slice(),
+        waiting: waiting(cx.pr, &cx.teams),
     };
     let folder = cx.pr.folder.trim();
     let open = menu::show_in(popup, |m| {
@@ -348,6 +352,7 @@ mod tests {
                         sessions: &s.sessions,
                         runs: &[],
                         teams: &s.teams,
+                        waiting: waiting(&s.pr, &s.teams),
                     };
                     let ids: Vec<String> = s.pr.steps.iter().map(|s| s.id.clone()).collect();
                     let step = s.pr.steps.iter().find(|s| s.title == "B").unwrap();
@@ -456,6 +461,31 @@ mod tests {
             s.pr.set_step_team(&id, Some(crate::teams::MERGE));
         });
         assert!(seen(&h, "Équipe : Fusion") && !seen(&h, "Lancer une session"));
+    }
+
+    /// A sub-task whose turn hasn't come: the row is there, greyed out.
+    #[test]
+    fn a_session_waits_for_the_sub_tasks_before() {
+        let relay = |done: bool| {
+            opened(move |s| {
+                let ids: Vec<String> = s.pr.steps.iter().map(|s| s.id.clone()).collect();
+                let g = s.pr.add_group("Demande", None);
+                s.pr.set_step_team(&ids[0], Some("design"));
+                assert!(s.pr.set_step_group(&ids[0], Some(&g), &[]));
+                assert!(s.pr.set_step_group(&ids[1], Some(&g), &ids[..1]));
+                let says = waiting(&s.pr, &s.teams);
+                assert_eq!(says.len(), 1);
+                assert_eq!(says[0].1, "Cette tâche attend Design.");
+                if done {
+                    s.pr.finish_step(&ids[0]);
+                }
+            })
+        };
+        for (done, starts) in [(false, 0), (true, 1)] {
+            let mut h = relay(done);
+            click(&mut h, "Lancer une session");
+            assert_eq!(h.state().actions.len(), starts, "Design finished: {done}");
+        }
     }
 
     #[test]

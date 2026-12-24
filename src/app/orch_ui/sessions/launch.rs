@@ -64,6 +64,13 @@ impl<'a> Launch<'a> {
         let Some(id) = self.step else {
             return Ok(Cow::Borrowed(pr));
         };
+        let step = pr.steps.iter().find(|s| s.id == id);
+        if let Some(before) = step.and_then(|s| pr.waiting_titles(s)) {
+            return Err(crate::trf!(
+                "cette étape attend {before}, à finir avant elle",
+                "this step waits for {before}, to finish before it"
+            ));
+        }
         let aim = pr
             .focused_on(id, &crate::store::computer_id(), crate::model::now_ms())
             .ok_or(crate::tr!(
@@ -96,8 +103,8 @@ impl<'a> Launch<'a> {
                 .is_none()
         {
             return Err(crate::trf!(
-                "aucune étape pour {} : celles qui restent sont confiées à une autre IA ou données à un autre membre",
-                "no step for {}: those left are entrusted to another AI or given to another member",
+                "aucune étape pour {} : celles qui restent sont confiées à une autre IA, données à un autre membre, ou attendent une autre équipe",
+                "no step for {}: those left are entrusted to another AI, given to another member, or wait for another team",
                 agent.label()
             ));
         }

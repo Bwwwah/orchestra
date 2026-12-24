@@ -287,9 +287,34 @@ struct Ctx<'a> {
     runs: &'a [StepRun],
     /// The space's teams, offered in a task's details (empty: no choice shown).
     teams: &'a [crate::model::Team],
+    /// The sub-tasks no session can start yet, and why (`waiting`).
+    waiting: Vec<(String, String)>,
+}
+
+/// « Cette tâche attend Design. », for the teams `teams::waits_for` gives.
+fn waits_line(teams: &str) -> String {
+    crate::trf!("Cette tâche attend {teams}.", "This task waits for {teams}.")
+}
+
+/// The sub-tasks of `pr` that wait for others: their id, and `waits_line`.
+fn waiting(pr: &Project, teams: &[crate::model::Team]) -> Vec<(String, String)> {
+    pr.steps
+        .iter()
+        .filter(|s| s.status != StepStatus::Done)
+        .filter_map(|s| {
+            let waits = crate::teams::waits_for(pr, s, teams)?;
+            Some((s.id.clone(), waits_line(&waits)))
+        })
+        .collect()
 }
 
 impl Ctx<'_> {
+    /// Why `s` can't start before other sub-tasks (None: its turn has come).
+    fn waits(&self, s: &Step) -> Option<String> {
+        let found = self.waiting.iter().find(|(id, _)| *id == s.id);
+        found.map(|(_, why)| why.clone())
+    }
+
     /// « Lancer » on this task: on an open task with an AI, one of the person's own, or one
     /// done on a branch of its own (which only a session sent on it alone takes); not on
     /// the task a session already works on. Some(true): « Lancer avec mon IA ».
@@ -329,6 +354,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         sessions: cx.step_sessions.as_slice(),
         runs: cx.step_runs.as_slice(),
         teams: cx.teams.as_slice(),
+        waiting: waiting(cx.pr, &cx.teams),
     };
     let pr = &mut *cx.pr;
     let new_step = &mut *cx.new_step;
@@ -1343,11 +1369,11 @@ fn launch_button(
     folder: &str,
     actions: &mut Vec<Action>,
 ) {
-    let why = step_launch_block(
-        c.can_launch,
-        !folder.is_empty(),
-        s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms()),
-    );
+    let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
+    let waits = c.waits(s);
+    let why = waits
+        .as_deref()
+        .or_else(|| step_launch_block(c.can_launch, !folder.is_empty(), held));
     let label = if mine {
         crate::tr!("Lancer avec mon IA", "Start with my AI")
     } else {
@@ -1881,8 +1907,9 @@ fn team_pick(
 }
 
 /// « Parcours »: the teams of the project's route, then « Fusion », the step's stage in
-/// bold; and, waiting for the merge, that it is the manager's. Nothing for a step of no
-/// team, or of a team out of the route.
+/// bold (a sub-task has its own order: what it waits for instead); and, waiting for the
+/// merge, that it is the manager's. Nothing for another step of no team, or of a team out
+/// of the route.
 fn route_line(
     ui: &mut egui::Ui,
     pr: &Project,
@@ -1891,24 +1918,25 @@ fn route_line(
     role: crate::team::Role,
     t: &Tone,
 ) {
-    let (names, Some(at)) = crate::teams::stages(pr, teams, s) else {
-        return;
-    };
-    ui.horizontal_wrapped(|ui| {
-        field_label(ui, crate::tr!("Parcours", "Route"), t);
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (i, name) in names.iter().enumerate() {
-            if i > 0 {
-                ui.label(RichText::new("›").size(12.0).color(t.tertiary));
+    if let (names, Some(at)) = crate::teams::stages(pr, teams, s) {
+        ui.horizontal_wrapped(|ui| {
+            field_label(ui, crate::tr!("Parcours", "Route"), t);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (i, name) in names.iter().enumerate() {
+                if i > 0 {
+                    ui.label(RichText::new("›").size(12.0).color(t.tertiary));
+                }
+                let word = RichText::new(name).size(12.0);
+                ui.label(if i == at {
+                    word.strong().color(t.text)
+                } else {
+                    word.color(t.tertiary)
+                });
             }
-            let word = RichText::new(name).size(12.0);
-            ui.label(if i == at {
-                word.strong().color(t.text)
-            } else {
-                word.color(t.tertiary)
-            });
-        }
-    });
+        });
+    } else if let Some(waits) = crate::teams::waits_for(pr, s, teams) {
+        ui.label(RichText::new(waits_line(&waits)).size(12.0).color(t.secondary));
+    }
     if s.awaiting_merge() && s.sent_back.is_some() {
         ui.label(
             RichText::new(crate::tr!(

@@ -356,6 +356,14 @@ pub struct Step {
         deserialize_with = "crate::lenient::vec"
     )]
     pub after: Vec<String>,
+    /// The team that finished this sub-task, the last of its group, while `team_id` says it
+    /// waits for the merge or was merged (`Project::finish_subtask`). Shared like the team.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub finished_by: Option<String>,
 }
 
 /// A step sent back by the Security team before the merge (`Step::sent_back`).
@@ -1169,6 +1177,7 @@ impl Project {
         their_deleted: &std::collections::BTreeMap<String, u64>,
     ) -> bool {
         let mut changed = false;
+        let open = self.open_subtasks();
         for (id, t) in their_deleted {
             let e = self.deleted_steps.entry(id.clone()).or_insert(*t);
             if *t > *e {
@@ -1204,6 +1213,7 @@ impl Project {
                     s.sent_back = ts.sent_back.as_ref().map(SentBack::cleaned);
                     s.group_id = ts.group_id.clone();
                     s.after = ts.after.clone();
+                    s.finished_by = ts.finished_by.clone();
                     s.clean_links();
                     changed = true;
                 }
@@ -1231,6 +1241,7 @@ impl Project {
         }
         let before = self.steps.len();
         self.drop_deleted_steps();
+        self.settle_groups(&open);
         changed | (before != self.steps.len())
     }
 
@@ -1254,6 +1265,7 @@ impl Project {
             self.summary_updated = disk.summary_updated;
             self.summary_by = disk.summary_by.clone();
         }
+        let open = self.open_subtasks();
         for (id, t) in &disk.deleted_steps {
             let e = self.deleted_steps.entry(id.clone()).or_insert(*t);
             *e = (*e).max(*t);
@@ -1273,6 +1285,7 @@ impl Project {
         }
         self.drop_deleted_steps();
         self.merge_groups(&disk.groups, false);
+        self.settle_groups(&open);
         self.merge_decisions(&disk.decisions);
         for d in &disk.sessions {
             match self
@@ -1359,6 +1372,7 @@ impl Project {
             sent_back: None,
             group_id: None,
             after: Vec::new(),
+            finished_by: None,
         };
         let id = s.id.clone();
         self.steps.push(s);
@@ -1529,6 +1543,7 @@ impl Project {
         };
         if s.team_id != team {
             s.team_id = team;
+            s.finished_by = None;
             s.updated = now_ms();
             self.last_activity = s.updated;
         }
@@ -1562,7 +1577,8 @@ impl Project {
     /// An AI of computer `me` takes step `id`: « doing », reserved for `me`. Refused while an
     /// AI of another computer holds it (see `Step::held_elsewhere`); taking it again renews
     /// the reservation. Err holds who has it, for the AI.
-    /// Refused too when the step is entrusted to another AI than `me`'s.
+    /// Refused too when the step is entrusted to another AI than `me`'s, or is a sub-task
+    /// that waits for others (`waiting_on`).
     pub fn claim_step(&mut self, id: &str, me: &str) -> Result<(), String> {
         self.claim(id, me, false)
     }
@@ -1587,6 +1603,15 @@ impl Project {
     /// whatever AI it is entrusted to.
     fn claim(&mut self, id: &str, me: &str, sent: bool) -> Result<(), String> {
         let now = now_ms();
+        if let Some(s) = self.steps.iter().find(|s| s.id == id)
+            && let Some(before) = self.waiting_titles(s)
+        {
+            return Err(crate::trf!(
+                "l'étape « {} » attend {before} : ne la fais pas, prends une autre étape ouverte",
+                "the step « {} » waits for {before}: don't do it, take another open step",
+                s.title
+            ));
+        }
         let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
             return Err(format!("no step {id}"));
         };
@@ -1759,7 +1784,8 @@ impl Project {
     }
 
     /// The next step for an AI of computer `me` at `now`: those reserved by another
-    /// computer's AI, and those entrusted to another AI than `me`'s, are skipped.
+    /// computer's AI, those entrusted to another AI than `me`'s, and the sub-tasks that wait
+    /// for others (`waiting_on`), are skipped.
     pub fn next_step_for(&self, me: &str, now: u64) -> Option<&Step> {
         self.next_step_as(me, None, now)
     }
@@ -1768,7 +1794,8 @@ impl Project {
     /// steps given to another member are skipped too (see `Step::kept_from`).
     pub fn next_step_as(&self, me: &str, person: Option<&str>, now: u64) -> Option<&Step> {
         let free = |s: &&Step| {
-            me.is_empty() || (!s.held_elsewhere(me, now) && !s.kept_from(me, person))
+            (me.is_empty() || (!s.held_elsewhere(me, now) && !s.kept_from(me, person)))
+                && self.waiting_on(s).is_empty()
         };
         self.steps
             .iter()
@@ -1785,7 +1812,8 @@ impl Project {
     /// What « Lancer une IA » finds to do: the open steps grouped by the AI they are
     /// entrusted to (None: free, « N'importe quelle IA »), in the order each group first
     /// comes. Those an AI of another computer than `computer` holds are left out.
-    /// Those given to a member other than `person` are left out too: no session takes them.
+    /// Those given to a member other than `person` are left out too, like the sub-tasks that
+    /// wait for others: no session takes them.
     pub fn launch_plan(&self, computer: &str, person: &str, now: u64) -> Vec<(Option<crate::auto::Agent>, usize)> {
         let mut plan: Vec<(Option<crate::auto::Agent>, usize)> = Vec::new();
         for s in self.steps.iter().filter(|s| {
@@ -1794,6 +1822,7 @@ impl Project {
                 && !s.ai_reserved_from(person)
                 && !s.on_own_branch()
                 && !s.awaiting_merge()
+                && self.waiting_on(s).is_empty()
         }) {
             match plan.iter_mut().find(|(a, _)| *a == s.agent) {
                 Some((_, n)) => *n += 1,
@@ -1811,15 +1840,16 @@ impl Project {
     /// The project as a session sent on step `id` alone sees it: that step and no other, so
     /// that what is read from the next step (AI, model, difficulty) is read from it. None:
     /// no such step, or not one an AI of computer `computer` can take at `now` (finished,
-    /// reserved by another computer's AI, or waiting for the merge). A reservation by an AI
-    /// of this computer doesn't count: starting a session on the step takes it over
-    /// (`start_step`).
+    /// reserved by another computer's AI, waiting for the merge or for other sub-tasks). A
+    /// reservation by an AI of this computer doesn't count: starting a session on the step
+    /// takes it over (`start_step`).
     pub fn focused_on(&self, id: &str, computer: &str, now: u64) -> Option<Project> {
         let mut p = self.clone();
         p.steps.retain(|s| {
             s.id == id
                 && s.status != StepStatus::Done
                 && !s.awaiting_merge()
+                && self.waiting_on(s).is_empty()
                 && !s.held_by_other_computer(computer, now)
         });
         for s in &mut p.steps {
@@ -1859,7 +1889,7 @@ impl Project {
         let doing = s.status == StepStatus::Doing;
         let ours = s.held_by == holder;
         match issue {
-            StepIssue::Finished => doing && self.set_step_status(id, StepStatus::Done),
+            StepIssue::Finished => doing && self.finish_step(id),
             StepIssue::Interrupted => {
                 doing && ours && self.set_step_status(id, StepStatus::Todo)
             }
@@ -2525,6 +2555,11 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
                 " — waits for the merge on main, which is the manager's: don't take it"
             )
             .to_string(),
+            // A sub-task whose turn hasn't come.
+            _ if let Some(before) = pr.waiting_titles(s) => crate::trf!(
+                " — attend {before} : ne la prends pas encore",
+                " — waits for {before}: don't take it yet"
+            ),
             Some(a) => crate::trf!(
                 " — confiée à {}, ne la prends pas",
                 " — entrusted to {}, don't take it",

@@ -1334,6 +1334,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         runs.find(|r| r.project == id && r.tool == a.label())
             .map(|r| r.account.clone())
     });
+    let relays = ws.page(&id).map(crate::teams::relays_in).unwrap_or_default();
     let p = ws.page_mut(&id).unwrap();
     let pr = p.project.as_mut().unwrap();
     let sid = find_step(pr, need(args, "step")?)?;
@@ -1358,6 +1359,17 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     if let Some(st) = s(args, "status") {
         let st = project::StepStatus::from_name(st)
             .ok_or_else(|| format!("unknown step status {st}"))?;
+        // A sub-task whose turn hasn't come is neither taken nor finished by an AI.
+        if st != project::StepStatus::Todo
+            && let Some(x) = pr.steps.iter().find(|x| x.id == sid)
+            && let Some(before) = crate::teams::waits_for(pr, x, &teams)
+        {
+            return Err(ToolError::Failed(crate::trf!(
+                "l'étape « {} » attend {before} : ne la fais pas, prends une autre étape ouverte",
+                "the step « {} » waits for {before}: don't do it, take another open step",
+                x.title
+            )));
+        }
         if st == project::StepStatus::Doing {
             // Reserved for this computer's AI; refused if another computer's AI has it.
             let me = crate::store::holder_id();
@@ -1440,6 +1452,8 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     if let Some(m) = told {
         ws.push_inbox(m);
     }
+    // So is the team that takes over, once the sub-tasks before its own are finished.
+    ws.notify_relays(&id, &relays, &Default::default());
     // And to the team it went back to, in its channel of the team discussion.
     if let (Some(team), Some((title, reason))) = (&sent_back, card) {
         let msg = crate::discussion::TeamMsg {
@@ -1477,7 +1491,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             name(&t)
         ),
         Some(crate::teams::Handoff::Merge) => format!(
-            "step {sid} updated: every team of the route finished it, it waits for the merge on main by the manager"
+            "step {sid} updated: every team has finished, it waits for the merge on main by the manager"
         ),
         _ => format!("step {sid} updated{skills}"),
     })
@@ -2509,6 +2523,46 @@ mod tests {
         // A step of no team is simply done.
         assert_eq!(done(&ids[1]).unwrap(), format!("step {} updated", ids[1]));
         assert_eq!(steps(&pid)[1].status, project::StepStatus::Done);
+    }
+
+    /// Sub-tasks: one whose turn hasn't come is refused with why, and finishing the one before
+    /// frees it and tells the inbox.
+    #[test]
+    fn a_blocked_sub_task_is_refused_until_the_team_before_finishes() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let mut ws = store::load();
+        ws.teams = crate::teams::defaults();
+        let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+        let g = pr.add_group("Demande", None);
+        let design = pr.add_step("Écran : dessiner", "moi");
+        let dev = pr.add_step("Écran : coder", "moi");
+        pr.set_step_team(&design, Some("design"));
+        pr.set_step_team(&dev, Some("dev"));
+        assert!(pr.set_step_group(&design, Some(&g), &[]));
+        assert!(pr.set_step_group(&dev, Some(&g), std::slice::from_ref(&design)));
+        save(&ws).unwrap();
+        let set = |sid: &str, st: &str| call("update_step", json!({"project": pid, "step": sid, "status": st}));
+        for st in ["doing", "done"] {
+            let err = set(&dev, st).unwrap_err();
+            assert!(err.contains("attend Design"), "{st}: {err}");
+        }
+        let md = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(md.contains("attend « Écran : dessiner » : ne la prends pas encore"), "{md}");
+        let told = || -> Vec<String> {
+            let inbox = store::load().inbox;
+            inbox.into_iter().filter(|m| m.kind == crate::teams::RELAY_KIND).map(|m| m.title).collect()
+        };
+        assert!(told().is_empty());
+        set(&design, "done").unwrap();
+        assert_eq!(told().len(), 1);
+        assert!(told()[0].starts_with("Développement prend le relais"), "{:?}", told());
+        set(&dev, "doing").unwrap();
+        assert_eq!(told().len(), 1, "started: nothing more to say");
+        let said = set(&dev, "done").unwrap();
+        assert!(said.contains("merge"), "{said}");
+        assert!(steps(&pid)[1].awaiting_merge());
+        assert_eq!(told().len(), 2, "the merge is to do");
     }
 
     /// An autonomous session leaves the steps of a team that works with other AIs, and the

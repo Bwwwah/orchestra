@@ -24,7 +24,9 @@ vient d'écrire par MCP, une synchronisation est passée).
 - `project/groups.rs` : une demande découpée en sous-tâches (`Project::groups`). Une sous-tâche est
   une étape qui nomme son groupe (`Step::group_id`) et celles à finir avant elle (`Step::after`) ;
   le groupe n'est pas une étape. Un groupe ou une sous-tâche inconnus, et un ordre en boucle, sont
-  ignorés.
+  ignorés. Tant que celles d'avant ne sont pas finies (`Project::waiting_on`), aucune session ne la
+  prend ; la dernière finie du groupe attend la fusion (`Project::finish_subtask`), et la boîte de
+  réception dit quelle équipe prend le relais (`Workspace::notify_relays`, `teams.rs`).
 - La **boîte de réception** (`Workspace::inbox`) et les **sessions autonomes**
   (`Workspace::runs`) vivent aussi dans l'espace de travail.
 - `debate.rs` : les débats sur une proposition (`Workspace::debates`) : deux rôles opposés, leurs
