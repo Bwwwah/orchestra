@@ -1,7 +1,7 @@
-//! The Wiki: the pages outside the projects, with a
-//! tree on the left (a filter, « Pages de l'espace », « README des dépôts », « Bases de
-//! données », the trash and its count, « Nouvelle page ») and the page in the middle, under a
-//! banner that says where it comes from. The navigation column stays beside it, folded in a
+//! The Wiki: every page but the projects themselves, with a tree on the left (a filter,
+//! « Pages de l'espace », « Pages des projets », « README des dépôts », « Bases de données »,
+//! the trash and its count, « Nouvelle page ») and the page in the middle, under a banner
+//! that says where it comes from. The navigation column stays beside it, folded in a
 //! narrow window (`nav_column::asks_to_fold`).
 
 use super::icons::{self, Icon};
@@ -36,11 +36,9 @@ pub(super) fn repo_readme(ws: &Workspace, id: &str) -> bool {
     })
 }
 
-/// Whether page `id` is shown in the Wiki: a page outside the projects, or a repository's
-/// README (the projects' other pages stay on their project's screen).
+/// Whether page `id` is shown in the Wiki: any page but a project, which has its own screen.
 pub(super) fn in_wiki(ws: &Workspace, id: &str) -> bool {
-    ws.page(id)
-        .is_some_and(|p| ws.project_of(id).is_none() || (is_readme(p) && p.parent.is_some()))
+    ws.page(id).is_some_and(|p| p.project.is_none())
 }
 
 /// What the tree lists.
@@ -49,6 +47,9 @@ pub(super) struct WikiTree {
     /// The space's pages at the top, out of the projects, databases apart; « Rapports des
     /// IA » last.
     pub pages: Vec<String>,
+    /// Each project that has pages, by name: its id and its top pages, those that follow a
+    /// file of its folder last (its docs/ folder is one page, « Documentation », that folds).
+    pub projects: Vec<(String, Vec<String>)>,
     /// Each repository's README: its page and the project's name, by name.
     pub readmes: Vec<(String, String)>,
     /// The databases out of the projects, wherever they are.
@@ -67,6 +68,23 @@ pub(super) fn wiki_tree(ws: &Workspace) -> WikiTree {
         .map(|p| p.id.clone())
         .partition(|id| reports.is_empty() || id != reports);
     pages.extend(pinned);
+    let mut projects: Vec<&Page> = ws.projects();
+    projects.sort_by_key(|p| p.display_title().to_lowercase());
+    let projects = projects
+        .into_iter()
+        .filter_map(|pr| {
+            let (mut own, files): (Vec<&Page>, Vec<&Page>) = ws
+                .children(Some(&pr.id))
+                .into_iter()
+                // A project inside has its own group, a README its own section.
+                .filter(|p| p.project.is_none())
+                .filter(|p| !is_readme(p) || !ws.children(Some(&p.id)).is_empty())
+                .partition(|p| p.source.is_none());
+            own.extend(files);
+            let ids: Vec<String> = own.iter().map(|p| p.id.clone()).collect();
+            (!ids.is_empty()).then(|| (pr.id.clone(), ids))
+        })
+        .collect();
     let mut readmes: Vec<(String, String)> = ws
         .pages
         .iter()
@@ -93,6 +111,7 @@ pub(super) fn wiki_tree(ws: &Workspace) -> WikiTree {
         .collect();
     WikiTree {
         pages,
+        projects,
         readmes,
         databases,
         trashed: ws.trash_entries().len(),
@@ -127,13 +146,25 @@ pub(super) fn origin(ws: &Workspace, id: &str) -> String {
             pr.display_title()
         );
     }
-    let what = if p.database.is_some() {
-        crate::tr!("Base de données de l'espace", "Database of the space")
-    } else {
-        crate::tr!("Page de l'espace", "Page of the space")
+    let project = ws.project_of(id).map(|pr| pr.display_title());
+    let mut out = match (&project, p.database.is_some()) {
+        (Some(name), true) => crate::trf!(
+            "Base de données du projet « {name} »",
+            "Database of the project « {name} »"
+        ),
+        (Some(name), false) => {
+            crate::trf!(
+                "Page du projet « {name} »",
+                "Page of the project « {name} »"
+            )
+        }
+        (None, true) => {
+            crate::tr!("Base de données de l'espace", "Database of the space").to_string()
+        }
+        (None, false) => crate::tr!("Page de l'espace", "Page of the space").to_string(),
     };
-    let mut out = what.to_string();
-    if let Some(parent) = p.parent.as_deref().and_then(|q| ws.page(q)) {
+    let parent = p.parent.as_deref().and_then(|q| ws.page(q));
+    if let Some(parent) = parent.filter(|q| q.project.is_none()) {
         out += &crate::trf!(" · dans « {} »", " · in « {} »", parent.display_title());
     }
     // The pages a new space starts with are dated 1 ms: no date rather than 50 years ago.
@@ -362,6 +393,31 @@ fn page_rows(ui: &mut egui::Ui, t: &TreeIn, id: &str, depth: usize, pick: &mut O
     }
 }
 
+/// A project's name and, when open, its `pages`. A click folds it: its own screen is in
+/// « Projets ».
+fn project_rows(
+    ui: &mut egui::Ui,
+    t: &TreeIn,
+    id: &str,
+    pages: &[String],
+    pick: &mut Option<Pick>,
+) {
+    let Some(p) = t.ws.page(id) else {
+        return;
+    };
+    let open = t.expanded.contains(id);
+    let mark = Mark::Emoji(page_icon(p));
+    let out = row(ui, mark, &p.display_title(), false, 0, Some(open), None);
+    if out.row.clicked() || out.arrow.is_some_and(|a| a.clicked()) {
+        *pick = Some(Pick::Toggle(id.to_string()));
+    }
+    if open {
+        for page in pages {
+            page_rows(ui, t, page, 1, pick);
+        }
+    }
+}
+
 /// The tree, its filter in `filter`. Returns what was clicked.
 pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option<Pick> {
     let mut pick = None;
@@ -377,6 +433,7 @@ pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option
             .desired_width(f32::INFINITY)
             .margin(egui::Margin::symmetric(10, 7)),
     );
+    let w = wiki_tree(t.ws);
     let bottom = 2.0 * (ROW_H + 2.0) + 12.0;
     let room = (ui.available_height() - bottom).max(ROW_H);
     egui::ScrollArea::vertical()
@@ -396,10 +453,15 @@ pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option
                 }
                 for id in found {
                     let Some(p) = t.ws.page(&id) else { continue };
+                    // Several projects can have a page of the same name.
+                    let name = match t.ws.project_of(&id) {
+                        Some(pr) => format!("{} · {}", p.display_title(), pr.display_title()),
+                        None => p.display_title(),
+                    };
                     let r = row(
                         ui,
                         Mark::Emoji(page_icon(p)),
-                        &p.display_title(),
+                        &name,
                         t.current == Some(id.as_str()),
                         0,
                         None,
@@ -412,7 +474,6 @@ pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option
                 }
                 return;
             }
-            let w = wiki_tree(t.ws);
             section(ui, crate::tr!("Pages de l'espace", "Pages of the space"));
             if w.pages.is_empty() {
                 empty_line(
@@ -422,6 +483,12 @@ pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option
             }
             for id in &w.pages {
                 page_rows(ui, t, id, 0, &mut pick);
+            }
+            if !w.projects.is_empty() {
+                section(ui, crate::tr!("Pages des projets", "Pages of the projects"));
+            }
+            for (id, pages) in &w.projects {
+                project_rows(ui, t, id, pages, &mut pick);
             }
             section(ui, crate::tr!("README des dépôts", "Repository READMEs"));
             if w.readmes.is_empty() {
@@ -486,7 +553,6 @@ pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option
         egui::Stroke::new(1.0, palette::BORDER),
     );
     ui.add_space(6.0);
-    let trashed = wiki_tree(t.ws).trashed;
     let r = row(
         ui,
         Mark::Line(Icon::Trash),
@@ -494,7 +560,7 @@ pub(super) fn tree(ui: &mut egui::Ui, t: &TreeIn, filter: &mut String) -> Option
         false,
         0,
         None,
-        Some(trashed),
+        Some(w.trashed),
     );
     if r.row.clicked() {
         pick = Some(Pick::ShowTrash);
@@ -731,23 +797,22 @@ mod tests {
     }
 
     #[test]
-    fn the_wiki_holds_the_pages_out_of_the_projects_and_the_readmes() {
+    fn the_wiki_holds_every_page_but_the_projects_themselves() {
         let (ws, [reports, notes, sub, base, proj, readme, plan]) = space();
-        for id in [&reports, &notes, &sub, &base, &readme] {
+        for id in [&reports, &notes, &sub, &base, &readme, &plan] {
             assert!(in_wiki(&ws, id), "{id}");
         }
-        for id in [&proj, &plan] {
-            assert!(!in_wiki(&ws, id), "{id}");
-        }
+        assert!(!in_wiki(&ws, &proj));
     }
 
     #[test]
     fn the_tree_has_its_sections_and_counts_the_trash() {
-        let (ws, [reports, notes, _sub, base, _proj, readme, _plan]) = space();
+        let (ws, [reports, notes, _sub, base, proj, readme, plan]) = space();
         assert_eq!(
             wiki_tree(&ws),
             WikiTree {
                 pages: vec![notes, reports],
+                projects: vec![(proj, vec![plan])],
                 readmes: vec![(readme, "Orchestra".into())],
                 databases: vec![base],
                 trashed: 1,
@@ -757,16 +822,65 @@ mod tests {
 
     #[test]
     fn the_filter_finds_the_wiki_pages_by_their_title() {
-        let (ws, [_reports, _notes, sub, ..]) = space();
+        let (ws, [_reports, _notes, sub, _base, _proj, _readme, plan]) = space();
         assert_eq!(filtered(&ws, " idÉES "), vec![sub]);
-        assert!(filtered(&ws, "Plan").is_empty(), "a project's page");
+        assert_eq!(filtered(&ws, "Plan"), vec![plan], "a project's page");
         assert!(filtered(&ws, "Vieille").is_empty(), "in the trash");
     }
 
     #[test]
+    fn a_project_lists_its_own_pages_before_those_of_its_folder() {
+        let (mut ws, [_reports, _notes, _sub, _base, proj, _readme, plan]) = space();
+        let mut add = |title: &str, parent: &str, rel: Option<(&str, bool)>| {
+            let mut p = Page::new(title, Some(parent.to_string()));
+            p.source = rel.map(|(rel, is_dir)| crate::docs::PageSource {
+                rel: rel.into(),
+                is_dir,
+                ..Default::default()
+            });
+            let id = p.id.clone();
+            ws.pages.push(p);
+            id
+        };
+        let docs = add("Documentation", &proj, Some(("docs", true)));
+        add("Installer", &docs, Some(("docs/installer.md", false)));
+        let base = add("Clients", &proj, None);
+        let gone = add("Brouillon", &proj, None);
+        ws.page_mut(&base).unwrap().database = Some(Database::new_default());
+        ws.set_trashed(&gone, true);
+        // A project without pages has no group.
+        let mut empty = Page::new("Vide", None);
+        empty.project = Some(crate::project::Project::default());
+        ws.pages.push(empty);
+        let w = wiki_tree(&ws);
+        assert_eq!(w.projects, vec![(proj, vec![plan, base.clone(), docs])]);
+        assert!(!w.databases.contains(&base), "with its project");
+    }
+
+    #[test]
+    fn a_project_page_is_in_the_tree_and_the_filter_finds_it() {
+        let (ws, [_reports, _notes, _sub, _base, proj, _readme, plan]) = space();
+        let mut h = harness(ws.clone(), HashSet::new());
+        h.get_by_label("PAGES DES PROJETS");
+        assert!(h.query_by_label("Plan").is_none(), "folded");
+        // The project's group, then its README's row.
+        h.get_all_by_label("Orchestra").next().unwrap().click();
+        h.run();
+        assert_eq!(h.state().1, Some(Pick::Toggle(proj.clone())));
+        let mut h = harness(ws.clone(), HashSet::from([proj]));
+        h.get_by_label("Plan").click();
+        h.run();
+        assert_eq!(h.state().1, Some(Pick::Open(plan.clone())));
+        let mut h = searching(ws, HashSet::new(), "plan");
+        h.get_by_label("Plan · Orchestra").click();
+        h.run();
+        assert_eq!(h.state().1, Some(Pick::Open(plan)));
+    }
+
+    #[test]
     fn the_banner_says_where_the_page_comes_from() {
-        let (mut ws, [_reports, notes, sub, base, _proj, readme, _plan]) = space();
-        for id in [&notes, &sub, &base] {
+        let (mut ws, [_reports, notes, sub, base, _proj, readme, plan]) = space();
+        for id in [&notes, &sub, &base, &plan] {
             ws.page_mut(id).unwrap().updated = 1;
         }
         assert_eq!(origin(&ws, &notes), "Page de l'espace");
@@ -776,6 +890,12 @@ mod tests {
             "Base de données de l'espace · dans « Notes »"
         );
         assert_eq!(origin(&ws, &readme), "README du dépôt de « Orchestra »");
+        assert_eq!(origin(&ws, &plan), "Page du projet « Orchestra »");
+        ws.page_mut(&base).unwrap().parent = Some(plan.clone());
+        assert_eq!(
+            origin(&ws, &base),
+            "Base de données du projet « Orchestra » · dans « Plan »"
+        );
         ws.page_mut(&notes).unwrap().updated = crate::model::now_ms();
         assert_eq!(
             origin(&ws, &notes),
@@ -827,6 +947,15 @@ mod tests {
     }
 
     fn harness(ws: Workspace, expanded: HashSet<String>) -> Harness<'static, (bool, Option<Pick>)> {
+        searching(ws, expanded, "")
+    }
+
+    /// The tree with `filter` typed over it.
+    fn searching(
+        ws: Workspace,
+        expanded: HashSet<String>,
+        filter: &'static str,
+    ) -> Harness<'static, (bool, Option<Pick>)> {
         let mut h = Harness::builder()
             .with_size([TREE_WIDTH, 700.0])
             .build_ui_state(
@@ -844,7 +973,7 @@ mod tests {
                         current: None,
                         expanded: &expanded,
                     };
-                    let mut filter = String::new();
+                    let mut filter = filter.to_string();
                     if let Some(p) = tree(ui, &t, &mut filter) {
                         *out = Some(p);
                     }
@@ -887,7 +1016,7 @@ mod tests {
         let mut h = harness(ws.clone(), HashSet::new());
         h.get_by_label("PAGES DE L'ESPACE");
         h.get_by_label("README DES DÉPÔTS");
-        h.get_by_label("Orchestra");
+        assert_eq!(h.get_all_by_label("Orchestra").count(), 2, "pages, README");
         assert!(h.query_by_label("Idées").is_none(), "folded");
         h.get_by_label("Corbeille 1").click();
         h.run();
