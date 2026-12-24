@@ -1,7 +1,6 @@
 //! The « Étapes » tab of a project's page: a
 //! card per team, a line of the team's colour along its top, « 4 sur 7 » and its steps as
-//! boxes to tick (those finished in grey; ticked, a team's step goes on to the next team of
-//! the project's route, `teams::finish`); the steps through every team in a « Fusion » card,
+//! boxes to tick (those finished in grey); the steps waiting for the merge in a « Fusion » card,
 //! those of no team in a « Sans équipe » card, and « + Ajouter des étapes » under the cards. « Détails » shows the full Tasks card
 //! (filters, details, kanban), and so does a click on a step's title, with its details.
 
@@ -178,8 +177,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             } else {
                 StepStatus::Done
             };
-            // Finished by its team, a step goes on to the next team of the route.
-            tasks::set_status(cx.pr, &id, to, &cx.team.me, &cx.teams);
+            tasks::set_status(cx.pr, &id, to, &cx.team.me);
         }
         Some(Asked::Open(id)) => {
             select_task(ui.ctx(), page_id, &id);
@@ -191,7 +189,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
 }
 
 /// The cards the tab can show: the space's `teams` (the four of a new space while it has
-/// none), then « Fusion » for the steps through every team of their route.
+/// none), then « Fusion » for the steps waiting for the merge.
 pub(super) fn cards(teams: &[crate::model::Team]) -> Vec<NavTeam> {
     let mut out: Vec<NavTeam> = if teams.is_empty() {
         default_teams()

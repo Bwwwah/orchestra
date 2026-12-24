@@ -1,6 +1,6 @@
 //! The one « … » menu of a project (`kit::menu`): the same on its page's head
-//! and on its card in « Choix du projet ». What the AIs can do for it, who sees it and the
-//! route of its steps, its page, its settings, the trash, then where it stands.
+//! and on its card in « Choix du projet ». What the AIs can do for it, who sees it,
+//! its page, its settings, the trash, then where it stands.
 
 use super::*;
 use crate::app::icons::Icon;
@@ -10,7 +10,6 @@ use crate::app::skills_ui::ProjectSkills;
 /// What the menu shows besides the project's own page.
 #[derive(Default)]
 struct Around {
-    teams: Vec<crate::model::Team>,
     /// None: not read yet (asked with `Ask::ReadSkills`).
     skills: Option<ProjectSkills>,
     /// The pages it can be moved under (id, title).
@@ -52,7 +51,6 @@ fn rows(m: &mut Menu, page: &mut Page, x: &Around) -> Option<Ask> {
     ai_rows(m, pr, x, &mut ask);
     m.separator();
     visibility_rows(m, pr, &mut ask);
-    route_rows(m, pr, &x.teams);
     m.sub(
         Item::new(crate::tr!("Page du projet", "Project page")).icon(Icon::Page),
         |m| page_rows(m, page, updated, x, &mut ask),
@@ -206,37 +204,6 @@ fn visibility_rows(m: &mut Menu, pr: &mut Project, ask: &mut Option<Ask>) {
     });
 }
 
-/// « Parcours »: a box per team of the space, ticked when the project's steps go through it
-/// (the last one can't be taken out), and what the route does.
-fn route_rows(m: &mut Menu, pr: &mut Project, teams: &[crate::model::Team]) {
-    if teams.is_empty() || pr.read_only {
-        return;
-    }
-    let route = crate::teams::route(pr, teams);
-    let n = route.len();
-    let count = crate::trf!("{n} équipe{s}", "{n} team{s}", s = crate::i18n::plural(n));
-    let row = Item::new(crate::tr!("Parcours", "Route")).icon(Icon::Board).value(&count);
-    m.sub(row, |m| {
-        m.note(crate::tr!(
-            "Quand une équipe finit une étape, l'étape passe à l'équipe suivante du parcours. Après la dernière, elle attend la fusion sur main, que seul le manager fait.",
-            "When a team finishes a step, the step goes to the next team of the route. After the last one, it waits for the merge on main, which only the manager does."
-        ));
-        for t in teams {
-            let mut on = route.contains(&t.id);
-            let mut item = Item::new(&t.name);
-            if on && n == 1 {
-                item = item.enabled(false).help(crate::tr!(
-                    "Le parcours garde au moins une équipe.",
-                    "The route keeps at least one team."
-                ));
-            }
-            if m.check(item, &mut on) {
-                crate::teams::toggle_in_route(pr, teams, &t.id);
-            }
-        }
-    });
-}
-
 /// « Page du projet »: what any page's menu offers.
 fn page_rows(m: &mut Menu, page: &mut Page, updated: u64, x: &Around, ask: &mut Option<Ask>) {
     let help = crate::tr!("Les versions gardées sur cet ordinateur, à remettre en place", "The versions kept on this computer, to put back");
@@ -294,7 +261,6 @@ impl NotesApp {
         let popup = egui::Popup::menu(more).id(egui::Id::unique(("project-menu", id)));
         let ask = menu::show_in(popup, |m| {
             let x = Around {
-                teams: self.ws.teams.clone(),
                 skills: self.project_skills_seen(id),
                 move_to: self.move_choices(id),
                 live: self.agents.by_project.get(id).cloned().unwrap_or_default(),
@@ -376,7 +342,7 @@ mod tests {
         fonts: bool,
     }
 
-    /// The menu of a project of code, with teams, open under « Plus ».
+    /// The menu of a project of code, open under « Plus ».
     fn opened(change: impl FnOnce(&mut Tested)) -> Harness<'static, Tested> {
         let mut page = Page::new("Orchestra", None);
         let mut pr = Project::new("");
@@ -384,7 +350,7 @@ mod tests {
         page.project = Some(pr);
         let mut s = Tested {
             page,
-            x: Around { teams: crate::teams::defaults(), ..Default::default() },
+            x: Around::default(),
             asked: vec![],
             fonts: false,
         };
@@ -429,7 +395,6 @@ mod tests {
             "Remplir avec l'IA",
             "Skills du projet",
             "Visibilité : Privé",
-            "Parcours : 4 équipes",
             "Page du projet",
             "Réglages du projet",
             "Mettre à la corbeille",
@@ -478,7 +443,7 @@ mod tests {
         assert!(project(&h).read_only && seen(&h, "Lecture seule"), "the box leaves it open");
         click(&mut h, "Retour : Visibilité");
         // Read-only: nothing that changes the project, but its page and the trash.
-        for gone in ["Remplir avec l'IA", "Skills du projet", "Parcours : 4 équipes"] {
+        for gone in ["Remplir avec l'IA", "Skills du projet"] {
             assert!(!seen(&h, gone), "{gone}");
         }
         click(&mut h, "Visibilité : Privé");
@@ -488,20 +453,6 @@ mod tests {
         click(&mut h, "Visibilité : Privé");
         click(&mut h, "Partagé");
         assert_eq!(h.state().asked, [Ask::Share(true)]);
-    }
-
-    #[test]
-    fn the_route_keeps_a_team() {
-        let mut h = opened(|s| {
-            s.x.teams.truncate(2);
-        });
-        let names: Vec<String> = h.state().x.teams.iter().map(|t| t.name.clone()).collect();
-        click(&mut h, "Parcours : 2 équipes");
-        click(&mut h, &names[0]);
-        let left = crate::teams::route(project(&h), &h.state().x.teams);
-        assert_eq!(left, [h.state().x.teams[1].id.clone()]);
-        click(&mut h, &names[1]);
-        assert_eq!(crate::teams::route(project(&h), &h.state().x.teams), left, "the last one stays");
     }
 
     /// They have their own panel (`settings_panel`): the menu closes.

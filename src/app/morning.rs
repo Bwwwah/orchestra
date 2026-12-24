@@ -267,8 +267,8 @@ fn day_string(days: i64) -> String {
 struct TeamDay {
     id: String,
     name: String,
-    /// Steps it finished or passed on to the next team: « title · project ».
-    passed: Vec<String>,
+    /// Steps it finished: « title · project ».
+    finished: Vec<String>,
     /// Steps it sent back: « title · project — reason ».
     sent_back: Vec<String>,
     /// The checks (build, tests) of the sessions that finished its steps, first line each.
@@ -277,31 +277,19 @@ struct TeamDay {
 
 impl TeamDay {
     fn moved(&self) -> usize {
-        self.passed.len() + self.sent_back.len()
+        self.finished.len() + self.sent_back.len()
     }
 }
 
-/// The team that moved step `s` on along `route`: the one that finished it, or the one just
-/// before the team it waits at (the last one when it waits for the merge). None: a step
-/// without a team of the route, at the route's first team, sent back, or merged. A sub-task
-/// of `pr` doesn't follow the route: the team that finished it.
-fn mover<'a>(pr: &Project, s: &'a Step, route: &'a [String]) -> Option<&'a str> {
-    if pr.group_of(s).is_some() {
-        let merged = s.status == StepStatus::Done && s.finished_by.is_some();
-        return sub_task_team(s).filter(|_| !merged);
-    }
-    let k = place(s, route)?;
-    if s.status == StepStatus::Done {
-        route.get(k).map(String::as_str)
-    } else if k > 0 && s.status == StepStatus::Todo && s.sent_back.is_none() {
-        route.get(k - 1).map(String::as_str)
-    } else {
-        None
-    }
+/// The team whose work moved step `s` last: the one that finished it. None once it is merged,
+/// which is the manager's.
+fn mover(s: &Step) -> Option<&str> {
+    let merged = s.status == StepStatus::Done && s.finished_by.is_some();
+    finished_team(s).filter(|_| !merged)
 }
 
-/// The team that finished sub-task `s` (None: still open, or finished by no team).
-fn sub_task_team(s: &Step) -> Option<&str> {
+/// The team that finished step `s` (None: still open, or finished by no team).
+fn finished_team(s: &Step) -> Option<&str> {
     if s.awaiting_merge() || s.finished_by.is_some() {
         s.finished_by.as_deref()
     } else {
@@ -333,13 +321,12 @@ fn team_days(
         }
     };
     for p in projects {
-        let route = crate::teams::route(p.pr, teams);
         for s in &p.pr.steps {
             if on_day(s.updated)
-                && let Some(id) = mover(p.pr, s, &route)
+                && let Some(id) = mover(s)
             {
                 let line = format!("{} · {}", s.title, p.name);
-                push(&mut out, id, &|t| t.passed.push(line.clone()));
+                push(&mut out, id, &|t| t.finished.push(line.clone()));
             }
             if let Some(b) = s.sent_back.as_ref().filter(|b| on_day(b.at)) {
                 let line = format!("{} · {} — {}", s.title, p.name, b.reason.trim());
@@ -356,12 +343,11 @@ fn team_days(
         let Some(p) = projects.iter().find(|p| p.id == r.project) else {
             continue;
         };
-        let route = crate::teams::route(p.pr, teams);
         let mut ids: Vec<&str> = r
             .steps_done
             .iter()
             .filter_map(|title| p.pr.steps.iter().find(|s| s.title == *title))
-            .filter_map(|s| mover(p.pr, s, &route))
+            .filter_map(mover)
             .collect();
         ids.dedup();
         for id in ids {
@@ -423,10 +409,10 @@ fn digest_prompt(day: &str, teams: &[TeamDay], report: &str) -> String {
         facts(
             &mut s,
             crate::tr!(
-                "Finies ou passées à l'équipe suivante :",
-                "Finished or passed on:"
+                "Finies :",
+                "Finished:"
             ),
-            &t.passed,
+            &t.finished,
         );
         facts(
             &mut s,
@@ -590,8 +576,7 @@ struct Column {
     members: Vec<(String, Option<Color32>)>,
     doing: usize,
     blocked: usize,
-    /// Steps it passed on: at a later team of their project's route, waiting for the merge,
-    /// or finished at or after it; and the sub-tasks it finished.
+    /// Steps it finished, merged or not.
     finished: usize,
     /// Its open steps, blocked first, then sent back, in progress, taking over, to do and
     /// waiting for another team.
@@ -599,7 +584,7 @@ struct Column {
     skills: Vec<String>,
 }
 
-/// One project as the columns read it: its page, its name, its steps and route.
+/// One project as the columns read it: its page, its name and its steps.
 struct ProjectIn<'a> {
     id: &'a str,
     name: String,
@@ -620,16 +605,6 @@ fn projects_in<'a>(pages: &[&'a Page]) -> Vec<ProjectIn<'a>> {
         .collect()
 }
 
-/// Where step `s` stands on `route`: its team's place, the route's length when it waits for
-/// the merge, None when it has no team of the route.
-fn place(s: &Step, route: &[String]) -> Option<usize> {
-    match s.team_id.as_deref() {
-        Some(crate::teams::MERGE) => Some(route.len()),
-        Some(id) => route.iter().position(|t| t == id),
-        None => None,
-    }
-}
-
 /// The team `team`'s figures and open tasks over `projects`, with the space's `teams`.
 fn column_figures(
     team: &crate::model::Team,
@@ -639,11 +614,8 @@ fn column_figures(
     let (mut doing, mut blocked, mut finished) = (0, 0, 0);
     let mut tasks = Vec::new();
     for p in projects {
-        let route = crate::teams::route(p.pr, teams);
-        let at = route.iter().position(|t| *t == team.id);
         for s in &p.pr.steps {
-            let open = s.status != StepStatus::Done;
-            if open && s.team_id.as_deref() == Some(team.id.as_str()) {
+            if s.status != StepStatus::Done && s.team_id.as_deref() == Some(team.id.as_str()) {
                 let state = TaskState::of(p.pr, s);
                 match state {
                     TaskState::Blocked => blocked += 1,
@@ -660,12 +632,8 @@ fn column_figures(
                     ai: s.agent,
                 });
             }
-            if p.pr.group_of(s).is_some() {
-                if sub_task_team(s) == Some(team.id.as_str()) {
-                    finished += 1;
-                }
-            } else if let (Some(k), Some(pos)) = (at, place(s, &route))
-                && (pos > k || (!open && pos == k))
+            if finished_team(s) == Some(team.id.as_str())
+                || crate::teams::went_through(p.pr, s, teams, &team.id)
             {
                 finished += 1;
             }
@@ -1751,7 +1719,7 @@ mod tests {
     }
 
     #[test]
-    fn a_column_counts_its_steps_and_what_it_passed_on() {
+    fn a_column_counts_its_steps_and_what_it_finished() {
         let teams = crate::teams::defaults();
         let mut pr = Project::default();
         let mut blocked = step("b", StepStatus::Doing, Some("dev"));
@@ -1760,9 +1728,9 @@ mod tests {
             step("d1", StepStatus::Doing, Some("dev")),
             blocked,
             step("t1", StepStatus::Todo, Some("dev")),
-            // Passed on by Design and Développement.
+            // Another team's: Développement has nothing to do with it.
             step("t2", StepStatus::Todo, Some("tests")),
-            // Through every team.
+            // Through every team, when steps still went from one to the next.
             step("m", StepStatus::Todo, Some(crate::teams::MERGE)),
             step("x", StepStatus::Done, Some(crate::teams::MERGE)),
             // Finished at Développement.
@@ -1790,7 +1758,7 @@ mod tests {
         let cols = columns(&teams, &projects, &people, None);
         assert_eq!(cols.len(), 4);
         let dev = cols.iter().find(|c| c.team.id == "dev").unwrap();
-        assert_eq!((dev.doing, dev.blocked, dev.finished), (1, 1, 4));
+        assert_eq!((dev.doing, dev.blocked, dev.finished), (1, 1, 3));
         let order: Vec<&str> = dev.tasks.iter().map(|t| t.step_id.as_str()).collect();
         assert_eq!(order, ["b", "d1", "t1"]);
         assert_eq!(dev.members[0], ("Camille".to_string(), None));
@@ -1844,16 +1812,16 @@ mod tests {
                 (0, vec![]),
             ]
         );
-        crate::teams::finish(&mut pr, &ids[0], &teams);
+        crate::teams::finish(&mut pr, &ids[0]);
         let now = seen(&pr);
         assert_eq!(now[0], (1, vec![]));
         assert_eq!(now[1], (0, says("Prend le relais")));
         assert_eq!(now[2], (0, says("Attend Développement")));
         // The last one waits for the merge, and stays its team's work.
-        crate::teams::finish(&mut pr, &ids[1], &teams);
-        crate::teams::finish(&mut pr, &ids[2], &teams);
+        crate::teams::finish(&mut pr, &ids[1]);
+        crate::teams::finish(&mut pr, &ids[2]);
         assert!(pr.steps[2].awaiting_merge());
-        assert_eq!(mover(&pr, &pr.steps[2], &[]), Some("tests"));
+        assert_eq!(mover(&pr.steps[2]), Some("tests"));
         let counts: Vec<usize> = seen(&pr).iter().map(|c| c.0).collect();
         assert_eq!(counts, [1, 1, 1, 0]);
     }
@@ -1997,20 +1965,22 @@ mod tests {
             to: "dev".into(),
             ..Default::default()
         });
+        let mut waits = step("d", StepStatus::Todo, Some(crate::teams::MERGE));
+        waits.finished_by = Some("dev".into());
+        let mut merged = waits.clone();
+        merged.status = StepStatus::Done;
         let mut pr = Project::default();
         pr.steps = vec![
             // Finished by Développement.
             at(step("a", StepStatus::Done, Some("dev")), now - day),
-            // Passed on by Développement to Tests.
+            // To do: finished by nobody.
             at(step("b", StepStatus::Todo, Some("tests")), now - day),
-            // Passed on by Design.
-            at(step("c", StepStatus::Todo, Some("dev")), now - day),
-            // Passed on by Sécurité, the last team, to the merge.
-            at(
-                step("d", StepStatus::Todo, Some(crate::teams::MERGE)),
-                now - day,
-            ),
-            // Sent back by Sécurité: not passed on by anyone.
+            // Finished by Design.
+            at(step("c", StepStatus::Done, Some("design")), now - day),
+            // Finished by Développement again, it waits for the merge; then one merged.
+            at(waits, now - day),
+            at(merged, now - day),
+            // Sent back by Sécurité: finished by nobody.
             at(back, now - day),
             // Not yesterday, or not moved.
             at(step("old", StepStatus::Done, Some("dev")), now - 3 * day),
@@ -2033,16 +2003,18 @@ mod tests {
         let days = team_days(&teams, &projects, &runs, yesterday);
         let ids: Vec<&str> = days.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["design", "dev", "security"]);
-        assert_eq!(days[0].passed, ["c · Atelier"]);
-        assert_eq!(days[1].passed, ["a · Atelier", "b · Atelier"]);
+        assert_eq!(days[0].finished, ["c · Atelier"]);
+        assert_eq!(days[1].finished, ["a · Atelier", "d · Atelier"]);
         assert_eq!(days[1].checks, ["✓ cargo test", "✗ cargo build"]);
-        assert_eq!(days[2].passed, ["d · Atelier"]);
+        assert!(days[2].finished.is_empty());
         assert_eq!(days[2].sent_back, ["e · Atelier — faille XSS"]);
         // Nothing the day after.
         assert!(team_days(&teams, &projects, &runs, yesterday + 2).is_empty());
         // A fourth team moving: the three busiest are kept, in the space's order.
-        pr.steps
-            .push(at(step("g", StepStatus::Todo, Some("security")), now - day));
+        for team in ["tests", "security"] {
+            pr.steps
+                .push(at(step("g", StepStatus::Done, Some(team)), now - day));
+        }
         let projects = vec![ProjectIn {
             id: "p1",
             name: "Atelier".into(),
@@ -2056,7 +2028,7 @@ mod tests {
         let p = digest_prompt("2026-12-20", &days, "# Bilan de la journée · 2026-12-20");
         assert!(p.contains("une seule phrase par équipe ci-dessous (3 au plus)"));
         assert!(p.contains(
-            "### Développement\n- Finies ou passées à l'équipe suivante :\n  - a · Atelier\n"
+            "### Développement\n- Finies :\n  - a · Atelier\n"
         ));
         assert!(p.contains("  - e · Atelier — faille XSS\n"));
         assert!(p.contains("- Vérifications :\n  - ✓ cargo test\n"));

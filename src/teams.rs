@@ -272,65 +272,33 @@ impl Team {
     }
 }
 
-/// The stage after the last team of a project's route, kept in `Step::team_id`: the step
-/// waits for the merge on main, which is the manager's (`Step::awaiting_merge`). Not a team:
-/// a version that doesn't know it reads it as « no team ».
+/// The stage after the teams, kept in `Step::team_id`: the step waits for the merge on main,
+/// which is the manager's (`Step::awaiting_merge`). Not a team: a version that doesn't know
+/// it reads it as « no team ».
 pub const MERGE: &str = "merge";
 
-/// The teams a step of `pr` goes through, in order: the project's route (`team_route`)
-/// without the teams the space no longer has; all the space's `teams` when the route is
-/// empty or names none of them.
-pub fn route(pr: &Project, teams: &[Team]) -> Vec<String> {
-    let known = |id: &String| teams.iter().any(|t| t.id == *id);
-    let mut out: Vec<String> = Vec::new();
-    for id in pr.team_route.iter().filter(|id| known(id)) {
-        if !out.contains(id) {
-            out.push(id.clone());
-        }
-    }
-    if out.is_empty() {
-        out = teams.iter().map(|t| t.id.clone()).collect();
-    }
-    out
-}
-
-/// The team `id` taken into the route of `pr`, or out of it (the route of a project then
-/// keeps its order: the space's). The last team of a route stays in. Returns true when the
-/// route changed.
-pub fn toggle_in_route(pr: &mut Project, teams: &[Team], id: &str) -> bool {
-    if !teams.iter().any(|t| t.id == id) {
-        return false;
-    }
-    let mut now = route(pr, teams);
-    if now.iter().any(|x| x == id) {
-        if now.len() == 1 {
-            return false;
-        }
-        now.retain(|x| x != id);
-    } else {
-        now.push(id.to_string());
-    }
-    let rank = |x: &String| teams.iter().position(|t| t.id == *x);
-    now.sort_by_key(rank);
-    // Every team, in the space's order: the same as no route of its own.
-    let all: Vec<String> = teams.iter().map(|t| t.id.clone()).collect();
-    let next = if now == all { Vec::new() } else { now };
-    if next == pr.team_route {
-        return false;
-    }
-    pr.team_route = next;
-    pr.touch();
-    true
+/// Whether team `team` finished step `s` of `pr` back when a step went through every team of
+/// the project's route (`Project::team_route`; empty, or of teams all gone: all the space's
+/// `teams`): the step reached the merge without saying which team finished it.
+pub fn went_through(pr: &Project, s: &Step, teams: &[Team], team: &str) -> bool {
+    let mut route = pr
+        .team_route
+        .iter()
+        .filter(|id| teams.iter().any(|t| t.id == **id))
+        .peekable();
+    s.team_id.as_deref() == Some(MERGE)
+        && s.finished_by.is_none()
+        && pr.group_of(s).is_none()
+        && (route.peek().is_none() || route.any(|id| id == team))
 }
 
 /// What finishing a step did (`finish`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Handoff {
-    /// Done: a step of no team (or of a team out of the route), or merged.
+    /// Done, or merged.
     Done,
-    /// Given to the next team of the route, to do.
-    Next(String),
-    /// Through the last team of the route: it waits for the merge (`MERGE`).
+    /// The last sub-task of its group, or a step done again after a veto: it waits for the
+    /// merge (`MERGE`).
     Merge,
     /// Not merged: the Security team sent it back (`send_back`) and the team it went back to
     /// hasn't finished it since. Nothing changed.
@@ -341,7 +309,7 @@ pub enum Handoff {
 pub const VETO: &str = "security";
 /// The team that can refuse the work too in a group of sub-tasks, at its own.
 pub const TESTS: &str = "tests";
-/// The team a step is sent back to, by its id (when the project's route has it).
+/// The team a step is sent back to, by its id (when the space has it).
 pub const BACK_TO: &str = "dev";
 /// How many times in a row the AIs send the same group back; then the person is asked.
 pub const MAX_AI_RETURNS: usize = 3;
@@ -370,15 +338,11 @@ fn checker(pr: &Project, s: &Step) -> &'static str {
     }
 }
 
-/// The team of the route of `pr` a vetoed step goes back to: Développement when the route
-/// has it, else the route's first team.
-fn back_to(pr: &Project, teams: &[Team]) -> Option<String> {
-    let route = route(pr, teams);
-    route
-        .iter()
-        .find(|t| *t == BACK_TO)
-        .or_else(|| route.first())
-        .cloned()
+/// The team a vetoed step goes back to: Développement when the space has it, else its first
+/// team.
+fn back_to(teams: &[Team]) -> Option<String> {
+    let dev = teams.iter().find(|t| t.id == BACK_TO);
+    dev.or(teams.first()).map(|t| t.id.clone())
 }
 
 /// Where step `s` of `pr` would be sent back, for the window: a team's name, or for a
@@ -386,7 +350,7 @@ fn back_to(pr: &Project, teams: &[Team]) -> Option<String> {
 pub fn goes_back_to(pr: &Project, s: &Step, teams: &[Team]) -> Option<String> {
     let name = |id: &str| teams.iter().find(|t| t.id == id).map(|t| t.name.clone());
     if pr.group_of(s).is_none() {
-        let to = back_to(pr, teams)?;
+        let to = back_to(teams)?;
         return Some(name(&to).unwrap_or(to));
     }
     let target = pr.return_target(s)?;
@@ -524,7 +488,7 @@ fn refuse(
         let team = to.and_then(|s| s.team_id.clone()).unwrap_or_default();
         return Ok(Returned { step, team });
     }
-    let to = back_to(pr, teams).ok_or("this space has no teams")?;
+    let to = back_to(teams).ok_or("this space has no teams")?;
     back.to = to.clone();
     pr.set_step_status(id, StepStatus::Todo);
     pr.set_step_agent(id, None);
@@ -567,52 +531,20 @@ pub fn returns_question(
     })
 }
 
-/// Step `id` of `pr` is finished by its team: it goes to the next team of the project's
-/// route (to do again, for that team, without the AI and model chosen for this one), or,
-/// after the last, waits for the merge. A step of no team, of a team out of the route, or
-/// waiting for the merge (the manager merged it) is simply done. None: no such step.
+/// Step `id` of `pr` is finished by its team, or merged by the manager: it is done, and stays
+/// its team's. None: no such step.
 ///
-/// A sub-task doesn't follow the route: it is done, which frees those that waited for it,
-/// and the last one of its group waits for the merge (`Project::finish_subtask`).
-///
-/// A step the Security team sent back (`send_back`): finished by the team it went back to,
-/// the veto is dealt with (lifted); until then it can't be merged (`Handoff::SentBack`).
-pub fn finish(pr: &mut Project, id: &str, teams: &[Team]) -> Option<Handoff> {
+/// The last sub-task of a group waits for the merge instead (`Project::finish_subtask`), and
+/// so does a step the Security team sent back (`Project::finish_returned`). One still sent
+/// back can't be merged (`Handoff::SentBack`).
+pub fn finish(pr: &mut Project, id: &str) -> Option<Handoff> {
     let s = pr.steps.iter().find(|s| s.id == id)?;
-    if let Some(b) = &s.sent_back
-        && s.status != StepStatus::Done
-    {
-        if s.team_id.as_deref() == Some(MERGE) {
-            return Some(Handoff::SentBack);
-        }
-        if s.team_id.as_deref() == Some(b.to.as_str()) {
-            pr.set_step_sent_back(id, None);
-        }
+    if s.awaiting_merge() && s.sent_back.is_some() {
+        return Some(Handoff::SentBack);
     }
-    // A sub-task has its own order, whatever the project's route.
-    if let Some(merge) = pr.finish_subtask(id) {
-        return Some(if merge { Handoff::Merge } else { Handoff::Done });
-    }
+    pr.finish_step(id);
     let s = pr.steps.iter().find(|s| s.id == id)?;
-    let route = route(pr, teams);
-    let at = s
-        .team_id
-        .as_ref()
-        .filter(|_| s.status != StepStatus::Done)
-        .and_then(|t| route.iter().position(|x| x == t));
-    let Some(at) = at else {
-        pr.set_step_status(id, StepStatus::Done);
-        return Some(Handoff::Done);
-    };
-    let (next, handoff) = match route.get(at + 1) {
-        Some(n) => (n.clone(), Handoff::Next(n.clone())),
-        None => (MERGE.to_string(), Handoff::Merge),
-    };
-    pr.set_step_status(id, StepStatus::Todo);
-    pr.set_step_agent(id, None);
-    pr.set_step_model(id, "");
-    pr.set_step_team(id, Some(&next));
-    Some(handoff)
+    Some(if s.awaiting_merge() { Handoff::Merge } else { Handoff::Done })
 }
 
 /// The kind of an inbox message about a step the Security team sent back.
@@ -838,28 +770,6 @@ impl Workspace {
     }
 }
 
-/// Where a step stands on the route of `pr`, for the window: the route's team names, then
-/// « Fusion », with the index of the step's stage among them (None: a sub-task, a step of no
-/// team, or of a team out of the route, has no stage).
-pub fn stages(pr: &Project, teams: &[Team], step: &Step) -> (Vec<String>, Option<usize>) {
-    if pr.group_of(step).is_some() {
-        return (Vec::new(), None);
-    }
-    let route = route(pr, teams);
-    let mut names: Vec<String> = route
-        .iter()
-        .filter_map(|id| teams.iter().find(|t| t.id == *id))
-        .map(|t| t.name.clone())
-        .collect();
-    names.push(crate::tr!("Fusion", "Merge").to_string());
-    let at = match step.team_id.as_deref() {
-        Some(MERGE) => Some(route.len()),
-        Some(t) => route.iter().position(|x| x == t),
-        None => None,
-    };
-    (names, at)
-}
-
 /// The red, green and blue of a colour « #RRGGBB » (None for anything else).
 pub fn rgb(hex: &str) -> Option<[u8; 3]> {
     let h = hex.strip_prefix('#')?;
@@ -1040,23 +950,47 @@ mod tests {
     }
 
     #[test]
-    fn a_step_goes_from_team_to_team_then_waits_for_the_merge() {
+    fn a_step_is_done_once_its_team_finished_it() {
         let teams = defaults();
         let mut pr = Project::default();
-        let id = team_step(&mut pr, Some("design"));
-        pr.set_step_status(&id, StepStatus::Doing);
-        pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("dev".into())));
-        assert_eq!(at(&pr, &id), (Some("dev".into()), StepStatus::Todo));
-        // The AI chosen for the design isn't the developers'.
-        assert_eq!(pr.steps[0].agent, None);
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("tests".into())));
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("security".into())));
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Merge));
-        assert_eq!(at(&pr, &id), (Some(MERGE.into()), StepStatus::Todo));
-        let s = pr.steps[0].clone();
-        assert!(s.awaiting_merge());
-        assert_eq!(stages(&pr, &teams, &s).1, Some(4));
+        // A route kept from before changes nothing.
+        pr.team_route = vec!["dev".into(), "security".into()];
+        for team in [Some("design"), Some("dev"), Some("security"), Some("marketing"), None] {
+            let id = team_step(&mut pr, team);
+            assert_eq!(finish(&mut pr, &id), Some(Handoff::Done));
+            assert_eq!(at(&pr, &id), (team.map(str::to_string), StepStatus::Done));
+            // Done already: it stays done.
+            assert_eq!(finish(&mut pr, &id), Some(Handoff::Done));
+            assert!(!went_through(&pr, pr.steps.last().unwrap(), &teams, "dev"));
+        }
+        assert_eq!(finish(&mut pr, "nope"), None);
+    }
+
+    /// Written when steps went from team to team: nothing of it is lost.
+    #[test]
+    fn a_step_already_waiting_for_the_merge_still_does() {
+        let teams = defaults();
+        let json = r#"{"team_route":["dev","security"],"steps":[
+            {"id":"m","title":"M","team_id":"merge"},{"id":"t","title":"T","team_id":"tests"}]}"#;
+        let mut pr: Project = serde_json::from_str(json).unwrap();
+        assert_eq!(pr.team_route, ["dev", "security"]);
+        assert!(serde_json::to_string(&pr).unwrap().contains(r#""team_route":["dev","security"]"#));
+        // In a team: it stays there.
+        assert_eq!(at(&pr, "t"), (Some("tests".into()), StepStatus::Todo));
+        pr.remove_step("t");
+        let id = "m".to_string();
+        assert!(pr.steps[0].awaiting_merge());
+        let through = |pr: &Project| -> Vec<String> {
+            let ids = teams.iter().map(|t| t.id.clone());
+            ids.filter(|t| went_through(pr, &pr.steps[0], &teams, t)).collect()
+        };
+        assert_eq!(through(&pr), ["dev", "security"]);
+        // No route of its own, or of teams all gone: every team.
+        for route in [vec![], vec!["gone".to_string()]] {
+            let mut other = pr.clone();
+            other.team_route = route;
+            assert_eq!(through(&other).len(), 4);
+        }
         // No AI session takes it, nor any AI by MCP; the person does.
         assert!(pr.next_step_for("pc#claude", 0).is_none());
         assert!(pr.focused_on(&id, "pc", 0).is_none());
@@ -1065,12 +999,10 @@ mod tests {
         assert!(err.contains("manager"), "{err}");
         assert_eq!(pr.next_step().map(|s| s.id.as_str()), Some(id.as_str()));
         // The manager merged it: done.
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Done));
+        assert_eq!(finish(&mut pr, &id), Some(Handoff::Done));
         assert_eq!(at(&pr, &id), (Some(MERGE.into()), StepStatus::Done));
         assert!(!pr.steps[0].awaiting_merge());
-        // Done already: it stays done.
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Done));
-        assert_eq!(finish(&mut pr, "nope", &teams), None);
+        assert_eq!(through(&pr), ["dev", "security"]);
     }
 
     /// A group of one sub-task per team of `teams`, each after the one before it.
@@ -1107,8 +1039,8 @@ mod tests {
             pr.claim_step(id, "pc#claude").unwrap();
             let last = i == 3;
             let did = if last { Handoff::Merge } else { Handoff::Done };
-            assert_eq!(finish(&mut pr, id, &teams), Some(did));
-            // Finished, a sub-task stays its team's: it doesn't follow the project's route.
+            assert_eq!(finish(&mut pr, id), Some(did));
+            // Finished, a sub-task stays its team's.
             let team = if last { MERGE } else { ["design", "dev", "tests"][i] };
             assert_eq!(pr.steps[i].team_id.as_deref(), Some(team));
         }
@@ -1118,23 +1050,22 @@ mod tests {
         assert!(pr.launch_plan("pc", "", 0).is_empty());
         assert!(pr.claim_step(&ids[3], "pc#claude").unwrap_err().contains("manager"));
         // The manager merged it: the whole group is done.
-        assert_eq!(finish(&mut pr, &ids[3], &teams), Some(Handoff::Done));
+        assert_eq!(finish(&mut pr, &ids[3]), Some(Handoff::Done));
         assert_eq!(pr.progress(), (4, 4));
     }
 
     #[test]
     fn two_sub_tasks_that_wait_for_the_same_one_start_together() {
-        let teams = defaults();
         let mut pr = Project::default();
         let ids = relay(&mut pr, &["dev", "tests", "security"]);
         let g = pr.groups[0].id.clone();
         assert!(pr.set_step_group(&ids[2], Some(&g), &ids[..1]));
         assert_eq!(pr.launch_plan("pc", "", 0), [(None, 1)]);
-        finish(&mut pr, &ids[0], &teams);
+        finish(&mut pr, &ids[0]);
         assert_eq!(pr.launch_plan("pc", "", 0), [(None, 2)], "both can start");
         // Whichever ends last waits for the merge, alone.
-        assert_eq!(finish(&mut pr, &ids[2], &teams), Some(Handoff::Done));
-        assert_eq!(finish(&mut pr, &ids[1], &teams), Some(Handoff::Merge));
+        assert_eq!(finish(&mut pr, &ids[2]), Some(Handoff::Done));
+        assert_eq!(finish(&mut pr, &ids[1]), Some(Handoff::Merge));
         let waiting = pr.steps.iter().filter(|s| s.awaiting_merge()).count();
         assert_eq!(waiting, 1);
     }
@@ -1161,13 +1092,12 @@ mod tests {
     fn the_inbox_says_once_which_team_takes_over() {
         let mut ws = space();
         let page = ws.create_project("Site", "");
-        let teams = ws.teams.clone();
         let pr = ws.page_mut(&page).unwrap().project.as_mut().unwrap();
         let ids = relay(pr, &["design", "dev"]);
         let none = HashSet::new();
         let end = |ws: &mut Workspace, id: &str| {
             let before = relays_in(ws.page(&page).unwrap());
-            finish(ws.page_mut(&page).unwrap().project.as_mut().unwrap(), id, &teams);
+            finish(ws.page_mut(&page).unwrap().project.as_mut().unwrap(), id);
             let told = ws.notify_relays(&page, &before, &none);
             assert_eq!(ws.notify_relays(&page, &before, &none), 0, "told once");
             told
@@ -1189,7 +1119,7 @@ mod tests {
         // Not at Security's stage: no veto.
         let err = send_back(&mut pr, &id, &teams, "fuite", "codex").unwrap_err();
         assert!(err.contains("Security"), "{err}");
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("security".into())));
+        pr.set_step_team(&id, Some(VETO));
         assert!(send_back(&mut pr, &id, &teams, "  ", "codex").is_err(), "a reason");
         pr.set_step_status(&id, StepStatus::Doing);
         pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
@@ -1201,16 +1131,22 @@ mod tests {
         assert_eq!((s.team_id.as_deref(), s.status, s.agent), (Some("dev"), StepStatus::Todo, None));
         let b = s.sent_back.clone().unwrap();
         assert_eq!((b.reason.as_str(), b.by.as_str(), b.to.as_str()), ("Le jeton est écrit dans les journaux", "codex", "dev"));
-        // The developers finish it: the veto is dealt with; then Tests, Security, the merge.
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("tests".into())));
+        // The developers' session finishes it: the veto is dealt with, the manager merges.
+        let mut merged = pr.clone();
+        assert!(merged.start_step(&id, "pc#claude"));
+        assert!(merged.end_step(&id, "pc#claude", &crate::project::StepIssue::Finished));
+        assert!(merged.steps[0].awaiting_merge());
+        assert_eq!(finish(&mut merged, &id), Some(Handoff::Done));
+        // So does ticking it.
+        assert_eq!(finish(&mut pr, &id), Some(Handoff::Merge));
         assert_eq!(pr.steps[0].sent_back, None);
-        finish(&mut pr, &id, &teams);
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Merge));
+        assert_eq!(pr.steps[0].finished_by.as_deref(), Some("dev"));
         // Waiting for the merge: Security can still send it back.
         assert_eq!(send_back(&mut pr, &id, &teams, "Encore", "Ana"), returned(&id, "dev"));
-        // Put back at the merge by hand without Développement: the merge stays refused.
-        pr.set_step_team(&id, Some(MERGE));
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::SentBack));
+        // Finished by another team than Développement: the merge stays refused.
+        pr.set_step_team(&id, Some("design"));
+        assert_eq!(finish(&mut pr, &id), Some(Handoff::Merge));
+        assert_eq!(finish(&mut pr, &id), Some(Handoff::SentBack));
         assert!(pr.steps[0].awaiting_merge() && pr.steps[0].sent_back.is_some());
         // Read back from a file, and from one without a veto.
         let json = serde_json::to_string(&pr).unwrap();
@@ -1267,8 +1203,8 @@ mod tests {
         // Not their turn yet: nothing to refuse.
         assert!(!can_send_back(&pr, &pr.steps[2]));
         assert!(send_back(&mut pr, &ids[2], &teams, "Cassé", "Ana").is_err());
-        finish(&mut pr, &ids[0], &teams);
-        finish(&mut pr, &ids[1], &teams);
+        finish(&mut pr, &ids[0]);
+        finish(&mut pr, &ids[1]);
         pr.claim_step(&ids[2], "pc#codex").unwrap();
         assert!(send_back(&mut pr, &ids[2], &teams, " \n ", "Ana").is_err(), "a reason");
         assert_eq!(goes_back_to(&pr, &pr.steps[2], &teams).as_deref(), Some("Développement"));
@@ -1289,8 +1225,8 @@ mod tests {
         assert!(pr.start_step(&ids[1], "pc#claude"));
         assert!(pr.end_step(&ids[1], "pc#claude", &crate::project::StepIssue::Finished));
         assert!(pr.steps[1].sent_back.is_none());
-        assert_eq!(finish(&mut pr, &ids[2], &teams), Some(Handoff::Done));
-        assert_eq!(finish(&mut pr, &ids[3], &teams), Some(Handoff::Merge));
+        assert_eq!(finish(&mut pr, &ids[2]), Some(Handoff::Done));
+        assert_eq!(finish(&mut pr, &ids[3]), Some(Handoff::Merge));
     }
 
     #[test]
@@ -1299,7 +1235,7 @@ mod tests {
         let mut pr = Project::default();
         let ids = relay(&mut pr, &["design", "dev", "tests", "security"]);
         for id in &ids {
-            finish(&mut pr, id, &teams);
+            finish(&mut pr, id);
         }
         assert!(pr.steps[3].awaiting_merge());
         assert_eq!(send_back(&mut pr, &ids[3], &teams, "Faille", "Ana"), returned(&ids[1], "dev"));
@@ -1315,8 +1251,8 @@ mod tests {
         let teams = defaults();
         let mut pr = Project::default();
         let ids = relay(&mut pr, &["design", "tests", "security"]);
-        finish(&mut pr, &ids[0], &teams);
-        finish(&mut pr, &ids[1], &teams);
+        finish(&mut pr, &ids[0]);
+        finish(&mut pr, &ids[1]);
         assert_eq!(send_back(&mut pr, &ids[2], &teams, "Non", "Ana"), returned(&ids[1], "tests"));
         assert_eq!(states(&pr), "dtt");
         // The first of a group has nothing before it.
@@ -1327,12 +1263,12 @@ mod tests {
         // Développement alone, refused at the merge: it is the one to do again.
         let mut pr = Project::default();
         let ids = relay(&mut pr, &["design", "dev"]);
-        finish(&mut pr, &ids[0], &teams);
-        assert_eq!(finish(&mut pr, &ids[1], &teams), Some(Handoff::Merge));
+        finish(&mut pr, &ids[0]);
+        assert_eq!(finish(&mut pr, &ids[1]), Some(Handoff::Merge));
         assert_eq!(send_back(&mut pr, &ids[1], &teams, "Non", "Ana"), returned(&ids[1], "dev"));
         assert_eq!(states(&pr), "dt");
-        assert_eq!(finish(&mut pr, &ids[1], &teams), Some(Handoff::Merge));
-        assert_eq!(finish(&mut pr, &ids[1], &teams), Some(Handoff::Done), "it can be merged");
+        assert_eq!(finish(&mut pr, &ids[1]), Some(Handoff::Merge));
+        assert_eq!(finish(&mut pr, &ids[1]), Some(Handoff::Done), "it can be merged");
     }
 
     #[test]
@@ -1342,8 +1278,8 @@ mod tests {
         let ids = relay(&mut pr, &["design", "dev", "tests"]);
         let g = pr.groups[0].id.clone();
         assert!(pr.set_step_group(&ids[2], Some(&g), &ids[..1]));
-        finish(&mut pr, &ids[0], &teams);
-        finish(&mut pr, &ids[1], &teams);
+        finish(&mut pr, &ids[0]);
+        finish(&mut pr, &ids[1]);
         assert_eq!(send_back(&mut pr, &ids[2], &teams, "Non", "Ana"), returned(&ids[1], "dev"));
         assert_eq!(pr.steps[2].after, ids[..2]);
         assert_eq!(pr.launch_plan("pc", "", 0), [(None, 1)], "Tests waits for the fix");
@@ -1355,11 +1291,11 @@ mod tests {
         let mut pr = Project::default();
         let ids = relay(&mut pr, &["dev", "tests"]);
         for i in 0..MAX_AI_RETURNS {
-            finish(&mut pr, &ids[0], &teams);
+            finish(&mut pr, &ids[0]);
             assert!(!asks_person_first(&pr, &ids[1]), "{i}");
             send_back_by_ai(&mut pr, &ids[1], &teams, "Non", "codex").unwrap();
         }
-        finish(&mut pr, &ids[0], &teams);
+        finish(&mut pr, &ids[0]);
         assert!(asks_person_first(&pr, &ids[1]));
         assert!(send_back_by_ai(&mut pr, &ids[1], &teams, "Non", "codex").is_err());
         assert_eq!(states(&pr), "dt", "nothing changed");
@@ -1398,8 +1334,8 @@ mod tests {
         let teams = ws.teams.clone();
         let pr = ws.page_mut(&page).unwrap().project.as_mut().unwrap();
         let ids = relay(pr, &["design", "dev", "tests"]);
-        finish(pr, &ids[0], &teams);
-        finish(pr, &ids[1], &teams);
+        finish(pr, &ids[0]);
+        finish(pr, &ids[1]);
         let before = ws.page(&page).unwrap();
         let (vetoes, relays) = (vetoes_in(before), relays_in(before));
         let pr = ws.page_mut(&page).unwrap().project.as_mut().unwrap();
@@ -1413,10 +1349,10 @@ mod tests {
     }
 
     #[test]
-    fn a_route_without_development_sends_back_to_its_first_team() {
-        let teams = defaults();
+    fn a_space_without_development_sends_back_to_its_first_team() {
+        let mut teams = defaults();
+        teams.retain(|t| t.id != BACK_TO);
         let mut pr = Project::default();
-        pr.team_route = vec!["design".into(), "security".into()];
         let id = team_step(&mut pr, Some("security"));
         assert_eq!(send_back(&mut pr, &id, &teams, "Revoir", "Ana"), returned(&id, "design"));
         // Done already, or of another team: no veto.
@@ -1450,60 +1386,6 @@ mod tests {
         // Known before: nothing to tell.
         let now = vetoes_in(ws.page(&page).unwrap());
         assert_eq!(ws.notify_sent_back(&page, &now, &removed), 0);
-    }
-
-    #[test]
-    fn a_step_of_no_team_or_out_of_the_route_is_simply_done() {
-        let teams = defaults();
-        let mut pr = Project::default();
-        let free = team_step(&mut pr, None);
-        let gone = team_step(&mut pr, Some("marketing"));
-        assert_eq!(finish(&mut pr, &free, &teams), Some(Handoff::Done));
-        assert_eq!(finish(&mut pr, &gone, &teams), Some(Handoff::Done));
-        assert_eq!(at(&pr, &free).1, StepStatus::Done);
-        assert_eq!(at(&pr, &gone), (Some("marketing".into()), StepStatus::Done));
-        // A space without teams: every step is simply done.
-        let dev = team_step(&mut pr, Some("dev"));
-        assert_eq!(finish(&mut pr, &dev, &[]), Some(Handoff::Done));
-        assert_eq!(stages(&pr, &teams, &pr.steps[0]).1, None);
-    }
-
-    #[test]
-    fn a_projects_route_can_skip_the_design() {
-        let teams = defaults();
-        let mut pr = Project::default();
-        assert_eq!(route(&pr, &teams), ["design", "dev", "tests", "security"]);
-        assert!(toggle_in_route(&mut pr, &teams, "design"));
-        assert_eq!(pr.team_route, ["dev", "tests", "security"]);
-        // Taken back in its place, the space's order: the same as no route of its own.
-        assert!(toggle_in_route(&mut pr, &teams, "design"));
-        assert!(pr.team_route.is_empty());
-        assert!(!toggle_in_route(&mut pr, &teams, "marketing"), "not a team of the space");
-        for id in ["design", "dev", "tests"] {
-            assert!(toggle_in_route(&mut pr, &teams, id));
-        }
-        assert_eq!(route(&pr, &teams), ["security"]);
-        assert!(!toggle_in_route(&mut pr, &teams, "security"), "the last stays in");
-        // A team gone from the space leaves the route; a route of only gone teams is all.
-        pr.team_route = vec!["gone".into(), "tests".into(), "dev".into(), "tests".into()];
-        assert_eq!(route(&pr, &teams), ["tests", "dev"]);
-        pr.team_route = vec!["gone".into()];
-        assert_eq!(route(&pr, &teams).len(), 4);
-        // Without the design nor the tests: Sécurité right after Développement, then the merge.
-        pr.team_route = vec!["dev".into(), "security".into()];
-        let id = team_step(&mut pr, Some("dev"));
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Next("security".into())));
-        assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Merge));
-        let (names, stage) = stages(&pr, &teams, pr.steps.last().unwrap());
-        assert_eq!(names, ["Développement", "Sécurité", "Fusion"]);
-        assert_eq!(stage, Some(2));
-        // Read back from a file, and from a file without a route.
-        let json = serde_json::to_string(&pr).unwrap();
-        assert!(json.contains(r#""team_route":["dev","security"]"#), "{json}");
-        let back: Project = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.team_route, pr.team_route);
-        let old: Project = serde_json::from_str("{}").unwrap();
-        assert!(old.team_route.is_empty());
     }
 
     #[test]

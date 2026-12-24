@@ -137,22 +137,15 @@ enum Change {
     Place(String, StepStatus, Option<String>),
 }
 
-/// Step `id` set to `st`. Finished, a step of a team goes on to the next team of the
-/// project's route among the space's `teams` (`teams::finish`). One waiting for the merge
-/// is finished by a manager only (`me`: the person's key): nothing changes for the others.
-pub(in crate::app) fn set_status(
-    pr: &mut Project,
-    id: &str,
-    st: StepStatus,
-    me: &str,
-    teams: &[crate::model::Team],
-) {
+/// Step `id` set to `st`, finished as `teams::finish` says. One waiting for the merge is
+/// finished by a manager only (`me`: the person's key): nothing changes for the others.
+pub(in crate::app) fn set_status(pr: &mut Project, id: &str, st: StepStatus, me: &str) {
     if st == StepStatus::Done {
         let merge = pr.steps.iter().any(|s| s.id == id && s.awaiting_merge());
         if merge && !pr.role_of(me).may_merge() {
             return;
         }
-        crate::teams::finish(pr, id, teams);
+        crate::teams::finish(pr, id);
     } else {
         pr.set_step_status(id, st);
     }
@@ -172,11 +165,11 @@ fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team
                 StepStatus::Doing => StepStatus::Done,
                 StepStatus::Done => StepStatus::Todo,
             };
-            set_status(pr, &id, next, me, teams);
+            set_status(pr, &id, next, me);
         }
         Change::Status(ids, st) => {
             for id in ids {
-                set_status(pr, &id, st, me, teams);
+                set_status(pr, &id, st, me);
             }
         }
         Change::Remove(ids) => {
@@ -248,7 +241,7 @@ fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team
             }
         }
         Change::Place(id, st, before) => {
-            set_status(pr, &id, st, me, teams);
+            set_status(pr, &id, st, me);
             if st != StepStatus::Done {
                 pr.move_step(&id, before.as_deref());
             }
@@ -1538,7 +1531,7 @@ fn task_panel(
                 changes.push(Change::Team(id.to_string(), team));
             }
             let role = pr.role_of(c.me);
-            route_line(ui, pr, c.teams, s, role, t);
+            waiting_line(ui, pr, c.teams, s, role, t);
             if crate::teams::can_send_back(pr, s)
                 && role.may_veto()
                 && let Some(why) = veto_field(ui, pr, c.teams, s, t)
@@ -1882,7 +1875,7 @@ fn team_pick(
 ) {
     let none = crate::tr!("Aucune", "None");
     let shown = match team.as_deref() {
-        // Through every team of its route (`teams::finish`); choosing a team sends it back.
+        // Its teams have finished (`teams::finish`); choosing a team gives it back to one.
         Some(crate::teams::MERGE) => crate::tr!("Fusion", "Merge"),
         _ => teams
             .iter()
@@ -1908,11 +1901,9 @@ fn team_pick(
     });
 }
 
-/// « Parcours »: the teams of the project's route, then « Fusion », the step's stage in
-/// bold (a sub-task has its own order: what it waits for instead); and, waiting for the
-/// merge, that it is the manager's. Nothing for another step of no team, or of a team out
-/// of the route.
-fn route_line(
+/// What step `s` waits for: the sub-tasks before it, or the merge, which is the manager's.
+/// Nothing for another step.
+fn waiting_line(
     ui: &mut egui::Ui,
     pr: &Project,
     teams: &[crate::model::Team],
@@ -1920,23 +1911,7 @@ fn route_line(
     role: crate::team::Role,
     t: &Tone,
 ) {
-    if let (names, Some(at)) = crate::teams::stages(pr, teams, s) {
-        ui.horizontal_wrapped(|ui| {
-            field_label(ui, crate::tr!("Parcours", "Route"), t);
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (i, name) in names.iter().enumerate() {
-                if i > 0 {
-                    ui.label(RichText::new("›").size(12.0).color(t.tertiary));
-                }
-                let word = RichText::new(name).size(12.0);
-                ui.label(if i == at {
-                    word.strong().color(t.text)
-                } else {
-                    word.color(t.tertiary)
-                });
-            }
-        });
-    } else if let Some(waits) = crate::teams::waits_for(pr, s, teams) {
+    if let Some(waits) = crate::teams::waits_for(pr, s, teams) {
         ui.label(RichText::new(waits_line(&waits)).size(12.0).color(t.secondary));
     }
     if s.awaiting_merge() && s.sent_back.is_some() {
@@ -1952,13 +1927,13 @@ fn route_line(
         ui.label(
             RichText::new(if role.may_merge() {
                 crate::tr!(
-                    "Toutes les équipes du parcours l'ont finie : elle attend la fusion sur main, que seul le manager fait (« Terminé » quand c'est fait).",
-                    "Every team of the route finished it: it waits for the merge on main, which only the manager does (« Done » once it is)."
+                    "Les équipes ont fini : elle attend la fusion sur main, que seul le manager fait (« Terminé » quand c'est fait).",
+                    "The teams have finished: it waits for the merge on main, which only the manager does (« Done » once it is)."
                 )
             } else {
                 crate::tr!(
-                    "Toutes les équipes du parcours l'ont finie : elle attend la fusion sur main. Seul un manager de l'espace la termine.",
-                    "Every team of the route finished it: it waits for the merge on main. Only a manager of the space finishes it."
+                    "Les équipes ont fini : elle attend la fusion sur main. Seul un manager de l'espace la termine.",
+                    "The teams have finished: it waits for the merge on main. Only a manager of the space finishes it."
                 )
             })
             .size(12.0)

@@ -202,9 +202,33 @@ impl Project {
         Some(last)
     }
 
-    /// Step `id` is finished, by a session or its checks: `finish_subtask`, or simply done.
+    /// Step `id`, not a sub-task, that the Security team sent back is finished: it waits for
+    /// the merge, so that the manager sees it before it is closed. The veto is lifted when the
+    /// team it went back to finished it, else it still holds the merge. False: not such a
+    /// step, or waiting for the merge already; nothing changed.
+    fn finish_returned(&mut self, id: &str) -> bool {
+        let Some(s) = self.steps.iter().find(|s| s.id == id) else {
+            return false;
+        };
+        let Some(back) = &s.sent_back else {
+            return false;
+        };
+        if s.status == StepStatus::Done || s.awaiting_merge() {
+            return false;
+        }
+        if s.team_id.as_deref() == Some(back.to.as_str()) {
+            self.set_step_sent_back(id, None);
+        }
+        self.await_merge(id);
+        true
+    }
+
+    /// Step `id` is finished, by its team, a session or its checks: `finish_subtask`,
+    /// `finish_returned`, or simply done.
     pub fn finish_step(&mut self, id: &str) -> bool {
-        self.finish_subtask(id).is_some() || self.set_step_status(id, StepStatus::Done)
+        self.finish_subtask(id).is_some()
+            || self.finish_returned(id)
+            || self.set_step_status(id, StepStatus::Done)
     }
 
     /// The sub-task to do again when the work is refused at sub-task `s`: the group's
@@ -290,7 +314,7 @@ impl Project {
         self.touch();
     }
 
-    /// Sub-task `id` waits for the merge, which no AI takes; its team is remembered.
+    /// Step `id` waits for the merge, which no AI takes; its team is remembered.
     fn await_merge(&mut self, id: &str) {
         self.set_step_status(id, StepStatus::Todo);
         self.set_step_agent(id, None);

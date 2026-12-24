@@ -36,6 +36,10 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
 `update_step` pendant le travail, `update_project` et `link_session` à la fin.
 
+Une étape passée « done » est finie, quelle que soit son équipe : elle ne va pas à une autre
+équipe. La dernière sous-tâche d'un groupe, et une étape refaite après un renvoi de la Sécurité,
+attendent à la place la fusion sur main, que seul le manager fait.
+
 `update_step` avec `send_back` refuse un travail, avec une raison obligatoire. Seule une IA de
 l'équipe Sécurité peut le faire, ou de l'équipe Tests sur sa propre sous-tâche, dans une
 session lancée par Orchestra. Dans un groupe de sous-tâches, la sous-tâche Développement (à

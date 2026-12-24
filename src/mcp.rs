@@ -362,7 +362,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "update_step",
-            "Change a step's status (todo, doing, done), title, description, priority, due day or responsible person. Steps are named by step_id (from get_project_state) or by their title. A new title is written « Theme: action », one action, like in add_steps. A team's step set done goes on to the next team of the project's route (to do), and after the last one waits for the merge on main, which only the manager does.",
+            "Change a step's status (todo, doing, done), title, description, priority, due day or responsible person. Steps are named by step_id (from get_project_state) or by their title. A new title is written « Theme: action », one action, like in add_steps. A step set done is finished, whatever its team: it doesn't go on to another team. The last sub-task of a group, and a step done again after the Security team sent it back, wait for the merge on main instead, which only the manager does.",
             json!({"project": project, "step":{"type":"string","description":"step_id or title"},"status":{"type":"string","enum":["todo","doing","done"]},"title":{"type":"string"},
                 "description":{"type":"string","description":"The step's details (empty: none)"},
                 "priority":{"type":"string","enum":["high","normal","low"]},
@@ -1439,8 +1439,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                     x.title
                 )));
             }
-            // A team's step goes on to the next team of the project's route.
-            handoff = crate::teams::finish(pr, &sid, &teams);
+            handoff = crate::teams::finish(pr, &sid);
         } else {
             pr.set_step_status(&sid, st);
         }
@@ -1544,12 +1543,8 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         Some(crate::teams::Handoff::SentBack) => format!(
             "step {sid} not merged: the Security team sent it back, and the team it went back to hasn't finished it since"
         ),
-        Some(crate::teams::Handoff::Next(t)) => format!(
-            "step {sid} updated: its team finished, it goes to the team {} (to do)",
-            name(&t)
-        ),
         Some(crate::teams::Handoff::Merge) => format!(
-            "step {sid} updated: every team has finished, it waits for the merge on main by the manager"
+            "step {sid} updated: its teams have finished, it waits for the merge on main by the manager"
         ),
         _ => format!("step {sid} updated{skills}"),
     })
@@ -2553,7 +2548,7 @@ mod tests {
     }
 
     #[test]
-    fn update_step_done_gives_a_teams_step_to_the_next_team_but_never_merges() {
+    fn update_step_done_finishes_a_teams_step_but_never_merges() {
         let _g = fresh_workspace();
         let pid = project_with_steps(&[]);
         let mut ws = store::load();
@@ -2563,13 +2558,15 @@ mod tests {
         call("add_steps", json!({"project": pid, "steps": ["Test : faire deux"]})).unwrap();
         let ids: Vec<String> = steps(&pid).into_iter().map(|s| s.id).collect();
         let done = |sid: &str| call("update_step", json!({"project": pid, "step": sid, "status": "done"}));
-        let said = done(&ids[0]).unwrap();
-        assert!(said.contains("Sécurité"), "{said}");
+        assert_eq!(done(&ids[0]).unwrap(), format!("step {} updated", ids[0]));
         let s = &steps(&pid)[0];
-        assert_eq!((s.team_id.as_deref(), s.status), (Some("security"), project::StepStatus::Todo));
-        let said = done(&ids[0]).unwrap();
-        assert!(said.contains("merge"), "{said}");
-        assert!(steps(&pid)[0].awaiting_merge());
+        assert_eq!((s.team_id.as_deref(), s.status), (Some("tests"), project::StepStatus::Done));
+        // One that waits for the merge since before.
+        let mut ws = store::load();
+        let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+        pr.set_step_status(&ids[0], project::StepStatus::Todo);
+        pr.set_step_team(&ids[0], Some(crate::teams::MERGE));
+        save(&ws).unwrap();
         // The merge is the manager's: neither taken nor finished by an AI.
         for st in ["done", "doing"] {
             let err = call("update_step", json!({"project": pid, "step": ids[0], "status": st})).unwrap_err();
@@ -2680,7 +2677,10 @@ mod tests {
         holder(Some("codex"));
         // At the Tests' stage: not Security's to send back.
         assert!(back("Fuite").unwrap_err().contains("Security"));
-        call("update_step", json!({"project": pid, "step": sid, "status": "done"})).unwrap();
+        let mut ws = store::load();
+        let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+        pr.set_step_team(&sid, Some("security"));
+        save(&ws).unwrap();
         let err = call(
             "update_step",
             json!({"project": pid, "step": sid, "send_back": "x", "status": "todo"}),
@@ -2713,6 +2713,11 @@ mod tests {
         assert_eq!(said[0].card.as_ref().unwrap().id, sid);
         let md = call("get_project_state", json!({"project": pid})).unwrap();
         assert!(md.contains("motif : « Le jeton est écrit dans les journaux »"), "{md}");
+        // Done again: the manager's to merge, not closed.
+        holder(Some("claude-code"));
+        let said = call("update_step", json!({"project": pid, "step": sid, "status": "done"})).unwrap();
+        assert!(said.contains("merge"), "{said}");
+        assert!(steps(&pid)[0].awaiting_merge() && steps(&pid)[0].sent_back.is_none());
         holder(None);
     }
 

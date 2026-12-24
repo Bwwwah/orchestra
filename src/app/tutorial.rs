@@ -88,8 +88,8 @@ pub(super) fn tour_stops() -> Vec<Stop> {
             place: home,
             title: crate::tr!("Flux des tâches", "Task flow"),
             text: crate::tr!(
-                "Les tâches ouvertes de tous les projets, comptées chez chaque équipe de leur parcours, jusqu'à la fusion.",
-                "The open tasks of every project, counted at each team along their way, up to the merge."
+                "Les tâches ouvertes de tous les projets, comptées chez leur équipe, puis celles qui attendent la fusion.",
+                "The open tasks of every project, counted at their team, then those waiting for the merge."
             ),
         },
         Stop {

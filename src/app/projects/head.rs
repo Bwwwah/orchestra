@@ -185,13 +185,12 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     folder_field(ui, cx);
     ui.add_space(12.0);
     asks.plan = goal_line(ui, cx);
-    // The teams the project's steps go through, up to the merge: its route among the
-    // space's teams (the four of a new space while it has none).
+    // The space's teams (the four of a new space while it has none), then the merge.
     ui.add_space(14.0);
     let flow = if cx.teams.is_empty() {
         crate::app::nav_column::default_teams()
     } else {
-        route_teams(cx.pr, &cx.teams)
+        cx.teams.iter().map(crate::app::nav_column::NavTeam::of).collect()
     };
     let stages = flow_stages(&cx.pr.steps, &flow);
     let stages: Vec<crate::app::parts::kit::Stage> = stages
@@ -205,19 +204,6 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
         .collect();
     crate::app::parts::kit::team_flow(ui, &stages, true);
     asks
-}
-
-/// The teams of the route of `pr` among the space's `teams`, in the route's order, as the
-/// flow draws them.
-pub(super) fn route_teams(
-    pr: &crate::project::Project,
-    teams: &[crate::model::Team],
-) -> Vec<crate::app::nav_column::NavTeam> {
-    crate::teams::route(pr, teams)
-        .iter()
-        .filter_map(|id| teams.iter().find(|t| t.id == *id))
-        .map(crate::app::nav_column::NavTeam::of)
-        .collect()
 }
 
 /// The most characters of the folder's path in the head; the whole of it shows on hover.

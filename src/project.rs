@@ -357,8 +357,9 @@ pub struct Step {
         deserialize_with = "crate::lenient::vec"
     )]
     pub after: Vec<String>,
-    /// The team that finished this sub-task, the last of its group, while `team_id` says it
-    /// waits for the merge or was merged (`Project::finish_subtask`). Shared like the team.
+    /// The team that finished the step (the last sub-task of its group, or one done again after
+    /// a veto), while `team_id` says it waits for the merge or was merged
+    /// (`Project::finish_step`). Shared like the team.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -597,7 +598,7 @@ impl Step {
             || (holder.contains('#') && (self.on_own_branch() || self.awaiting_merge()))
     }
 
-    /// Every team of the project's route finished it (`teams::finish`): it waits for the
+    /// Its teams have finished (`teams::finish`): it waits for the
     /// merge on main, the manager's to make (a person, in the window), never an AI's.
     pub fn awaiting_merge(&self) -> bool {
         self.status != StepStatus::Done && self.team_id.as_deref() == Some(crate::teams::MERGE)
@@ -778,9 +779,9 @@ pub struct Project {
         deserialize_with = "crate::lenient::vec"
     )]
     pub decisions: Vec<Decision>,
-    /// The teams a step of the project goes through, in order (`model::Team::id`), before it
-    /// waits for the merge (`teams::MERGE`); empty: all the space's teams, in their order
-    /// (read with `teams::route`). Set on the project's page; shared with the other copies.
+    /// The teams a step of the project went through, in order (`model::Team::id`), before
+    /// sub-tasks had their own; empty: all the space's teams. No longer set nor followed: kept
+    /// for the steps that went through them (`teams::went_through`) and for older versions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team_route: Vec<String>,
     /// « Aperçu »: the app's address and the other addresses it may open. This computer's own:
@@ -2574,7 +2575,7 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
         // another member: theirs (who it is is said just before).
         let entrusted = match s.entrusted_elsewhere(&me) {
             _ if s.status == StepStatus::Done => String::new(),
-            // Through every team of its route: the merge on main is the manager's.
+            // Its teams have finished: the merge on main is the manager's.
             _ if s.awaiting_merge() => crate::tr!(
                 " — attend la fusion sur main, réservée au manager : ne la prends pas",
                 " — waits for the merge on main, which is the manager's: don't take it"

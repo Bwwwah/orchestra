@@ -1863,26 +1863,26 @@ mod new_step_field_tests {
         assert_eq!(stages[4].color, super::super::style::palette::ACCENT);
     }
 
-    /// The flow follows the project's route among the space's teams, and counts there the
-    /// open steps of each team and those waiting for the merge.
+    /// The flow counts the open steps of each team, and those waiting for the merge.
     #[test]
-    fn the_flow_follows_the_projects_route() {
-        let teams = crate::teams::defaults();
+    fn the_flow_counts_each_team_and_the_merge() {
         let mut pr = Project::default();
-        let a = pr.add_step("Relire", "moi");
-        let b = pr.add_step("Fusionner", "moi");
-        pr.set_step_team(&a, Some("dev"));
-        pr.set_step_team(&b, Some("security"));
-        crate::teams::toggle_in_route(&mut pr, &teams, "design");
-        crate::teams::finish(&mut pr, &b, &teams);
-        let flow = head::route_teams(&pr, &teams);
-        let stages = head::flow_stages(&pr.steps, &flow);
+        for team in ["dev", "security", crate::teams::MERGE] {
+            let id = pr.add_step("Relire", "moi");
+            pr.set_step_team(&id, Some(team));
+        }
+        // Finished by its team: no longer counted anywhere.
+        let security = pr.steps[1].id.clone();
+        crate::teams::finish(&mut pr, &security);
+        let teams: Vec<_> =
+            crate::teams::defaults().iter().map(super::super::nav_column::NavTeam::of).collect();
+        let stages = head::flow_stages(&pr.steps, &teams);
         let got: Vec<(&str, usize)> = stages.iter().map(|s| (s.name.as_str(), s.tasks)).collect();
         assert_eq!(
             got,
-            [("Développement", 1), ("Tests", 0), ("Sécurité", 0), ("Fusion", 1)]
+            [("Design", 0), ("Développement", 1), ("Tests", 0), ("Sécurité", 0), ("Fusion", 1)]
         );
-        assert_eq!(stages[0].color, egui::Color32::from_rgb(0x60, 0xA5, 0xFA));
+        assert_eq!(stages[1].color, egui::Color32::from_rgb(0x60, 0xA5, 0xFA));
     }
 
     /// A long path in the new head keeps its end, the folder's own name.
@@ -2749,6 +2749,26 @@ mod new_step_field_tests {
         assert_eq!(h.state().pr.steps[0].team_id.as_deref(), Some("dev"));
     }
 
+    /// The details of a step say that it waits for the merge, and no longer show a route.
+    #[test]
+    fn a_task_waiting_for_the_merge_says_so() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        h.state_mut().teams = crate::teams::defaults();
+        let id = h.state_mut().pr.add_step("Relire", "moi");
+        h.state_mut().pr.set_step_team(&id, Some("dev"));
+        h.run();
+        h.get_by_label("Relire").click();
+        h.run();
+        h.get_by_label("Équipe");
+        assert!(h.query_by_label("Parcours").is_none());
+        assert!(h.query_by_label_contains("elle attend la fusion sur main").is_none());
+        h.state_mut().pr.set_step_team(&id, Some(crate::teams::MERGE));
+        h.run();
+        h.get_by_label_contains("Les équipes ont fini : elle attend la fusion sur main");
+    }
+
     #[test]
     fn security_sends_a_task_back_with_a_reason() {
         let mut h = harness(|ui, cx| {
@@ -2803,7 +2823,7 @@ mod new_step_field_tests {
         h.get_by_label("Relire").click();
         h.run();
         assert!(h.query_by_label("Renvoyer à Développement…").is_none());
-        crate::teams::finish(&mut h.state_mut().pr, &dev, &teams);
+        crate::teams::finish(&mut h.state_mut().pr, &dev);
         h.run();
         h.get_by_label("Renvoyer à Développement…");
         let pr = &mut h.state_mut().pr;
