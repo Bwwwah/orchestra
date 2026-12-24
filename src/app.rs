@@ -2749,6 +2749,7 @@ pub(crate) use crate::LockOrRecover;
 mod accounts_ui;
 mod ai_bubble;
 mod ai_fill;
+mod ai_sort;
 mod ai_ui;
 mod blocks;
 mod browser_ui;

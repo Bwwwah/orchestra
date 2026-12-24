@@ -895,6 +895,20 @@ impl Settings {
         }
     }
 
+    /// Who splits a text into tasks, or sorts a request into teams: as `task_route`. It is
+    /// proposing steps, and a small task too: the agent chosen for those goes first, and the
+    /// model then doesn't answer.
+    pub fn split_route(
+        &self,
+        prefer: Option<crate::sessions::Tool>,
+    ) -> (Option<crate::sessions::Tool>, bool) {
+        let (prefer, use_model) = self.task_route(AiTask::Steps, prefer);
+        (
+            self.small_tasks_agent(prefer),
+            use_model && self.small_tasks_choice().is_none(),
+        )
+    }
+
     /// This AI (its `setup::Ai::key`) runs with an API key rather than the subscription.
     pub fn api_mode(&self, ai_key: &str) -> bool {
         self.ai_api.iter().any(|k| k == ai_key)
@@ -4089,6 +4103,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.task_route(AiTask::Fill, None), (None, true));
+        // Splitting a text: as the steps, but the agent chosen for small tasks goes first and
+        // the model then doesn't answer.
+        s.set_task_ai(AiTask::Steps, TaskAi::Auto);
+        assert_eq!(s.split_route(Some(Tool::Codex)), (Some(Tool::Codex), true));
+        s.small_tasks_ai = Tool::Vibe.name().into();
+        assert_eq!(s.split_route(Some(Tool::Codex)), (Some(Tool::Vibe), false));
         assert_eq!(TaskAi::from_key("demain"), TaskAi::Auto);
         for o in TaskAi::all() {
             assert_eq!(TaskAi::from_key(&o.key()), o);

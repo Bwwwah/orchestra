@@ -10,7 +10,7 @@ use crate::sync::openai::OpenAi;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-type Slot<T> = Arc<Mutex<Option<T>>>;
+pub(super) type Slot<T> = Arc<Mutex<Option<T>>>;
 
 /// A request from a card, carried to the next tick (cards can't reach the app).
 #[derive(Clone)]
@@ -51,6 +51,14 @@ pub enum AiReq {
         prefer: Option<Tool>,
         /// Framing: the AI gives its opinion on an idea and asks its questions, no step yet.
         framing: bool,
+    },
+    /// Find who should do what the person wrote: a team, or several that follow each other
+    /// (`ai_sort`).
+    #[allow(dead_code)] // sent by the Tâches screen, to come
+    Sort {
+        page_id: String,
+        text: String,
+        prefer: Option<Tool>,
     },
 }
 
@@ -113,6 +121,10 @@ pub struct AiJobs {
     tasks: HashMap<String, Slot<Result<Vec<String>, String>>>,
     /// Proposed steps per project, each ticked or not.
     pub proposals: HashMap<String, Vec<(String, bool)>>,
+    /// What the person asked for, being sorted into teams (`ai_sort`).
+    pub(super) sorting: Vec<super::ai_sort::Sorting>,
+    /// The features it split, per project, waiting for the person's choice.
+    pub splits: HashMap<String, Vec<super::ai_sort::Proposal>>,
     /// Plans being made by the maestro, per project: the steps and their difficulty, and the
     /// AIs plugged in when asked with their models (the person's first), to choose from.
     plannings: HashMap<String, PlanSlot>,
@@ -207,10 +219,11 @@ impl AiJobs {
             || !self.tasks.is_empty()
             || !self.plannings.is_empty()
             || !self.questions.is_empty()
+            || !self.sorting.is_empty()
     }
 }
 
-fn spawn<T: Send + 'static>(
+pub(super) fn spawn<T: Send + 'static>(
     ctx: &egui::Context,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Slot<T> {
@@ -479,6 +492,11 @@ impl NotesApp {
                     folder,
                     prefer,
                 } => self.start_fill(ctx, page_id, folder, prefer),
+                AiReq::Sort {
+                    page_id,
+                    text,
+                    prefer,
+                } => self.start_sort(ctx, page_id, text, prefer),
                 AiReq::FillFolder { folder } => self.ai.pending.push((folder, Instant::now())),
                 AiReq::Tasks {
                     page_id,
@@ -495,21 +513,22 @@ impl NotesApp {
                     // Who suggests steps (Settings › AI). Splitting a text is also a small
                     // task: the agent chosen for those goes first, the model then isn't made.
                     let s = &self.ws.settings;
-                    let (prefer, use_model) = s.task_route(AiTask::Steps, prefer);
-                    let no_model =
-                        !use_model || (text.is_some() && s.small_tasks_choice().is_some());
-                    let split_prefer = s.small_tasks_agent(prefer);
+                    let (prefer, use_model) = if text.is_some() {
+                        s.split_route(prefer)
+                    } else {
+                        s.task_route(AiTask::Steps, prefer)
+                    };
                     let known = self.known_of(&page_id);
                     let slot = spawn(ctx, move || {
                         // Made here: reading its key may take a moment.
-                        let model = if no_model { None } else { OpenAi::chosen(&choice) };
+                        let model = if use_model { OpenAi::chosen(&choice) } else { None };
                         let model = model.as_ref();
                         match text {
                             Some(t) => crate::sync::text_to_tasks(
                                 &folder,
                                 &t,
                                 &images,
-                                split_prefer,
+                                prefer,
                                 model,
                             ),
                             None => {
@@ -835,12 +854,8 @@ impl NotesApp {
                 )),
             }
         }
-        if !self.ai.fills.is_empty()
-            || !self.ai.plannings.is_empty()
-            || !self.ai.tasks.is_empty()
-            || !self.ai.pending.is_empty()
-            || !self.ai.questions.is_empty()
-        {
+        self.sort_tick();
+        if self.ai.any() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
     }

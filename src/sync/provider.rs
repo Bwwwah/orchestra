@@ -15,6 +15,9 @@ use std::time::Duration;
 pub struct Request<'a> {
     /// The folder the question is about.
     pub folder: &'a str,
+    /// The folder whose project says which account the AI runs on, when it isn't `folder`
+    /// (a question asked from an empty folder). None: `folder`'s.
+    pub account_of: Option<&'a str>,
     pub prompt: &'a str,
     /// The id of an earlier conversation this prompt carries on (`Reply::session`).
     pub resume: Option<&'a str>,
@@ -42,6 +45,7 @@ impl<'a> Request<'a> {
     pub fn new(folder: &'a str, prompt: &'a str) -> Self {
         Request {
             folder,
+            account_of: None,
             prompt,
             resume: None,
             tools: "",

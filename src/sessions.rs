@@ -95,12 +95,12 @@ pub struct SessionInfo {
 pub const MAX_AGE_DAYS: u64 = 60;
 
 /// How the prompts of Orchestra's own calls start, in both languages: the project card, the
-/// outside view, proposed steps, a text turned into tasks, commit and release texts, the
-/// responder, the cross review, each message of a project's conversation and the questions on a
-/// page without a project (carried on from its history; their empty folder is no project to
-/// offer). Orchestra reads their answer itself, nobody resumes them. A project's quick
-/// questions are not here: the person asked them and may carry them on.
-const INTERNAL_PROMPTS: [&str; 20] = [
+/// outside view, proposed steps, a text turned into tasks, a request sorted into teams, commit
+/// and release texts, the responder, the cross review, each message of a project's conversation
+/// and the questions on a page without a project (carried on from its history; their empty
+/// folder is no project to offer). Orchestra reads their answer itself, nobody resumes them. A
+/// project's quick questions are not here: the person asked them and may carry them on.
+const INTERNAL_PROMPTS: [&str; 22] = [
     "Tu es l'assistant d'une page de notes dans Orchestra.",
     "You are the assistant of a page of notes in Orchestra.",
     "Tu es l'assistant d'un projet dans Orchestra",
@@ -115,6 +115,8 @@ const INTERNAL_PROMPTS: [&str; 20] = [
     "You are preparing the work of an AI that will move the project",
     "Transforme ce texte en tâches claires et actionnables pour un projet",
     "Turn this text into clear, actionable tasks for a project",
+    "Tu ranges une demande dans les équipes d'un projet Orchestra.",
+    "You sort a request into the teams of a project in Orchestra.",
     "Écris le message de commit de ces changements.",
     "Write the commit message for these changes.",
     "Prépare la prochaine version du projet. Dernière version : ",
