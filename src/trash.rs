@@ -54,6 +54,9 @@ pub enum Trashed {
         #[serde(default)]
         index: usize,
         step: Step,
+        /// The sub-tasks that waited for it (`Step::after`), to wait for it again.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        waited_by: Vec<String>,
     },
 }
 
@@ -225,6 +228,12 @@ impl Workspace {
             return false;
         };
         let kept = pr.steps[index].clone();
+        let waited_by = pr
+            .steps
+            .iter()
+            .filter(|s| s.after.contains(&kept.id))
+            .map(|s| s.id.clone())
+            .collect();
         if !pr.remove_step(step) {
             return false;
         }
@@ -237,6 +246,7 @@ impl Workspace {
                 project: project.to_string(),
                 index,
                 step: kept,
+                waited_by,
             },
         });
         true
@@ -296,6 +306,7 @@ impl Workspace {
                 project,
                 index,
                 mut step,
+                waited_by,
             } => {
                 let Some(pr) = self.page_mut(&project).and_then(|p| p.project.as_mut()) else {
                     return Err(crate::tr!(
@@ -312,6 +323,12 @@ impl Workspace {
                     pr.deleted_steps.remove(&step.id);
                 }
                 step.updated = now_ms();
+                for s in pr.steps.iter_mut().filter(|s| waited_by.contains(&s.id)) {
+                    if !s.after.contains(&step.id) {
+                        s.after.push(step.id.clone());
+                        s.updated = step.updated;
+                    }
+                }
                 if !pr.steps.iter().any(|s| s.id == step.id) {
                     pr.steps.insert(index.min(pr.steps.len()), step);
                 }
@@ -464,6 +481,28 @@ mod tests {
         let pr = ws.page(&proj).unwrap().project.as_ref().unwrap();
         assert_eq!(pr.steps[0].id, id);
         assert!(!pr.deleted_steps.contains_key(&id));
+    }
+
+    #[test]
+    fn a_subtask_that_comes_back_is_waited_for_again() {
+        for shared in [false, true] {
+            let (mut ws, _, proj) = space();
+            let pr = ws.page_mut(&proj).unwrap().project.as_mut().unwrap();
+            pr.shared = shared;
+            let (first, second) = (pr.steps[0].id.clone(), pr.steps[1].id.clone());
+            let g = pr.add_group("La corbeille", None);
+            assert!(pr.set_step_group(&first, Some(&g), &[]));
+            assert!(pr.set_step_group(&second, Some(&g), std::slice::from_ref(&first)));
+            ws.trash_step(&proj, &first, "");
+            let pr = ws.page(&proj).unwrap().project.as_ref().unwrap();
+            assert!(pr.waiting_on(&pr.steps[0]).is_empty());
+            let e = ws.trash_entries()[0].clone();
+            ws.restore(&e.what).unwrap();
+            let pr = ws.page(&proj).unwrap().project.as_ref().unwrap();
+            let held: Vec<&str> =
+                pr.waiting_on(&pr.steps[1]).iter().map(|s| s.title.as_str()).collect();
+            assert_eq!(held, ["Écrire la corbeille"]);
+        }
     }
 
     #[test]

@@ -12,6 +12,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+mod groups;
+pub use groups::TaskGroup;
+
 /// Longest state of play kept (characters), and longest step title. Step titles are what
 /// the AIs work from, so they are kept whole (the window shows one line, a click shows all).
 pub const SUMMARY_MAX: usize = 4000;
@@ -337,6 +340,22 @@ pub struct Step {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub sent_back: Option<SentBack>,
+    /// The request the step is a sub-task of (`TaskGroup::id`; None: an ordinary step). A
+    /// group the project doesn't have reads as none (`Project::group_of`). Shared.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub group_id: Option<String>,
+    /// The sub-tasks of the same group to finish before this one (step ids), read with
+    /// `Project::prerequisites`, which leaves out the unknown ones and the circles. Shared.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub after: Vec<String>,
 }
 
 /// A step sent back by the Security team before the merge (`Step::sent_back`).
@@ -628,6 +647,14 @@ pub struct Project {
     pub lesson_skills: std::collections::BTreeMap<String, LessonSkill>,
     #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub steps: Vec<Step>,
+    /// The requests split into sub-tasks (`Step::group_id`). Not steps: they don't count in
+    /// the progress and no session takes them. Shared like the steps.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub groups: Vec<TaskGroup>,
     /// Steps deleted, and when: a shared project's copies agree on them (a step deleted on
     /// one computer doesn't come back from another).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1038,6 +1065,7 @@ impl Project {
                 self.folder = o.folder.clone();
                 self.steps = o.steps.clone();
                 self.deleted_steps = o.deleted_steps.clone();
+                self.groups = o.groups.clone();
                 self.commit_to_main = o.commit_to_main;
                 self.session_limit = o.session_limit;
                 self.session_ceiling = o.session_ceiling;
@@ -1076,6 +1104,8 @@ impl Project {
                 let tombs = std::mem::take(&mut self.deleted_steps);
                 self.strip_local();
                 self.merge_steps(&theirs, &tombs);
+                let groups = std::mem::take(&mut self.groups);
+                self.merge_groups(&groups, true);
             }
         }
     }
@@ -1141,6 +1171,9 @@ impl Project {
                     s.tier = ts.tier;
                     s.team_id = ts.team_id.clone();
                     s.sent_back = ts.sent_back.as_ref().map(SentBack::cleaned);
+                    s.group_id = ts.group_id.clone();
+                    s.after = ts.after.clone();
+                    s.clean_links();
                     changed = true;
                 }
                 Some(_) => {}
@@ -1153,6 +1186,7 @@ impl Project {
                     s.description = clean_description(&ts.description);
                     s.branch = received_branch(&ts.branch);
                     s.sent_back = ts.sent_back.as_ref().map(SentBack::cleaned);
+                    s.clean_links();
                     if !is_day(&s.due) {
                         s.due.clear();
                     }
@@ -1164,10 +1198,8 @@ impl Project {
                 }
             }
         }
-        let tombs = &self.deleted_steps;
         let before = self.steps.len();
-        self.steps
-            .retain(|s| tombs.get(&s.id).is_none_or(|t| s.updated > *t));
+        self.drop_deleted_steps();
         changed | (before != self.steps.len())
     }
 
@@ -1208,9 +1240,8 @@ impl Project {
                 None => self.steps.push(ds.clone()),
             }
         }
-        let tombs = &self.deleted_steps;
-        self.steps
-            .retain(|s| tombs.get(&s.id).is_none_or(|t| s.updated > *t));
+        self.drop_deleted_steps();
+        self.merge_groups(&disk.groups, false);
         self.merge_decisions(&disk.decisions);
         for d in &disk.sessions {
             match self
@@ -1230,14 +1261,16 @@ impl Project {
         self.last_activity = self.last_activity.max(disk.last_activity);
     }
 
-    /// Delete one step, remembered so that a shared copy doesn't bring it back.
+    /// Delete one step, remembered so that a shared copy doesn't bring it back. The
+    /// sub-tasks that waited for it wait for what it waited for.
     pub fn remove_step(&mut self, id: &str) -> bool {
-        let before = self.steps.len();
-        self.steps.retain(|s| s.id != id);
-        if self.steps.len() == before {
+        let Some(i) = self.steps.iter().position(|s| s.id == id) else {
             return false;
-        }
-        self.deleted_steps.insert(id.to_string(), now_ms());
+        };
+        let gone = self.steps.remove(i);
+        let t = now_ms();
+        self.deleted_steps.insert(id.to_string(), t);
+        self.pass_on_wait(&gone, Some(t));
         self.touch();
         true
     }
@@ -1293,6 +1326,8 @@ impl Project {
             tier: None,
             team_id: None,
             sent_back: None,
+            group_id: None,
+            after: Vec::new(),
         };
         let id = s.id.clone();
         self.steps.push(s);

@@ -21,6 +21,10 @@ vient d'écrire par MCP, une synchronisation est passée).
 - Une page peut porter un **projet** (`Page::project`, voir `project.rs`) : dossier du code,
   statut, état des lieux (`done` / `in_progress` / `blockers`), étapes, sessions liées. Un
   projet se sauve, se synchronise et s'exporte comme n'importe quelle page.
+- `project/groups.rs` : une demande découpée en sous-tâches (`Project::groups`). Une sous-tâche est
+  une étape qui nomme son groupe (`Step::group_id`) et celles à finir avant elle (`Step::after`) ;
+  le groupe n'est pas une étape. Un groupe ou une sous-tâche inconnus, et un ordre en boucle, sont
+  ignorés.
 - La **boîte de réception** (`Workspace::inbox`) et les **sessions autonomes**
   (`Workspace::runs`) vivent aussi dans l'espace de travail.
 - `debate.rs` : les débats sur une proposition (`Workspace::debates`) : deux rôles opposés, leurs

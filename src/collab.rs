@@ -212,6 +212,7 @@ fn merge_page_from(ours: &mut Page, theirs: &Page, disk: bool) -> bool {
                 // The steps are shared: theirs merged into ours, step by step.
                 if let Some(tp) = tp {
                     p.merge_steps(&tp.steps, &tp.deleted_steps);
+                    p.merge_groups(&tp.groups, true);
                 }
             }
         }

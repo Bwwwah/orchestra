@@ -1,0 +1,484 @@
+//! A request split into sub-tasks, one per team, that follow each other. A sub-task is a
+//! step like any other, which names its group (`Step::group_id`) and the sub-tasks to finish
+//! before it (`Step::after`). The group itself isn't a step: it doesn't count in the
+//! progress and no session can take it.
+//!
+//! What can't be followed is ignored rather than refused, since it may come from another
+//! copy or a newer version: a group this project doesn't have (the step is then an ordinary
+//! one), a sub-task that is gone or of another group, and an order that goes round in circles.
+
+use super::{Project, RECEIVED_STEP_MAX, STEP_MAX, Step, StepStatus};
+use crate::model::{new_id, now_ms};
+use serde::{Deserialize, Serialize};
+
+/// Longest id, and most sub-tasks to wait for, taken from another computer.
+const ID_MAX: usize = 80;
+const AFTER_MAX: usize = 20;
+
+/// The request some steps are the sub-tasks of (`Project::groups`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskGroup {
+    pub id: String,
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
+    pub title: String,
+    /// The debate held about it (`Debate::id`; None: none). It may be gone.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub debate: Option<String>,
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
+    pub created: u64,
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
+    pub updated: u64,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= ID_MAX && !id.chars().any(char::is_control)
+}
+
+impl Step {
+    /// The group and the order as received from another copy: what can't be an id is dropped.
+    pub(super) fn clean_links(&mut self) {
+        self.group_id = self.group_id.take().filter(|id| valid_id(id));
+        let mut seen = std::collections::BTreeSet::new();
+        self.after
+            .retain(|id| valid_id(id) && seen.insert(id.clone()));
+        self.after.truncate(AFTER_MAX);
+    }
+}
+
+#[allow(dead_code)] // the teams' relay and the Tâches screen use them as they land
+impl Project {
+    /// Make a group, without sub-tasks yet, about debate `debate` if any. Returns its id.
+    pub fn add_group(&mut self, title: &str, debate: Option<&str>) -> String {
+        let t = now_ms();
+        let id = new_id();
+        self.groups.push(TaskGroup {
+            id: id.clone(),
+            title: crate::richtext::step_title(title, STEP_MAX),
+            debate: debate.map(str::to_string),
+            created: t,
+            updated: t,
+        });
+        self.touch();
+        id
+    }
+
+    /// Make step `id` a sub-task of `group`, to do after the sub-tasks `after`; None: an
+    /// ordinary step again. Shared like the team. False: no such step or group, or an order
+    /// that can't be followed (an id that isn't a sub-task of the group, or a circle);
+    /// nothing changes then.
+    pub fn set_step_group(&mut self, id: &str, group: Option<&str>, after: &[String]) -> bool {
+        let Some(i) = self.steps.iter().position(|s| s.id == id) else {
+            return false;
+        };
+        if group.is_some_and(|g| !self.groups.iter().any(|x| x.id == g)) {
+            return false;
+        }
+        let mut next = self.steps[i].clone();
+        next.group_id = group.map(str::to_string);
+        next.after = after.to_vec();
+        if self.prerequisites(&next).len() != after.len() {
+            return false;
+        }
+        let s = &mut self.steps[i];
+        if s.group_id != next.group_id || s.after != next.after {
+            next.updated = now_ms();
+            self.last_activity = next.updated;
+            *s = next;
+        }
+        true
+    }
+
+    /// The group step `s` is a sub-task of (None: an ordinary step).
+    pub fn group_of(&self, s: &Step) -> Option<&TaskGroup> {
+        let id = s.group_id.as_deref()?;
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    /// The sub-tasks of `group`, each after those it waits for; the others keep the order of
+    /// the project's steps.
+    pub fn subtasks(&self, group: &str) -> Vec<&Step> {
+        let mut left: Vec<&Step> = self
+            .steps
+            .iter()
+            .filter(|s| self.group_of(s).is_some_and(|g| g.id == group))
+            .collect();
+        let mut out: Vec<&Step> = Vec::with_capacity(left.len());
+        while !left.is_empty() {
+            let ready = |s: &&Step| {
+                let before = self.prerequisites(s);
+                before.iter().all(|p| out.iter().any(|o| o.id == p.id))
+            };
+            // `prerequisites` leaves circles out: one is always ready.
+            let next = left.iter().position(ready).unwrap_or(0);
+            out.push(left.remove(next));
+        }
+        out
+    }
+
+    /// The sub-tasks `s` comes after, finished or not. Empty for an ordinary step.
+    pub fn prerequisites(&self, s: &Step) -> Vec<&Step> {
+        let Some(group) = self.group_of(s) else {
+            return Vec::new();
+        };
+        let mut found: Vec<&Step> = Vec::new();
+        for id in &s.after {
+            let known = self
+                .steps
+                .iter()
+                .find(|p| p.id == *id && p.group_id.as_deref() == Some(group.id.as_str()));
+            if let Some(p) = known
+                && !found.iter().any(|f| f.id == p.id)
+                && !self.comes_after(p, &s.id)
+            {
+                found.push(p);
+            }
+        }
+        found
+    }
+
+    /// The sub-tasks to finish before `s` can start. Empty: nothing holds it back.
+    pub fn waiting_on(&self, s: &Step) -> Vec<&Step> {
+        let mut before = self.prerequisites(s);
+        before.retain(|p| p.status != StepStatus::Done);
+        before
+    }
+
+    /// Whether `s` is step `target`, or waits for it, directly or through others of its group.
+    fn comes_after(&self, s: &Step, target: &str) -> bool {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut next: Vec<&str> = vec![&s.id];
+        while let Some(id) = next.pop() {
+            if id == target {
+                return true;
+            }
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            let step = self
+                .steps
+                .iter()
+                .find(|x| x.id == id && x.group_id == s.group_id);
+            next.extend(
+                step.into_iter()
+                    .flat_map(|x| x.after.iter().map(String::as_str)),
+            );
+        }
+        false
+    }
+}
+
+impl Project {
+    /// Step `gone` has just left the steps: those that waited for it now wait for what it
+    /// waited for (nothing more if it was finished). `at`: when, for an edit made here;
+    /// None in a merge, where every copy works out the same thing from the same steps.
+    pub(super) fn pass_on_wait(&mut self, gone: &Step, at: Option<u64>) {
+        for s in &mut self.steps {
+            let Some(i) = s.after.iter().position(|id| *id == gone.id) else {
+                continue;
+            };
+            s.after.retain(|id| *id != gone.id);
+            if gone.status != StepStatus::Done && s.group_id == gone.group_id {
+                let more: Vec<String> = gone
+                    .after
+                    .iter()
+                    .filter(|id| **id != s.id && **id != gone.id && !s.after.contains(id))
+                    .cloned()
+                    .collect();
+                s.after.splice(i..i, more);
+            }
+            if let Some(t) = at {
+                s.updated = t;
+            }
+        }
+    }
+
+    /// Drop the steps deleted on either copy (`deleted_steps`), unless edited since.
+    pub(super) fn drop_deleted_steps(&mut self) {
+        let dead = |p: &Project| {
+            p.steps
+                .iter()
+                .position(|s| p.deleted_steps.get(&s.id).is_some_and(|t| s.updated <= *t))
+        };
+        // One at a time: what one passes on may name the next.
+        while let Some(i) = dead(self) {
+            let gone = self.steps.remove(i);
+            self.pass_on_wait(&gone, None);
+        }
+    }
+
+    /// Bring another copy's groups into ours: the most recent edit of each, and the new
+    /// ones. `received`: from another person, so cleaned like their steps.
+    pub fn merge_groups(&mut self, theirs: &[TaskGroup], received: bool) {
+        for t in theirs {
+            let mut t = t.clone();
+            if received {
+                t.title = crate::richtext::step_title(&t.title, RECEIVED_STEP_MAX);
+                t.debate = t.debate.filter(|id| valid_id(id));
+                if !valid_id(&t.id) || t.title.is_empty() {
+                    continue;
+                }
+            }
+            match self.groups.iter_mut().find(|g| g.id == t.id) {
+                Some(g) if t.updated > g.updated => *g = t,
+                Some(_) => {}
+                None => self.groups.push(t),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Page, Workspace};
+
+    /// A group « Design, Développement, Tests, Sécurité », each after the one before it,
+    /// added in another order than theirs. Returns the project, the group, and their ids.
+    fn relay() -> (Project, String, [String; 4]) {
+        let mut pr = Project::default();
+        let g = pr.add_group("Répondre aux IA depuis Telegram", None);
+        let [tests, design, security, dev] =
+            ["Tests", "Design", "Sécurité", "Développement"].map(|t| pr.add_step(t, "moi"));
+        assert!(pr.set_step_group(&design, Some(&g), &[]));
+        assert!(pr.set_step_group(&dev, Some(&g), std::slice::from_ref(&design)));
+        assert!(pr.set_step_group(&tests, Some(&g), std::slice::from_ref(&dev)));
+        assert!(pr.set_step_group(&security, Some(&g), std::slice::from_ref(&tests)));
+        (pr, g, [design, dev, tests, security])
+    }
+
+    fn step<'a>(pr: &'a Project, id: &str) -> &'a Step {
+        pr.steps.iter().find(|s| s.id == id).unwrap()
+    }
+
+    fn edit<'a>(pr: &'a mut Project, id: &str) -> &'a mut Step {
+        pr.steps.iter_mut().find(|s| s.id == id).unwrap()
+    }
+
+    fn titles(steps: &[&Step]) -> Vec<String> {
+        steps.iter().map(|s| s.title.clone()).collect()
+    }
+
+    fn waits(pr: &Project, id: &str) -> Vec<String> {
+        titles(&pr.waiting_on(step(pr, id)))
+    }
+
+    #[test]
+    fn a_workspace_written_before_groups_reads_without_loss_and_without_groups() {
+        let text = include_str!("../../tests/fixtures/workspace-reel.json");
+        let raw: serde_json::Value = serde_json::from_str(text).unwrap();
+        let ws: Workspace = serde_json::from_str(text).unwrap();
+        let mut seen = 0;
+        for (page, raw) in ws.pages.iter().zip(raw["pages"].as_array().unwrap()) {
+            let Some(pr) = &page.project else { continue };
+            assert_eq!(
+                pr.steps.len(),
+                raw["project"]["steps"].as_array().map_or(0, Vec::len)
+            );
+            assert!(pr.groups.is_empty());
+            for s in &pr.steps {
+                assert!(s.group_id.is_none() && s.after.is_empty());
+                assert!(pr.group_of(s).is_none() && pr.waiting_on(s).is_empty());
+                seen += 1;
+            }
+            // Nothing is written for them either.
+            let json = serde_json::to_value(pr).unwrap();
+            assert!(json.get("groups").is_none());
+            for s in json["steps"].as_array().unwrap() {
+                assert!(s.get("group_id").is_none() && s.get("after").is_none());
+            }
+        }
+        assert_eq!(seen, 9);
+    }
+
+    #[test]
+    fn groups_and_order_survive_a_save() {
+        let (mut pr, _, _) = relay();
+        pr.add_group("Avec un débat", Some("d1"));
+        let mut ws = Workspace::default();
+        let mut page = Page::new("P", None);
+        page.project = Some(pr.clone());
+        ws.pages.push(page);
+        let json = serde_json::to_string(&ws).unwrap();
+        let back: Workspace = serde_json::from_str(&json).unwrap();
+        let got = back.pages.iter().find_map(|p| p.project.as_ref()).unwrap();
+        assert_eq!(got.groups, pr.groups);
+        assert_eq!(got.groups[1].debate.as_deref(), Some("d1"));
+        for (a, b) in got.steps.iter().zip(&pr.steps) {
+            assert_eq!(
+                (&a.id, &a.group_id, &a.after),
+                (&b.id, &b.group_id, &b.after)
+            );
+        }
+    }
+
+    #[test]
+    fn values_this_version_cannot_read_leave_the_rest() {
+        let pr: Project = serde_json::from_str(
+            r#"{"groups": [{"id": "g", "title": "G", "debate": 7, "new": 1}, {"title": "sans id"}, 3],
+                "steps": [{"id": "a", "title": "A", "group_id": 5, "after": "b"},
+                          {"id": "b", "title": "B", "group_id": "g", "after": ["a", 4]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(pr.groups.len(), 1);
+        assert_eq!(pr.groups[0].debate, None);
+        assert_eq!(pr.steps.len(), 2);
+        assert_eq!((&pr.steps[0].group_id, pr.steps[0].after.len()), (&None, 0));
+        assert_eq!(pr.steps[1].after, ["a"]);
+    }
+
+    #[test]
+    fn subtasks_come_in_order_and_wait_for_each_other() {
+        let (mut pr, g, [design, dev, tests, security]) = relay();
+        let all = ["Design", "Développement", "Tests", "Sécurité"];
+        assert_eq!(titles(&pr.subtasks(&g)), all);
+        assert!(waits(&pr, &design).is_empty());
+        assert_eq!(waits(&pr, &dev), ["Design"]);
+        assert_eq!(waits(&pr, &security), ["Tests"]);
+        // The group isn't a step.
+        assert_eq!(pr.progress(), (0, 4));
+        pr.set_step_status(&design, StepStatus::Done);
+        assert!(waits(&pr, &dev).is_empty());
+        assert_eq!(waits(&pr, &tests), ["Développement"]);
+        assert_eq!(
+            titles(&pr.subtasks(&g)),
+            all,
+            "a finished one keeps its place"
+        );
+        // Two that wait for the same one.
+        assert!(pr.set_step_group(&security, Some(&g), std::slice::from_ref(&dev)));
+        assert_eq!(waits(&pr, &security), ["Développement"]);
+        assert_eq!(waits(&pr, &tests), ["Développement"]);
+    }
+
+    #[test]
+    fn an_order_that_cannot_be_followed_is_refused_here_and_ignored_when_read() {
+        let (mut pr, g, [design, dev, tests, security]) = relay();
+        let other = pr.add_step("Ailleurs", "moi");
+        assert!(!pr.set_step_group(&design, Some(&g), std::slice::from_ref(&security)));
+        assert!(!pr.set_step_group(&design, Some(&g), std::slice::from_ref(&design)));
+        assert!(!pr.set_step_group(&design, Some(&g), std::slice::from_ref(&other)));
+        assert!(!pr.set_step_group(&design, Some("inconnu"), &[]));
+        assert!(!pr.set_step_group("absente", Some(&g), &[]));
+        assert!(step(&pr, &design).after.is_empty());
+        // Read from a file: Design and Développement wait for each other, neither is held;
+        // Tests still waits for Développement.
+        edit(&mut pr, &design).after =
+            vec![dev.clone(), design.clone(), "parti".into(), other.clone()];
+        assert!(waits(&pr, &design).is_empty() && waits(&pr, &dev).is_empty());
+        assert_eq!(waits(&pr, &tests), ["Développement"]);
+        assert_eq!(pr.subtasks(&g).len(), 4);
+        // An unknown group: an ordinary step, that waits for nothing.
+        edit(&mut pr, &tests).group_id = Some("inconnu".into());
+        assert!(pr.group_of(step(&pr, &tests)).is_none() && waits(&pr, &tests).is_empty());
+        assert_eq!(pr.subtasks(&g).len(), 3);
+        assert!(pr.subtasks("inconnu").is_empty());
+        assert!(waits(&pr, &security).is_empty());
+    }
+
+    #[test]
+    fn those_that_waited_for_a_removed_subtask_wait_for_what_it_waited_for() {
+        let (mut pr, g, [design, dev, tests, security]) = relay();
+        edit(&mut pr, &tests).updated = 1;
+        assert!(pr.remove_step(&dev));
+        assert_eq!(step(&pr, &tests).after, [design.clone()]);
+        assert!(
+            step(&pr, &tests).updated > 1,
+            "the other copies take the new order"
+        );
+        assert_eq!(titles(&pr.subtasks(&g)), ["Design", "Tests", "Sécurité"]);
+        // A finished one leaves nothing to wait for.
+        pr.set_step_status(&tests, StepStatus::Done);
+        assert!(pr.remove_step(&tests));
+        assert!(step(&pr, &security).after.is_empty());
+        // The first one: nothing before it.
+        assert!(pr.remove_step(&design));
+        assert_eq!(titles(&pr.subtasks(&g)), ["Sécurité"]);
+    }
+
+    #[test]
+    fn groups_and_order_are_shared_with_the_other_copies() {
+        let (ours, g, [design, dev, tests, _]) = relay();
+        // New on the other side, as a whole project and as steps of a known one.
+        let mut new_here = ours.clone();
+        new_here.keep_local(None);
+        assert_eq!(new_here.groups, ours.groups);
+        assert_eq!(titles(&new_here.subtasks(&g)), titles(&ours.subtasks(&g)));
+        let page = |pr: &Project, updated: u64| {
+            let mut p = Page::new("P", None);
+            p.id = "p".into();
+            p.updated = updated;
+            p.project = Some(pr.clone());
+            p
+        };
+        // Whichever copy of the page was edited last.
+        for at in [1, 3] {
+            let mut empty = page(&Project::default(), 2);
+            crate::collab::merge_page(&mut empty, &page(&ours, at));
+            let got = empty.project.unwrap();
+            assert_eq!(got.groups, ours.groups);
+            assert_eq!(waits(&got, &dev), ["Design"]);
+        }
+        // The latest edit of the group and of the order wins.
+        let mut theirs = ours.clone();
+        theirs.groups[0].title = "Renommé".into();
+        theirs.groups[0].updated += 10;
+        let s = edit(&mut theirs, &tests);
+        s.after = vec![design.clone()];
+        s.updated += 10;
+        for disk in [false, true] {
+            let mut merged = ours.clone();
+            if disk {
+                merged.merge_disk(Some(&ours), &theirs);
+            } else {
+                merged.merge_steps(&theirs.steps, &theirs.deleted_steps);
+                merged.merge_groups(&theirs.groups, true);
+            }
+            assert_eq!(merged.groups.len(), 1);
+            assert_eq!(merged.groups[0].title, "Renommé");
+            assert_eq!(waits(&merged, &tests), ["Design"]);
+        }
+        // What can't be an id is dropped, a group without a name too.
+        let mut bad = ours.clone();
+        bad.groups.push(TaskGroup {
+            id: "a\nb".into(),
+            ..ours.groups[0].clone()
+        });
+        bad.groups.push(TaskGroup {
+            id: "vide".into(),
+            title: " ".into(),
+            ..ours.groups[0].clone()
+        });
+        let s = edit(&mut bad, &tests);
+        s.group_id = Some("x".repeat(ID_MAX + 1));
+        s.after = vec![dev.clone(), dev.clone(), "a\nb".into()];
+        bad.keep_local(None);
+        assert_eq!(bad.groups.len(), 1);
+        assert_eq!(step(&bad, &tests).group_id, None);
+        assert_eq!(step(&bad, &tests).after, [dev.clone()]);
+    }
+
+    /// Développement deleted here while Tests, that waits for it, is edited there: Tests
+    /// waits for Design on both sides.
+    #[test]
+    fn a_subtask_removed_on_one_copy_keeps_the_order_on_the_other() {
+        let (base, _, [design, dev, tests, _]) = relay();
+        let (mut here, mut there) = (base.clone(), base);
+        here.remove_step(&dev);
+        let s = edit(&mut there, &tests);
+        s.title = "Tests renommés".into();
+        s.updated = now_ms() + 1000;
+        let (h, t) = (here.clone(), there.clone());
+        here.merge_steps(&t.steps, &t.deleted_steps);
+        there.merge_steps(&h.steps, &h.deleted_steps);
+        for pr in [&here, &there] {
+            assert_eq!(pr.steps.len(), 3);
+            assert_eq!(step(pr, &tests).title, "Tests renommés");
+            assert_eq!(step(pr, &tests).after, [design.clone()]);
+        }
+    }
+}
