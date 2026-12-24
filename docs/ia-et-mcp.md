@@ -36,6 +36,14 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
 `update_step` pendant le travail, `update_project` et `link_session` à la fin.
 
+`update_step` avec `send_back` refuse un travail, avec une raison obligatoire. Seule une IA de
+l'équipe Sécurité peut le faire, ou de l'équipe Tests sur sa propre sous-tâche, dans une
+session lancée par Orchestra. Dans un groupe de sous-tâches, la sous-tâche Développement (à
+défaut, la précédente) repasse « à faire » avec la raison, puis celles qui la suivent sont
+refaites dans l'ordre. Après trois renvois de suite par des IA sur le même groupe, Orchestra
+pose la question à la personne ; sa réponse, ou un renvoi fait par elle, remet le compte à
+zéro.
+
 ## Les apps Craft
 
 Les apps Craft (WordCraft, DeckCraft, GridCraft, PdfCraft…, 14 au total, liste dans

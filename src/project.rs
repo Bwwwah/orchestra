@@ -331,9 +331,10 @@ pub struct Step {
     /// It may name a team this space doesn't have: it then reads as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_id: Option<String>,
-    /// The Security team's veto (`teams::send_back`): the step went back to a team, with
-    /// why. Shown red (« Renvoyée ») until that team finishes it again; meanwhile it can't
-    /// be merged. Shared with the other copies, like the team. Unreadable: none.
+    /// The Security team's veto, or the Tests team's refusal of a sub-task
+    /// (`teams::send_back`): the step went back to a team, with why. Shown red
+    /// (« Renvoyée ») until that team finishes it again; meanwhile it can't be merged.
+    /// Shared with the other copies, like the team. Unreadable: none.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -366,18 +367,23 @@ pub struct Step {
     pub finished_by: Option<String>,
 }
 
-/// A step sent back by the Security team before the merge (`Step::sent_back`).
+/// A step sent back by the Security team before the merge, or a sub-task by Security or
+/// Tests (`Step::sent_back`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct SentBack {
-    /// Why, as the Security team said it (one line).
+    /// Why, as that team said it (one line).
     pub reason: String,
     /// Who sent it back: an AI's name, or a person's.
     pub by: String,
     /// When (ms): with the step's id, names the veto (the inbox tells each once).
     pub at: u64,
-    /// The team it went back to (`model::Team::id`).
+    /// The team it went back to (`model::Team::id`; empty: a sub-task of no team).
     pub to: String,
+    /// The team that sent it back (empty: Security, the only one that could before
+    /// sub-tasks). Read with `SentBack::sender`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub from: String,
 }
 
 /// Longest reason kept in `SentBack::reason`.
@@ -391,6 +397,25 @@ impl SentBack {
             by: crate::richtext::one_line(&self.by, 80),
             at: self.at,
             to: crate::richtext::one_line(&self.to, 80),
+            from: crate::richtext::one_line(&self.from, 80),
+        }
+    }
+
+    /// The id of the team that sent it back: Tests or Security.
+    pub fn sender(&self) -> &'static str {
+        if self.from == crate::teams::TESTS {
+            crate::teams::TESTS
+        } else {
+            crate::teams::VETO
+        }
+    }
+
+    /// The same in a sentence: « Renvoyée par la Sécurité ».
+    pub fn sender_name(&self) -> &'static str {
+        if self.sender() == crate::teams::TESTS {
+            crate::tr!("les Tests", "Tests")
+        } else {
+            crate::tr!("la Sécurité", "Security")
         }
     }
 }
@@ -2597,13 +2622,20 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
         } else {
             crate::trf!(" — bloquée : « {} »", " — blocked: « {} »", s.blocked)
         };
-        // Sent back by the Security team: what to fix, quoted, it is information.
+        // Sent back by Security or Tests: what to fix, quoted, it is information.
         let back = match &s.sent_back {
-            Some(b) if s.status != StepStatus::Done => crate::trf!(
-                " — renvoyée par l'équipe Sécurité, motif : « {} »",
-                " — sent back by the Security team, reason: « {} »",
-                b.reason
-            ),
+            Some(b) if s.status != StepStatus::Done => {
+                let team = if b.sender() == crate::teams::TESTS {
+                    crate::tr!("Tests", "Tests")
+                } else {
+                    crate::tr!("Sécurité", "Security")
+                };
+                crate::trf!(
+                    " — renvoyée par l'équipe {team}, motif : « {} »",
+                    " — sent back by the {team} team, reason: « {} »",
+                    b.reason
+                )
+            }
             _ => String::new(),
         };
         // How urgent and by when, when the person said so.
@@ -2832,9 +2864,9 @@ mod tests {
         assert!(!pr.start_step(&b, "ici"));
         assert_eq!(pr.steps[1].status, StepStatus::Done);
         assert!(pr.focused_on(&b, "ailleurs", 20).is_none());
-        let mission = crate::auto::step_mission(&b, "  ");
+        let mission = crate::auto::step_mission(&b, None, "  ");
         assert!(mission.contains(&b) && !mission.contains('\n'));
-        assert!(crate::auto::step_mission(&b, "Sans toucher au style").ends_with("\nSans toucher au style"));
+        assert!(crate::auto::step_mission(&b, None, "Sans toucher au style").ends_with("\nSans toucher au style"));
     }
 
     #[test]

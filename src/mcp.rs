@@ -368,7 +368,7 @@ fn tools() -> Vec<Value> {
                 "priority":{"type":"string","enum":["high","normal","low"]},
                 "due":{"type":"string","description":"YYYY-MM-DD (empty: no date)"},
                 "assignee": assignee("The person responsible for the step (empty: nobody)"),
-                "send_back":{"type":"string","description":"The Security team's veto, with why: a step at the Security team's stage or waiting for the merge goes back to the Development team (to do, shown « Renvoyée »), and can't be merged until that team finishes it again. Only for an AI of the Security team, in a session Orchestra started for it. Not with `status`."}}),
+                "send_back":{"type":"string","description":"Refuse the work, with why (required). A step at the Security team's stage or waiting for the merge goes back to the Development team (to do, shown « Renvoyée »), and can't be merged until that team finishes it again. For a sub-task of a group, name your own sub-task (Tests or Security, once its turn has come): the group's Development sub-task is to do again with your reason (without one, the sub-task before yours), then yours and those that follow, in order; don't set yours done. After three returns in a row by AIs on the same group, the person is asked instead. Only for an AI of the Security team, or of the Tests team at a Tests sub-task, in a session Orchestra started for it. Not with `status`."}}),
             &["project", "step"],
         ),
         tool(
@@ -1335,7 +1335,15 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             .map(|r| r.account.clone())
     });
     let relays = ws.page(&id).map(crate::teams::relays_in).unwrap_or_default();
+    // The questions the person answered, by id: `teams::returns_question`'s among them.
+    let answered: Vec<String> = ws
+        .inbox
+        .iter()
+        .filter(|m| m.kind == "question" && m.project == id && !m.answer.trim().is_empty())
+        .map(|m| m.id.clone())
+        .collect();
     let p = ws.page_mut(&id).unwrap();
+    let project_title = p.display_title();
     let pr = p.project.as_mut().unwrap();
     let sid = find_step(pr, need(args, "step")?)?;
     // Checked before anything changes; applied once the rest went through.
@@ -1351,10 +1359,45 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             ));
         }
         // Who vetoes is the AI Orchestra started this session for, not what the caller
-        // says of itself (`source`): it must be one of the Security team's AIs.
+        // says of itself (`source`): it must be one of the AIs of the team that refuses.
         let holder = session_holder();
-        crate::teams::may_veto(&teams, &holder)?;
-        sent_back = Some(crate::teams::send_back(pr, &sid, &teams, why, &holder)?);
+        if let Some(x) = pr.steps.iter().find(|x| x.id == sid) {
+            crate::teams::may_send_back(pr, x, &teams, &holder)?;
+        }
+        let reason = crate::teams::check_send_back(pr, &sid, why)?;
+        // Too many times in a row: the person decides, and their answer lets the AIs go on.
+        if crate::teams::asks_person_first(pr, &sid)
+            && let Some(q) = crate::teams::returns_question(
+                &id,
+                &project_title,
+                pr,
+                &sid,
+                &reason,
+                &holder,
+            )
+        {
+            if answered.contains(&q.id) {
+                pr.note_ai_return(&sid, None);
+            } else {
+                let waits = crate::trf!(
+                    "déjà renvoyée {} fois de suite par des IA, la personne doit trancher ; motif : {reason}",
+                    "already sent back {} times in a row by AIs, the person has to decide; reason: {reason}",
+                    crate::teams::MAX_AI_RETURNS
+                );
+                let me = crate::store::holder_id();
+                pr.end_step(&sid, &me, &project::StepIssue::Blocked(waits));
+                p.touch();
+                if ws.inbox.iter().all(|m| m.id != q.id) {
+                    ws.push_inbox(q);
+                }
+                save(ws)?;
+                return Ok(format!(
+                    "step {sid} NOT sent back: AIs already did it {} times in a row on this group, so the person is asked instead. Leave this step (it is marked blocked) and go on with something else; their answer will show up in get_project_state",
+                    crate::teams::MAX_AI_RETURNS
+                ));
+            }
+        }
+        sent_back = Some(crate::teams::send_back_by_ai(pr, &sid, &teams, why, &holder)?);
     }
     if let Some(st) = s(args, "status") {
         let st = project::StepStatus::from_name(st)
@@ -1441,31 +1484,34 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     }
     p.touch();
     // The veto is told to the manager, in the inbox.
-    let told = sent_back.as_ref().and_then(|_| {
-        let st = p.project.as_ref()?.steps.iter().find(|x| x.id == sid)?;
-        crate::teams::sent_back_msg(&id, &p.display_title(), st, &teams)
+    let again = sent_back.as_ref().and_then(|b| {
+        let steps = &p.project.as_ref()?.steps;
+        steps.iter().find(|x| x.id == b.step).cloned()
     });
-    let card = p.project.as_ref().and_then(|pr| {
-        let st = pr.steps.iter().find(|x| x.id == sid)?;
-        Some((st.title.clone(), st.sent_back.as_ref()?.reason.clone()))
-    });
+    let told = again
+        .as_ref()
+        .and_then(|st| crate::teams::sent_back_msg(&id, &project_title, st, &teams));
     if let Some(m) = told {
         ws.push_inbox(m);
     }
     // So is the team that takes over, once the sub-tasks before its own are finished.
     ws.notify_relays(&id, &relays, &Default::default());
     // And to the team it went back to, in its channel of the team discussion.
-    if let (Some(team), Some((title, reason))) = (&sent_back, card) {
+    // A team this space has: a sub-task of none has no channel.
+    if let Some(b) = &sent_back
+        && teams.iter().any(|t| t.id == b.team)
+        && let Some((st, why)) = again.as_ref().and_then(|x| Some((x, x.sent_back.as_ref()?)))
+    {
         let msg = crate::discussion::TeamMsg {
-            text: crate::trf!("Étape renvoyée : {reason}", "Step sent back: {reason}"),
+            text: crate::trf!("Étape renvoyée : {}", "Step sent back: {}", why.reason),
             card: Some(crate::discussion::MsgCard {
                 kind: crate::discussion::CARD_STEP.into(),
                 project: id.clone(),
-                id: sid.clone(),
-                title,
+                id: b.step.clone(),
+                title: st.title.clone(),
             }),
-            team: crate::teams::VETO.into(),
-            ..discussion_author(ws, team)
+            team: why.sender().into(),
+            ..discussion_author(ws, &b.team)
         };
         crate::discussion::post(ws, msg)?;
     }
@@ -1476,11 +1522,23 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             .find(|t| t.id == id)
             .map_or(id.to_string(), |t| t.name.clone())
     };
-    if let Some(t) = sent_back {
-        return Ok(format!(
-            "step {sid} sent back to the team {} (to do), with your reason; the manager is told, and it can't be merged until that team finishes it again",
-            name(&t)
-        ));
+    if let Some(b) = sent_back {
+        let team = if b.team.is_empty() {
+            String::new()
+        } else {
+            format!(" to the team {}", name(&b.team))
+        };
+        // A sub-task that sends back another one waits for it, then has its turn again.
+        return Ok(if b.step == sid {
+            format!(
+                "step {sid} sent back{team} (to do), with your reason; the manager is told, and it can't be merged until that team finishes it again"
+            )
+        } else {
+            format!(
+                "sub-task {} sent back{team} (to do), with your reason; the manager is told. Your sub-task {sid} is to do again once it is finished: leave it for now, don't set it done",
+                b.step
+            )
+        });
     }
     Ok(match handoff {
         Some(crate::teams::Handoff::SentBack) => format!(
@@ -2655,6 +2713,72 @@ mod tests {
         assert_eq!(said[0].card.as_ref().unwrap().id, sid);
         let md = call("get_project_state", json!({"project": pid})).unwrap();
         assert!(md.contains("motif : « Le jeton est écrit dans les journaux »"), "{md}");
+        holder(None);
+    }
+
+    /// The Tests team's AI refuses at its own sub-task: the Development one is to do again,
+    /// with why. The fourth time in a row the person is asked, and their answer lets it go on.
+    #[test]
+    fn the_tests_ai_sends_the_development_back_until_the_person_is_asked() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&[]);
+        let mut ws = store::load();
+        ws.teams = crate::teams::defaults();
+        ws.teams.iter_mut().find(|t| t.id == "tests").unwrap().add_ai("codex");
+        let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+        let g = pr.add_group("Demande", None);
+        let dev = pr.add_step("Écran : coder", "moi");
+        let tests = pr.add_step("Écran : tester", "moi");
+        pr.set_step_team(&dev, Some("dev"));
+        pr.set_step_team(&tests, Some("tests"));
+        assert!(pr.set_step_group(&dev, Some(&g), &[]));
+        assert!(pr.set_step_group(&tests, Some(&g), std::slice::from_ref(&dev)));
+        save(&ws).unwrap();
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        let finish_dev = || {
+            holder(Some(""));
+            call("update_step", json!({"project": pid, "step": dev, "status": "done"})).unwrap();
+        };
+        let back = |ai: &str, why: &str| {
+            holder(Some(ai));
+            call("update_step", json!({"project": pid, "step": tests, "send_back": why}))
+        };
+        let kinds = |kind: &str| store::load().inbox.iter().filter(|m| m.kind == kind).count();
+        // Its turn hasn't come; then, not another AI's to refuse; then, a reason.
+        assert!(back("codex", "Bouton mort").is_err());
+        finish_dev();
+        assert!(back("claude-code", "Bouton mort").unwrap_err().contains("Tests team"));
+        assert!(back("codex", " ").is_err());
+        assert_eq!(steps(&pid)[0].status, project::StepStatus::Done);
+        for i in 1..=3 {
+            let said = back("codex", "Bouton mort").unwrap();
+            assert!(said.contains(&dev) && said.contains("Développement"), "{said}");
+            let s = steps(&pid);
+            assert_eq!(s[0].status, project::StepStatus::Todo);
+            assert_eq!(s[0].sent_back.as_ref().unwrap().reason, "Bouton mort");
+            assert_eq!(kinds(crate::teams::SENT_BACK_KIND), i);
+            finish_dev();
+        }
+        let said = store::load().discussion.pop().unwrap();
+        assert_eq!((said.channel.as_str(), said.team.as_str()), ("dev", "tests"));
+        assert_eq!(said.card.unwrap().id, dev);
+        // Past three: one question, however often it tries, and nothing sent back.
+        for _ in 0..2 {
+            assert!(back("codex", "Bouton mort").unwrap().contains("NOT sent back"));
+            assert_eq!(kinds("question"), 1);
+            let s = steps(&pid);
+            assert_eq!(s[0].status, project::StepStatus::Done);
+            assert!(s[1].blocked.contains("Bouton mort"), "{}", s[1].blocked);
+        }
+        let mut ws = store::load();
+        let q = ws.inbox.iter_mut().find(|m| m.kind == "question").unwrap();
+        assert!(q.waits_for_person() && q.text.contains("Demande"), "{}", q.text);
+        q.answer = "Renvoie encore".into();
+        save(&ws).unwrap();
+        assert!(back("codex", "Bouton mort").unwrap().contains("Développement"));
+        assert_eq!(steps(&pid)[0].status, project::StepStatus::Todo);
+        let md = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(md.contains("renvoyée par l'équipe Tests, motif : « Bouton mort »"), "{md}");
         holder(None);
     }
 

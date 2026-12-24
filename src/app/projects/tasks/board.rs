@@ -629,7 +629,8 @@ fn card_state(ui: &mut egui::Ui, c: &Ctx, s: &Step, actions: &mut Vec<Action>) {
         ui.add_space(6.0);
         let font = FontId::proportional(crate::app::style::SMALL);
         let mut job = egui::text::LayoutJob::default();
-        let word = egui::TextFormat::simple(semibold(crate::app::style::SMALL), RED);
+        let red = crate::app::style::palette::SENT_BACK;
+        let word = egui::TextFormat::simple(semibold(crate::app::style::SMALL), red);
         job.append(crate::tr!("Renvoyée", "Sent back"), 0.0, word);
         let why = egui::TextFormat::simple(font, c.t.secondary);
         job.append(&format!(" · {}", b.reason), 0.0, why);

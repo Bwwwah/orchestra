@@ -369,11 +369,6 @@ fn step_row(
         if s.status == StepStatus::Doing {
             kit::status_dot(ui, palette::ACCENT, crate::tr!("En cours", "In progress"));
         }
-        // Sent back by the Security team (`teams::send_back`): red, with why.
-        if let Some(b) = s.sent_back.as_ref().filter(|_| !done) {
-            let says = crate::trf!("Renvoyée : {}", "Sent back: {}", b.reason);
-            kit::status_dot(ui, palette::SENT_BACK, &says);
-        }
         let ink = if done {
             palette::TEXT_FAINT
         } else {
@@ -404,6 +399,19 @@ fn step_row(
             asked = Some(Asked::Open(s.id.clone()));
         }
     });
+    // Sent back by Security or Tests (`teams::send_back`): said in red under the title,
+    // with why on one line (all of it on hover).
+    if let Some(b) = s.sent_back.as_ref().filter(|_| !done) {
+        ui.horizontal(|ui| {
+            // Lined up with the title, after the box.
+            ui.add_space(BOX + 10.0);
+            let says = crate::trf!("Renvoyée : {}", "Sent back: {}", b.reason);
+            let words = egui::RichText::new(says)
+                .font(typo::text(12.5))
+                .color(palette::SENT_BACK);
+            ui.add(egui::Label::new(words).truncate());
+        });
+    }
     asked
 }
 
@@ -600,6 +608,22 @@ mod tests {
         h.get_by_label("+ Ajouter des étapes").click();
         h.run();
         assert_eq!(*h.state(), Some(Asked::Add));
+    }
+
+    #[test]
+    fn a_step_sent_back_says_why_under_its_title() {
+        let mut back = step("o", StepStatus::Todo);
+        back.sent_back = Some(crate::project::SentBack {
+            reason: "Bouton mort".into(),
+            ..Default::default()
+        });
+        let mut done = back.clone();
+        done.id = "f".into();
+        done.status = StepStatus::Done;
+        let mut h = harness(vec![back, done], false);
+        h.run();
+        // Once: a finished one no longer says it.
+        h.get_by_label("Renvoyée : Bouton mort");
     }
 
     #[test]

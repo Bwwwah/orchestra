@@ -1245,7 +1245,7 @@ fn row_tag(ui: &mut egui::Ui, tag: RowTag, s: &Step, pr: &Project, c: &Ctx) {
         }
         RowTag::SentBack => {
             let why = s.sent_back.as_ref().map_or("", |b| b.reason.as_str());
-            quiet_tag(ui, &text, RED, t).on_hover_text(why);
+            quiet_tag(ui, &text, crate::app::style::palette::SENT_BACK, t).on_hover_text(why);
         }
         RowTag::Due(late) => {
             let color = if late { RED } else { t.secondary };
@@ -1539,9 +1539,9 @@ fn task_panel(
             }
             let role = pr.role_of(c.me);
             route_line(ui, pr, c.teams, s, role, t);
-            if crate::teams::can_send_back(s)
+            if crate::teams::can_send_back(pr, s)
                 && role.may_veto()
-                && let Some(why) = veto_field(ui, pr, c.teams, id, t)
+                && let Some(why) = veto_field(ui, pr, c.teams, s, t)
             {
                 changes.push(Change::SendBack(id.to_string(), why));
             }
@@ -1587,11 +1587,13 @@ fn task_panel(
             format!(" ({})", b.by)
         };
         let why = crate::trf!(
-            "Renvoyée par la Sécurité{by} : {}",
-            "Sent back by Security{by}: {}",
+            "Renvoyée par {}{by} : {}",
+            "Sent back by {}{by}: {}",
+            b.sender_name(),
             b.reason
         );
-        ui.add(egui::Label::new(RichText::new(why).size(12.5).color(RED)).wrap());
+        let red = crate::app::style::palette::SENT_BACK;
+        ui.add(egui::Label::new(RichText::new(why).size(12.5).color(red)).wrap());
     }
     // The details.
     ui.add_space(8.0);
@@ -1966,25 +1968,34 @@ fn route_line(
 }
 
 /// The Security team's veto (`teams::send_back`), for a task at its stage or waiting for
-/// the merge: « Renvoyer à <équipe>… » opens a field for why; Some: the reason, sent.
+/// the merge, or for a sub-task at Tests' too: « Renvoyer à <équipe>… » opens a field for
+/// why; Some: the reason, sent.
 fn veto_field(
     ui: &mut egui::Ui,
     pr: &Project,
     teams: &[crate::model::Team],
-    id: &str,
+    s: &Step,
     t: &Tone,
 ) -> Option<String> {
-    let to = crate::teams::back_to(pr, teams)?;
-    let team = teams.iter().find(|x| x.id == to).map_or(to.as_str(), |x| x.name.as_str());
+    let id = s.id.as_str();
+    let team = crate::teams::goes_back_to(pr, s, teams)?;
     let key = ("task-veto", id);
     if !flag(ui, key) {
         let label = crate::trf!("Renvoyer à {team}…", "Send back to {team}…");
+        let says = if pr.group_of(s).is_some() {
+            crate::tr!(
+                "Le travail est refusé, avec le motif : il est à refaire, puis les sous-tâches qui le suivent, dans l'ordre. Pas de fusion avant.",
+                "The work is refused, with the reason: it is to do again, then the sub-tasks that follow it, in order. No merge before that."
+            )
+        } else {
+            crate::tr!(
+                "Le droit de veto de l'équipe Sécurité : la tâche revient à faire, avec le motif, et ne peut pas être fusionnée avant d'être reprise.",
+                "The Security team's veto: the task goes back to do, with the reason, and can't be merged before it is taken up again."
+            )
+        };
         ui.horizontal(|ui| {
             if quiet_link(ui, &label, t)
-                .on_hover_text(crate::tr!(
-                    "Le droit de veto de l'équipe Sécurité : la tâche revient à faire, avec le motif, et ne peut pas être fusionnée avant d'être reprise.",
-                    "The Security team's veto: the task goes back to do, with the reason, and can't be merged before it is taken up again."
-                ))
+                .on_hover_text(says)
                 .clicked()
             {
                 toggle_flag(ui, key);

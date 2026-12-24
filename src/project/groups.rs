@@ -32,6 +32,24 @@ pub struct TaskGroup {
     pub created: u64,
     #[serde(default, deserialize_with = "crate::lenient::or_default")]
     pub updated: u64,
+    /// When AIs sent its work back (`teams::send_back_by_ai`) since a person last decided:
+    /// past `teams::MAX_AI_RETURNS`, the person is asked. Shared, so that two computers
+    /// count together.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub ai_returns: Vec<u64>,
+}
+
+/// The team that has or had sub-task `s`, even once it waits for the merge.
+fn own_team(s: &Step) -> Option<&str> {
+    if s.team_id.as_deref() == Some(crate::teams::MERGE) {
+        s.finished_by.as_deref()
+    } else {
+        s.team_id.as_deref()
+    }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -62,6 +80,7 @@ impl Project {
             debate: debate.map(str::to_string),
             created: t,
             updated: t,
+            ai_returns: Vec::new(),
         });
         self.touch();
         id
@@ -173,6 +192,8 @@ impl Project {
                 .iter()
                 .filter(|x| x.id != id && x.group_id.as_deref() == Some(group.as_str()))
                 .all(|x| x.status == StepStatus::Done);
+        // Sent back, then done again: dealt with.
+        self.set_step_sent_back(id, None);
         if last {
             self.await_merge(id);
         } else {
@@ -184,6 +205,89 @@ impl Project {
     /// Step `id` is finished, by a session or its checks: `finish_subtask`, or simply done.
     pub fn finish_step(&mut self, id: &str) -> bool {
         self.finish_subtask(id).is_some() || self.set_step_status(id, StepStatus::Done)
+    }
+
+    /// The sub-task to do again when the work is refused at sub-task `s`: the group's
+    /// finished Development one, the nearest before `s`; without one, the one just before
+    /// `s`. That can be `s` itself once it waits for the merge, unless its team only checks
+    /// (Tests, Security). None: an ordinary step, or nothing before it to do again.
+    pub fn return_target(&self, s: &Step) -> Option<&Step> {
+        use crate::teams::{BACK_TO, TESTS, VETO};
+        let all = self.subtasks(&self.group_of(s)?.id);
+        let dev = |x: &&&Step| {
+            own_team(x) == Some(BACK_TO)
+                && (x.status == StepStatus::Done || x.awaiting_merge())
+                && (x.id == s.id || !self.comes_after(x, &s.id))
+        };
+        let itself = || all.iter().find(|x| x.id == s.id && x.awaiting_merge());
+        let made_it = !matches!(own_team(s), Some(TESTS | VETO));
+        let before = self.prerequisites(s);
+        let back = || all.iter().rev();
+        back()
+            .filter(dev)
+            .find(|x| self.comes_after(s, &x.id))
+            .or_else(|| back().find(dev))
+            .or_else(|| itself().filter(|_| made_it))
+            .or_else(|| back().find(|x| before.iter().any(|b| b.id == x.id)))
+            .or_else(itself)
+            .copied()
+    }
+
+    /// The work is refused at sub-task `id`: its `return_target` is to do again, with `back`
+    /// saying why, and so are, after it, `id` and all those that follow the target. The
+    /// others don't move. Returns the target's id. None: nothing to send back to.
+    pub fn return_subtask(&mut self, id: &str, mut back: super::SentBack) -> Option<String> {
+        let s = self.steps.iter().find(|s| s.id == id)?;
+        let group = self.group_of(s)?.id.clone();
+        let target = self.return_target(s)?;
+        back.to = own_team(target).unwrap_or_default().to_string();
+        let target = target.id.clone();
+        // One that ran beside it is checked again once the target is: it now waits for it.
+        if !self.comes_after(s, &target) {
+            let mut after: Vec<String> =
+                self.prerequisites(s).iter().map(|p| p.id.clone()).collect();
+            after.push(target.clone());
+            self.set_step_group(id, Some(&group), &after);
+        }
+        let again: Vec<(String, Option<String>)> = self
+            .steps
+            .iter()
+            .filter(|x| x.group_id.as_deref() == Some(group.as_str()))
+            .filter(|x| x.id == id || x.awaiting_merge() || self.comes_after(x, &target))
+            .map(|x| (x.id.clone(), own_team(x).map(str::to_string)))
+            .collect();
+        for (sid, team) in again {
+            // Back from the merge to its team.
+            self.set_step_team(&sid, team.as_deref());
+            self.set_step_status(&sid, StepStatus::Todo);
+            self.set_step_sent_back(&sid, None);
+        }
+        self.set_step_sent_back(&target, Some(back));
+        Some(target)
+    }
+
+    /// The dates at which AIs sent back the group of step `id` since a person last decided.
+    pub fn ai_returns(&self, id: &str) -> &[u64] {
+        let s = self.steps.iter().find(|s| s.id == id);
+        s.and_then(|s| self.group_of(s)).map_or(&[], |g| &g.ai_returns)
+    }
+
+    /// One more of them (`at`), or None: a person decided, the count starts again.
+    pub fn note_ai_return(&mut self, id: &str, at: Option<u64>) {
+        let s = self.steps.iter().find(|s| s.id == id);
+        let Some(group) = s.and_then(|s| s.group_id.clone()) else {
+            return;
+        };
+        let Some(g) = self.groups.iter_mut().find(|g| g.id == group) else {
+            return;
+        };
+        match at {
+            Some(at) => g.ai_returns.push(at),
+            None if g.ai_returns.is_empty() => return,
+            None => g.ai_returns.clear(),
+        }
+        g.updated = now_ms();
+        self.touch();
     }
 
     /// Sub-task `id` waits for the merge, which no AI takes; its team is remembered.
@@ -314,6 +418,7 @@ impl Project {
             if received {
                 t.title = crate::richtext::step_title(&t.title, RECEIVED_STEP_MAX);
                 t.debate = t.debate.filter(|id| valid_id(id));
+                t.ai_returns.truncate(AFTER_MAX);
                 if !valid_id(&t.id) || t.title.is_empty() {
                     continue;
                 }

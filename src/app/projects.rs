@@ -2782,6 +2782,42 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Renvoyer à Développement…").is_none());
     }
 
+    /// In a group, a Tests sub-task offers it too, once its turn has come; the one to do
+    /// again says why.
+    #[test]
+    fn tests_sends_the_development_sub_task_back() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        let teams = crate::teams::defaults();
+        h.state_mut().teams = teams.clone();
+        let pr = &mut h.state_mut().pr;
+        let g = pr.add_group("Demande", None);
+        let dev = pr.add_step("Coder", "moi");
+        let tests = pr.add_step("Relire", "moi");
+        pr.set_step_team(&dev, Some("dev"));
+        pr.set_step_team(&tests, Some("tests"));
+        assert!(pr.set_step_group(&dev, Some(&g), &[]));
+        assert!(pr.set_step_group(&tests, Some(&g), std::slice::from_ref(&dev)));
+        h.run();
+        h.get_by_label("Relire").click();
+        h.run();
+        assert!(h.query_by_label("Renvoyer à Développement…").is_none());
+        crate::teams::finish(&mut h.state_mut().pr, &dev, &teams);
+        h.run();
+        h.get_by_label("Renvoyer à Développement…");
+        let pr = &mut h.state_mut().pr;
+        crate::teams::send_back(pr, &tests, &teams, "Bouton mort", "Ana").unwrap();
+        h.run();
+        assert!(h.query_by_label("Renvoyer à Développement…").is_none());
+        for _ in 0..24 {
+            h.step();
+        }
+        h.get_by_label("Coder").click();
+        h.run();
+        h.get_by_label("Renvoyée par les Tests (Ana) : Bouton mort");
+    }
+
     #[derive(Default)]
     struct S {
         pr: Project,

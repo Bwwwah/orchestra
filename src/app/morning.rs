@@ -311,7 +311,7 @@ fn sub_task_team(s: &Step) -> Option<&str> {
 
 /// What each of `teams` did on local day `day` in `projects`, with the sessions `runs` that
 /// ended that day: the teams that moved, at most `DIGEST_TEAMS` (the busiest), in the
-/// space's order. A step sent back counts for the Security team.
+/// space's order. A step sent back counts for the team that did it.
 fn team_days(
     teams: &[crate::model::Team],
     projects: &[ProjectIn],
@@ -343,7 +343,7 @@ fn team_days(
             }
             if let Some(b) = s.sent_back.as_ref().filter(|b| on_day(b.at)) {
                 let line = format!("{} · {} — {}", s.title, p.name, b.reason.trim());
-                push(&mut out, crate::teams::VETO, &|t| {
+                push(&mut out, b.sender(), &|t| {
                     t.sent_back.push(line.clone())
                 });
             }
@@ -1721,6 +1721,7 @@ mod tests {
             by: "Claude".into(),
             at: now - day,
             to: "dev".into(),
+            ..Default::default()
         });
         pr.steps = vec![done, today, back];
         let runs = vec![
@@ -1994,6 +1995,7 @@ mod tests {
             by: "Claude".into(),
             at: now - day,
             to: "dev".into(),
+            ..Default::default()
         });
         let mut pr = Project::default();
         pr.steps = vec![

@@ -339,19 +339,40 @@ pub enum Handoff {
 
 /// The team that has the veto before the merge (`send_back`), by its id.
 pub const VETO: &str = "security";
+/// The team that can refuse the work too in a group of sub-tasks, at its own.
+pub const TESTS: &str = "tests";
 /// The team a step is sent back to, by its id (when the project's route has it).
 pub const BACK_TO: &str = "dev";
+/// How many times in a row the AIs send the same group back; then the person is asked.
+pub const MAX_AI_RETURNS: usize = 3;
 
-/// The Security team can send step `s` of `pr` back: it is open and at Security's stage,
-/// or waiting for the merge.
-pub fn can_send_back(s: &Step) -> bool {
-    s.status != StepStatus::Done
-        && matches!(s.team_id.as_deref(), Some(VETO) | Some(MERGE))
+/// Step `s` of `pr` can be sent back: it is open and at Security's stage, or waiting for the
+/// merge. A sub-task: at Tests' too, its turn come, with something before it to do again.
+pub fn can_send_back(pr: &Project, s: &Step) -> bool {
+    let at = s.team_id.as_deref();
+    if s.status == StepStatus::Done {
+        false
+    } else if pr.group_of(s).is_none() {
+        matches!(at, Some(VETO) | Some(MERGE))
+    } else {
+        matches!(at, Some(VETO) | Some(MERGE) | Some(TESTS))
+            && pr.waiting_on(s).is_empty()
+            && pr.return_target(s).is_some()
+    }
+}
+
+/// The team that sends step `s` of `pr` back: Tests at its sub-tasks, else Security.
+fn checker(pr: &Project, s: &Step) -> &'static str {
+    if pr.group_of(s).is_some() && s.team_id.as_deref() == Some(TESTS) {
+        TESTS
+    } else {
+        VETO
+    }
 }
 
 /// The team of the route of `pr` a vetoed step goes back to: Développement when the route
 /// has it, else the route's first team.
-pub fn back_to(pr: &Project, teams: &[Team]) -> Option<String> {
+fn back_to(pr: &Project, teams: &[Team]) -> Option<String> {
     let route = route(pr, teams);
     route
         .iter()
@@ -360,41 +381,57 @@ pub fn back_to(pr: &Project, teams: &[Team]) -> Option<String> {
         .cloned()
 }
 
-/// Whether the AI of an MCP session may use the Security team's veto (`send_back`). `holder`
-/// is the AI Orchestra started the session for (ORCHESTRA_HOLDER), never what the caller
-/// says of itself (`source`, `clientInfo`): it must be an AI member of the Security team.
-/// Err: why not (said to the AI as it is).
-pub fn may_veto(teams: &[Team], holder: &str) -> Result<(), String> {
+/// Where step `s` of `pr` would be sent back, for the window: a team's name, or for a
+/// sub-task to do again that has no team, its title.
+pub fn goes_back_to(pr: &Project, s: &Step, teams: &[Team]) -> Option<String> {
+    let name = |id: &str| teams.iter().find(|t| t.id == id).map(|t| t.name.clone());
+    if pr.group_of(s).is_none() {
+        let to = back_to(pr, teams)?;
+        return Some(name(&to).unwrap_or(to));
+    }
+    let target = pr.return_target(s)?;
+    let team = target.finished_by.as_deref().or(target.team_id.as_deref());
+    Some(team.and_then(name).unwrap_or_else(|| format!("« {} »", target.title)))
+}
+
+/// Whether the AI of an MCP session may send step `s` of `pr` back (`send_back`). `holder` is
+/// the AI Orchestra started the session for (ORCHESTRA_HOLDER), never what the caller says
+/// of itself (`source`, `clientInfo`): it must be an AI member of the team whose stage it is
+/// (`checker`). Err: why not (said to the AI as it is).
+pub fn may_send_back(pr: &Project, s: &Step, teams: &[Team], holder: &str) -> Result<(), String> {
+    let id = checker(pr, s);
+    let team = if id == TESTS { "Tests" } else { "Security" };
     let holder = holder.trim();
     if holder.is_empty() {
-        return Err(
-            "only an AI of the Security team, started by Orchestra for it, sends a step back: this session wasn't".into(),
-        );
+        return Err(format!(
+            "only an AI of the {team} team, started by Orchestra for it, sends this step back: this session wasn't"
+        ));
     }
-    let security = teams
+    let members = teams
         .iter()
-        .find(|t| t.id == VETO)
-        .ok_or("this space has no Security team: nobody can send a step back")?;
-    if security.members.iter().any(|m| m.person.is_empty() && m.ai == holder) {
+        .find(|t| t.id == id)
+        .map(|t| &t.members)
+        .ok_or_else(|| format!("this space has no {team} team: no AI can send this step back"))?;
+    if members.iter().any(|m| m.person.is_empty() && m.ai == holder) {
         Ok(())
     } else {
         Err(format!(
-            "only the Security team sends a step back, and the AI {holder} isn't one of its members"
+            "only the {team} team sends this step back, and the AI {holder} isn't one of its members"
         ))
     }
 }
 
-/// The Security team's veto: step `id` of `pr` goes back to Développement (`back_to`), to
-/// do, without the AI and model chosen for the previous team, with `reason` said by `by`.
-/// It can't be merged until that team finishes it again (`finish`). Err: why it can't be
-/// sent back (said to an AI as it is). Ok: the team it went to.
-pub fn send_back(
-    pr: &mut Project,
-    id: &str,
-    teams: &[Team],
-    reason: &str,
-    by: &str,
-) -> Result<String, String> {
+/// What `send_back` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Returned {
+    /// The step to do again: the same one, or for a sub-task, one before it in its group.
+    pub step: String,
+    /// The team it went to (empty: a sub-task of no team).
+    pub team: String,
+}
+
+/// The reason on one line, once step `id` of `pr` can be sent back. Err: why it can't.
+pub fn check_send_back(pr: &Project, id: &str, reason: &str) -> Result<String, String> {
     // Its lines joined: the reason is shown on one.
     let joined: Vec<&str> = reason.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let reason = crate::richtext::one_line(&joined.join(" "), crate::project::SENT_BACK_MAX);
@@ -406,27 +443,128 @@ pub fn send_back(
         .iter()
         .find(|s| s.id == id)
         .ok_or_else(|| format!("no step {id}"))?;
-    if !can_send_back(s) {
-        return Err(format!(
+    if can_send_back(pr, s) {
+        Ok(reason)
+    } else if pr.group_of(s).is_some() {
+        Err(format!(
+            "the sub-task « {} » can't be sent back: only the Tests or Security team does it, when its own sub-task's turn has come or before the merge, and if one before it can be done again",
+            s.title
+        ))
+    } else {
+        Err(format!(
             "the step « {} » isn't at the Security team's stage nor waiting for the merge: only the Security team sends a step back, before the merge",
             s.title
-        ));
+        ))
+    }
+}
+
+/// The Security team's veto: step `id` of `pr` goes back to Développement (`back_to`), to
+/// do, without the AI and model chosen for the previous team, with `reason` said by `by`.
+/// It can't be merged until that team finishes it again (`finish`). Err: why it can't be
+/// sent back (said to an AI as it is).
+///
+/// A sub-task, that Tests can refuse too, stays its team's: the Development one of its group
+/// is to do again, and those that follow it after it (`Project::return_subtask`).
+///
+/// By a person, who decides: the AIs' returns are counted again from there
+/// (`send_back_by_ai`).
+pub fn send_back(
+    pr: &mut Project,
+    id: &str,
+    teams: &[Team],
+    reason: &str,
+    by: &str,
+) -> Result<Returned, String> {
+    let done = refuse(pr, id, teams, reason, by)?;
+    pr.note_ai_return(id, None);
+    Ok(done)
+}
+
+/// `send_back` by an AI allowed to (`may_send_back`): for a sub-task, `MAX_AI_RETURNS` times
+/// in a row at most, the person being asked past that (`returns_question`).
+pub fn send_back_by_ai(
+    pr: &mut Project,
+    id: &str,
+    teams: &[Team],
+    reason: &str,
+    by: &str,
+) -> Result<Returned, String> {
+    if asks_person_first(pr, id) {
+        return Err("the AIs sent this work back too many times in a row: the person decides".into());
+    }
+    let done = refuse(pr, id, teams, reason, by)?;
+    pr.note_ai_return(id, Some(crate::model::now_ms()));
+    Ok(done)
+}
+
+/// The AIs sent the group of sub-task `id` back as many times as they may.
+pub fn asks_person_first(pr: &Project, id: &str) -> bool {
+    pr.ai_returns(id).len() >= MAX_AI_RETURNS
+}
+
+fn refuse(
+    pr: &mut Project,
+    id: &str,
+    teams: &[Team],
+    reason: &str,
+    by: &str,
+) -> Result<Returned, String> {
+    let reason = check_send_back(pr, id, reason)?;
+    let s = pr.steps.iter().find(|s| s.id == id).ok_or("no such step")?;
+    let mut back = crate::project::SentBack {
+        reason,
+        by: crate::richtext::one_line(by, 80),
+        at: crate::model::now_ms(),
+        to: String::new(),
+        from: checker(pr, s).into(),
+    };
+    if pr.group_of(s).is_some() {
+        let step = pr.return_subtask(id, back).ok_or("nothing to do again before it")?;
+        let to = pr.steps.iter().find(|s| s.id == step);
+        let team = to.and_then(|s| s.team_id.clone()).unwrap_or_default();
+        return Ok(Returned { step, team });
     }
     let to = back_to(pr, teams).ok_or("this space has no teams")?;
+    back.to = to.clone();
     pr.set_step_status(id, StepStatus::Todo);
     pr.set_step_agent(id, None);
     pr.set_step_model(id, "");
     pr.set_step_team(id, Some(&to));
-    pr.set_step_sent_back(
-        id,
-        Some(crate::project::SentBack {
-            reason,
-            by: crate::richtext::one_line(by, 80),
-            at: crate::model::now_ms(),
-            to: to.clone(),
-        }),
-    );
-    Ok(to)
+    pr.set_step_sent_back(id, Some(back));
+    Ok(Returned {
+        step: id.to_string(),
+        team: to,
+    })
+}
+
+/// The question put to the person when an AI (`by`) wants to send sub-task `id` of project
+/// `title` (page `page`) back once more for `reason`. Its id names the group and its last
+/// return: asked once, until the work is sent back again.
+pub fn returns_question(
+    page: &str,
+    title: &str,
+    pr: &Project,
+    id: &str,
+    reason: &str,
+    by: &str,
+) -> Option<InboxMsg> {
+    let s = pr.steps.iter().find(|s| s.id == id)?;
+    let group = pr.group_of(s)?;
+    let n = group.ai_returns.len();
+    Some(InboxMsg {
+        id: format!("renvois-{}-{}", group.id, group.ai_returns.last()?),
+        at: crate::model::now_ms(),
+        kind: "question".into(),
+        project: page.to_string(),
+        title: crate::trf!("Question sur {title}", "Question about {title}"),
+        text: crate::trf!(
+            "Les IA ont déjà renvoyé « {} » {n} fois de suite, et {by} veut le renvoyer encore depuis « {} ». Motif : {reason}\nFaut-il renvoyer encore, ou accepter le travail tel quel ?",
+            "The AIs already sent « {} » back {n} times in a row, and {by} wants to send it back again from « {} ». Reason: {reason}\nShould it be sent back again, or the work accepted as it is?",
+            group.title,
+            s.title
+        ),
+        ..Default::default()
+    })
 }
 
 /// Step `id` of `pr` is finished by its team: it goes to the next team of the project's
@@ -488,6 +626,22 @@ pub fn sent_back_msg(page: &str, title: &str, s: &Step, teams: &[Team]) -> Optio
         .iter()
         .find(|t| t.id == b.to)
         .map_or(b.to.as_str(), |t| t.name.as_str());
+    let sender = b.sender_name();
+    let text = if team.is_empty() {
+        crate::trf!(
+            "« {} » est à refaire, la fusion attend. Motif : {}",
+            "« {} » is to do again, the merge waits. Reason: {}",
+            s.title,
+            b.reason
+        )
+    } else {
+        crate::trf!(
+            "« {} » revient à l'équipe {team}, la fusion attend. Motif : {}",
+            "« {} » goes back to the {team} team, the merge waits. Reason: {}",
+            s.title,
+            b.reason
+        )
+    };
     let by = if b.by.is_empty() {
         String::new()
     } else {
@@ -499,15 +653,10 @@ pub fn sent_back_msg(page: &str, title: &str, s: &Step, teams: &[Team]) -> Optio
         kind: SENT_BACK_KIND.into(),
         project: page.to_string(),
         title: crate::trf!(
-            "Étape renvoyée par la Sécurité{by} dans « {title} »",
-            "Step sent back by Security{by} in « {title} »"
+            "Étape renvoyée par {sender}{by} dans « {title} »",
+            "Step sent back by {sender}{by} in « {title} »"
         ),
-        text: crate::trf!(
-            "« {} » revient à l'équipe {team}, la fusion attend. Motif : {}",
-            "« {} » goes back to the {team} team, the merge waits. Reason: {}",
-            s.title,
-            b.reason
-        ),
+        text,
         ..Default::default()
     })
 }
@@ -577,7 +726,8 @@ pub const RELAY_KIND: &str = "relais";
 
 /// The sub-tasks of `page` whose turn has come (all they waited for is finished) and those
 /// that wait for their group's merge, with their team: `notify_relays` tells the ones that
-/// weren't there before. One started or not is the same turn.
+/// weren't there before. One started or not is the same turn. One sent back isn't there: its
+/// own message says so.
 pub fn relays_in(page: &Page) -> BTreeSet<(String, Option<String>)> {
     let Some(pr) = &page.project else {
         return BTreeSet::new();
@@ -585,6 +735,7 @@ pub fn relays_in(page: &Page) -> BTreeSet<(String, Option<String>)> {
     pr.steps
         .iter()
         .filter(|s| s.status != StepStatus::Done && pr.group_of(s).is_some())
+        .filter(|s| s.sent_back.is_none())
         .filter(|s| {
             s.awaiting_merge() || (!pr.prerequisites(s).is_empty() && pr.waiting_on(s).is_empty())
         })
@@ -1044,7 +1195,7 @@ mod tests {
         pr.set_step_agent(&id, Some(crate::auto::Agent::Codex));
         assert_eq!(
             send_back(&mut pr, &id, &teams, "Le jeton est écrit\ndans les journaux", "codex"),
-            Ok("dev".into())
+            returned(&id, "dev")
         );
         let s = pr.steps[0].clone();
         assert_eq!((s.team_id.as_deref(), s.status, s.agent), (Some("dev"), StepStatus::Todo, None));
@@ -1056,7 +1207,7 @@ mod tests {
         finish(&mut pr, &id, &teams);
         assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::Merge));
         // Waiting for the merge: Security can still send it back.
-        assert_eq!(send_back(&mut pr, &id, &teams, "Encore", "Ana"), Ok("dev".into()));
+        assert_eq!(send_back(&mut pr, &id, &teams, "Encore", "Ana"), returned(&id, "dev"));
         // Put back at the merge by hand without Développement: the merge stays refused.
         pr.set_step_team(&id, Some(MERGE));
         assert_eq!(finish(&mut pr, &id, &teams), Some(Handoff::SentBack));
@@ -1077,6 +1228,9 @@ mod tests {
             ai: ai.into(),
             ..Default::default()
         };
+        let mut pr = Project::default();
+        team_step(&mut pr, Some("security"));
+        let may_veto = |teams: &[Team], ai: &str| may_send_back(&pr, &pr.steps[0], teams, ai);
         // Nobody in Security yet, or a session Orchestra didn't start: no veto.
         assert!(may_veto(&teams, "codex").is_err());
         assert!(may_veto(&teams, "").is_err());
@@ -1092,13 +1246,179 @@ mod tests {
         assert!(may_veto(&teams, "codex").is_err());
     }
 
+    fn returned(step: &str, team: &str) -> Result<Returned, String> {
+        Ok(Returned {
+            step: step.into(),
+            team: team.into(),
+        })
+    }
+
+    /// The states of the sub-tasks, in the project's order: « d » done, « t » to do.
+    fn states(pr: &Project) -> String {
+        let one = |s: &Step| if s.status == StepStatus::Done { 'd' } else { 't' };
+        pr.steps.iter().map(one).collect()
+    }
+
+    #[test]
+    fn tests_send_the_development_sub_task_back_and_the_next_ones_are_done_again() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        let ids = relay(&mut pr, &["design", "dev", "tests", "security"]);
+        // Not their turn yet: nothing to refuse.
+        assert!(!can_send_back(&pr, &pr.steps[2]));
+        assert!(send_back(&mut pr, &ids[2], &teams, "Cassé", "Ana").is_err());
+        finish(&mut pr, &ids[0], &teams);
+        finish(&mut pr, &ids[1], &teams);
+        pr.claim_step(&ids[2], "pc#codex").unwrap();
+        assert!(send_back(&mut pr, &ids[2], &teams, " \n ", "Ana").is_err(), "a reason");
+        assert_eq!(goes_back_to(&pr, &pr.steps[2], &teams).as_deref(), Some("Développement"));
+        assert_eq!(
+            send_back(&mut pr, &ids[2], &teams, "Le bouton ne répond pas", "codex"),
+            returned(&ids[1], "dev")
+        );
+        assert_eq!(states(&pr), "dttt", "Design doesn't move");
+        let b = pr.steps[1].sent_back.clone().unwrap();
+        assert_eq!((b.reason.as_str(), b.to.as_str()), ("Le bouton ne répond pas", "dev"));
+        assert_eq!(b.sender(), TESTS);
+        assert!(pr.steps[2].sent_back.is_none() && pr.steps[2].held_by.is_empty());
+        // In order again: Développement alone can start, and Tests can't refuse before.
+        assert_eq!(pr.next_step_for("pc#claude", 0).map(|s| &s.id), Some(&ids[1]));
+        assert_eq!(pr.launch_plan("pc", "", 0), [(None, 1)]);
+        assert!(!can_send_back(&pr, &pr.steps[2]));
+        // Done again by a session, the refusal is dealt with; then up to the merge.
+        assert!(pr.start_step(&ids[1], "pc#claude"));
+        assert!(pr.end_step(&ids[1], "pc#claude", &crate::project::StepIssue::Finished));
+        assert!(pr.steps[1].sent_back.is_none());
+        assert_eq!(finish(&mut pr, &ids[2], &teams), Some(Handoff::Done));
+        assert_eq!(finish(&mut pr, &ids[3], &teams), Some(Handoff::Merge));
+    }
+
+    #[test]
+    fn a_group_sent_back_at_the_merge_no_longer_waits_for_it() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        let ids = relay(&mut pr, &["design", "dev", "tests", "security"]);
+        for id in &ids {
+            finish(&mut pr, id, &teams);
+        }
+        assert!(pr.steps[3].awaiting_merge());
+        assert_eq!(send_back(&mut pr, &ids[3], &teams, "Faille", "Ana"), returned(&ids[1], "dev"));
+        assert_eq!(states(&pr), "dttt");
+        assert!(!pr.steps.iter().any(Step::awaiting_merge), "no merge before the fix");
+        assert_eq!(at(&pr, &ids[3]).0.as_deref(), Some("security"), "back to its team");
+        assert_eq!(pr.steps[3].finished_by, None);
+        assert_eq!(pr.steps[1].sent_back.as_ref().unwrap().sender(), VETO);
+    }
+
+    #[test]
+    fn without_development_the_sub_task_before_is_done_again() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        let ids = relay(&mut pr, &["design", "tests", "security"]);
+        finish(&mut pr, &ids[0], &teams);
+        finish(&mut pr, &ids[1], &teams);
+        assert_eq!(send_back(&mut pr, &ids[2], &teams, "Non", "Ana"), returned(&ids[1], "tests"));
+        assert_eq!(states(&pr), "dtt");
+        // The first of a group has nothing before it.
+        let mut pr = Project::default();
+        let ids = relay(&mut pr, &["tests", "security"]);
+        assert!(!can_send_back(&pr, &pr.steps[0]));
+        assert!(send_back(&mut pr, &ids[0], &teams, "Non", "Ana").is_err());
+        // Développement alone, refused at the merge: it is the one to do again.
+        let mut pr = Project::default();
+        let ids = relay(&mut pr, &["design", "dev"]);
+        finish(&mut pr, &ids[0], &teams);
+        assert_eq!(finish(&mut pr, &ids[1], &teams), Some(Handoff::Merge));
+        assert_eq!(send_back(&mut pr, &ids[1], &teams, "Non", "Ana"), returned(&ids[1], "dev"));
+        assert_eq!(states(&pr), "dt");
+        assert_eq!(finish(&mut pr, &ids[1], &teams), Some(Handoff::Merge));
+        assert_eq!(finish(&mut pr, &ids[1], &teams), Some(Handoff::Done), "it can be merged");
+    }
+
+    #[test]
+    fn a_development_that_ran_beside_the_tests_comes_before_them_once_sent_back() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        let ids = relay(&mut pr, &["design", "dev", "tests"]);
+        let g = pr.groups[0].id.clone();
+        assert!(pr.set_step_group(&ids[2], Some(&g), &ids[..1]));
+        finish(&mut pr, &ids[0], &teams);
+        finish(&mut pr, &ids[1], &teams);
+        assert_eq!(send_back(&mut pr, &ids[2], &teams, "Non", "Ana"), returned(&ids[1], "dev"));
+        assert_eq!(pr.steps[2].after, ids[..2]);
+        assert_eq!(pr.launch_plan("pc", "", 0), [(None, 1)], "Tests waits for the fix");
+    }
+
+    #[test]
+    fn the_ais_send_a_group_back_three_times_in_a_row_then_the_person_is_asked() {
+        let teams = defaults();
+        let mut pr = Project::default();
+        let ids = relay(&mut pr, &["dev", "tests"]);
+        for i in 0..MAX_AI_RETURNS {
+            finish(&mut pr, &ids[0], &teams);
+            assert!(!asks_person_first(&pr, &ids[1]), "{i}");
+            send_back_by_ai(&mut pr, &ids[1], &teams, "Non", "codex").unwrap();
+        }
+        finish(&mut pr, &ids[0], &teams);
+        assert!(asks_person_first(&pr, &ids[1]));
+        assert!(send_back_by_ai(&mut pr, &ids[1], &teams, "Non", "codex").is_err());
+        assert_eq!(states(&pr), "dt", "nothing changed");
+        let q = returns_question("p", "Site", &pr, &ids[1], "Non", "codex").unwrap();
+        assert!(q.kind == "question" && q.text.contains("3 fois") && q.text.contains("Non"));
+        // Kept in the file and shared; a person who sends it back starts the count again.
+        let json = serde_json::to_string(&pr).unwrap();
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert!(asks_person_first(&back, &ids[1]));
+        send_back(&mut pr, &ids[1], &teams, "Encore", "Ana").unwrap();
+        assert!(pr.ai_returns(&ids[1]).is_empty());
+    }
+
+    #[test]
+    fn an_ai_of_the_tests_refuses_at_its_own_sub_task_only() {
+        let mut teams = defaults();
+        for (team, ai) in [("tests", "codex"), ("security", "claude-code")] {
+            teams.iter_mut().find(|t| t.id == team).unwrap().add_ai(ai);
+        }
+        let mut pr = Project::default();
+        relay(&mut pr, &["dev", "tests", "security"]);
+        let may = |i: usize, ai: &str| may_send_back(&pr, &pr.steps[i], &teams, ai).is_ok();
+        assert!(may(1, "codex") && !may(1, "claude-code") && !may(1, ""));
+        assert!(may(2, "claude-code") && !may(2, "codex"));
+        // An ordinary step at the Tests' stage: still Security's alone.
+        let mut other = Project::default();
+        team_step(&mut other, Some("tests"));
+        assert!(may_send_back(&other, &other.steps[0], &teams, "codex").is_err());
+        assert!(!can_send_back(&other, &other.steps[0]));
+    }
+
+    #[test]
+    fn a_sub_task_sent_back_is_told_as_such_and_not_as_a_relay() {
+        let mut ws = space();
+        let page = ws.create_project("Site", "");
+        let teams = ws.teams.clone();
+        let pr = ws.page_mut(&page).unwrap().project.as_mut().unwrap();
+        let ids = relay(pr, &["design", "dev", "tests"]);
+        finish(pr, &ids[0], &teams);
+        finish(pr, &ids[1], &teams);
+        let before = ws.page(&page).unwrap();
+        let (vetoes, relays) = (vetoes_in(before), relays_in(before));
+        let pr = ws.page_mut(&page).unwrap().project.as_mut().unwrap();
+        send_back(pr, &ids[2], &teams, "Bouton mort", "codex").unwrap();
+        let none = HashSet::new();
+        assert_eq!(ws.notify_sent_back(&page, &vetoes, &none), 1);
+        assert_eq!(ws.notify_relays(&page, &relays, &none), 0);
+        let m = ws.inbox.last().unwrap();
+        assert!(m.title.contains("par les Tests (codex)"), "{}", m.title);
+        assert!(m.text.contains("Développement") && m.text.contains("Bouton mort"), "{}", m.text);
+    }
+
     #[test]
     fn a_route_without_development_sends_back_to_its_first_team() {
         let teams = defaults();
         let mut pr = Project::default();
         pr.team_route = vec!["design".into(), "security".into()];
         let id = team_step(&mut pr, Some("security"));
-        assert_eq!(send_back(&mut pr, &id, &teams, "Revoir", "Ana"), Ok("design".into()));
+        assert_eq!(send_back(&mut pr, &id, &teams, "Revoir", "Ana"), returned(&id, "design"));
         // Done already, or of another team: no veto.
         let other = team_step(&mut pr, Some("design"));
         assert!(send_back(&mut pr, &other, &teams, "x", "y").is_err());

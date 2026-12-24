@@ -232,14 +232,18 @@ impl<'a> Launch<'a> {
     }
 
     /// The mission kept in the record, to start again (on one step, only what completes its
-    /// mission), and the one the AI is given.
-    fn missions(&self) -> (String, String) {
+    /// mission), and the one the AI is given: with why, for a step of `pr` sent back.
+    fn missions(&self, pr: &Project) -> (String, String) {
         let kept = match self.step {
             None if self.mission.trim().is_empty() => default_mission().to_string(),
             _ => self.mission.trim().to_string(),
         };
         let given = match self.step {
-            Some(id) => auto::step_mission(id, &kept),
+            Some(id) => {
+                let step = pr.steps.iter().find(|s| s.id == id);
+                let back = step.and_then(|s| s.sent_back.as_ref());
+                auto::step_mission(id, back, &kept)
+            }
             None => kept.clone(),
         };
         (kept, given)
@@ -716,7 +720,7 @@ impl NotesApp {
             .as_ref()
             .and_then(|t| crate::team_ai::skills_left_out(t, &crate::team_ai::ready_skills()));
         let id = crate::model::new_id();
-        let (kept, mission) = start.l.missions();
+        let (kept, mission) = start.l.missions(pr);
         let first_prompt = start.prompt(&self.ws, &mission);
         let rec = start.record(&id, kept);
         let live = start.live(id, term, first_prompt, &self.ws.settings);
