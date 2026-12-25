@@ -658,7 +658,7 @@ fn update_scan_lines(
             ),
         ));
         for f in added.iter().take(max) {
-            let mut line = format!("• {} — {}", f.rule.label(), f.place());
+            let mut line = format!("• {} — {}", f.label(), f.place());
             if !f.excerpt.is_empty() {
                 line.push_str(" · ");
                 line.push_str(&cut_chars(&f.excerpt, 90));
@@ -895,7 +895,7 @@ fn scan_lines(r: &crate::skills::scan::Report, max: usize) -> Vec<(bool, String)
         .iter()
         .take(max)
         .map(|f| {
-            let mut line = format!("• {} — {}", f.rule.label(), f.place());
+            let mut line = format!("• {} — {}", f.label(), f.place());
             if !f.excerpt.is_empty() {
                 line.push_str(" · ");
                 line.push_str(&cut_chars(&f.excerpt, 90));

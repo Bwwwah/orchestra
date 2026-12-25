@@ -101,7 +101,7 @@ fn done_label(names: &[String]) -> String {
 fn to_know(record: &Fetched) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for f in record.scan.iter().flat_map(|r| &r.findings) {
-        let label = f.rule.label().to_string();
+        let label = f.label().to_string();
         if !found.contains(&label) {
             found.push(label);
         }
