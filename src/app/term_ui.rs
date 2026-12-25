@@ -79,6 +79,22 @@ pub fn request_with_env(
     );
 }
 
+/// Open `agent` in `cwd`, on the account chosen for its project (`Agent::by_hand`).
+pub fn request_ai(ctx: &egui::Context, agent: Agent, cwd: &str, model: &str, prompt: &str) {
+    let open = agent.by_hand(model, prompt);
+    send(
+        ctx,
+        TermRequest {
+            title: agent.label().into(),
+            cwd: cwd.into(),
+            cmd: Some(open.cmd),
+            input: open.input,
+            env: open.env,
+            ..Default::default()
+        },
+    );
+}
+
 /// Install an AI or sign in to its usual account, in the person's home folder.
 pub fn request_usual(ctx: &egui::Context, title: &str, cmd: String, input: Option<String>) {
     let home = dirs::home_dir().unwrap_or_default();

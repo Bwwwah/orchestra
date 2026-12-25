@@ -20,6 +20,10 @@ struct Around {
     filling: bool,
     /// The service whose model fills projects in, if one is chosen in the settings.
     fill_via: Option<&'static str>,
+    /// The AIs of this computer that open in a terminal, allowed by the space.
+    ais: Vec<crate::auto::Agent>,
+    /// The models of the providers connected in OpenCode.
+    models: Vec<crate::catalog::ModelInfo>,
 }
 
 /// What a row asks for, beyond what it changes in the page itself.
@@ -28,6 +32,8 @@ enum Ask {
     Review,
     Fill,
     ReadSkills,
+    /// An AI opened in the project's folder, with this model (empty: its own default).
+    OpenAi(crate::auto::Agent, String),
     /// A skill of Orchestra (its folder) switched on or off for this project.
     SwitchSkill(std::path::PathBuf, bool),
     ShowSkills,
@@ -120,8 +126,43 @@ fn ai_rows(m: &mut Menu, pr: &Project, x: &Around, ask: &mut Option<Ask>) {
             *ask = Some(Ask::Fill);
         }
     }
+    if !x.ais.is_empty() && !folder.is_empty() {
+        let open = Item::new(crate::tr!("Ouvrir une IA dans le terminal", "Open an AI in the terminal"));
+        m.sub(open.icon(Icon::Code), |m| open_rows(m, x, ask));
+    }
     let skills = Item::new(crate::tr!("Skills du projet", "Project skills")).icon(Icon::Library);
     m.sub(skills, |m| skill_rows(m, x.skills.as_ref(), ask));
+}
+
+/// The AIs that open in the project's folder; OpenCode's models are those of the providers the
+/// person connected in it.
+fn open_rows(m: &mut Menu, x: &Around, ask: &mut Option<Ask>) {
+    use crate::auto::Agent;
+    use crate::catalog::{by_provider, provider_label};
+    for a in &x.ais {
+        if *a != Agent::OpenCode || x.models.is_empty() {
+            if m.item(Item::new(a.label())) {
+                *ask = Some(Ask::OpenAi(*a, String::new()));
+            }
+            continue;
+        }
+        m.sub(Item::new(a.label()), |m| {
+            let usual = crate::tr!("Modèle réglé dans OpenCode", "Model set in OpenCode");
+            if m.item(Item::new(usual)) {
+                *ask = Some(Ask::OpenAi(*a, String::new()));
+            }
+            m.separator();
+            for (provider, list) in by_provider(&x.models) {
+                m.sub(Item::new(provider_label(provider)), |m| {
+                    for model in list {
+                        if m.item(Item::new(&model.label)) {
+                            *ask = Some(Ask::OpenAi(*a, model.id.clone()));
+                        }
+                    }
+                });
+            }
+        });
+    }
 }
 
 /// Each skill of Orchestra, ticked when it is switched on for this project only.
@@ -253,6 +294,15 @@ fn standing(m: &mut Menu, pr: &Project, x: &Around) {
 }
 
 impl NotesApp {
+    /// The AIs installed here that open in a terminal and that the space allows.
+    fn terminal_ais(&self) -> Vec<crate::auto::Agent> {
+        let states = self.ais.states.lock_or_recover();
+        let here = crate::app::first_run::wizard::team_ais(states.as_deref().unwrap_or_default());
+        let space = crate::space::current();
+        let all = crate::auto::Agent::ALL.into_iter();
+        all.filter(|a| here.contains(&a.ai()) && space.may_run(a.ai().key())).collect()
+    }
+
     /// The « … » menu of the project `id` under its button `more`, and « Relecture du code »
     /// it opens. Tied to the project rather than to the button: a card that moves while its
     /// menu is open keeps it.
@@ -260,6 +310,7 @@ impl NotesApp {
         let ctx = more.ctx.clone();
         let popup = egui::Popup::menu(more).id(egui::Id::unique(("project-menu", id)));
         let ask = menu::show_in(popup, |m| {
+            let ais = self.terminal_ais();
             let x = Around {
                 skills: self.project_skills_seen(id),
                 move_to: self.move_choices(id),
@@ -267,6 +318,13 @@ impl NotesApp {
                 peers: self.peers_in_project(id),
                 filling: self.ai.filling(id),
                 fill_via: self.ai.fill_via,
+                models: if ais.contains(&crate::auto::Agent::OpenCode) {
+                    let ctx = ctx.clone();
+                    crate::catalog::opencode_connected(move || ctx.request_repaint())
+                } else {
+                    Vec::new()
+                },
+                ais,
             };
             rows(m, self.ws.page_mut(id)?, &x)
         })
@@ -282,6 +340,11 @@ impl NotesApp {
                 let prefer = self.agents.by_project.get(id).and_then(|l| l.first()).map(|s| s.tool);
                 let folder = folder.unwrap_or_default();
                 crate::app::ai_fill::request(&ctx, crate::app::ai_fill::AiReq::Fill { page_id: own(), folder, prefer });
+            }
+            Some(Ask::OpenAi(agent, model)) => {
+                if let Some(pr) = self.ws.page(id).and_then(|p| p.project.as_ref()) {
+                    crate::app::term_ui::request_ai(&ctx, agent, pr.folder.trim(), &model, "");
+                }
             }
             Some(Ask::ReadSkills) => {
                 if self.project_skills_seen(id).is_none() {

@@ -410,6 +410,10 @@ impl Menu<'_> {
         }
     }
 
+    pub fn ctx(&self) -> &egui::Context {
+        self.ui.ctx()
+    }
+
     /// Closes the menu, after a box whose effect shows elsewhere.
     pub fn close(&mut self) {
         self.ui.close();

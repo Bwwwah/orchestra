@@ -190,8 +190,8 @@ const AGY_LIMIT: Duration = Duration::from_secs(20);
 const AGY_KEPT: Duration = Duration::from_secs(60 * 60);
 const AGY_RETRY: Duration = Duration::from_secs(60);
 
-/// The list of `agy models`, as last read.
-struct AgyList {
+/// The list an AI's own command prints (`agy models`, `opencode models`), as last read.
+struct AskedList {
     models: Vec<ModelInfo>,
     /// When it was last asked for, and whether that run gave a list.
     asked: Option<Instant>,
@@ -199,9 +199,9 @@ struct AgyList {
     busy: bool,
 }
 
-impl AgyList {
-    const fn new() -> AgyList {
-        AgyList {
+impl AskedList {
+    const fn new() -> AskedList {
+        AskedList {
             models: Vec::new(),
             asked: None,
             good: false,
@@ -231,7 +231,7 @@ impl AgyList {
     }
 }
 
-static AGY: Mutex<AgyList> = Mutex::new(AgyList::new());
+static AGY: Mutex<AskedList> = Mutex::new(AskedList::new());
 
 /// Antigravity's models as last read, empty before the first answer. Never waits: the command
 /// runs on a thread, and its answer is there for a later call. Tests never ask this computer.
@@ -247,6 +247,83 @@ fn agy_current() -> Vec<ModelInfo> {
         });
     }
     list.models.clone()
+}
+
+static OPENCODE: Mutex<AskedList> = Mutex::new(AskedList::new());
+
+/// The models of the providers connected in OpenCode (`provider/model`), as last read, empty
+/// before the first answer, which calls `wake`. Only offered to the person: they aren't in
+/// `available`, from which Orchestra chooses by itself.
+pub fn opencode_connected(wake: impl FnOnce() + Send + 'static) -> Vec<ModelInfo> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let mut list = OPENCODE.lock_or_recover();
+    if list.ask(Instant::now()) {
+        std::thread::spawn(|| {
+            let path = crate::sync::shell_path();
+            let models = crate::sync::which("opencode", &path).map(|bin| {
+                let mut cmd = crate::proc::command(bin);
+                // Its own server for the time of the answer: none is left running.
+                cmd.args(["models", "--standalone"]).env("PATH", &path);
+                if let Some(home) = dirs::home_dir() {
+                    cmd.current_dir(home);
+                }
+                opencode_models(&crate::proc::output_within(cmd, AGY_LIMIT).unwrap_or_default())
+            });
+            OPENCODE.lock_or_recover().got(models.unwrap_or_default());
+            wake();
+        });
+    }
+    list.models.clone()
+}
+
+/// What `opencode models` prints (2.6.7): one `provider/model` a line; the model's own name
+/// may hold a « / » (`openrouter/qwen/qwen4-coder`).
+fn opencode_models(text: &str) -> Vec<ModelInfo> {
+    let mut out: Vec<ModelInfo> = Vec::new();
+    for id in text.lines().map(str::trim).filter(|l| provider_model(l)) {
+        let (_, label) = id.split_once('/').unwrap_or(("", id));
+        if !out.iter().any(|m| m.id == id) {
+            out.push(ModelInfo::new(id, label));
+        }
+    }
+    out
+}
+
+/// A model named as OpenCode does, `provider/model`.
+pub fn provider_model(id: &str) -> bool {
+    let fits = |c: char| c.is_ascii_alphanumeric() || "._:-/@".contains(c);
+    id.len() <= 160
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id.split_once('/').is_some_and(|(p, m)| !p.is_empty() && !m.is_empty())
+        && id.chars().all(fits)
+}
+
+/// The subscription or service behind a provider of OpenCode, as the person knows it.
+pub fn provider_label(id: &str) -> &str {
+    match id {
+        "opencode" => "OpenCode Zen",
+        "openai" => "ChatGPT / OpenAI",
+        "github-copilot" => "GitHub Copilot",
+        "gitlab" => "GitLab Duo",
+        "ollama" => "Ollama",
+        "anthropic" => "Anthropic (API)",
+        id => id,
+    }
+}
+
+/// `models` by provider, in the order they come.
+pub fn by_provider(models: &[ModelInfo]) -> Vec<(&str, Vec<&ModelInfo>)> {
+    let mut out: Vec<(&str, Vec<&ModelInfo>)> = Vec::new();
+    for m in models {
+        let provider = m.id.split('/').next().unwrap_or_default();
+        match out.iter_mut().find(|(p, _)| *p == provider) {
+            Some((_, list)) => list.push(m),
+            None => out.push((provider, vec![m])),
+        }
+    }
+    out
 }
 
 /// Runs the `agy models` found on `path`; empty without it, or when it gives no list in time.
@@ -1276,7 +1353,7 @@ mod tests {
     /// A list is asked for once at a time, kept an hour, and outlives a failed run.
     #[test]
     fn the_list_of_agy_is_asked_again_when_old_and_kept_when_it_fails() {
-        let mut l = AgyList::new();
+        let mut l = AskedList::new();
         let t = Instant::now();
         assert!(l.ask(t));
         assert!(!l.ask(t + AGY_KEPT), "one run at a time");
@@ -1854,6 +1931,28 @@ mod tests {
             "",
         ] {
             assert!(!asks_craft_file(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn opencodes_models_are_read_by_provider() {
+        let found = opencode_models(
+            "opencode/big-pickle\nopenai/gpt-6\nopenrouter/qwen/qwen4-coder\nopenai/gpt-6-mini\n\nError: no server\n-x/y\nopenai/gpt-6\n",
+        );
+        let seen: Vec<(&str, Vec<&str>)> = by_provider(&found)
+            .into_iter()
+            .map(|(p, l)| (p, l.iter().map(|m| m.label.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("opencode", vec!["big-pickle"]),
+                ("openai", vec!["gpt-6", "gpt-6-mini"]),
+                ("openrouter", vec!["qwen/qwen4-coder"]),
+            ]
+        );
+        for bad in ["", "gpt-6", "/x", "x/", "--model/x", "a/b c", "a/b\"}"] {
+            assert!(!provider_model(bad), "{bad}");
         }
     }
 }

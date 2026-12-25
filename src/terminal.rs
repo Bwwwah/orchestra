@@ -504,6 +504,13 @@ pub fn restore_cmd(cmd: Option<&str>) -> Option<String> {
         "claude" => "claude --continue".to_string(),
         "codex" if c.starts_with("codex resume") => c.to_string(),
         "codex" => "codex resume --last".to_string(),
+        // Their last conversation, with its model, rather than its first message sent again.
+        "opencode" if !c.contains("--session") => "opencode --continue".to_string(),
+        "qwen" if !c.contains("--resume") => "qwen --continue".to_string(),
+        "kimi" if !c.contains("--session") => "kimi --continue".to_string(),
+        "kiro-cli" if !c.contains("--resume") && !c.contains("login") => {
+            "kiro-cli chat --resume".to_string()
+        }
         _ => c.to_string(),
     })
 }
@@ -512,7 +519,7 @@ pub fn restore_cmd(cmd: Option<&str>) -> Option<String> {
 /// reinstall unasked (and `claude auth login` isn't a conversation to continue).
 fn runs_once(cmd: &str) -> bool {
     cmd == crate::claude_account::LOGIN_COMMAND
-        || cmd == "codex login"
+        || ["codex login", "kimi login", "kiro-cli login", "opencode auth login"].contains(&cmd)
         || [
             "gh auth login",
             "curl ",
@@ -1149,5 +1156,22 @@ mod wheel_tests {
         assert!(wait_for(&t, "200"));
         t.wheel(5, 0, 0);
         assert_eq!(t.with_screen(|s| s.scrollback()), 5);
+    }
+
+    /// Reopened with the app: the conversation goes on, its first message isn't sent again.
+    #[test]
+    fn the_other_ais_go_on_with_their_last_conversation() {
+        let again = |c: &str| restore_cmd(Some(c));
+        assert_eq!(
+            again("opencode --standalone --prompt 'Fais x'").as_deref(),
+            Some("opencode --continue")
+        );
+        assert_eq!(again("opencode --session ses_1").as_deref(), Some("opencode --session ses_1"));
+        assert_eq!(again("qwen -i 'Fais x'").as_deref(), Some("qwen --continue"));
+        assert_eq!(again("kimi").as_deref(), Some("kimi --continue"));
+        assert_eq!(again("kiro-cli chat 'Fais x'").as_deref(), Some("kiro-cli chat --resume"));
+        for login in ["kimi login", "kiro-cli login", "opencode auth login"] {
+            assert_eq!(again(login), None, "{login}");
+        }
     }
 }

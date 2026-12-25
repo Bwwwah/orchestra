@@ -39,6 +39,20 @@ fn agent_for(team: &Team, prefer: Agent, here: &[Agent]) -> Option<Agent> {
         .copied()
 }
 
+/// The AI step `s` is given to (its own, else its team's) when none of them can work alone:
+/// the person then opens it themselves, with the model its team gives it.
+pub fn by_hand(s: &Step, teams: &[Team]) -> Option<(Agent, String)> {
+    let team = team_of(s, teams);
+    let agent = match (s.agent, team) {
+        (Some(a), _) => a,
+        (None, Some(t)) if !ais(t).any(|(a, _)| a.ready()) => ais(t).next()?.0,
+        _ => return None,
+    };
+    let model = team.and_then(|t| ais(t).find(|(a, _)| *a == agent));
+    let model = model.map(|(_, m)| m.model.clone()).unwrap_or_default();
+    (!agent.ready()).then_some((agent, model))
+}
+
 /// `pr` as sessions see it: each open step without an AI of its own is entrusted to its
 /// team's (`agent_for`). Only to read from, never kept: the choice stays the team's.
 pub fn entrusted<'p>(
@@ -330,5 +344,22 @@ mod tests {
         assert!(skills_left_out(&t, &ready).unwrap().contains("danger"));
         t.skills.pop();
         assert_eq!(skills_left_out(&t, &ready), None);
+    }
+
+    #[test]
+    fn a_step_of_an_ai_that_cant_work_alone_is_opened_by_hand() {
+        let mut dev = team("dev", &[("opencode", "")]);
+        assert!(dev.set_model("opencode", "openai/gpt-6"));
+        let (mut pr, _) = step(Some("dev"));
+        let open = |pr: &Project, t: &Team| by_hand(&pr.steps[0], std::slice::from_ref(t));
+        assert_eq!(open(&pr, &dev), Some((Agent::OpenCode, "openai/gpt-6".into())));
+        // An AI of the team works alone: its session takes the step.
+        dev.add_ai(Agent::ClaudeCode.ai().key());
+        assert_eq!(open(&pr, &dev), None);
+        // The AI chosen for the step wins.
+        pr.steps[0].agent = Some(Agent::Kimi);
+        assert_eq!(open(&pr, &dev), Some((Agent::Kimi, String::new())));
+        pr.steps[0].agent = Some(Agent::ClaudeCode);
+        assert_eq!(open(&pr, &dev), None);
     }
 }

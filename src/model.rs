@@ -1246,6 +1246,9 @@ pub struct TeamMember {
     /// An AI: the account it works on (empty: the AI's default one).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account: String,
+    /// OpenCode: the model it works with, `provider/model` (empty: the one set in OpenCode).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
 }
 
 

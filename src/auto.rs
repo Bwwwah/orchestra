@@ -66,6 +66,14 @@ pub enum Agent {
     Kiro,
 }
 
+/// `Agent::by_hand`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ByHand {
+    pub cmd: String,
+    pub env: Vec<(String, String)>,
+    pub input: Option<String>,
+}
+
 #[allow(dead_code)]
 impl Agent {
     pub const ALL: [Agent; 9] = [
@@ -140,6 +148,30 @@ impl Agent {
             FirstPrompt::Option(option) => Some(format!("{} {option} {q}", self.bin())),
             FirstPrompt::Unknown => None,
         }
+    }
+
+    /// How the person opens it in a terminal: its command, the variables handed to it and, when
+    /// its command can't take `prompt` (empty: none), the text to type once it has started.
+    /// `model`: for OpenCode, whose interactive command has no option for it.
+    pub fn by_hand(self, model: &str, prompt: &str) -> ByHand {
+        let mut open = ByHand {
+            cmd: self.bin().to_string(),
+            ..Default::default()
+        };
+        if !prompt.is_empty() {
+            match self.with_first_prompt(prompt) {
+                Some(cmd) => open.cmd = cmd,
+                None => open.input = Some(prompt.to_string()),
+            }
+        }
+        if self == Agent::OpenCode && crate::catalog::provider_model(model) {
+            let config = serde_json::json!({ "model": model }).to_string();
+            open.env.push(("OPENCODE_CONFIG_CONTENT".into(), config));
+            // A server of its own: the one its sessions share keeps the settings it was
+            // started with, and would hand this model to the others.
+            open.cmd = open.cmd.replacen("opencode", "opencode --standalone", 1);
+        }
+        open
     }
 
     /// Autonomous work is wired for it: its command (with permissions), its session files
@@ -3359,6 +3391,14 @@ mod tests {
                 .starts_with("copilot -i ")
         );
         assert_eq!(Agent::Antigravity.with_first_prompt(p), None);
+        // Opened by the person, OpenCode takes its model from its environment.
+        let open = Agent::OpenCode.by_hand("openai/gpt-6", "Fais x");
+        assert!(open.cmd.starts_with("opencode --standalone --prompt "), "{}", open.cmd);
+        let model = r#"{"model":"openai/gpt-6"}"#;
+        assert_eq!(open.env, [("OPENCODE_CONFIG_CONTENT".to_string(), model.to_string())]);
+        let open = Agent::OpenCode.by_hand("n'importe quoi", "");
+        assert_eq!((open.cmd.as_str(), open.env.len()), ("opencode", 0));
+        assert_eq!(Agent::Kimi.by_hand("", "Fais x").input.as_deref(), Some("Fais x"));
     }
 
     #[test]

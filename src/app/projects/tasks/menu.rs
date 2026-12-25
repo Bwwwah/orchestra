@@ -84,6 +84,22 @@ pub(super) fn rows(
     asked
 }
 
+/// The first message of an AI the person opens on task `s`.
+fn task_prompt(project: &str, s: &Step) -> String {
+    let mut text = crate::trf!("Fais cette tâche : {}", "Do this task: {}", s.title.trim());
+    if !s.description.trim().is_empty() {
+        text.push_str("\n\n");
+        text.push_str(s.description.trim());
+    }
+    text.push_str("\n\n");
+    text.push_str(&crate::trf!(
+        "Une fois la tâche finie et vérifiée, marque-la terminée avec l'outil update_step d'Orchestra (projet {project}, étape {}).",
+        "Once the task is finished and checked, set it done with Orchestra's update_step tool (project {project}, step {}).",
+        s.id
+    ));
+    text
+}
+
 /// « Lancer une session » on this task alone, greyed out with why when it can't. Nothing when
 /// a session is on it already, when its AI is someone else's to choose, or when only its merge
 /// is left.
@@ -100,6 +116,22 @@ fn launch_row(m: &mut Menu, c: &Ctx, s: &Step, folder: &str, actions: &mut Vec<A
     }
     let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
     let waits = c.waits(s);
+    if let Some((agent, model)) = crate::team_ai::by_hand(s, c.teams) {
+        let why = waits.as_deref().or_else(|| folder.is_empty().then(|| LaunchBlock::NoFolder.why()));
+        let label = crate::trf!("Ouvrir {} sur cette tâche", "Open {} on this task", agent.label());
+        let row = Item::new(&label)
+            .icon(Icon::Sparkle)
+            .help(why.unwrap_or(crate::tr!(
+                "Cette IA ne travaille pas seule : elle s'ouvre dans le terminal, dans le dossier du projet, avec la tâche comme premier message.",
+                "This AI doesn't work alone: it opens in the terminal, in the project's folder, with the task as its first message."
+            )))
+            .enabled(why.is_none());
+        if m.item(row) {
+            let task = task_prompt(c.page_id, s);
+            crate::app::term_ui::request_ai(m.ctx(), agent, folder, &model, &task);
+        }
+        return;
+    }
     let why = waits
         .as_deref()
         .or_else(|| step_launch_block(c.can_launch, !folder.is_empty(), held));
@@ -467,6 +499,22 @@ mod tests {
         click(&mut h, "Plus");
         click(&mut h, "Lancer une session");
         assert!(matches!(&h.state().actions[..], [Action::LaunchStep(p, _)] if p == "p"));
+    }
+
+    /// A team whose only AI can't work alone: opened by the person, on the task.
+    #[test]
+    fn a_task_of_opencode_opens_in_the_terminal() {
+        let mut h = opened(|s| {
+            let mut team = crate::teams::defaults().remove(1);
+            team.members.clear();
+            team.add_ai("opencode");
+            let b = s.pr.steps.iter_mut().find(|s| s.title == "B").unwrap();
+            b.team_id = Some(team.id.clone());
+            s.teams = vec![team];
+        });
+        assert!(!seen(&h, "Lancer une session"));
+        click(&mut h, "Ouvrir OpenCode sur cette tâche");
+        assert!(h.state().actions.is_empty());
     }
 
     #[test]

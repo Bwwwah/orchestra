@@ -22,6 +22,11 @@ pub(in crate::app) enum TeamAct {
         ai: String,
         account: String,
     },
+    /// The AI (`Ai::key`) works with this model (empty: its own default).
+    Model {
+        ai: String,
+        model: String,
+    },
     /// The skill is added to the team's, or taken out of them.
     Skill(String),
 }
@@ -34,6 +39,7 @@ pub(in crate::app) fn apply(team: &mut Team, act: &TeamAct) -> bool {
         TeamAct::AddAi(key) => team.add_ai(key),
         TeamAct::Remove(i) => team.remove_member(*i),
         TeamAct::Account { ai, account } => team.set_account(ai, account),
+        TeamAct::Model { ai, model } => team.set_model(ai, model),
         TeamAct::Skill(name) => team.toggle_skill(name),
     }
 }
@@ -49,6 +55,8 @@ pub(in crate::app) struct Offer {
     pub looking: bool,
     /// For an AI (`Ai::key`), its accounts besides its default one: id and name.
     pub accounts: Vec<(String, Vec<(String, String)>)>,
+    /// The models of the providers connected in OpenCode.
+    pub models: Vec<crate::catalog::ModelInfo>,
     /// The skills installed on this computer, by name.
     pub skills: Vec<String>,
 }
@@ -251,6 +259,10 @@ fn member_row(
                 .find(|(k, _)| *k == m.ai)
                 .map(|(_, l)| l.as_slice())
                 .unwrap_or_default();
+            if ai == Some(Ai::OpenCode) {
+                model_choice(ui, m, &offer.models, act);
+                return;
+            }
             if accounts.is_empty() {
                 caption(ui, usual);
                 return;
@@ -279,6 +291,46 @@ fn member_row(
             );
         });
     });
+}
+
+/// The model OpenCode works with in the team, among those of the providers connected in it.
+fn model_choice(
+    ui: &mut egui::Ui,
+    m: &crate::model::TeamMember,
+    models: &[crate::catalog::ModelInfo],
+    act: &mut Option<TeamAct>,
+) {
+    use crate::catalog::{by_provider, provider_label};
+    let usual = crate::tr!("Modèle réglé dans OpenCode", "Model set in OpenCode");
+    if models.is_empty() && m.model.is_empty() {
+        caption(ui, usual);
+        return;
+    }
+    let shown = if m.model.is_empty() { usual } else { &m.model };
+    let mut pick = |ui: &mut egui::Ui, id: &str, label: &str| {
+        if ui.selectable_label(m.model == id, label).clicked() && m.model != id {
+            *act = Some(TeamAct::Model {
+                ai: m.ai.clone(),
+                model: id.into(),
+            });
+        }
+    };
+    let r = egui::ComboBox::from_id_salt("model")
+        .selected_text(shown)
+        .height(320.0)
+        .show_ui(ui, |ui| {
+            pick(ui, "", usual);
+            for (provider, list) in by_provider(models) {
+                subtitle(ui, provider_label(provider));
+                for x in list {
+                    pick(ui, &x.id, &x.label);
+                }
+            }
+        });
+    named(
+        &r.response,
+        &crate::trf!("Modèle d'OpenCode : {shown}", "OpenCode's model: {shown}"),
+    );
 }
 
 /// « Ajouter un membre »: the people, then the AIs, not in the team yet.
@@ -462,7 +514,14 @@ impl NotesApp {
             .collect();
         skills.sort_by_key(|s| s.to_lowercase());
         skills.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        let models = if ais.contains(&Ai::OpenCode) {
+            let ctx = ctx.clone();
+            crate::catalog::opencode_connected(move || ctx.request_repaint())
+        } else {
+            Vec::new()
+        };
         Offer {
+            models,
             people,
             ais,
             looking: states.is_none(),
@@ -523,6 +582,7 @@ mod tests {
                 vec![("pro-2".into(), "Travail".into())],
             )],
             skills: vec!["code-review".into(), "tdd".into()],
+            ..Default::default()
         }
     }
 
@@ -574,6 +634,30 @@ mod tests {
         assert_eq!(t.color, "#22D3EE");
         assert_eq!(t.members.len(), 3);
         assert_eq!(t.members[0].account, "pro-2");
+    }
+
+    #[test]
+    fn opencodes_model_is_chosen_among_those_connected() {
+        let mut t = crate::teams::defaults().remove(1);
+        t.add_ai(Ai::OpenCode.key());
+        // Nothing read yet: nothing to choose.
+        let h = harness(t.clone(), offer());
+        h.get_by_label("Modèle réglé dans OpenCode");
+        let mut o = offer();
+        o.models = vec![crate::catalog::ModelInfo {
+            id: "github-copilot/gpt-6".into(),
+            label: "gpt-6".into(),
+            needs_higher_plan: false,
+            tier: crate::catalog::Tier::High,
+            cost_cents: 0,
+        }];
+        let mut h = harness(t.clone(), o);
+        click(&mut h, "Modèle d'OpenCode : Modèle réglé dans OpenCode");
+        h.get_by_label("GitHub Copilot");
+        click(&mut h, "gpt-6");
+        let act = h.state().act.clone().unwrap();
+        assert!(apply(&mut t, &act) && !apply(&mut t, &act));
+        assert_eq!(t.members.last().unwrap().model, "github-copilot/gpt-6");
     }
 
     #[test]

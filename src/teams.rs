@@ -245,6 +245,17 @@ impl Team {
         }
     }
 
+    /// The model the AI `key` works with in the team (empty: its own default).
+    pub fn set_model(&mut self, key: &str, model: &str) -> bool {
+        match self.members.iter_mut().find(|m| !key.is_empty() && m.ai == key) {
+            Some(m) if m.model != model => {
+                m.model = model.into();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The skill `name` added to the team's, or taken out of them (whatever its case).
     pub fn toggle_skill(&mut self, name: &str) -> bool {
         let name = name.trim();
