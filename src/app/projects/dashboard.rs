@@ -70,8 +70,8 @@ pub(super) fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, 
         );
         open = quiet_link(ui, crate::tr!("Voir le pack", "See the pack"), t)
             .on_hover_text(crate::tr!(
-                "Dans l'écran Skills : vous voyez chaque skill, ses fichiers et sa vérification de sécurité avant de l'ajouter.",
-                "On the Skills screen: you see each skill, its files and its security check before adding it."
+                "Dans l'écran Skills : ce que fait chaque skill, à ajouter un par un. Chacun est contrôlé, et ce que le contrôle relève t'est expliqué avant de l'activer.",
+                "On the Skills screen: what each skill does, to add one by one. Each is checked, and what the check finds is explained before it is switched on."
             ))
             .clicked();
     });
@@ -197,8 +197,11 @@ impl NotesApp {
                     self.new_project = None;
                 }
                 // The form stays open behind the settings, its template still chosen.
-                if open_packs {
-                    self.show_skill_packs();
+                let template = self.new_project.as_ref().and_then(|f| f.template);
+                if let Some(pack) = template.and_then(crate::skills::packs::Pack::for_template)
+                    && open_packs
+                {
+                    self.show_skill_pack(pack);
                 }
     }
 }

@@ -1,6 +1,6 @@
-//! « Skills » (`View::Skills`): one project at a time, the skills active in
-//! it as cards, those switched off on demand, then the lessons and the catalog. What a skill
-//! asks or says (its details, a danger to confirm, a new version, its removal) shows in a window.
+//! « Skills » (`View::Skills`): the search (`search`), then one project at a time, the skills
+//! active in it as cards, those switched off on demand, then the lessons. What a skill asks or
+//! says (its details, a danger to confirm, a new version, its removal) shows in a window.
 
 use super::*;
 use crate::app::nav_column::NavTeam;
@@ -16,7 +16,7 @@ const MAX_W: f32 = 1160.0;
 const GAP: f32 = 12.0;
 /// A card's least width: two side by side when there is room for both.
 const CARD_MIN_W: f32 = 380.0;
-/// Under this width, « Ajouter un skill » goes under the title.
+/// Under this width, « Ajouter depuis un dossier » goes under the title.
 const HEAD_ONE_ROW_W: f32 = 560.0;
 const PROJECT_H: f32 = 40.0;
 
@@ -78,13 +78,18 @@ struct Page {
     best: Option<best::Card>,
     /// « Refaire ce tri chaque mois »: the day of the next sort (days since 1970); None: off.
     next_sort: Option<i64>,
+    /// What the search found, shown in place of the skills once something is typed.
+    search: search::Shown,
+    /// The skill just added from there, to be undone.
+    gained: Option<String>,
 }
 
 /// What the person asked for.
 #[derive(Clone, Debug, PartialEq)]
 enum Asked {
     Project(String),
-    Add,
+    /// « Ajouter depuis un dossier ».
+    Folder,
     Lessons,
     /// The skill's window.
     Detail(PathBuf),
@@ -101,6 +106,17 @@ enum Asked {
     Best(best::Asked),
     /// « Refaire ce tri chaque mois », ticked or not.
     Monthly(bool),
+    /// In the search.
+    Search(search::Asked),
+}
+
+/// What the screen leaves its caller to draw, where it goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// The skills of the folder chosen, to check before they are added.
+    Folder,
+    /// The new versions there are.
+    Versions,
 }
 
 /// The first sentence of `text`, on one line.
@@ -301,19 +317,19 @@ fn faint(text: impl Into<String>) -> RichText {
         .color(palette::TEXT_FAINT)
 }
 
-/// The title, what a skill is, and « Ajouter un skill » on the right.
+/// The title, what a skill is, and « Ajouter depuis un dossier » on the right.
 fn head(ui: &mut egui::Ui) -> bool {
     let title = RichText::new("Skills")
         .font(typo::title(typo::SCREEN_TITLE))
         .color(palette::TEXT);
-    let add = crate::tr!("Ajouter un skill", "Add a skill");
+    let add = crate::tr!("Ajouter depuis un dossier", "Add from a folder");
     let one_row = ui.available_width() >= HEAD_ONE_ROW_W;
     let mut asked = false;
     ui.horizontal(|ui| {
         ui.label(title);
         if one_row {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                asked = kit::button(ui, add, true).clicked();
+                asked = kit::button(ui, add, false).clicked();
             });
         }
     });
@@ -329,7 +345,7 @@ fn head(ui: &mut egui::Ui) -> bool {
         .wrap(),
     );
     if !one_row {
-        asked = kit::button(ui, add, true).clicked();
+        asked = kit::button(ui, add, false).clicked();
     }
     asked
 }
@@ -600,13 +616,56 @@ fn section(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-/// The whole screen, centred, `versions` drawn above the skills (the new versions there are).
+/// What the search for `query` gives: the skills the person has, then those of GitHub.
+fn found(ui: &mut egui::Ui, page: &Page, query: &str) -> Option<Asked> {
+    let mut asked = None;
+    let project = page.chosen.is_some();
+    let of = |cards: &[Card]| -> Vec<Card> {
+        let cards = cards.iter();
+        let kept = cards.filter(|c| search::matches(query, &[&c.name, &c.says]));
+        kept.cloned().collect()
+    };
+    let (on, off) = (of(&page.on), of(&page.off));
+    let provided = page.provided.iter();
+    let provided: Vec<String> = provided
+        .filter(|n| search::matches(query, &[n]))
+        .cloned()
+        .collect();
+    // A pack lists its own skills, those already there said so on their row.
+    let mine = page.search.pack.is_none() && !page.search.address;
+    if mine && !(on.is_empty() && off.is_empty() && provided.is_empty()) {
+        section(ui, crate::tr!("Tu l'as déjà", "You already have it"));
+        asked = card_grid(ui, &on, true, project).or(asked);
+        asked = card_grid(ui, &off, false, project).or(asked);
+        if !provided.is_empty() {
+            let names = joined(&provided, 6);
+            let said = crate::trf!(
+                "Fournis avec tes IA et toujours actifs : {names}.",
+                "Shipped with your AIs and always active: {names}."
+            );
+            ui.add(egui::Label::new(faint(said)).wrap());
+        }
+        ui.add_space(8.0);
+    }
+    match page.search.pack {
+        Some(pack) => section(ui, &crate::trf!("Pack « {pack} »", "Pack « {pack} »")),
+        None => section(ui, crate::tr!("Sur GitHub", "On GitHub")),
+    }
+    let title = |id: &String| page.projects.iter().find(|p| p.id == *id);
+    let title = page.chosen.as_ref().and_then(title);
+    let title = title.map(|p| p.title.as_str());
+    let more = search::results(ui, &page.search, query, title);
+    more.map(Asked::Search).or(asked)
+}
+
+/// The whole screen, centred; `part` draws what isn't its own. `query`: the text searched.
 /// `show_off`: the skills switched off are shown too.
 fn screen(
     ui: &mut egui::Ui,
     page: &Page,
+    query: &mut String,
     show_off: &mut bool,
-    versions: impl FnOnce(&mut egui::Ui),
+    mut part: impl FnMut(&mut egui::Ui, Part),
 ) -> Option<Asked> {
     let avail = ui.available_width();
     let margin = if avail < 600.0 { 16.0 } else { PAD };
@@ -619,7 +678,11 @@ fn screen(
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 8.0;
             if head(ui) {
-                asked = Some(Asked::Add);
+                asked = Some(Asked::Folder);
+            }
+            ui.add_space(8.0);
+            if search::field(ui, query) {
+                asked = Some(Asked::Search(search::Asked::Again));
             }
             ui.add_space(8.0);
             if page.projects.is_empty() {
@@ -640,6 +703,25 @@ fn screen(
                 });
             }
             ui.add_space(8.0);
+            if let Some((name, asking)) = &page.search.explain {
+                if let Some(answer) = explain::panel(ui, name, asking, &tone(true)) {
+                    asked = Some(Asked::Search(search::Asked::Answer(answer)));
+                }
+                ui.add_space(8.0);
+            }
+            part(ui, Part::Folder);
+            if search::on(query) {
+                if let Some(said) = &page.gained {
+                    if kit::done_message(ui, said) {
+                        asked = Some(Asked::Best(best::Asked::Undo));
+                    }
+                    ui.add_space(8.0);
+                }
+                asked = found(ui, page, query.trim()).or(asked.take());
+                // Clear of the AI's bubble.
+                ui.add_space(72.0);
+                return;
+            }
             if page.clean.is_some() || page.best.is_some() {
                 asked = tidy_cards(ui, page).or(asked.take());
                 ui.add_space(4.0);
@@ -648,7 +730,7 @@ fn screen(
                 }
                 ui.add_space(8.0);
             }
-            versions(ui);
+            part(ui, Part::Versions);
             let project = page.chosen.is_some();
             section(ui, crate::tr!("Skills actifs", "Active skills"));
             if page.on.is_empty() {
@@ -690,10 +772,6 @@ fn screen(
                 if kit::button(ui, &lessons, false).clicked() {
                     asked = Some(Asked::Lessons);
                 }
-                let catalog = crate::tr!("Parcourir le catalogue", "Browse the catalog");
-                if kit::button(ui, catalog, false).clicked() {
-                    asked = Some(Asked::Add);
-                }
                 if !page.off.is_empty() {
                     let off = if *show_off {
                         crate::tr!("Masquer les skills éteints", "Hide the skills switched off")
@@ -719,15 +797,11 @@ fn screen(
 
 impl NotesApp {
     /// Shows the screen Skills in place of the settings' tab (`settings_upkeep`), with what was
-    /// asked there: the sets of a project template, or a danger to confirm.
+    /// asked there: a danger to confirm.
     pub(in crate::app) fn skills_screen_asked(&mut self) {
         self.view = View::Skills;
         let s = &mut self.skill_add;
         s.lessons_open = false;
-        if s.reveal_packs {
-            s.adding = true;
-            s.tab = AddTab::Catalog;
-        }
         if s.reveal_confirm
             && let Some(dir) = s.confirm.as_ref().map(|c| c.dir.clone())
         {
@@ -797,6 +871,7 @@ impl NotesApp {
             })
             .collect();
         let lessons = self.lessons_to_keep(ctx);
+        let gained = s.gained.as_ref().and_then(|g| g.said_for(id));
         Page {
             projects,
             chosen,
@@ -807,6 +882,8 @@ impl NotesApp {
             clean,
             best,
             next_sort: monthly::next_shown(&self.ws.settings.skill_sort_since),
+            search: s.search.shown(&s.added, s.busy || s.bringing.is_some()),
+            gained,
         }
     }
 
@@ -822,6 +899,7 @@ impl NotesApp {
         }
         let dark = ui.visuals().dark_mode;
         let (t, l) = (tone(dark), crate::app::settings::look(dark));
+        let mut query = self.skill_add.search.text.clone();
         let shown = self.skills_project();
         self.read_for_clean(&ctx, shown.as_deref());
         self.take_ranked();
@@ -831,7 +909,11 @@ impl NotesApp {
             .auto_shrink([false, false])
             .id_salt("skills")
             .show(ui, |ui| {
-                screen(ui, &page, &mut show_off, |ui| {
+                screen(ui, &page, &mut query, &mut show_off, |ui, part| {
+                    if part == Part::Folder {
+                        self.skill_add_status(ui, &tone(true), &l, &AddFrom::Folder);
+                        return;
+                    }
                     // One new version is on its card; several are fetched together.
                     let s = &self.skill_add;
                     let new = s.added.iter().filter(|a| has_new_version(s, &a.dir));
@@ -842,10 +924,10 @@ impl NotesApp {
             })
             .inner;
         self.skill_add.show_off = show_off;
+        self.skill_add.search.text = query;
         if let Some(asked) = asked {
             self.skills_asked(&ctx, asked, page.chosen);
         }
-        self.skill_add_window(&ctx, &t, &l);
         self.skill_detail_window(&ctx, &t, &l);
         self.lessons_window(&ctx, &t, &l);
         self.skill_added_said();
@@ -859,10 +941,7 @@ impl NotesApp {
                 // Said of the skills of the project shown until now.
                 self.skill_add.rank_error = None;
             }
-            Asked::Add => {
-                self.skill_add.adding = true;
-                self.skill_add.tab = AddTab::Catalog;
-            }
+            Asked::Folder => self.choose_skill_folder(ctx),
             Asked::Lessons => self.skill_add.lessons_open = true,
             Asked::Detail(dir) => self.skill_detail(dir),
             Asked::Here(dir, on) => {
@@ -913,6 +992,7 @@ impl NotesApp {
                 }
             }
             Asked::Monthly(on) => self.sort_monthly(on),
+            Asked::Search(asked) => self.search_asked(ctx, asked, project),
         }
     }
 
@@ -925,16 +1005,11 @@ impl NotesApp {
         }
     }
 
-    /// Once the window « Ajouter un skill » is closed: what the addition gave, and the skills
-    /// switched off shown, where the new one is. A fetch that ends after the window was closed
-    /// opens it again, on the skills to check.
+    /// What adding the skills of a folder gave, and the skills switched off shown, where the
+    /// new ones are.
     fn skill_added_said(&mut self) {
         let s = &mut self.skill_add;
-        if s.adding || s.busy || !s.windowed() {
-            return;
-        }
-        if s.pending.is_some() {
-            s.adding = true;
+        if s.busy || s.pending.is_some() || s.from != AddFrom::Folder {
             return;
         }
         match s.note.take() {
@@ -1225,6 +1300,7 @@ mod tests {
             clean: None,
             best: None,
             next_sort: None,
+            ..Default::default()
         }
     }
 
@@ -1271,21 +1347,22 @@ mod tests {
         assert!(b.top() > a.bottom() && a.left() == b.left());
     }
 
-    type State = (bool, Page, bool, Option<Asked>);
+    /// Its last part: the text searched.
+    type State = (bool, Page, bool, Option<Asked>, String);
 
     fn harness(page: Page, w: f32) -> Harness<'static, State> {
         let mut h = Harness::builder().with_size([w, 900.0]).build_ui_state(
-            |ui, (ready, page, show_off, asked): &mut State| {
+            |ui, (ready, page, show_off, asked, query): &mut State| {
                 if !*ready {
                     crate::app::setup_fonts(ui.ctx());
                     *ready = true;
                     return;
                 }
-                if let Some(a) = screen(ui, page, show_off, |_| {}) {
+                if let Some(a) = screen(ui, page, query, show_off, |_, _| {}) {
                     *asked = Some(a);
                 }
             },
-            (false, page, false, None),
+            (false, page, false, None, String::new()),
         );
         h.run();
         h
@@ -1298,9 +1375,9 @@ mod tests {
         h.get_by_label("Appli, 1 skill actif").click();
         h.run();
         assert_eq!(h.state().3, Some(Asked::Project("q".into())));
-        h.get_by_label("Ajouter un skill").click();
+        h.get_by_label("Ajouter depuis un dossier").click();
         h.run();
-        assert_eq!(h.state().3, Some(Asked::Add));
+        assert_eq!(h.state().3, Some(Asked::Folder));
         h.get_by_label("Voir les leçons").click();
         h.run();
         assert_eq!(h.state().3, Some(Asked::Lessons));
@@ -1368,6 +1445,142 @@ mod tests {
         };
         let h = harness(empty, 500.0);
         h.get_by_label("Aucun skill n'est actif.");
-        h.get_by_label("Parcourir le catalogue");
+        assert!(h.query_by_label("Parcourir le catalogue").is_none());
+    }
+
+    fn found_row(name: &str, state: search::RowState) -> search::Row {
+        search::Row {
+            key: ("acme/skills".into(), name.into()),
+            name: name.into(),
+            says: Some(format!("Ce que fait {name}")),
+            installs: 245_085,
+            state,
+        }
+    }
+
+    /// Something typed: the skills the person has, then those of GitHub, in place of the rest.
+    #[test]
+    fn a_search_shows_mine_then_those_of_github() {
+        use search::RowState;
+        let with = Page {
+            search: search::Shown {
+                state: search::State::Found,
+                rows: vec![
+                    found_row("pdf-tools", RowState::Add),
+                    found_row("pdf-forms", RowState::Have),
+                ],
+                more: 3,
+                free: true,
+                ..Default::default()
+            },
+            ..page()
+        };
+        let mut h = harness(with, 1100.0);
+        assert!(h.query_by_label("Sur GitHub").is_none());
+        h.state_mut().4 = "PDF".into();
+        h.run();
+        let top = |h: &Harness<'static, State>, l: &str| h.get_by_label(l).rect().top();
+        // « pdf » is switched off, and found all the same; « review » isn't.
+        assert!(h.query_by_label("review").is_none());
+        assert!(h.query_by_label("Voir les leçons").is_none());
+        assert!(top(&h, "Tu l'as déjà") < top(&h, "pdf"));
+        assert!(top(&h, "pdf") < top(&h, "Sur GitHub"));
+        assert!(top(&h, "Sur GitHub") < top(&h, "pdf-tools"));
+        assert_eq!(h.get_all_by_label("acme/skills").count(), 2);
+        assert_eq!(h.get_all_by_label("245 k installations").count(), 2);
+        h.get_by_label("Ce que fait pdf-tools");
+        h.get_by_label("Déjà ajouté");
+        assert!(h.query_by_label("Ajouter « pdf-forms »").is_none());
+        h.get_by_label("Ajouter « pdf-tools »").click();
+        h.run();
+        let key = ("acme/skills".into(), "pdf-tools".into());
+        assert_eq!(h.state().3, Some(Asked::Search(search::Asked::Add(key))));
+        h.get_by_label("Voir les 3 autres").click();
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Search(search::Asked::All)));
+        h.get_by_label("Effacer la recherche").click();
+        h.run();
+        assert_eq!(h.state().4, "");
+        h.get_by_label("review");
+    }
+
+    /// The catalog doesn't answer: it is said, and the person's own skills are still found.
+    #[test]
+    fn offline_the_search_still_finds_mine() {
+        let with = Page {
+            search: search::Shown {
+                state: search::State::Failed("hors ligne".into()),
+                ..Default::default()
+            },
+            ..page()
+        };
+        let mut h = harness(with, 700.0);
+        h.state_mut().4 = "review code".into();
+        h.run();
+        h.get_by_label("review");
+        h.get_by_label_contains("La recherche sur GitHub ne répond pas");
+        h.get_by_label("hors ligne");
+        h.get_by_label("Réessayer").click();
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Search(search::Asked::Again)));
+    }
+
+    /// What the check found in the skill just added is explained above the results, and
+    /// nothing else can be added meanwhile.
+    #[test]
+    fn a_skill_with_something_found_is_explained() {
+        use crate::skills::scan::{Finding, Level, Report, Rule};
+        let report = Report {
+            rules: crate::skills::scan::RULES,
+            at: 0,
+            fingerprint: String::new(),
+            findings: vec![Finding {
+                rule: Rule::Network,
+                level: Level::Review,
+                file: "a.sh".into(),
+                line: 1,
+                excerpt: "wget x".into(),
+            }],
+            more: 0,
+        };
+        let dir = std::path::Path::new("/s/louche");
+        let asking = explain::Asking::new(dir, Some("p".into()), &report).unwrap();
+        let with = Page {
+            search: search::Shown {
+                state: search::State::Found,
+                rows: vec![found_row("autre", search::RowState::Add)],
+                explain: Some(("louche".into(), asking)),
+                ..Default::default()
+            },
+            ..page()
+        };
+        let mut h = harness(with, 1100.0);
+        h.state_mut().4 = "lou".into();
+        h.run();
+        h.get_by_label("À vérifier avant d'activer « louche »");
+        h.get_by_label("Ajouter « autre »").click();
+        h.run();
+        assert_eq!(h.state().3, None);
+        h.get_by_label("Annuler").click();
+        h.run();
+        let no = search::Asked::Answer(explain::Answer::No);
+        assert_eq!(h.state().3, Some(Asked::Search(no)));
+    }
+
+    /// Added from the search: it is said, and can be undone there.
+    #[test]
+    fn a_skill_added_can_be_undone() {
+        let with = Page {
+            gained: Some("« pdf » est ajouté et actif dans ce projet.".into()),
+            ..page()
+        };
+        let mut h = harness(with, 1100.0);
+        h.state_mut().4 = "pdf".into();
+        // The search never ends here: its spinner asks for frames without end.
+        h.run_steps(3);
+        h.get_by_label("« pdf » est ajouté et actif dans ce projet.");
+        h.get_by_label("Annuler").click();
+        h.run_steps(3);
+        assert_eq!(h.state().3, Some(Asked::Best(best::Asked::Undo)));
     }
 }

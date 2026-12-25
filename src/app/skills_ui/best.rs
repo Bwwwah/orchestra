@@ -32,6 +32,26 @@ pub(super) struct Gained {
     skills: Vec<(PathBuf, bool)>,
 }
 
+impl Gained {
+    /// One skill, `name`, added from the search (`search`).
+    pub(super) fn one(project: String, name: String, dir: PathBuf, fresh: bool) -> Gained {
+        Gained {
+            project,
+            said: done_label(&[name]),
+            skills: vec![(dir, fresh)],
+        }
+    }
+
+    pub(super) fn said(&self) -> String {
+        self.said.clone()
+    }
+
+    /// What to say on the screen showing the project `id`.
+    pub(super) fn said_for(&self, id: &str) -> Option<String> {
+        (self.project == id).then(|| self.said())
+    }
+}
+
 /// A skill proposed.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Line {
@@ -551,7 +571,7 @@ impl NotesApp {
     }
 
     /// Lists the skills again at once, after some came or went.
-    fn relist_skills(&mut self) {
+    pub(super) fn relist_skills(&mut self) {
         let projects = self.project_folders();
         self.read_added_skills(projects);
         self.skills_seen = None;
