@@ -66,33 +66,38 @@ impl Agent {
         }
     }
 
-    /// The folders this AI reads the skills of all projects from, `home` being the person's.
-    pub(crate) fn user_roots(self, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
-        let config = |var: &str, usual: &str| {
-            env(var)
-                .filter(|v| !v.trim().is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(usual))
-        };
+    fn spec(self) -> &'static crate::agents::AgentSpec {
+        use crate::auto::Agent as Cli;
         match self {
-            Agent::ClaudeCode => vec![config("CLAUDE_CONFIG_DIR", ".claude").join("skills")],
-            Agent::Codex => vec![
-                config("CODEX_HOME", ".codex").join("skills"),
-                home.join(".agents/skills"),
-            ],
-            Agent::Copilot => vec![home.join(".copilot/skills")],
-            Agent::Gemini => vec![home.join(".gemini/skills"), home.join(".agents/skills")],
+            Agent::ClaudeCode => Cli::ClaudeCode,
+            Agent::Codex => Cli::Codex,
+            Agent::Copilot => Cli::Copilot,
+            Agent::Gemini => Cli::Antigravity,
         }
+        .spec()
+    }
+
+    /// The folders this AI reads the skills of all projects from, `home` being the person's.
+    fn user_roots(self, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+        let spec = self.spec();
+        let moved = spec
+            .home_var
+            .and_then(env)
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from);
+        spec.user_skills
+            .iter()
+            .map(|folder| match (&moved, Path::new(folder).strip_prefix(spec.home)) {
+                // Inside its configuration folder, which its variable moves.
+                (Some(dir), Ok(inside)) => dir.join(inside),
+                _ => home.join(folder),
+            })
+            .collect()
     }
 
     /// The folders, inside a project's folder, this AI reads that project's skills from.
-    pub(crate) fn project_roots(self) -> &'static [&'static str] {
-        match self {
-            Agent::ClaudeCode => &[".claude/skills"],
-            Agent::Codex => &[".agents/skills"],
-            Agent::Copilot => &[".github/skills"],
-            Agent::Gemini => &[".gemini/skills", ".agents/skills"],
-        }
+    fn project_roots(self) -> &'static [&'static str] {
+        self.spec().project_skills
     }
 }
 

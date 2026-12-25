@@ -205,14 +205,7 @@ struct ProjectCard {
 
 /// The AI behind a session read on disk.
 fn tool_ai(tool: crate::sessions::Tool) -> crate::setup::Ai {
-    use crate::sessions::Tool;
-    use crate::setup::Ai;
-    match tool {
-        Tool::ClaudeCode => Ai::ClaudeCode,
-        Tool::Codex => Ai::Codex,
-        Tool::Vibe => Ai::Vibe,
-        Tool::Copilot => Ai::Copilot,
-    }
+    crate::sync::agent_of(tool).ai()
 }
 
 /// A short pill: `text` in `color` on a faint fill of it.

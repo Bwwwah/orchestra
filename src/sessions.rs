@@ -40,20 +40,10 @@ impl Tool {
     }
 
     pub fn name(self) -> &'static str {
-        match self {
-            Tool::ClaudeCode => "claude-code",
-            Tool::Codex => "codex",
-            Tool::Vibe => "vibe",
-            Tool::Copilot => "copilot",
-        }
+        crate::sync::agent_of(self).spec().key
     }
     pub fn label(self) -> &'static str {
-        match self {
-            Tool::ClaudeCode => "Claude Code",
-            Tool::Codex => "Codex",
-            Tool::Vibe => "Mistral Vibe",
-            Tool::Copilot => "GitHub Copilot CLI",
-        }
+        crate::sync::agent_of(self).spec().label
     }
 }
 

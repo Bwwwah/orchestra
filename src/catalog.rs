@@ -140,27 +140,14 @@ impl ModelInfo {
     }
 }
 
-/// The names written in Orchestra, when the AI keeps no list on this computer. Claude Code's
+/// The names written in Orchestra (`AgentSpec::models`), when the AI keeps no list on this computer. Claude Code's
 /// aliases follow the latest model of each family. None for Vibe: without a list of its own,
 /// a name written here would only replace the person's default model.
 pub fn builtin(agent: Agent) -> Vec<ModelInfo> {
-    let list: &[(&str, &str)] = match agent {
-        Agent::ClaudeCode => &[
-            ("fable", "Claude Fable"),
-            ("opus", "Claude Opus"),
-            ("sonnet", "Claude Sonnet"),
-            ("haiku", "Claude Haiku"),
-        ],
-        Agent::Codex => &[("gpt-5-codex", "GPT-5 Codex"), ("gpt-5", "GPT-5")],
-        Agent::Antigravity => &[
-            ("gemini-2.5-pro", "Gemini 2.5 Pro"),
-            ("gemini-2.5-flash", "Gemini 2.5 Flash"),
-        ],
-        // GitHub Copilot CLI: « auto » by default (Copilot picks per request); no list of its
-        // models on the computer to check a name against.
-        Agent::Vibe | Agent::Copilot => &[],
-    };
-    list.iter()
+    agent
+        .spec()
+        .models
+        .iter()
         .map(|(id, label)| ModelInfo::new(id, label))
         .collect()
 }
@@ -313,9 +300,7 @@ fn unix_now() -> u64 {
 }
 
 pub(crate) fn codex_home() -> PathBuf {
-    std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".codex"))
+    crate::setup::current_home(Agent::Codex)
 }
 
 /// Codex's `models_cache.json`: `{"models": [{"slug", "display_name", "visibility"…}]}`; the

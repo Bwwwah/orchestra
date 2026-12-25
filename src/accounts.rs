@@ -51,12 +51,7 @@ pub const USUAL: &str = "usual";
 
 /// The variable naming the AI's configuration folder; None: it can't have several accounts.
 pub fn home_var(agent: Agent) -> Option<&'static str> {
-    match agent {
-        Agent::ClaudeCode => Some("CLAUDE_CONFIG_DIR"),
-        Agent::Codex => Some("CODEX_HOME"),
-        Agent::Vibe => Some("VIBE_HOME"),
-        Agent::Antigravity | Agent::Copilot => None,
-    }
+    agent.spec().home_var
 }
 
 /// The folder of the AI's usual account, the one it uses without Orchestra: the person's own
@@ -71,15 +66,7 @@ pub fn usual_home(agent: Agent) -> PathBuf {
 
 fn usual_home_from(agent: Agent, set: Option<PathBuf>, added: &[Account]) -> PathBuf {
     set.filter(|d| !added.iter().any(|a| a.home == *d))
-        .unwrap_or_else(|| {
-            dirs::home_dir().unwrap_or_default().join(match agent {
-                Agent::ClaudeCode => ".claude",
-                Agent::Codex => ".codex",
-                Agent::Vibe => ".vibe",
-                Agent::Antigravity => ".gemini",
-                Agent::Copilot => ".copilot",
-            })
-        })
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(agent.spec().home))
 }
 
 /// The added account this process was started on (by one of its sessions: the MCP server, the

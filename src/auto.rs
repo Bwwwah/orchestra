@@ -67,33 +67,26 @@ impl Agent {
         Agent::Copilot,
     ];
 
+    /// Its sheet (`src/agents/`).
+    pub fn spec(self) -> &'static crate::agents::AgentSpec {
+        crate::agents::AgentSpec::of(self)
+    }
+
     pub fn label(self) -> &'static str {
-        self.ai().label()
+        self.spec().label
     }
 
     /// The name under which this AI's session reserves steps (ORCHESTRA_HOLDER, see
     /// `store::holder_id`). Antigravity's MCP isn't wired by Orchestra: it reserves as the
     /// computer itself.
     pub fn holder(self) -> &'static str {
-        match self {
-            Agent::ClaudeCode => "claude-code",
-            Agent::Codex => "codex",
-            Agent::Vibe => "vibe",
-            Agent::Copilot => "copilot",
-            Agent::Antigravity => "",
-        }
+        self.spec().holder
     }
 
     /// The bare name of the AI's maker or model, for the sidebar usage tiles: "Claude",
     /// "Codex", "Antigravity", "Mistral".
     pub fn short_name(self) -> &'static str {
-        match self {
-            Agent::ClaudeCode => "Claude",
-            Agent::Codex => "Codex",
-            Agent::Antigravity => "Antigravity",
-            Agent::Vibe => "Mistral",
-            Agent::Copilot => "Copilot",
-        }
+        self.spec().short_name
     }
 
     /// The same AI in the setup list (installation, sign-in, MCP).
@@ -115,13 +108,7 @@ impl Agent {
 
     /// Its program, as typed in a terminal.
     pub fn bin(self) -> &'static str {
-        match self {
-            Agent::ClaudeCode => "claude",
-            Agent::Codex => "codex",
-            Agent::Antigravity => "agy",
-            Agent::Vibe => "vibe",
-            Agent::Copilot => "copilot",
-        }
+        self.spec().bin
     }
 
     /// The command that opens it interactively with `prompt` as its first message, sent once it
@@ -129,11 +116,12 @@ impl Agent {
     /// positional prompt, `-i` for GitHub Copilot CLI. None when its way is not known
     /// (Antigravity CLI).
     pub fn with_first_prompt(self, prompt: &str) -> Option<String> {
+        use crate::agents::FirstPrompt;
         let q = crate::sessions::launch_quote(prompt);
-        match self {
-            Agent::ClaudeCode | Agent::Codex | Agent::Vibe => Some(format!("{} {q}", self.bin())),
-            Agent::Copilot => Some(format!("copilot -i {q}")),
-            Agent::Antigravity => None,
+        match self.spec().first_prompt {
+            FirstPrompt::Argument => Some(format!("{} {q}", self.bin())),
+            FirstPrompt::Option(option) => Some(format!("{} {option} {q}", self.bin())),
+            FirstPrompt::Unknown => None,
         }
     }
 
@@ -166,7 +154,7 @@ impl Agent {
     /// (« Permission denied because no interactive user response was available »), the loop of
     /// `COPILOT_TURNS` runs its turns.
     pub fn headless(self) -> bool {
-        matches!(self, Agent::Vibe | Agent::Copilot)
+        self.spec().turn_by_turn
     }
 
     /// Hand the next prompt to a headless agent's loop (`VIBE_TURNS`): the previous turn's
@@ -351,30 +339,21 @@ impl Agent {
     }
 
     /// `session_dir` for the account whose configuration folder is `home`.
-    pub(crate) fn session_dir_in(self, cwd: &Path, home: &Path) -> PathBuf {
-        match self {
-            Agent::ClaudeCode => {
+    fn session_dir_in(self, cwd: &Path, home: &Path) -> PathBuf {
+        use crate::agents::Place;
+        match self.spec().conversations.place {
+            Place::Home(folder) => home.join(folder),
+            Place::HomeByProject(folder) => {
                 let enc: String = cwd
                     .display()
                     .to_string()
                     .chars()
                     .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
                     .collect();
-                home.join("projects").join(enc)
+                home.join(folder).join(enc)
             }
-            // Codex: `sessions/YYYY/MM/DD/rollout-….jsonl`, for every folder (the folder is in
-            // the first record, `session_meta`).
-            Agent::Codex => home.join("sessions"),
-            // Antigravity CLI: its logs name `~/.gemini/antigravity/conversations/`; the
-            // format of what it writes there is not verified yet (never signed in on this
-            // machine), which is one reason it is not `ready`.
-            Agent::Antigravity => home.join("antigravity").join("conversations"),
-            // Mistral Vibe: `logs/session/session_….json`, in the home of the session
-            // (`config_dir`, given as VIBE_HOME by `command`).
-            Agent::Vibe => self.config_dir(cwd).join("logs").join("session"),
-            // GitHub Copilot CLI: `session-state/<id>/events.jsonl`, in the folder of the session
-            // (COPILOT_HOME, see `session_env`).
-            Agent::Copilot => self.config_dir(cwd).join("session-state"),
+            // The home of the session, given to the AI by `session_env`.
+            Place::Session(folder) => self.config_dir(cwd).join(folder),
         }
     }
 
@@ -526,20 +505,13 @@ impl Agent {
 
     /// Its session files: one JSON record per line, appended (Claude Code, Codex), or one
     /// JSON document rewritten after each message (Vibe).
-    pub(crate) fn appends(self) -> bool {
-        matches!(self, Agent::ClaudeCode | Agent::Codex | Agent::Copilot)
+    fn appends(self) -> bool {
+        self.spec().conversations.appended
     }
 
     /// How deep its session files are under `session_dir`.
-    pub(crate) fn session_depth(self) -> usize {
-        match self {
-            Agent::Codex => 4,
-            // unified/<session>/generations/<n>/projection-state.json (older versions: 1).
-            Agent::Vibe => 5,
-            // session-state/<id>/events.jsonl.
-            Agent::Copilot => 2,
-            _ => 1,
-        }
+    fn session_depth(self) -> usize {
+        self.spec().conversations.depth
     }
 }
 

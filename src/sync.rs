@@ -336,9 +336,17 @@ pub fn which(name: &str, path: &str) -> Option<PathBuf> {
 
 /// Claude Code and Codex, when installed.
 pub fn detect(path: &str) -> Vec<Agent> {
-    [(Tool::ClaudeCode, "claude"), (Tool::Codex, "codex")]
-        .into_iter()
-        .filter_map(|(tool, name)| which(name, path).map(|bin| Agent { tool, bin }))
+    found(&[Tool::ClaudeCode, Tool::Codex], path)
+}
+
+/// Those of `tools` whose program is on `path`.
+fn found(tools: &[Tool], path: &str) -> Vec<Agent> {
+    tools
+        .iter()
+        .filter_map(|&tool| {
+            let bin = which(agent_of(tool).bin(), path)?;
+            Some(Agent { tool, bin })
+        })
         .collect()
 }
 
@@ -355,15 +363,7 @@ const COPILOT_READ_TOOLS: [&str; 3] = ["view", "rg", "glob"];
 /// tools, nor to carry a conversation on.
 pub fn detect_headless(path: &str) -> Vec<Agent> {
     let mut all = detect(path);
-    if let Some(bin) = which("vibe", path) {
-        all.push(Agent { tool: Tool::Vibe, bin });
-    }
-    if let Some(bin) = which("copilot", path) {
-        all.push(Agent {
-            tool: Tool::Copilot,
-            bin,
-        });
-    }
+    all.extend(found(&[Tool::Vibe, Tool::Copilot], path));
     all
 }
 
@@ -1112,9 +1112,10 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
         .model
         .or(model.filter(|_| weight != Weight::Full))
         .and_then(crate::auto::model_arg);
+    let run = agent_of(tool).spec().one_run?;
     Some(match tool {
         Tool::ClaudeCode => {
-            let mut a: Vec<String> = vec!["-p".into(), prompt.into()];
+            let mut a: Vec<String> = vec![run.into(), prompt.into()];
             if let Some(id) = resume {
                 a.push("--resume".into());
                 a.push(id.into());
@@ -1161,7 +1162,7 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
         }
         Tool::Codex => {
             let mut a: Vec<String> = vec![
-                "exec".into(),
+                run.into(),
                 "--sandbox".into(),
                 "read-only".into(),
                 "--skip-git-repo-check".into(),
@@ -1207,7 +1208,7 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
                 return None;
             }
             let mut a: Vec<String> = vec![
-                "-p".into(),
+                run.into(),
                 prompt.into(),
                 "--max-turns".into(),
                 max_turns.to_string(),
@@ -1234,7 +1235,7 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
                 return None;
             }
             let mut a: Vec<String> = vec![
-                "-p".into(),
+                run.into(),
                 prompt.into(),
                 "-s".into(),
                 "--no-auto-update".into(),

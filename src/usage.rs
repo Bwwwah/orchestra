@@ -8,6 +8,7 @@
 //! - Claude Code also caches the figures in `~/.claude.json` (`cachedUsageUtilization`),
 //!   read as a fallback, whatever its exact shape.
 
+use crate::agents::UsageSource;
 use crate::accounts::Account;
 use crate::auto::Agent;
 use serde_json::{Value, json};
@@ -254,22 +255,14 @@ pub fn read(account: Option<&Account>) -> Option<Usage> {
 /// The agents whose use of the subscription Orchestra can read (the ceiling of a session
 /// rests on it).
 pub fn reports_usage(agent: crate::auto::Agent) -> bool {
-    use crate::auto::Agent;
-    matches!(
-        agent,
-        Agent::ClaudeCode | Agent::Codex | Agent::Vibe | Agent::Copilot
-    )
+    unreadable_reason(agent).is_none()
 }
 
 /// Why an agent's quota can't be shown, in a few words (None when Orchestra reads it).
 pub fn unreadable_reason(agent: crate::auto::Agent) -> Option<&'static str> {
-    use crate::auto::Agent;
-    match agent {
-        Agent::ClaudeCode | Agent::Codex | Agent::Vibe | Agent::Copilot => None,
-        Agent::Antigravity => Some(crate::tr!(
-            "Quota compté par Google, jamais écrit sur cet ordinateur.",
-            "Quota counted by Google, never written on this computer."
-        )),
+    match agent.spec().usage {
+        UsageSource::Unreadable(why) => Some(crate::agents::shown(why)),
+        UsageSource::StatusLine | UsageSource::Conversations | UsageSource::Request => None,
     }
 }
 

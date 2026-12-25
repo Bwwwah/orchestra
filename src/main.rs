@@ -9,8 +9,6 @@
 #[macro_use]
 mod i18n;
 mod accounts;
-// Read by its tests only, until the rest of the program uses the sheets (next step).
-#[cfg_attr(not(test), allow(dead_code))]
 mod agents;
 mod app;
 mod assignments;

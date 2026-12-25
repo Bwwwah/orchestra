@@ -14,6 +14,7 @@
 //! The accounts added to an AI (`accounts`) have settings of their own: Orchestra's entry is put
 //! in each, and taken out with the AI's (see « Added accounts » below).
 
+use crate::agents::{AgentSpec, Install as How, McpPlug, Script};
 use crate::LockOrRecover;
 use crate::accounts::Account as Added;
 use crate::claude_account::Account;
@@ -81,6 +82,11 @@ fn cli_on(
     }
 }
 
+/// Where the servers of `tool` are written, and how.
+fn plug_of(tool: Tool) -> &'static McpPlug {
+    &crate::sync::agent_of(tool).spec().mcp
+}
+
 /// Claude Code or Codex: register `exe mcp` under NAME, or fix the path if it moved.
 pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
     // Mistral Vibe is never plugged through its command line (`sync::detect` doesn't give it):
@@ -104,16 +110,10 @@ pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
             .into(),
         );
     }
+    let mcp = plug_of(agent.tool);
     let exe_s = exe.display().to_string();
     for old in OLD_NAMES {
-        let rm: Vec<&str> = match agent.tool {
-            Tool::ClaudeCode => vec!["mcp", "remove", old, "-s", "user"],
-            Tool::Codex => vec!["mcp", "remove", old],
-            Tool::Vibe | Tool::Copilot => {
-                unreachable!("plug_cli returns before for Mistral Vibe and Copilot")
-            }
-        };
-        let _ = cli(&agent.bin, &rm, path);
+        let _ = cli(&agent.bin, &mcp.remove_args(old), path);
     }
     let existing = match agent.tool {
         Tool::ClaudeCode => cli(&agent.bin, &["mcp", "get", NAME], path).ok(),
@@ -136,22 +136,10 @@ pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
         if here {
             return Outcome::AlreadyThere;
         }
-        let rm: Vec<&str> = match agent.tool {
-            Tool::ClaudeCode => vec!["mcp", "remove", NAME, "-s", "user"],
-            Tool::Codex => vec!["mcp", "remove", NAME],
-            Tool::Vibe | Tool::Copilot => {
-                unreachable!("plug_cli returns before for Mistral Vibe and Copilot")
-            }
-        };
-        let _ = cli(&agent.bin, &rm, path);
+        let _ = cli(&agent.bin, &mcp.remove_args(NAME), path);
     }
-    let add: Vec<&str> = match agent.tool {
-        Tool::ClaudeCode => vec!["mcp", "add", "--scope", "user", NAME, "--", &exe_s, "mcp"],
-        Tool::Codex => vec!["mcp", "add", NAME, "--", &exe_s, "mcp"],
-        Tool::Vibe | Tool::Copilot => {
-            unreachable!("plug_cli returns before for Mistral Vibe and Copilot")
-        }
-    };
+    let mut add = mcp.add_args(NAME);
+    add.extend([exe_s.as_str(), "mcp"]);
     match cli(&agent.bin, &add, path) {
         Ok(_) if existing.is_some() => Outcome::Updated,
         Ok(_) => Outcome::Added,
@@ -242,10 +230,7 @@ fn plug_json_entry(file: &Path, entry: Value) -> Outcome {
 /// Mistral Vibe's settings: `$VIBE_HOME/config.toml`, by default `~/.vibe/config.toml`. Its
 /// MCP servers are `[[mcp_servers]]` tables (name, transport, command, args).
 pub(crate) fn vibe_config() -> PathBuf {
-    let home = std::env::var_os("VIBE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".vibe"));
-    home.join("config.toml")
+    current_home(crate::auto::Agent::Vibe).join("config.toml")
 }
 
 /// The file cut into its tables: each piece starts at a `[…]` header (the first one may
@@ -511,6 +496,21 @@ fn codex_present(text: &str) -> Present {
         .collect()
 }
 
+/// The configuration folder `agent` uses when started from here: the one its variable names,
+/// else its default.
+pub(crate) fn current_home(agent: crate::auto::Agent) -> PathBuf {
+    // Its folder can be moved, but isn't another account (`AgentSpec::home_var`).
+    if agent == crate::auto::Agent::Copilot {
+        return copilot_home();
+    }
+    agent
+        .spec()
+        .home_var
+        .and_then(std::env::var_os)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(agent.spec().home))
+}
+
 /// Mistral Vibe's servers: the `[[mcp_servers]]` tables of its `config.toml`.
 fn vibe_present(text: &str) -> Present {
     toml_tables(text)
@@ -537,7 +537,7 @@ pub(crate) fn copilot_mcp_config() -> PathBuf {
     copilot_home().join("mcp-config.json")
 }
 
-pub(crate) fn codex_config() -> PathBuf {
+fn codex_config() -> PathBuf {
     crate::catalog::codex_home().join("config.toml")
 }
 
@@ -562,22 +562,12 @@ fn craft_sync_cli(
     ours: &mut Present,
     path: &str,
 ) -> CraftReport {
-    let rm = |id: &str| -> Result<String, String> {
-        match agent.tool {
-            Tool::ClaudeCode => cli(&agent.bin, &["mcp", "remove", id, "-s", "user"], path),
-            Tool::Codex => cli(&agent.bin, &["mcp", "remove", id], path),
-            Tool::Vibe | Tool::Copilot => {
-                unreachable!("Ai::agent never gives Mistral Vibe nor Copilot")
-            }
-        }
-    };
+    let mcp = plug_of(agent.tool);
+    let rm = |id: &str| cli(&agent.bin, &mcp.remove_args(id), path);
     let add = |c: &crate::catalog::CraftLaunch| -> Result<String, String> {
         let cmd = c.command.to_string_lossy().into_owned();
-        let mut args: Vec<&str> = vec!["mcp", "add"];
-        if agent.tool == Tool::ClaudeCode {
-            args.extend(["--scope", "user"]);
-        }
-        args.extend([c.name, "--", cmd.as_str()]);
+        let mut args = mcp.add_args(c.name);
+        args.push(&cmd);
         args.extend(c.args.iter().map(String::as_str));
         cli(&agent.bin, &args, path)
     };
@@ -958,11 +948,8 @@ fn account_cli(a: &Added, bin: Option<&Path>, args: &[&str], path: &str) -> Resu
 }
 
 fn remove_from_account(a: &Added, bin: Option<&Path>, path: &str) -> Result<(), String> {
-    match a.agent {
-        crate::auto::Agent::ClaudeCode => {
-            account_cli(a, bin, &["mcp", "remove", NAME, "-s", "user"], path)
-        }
-        crate::auto::Agent::Codex => account_cli(a, bin, &["mcp", "remove", NAME], path),
+    match &a.agent.spec().mcp {
+        mcp @ McpPlug::Command { .. } => account_cli(a, bin, &mcp.remove_args(NAME), path),
         _ => unplug_toml(&account_settings(a)),
     }
 }
@@ -1000,11 +987,8 @@ fn plug_account_with(
             _ => Ok(()),
         },
         agent => {
-            let mut args = vec!["mcp", "add"];
-            if agent == crate::auto::Agent::ClaudeCode {
-                args.extend(["--scope", "user"]);
-            }
-            args.extend([NAME, "--", &program, "mcp"]);
+            let mut args = agent.spec().mcp.add_args(NAME);
+            args.extend([program.as_str(), "mcp"]);
             let gone = match there {
                 Some(_) => remove_from_account(a, bin, path),
                 None => Ok(()),
@@ -1130,84 +1114,48 @@ impl Ai {
         Ai::Cursor,
     ];
 
+    /// Its sheet, for the AIs that run in a terminal; None: a desktop app.
+    fn spec(self) -> Option<&'static AgentSpec> {
+        crate::auto::Agent::from_ai(self).map(AgentSpec::of)
+    }
+
     /// Stable name, kept in the settings.
     pub fn key(self) -> &'static str {
-        match self {
-            Ai::ClaudeCode => "claude-code",
-            Ai::Codex => "codex",
-            Ai::Antigravity => "antigravity",
-            Ai::ClaudeDesktop => "claude-desktop",
-            Ai::Cursor => "cursor",
-            Ai::Vibe => "vibe",
-            Ai::Copilot => "copilot",
+        match (self.spec(), self) {
+            (Some(s), _) => s.key,
+            (None, Ai::ClaudeDesktop) => "claude-desktop",
+            (None, _) => "cursor",
         }
     }
     pub fn label(self) -> &'static str {
-        match self {
-            Ai::ClaudeCode => "Claude Code",
-            Ai::Codex => "Codex",
-            Ai::Antigravity => "Antigravity CLI",
-            Ai::ClaudeDesktop => crate::tr!("Claude (app de bureau)", "Claude (desktop app)"),
-            Ai::Cursor => "Cursor",
-            Ai::Vibe => "Mistral Vibe",
-            Ai::Copilot => "GitHub Copilot CLI",
+        match (self.spec(), self) {
+            (Some(s), _) => s.label,
+            (None, Ai::ClaudeDesktop) => {
+                crate::tr!("Claude (app de bureau)", "Claude (desktop app)")
+            }
+            (None, _) => "Cursor",
         }
     }
     pub fn what(self) -> &'static str {
-        match self {
-            Ai::ClaudeCode => crate::tr!(
-                "Agent de code d'Anthropic, sur votre abonnement Claude",
-                "Anthropic's coding agent, on your Claude subscription"
-            ),
-            Ai::Codex => crate::tr!(
-                "Agent de code d'OpenAI, sur votre abonnement ChatGPT",
-                "OpenAI's coding agent, on your ChatGPT subscription"
-            ),
-            Ai::Antigravity => crate::tr!(
-                "Agent de code de Google (remplace Gemini CLI), sur votre compte Google",
-                "Google's coding agent (replaces Gemini CLI), on your Google account"
-            ),
-            Ai::ClaudeDesktop => crate::tr!(
+        match (self.spec(), self) {
+            (Some(s), _) => crate::agents::shown(s.what),
+            (None, Ai::ClaudeDesktop) => crate::tr!(
                 "L'app Claude : ses conversations lisent et écrivent vos projets",
                 "The Claude app: its conversations read and write your projects"
             ),
-            Ai::Cursor => crate::tr!(
+            (None, _) => crate::tr!(
                 "L'éditeur Cursor : son agent lit et écrit vos projets",
                 "The Cursor editor: its agent reads and writes your projects"
-            ),
-            Ai::Vibe => crate::tr!(
-                "Agent de code de Mistral, sur votre compte Mistral",
-                "Mistral's coding agent, on your Mistral account"
-            ),
-            Ai::Copilot => crate::tr!(
-                "Agent de code de GitHub, sur votre abonnement Copilot",
-                "GitHub's coding agent, on your Copilot subscription"
             ),
         }
     }
     /// Command to start it in a terminal, for the agents that run in one.
     pub fn launch(self) -> Option<&'static str> {
-        match self {
-            Ai::ClaudeCode => Some("claude"),
-            Ai::Codex => Some("codex"),
-            Ai::Antigravity => Some("agy"),
-            Ai::Vibe => Some("vibe"),
-            Ai::Copilot => Some("copilot"),
-            _ => None,
-        }
+        self.spec().map(|s| s.bin)
     }
     /// What to type in a terminal to sign in with one's account.
     pub fn login(self) -> Option<(&'static str, &'static str)> {
-        match self {
-            Ai::ClaudeCode => Some(("claude", "/login")),
-            Ai::Codex => Some(("codex login", "")),
-            Ai::Antigravity => Some(("agy", "")),
-            // Its first start asks for the Mistral key.
-            Ai::Vibe => Some(("vibe", "")),
-            // Opens GitHub in the browser; Copilot also uses the account of `gh` when signed in.
-            Ai::Copilot => Some(("copilot login", "")),
-            _ => None,
-        }
+        self.spec().map(|s| s.login)
     }
     pub fn download_page(self) -> Option<&'static str> {
         match self {
@@ -1217,19 +1165,17 @@ impl Ai {
         }
     }
     pub fn accent(self) -> (u8, u8, u8) {
-        match self {
-            Ai::ClaudeCode | Ai::ClaudeDesktop => (204, 120, 92),
-            Ai::Codex => (110, 150, 230),
-            Ai::Antigravity => (52, 168, 83),
-            Ai::Cursor => (150, 150, 150),
-            Ai::Vibe => (250, 82, 15),
-            Ai::Copilot => (137, 87, 229),
+        match (self.spec(), self) {
+            (Some(s), _) => s.accent,
+            (None, Ai::ClaudeDesktop) => (204, 120, 92),
+            (None, _) => (150, 150, 150),
         }
     }
     /// For the AIs set up in a TOML file (Mistral Vibe).
-    pub(crate) fn toml_file(self) -> Option<PathBuf> {
-        match self {
-            Ai::Vibe => Some(vibe_config()),
+    fn toml_file(self) -> Option<PathBuf> {
+        let s = self.spec()?;
+        match s.mcp {
+            McpPlug::Toml(file) => Some(current_home(s.agent).join(file)),
             _ => None,
         }
     }
@@ -1241,12 +1187,14 @@ impl Ai {
         };
         detect(path).into_iter().find(|a| a.tool == tool)
     }
-    pub(crate) fn json_file(self) -> Option<PathBuf> {
-        match self {
-            Ai::ClaudeDesktop => claude_desktop_config(),
-            Ai::Cursor => Some(cursor_settings()),
-            Ai::Copilot => Some(copilot_mcp_config()),
-            _ => None,
+    fn json_file(self) -> Option<PathBuf> {
+        match (self.spec(), self) {
+            (Some(s), _) => match s.mcp {
+                McpPlug::Json(file) => Some(current_home(s.agent).join(file)),
+                _ => None,
+            },
+            (None, Ai::ClaudeDesktop) => claude_desktop_config(),
+            (None, _) => Some(cursor_settings()),
         }
     }
 }
@@ -1326,34 +1274,48 @@ pub fn install_plan(ai: Ai, has: impl Fn(&str) -> bool) -> Option<Install> {
             ))
         }
     };
-    match ai {
-        // Anthropic's own installer needs nothing else; npm when it is there.
-        Ai::ClaudeCode if has("npm") => npm("@anthropic-ai/claude-code"),
-        Ai::ClaudeCode => Some(Install::Run("curl -fsSL https://claude.ai/install.sh | bash".into(), crate::tr!("installateur officiel d'Anthropic", "Anthropic's official installer"))),
-        Ai::Codex => npm("@openai/codex"),
-        // Google's own installer (needs nothing else); it puts `agy` on the PATH.
-        Ai::Antigravity => Some(Install::Run("curl -fsSL https://antigravity.google/cli/install.sh | bash".into(), crate::tr!("installateur officiel de Google", "Google's official installer"))),
-        // Mistral's Python package, through uv (Astral's tool), installed first if needed.
-        Ai::Vibe if has("uv") => Some(Install::Run("uv tool install mistral-vibe".into(), crate::tr!("avec uv", "with uv"))),
-        Ai::Vibe if has("brew") => Some(Install::Run("brew install uv && uv tool install mistral-vibe".into(), crate::tr!("installe d'abord uv avec Homebrew", "installs uv first, with Homebrew"))),
-        Ai::Vibe => Some(Install::Run(
-            "curl -LsSf https://astral.sh/uv/install.sh | sh && ~/.local/bin/uv tool install mistral-vibe".into(),
-            crate::tr!("installe d'abord uv avec l'installateur d'Astral", "installs uv first, with Astral's installer"),
-        )),
-        // GitHub's npm package; it updates itself afterwards.
-        Ai::Copilot => npm("@github/copilot"),
-        Ai::ClaudeDesktop | Ai::Cursor => ai.download_page().map(|u| Install::Download(u, crate::tr!("page de téléchargement officielle", "official download page"))),
+    let script = |x: &Script| Some(Install::Run(x.command.into(), crate::agents::shown(x.from)));
+    let Some(spec) = ai.spec() else {
+        let why = crate::tr!("page de téléchargement officielle", "official download page");
+        return ai.download_page().map(|u| Install::Download(u, why));
+    };
+    match &spec.install {
+        How::Npm(package) => npm(package),
+        How::NpmOrScript(package, _) if has("npm") => npm(package),
+        How::NpmOrScript(_, x) | How::Script(x) => script(x),
+        // Through uv (Astral's tool), installed first if needed.
+        How::Uv(package) => {
+            let (first, uv, why) = if has("uv") {
+                ("", "uv", crate::tr!("avec uv", "with uv"))
+            } else if has("brew") {
+                (
+                    "brew install uv && ",
+                    "uv",
+                    crate::tr!(
+                        "installe d'abord uv avec Homebrew",
+                        "installs uv first, with Homebrew"
+                    ),
+                )
+            } else {
+                (
+                    "curl -LsSf https://astral.sh/uv/install.sh | sh && ",
+                    "~/.local/bin/uv",
+                    crate::tr!(
+                        "installe d'abord uv avec l'installateur d'Astral",
+                        "installs uv first, with Astral's installer"
+                    ),
+                )
+            };
+            Some(Install::Run(format!("{first}{uv} tool install {package}"), why))
+        }
     }
 }
 
 pub(crate) fn installed(ai: Ai, path: &str) -> bool {
-    match ai {
-        Ai::ClaudeCode | Ai::Codex => ai.agent(path).is_some(),
-        Ai::Antigravity => crate::sync::which("agy", path).is_some(),
-        Ai::ClaudeDesktop => claude_desktop_config().is_some() && app_present("Claude"),
-        Ai::Cursor => cursor_settings().parent().is_some_and(Path::is_dir) && app_present("Cursor"),
-        Ai::Vibe => crate::sync::which("vibe", path).is_some(),
-        Ai::Copilot => crate::sync::which("copilot", path).is_some(),
+    match (ai.spec(), ai) {
+        (Some(s), _) => crate::sync::which(s.bin, path).is_some(),
+        (None, Ai::ClaudeDesktop) => claude_desktop_config().is_some() && app_present("Claude"),
+        (None, _) => cursor_settings().parent().is_some_and(Path::is_dir) && app_present("Cursor"),
     }
 }
 
@@ -1595,13 +1557,7 @@ pub fn unplug(ai: Ai) -> Result<(), String> {
 fn unplug_orchestra(ai: Ai, path: &str) -> Result<(), String> {
     let path = path.to_string();
     if let Some(a) = ai.agent(&path) {
-        let rm: Vec<&str> = match a.tool {
-            Tool::ClaudeCode => vec!["mcp", "remove", NAME, "-s", "user"],
-            Tool::Codex => vec!["mcp", "remove", NAME],
-            Tool::Vibe | Tool::Copilot => {
-                unreachable!("Ai::agent never gives Mistral Vibe nor Copilot")
-            }
-        };
+        let rm = plug_of(a.tool).remove_args(NAME);
         return cli(&a.bin, &rm, &path).map(|_| ());
     }
     if let Some(f) = ai.toml_file() {

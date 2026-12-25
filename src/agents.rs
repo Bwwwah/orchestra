@@ -6,8 +6,8 @@
 //! whether it may be started alone (`Agent::ready`) are only in `src/auto.rs` and
 //! `src/auto/rules.rs`, so that they exist once.
 //!
-//! The rest of the program doesn't read the sheets yet (next step); until then the tests below
-//! check that they say the same as the code they will replace.
+//! What takes code rather than a value (reading a conversation, a whole command line) stays in
+//! the module that does it, by `Agent`; the tests below check that it agrees with the sheets.
 
 use crate::auto::Agent;
 
@@ -19,6 +19,11 @@ mod vibe;
 
 /// A text in French and in English (`tr!` picks one when it is shown).
 pub type Text = (&'static str, &'static str);
+
+/// `text` in the language of the interface.
+pub fn shown((fr, en): Text) -> &'static str {
+    if crate::i18n::en() { en } else { fr }
+}
 
 /// What Orchestra knows of an AI that works in a terminal.
 #[derive(Debug)]
@@ -140,6 +145,26 @@ pub enum UsageSource {
     Request,
     /// Nowhere, and why.
     Unreadable(Text),
+}
+
+impl McpPlug {
+    /// `mcp add …` for the server `name`, up to the program it starts.
+    pub fn add_args<'a>(&self, name: &'a str) -> Vec<&'a str> {
+        let options: &[&'static str] = match self {
+            McpPlug::Command { add, .. } => add,
+            _ => &[],
+        };
+        [&["mcp", "add"], options, &[name, "--"]].concat()
+    }
+
+    /// `mcp remove …` for the server `name`.
+    pub fn remove_args<'a>(&self, name: &'a str) -> Vec<&'a str> {
+        let options: &[&'static str] = match self {
+            McpPlug::Command { remove, .. } => remove,
+            _ => &[],
+        };
+        [&["mcp", "remove", name], options].concat()
+    }
 }
 
 impl AgentSpec {
