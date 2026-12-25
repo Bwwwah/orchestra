@@ -347,7 +347,7 @@ impl Agent {
     }
 
     /// `session_dir` for the account whose configuration folder is `home`.
-    fn session_dir_in(self, cwd: &Path, home: &Path) -> PathBuf {
+    pub(crate) fn session_dir_in(self, cwd: &Path, home: &Path) -> PathBuf {
         use crate::agents::Place;
         match self.spec().conversations.place {
             Place::Home(folder) => home.join(folder),

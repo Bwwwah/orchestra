@@ -108,6 +108,7 @@ fn tool_of(a: Agent) -> Option<crate::sessions::Tool> {
     match a {
         Agent::ClaudeCode => Some(crate::sessions::Tool::ClaudeCode),
         Agent::Codex => Some(crate::sessions::Tool::Codex),
+        Agent::OpenCode => Some(crate::sessions::Tool::OpenCode),
         _ => None,
     }
 }
@@ -123,7 +124,7 @@ fn read_file(
     tool: crate::sessions::Tool,
     file: &Path,
 ) -> Arc<(Vec<Turn>, Vec<PlanItem>)> {
-    let len = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+    let len = crate::sessions::written(tool, file);
     let key = egui::Id::unique(("follow-file", file));
     type Cached = (u64, Arc<(Vec<Turn>, Vec<PlanItem>)>);
     if let Some((l, read)) = ctx.data(|d| d.get_temp::<Cached>(key))

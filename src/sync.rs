@@ -683,7 +683,7 @@ pub fn resume_command(tool: Tool, session: &str) -> Option<String> {
         Tool::Codex => Some(format!("codex resume {session}")),
         // Its questions run in a home of their own (`vibe_question_home`): no conversation to
         // reopen from a terminal.
-        Tool::Vibe | Tool::Copilot => None,
+        Tool::Vibe | Tool::Copilot | Tool::OpenCode => None,
     }
 }
 
@@ -1227,6 +1227,8 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
             }
             a
         }
+        // Never asked questions (`detect_headless`).
+        Tool::OpenCode => return None,
         // Read-only (`COPILOT_READ_TOOLS`), no MCP server (its own are off, and its folder for
         // questions has none of the person's), nothing asked of anyone; the answer alone on
         // its output (`-s`). Images go with `--attachment`. No conversation to carry on.
@@ -1274,6 +1276,7 @@ pub fn agent_of(tool: Tool) -> crate::auto::Agent {
         Tool::Codex => crate::auto::Agent::Codex,
         Tool::Vibe => crate::auto::Agent::Vibe,
         Tool::Copilot => crate::auto::Agent::Copilot,
+        Tool::OpenCode => crate::auto::Agent::OpenCode,
     }
 }
 

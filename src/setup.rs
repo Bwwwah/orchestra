@@ -122,7 +122,7 @@ pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
         Tool::Codex => cli(&agent.bin, &["mcp", "list"], path)
             .ok()
             .filter(|o| o.contains(NAME)),
-        Tool::Vibe | Tool::Copilot => {
+        Tool::Vibe | Tool::Copilot | Tool::OpenCode => {
             unreachable!("plug_cli returns before for Mistral Vibe and Copilot")
         }
     };
@@ -820,7 +820,7 @@ fn craft_sync(ai: Ai, want: &[crate::catalog::CraftLaunch], path: &str) -> Craft
         let present = match a.tool {
             Tool::ClaudeCode => claude_present(&read(crate::usage::claude_json(None))),
             Tool::Codex => codex_present(&read(codex_config())),
-            Tool::Vibe | Tool::Copilot => {
+            Tool::Vibe | Tool::Copilot | Tool::OpenCode => {
                 unreachable!("Ai::agent never gives Mistral Vibe nor Copilot")
             }
         };
@@ -1367,7 +1367,7 @@ fn plugged(ai: Ai, path: &str) -> bool {
         return match a.tool {
             Tool::ClaudeCode => cli(&a.bin, &["mcp", "get", NAME], path).is_ok(),
             Tool::Codex => cli(&a.bin, &["mcp", "list"], path).is_ok_and(|o| o.contains(NAME)),
-            Tool::Vibe | Tool::Copilot => {
+            Tool::Vibe | Tool::Copilot | Tool::OpenCode => {
                 unreachable!("Ai::agent never gives Mistral Vibe nor Copilot")
             }
         };

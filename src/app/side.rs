@@ -977,7 +977,7 @@ impl NotesApp {
         );
         ui.add_space(4.0);
         // The conversation, re-read only when the file grew.
-        let len = std::fs::metadata(&s.path).map(|m| m.len()).unwrap_or(0);
+        let len = crate::sessions::written(s.tool, &s.path);
         let key = s.path.display().to_string();
         let turns: Arc<Vec<Turn>> = match self.transcripts.get(&key) {
             Some((l, t)) if *l == len => t.clone(),

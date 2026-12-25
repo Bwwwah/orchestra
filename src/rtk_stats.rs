@@ -75,7 +75,7 @@ pub fn request_times(path: &Path, tool: crate::sessions::Tool) -> Vec<u64> {
                     (p.get("type")?.as_str()? == "token_count").then_some(at)
                 }
                 // Their sessions are not scanned.
-                Tool::Vibe | Tool::Copilot => None,
+                Tool::Vibe | Tool::Copilot | Tool::OpenCode => None,
             }
         })
         .collect();

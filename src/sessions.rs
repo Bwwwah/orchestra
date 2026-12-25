@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod opencode;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
     ClaudeCode,
@@ -29,6 +31,8 @@ pub enum Tool {
     Vibe,
     /// GitHub Copilot CLI: the same, for the questions only (`sync::detect_headless`).
     Copilot,
+    /// OpenCode: its sessions are read (`opencode`), but it isn't asked questions.
+    OpenCode,
 }
 
 impl Tool {
@@ -166,7 +170,7 @@ impl SessionInfo {
         now_ms.saturating_sub(self.last_activity) < 120_000
     }
 
-    /// The id comes from a file name and ends up in a shell command: only [A-Za-z0-9-],
+    /// The id comes from a file name and ends up in a shell command: only [A-Za-z0-9_-],
     /// not starting with "-".
     pub fn has_safe_id(&self) -> bool {
         !self.id.is_empty()
@@ -175,7 +179,7 @@ impl SessionInfo {
             && self
                 .id
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     }
 
     /// The agent command that reopens this session (without the cd), None for an unsafe id.
@@ -186,6 +190,7 @@ impl SessionInfo {
         Some(match self.tool {
             Tool::ClaudeCode => format!("claude --resume {}", self.id),
             Tool::Codex => format!("codex resume {}", self.id),
+            Tool::OpenCode => format!("opencode --session {}", self.id),
             // Never scanned, so never listed.
             Tool::Vibe | Tool::Copilot => return None,
         })
@@ -231,6 +236,15 @@ fn on_account(var: &str, home: &str, powershell: bool) -> String {
         format!("$env:{var} = {}; ", powershell_literal(home))
     } else {
         format!("{var}={} ", shell_quote(home))
+    }
+}
+
+/// Changes when the conversation at `path` (`SessionInfo::path`) is written: the length of its
+/// file, or for OpenCode the last write in its database.
+pub fn written(tool: Tool, path: &Path) -> u64 {
+    match (tool, path.parent()) {
+        (Tool::OpenCode, Some(db)) => opencode::stamp(db),
+        _ => std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
     }
 }
 
@@ -328,7 +342,10 @@ pub fn default_roots() -> Vec<(Tool, PathBuf)> {
     let codex = homes(Agent::Codex)
         .into_iter()
         .map(|h| (Tool::Codex, h.join("sessions")));
-    claude.chain(codex).collect()
+    let opencode = Some(opencode::database())
+        .filter(|db| db.is_file())
+        .map(|db| (Tool::OpenCode, db));
+    claude.chain(codex).chain(opencode).collect()
 }
 
 struct FileState {
@@ -343,6 +360,7 @@ struct FileState {
 pub struct Scanner {
     roots: Vec<(Tool, PathBuf)>,
     files: HashMap<PathBuf, FileState>,
+    opencode: opencode::Sessions,
     /// Ignore sessions untouched for longer than this.
     pub max_age: Duration,
     /// Only read sessions whose folder is this one or inside it (skips the others cheaply).
@@ -354,6 +372,7 @@ impl Scanner {
         Scanner {
             roots,
             files: HashMap::new(),
+            opencode: opencode::Sessions::default(),
             max_age: Duration::from_secs(60 * 60 * 24 * MAX_AGE_DAYS),
             only: None,
         }
@@ -367,6 +386,11 @@ impl Scanner {
             .checked_sub(self.max_age)
             .unwrap_or(UNIX_EPOCH);
         for (tool, root) in self.roots.clone() {
+            if tool == Tool::OpenCode {
+                let oldest = oldest.duration_since(UNIX_EPOCH).unwrap_or_default();
+                changed |= self.opencode.scan(&root, oldest.as_millis() as u64);
+                continue;
+            }
             for (path, len, mtime) in list_session_files(tool, &root) {
                 if mtime < oldest || !self.may_match(tool, &root, &path) {
                     continue;
@@ -431,7 +455,7 @@ impl Scanner {
                 match tool {
                     Tool::ClaudeCode => claude_line(&mut st.info, &mut st.seen_messages, &v),
                     Tool::Codex => codex_line(&mut st.info, &v),
-                    Tool::Vibe | Tool::Copilot => {}
+                    Tool::Vibe | Tool::Copilot | Tool::OpenCode => {}
                 }
             }
         }
@@ -484,7 +508,7 @@ impl Scanner {
                     None => true,
                 }
             }
-            Tool::Vibe | Tool::Copilot => false,
+            Tool::Vibe | Tool::Copilot | Tool::OpenCode => false,
         }
     }
 
@@ -493,8 +517,10 @@ impl Scanner {
         let mut v: Vec<SessionInfo> = self
             .files
             .values()
-            .map(|f| f.info.clone())
+            .map(|f| &f.info)
+            .chain(self.opencode.all())
             .filter(|s| !s.cwd.is_empty() && s.user_messages + s.agent_messages > 0)
+            .cloned()
             .collect();
         v.sort_by_key(|s| std::cmp::Reverse(s.last_activity));
         v
@@ -508,7 +534,7 @@ fn list_session_files(tool: Tool, root: &Path) -> Vec<(PathBuf, u64, SystemTime)
     let depth = match tool {
         Tool::ClaudeCode => 1,
         Tool::Codex => 3,
-        Tool::Vibe | Tool::Copilot => 0,
+        Tool::Vibe | Tool::Copilot | Tool::OpenCode => 0,
     };
     walk(root, depth, &mut out);
     out
@@ -925,6 +951,9 @@ pub struct Turn {
 /// The end of a session, as a conversation: what was asked, what the agent answered, the
 /// tools it used (one line each). Reads only the last `tail_bytes` of the file.
 pub fn transcript(tool: Tool, path: &Path, tail_bytes: u64, max: usize) -> Vec<Turn> {
+    if tool == Tool::OpenCode {
+        return opencode::transcript(path, max);
+    }
     let Ok(mut f) = File::open(path) else {
         return vec![];
     };
@@ -1043,7 +1072,7 @@ pub fn transcript(tool: Tool, path: &Path, tail_bytes: u64, max: usize) -> Vec<T
                     _ => {}
                 }
             }
-            Tool::Vibe | Tool::Copilot => {}
+            Tool::Vibe | Tool::Copilot | Tool::OpenCode => {}
         }
     }
     let n = out.len();
@@ -1121,7 +1150,7 @@ pub fn plan(tool: Tool, path: &Path, tail_bytes: u64) -> Vec<PlanItem> {
                     last = Some(items(&a["plan"], "step"));
                 }
             }
-            Tool::Vibe | Tool::Copilot => {}
+            Tool::Vibe | Tool::Copilot | Tool::OpenCode => {}
         }
     }
     last.unwrap_or_default()
