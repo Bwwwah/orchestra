@@ -210,7 +210,7 @@ impl NotesApp {
                 Agent::Codex => Some(Tool::Codex),
                 Agent::Vibe => Some(Tool::Vibe),
                 Agent::Copilot => Some(Tool::Copilot),
-                Agent::Antigravity => None,
+                Agent::Antigravity | Agent::OpenCode => None,
             })
             .collect()
     }

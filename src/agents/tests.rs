@@ -37,6 +37,7 @@ fn each_sheet_is_its_own() {
             ("antigravity", ""),
             ("vibe", "vibe"),
             ("copilot", "copilot"),
+            ("opencode", "opencode"),
         ]
     );
 }
@@ -78,6 +79,10 @@ fn command_lines() {
     assert_eq!(first(Agent::Codex), Some(format!("codex {q}")));
     assert_eq!(first(Agent::Vibe), Some(format!("vibe {q}")));
     assert_eq!(first(Agent::Copilot), Some(format!("copilot -i {q}")));
+    assert_eq!(
+        first(Agent::OpenCode),
+        Some(format!("opencode --prompt {q}"))
+    );
     assert_eq!(first(Agent::Antigravity), None);
     let turns: Vec<_> = Agent::ALL.into_iter().filter(|a| a.headless()).collect();
     assert_eq!(turns, [Agent::Vibe, Agent::Copilot]);
@@ -138,8 +143,12 @@ fn serialized_names_still_read() {
         ("gemini", Agent::Antigravity),
         ("vibe", Agent::Vibe),
         ("copilot", Agent::Copilot),
+        ("opencode", Agent::OpenCode),
     ] {
         let read: Agent = serde_json::from_value(text.into()).unwrap();
         assert_eq!(read, agent);
+        if text != "gemini" {
+            assert_eq!(serde_json::to_value(agent).unwrap(), text);
+        }
     }
 }

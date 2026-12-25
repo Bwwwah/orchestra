@@ -474,6 +474,8 @@ pub fn ai_key_of_client(name: &str) -> Option<&'static str> {
         Some("vibe")
     } else if n.contains("antigravity") || n.contains("gemini") || n == "agy" {
         Some("antigravity")
+    } else if n.contains("opencode") {
+        Some("opencode")
     } else if n.contains("cursor") {
         Some("cursor")
     } else if n.contains("claude") {

@@ -1965,6 +1965,7 @@ pub fn agent_key(agent: crate::auto::Agent) -> &'static str {
         Agent::Antigravity => "antigravity",
         Agent::Vibe => "vibe",
         Agent::Copilot => "copilot",
+        Agent::OpenCode => "opencode",
     }
 }
 

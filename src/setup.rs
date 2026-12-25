@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+mod opencode;
+
 pub const NAME: &str = "orchestra";
 /// Names the server had before (the app was "Tableau IA"): removed when found.
 const OLD_NAMES: [&str; 1] = ["tableau-ia"];
@@ -499,6 +501,11 @@ fn codex_present(text: &str) -> Present {
 /// The configuration folder `agent` uses when started from here: the one its variable names,
 /// else its default.
 pub(crate) fn current_home(agent: crate::auto::Agent) -> PathBuf {
+    if agent == crate::auto::Agent::OpenCode
+        && let Some(config) = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty())
+    {
+        return PathBuf::from(config).join("opencode");
+    }
     // Its folder can be moved, but isn't another account (`AgentSpec::home_var`).
     if agent == crate::auto::Agent::Copilot {
         return copilot_home();
@@ -1101,15 +1108,18 @@ pub enum Ai {
     Vibe,
     /// GitHub Copilot CLI, GitHub's coding agent in the terminal (`copilot`).
     Copilot,
+    /// OpenCode, an open source coding agent in the terminal (`opencode`).
+    OpenCode,
 }
 
 impl Ai {
-    pub const ALL: [Ai; 7] = [
+    pub const ALL: [Ai; 8] = [
         Ai::ClaudeCode,
         Ai::Codex,
         Ai::Antigravity,
         Ai::Vibe,
         Ai::Copilot,
+        Ai::OpenCode,
         Ai::ClaudeDesktop,
         Ai::Cursor,
     ];
@@ -1362,6 +1372,9 @@ fn plugged(ai: Ai, path: &str) -> bool {
             }
         };
     }
+    if ai == Ai::OpenCode {
+        return opencode::registered().is_some();
+    }
     if let Some(f) = ai.toml_file() {
         return toml_has(&f);
     }
@@ -1376,6 +1389,7 @@ fn entry_command(ai: Ai, text: &str) -> Option<String> {
         Ai::ClaudeCode => claude_present(text),
         Ai::Codex => codex_present(text),
         Ai::Vibe => vibe_present(text),
+        Ai::OpenCode => return opencode::entry_command(text),
         _ => {
             let v: Value = serde_json::from_str(text).ok()?;
             let c = v["mcpServers"][NAME]["command"].as_str()?;
@@ -1394,6 +1408,7 @@ pub fn registered_command(ai: Ai) -> Option<String> {
     let file = match ai {
         Ai::ClaudeCode => crate::usage::claude_json(None),
         Ai::Codex => codex_config(),
+        Ai::OpenCode => return opencode::registered(),
         _ => ai.toml_file().or_else(|| ai.json_file())?,
     };
     entry_command(ai, &std::fs::read_to_string(file).ok()?)
@@ -1499,6 +1514,12 @@ fn plug_orchestra(ai: Ai, exe: &Path) -> Outcome {
     if let Some(a) = ai.agent(&path) {
         return plug_cli(&a, exe, &path);
     }
+    if ai == Ai::OpenCode {
+        return match crate::sync::which("opencode", &path) {
+            Some(bin) => opencode::plug(&bin, exe, &path),
+            None => Outcome::Failed(not_installed(ai)),
+        };
+    }
     if let Some(f) = ai.toml_file() {
         return if installed(ai, &path) {
             plug_toml(&f, exe)
@@ -1559,6 +1580,9 @@ fn unplug_orchestra(ai: Ai, path: &str) -> Result<(), String> {
     if let Some(a) = ai.agent(&path) {
         let rm = plug_of(a.tool).remove_args(NAME);
         return cli(&a.bin, &rm, &path).map(|_| ());
+    }
+    if ai == Ai::OpenCode {
+        return opencode::unplug();
     }
     if let Some(f) = ai.toml_file() {
         return unplug_toml(&f);

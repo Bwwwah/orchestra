@@ -402,7 +402,9 @@ impl Agent {
         match self {
             // No per-session rules file known for Antigravity: its sandbox and mode do the work.
             // GitHub Copilot CLI's rules are options of each run (`copilot_options`).
-            Agent::ClaudeCode | Agent::Antigravity | Agent::Copilot => String::new(),
+            Agent::ClaudeCode | Agent::Antigravity | Agent::Copilot | Agent::OpenCode => {
+                String::new()
+            }
             Agent::Vibe => {
                 let list = |v: &[String]| -> String {
                     let items: Vec<String> = v.iter().map(|s| toml_string(s)).collect();

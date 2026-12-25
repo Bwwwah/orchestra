@@ -596,7 +596,11 @@ impl Reader {
                     .max(self.tokens_before + n("session_prompt_tokens") + n("session_completion_tokens"));
             }
             // Antigravity's session format is not known yet (nothing to read).
-            Agent::ClaudeCode | Agent::Codex | Agent::Antigravity | Agent::Copilot => {}
+            Agent::ClaudeCode
+            | Agent::Codex
+            | Agent::Antigravity
+            | Agent::Copilot
+            | Agent::OpenCode => {}
         }
     }
 

@@ -15,6 +15,7 @@ mod antigravity;
 mod claude_code;
 mod codex;
 mod copilot;
+mod opencode;
 mod vibe;
 
 /// A text in French and in English (`tr!` picks one when it is shown).
@@ -131,6 +132,8 @@ pub enum Place {
     HomeByProject(&'static str),
     /// A folder of the one Orchestra makes for the session (`Agent::config_dir`).
     Session(&'static str),
+    /// One SQLite database for every project, in the person's home.
+    Database(&'static str),
 }
 
 /// Where the share of the subscription already used is read.
@@ -175,6 +178,7 @@ impl AgentSpec {
             Agent::Antigravity => &antigravity::SPEC,
             Agent::Vibe => &vibe::SPEC,
             Agent::Copilot => &copilot::SPEC,
+            Agent::OpenCode => &opencode::SPEC,
         }
     }
 }

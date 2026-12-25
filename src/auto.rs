@@ -55,16 +55,20 @@ pub enum Agent {
     Vibe,
     /// GitHub Copilot CLI (`copilot`).
     Copilot,
+    /// OpenCode (`opencode`), version 2.
+    #[serde(rename = "opencode")]
+    OpenCode,
 }
 
 #[allow(dead_code)]
 impl Agent {
-    pub const ALL: [Agent; 5] = [
+    pub const ALL: [Agent; 6] = [
         Agent::ClaudeCode,
         Agent::Codex,
         Agent::Antigravity,
         Agent::Vibe,
         Agent::Copilot,
+        Agent::OpenCode,
     ];
 
     /// Its sheet (`src/agents/`).
@@ -98,6 +102,7 @@ impl Agent {
             Agent::Antigravity => Ai::Antigravity,
             Agent::Vibe => Ai::Vibe,
             Agent::Copilot => Ai::Copilot,
+            Agent::OpenCode => Ai::OpenCode,
         }
     }
 
@@ -138,7 +143,7 @@ impl Agent {
             // Driven turn by turn in its headless mode, as Vibe (`COPILOT_TURNS`).
             Agent::Copilot => cfg!(unix),
             Agent::Codex => true,
-            Agent::Antigravity => false,
+            Agent::Antigravity | Agent::OpenCode => false,
         };
         wired && crate::usage::reports_usage(self)
     }
@@ -196,7 +201,7 @@ impl Agent {
                 vars: vec![("COPILOT_HOME", self.config_dir(cwd).display().to_string())],
                 path_first: None,
             },
-            Agent::Codex | Agent::Antigravity => SessionEnv::default(),
+            Agent::Codex | Agent::Antigravity | Agent::OpenCode => SessionEnv::default(),
         }
     }
 
@@ -281,6 +286,9 @@ impl Agent {
                 }
                 c
             }
+            // Never started alone (`ready`): left to itself it allows every tool, and no rule of
+            // Orchestra's is written for it.
+            Agent::OpenCode => self.bin().to_string(),
             // A home of its own for the session (`config_files`, named by VIBE_HOME in
             // `session_env`): its settings, its sessions and the loop running its turns in
             // headless mode (`VIBE_TURNS`).
@@ -354,6 +362,7 @@ impl Agent {
             }
             // The home of the session, given to the AI by `session_env`.
             Place::Session(folder) => self.config_dir(cwd).join(folder),
+            Place::Database(file) => dirs::home_dir().unwrap_or_default().join(file),
         }
     }
 
@@ -409,7 +418,7 @@ impl Agent {
                 }
                 files
             }
-            Agent::Codex | Agent::Antigravity => Vec::new(),
+            Agent::Codex | Agent::Antigravity | Agent::OpenCode => Vec::new(),
             // GitHub Copilot CLI: its folder for the session holds its MCP servers (Orchestra's
             // and the Craft servers switched on, never the person's own) and the loop of its
             // turns, with the rules and the model as options of each run.
@@ -1512,7 +1521,7 @@ mod tests {
         let names: Vec<_> = Agent::ALL.iter().map(|a| a.short_name()).collect();
         assert_eq!(
             names,
-            ["Claude", "Codex", "Antigravity", "Mistral", "Copilot"]
+            ["Claude", "Codex", "Antigravity", "Mistral", "Copilot", "OpenCode"]
         );
     }
 
