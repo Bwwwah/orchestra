@@ -26,6 +26,7 @@ pub static SPEC: AgentSpec = AgentSpec {
     },
     home: ".codex",
     home_var: Some("CODEX_HOME"),
+    moved_by: None,
     // `sessions/YYYY/MM/DD/rollout-….jsonl`; the project's folder is in the first record.
     conversations: Conversations {
         place: Place::Home("sessions"),

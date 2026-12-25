@@ -39,6 +39,7 @@ pub static SPEC: AgentSpec = AgentSpec {
     },
     home: ".config/opencode",
     home_var: None,
+    moved_by: None,
     conversations: Conversations {
         place: Place::Database(".local/share/opencode/opencode.db"),
         depth: 0,

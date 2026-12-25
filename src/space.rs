@@ -476,6 +476,12 @@ pub fn ai_key_of_client(name: &str) -> Option<&'static str> {
         Some("antigravity")
     } else if n.contains("opencode") {
         Some("opencode")
+    } else if n.contains("kimi") {
+        Some("kimi")
+    } else if n.contains("qwen") {
+        Some("qwen")
+    } else if n.contains("kiro") {
+        Some("kiro")
     } else if n.contains("cursor") {
         Some("cursor")
     } else if n.contains("claude") {

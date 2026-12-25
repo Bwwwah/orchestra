@@ -402,7 +402,8 @@ impl Agent {
         match self {
             // No per-session rules file known for Antigravity: its sandbox and mode do the work.
             // GitHub Copilot CLI's rules are options of each run (`copilot_options`).
-            Agent::ClaudeCode | Agent::Antigravity | Agent::Copilot | Agent::OpenCode => {
+            Agent::ClaudeCode | Agent::Antigravity | Agent::Copilot => String::new(),
+            Agent::OpenCode | Agent::Kimi | Agent::Qwen | Agent::Kiro => {
                 String::new()
             }
             Agent::Vibe => {

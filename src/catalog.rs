@@ -174,7 +174,8 @@ pub fn available(agent: Agent) -> Vec<ModelInfo> {
             )
         }
         Agent::Antigravity => agy_current(),
-        Agent::ClaudeCode | Agent::Copilot | Agent::OpenCode => Vec::new(),
+        Agent::ClaudeCode | Agent::Copilot => Vec::new(),
+        Agent::OpenCode | Agent::Kimi | Agent::Qwen | Agent::Kiro => Vec::new(),
     };
     if found.is_empty() {
         builtin(agent)
@@ -1216,7 +1217,7 @@ mod tests {
             // Copilot picks its model itself (« auto »): no list written here either.
             assert_eq!(
                 b.is_empty(),
-                matches!(a, Agent::Vibe | Agent::Copilot | Agent::OpenCode),
+                !matches!(a, Agent::ClaudeCode | Agent::Codex | Agent::Antigravity),
                 "{a:?}"
             );
             assert!(b.iter().all(|m| plain(&m.id) && !m.label.is_empty()));

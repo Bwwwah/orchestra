@@ -273,7 +273,8 @@ pub fn read_for(agent: Agent, account: Option<&Account>) -> Option<Usage> {
         Agent::Codex => read_codex(account),
         Agent::Vibe => vibe_budget_state(account).0,
         Agent::Copilot => copilot_quota_state().0,
-        Agent::Antigravity | Agent::OpenCode => None,
+        Agent::Antigravity => None,
+        Agent::OpenCode | Agent::Kimi | Agent::Qwen | Agent::Kiro => None,
     }
 }
 

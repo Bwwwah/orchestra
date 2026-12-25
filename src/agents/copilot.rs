@@ -22,9 +22,10 @@ pub static SPEC: AgentSpec = AgentSpec {
     turn_by_turn: true,
     mcp: McpPlug::Json("mcp-config.json"),
     home: ".copilot",
-    // COPILOT_HOME moves its folder, but its sign-in is GitHub's account of the computer:
-    // another folder would not be another account.
+    // Its sign-in is GitHub's account of the computer: another folder would not be another
+    // account.
     home_var: None,
+    moved_by: Some("COPILOT_HOME"),
     // `session-state/<id>/events.jsonl`.
     conversations: Conversations {
         place: Place::Session("session-state"),

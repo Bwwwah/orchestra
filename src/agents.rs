@@ -15,7 +15,10 @@ mod antigravity;
 mod claude_code;
 mod codex;
 mod copilot;
+mod kimi;
+mod kiro;
 mod opencode;
+mod qwen;
 mod vibe;
 
 /// A text in French and in English (`tr!` picks one when it is shown).
@@ -57,6 +60,8 @@ pub struct AgentSpec {
     pub home: &'static str,
     /// The variable that names another one, which allows several accounts; None: only one.
     pub home_var: Option<&'static str>,
+    /// The variable that moves it, for an AI Orchestra only knows one account of.
+    pub moved_by: Option<&'static str>,
     pub conversations: Conversations,
     pub usage: UsageSource,
     /// The models written in Orchestra (id, name), used while it gives no list of its own.
@@ -134,6 +139,8 @@ pub enum Place {
     Session(&'static str),
     /// One SQLite database for every project, in the person's home.
     Database(&'static str),
+    /// Orchestra can't read them.
+    Unread,
 }
 
 /// Where the share of the subscription already used is read.
@@ -179,6 +186,9 @@ impl AgentSpec {
             Agent::Vibe => &vibe::SPEC,
             Agent::Copilot => &copilot::SPEC,
             Agent::OpenCode => &opencode::SPEC,
+            Agent::Kimi => &kimi::SPEC,
+            Agent::Qwen => &qwen::SPEC,
+            Agent::Kiro => &kiro::SPEC,
         }
     }
 }

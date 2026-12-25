@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod opencode;
+mod others;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
@@ -33,6 +34,9 @@ pub enum Tool {
     Copilot,
     /// OpenCode: its sessions are read (`opencode`), but it isn't asked questions.
     OpenCode,
+    /// Kimi Code and Qwen Code: the same (`others`).
+    Kimi,
+    Qwen,
 }
 
 impl Tool {
@@ -140,6 +144,7 @@ impl SessionInfo {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
+        let id = if tool == Tool::Kimi { others::kimi_id(path) } else { id };
         // Codex files are named rollout-<date>-<uuid>: keep the uuid.
         let id = if tool == Tool::Codex && id.len() >= 36 {
             id[id.len() - 36..].to_string()
@@ -191,6 +196,8 @@ impl SessionInfo {
             Tool::ClaudeCode => format!("claude --resume {}", self.id),
             Tool::Codex => format!("codex resume {}", self.id),
             Tool::OpenCode => format!("opencode --session {}", self.id),
+            Tool::Kimi => format!("kimi --session {}", self.id),
+            Tool::Qwen => format!("qwen --resume {}", self.id),
             // Never scanned, so never listed.
             Tool::Vibe | Tool::Copilot => return None,
         })
@@ -345,7 +352,7 @@ pub fn default_roots() -> Vec<(Tool, PathBuf)> {
     let opencode = Some(opencode::database())
         .filter(|db| db.is_file())
         .map(|db| (Tool::OpenCode, db));
-    claude.chain(codex).chain(opencode).collect()
+    claude.chain(codex).chain(opencode).chain(others::roots()).collect()
 }
 
 struct FileState {
@@ -455,9 +462,14 @@ impl Scanner {
                 match tool {
                     Tool::ClaudeCode => claude_line(&mut st.info, &mut st.seen_messages, &v),
                     Tool::Codex => codex_line(&mut st.info, &v),
+                    Tool::Kimi => others::kimi_line(&mut st.info, &v),
+                    Tool::Qwen => others::qwen_line(&mut st.info, &v),
                     Tool::Vibe | Tool::Copilot | Tool::OpenCode => {}
                 }
             }
+        }
+        if tool == Tool::Kimi {
+            others::kimi_state(&mut st.info);
         }
         let mt = mtime
             .duration_since(UNIX_EPOCH)
@@ -508,6 +520,7 @@ impl Scanner {
                     None => true,
                 }
             }
+            Tool::Kimi | Tool::Qwen => true,
             Tool::Vibe | Tool::Copilot | Tool::OpenCode => false,
         }
     }
@@ -534,9 +547,12 @@ fn list_session_files(tool: Tool, root: &Path) -> Vec<(PathBuf, u64, SystemTime)
     let depth = match tool {
         Tool::ClaudeCode => 1,
         Tool::Codex => 3,
+        Tool::Kimi => 4,
+        Tool::Qwen => 2,
         Tool::Vibe | Tool::Copilot | Tool::OpenCode => 0,
     };
     walk(root, depth, &mut out);
+    out.retain(|(path, ..)| others::is_conversation(tool, path));
     out
 }
 
@@ -1072,6 +1088,8 @@ pub fn transcript(tool: Tool, path: &Path, tail_bytes: u64, max: usize) -> Vec<T
                     _ => {}
                 }
             }
+            Tool::Kimi => others::kimi_turns(&v, &mut out),
+            Tool::Qwen => others::qwen_turns(&v, at, &mut out),
             Tool::Vibe | Tool::Copilot | Tool::OpenCode => {}
         }
     }
@@ -1150,7 +1168,7 @@ pub fn plan(tool: Tool, path: &Path, tail_bytes: u64) -> Vec<PlanItem> {
                     last = Some(items(&a["plan"], "step"));
                 }
             }
-            Tool::Vibe | Tool::Copilot | Tool::OpenCode => {}
+            Tool::Vibe | Tool::Copilot | Tool::OpenCode | Tool::Kimi | Tool::Qwen => {}
         }
     }
     last.unwrap_or_default()

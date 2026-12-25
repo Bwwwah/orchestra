@@ -600,7 +600,10 @@ impl Reader {
             | Agent::Codex
             | Agent::Antigravity
             | Agent::Copilot
-            | Agent::OpenCode => {}
+            | Agent::OpenCode
+            | Agent::Kimi
+            | Agent::Qwen
+            | Agent::Kiro => {}
         }
     }
 

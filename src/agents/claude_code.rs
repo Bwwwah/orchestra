@@ -38,6 +38,7 @@ pub static SPEC: AgentSpec = AgentSpec {
     },
     home: ".claude",
     home_var: Some("CLAUDE_CONFIG_DIR"),
+    moved_by: None,
     conversations: Conversations {
         place: Place::HomeByProject("projects"),
         depth: 1,

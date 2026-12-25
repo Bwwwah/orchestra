@@ -29,6 +29,7 @@ pub static SPEC: AgentSpec = AgentSpec {
     mcp: McpPlug::None,
     home: ".gemini",
     home_var: None,
+    moved_by: None,
     // Named by its logs; what it writes there is not verified yet.
     conversations: Conversations {
         place: Place::Home("antigravity/conversations"),

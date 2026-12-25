@@ -23,6 +23,7 @@ pub static SPEC: AgentSpec = AgentSpec {
     mcp: McpPlug::Toml("config.toml"),
     home: ".vibe",
     home_var: Some("VIBE_HOME"),
+    moved_by: None,
     // `unified/<session>/generations/<n>/projection-state.json` (older versions: 1 deep).
     conversations: Conversations {
         place: Place::Session("logs/session"),

@@ -122,7 +122,7 @@ pub fn plug_cli(agent: &Agent, exe: &Path, path: &str) -> Outcome {
         Tool::Codex => cli(&agent.bin, &["mcp", "list"], path)
             .ok()
             .filter(|o| o.contains(NAME)),
-        Tool::Vibe | Tool::Copilot | Tool::OpenCode => {
+        Tool::Vibe | Tool::Copilot | Tool::OpenCode | Tool::Kimi | Tool::Qwen => {
             unreachable!("plug_cli returns before for Mistral Vibe and Copilot")
         }
     };
@@ -506,16 +506,15 @@ pub(crate) fn current_home(agent: crate::auto::Agent) -> PathBuf {
     {
         return PathBuf::from(config).join("opencode");
     }
-    // Its folder can be moved, but isn't another account (`AgentSpec::home_var`).
-    if agent == crate::auto::Agent::Copilot {
-        return copilot_home();
-    }
-    agent
-        .spec()
-        .home_var
-        .and_then(std::env::var_os)
+    let spec = agent.spec();
+    let moved = match (spec.home_var, spec.moved_by) {
+        (Some(var), _) => std::env::var_os(var),
+        (None, Some(var)) => std::env::var_os(var).filter(|d| !d.is_empty()),
+        (None, None) => None,
+    };
+    moved
         .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(agent.spec().home))
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(spec.home))
 }
 
 /// Mistral Vibe's servers: the `[[mcp_servers]]` tables of its `config.toml`.
@@ -533,10 +532,7 @@ fn vibe_present(text: &str) -> Present {
 
 /// GitHub Copilot CLI's folder: `$COPILOT_HOME`, by default `~/.copilot`.
 pub(crate) fn copilot_home() -> PathBuf {
-    std::env::var_os("COPILOT_HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".copilot"))
+    current_home(crate::auto::Agent::Copilot)
 }
 
 /// GitHub Copilot CLI's user servers: `mcp-config.json` of its folder.
@@ -820,7 +816,7 @@ fn craft_sync(ai: Ai, want: &[crate::catalog::CraftLaunch], path: &str) -> Craft
         let present = match a.tool {
             Tool::ClaudeCode => claude_present(&read(crate::usage::claude_json(None))),
             Tool::Codex => codex_present(&read(codex_config())),
-            Tool::Vibe | Tool::Copilot | Tool::OpenCode => {
+            Tool::Vibe | Tool::Copilot | Tool::OpenCode | Tool::Kimi | Tool::Qwen => {
                 unreachable!("Ai::agent never gives Mistral Vibe nor Copilot")
             }
         };
@@ -1110,16 +1106,25 @@ pub enum Ai {
     Copilot,
     /// OpenCode, an open source coding agent in the terminal (`opencode`).
     OpenCode,
+    /// Kimi Code CLI, Moonshot AI's coding agent in the terminal (`kimi`).
+    Kimi,
+    /// Qwen Code, Alibaba's coding agent in the terminal (`qwen`).
+    Qwen,
+    /// Kiro CLI, AWS's coding agent in the terminal (`kiro-cli`).
+    Kiro,
 }
 
 impl Ai {
-    pub const ALL: [Ai; 8] = [
+    pub const ALL: [Ai; 11] = [
         Ai::ClaudeCode,
         Ai::Codex,
         Ai::Antigravity,
         Ai::Vibe,
         Ai::Copilot,
         Ai::OpenCode,
+        Ai::Kimi,
+        Ai::Qwen,
+        Ai::Kiro,
         Ai::ClaudeDesktop,
         Ai::Cursor,
     ];
@@ -1367,7 +1372,7 @@ fn plugged(ai: Ai, path: &str) -> bool {
         return match a.tool {
             Tool::ClaudeCode => cli(&a.bin, &["mcp", "get", NAME], path).is_ok(),
             Tool::Codex => cli(&a.bin, &["mcp", "list"], path).is_ok_and(|o| o.contains(NAME)),
-            Tool::Vibe | Tool::Copilot | Tool::OpenCode => {
+            Tool::Vibe | Tool::Copilot | Tool::OpenCode | Tool::Kimi | Tool::Qwen => {
                 unreachable!("Ai::agent never gives Mistral Vibe nor Copilot")
             }
         };
