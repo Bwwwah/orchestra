@@ -1020,7 +1020,11 @@ impl NotesApp {
                     }
                 }
                 Action::RestoreTrashed(what) => match self.ws.restore(&what) {
-                    Ok(()) => self.ack(crate::tr!("Restauré.", "Restored.")),
+                    Ok(()) => {
+                        // It may be a skill: the screen Skills reads them again.
+                        self.skills_seen = None;
+                        self.ack(crate::tr!("Restauré.", "Restored."));
+                    }
                     Err(e) => self.fail(e),
                 },
                 Action::DeleteTrashed(what) => {

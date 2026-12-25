@@ -455,6 +455,24 @@ pub fn prune(store: &Path, roots: &[Root]) {
     }
 }
 
+/// The origin file of the skill in `dir`, `<dir>.json`; an error when `dir` isn't the folder of
+/// a skill of the store `store`.
+pub(super) fn origin_file(store: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let name = dir.file_name().map(|n| n.to_string_lossy().to_string());
+    let inside = dir.parent() == Some(store) && fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    match name.filter(|n| inside && !n.starts_with('.')) {
+        Some(name) => Ok(store.join(format!("{name}.json"))),
+        None => Err(format!(
+            "{} : {}",
+            dir.display(),
+            crate::tr!(
+                "pas un skill du dossier d'Orchestra",
+                "not a skill of Orchestra's folder"
+            )
+        )),
+    }
+}
+
 /// Removes the skill in `dir` (a folder of the store `store`) from Orchestra: first Orchestra's
 /// links to it in each of `roots` (the folders for all projects and those of every project), then
 /// its origin file `<dir>.json` and its folder. A link that can't be removed stops it before
@@ -462,20 +480,7 @@ pub fn prune(store: &Path, roots: &[Root]) {
 /// folders and links of the same name stay. Gives the AIs it was switched on for, in
 /// `Agent::ALL` order.
 pub fn uninstall(store: &Path, dir: &Path, roots: &[Root]) -> Result<Vec<Agent>, String> {
-    let name = dir.file_name().map(|n| n.to_string_lossy().to_string());
-    let inside = dir.parent() == Some(store)
-        && name.as_deref().is_some_and(|n| !n.starts_with('.'))
-        && fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
-    if !inside {
-        return Err(format!(
-            "{} : {}",
-            dir.display(),
-            crate::tr!(
-                "pas un skill du dossier d'Orchestra",
-                "not a skill of Orchestra's folder"
-            )
-        ));
-    }
+    let json = origin_file(store, dir)?;
     let mut agents: Vec<Agent> = spots(dir, roots)
         .into_iter()
         .filter(|(_, s)| *s == Spot::On)
@@ -484,7 +489,6 @@ pub fn uninstall(store: &Path, dir: &Path, roots: &[Root]) -> Result<Vec<Agent>,
     agents.sort();
     agents.dedup();
     switch_off(dir, roots)?;
-    let json = store.join(format!("{}.json", name.unwrap_or_default()));
     match fs::remove_file(&json) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(format!("{} : {e}", json.display()));
@@ -565,22 +569,22 @@ fn carry(store: &Path, old: &[String], roots: &[Root], on: impl FnOnce() -> bool
 }
 
 #[cfg(unix)]
-fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+pub(super) fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
 #[cfg(windows)]
-fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+pub(super) fn symlink(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_dir(target, link)
 }
 
 #[cfg(unix)]
-fn remove_link(link: &Path) -> std::io::Result<()> {
+pub(super) fn remove_link(link: &Path) -> std::io::Result<()> {
     fs::remove_file(link)
 }
 
 #[cfg(windows)]
-fn remove_link(link: &Path) -> std::io::Result<()> {
+pub(super) fn remove_link(link: &Path) -> std::io::Result<()> {
     // A directory link is removed as a directory on Windows; the folder it points to stays.
     fs::remove_dir(link).or_else(|_| fs::remove_file(link))
 }

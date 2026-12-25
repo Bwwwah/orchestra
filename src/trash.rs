@@ -1,16 +1,18 @@
-//! The trash: pages (projects included, they are pages), database rows and project steps
-//! deleted, kept `KEEP_DAYS` days and then deleted for good.
+//! The trash: pages (projects included, they are pages), database rows, project steps and
+//! skills deleted, kept `KEEP_DAYS` days and then deleted for good.
 //!
 //! A page stays in `Workspace::pages`, marked `trashed` with when and by whom
 //! (`Page::trashed_at`, `Page::trashed_by`). A row or a step leaves its database or its
 //! project at once (a step is remembered there as deleted, so that a shared copy doesn't
 //! bring it back) and waits here, in `Workspace::trash`, with where it came from. The trash
-//! of rows and steps stays on this computer.
+//! of rows and steps stays on this computer. So does that of skills, whose files wait in a
+//! folder of their own (`skills::bin`).
 //!
 //! An AI (MCP) can put a page or a row in the trash, never empty it nor delete for good.
 
 use crate::model::{Page, Row, Workspace, now_ms};
 use crate::project::Step;
+use crate::skills::bin;
 use serde::{Deserialize, Serialize};
 
 /// How long something stays in the trash before it is deleted for good.
@@ -19,7 +21,7 @@ pub const DAY_MS: u64 = 24 * 3600 * 1000;
 /// Below this many days left, the screen says it in orange.
 pub const SOON_DAYS: u64 = 5;
 
-/// A row or a step waiting in the trash.
+/// A row, a step or a skill waiting in the trash.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TrashedItem {
     /// Its own id in the trash.
@@ -58,6 +60,14 @@ pub enum Trashed {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         waited_by: Vec<String>,
     },
+    /// A skill: its files wait in `skills::bin::dir()`, under the item's id.
+    Skill {
+        /// Orchestra's own, with where it was switched on; else one of an AI's folder.
+        #[serde(default)]
+        ours: bool,
+        #[serde(default)]
+        places: Vec<bin::Place>,
+    },
 }
 
 /// The kinds the trash screen filters by.
@@ -67,10 +77,17 @@ pub enum Kind {
     Row,
     Step,
     Project,
+    Skill,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Page, Kind::Row, Kind::Step, Kind::Project];
+    pub const ALL: [Kind; 5] = [
+        Kind::Page,
+        Kind::Row,
+        Kind::Step,
+        Kind::Project,
+        Kind::Skill,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -78,6 +95,7 @@ impl Kind {
             Kind::Row => crate::tr!("Ligne de base", "Database row"),
             Kind::Step => crate::tr!("Étape", "Step"),
             Kind::Project => crate::tr!("Projet", "Project"),
+            Kind::Skill => "Skill",
         }
     }
 
@@ -88,11 +106,13 @@ impl Kind {
             Kind::Row => crate::tr!("Lignes de base", "Database rows"),
             Kind::Step => crate::tr!("Étapes", "Steps"),
             Kind::Project => crate::tr!("Projets", "Projects"),
+            Kind::Skill => "Skills",
         }
     }
 }
 
-/// Which thing of the trash: a page (by its id) or a row or step (by its trash id).
+/// Which thing of the trash: a page (by its id), or a row, a step or a skill (by its trash
+/// id).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ref {
     Page(String),
@@ -105,7 +125,8 @@ pub struct Entry {
     pub what: Ref,
     pub kind: Kind,
     pub name: String,
-    /// Where it was: the parent page, the database, the project (empty: the top level).
+    /// Where it was: the parent page, the database, the project (empty: the top level), or the
+    /// folder an AI read a skill from.
     pub place: String,
     pub by: String,
     pub at: u64,
@@ -170,6 +191,15 @@ impl Workspace {
             let (kind, place) = match &it.what {
                 Trashed::Row { page, .. } => (Kind::Row, title(page)),
                 Trashed::Step { project, .. } => (Kind::Step, title(project)),
+                Trashed::Skill { ours: true, .. } => (Kind::Skill, "Orchestra".into()),
+                Trashed::Skill { places, .. } => {
+                    // Its folder rather than a link to it.
+                    let real = places.iter().find(|p| p.link.is_none());
+                    let path = real.or(places.first()).map(|p| std::path::Path::new(&p.path));
+                    let folder = path.and_then(|p| p.parent());
+                    let folder = folder.map(|f| f.display().to_string());
+                    (Kind::Skill, folder.unwrap_or_default())
+                }
             };
             Entry {
                 what: Ref::Item(it.id.clone()),
@@ -252,8 +282,29 @@ impl Workspace {
         true
     }
 
-    /// Bring `what` back where it was. A row or a step whose database or project is gone
-    /// stays in the trash, with the reason.
+    /// Put the skill `name` in the trash, all its `items` with it: Orchestra's own (`ours`) or
+    /// an AI's. Gives where it waits; when one of them can't be taken, nothing changed.
+    pub fn trash_skill(
+        &mut self,
+        name: &str,
+        ours: bool,
+        items: &[bin::Item],
+        by: &str,
+    ) -> Result<Ref, String> {
+        let id = crate::model::new_id();
+        let places = bin::take(&bin::dir(), &id, items)?;
+        self.trash.push(TrashedItem {
+            id: id.clone(),
+            at: now_ms(),
+            by: by.to_string(),
+            name: name.to_string(),
+            what: Trashed::Skill { ours, places },
+        });
+        Ok(Ref::Item(id))
+    }
+
+    /// Bring `what` back where it was. A row or a step whose database or project is gone, or a
+    /// skill whose place is taken, stays in the trash, with the reason.
     pub fn restore(&mut self, what: &Ref) -> Result<(), String> {
         let id = match what {
             Ref::Page(id) => {
@@ -323,6 +374,7 @@ impl Workspace {
                     }
                 }
             }
+            Trashed::Skill { places, .. } => bin::put_back(&bin::dir(), id, &places)?,
         }
         self.trash.remove(at);
         self.trash_gone.insert(id.clone());
@@ -345,7 +397,7 @@ impl Workspace {
     }
 
     /// Delete `what` for good. Gives the pages deleted (sub-pages included), whose
-    /// versions are then to forget.
+    /// versions are then to forget. A skill whose files can't be deleted stays in the trash.
     pub fn delete_for_good(&mut self, what: &Ref) -> Vec<String> {
         match what {
             Ref::Page(id) => {
@@ -358,6 +410,11 @@ impl Workspace {
                 gone
             }
             Ref::Item(id) => {
+                let skill =
+                    |it: &TrashedItem| it.id == *id && matches!(it.what, Trashed::Skill { .. });
+                if self.trash.iter().any(skill) && bin::erase(&bin::dir(), id).is_err() {
+                    return vec![];
+                }
                 self.trash.retain(|it| &it.id != id);
                 self.trash_gone.insert(id.clone());
                 vec![]
@@ -585,6 +642,43 @@ mod tests {
         assert_eq!(ws.empty_trash(), [base]);
         assert!(ws.trash_entries().is_empty());
         assert_eq!(steps(&ws, &proj), ["La vérifier"]);
+    }
+
+    #[test]
+    fn a_skill_waits_thirty_days_with_its_files() {
+        let name = format!("orchestra-trash-{}", crate::model::new_id());
+        let home = std::env::temp_dir().join(name);
+        let dir = home.join(".claude/skills/pdf");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "x").unwrap();
+        let items = [bin::Item {
+            path: dir.clone(),
+            project: None,
+        }];
+        let mut ws = Workspace::default();
+        let at = ws.trash_skill("pdf", false, &items, "Damien").unwrap();
+        assert!(!dir.exists());
+        let e = ws.trash_entries()[0].clone();
+        assert_eq!((e.kind, e.name.as_str()), (Kind::Skill, "pdf"));
+        let folder = home.join(".claude/skills").display().to_string();
+        assert_eq!((e.place, e.by.as_str()), (folder, "Damien"));
+        // Written and read again, it still comes back.
+        let json = serde_json::to_string(&ws).unwrap();
+        let mut ws: Workspace = serde_json::from_str(&json).unwrap();
+        ws.restore(&at).unwrap();
+        assert!(dir.join("SKILL.md").is_file() && ws.trash.is_empty());
+
+        // Its place taken: it stays in the trash. After thirty days, its files go too.
+        let at = ws.trash_skill("pdf", false, &items, "").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(ws.restore(&at).is_err());
+        let Ref::Item(id) = &at else { unreachable!() };
+        assert!(bin::dir().join(id).is_dir());
+        ws.purge_trash(now_ms() + 29 * DAY_MS);
+        assert_eq!(ws.trash.len(), 1);
+        ws.purge_trash(now_ms() + 31 * DAY_MS);
+        assert!(ws.trash.is_empty() && !bin::dir().join(id).exists());
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

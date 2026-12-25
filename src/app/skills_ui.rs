@@ -7,6 +7,7 @@ use super::settings::{Look, button, cancel_button};
 use super::*;
 
 mod clean;
+mod delete;
 mod explain;
 mod list;
 mod monthly;
@@ -131,11 +132,10 @@ pub(super) struct SkillAdd {
     /// Under a skill of `added`, by folder: what switching it on or off gave, as (it worked,
     /// sentence).
     switch_note: Option<(std::path::PathBuf, bool, String)>,
-    /// The skill of `added`, by folder, the person asked to remove from Orchestra: confirmed or
-    /// not under its row.
-    remove: Option<std::path::PathBuf>,
-    /// What the last removal gave, as (it worked, sentence), above the list.
-    removed_note: Option<(bool, String)>,
+    /// « Supprimer » (`delete`): the skill of an AI's folder waiting for an answer, and the last
+    /// one deleted.
+    deleting: Option<delete::Asking>,
+    deleted: Option<delete::Deleted>,
     /// Where each of `added` stands against its origin (`update::check`), by folder.
     updates: std::collections::HashMap<
         std::path::PathBuf,
@@ -1571,59 +1571,6 @@ fn autonomous_confirmation(
     (yes, no)
 }
 
-/// Under a skill of Orchestra (`name`) the person asked to remove, switched on for `agents`
-/// (empty: switched off everywhere): what removing it does, then « Retirer » or « Annuler ».
-/// Gives (removed, cancelled).
-fn removal_confirmation(
-    ui: &mut egui::Ui,
-    name: &str,
-    agents: &str,
-    t: &Tone,
-    l: &Look,
-) -> (bool, bool) {
-    let (mut yes, mut no) = (false, false);
-    ui.add_space(4.0);
-    egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0, super::style::RED.gamma_multiply(0.45)))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(
-                egui::Label::new(
-                    RichText::new(removal_sentence(name, agents))
-                        .size(super::style::SMALL)
-                        .color(t.secondary),
-                )
-                .wrap(),
-            );
-            ui.add_space(6.0);
-            (yes, no) = risky_buttons(
-                ui,
-                &crate::trf!("Retirer « {name} »", "Remove « {name} »"),
-                t,
-                l,
-            );
-        });
-    (yes, no)
-}
-
-/// What removing the skill `name` from Orchestra does, `agents` being the AIs it is switched
-/// on for (empty: none).
-fn removal_sentence(name: &str, agents: &str) -> String {
-    if agents.is_empty() {
-        crate::trf!(
-            "Retirer « {name} » d'Orchestra ? Il n'est activé pour aucune IA : sa copie est supprimée de cet ordinateur. Vous pourrez l'ajouter de nouveau.",
-            "Remove « {name} » from Orchestra? It is switched on for no AI: its copy is deleted from this computer. You can add it again."
-        )
-    } else {
-        crate::trf!(
-            "Retirer « {name} » d'Orchestra ? Il est retiré de toutes les IA ({agents}), pour tous les projets et dans chaque projet, puis sa copie est supprimée de cet ordinateur. Les sessions en cours peuvent l'avoir déjà lu. Vous pourrez l'ajouter de nouveau.",
-            "Remove « {name} » from Orchestra? It is removed from every AI ({agents}), for all projects and in each project, then its copy is deleted from this computer. Running sessions may have read it already. You can add it again."
-        )
-    }
-}
-
 /// The menu of « Activer ▾ » on a skill of Orchestra: « Tous les projets », then each project
 /// with a folder (`projects`: its id, title and where the skill stands in its folder), the
 /// places where it is switched on ticked. Gives the one clicked: (None for all projects or the
@@ -2028,8 +1975,7 @@ impl NotesApp {
     /// « Créer le skill » under a recurring lesson of the project `page_id` (`on`): its skill
     /// written into Orchestra, scanned as copied (`skills::lesson::write`), then switched on for
     /// that project only, as « … › Skills » does: a danger found by the scan opens its
-    /// confirmation in the screen Skills. « Annuler » (not `on`): the skill removed, from every
-    /// AI and from Orchestra.
+    /// confirmation in the screen Skills. « Annuler » (not `on`): the skill goes to the trash.
     pub(super) fn lesson_skill(
         &mut self,
         page_id: &str,
@@ -2044,14 +1990,12 @@ impl NotesApp {
         if !on {
             let found = lesson::find(&self.skill_add.added, &root, lesson).map(|a| a.dir.clone());
             if let Some(dir) = found {
-                self.remove_skill(&dir);
-                match self.skill_add.removed_note.take() {
-                    Some((true, sentence)) => self.ack(sentence),
-                    Some((false, sentence)) => {
-                        self.fail(sentence);
+                match self.trash_our_skill(&dir) {
+                    Ok(deleted) => self.ack(deleted.said()),
+                    Err(e) => {
+                        self.fail(e);
                         return;
                     }
-                    None => {}
                 }
             }
             lesson::forget(&root, lesson);
@@ -2646,9 +2590,8 @@ impl NotesApp {
         // « Voir ses fichiers »: the skill's folder.
         let mut see_files: Option<std::path::PathBuf> = None;
         let mut update: Option<usize> = None;
-        // « Retirer… » clicked on a skill, then its confirmation answered.
-        let mut remove_asked: Option<usize> = None;
-        let (mut remove_now, mut remove_cancel) = (false, false);
+        // « Supprimer »: the skill's folder.
+        let mut delete: Option<std::path::PathBuf> = None;
         // « Utilisable en session autonome » ticked (true) or not on a skill, then its
         // confirmation answered.
         let mut autonomous: Option<(usize, bool)> = None;
@@ -2721,7 +2664,7 @@ impl NotesApp {
             let line_clicked = line.clicked();
             // Opened: its full description, for which AIs and projects it is switched on,
             // where it comes from, its uses, a new version and what the scan found, then
-            // « Pour un projet ▾ », « Mettre à jour… », « Retirer… » and the autonomous box.
+            // « Pour un projet ▾ », « Mettre à jour… », « Supprimer » and the autonomous box.
             if open {
                 skill_details(ui, |ui| {
                     ui.vertical(|ui| {
@@ -2774,17 +2717,18 @@ impl NotesApp {
                             }
                         }
                         let r = ui.add_enabled_ui(!busy, |ui| {
-                            button(ui, crate::tr!("Retirer…", "Remove…"), t, l)
+                            button(ui, crate::tr!("Supprimer", "Delete"), t, l)
                         });
                         if r.inner
-                            .on_hover_text(crate::tr!(
-                                "Retire ce skill de toutes les IA, pour tous les projets et dans chaque projet, puis supprime sa copie d'Orchestra. Demande confirmation.",
-                                "Removes this skill from every AI, for all projects and in each project, then deletes Orchestra's copy. Asks for confirmation."
+                            .on_hover_text(crate::trf!(
+                                "Retire ce skill de toutes les IA, pour tous les projets et dans chaque projet, et le garde {} jours dans la corbeille.",
+                                "Removes this skill from every AI, for all projects and in each project, and keeps it {} days in the trash.",
+                                crate::trash::KEEP_DAYS
                             ))
                             .clicked()
                             && !busy
                         {
-                            remove_asked = Some(i);
+                            delete = Some(a.dir.clone());
                         }
                     });
                 });
@@ -2807,17 +2751,6 @@ impl NotesApp {
                     Some(explain::Answer::No) => cancel = true,
                     None => {}
                 }
-            }
-            if self.skill_add.remove.as_ref() == Some(&a.dir) {
-                // The AIs it is switched on for, for all projects or in a project.
-                let mut all: Spots = spots.clone();
-                for (_, _, s) in &projects {
-                    all.extend(s.iter().cloned());
-                }
-                let agents = agents_at(&all, crate::skills::link::Spot::On);
-                let (yes, no) = removal_confirmation(ui, &a.fetched.name, &agents, t, l);
-                remove_now |= yes;
-                remove_cancel |= no;
             }
             if let Some((dir, ok, note)) = &self.skill_add.switch_note
                 && *dir == a.dir
@@ -2850,18 +2783,8 @@ impl NotesApp {
         {
             self.fail(e);
         }
-        if remove_cancel {
-            self.skill_add.remove = None;
-        }
-        if let Some(i) = remove_asked
-            && let Some(a) = self.skill_add.added.get(i)
-        {
-            self.skill_add.remove = Some(a.dir.clone());
-            self.skill_add.confirm = None;
-            self.skill_add.switch_note = None;
-        }
-        if remove_now && let Some(dir) = self.skill_add.remove.take() {
-            self.remove_skill(&dir);
+        if let Some(dir) = delete {
+            self.delete_skill(&dir, "");
             return;
         }
         if autonomous_no {
@@ -3022,58 +2945,6 @@ impl NotesApp {
         // Listing them again reads the validation (and scans again what changed).
         let store = crate::skills::github::store_dir();
         self.skill_add.added = crate::skills::github::added(&store);
-    }
-
-    /// Removes the skill of Orchestra in `dir`: from every AI, for all projects and in each
-    /// project's folder, then its copy (`link::uninstall`); the list is read again.
-    fn remove_skill(&mut self, dir: &std::path::Path) {
-        use crate::skills::link;
-        let Some(a) = self.skill_add.added.iter().find(|a| a.dir == dir).cloned() else {
-            return;
-        };
-        let mut roots = link::user_roots();
-        for p in &self.skill_add.projects {
-            roots.extend(link::project_roots(&p.folder));
-        }
-        let store = crate::skills::github::store_dir();
-        let name = &a.fetched.name;
-        let note = match link::uninstall(&store, dir, &roots) {
-            Ok(agents) if agents.is_empty() => (
-                true,
-                crate::trf!(
-                    "« {name} » est retiré d'Orchestra : sa copie est supprimée.",
-                    "« {name} » is removed from Orchestra: its copy is deleted."
-                ),
-            ),
-            Ok(agents) => {
-                let agents = agents.iter().map(|a| a.label()).collect::<Vec<_>>().join(", ");
-                (
-                    true,
-                    crate::trf!(
-                        "« {name} » est retiré d'Orchestra et de {agents}, pour tous les projets et dans chaque projet : sa copie est supprimée.",
-                        "« {name} » is removed from Orchestra and from {agents}, for all projects and in each project: its copy is deleted."
-                    ),
-                )
-            }
-            Err(e) => (
-                false,
-                crate::trf!(
-                    "« {name} » n'est pas retiré : {e}",
-                    "« {name} » isn't removed: {e}"
-                ),
-            ),
-        };
-        // Its new version, shown and not installed, goes with it.
-        if self.skill_add.from == AddFrom::Update(dir.to_path_buf()) && !self.skill_add.busy {
-            self.skill_add.pending = None;
-            self.skill_add.note = None;
-        }
-        self.skill_add.updates.remove(dir);
-        self.skill_add.removed_note = Some(note);
-        self.skill_add.added = crate::skills::github::added(&store);
-        self.skill_add.refresh_spots(&store);
-        // The AIs' list no longer shows its links.
-        self.skills_seen = None;
     }
 
     /// Once the skill `name` (in `dir`) is switched off for all projects (`project` None) or
@@ -3597,19 +3468,6 @@ mod wording_tests {
         assert_eq!(label(None, false), "Activer pour tous les projets");
         assert_eq!(label(None, true), "Désactiver pour tous les projets");
         assert_eq!(label(Some("Site"), true), "Désactiver pour le projet « Site »");
-    }
-}
-
-#[cfg(test)]
-mod removal_tests {
-    use super::*;
-
-    #[test]
-    fn removing_a_skill_says_which_ais_lose_it() {
-        let on = removal_sentence("pdf", "Claude Code, Codex");
-        assert!(on.contains("(Claude Code, Codex)") && on.contains("dans chaque projet"));
-        let off = removal_sentence("pdf", "");
-        assert!(off.contains("aucune IA") && !off.contains("()"));
     }
 }
 

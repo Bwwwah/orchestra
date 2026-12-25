@@ -1,12 +1,13 @@
 //! « Skills » (`View::Skills`): the search (`search`), then one project at a time, the skills
 //! active in it as cards, those switched off on demand, then the lessons. What a skill asks or
-//! says (its details, a danger to confirm, a new version, its removal) shows in a window.
+//! says (its details, a danger to confirm, a new version, its deletion) shows in a window.
 
 use super::*;
 use crate::app::nav_column::NavTeam;
 use crate::app::parts::kit;
 use crate::app::parts::kit::menu::{self, Item, Menu};
 use crate::app::style::{palette, typo};
+use crate::skills::Origin;
 use crate::skills::overlap::Active;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -82,6 +83,10 @@ struct Page {
     search: search::Shown,
     /// What was just added, from there or from the suggestions, to be undone.
     gained: Option<String>,
+    /// The skill just deleted, to be undone.
+    deleted: Option<String>,
+    /// Who brings those of `provided`: an AI, the Claude account.
+    provided_by: Vec<Origin>,
 }
 
 /// What the person asked for.
@@ -99,7 +104,9 @@ enum Asked {
     Everywhere(PathBuf, bool),
     Autonomous(PathBuf, bool),
     Update(PathBuf),
-    Remove(PathBuf),
+    Delete(PathBuf),
+    /// « Annuler » after a deletion.
+    Undelete,
     /// On the card « Nettoyer ».
     Clean(clean::Asked),
     /// On « Suggestions pour ce projet », or « Annuler » after an addition.
@@ -416,7 +423,20 @@ fn menu_rows(m: &mut Menu, c: &Card, project: bool) -> Option<Asked> {
     if m.item(see.icon(icons::Icon::Page)) {
         asked = Some(Asked::Detail(dir()));
     }
-    let Some(o) = c.ours else { return asked };
+    let days = crate::trf!(
+        "Reste {} jours dans la corbeille.",
+        "Stays {} days in the trash.",
+        crate::trash::KEEP_DAYS
+    );
+    let delete = Item::new(crate::tr!("Supprimer", "Delete")).help(&days);
+    let delete = delete.icon(icons::Icon::Trash).danger();
+    let Some(o) = c.ours else {
+        m.separator();
+        if m.item(delete) {
+            asked = Some(Asked::Delete(dir()));
+        }
+        return asked;
+    };
     let update = Item::new(crate::tr!("Mettre à jour…", "Update…")).icon(icons::Icon::Download);
     if o.new_version && m.item(update) {
         asked = Some(Asked::Update(dir()));
@@ -445,10 +465,8 @@ fn menu_rows(m: &mut Menu, c: &Card, project: bool) -> Option<Asked> {
         switch(alone, o.autonomous, Asked::Autonomous);
     }
     m.separator();
-    // Its window asks to confirm.
-    let remove = Item::new(crate::tr!("Retirer d'Orchestra…", "Remove from Orchestra…"));
-    if m.item(remove.icon(icons::Icon::Trash).danger()) {
-        asked = Some(Asked::Remove(dir()));
+    if m.item(delete) {
+        asked = Some(Asked::Delete(dir()));
     }
     asked
 }
@@ -599,6 +617,33 @@ fn section(ui: &mut egui::Ui, text: &str) {
     );
 }
 
+/// The skills `names` that come with the AIs or the Claude account (`by`), and where they are
+/// taken away: not here, they would come back.
+fn provided_line(ui: &mut egui::Ui, names: &[String], by: &[Origin]) {
+    if names.is_empty() {
+        return;
+    }
+    let some = joined(names, 6);
+    let mut said = crate::trf!(
+        "Fournis avec tes IA et toujours actifs : {some}.",
+        "Shipped with your AIs and always active: {some}."
+    );
+    if by.contains(&Origin::Synced) {
+        said += crate::tr!(
+            " Ceux de ton compte Claude se retirent sur claude.ai, dans les réglages des skills.",
+            " Those of your Claude account are taken away on claude.ai, in the skill settings."
+        );
+    }
+    if by.contains(&Origin::BuiltIn) {
+        said += crate::tr!(
+            " Ceux de Codex se désactivent dans son fichier de réglages, ~/.codex/config.toml.",
+            " Codex's are switched off in its settings file, ~/.codex/config.toml."
+        );
+    }
+    ui.add(egui::Label::new(faint(said)).wrap())
+        .on_hover_text(names.join(", "));
+}
+
 /// What the search for `query` gives: the skills the person has, then those of GitHub.
 fn found(ui: &mut egui::Ui, page: &Page, query: &str) -> Option<Asked> {
     let mut asked = None;
@@ -620,14 +665,7 @@ fn found(ui: &mut egui::Ui, page: &Page, query: &str) -> Option<Asked> {
         section(ui, crate::tr!("Tu l'as déjà", "You already have it"));
         asked = card_grid(ui, &on, true, project).or(asked);
         asked = card_grid(ui, &off, false, project).or(asked);
-        if !provided.is_empty() {
-            let names = joined(&provided, 6);
-            let said = crate::trf!(
-                "Fournis avec tes IA et toujours actifs : {names}.",
-                "Shipped with your AIs and always active: {names}."
-            );
-            ui.add(egui::Label::new(faint(said)).wrap());
-        }
+        provided_line(ui, &provided, &page.provided_by);
         ui.add_space(8.0);
     }
     match page.search.pack {
@@ -699,6 +737,12 @@ fn screen(
                 }
                 ui.add_space(8.0);
             }
+            if let Some(said) = &page.deleted {
+                if kit::done_message(ui, said) {
+                    asked = Some(Asked::Undelete);
+                }
+                ui.add_space(8.0);
+            }
             if search::on(query) {
                 asked = found(ui, page, query.trim()).or(asked.take());
                 // Clear of the AI's bubble.
@@ -735,16 +779,7 @@ fn screen(
                 section(ui, crate::tr!("Skills éteints", "Skills switched off"));
                 asked = card_grid(ui, &page.off, false, project).or(asked.take());
             }
-            if !page.provided.is_empty() {
-                let names = joined(&page.provided, 6);
-                let said = crate::trf!(
-                    "Fournis avec tes IA et toujours actifs : {names}.",
-                    "Shipped with your AIs and always active: {names}."
-                );
-                let all = page.provided.join(", ");
-                ui.add(egui::Label::new(faint(said)).wrap())
-                    .on_hover_text(all);
-            }
+            provided_line(ui, &page.provided, &page.provided_by);
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
@@ -804,7 +839,6 @@ impl NotesApp {
         let Some(dir) = s.detail.take() else { return };
         s.open.remove(&dir);
         s.confirm = None;
-        s.remove = None;
         s.autonomous_ask = None;
         s.switch_note = None;
         if s.from == AddFrom::Update(dir) && !s.busy {
@@ -855,6 +889,12 @@ impl NotesApp {
             .collect();
         let lessons = self.lessons_to_keep(ctx);
         let gained = s.gained.as_ref().and_then(|g| g.said_for(id));
+        let brings = |o: &Origin| {
+            let mut all = installed.iter();
+            all.any(|k| k.origin == *o && provided.contains(&k.name))
+        };
+        let provided_by = [Origin::BuiltIn, Origin::Synced];
+        let provided_by = provided_by.into_iter().filter(brings).collect();
         Page {
             projects,
             chosen,
@@ -867,6 +907,8 @@ impl NotesApp {
             next_sort: monthly::next_shown(&self.ws.settings.skill_sort_since),
             search: s.search.shown(&s.added, s.busy || s.bringing.is_some()),
             gained,
+            deleted: self.deleted_said(),
+            provided_by,
         }
     }
 
@@ -912,6 +954,7 @@ impl NotesApp {
             self.skills_asked(&ctx, asked, page.chosen);
         }
         self.skill_detail_window(&ctx, &t, &l);
+        self.delete_window(&ctx, &t, &l);
         self.lessons_window(&ctx, &t, &l);
         self.skill_added_said();
     }
@@ -956,10 +999,8 @@ impl NotesApp {
                 }
                 self.skill_detail(dir);
             }
-            Asked::Remove(dir) => {
-                self.skill_add.remove = Some(dir.clone());
-                self.skill_detail(dir);
-            }
+            Asked::Delete(dir) => self.delete_skill(&dir, project.as_deref().unwrap_or_default()),
+            Asked::Undelete => self.undo_deleted(),
             Asked::Clean(asked) => {
                 if let Some(id) = project {
                     self.clean_asked(ctx, &id, asked);
@@ -1066,10 +1107,6 @@ impl NotesApp {
                 close = button(ui, crate::tr!("Fermer", "Close"), t, l).clicked();
             });
         });
-        if let Some((ok, said)) = self.skill_add.removed_note.take() {
-            close |= ok;
-            if ok { self.ack(said) } else { self.fail(said) }
-        }
         if close || resp.should_close() {
             self.close_skill_detail();
         }
@@ -1391,12 +1428,50 @@ mod tests {
         h.get_by_label("Actif dans ce projet").click();
         h.run();
         assert_eq!(h.state().3, Some(Asked::Here("/s/review".into(), false)));
-        // An AI's own skill can only be looked at.
+        h.run_steps(24);
+        h.get_by_label("Actions sur « review »").click();
+        h.run();
+        h.get_by_label("Supprimer").click();
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Delete("/s/review".into())));
+        // One of an AI's folder can only be looked at, or deleted.
         h.run_steps(24);
         h.get_by_label("Actions sur « maison »").click();
         h.run();
         h.get_by_label("Voir ce qu'il fait");
-        assert!(h.query_by_label("Retirer d'Orchestra…").is_none());
+        assert!(h.query_by_label("Actif dans ce projet").is_none());
+        h.get_by_label("Supprimer").click();
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Delete("/s/maison".into())));
+    }
+
+    #[test]
+    fn a_skill_deleted_can_be_put_back() {
+        const SAID: &str = "« pdf » est dans la corbeille, pour 30 jours.";
+        let with = Page {
+            deleted: Some(SAID.into()),
+            ..page()
+        };
+        let mut h = harness(with, 1100.0);
+        h.get_by_label(SAID);
+        h.get_by_label("Annuler").click();
+        h.run();
+        assert_eq!(h.state().3, Some(Asked::Undelete));
+    }
+
+    /// Those that come with an AI or the account aren't deleted here: it is said where.
+    #[test]
+    fn the_skills_provided_say_where_they_are_taken_away() {
+        let with = |provided_by| Page {
+            provided_by,
+            ..page()
+        };
+        let h = harness(with(vec![Origin::Synced]), 1100.0);
+        h.get_by_label_contains("sur claude.ai");
+        assert!(h.query_by_label_contains("config.toml").is_none());
+        let h = harness(with(vec![Origin::BuiltIn]), 1100.0);
+        h.get_by_label_contains("config.toml");
+        assert!(h.query_by_label("Actions sur « fourni »").is_none());
     }
 
     #[test]
