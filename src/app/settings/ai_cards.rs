@@ -107,6 +107,7 @@ impl NotesApp {
             ui.add_space(12.0);
         }
         self.own_ai_cards(ui, t, l);
+        ui.add_space(24.0);
         self.ai_settings_rows(ui, t, l);
         self.apply_ai_acts(&ctx, acts);
     }
