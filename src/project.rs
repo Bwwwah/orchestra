@@ -13,7 +13,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 mod groups;
-pub use groups::{GroupPlan, TaskGroup};
+pub use groups::{AFTER_MAX, GroupPlan, TaskGroup};
 
 /// Longest state of play kept (characters), and longest step title. Step titles are what
 /// the AIs work from, so they are kept whole (the window shows one line, a click shows all).
@@ -2459,13 +2459,18 @@ impl Workspace {
 /// The project as Markdown, for the AIs: status, folder, summary, steps, sessions.
 #[cfg(test)]
 pub fn project_to_markdown(page: &Page) -> String {
-    project_to_markdown_with(page, false)
+    project_to_markdown_with(page, &[], false)
 }
 
 /// The project's state of play. `compact` (what an autonomous session reads before each
 /// step): the finished steps are only counted and the AI sessions are left out, since a
-/// session that starts a new conversation at each step reads this again and again.
-pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
+/// session that starts a new conversation at each step reads this again and again. `teams`:
+/// the space's, to name the team of each step.
+pub fn project_to_markdown_with(
+    page: &Page,
+    teams: &[crate::model::Team],
+    compact: bool,
+) -> String {
     let Some(pr) = &page.project else {
         return String::new();
     };
@@ -2557,7 +2562,28 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
         out.push_str(crate::tr!("(aucune)\n", "(none)\n"));
     }
     let hidden = if compact { done } else { 0 };
-    for s in pr.steps.iter().filter(|s| !compact || s.status != StepStatus::Done) {
+    let mut shown_group = None;
+    for (s, group) in pr.steps_by_group() {
+        if compact && s.status == StepStatus::Done {
+            continue;
+        }
+        // A group is named once, above its sub-tasks, which are numbered in their order.
+        let (mut indent, mut place) = ("", String::new());
+        if let Some((g, all)) = &group {
+            if shown_group != Some(&g.id) {
+                shown_group = Some(&g.id);
+                let done = all.iter().filter(|x| x.status == StepStatus::Done).count();
+                out.push_str(&crate::trf!(
+                    "- Groupe « {} » : {done}/{} sous-tâches terminées\n",
+                    "- Group « {} »: {done}/{} sub-tasks done\n",
+                    g.title,
+                    all.len()
+                ));
+            }
+            indent = "  ";
+            let at = all.iter().position(|x| x.id == s.id).unwrap_or(0);
+            place = format!("{}. ", at + 1);
+        }
         let mark = match s.status {
             StepStatus::Done => "x",
             StepStatus::Doing => "~",
@@ -2607,7 +2633,7 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
             )
             .to_string(),
             // A sub-task whose turn hasn't come.
-            _ if let Some(before) = pr.waiting_titles(s) => crate::trf!(
+            _ if let Some(before) = crate::teams::waits_for(pr, s, teams) => crate::trf!(
                 " — attend {before} : ne la prends pas encore",
                 " — waits for {before}: don't take it yet"
             ),
@@ -2629,6 +2655,27 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
             ),
             None => String::new(),
         };
+        // Its team, and the numbers of the sub-tasks it comes after.
+        let mut team = match crate::team_ai::team_of(s, teams) {
+            Some(t) if s.status != StepStatus::Done => {
+                crate::trf!(" — équipe {}", " — team {}", t.name)
+            }
+            _ => String::new(),
+        };
+        if let Some((_, all)) = &group
+            && s.status != StepStatus::Done
+        {
+            let before = pr.prerequisites(s);
+            let numbers: Vec<String> = (1..)
+                .zip(all)
+                .filter(|(_, x)| before.iter().any(|b| b.id == x.id))
+                .map(|(n, _): (usize, _)| n.to_string())
+                .collect();
+            if !numbers.is_empty() {
+                let numbers = numbers.join(", ");
+                team.push_str(&crate::trf!(" — après {numbers}", " — after {numbers}"));
+            }
+        }
         // The person in charge, by name only: an id nobody here has is received text.
         let who = if s.assignee.is_empty() {
             String::new()
@@ -2682,13 +2729,13 @@ pub fn project_to_markdown_with(page: &Page, compact: bool) -> String {
             }
         };
         out.push_str(&format!(
-            "- [{mark}] {} (step_id: {}){src}{from}{who}{held}{entrusted}{blocked}{back}{urgency}\n",
+            "{indent}- [{mark}] {place}{} (step_id: {}){src}{from}{team}{who}{held}{entrusted}{blocked}{back}{urgency}\n",
             s.title, s.id
         ));
         // Its details, quoted under it, for the open steps (a done one needs only its title).
         if s.status != StepStatus::Done && !s.description.is_empty() {
             for line in s.description.lines().filter(|l| !l.trim().is_empty()) {
-                out.push_str(&format!("    > {}\n", line.trim_end()));
+                out.push_str(&format!("{indent}    > {}\n", line.trim_end()));
             }
         }
     }

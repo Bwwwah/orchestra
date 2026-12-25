@@ -110,7 +110,6 @@ pub(super) fn dropped_card(ui: &mut egui::Ui, b: &Board) -> Option<Asked> {
     let key = egui::Id::unique(("tasks-dropped-open", b.page_id));
     let mut open: bool = ui.data(|d| d.get_temp(key)).unwrap_or(false);
     let mut asked = None;
-    ui.add_space(GAP);
     kit::card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.horizontal(|ui| {

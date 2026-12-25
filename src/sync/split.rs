@@ -193,17 +193,26 @@ fn parse(answer: &str, text: &str, teams: &[Team]) -> Result<Split, String> {
     })
 }
 
-/// The sub-tasks with each one after those it waits for, the others in the order given. None:
-/// some wait for each other.
-fn in_order(list: Vec<Subtask>) -> Option<Vec<Subtask>> {
-    // The places in `list`, in their new order.
-    let mut order: Vec<usize> = Vec::with_capacity(list.len());
-    while order.len() < list.len() {
-        let next = (0..list.len()).find(|i| {
-            !order.contains(i) && list[*i].after.iter().all(|before| order.contains(before))
-        })?;
-        order.push(next);
+/// The places of a list whose items each wait for the places `after`, so that each comes after
+/// those it waits for, the others in the order given. Err: the places that could never start,
+/// because of an order that goes round in circles.
+pub(crate) fn order(after: &[Vec<usize>]) -> Result<Vec<usize>, Vec<usize>> {
+    let mut order: Vec<usize> = Vec::with_capacity(after.len());
+    while order.len() < after.len() {
+        let left = |i: &usize| !order.contains(i);
+        let ready = |i: &usize| after[*i].iter().all(|before| order.contains(before));
+        match (0..after.len()).find(|i| left(i) && ready(i)) {
+            Some(next) => order.push(next),
+            None => return Err((0..after.len()).filter(left).collect()),
+        }
     }
+    Ok(order)
+}
+
+/// The sub-tasks in their `order`. None: some wait for each other.
+fn in_order(list: Vec<Subtask>) -> Option<Vec<Subtask>> {
+    let after: Vec<Vec<usize>> = list.iter().map(|s| s.after.clone()).collect();
+    let order = order(&after).ok()?;
     let sorted = order.iter().map(|i| {
         let mut after: Vec<usize> = list[*i]
             .after
