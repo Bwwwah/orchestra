@@ -161,6 +161,21 @@ impl Sessions {
     }
 }
 
+/// The providers used on a subscription, signed in to rather than given an API key
+/// (« openai » for ChatGPT, « github-copilot »). Only the kind of each credential is read.
+pub(super) fn signed_in(db: &Path) -> Vec<String> {
+    let read = || -> rusqlite::Result<Vec<String>> {
+        let c = open(db)?;
+        let mut q = c.prepare(
+            "SELECT DISTINCT integration_id FROM credential
+             WHERE active = 1 AND integration_id IS NOT NULL
+               AND json_extract(value, '$.type') = 'oauth' ORDER BY 1",
+        )?;
+        q.query_map([], |r| r.get(0))?.collect()
+    };
+    read().unwrap_or_default()
+}
+
 /// The last `max` turns of the session at `path` (the database's path, then its id).
 pub(super) fn transcript(path: &Path, max: usize) -> Vec<Turn> {
     let (Some(db), Some(id)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
@@ -320,6 +335,24 @@ mod tests {
             .unwrap();
         assert!(!all.scan(&db, 0));
         assert!(transcript(&db.join("ses_1"), 10).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_subscription_is_told_from_an_api_key() {
+        let (dir, db) = written();
+        assert!(signed_in(&db).is_empty(), "no such table");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                r#"CREATE TABLE credential (integration_id text, value text NOT NULL, active integer);
+                INSERT INTO credential VALUES
+                    ('openai', '{"type":"oauth","access":"a"}', 1),
+                    ('github-copilot', '{"type":"oauth","access":"a"}', NULL),
+                    ('mistral', '{"type":"key","key":"k"}', 1);"#,
+            )
+            .unwrap();
+        assert_eq!(signed_in(&db), ["openai"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

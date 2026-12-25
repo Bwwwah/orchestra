@@ -403,6 +403,114 @@ struct Subscription {
     monthly: bool,
     /// When the window starts again (ms).
     reset: Option<u64>,
+    /// The tools that use it, when there are several or another than its own, each with the
+    /// tokens it took over the window's length (None: not known).
+    tools: Vec<(Agent, Option<u64>)>,
+}
+
+impl Subscription {
+    fn days(&self) -> u64 {
+        if self.monthly { 30 } else { 7 }
+    }
+}
+
+/// The AI whose own subscription is the one behind this provider of OpenCode, and its name.
+fn owner_of(provider: &str) -> Option<(Agent, &'static str)> {
+    match provider {
+        "openai" => Some((Agent::Codex, "ChatGPT")),
+        "github-copilot" => Some((Agent::Copilot, "GitHub Copilot")),
+        "anthropic" => Some((Agent::ClaudeCode, "Claude")),
+        _ => None,
+    }
+}
+
+/// OpenCode has no subscription of its own: its row gives way to those it works on
+/// (`providers`), one row each. The figure of a row is its subscription's, whatever the tool;
+/// an added account's row is left alone, OpenCode being taken to use the usual one.
+fn share_subscriptions(
+    subs: &mut Vec<Subscription>,
+    providers: &[String],
+    keep_of: impl Fn(Agent) -> f32,
+    tokens: impl Fn(Agent, Option<&str>, u64) -> Option<u64>,
+) {
+    if providers.is_empty() {
+        return;
+    }
+    subs.retain(|s| s.agent != Agent::OpenCode);
+    for p in providers {
+        let owner = owner_of(p);
+        // The usual account's comes first (`subscriptions`).
+        let known = owner.and_then(|(a, _)| subs.iter().position(|s| s.agent == a));
+        let monthly = matches!(owner, Some((Agent::Copilot, _)));
+        let i = known.unwrap_or_else(|| {
+            subs.push(Subscription {
+                agent: Agent::OpenCode,
+                name: String::new(),
+                used: None,
+                keep: keep_of(owner.map_or(Agent::OpenCode, |(a, _)| a)),
+                monthly,
+                reset: None,
+                tools: vec![],
+            });
+            subs.len() - 1
+        });
+        let s = &mut subs[i];
+        s.name = owner.map_or(crate::catalog::provider_label(p), |(_, n)| n).to_string();
+        let days = s.days();
+        if known.is_some() {
+            s.tools.push((s.agent, tokens(s.agent, None, days)));
+        }
+        s.tools.push((Agent::OpenCode, tokens(Agent::OpenCode, Some(p), days)));
+    }
+}
+
+/// « Codex 1,2 M + OpenCode 300 k = 1,5 M jetons sur 7 jours ».
+fn tools_line(s: &Subscription) -> String {
+    use crate::sessions::human_tokens;
+    let each: Vec<String> = s
+        .tools
+        .iter()
+        .map(|(a, n)| match n {
+            Some(n) => format!("{} {}", a.short_name(), human_tokens(*n)),
+            None => a.short_name().to_string(),
+        })
+        .collect();
+    let known: Vec<u64> = s.tools.iter().filter_map(|(_, n)| *n).collect();
+    let days = s.days();
+    let each = each.join(" + ");
+    if known.is_empty() {
+        return crate::trf!("Utilisé par {each}", "Used by {each}");
+    }
+    let all = if known.len() == s.tools.len() && known.len() > 1 {
+        format!(" = {}", human_tokens(known.iter().sum()))
+    } else {
+        String::new()
+    };
+    crate::trf!("{each}{all} jetons sur {days} jours", "{each}{all} tokens over {days} days")
+}
+
+/// The tokens `agent` took in its sessions of the last `days` days, on the models of `provider`
+/// for OpenCode; None: Orchestra doesn't read its conversations' tokens.
+fn tokens_of(
+    sessions: &[crate::sessions::SessionInfo],
+    agent: Agent,
+    provider: Option<&str>,
+    now: u64,
+    days: u64,
+) -> Option<u64> {
+    use crate::sessions::Tool;
+    let tool = match agent {
+        Agent::ClaudeCode => Tool::ClaudeCode,
+        Agent::Codex => Tool::Codex,
+        Agent::OpenCode => Tool::OpenCode,
+        _ => return None,
+    };
+    let since = now.saturating_sub(days * 86_400_000);
+    let counted = sessions.iter().filter(|s| {
+        let on = s.model.split('/').next();
+        s.tool == tool && s.last_activity >= since && (provider.is_none() || on == provider)
+    });
+    Some(counted.map(|s| s.tokens.billed).sum())
 }
 
 /// The share of a bar where the AIs stop: what is kept for the person starts there.
@@ -754,11 +862,19 @@ fn subscription_row(ui: &mut egui::Ui, s: &Subscription, now: u64) {
             crate::usage::left_text(r - now)
         ));
     }
-    ui.label(
-        RichText::new(under)
+    let small = |text: String| {
+        RichText::new(text)
             .font(typo::text(typo::CAPTION))
-            .color(palette::TEXT_FAINT),
-    );
+            .color(palette::TEXT_FAINT)
+    };
+    ui.label(small(under));
+    if !s.tools.is_empty() {
+        ui.add(egui::Label::new(small(tools_line(s))).wrap())
+            .on_hover_text(crate::tr!(
+                "Ces outils utilisent le même abonnement : le pourcentage et la part gardée pour toi valent pour tous. Les jetons sont ceux des conversations lues sur cet ordinateur.",
+                "These tools use the same subscription: the percentage and the share kept for you hold for all of them. The tokens are those of the conversations read on this computer."
+            ));
+    }
     ui.add_space(6.0);
 }
 
@@ -1096,6 +1212,7 @@ impl NotesApp {
                 },
                 monthly,
                 reset: if monthly { fig.five_reset } else { fig.week_reset },
+                tools: vec![],
             }
         };
         let claude = by_meter.get(&usual_claude()).copied().unwrap_or_default();
@@ -1123,6 +1240,14 @@ impl NotesApp {
                 .or_else(|| u.as_ref().map(Figures::of))
                 .unwrap_or_default();
             out.push(sub(acc.agent, format!("{} · {}", acc.agent.label(), acc.name), fig));
+        }
+        let providers = &self.ais.through_opencode;
+        if !providers.is_empty() {
+            let (sessions, now) = (self.agents.all(), crate::model::wall_ms());
+            let tokens = |agent, provider: Option<&str>, days| {
+                tokens_of(&sessions, agent, provider, now, days)
+            };
+            share_subscriptions(&mut out, providers, |a| o.reserve_of(a), tokens);
         }
         out
     }
@@ -1631,5 +1756,65 @@ mod tests {
             again: Ok(()),
         });
         assert_eq!(click_on(c, false, "Annuler la reprise"), Some(Click::CancelResume("p1".into())));
+    }
+
+    /// ChatGPT through Codex and OpenCode: one row, both tools, one share kept.
+    #[test]
+    fn a_subscription_used_by_two_tools_has_one_row() {
+        let row = |agent: Agent, used| Subscription {
+            agent,
+            name: agent.label().into(),
+            used,
+            keep: 20.0,
+            monthly: agent == Agent::Copilot,
+            reset: None,
+            tools: vec![],
+        };
+        let mut subs = vec![
+            row(Agent::ClaudeCode, Some(10.0)),
+            row(Agent::Codex, Some(40.0)),
+            row(Agent::OpenCode, None),
+        ];
+        let before = subs.clone();
+        let tokens = |a: Agent, p: Option<&str>, _| match (a, p) {
+            (Agent::Codex, None) => Some(1_200_000),
+            (Agent::OpenCode, Some("openai")) => Some(300_000),
+            (Agent::OpenCode, _) => Some(0),
+            _ => None,
+        };
+        share_subscriptions(&mut subs, &[], |_| 5.0, tokens);
+        assert_eq!(subs, before, "nothing connected: as before");
+        let on = ["github-copilot", "openai", "gitlab"].map(String::from);
+        share_subscriptions(&mut subs, &on, |a| if a == Agent::Copilot { 30.0 } else { 5.0 }, tokens);
+        let names: Vec<&str> = subs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Claude Code", "ChatGPT", "GitHub Copilot", "GitLab Duo"]);
+        assert_eq!((subs[1].used, subs[1].keep), (Some(40.0), 20.0));
+        let line = tools_line(&subs[1]);
+        assert!(line.starts_with("Codex 1,2 M + OpenCode 300 k = 1,5 M"), "{line}");
+        // Copilot CLI isn't on this computer: the share kept is still its subscription's.
+        assert_eq!((subs[2].agent, subs[2].keep), (Agent::OpenCode, 30.0));
+        assert!(subs[0].tools.is_empty());
+    }
+
+    #[test]
+    fn opencodes_tokens_count_for_the_provider_that_gave_them() {
+        use crate::sessions::{SessionInfo, Tool};
+        let day = 86_400_000;
+        let session = |tool, model: &str, at, billed| {
+            let mut s = SessionInfo::new(tool, std::path::Path::new("/x"));
+            (s.model, s.last_activity, s.tokens.billed) = (model.into(), at, billed);
+            s
+        };
+        let all = [
+            session(Tool::OpenCode, "openai/gpt-6", 99 * day, 10),
+            session(Tool::OpenCode, "openai/gpt-6", 80 * day, 100),
+            session(Tool::OpenCode, "ollama/qwen", 99 * day, 1000),
+            session(Tool::Codex, "gpt-6", 99 * day, 5),
+        ];
+        let n = |a, p, days| tokens_of(&all, a, p, 100 * day, days);
+        assert_eq!(n(Agent::OpenCode, Some("openai"), 7), Some(10));
+        assert_eq!(n(Agent::OpenCode, Some("openai"), 30), Some(110));
+        assert_eq!(n(Agent::Codex, None, 7), Some(5));
+        assert_eq!(n(Agent::Copilot, None, 7), None);
     }
 }

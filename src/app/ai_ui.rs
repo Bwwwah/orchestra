@@ -24,6 +24,8 @@ pub struct Ais {
     /// The accounts added to the plugged AIs, each with its own figures, read with `usage`:
     /// the figures above are the usual accounts'.
     pub on_accounts: Vec<(crate::accounts::Account, Option<crate::usage::Usage>)>,
+    /// The providers OpenCode uses on a subscription, read with `usage`.
+    pub through_opencode: Vec<String>,
     pub tracking: bool,
     /// What RTK saved over 7 days for each AI, computed in the background (see `rtk_tick`).
     pub rtk_week: Arc<Mutex<Vec<(crate::auto::Agent, crate::rtk_stats::WeekSaving)>>>,
@@ -343,6 +345,11 @@ impl NotesApp {
                 .into_iter()
                 .map(|a| (a, crate::usage::read_for(a, None)))
                 .collect();
+            self.ais.through_opencode = if plugged.contains(&Ai::OpenCode) {
+                crate::sessions::opencode_subscriptions()
+            } else {
+                Vec::new()
+            };
             self.ais.on_accounts = crate::accounts::list()
                 .into_iter()
                 .filter(|a| plugged.contains(&a.agent.ai()))

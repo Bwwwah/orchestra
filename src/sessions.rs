@@ -139,7 +139,7 @@ fn mark_internal(info: &mut SessionInfo, text: &str) {
 }
 
 impl SessionInfo {
-    fn new(tool: Tool, path: &Path) -> Self {
+    pub(crate) fn new(tool: Tool, path: &Path) -> Self {
         let id = path
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -1095,6 +1095,11 @@ pub fn transcript(tool: Tool, path: &Path, tail_bytes: u64, max: usize) -> Vec<T
     }
     let n = out.len();
     out.split_off(n.saturating_sub(max))
+}
+
+/// The providers OpenCode uses on a subscription of the person (`openai`, `github-copilot`).
+pub fn opencode_subscriptions() -> Vec<String> {
+    opencode::signed_in(&opencode::database())
 }
 
 /// Where one item of an AI's plan stands.
