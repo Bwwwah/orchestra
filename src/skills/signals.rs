@@ -6,10 +6,11 @@
 //! still too long for a frame: call `detect` from a thread.
 
 use crate::templates::Template;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Language {
     Rust,
     /// TypeScript too: the same skills suit both.

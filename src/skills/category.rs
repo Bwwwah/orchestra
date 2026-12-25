@@ -70,6 +70,11 @@ const WORDS: [(Category, &[&str]); 6] = [
             "qa",
             "playwright",
             "cypress",
+            "jest",
+            "vitest",
+            "pytest",
+            "junit",
+            "rspec",
             "coverage",
         ],
     ),
@@ -194,6 +199,7 @@ mod tests {
         for (name, description, category) in [
             ("ui-polish", "", Category::Design),
             ("lecon-tests-egui", "Charger les polices.", Category::Tests),
+            ("javascript-typescript-jest", "", Category::Tests),
             (
                 "gatekeeper",
                 "Find vulnerabilities and other security holes before a release.",

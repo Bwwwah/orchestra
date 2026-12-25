@@ -5,6 +5,7 @@
 
 use super::clean::{candidates, text};
 use super::screen::{uses_in, work_folders};
+use super::suggestions::taken;
 use super::*;
 use crate::app::projects::check_box;
 use crate::app::style::{palette, typo};
@@ -102,9 +103,7 @@ fn look(
     let uses = uses_in(sessions, &job.folders);
     let uses = uses.as_ref().map(|f| f as &dyn Fn(&[String]) -> u32);
     let off = cleanup::propose(&candidates(s, &active, uses, teams), signals, &[], now);
-    let mut add = recommend(signals, &s.added, &s.known, &active_names(&active));
-    // In Orchestra but never checked: the card doesn't propose it either.
-    add.retain(|r| r.have.is_none() || r.record.as_ref().is_some_and(|k| k.scan.is_some()));
+    let add = recommend(signals, &taken(s, installed, &job.project.id), &s.known);
     Found {
         title: job.project.title.clone(),
         off,
@@ -158,6 +157,8 @@ impl NotesApp {
             .collect();
         let sessions = self.watcher.as_ref().map(|w| w.sessions());
         let teams = self.ws.teams.clone();
+        // « Je choisis »: only what is to be switched off is told.
+        let suggest = self.ws.settings.skill_suggest != crate::model::SkillSuggest::Choose;
         let space = crate::store::space_id();
         let m = &mut self.skill_add.monthly;
         m.running = true;
@@ -167,6 +168,7 @@ impl NotesApp {
             let installed = crate::skills::installed(&projects);
             let mut s = SkillAdd {
                 known: crate::skills::trust::load(),
+                suggested: crate::skills::suggest::load(),
                 ..Default::default()
             };
             s.read(projects, &crate::skills::github::store_dir());
@@ -175,15 +177,12 @@ impl NotesApp {
             let here = jobs.iter().filter(|j| j.project.folder.is_dir());
             let found = here.map(|j| {
                 let signals = signals::detect(&j.project.folder.to_string_lossy(), j.template);
-                look(
-                    &s,
-                    &installed,
-                    j,
-                    &signals,
-                    sessions,
-                    &teams,
-                    now_ms() / 1000,
-                )
+                let now = now_ms() / 1000;
+                let mut found = look(&s, &installed, j, &signals, sessions, &teams, now);
+                if !suggest {
+                    found.add.clear();
+                }
+                found
             });
             let found = found.collect();
             *done.lock_or_recover() = Some((space, found));

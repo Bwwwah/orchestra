@@ -6,13 +6,13 @@
 use super::settings::{Look, button, cancel_button};
 use super::*;
 
-mod best;
 mod clean;
 mod explain;
 mod list;
 mod monthly;
 mod screen;
 mod search;
+mod suggestions;
 
 /// The screen Skills: how often the skill folders are read again while shown.
 const SKILLS_REFRESH_SECS: u64 = 10;
@@ -162,13 +162,12 @@ pub(super) struct SkillAdd {
     signals: Option<SignalsRead>,
     signals_busy: bool,
     signals_done: std::sync::Arc<std::sync::Mutex<Option<SignalsRead>>>,
-    /// What was read about skills that aren't in Orchestra, to rank them (`trust::load`).
+    /// « Suggestions pour ce projet » (`suggestions`): what was read about the well-known skills
+    /// (`trust::load`), what the catalog gave and what the person refused, by project
+    /// (`suggest::load`), and the search running.
     known: Vec<crate::skills::github::Fetched>,
-    /// Reading it (`trust::check`) runs off the UI thread; what it gave, then why some
-    /// couldn't be read.
-    ranking: bool,
-    ranked: std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>,
-    rank_error: Option<String>,
+    suggested: crate::skills::suggest::Projects,
+    looking: suggestions::Looking,
     /// What the AI said of the skills active together in a project, by its page id, with the
     /// skills it compared: not shown once they changed.
     compared: std::collections::HashMap<String, Compared>,
@@ -186,29 +185,15 @@ pub(super) struct SkillAdd {
     /// what it last switched off.
     spared: std::collections::HashSet<(String, std::path::PathBuf)>,
     cleaned: Option<clean::Cleaned>,
-    /// The card « Trouver les meilleurs » (`best`): the boxes the person changed, by project id
-    /// and skill name; the addition running off the UI thread and what it fetched; what it last
-    /// added.
-    best_ticks: std::collections::HashMap<(String, &'static str), bool>,
-    bringing: Option<best::Bringing>,
+    /// The addition of suggestions running off the UI thread and what it fetched; what was last
+    /// added, from there or from the search.
+    bringing: Option<suggestions::Bringing>,
     brought: std::sync::Arc<
         std::sync::Mutex<Option<Result<crate::skills::github::Pending, String>>>,
     >,
-    gained: Option<best::Gained>,
+    gained: Option<suggestions::Gained>,
     /// « Refaire ce tri chaque mois » (`monthly`).
     monthly: monthly::Monthly,
-}
-
-/// The skills recommended for a project (`skills::recommend`).
-struct Advice {
-    list: Vec<crate::skills::recommend::Recommendation>,
-    /// There would be some if none was active yet.
-    covered: bool,
-    /// What to check with those whose files weren't read yet, when there are some.
-    unchecked: Option<(
-        crate::skills::signals::Signals,
-        std::collections::HashSet<String>,
-    )>,
 }
 
 /// A recurring lesson of a project, as the window « Leçons à garder » lists it.
@@ -1839,26 +1824,22 @@ fn skill_details(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-/// What ranks a recommended skill, next to its security badge: who publishes it, its licence
-/// and its repository's date, as far as they are known.
-fn trust_line(r: &crate::skills::recommend::Recommendation) -> String {
+/// What there is to know of a suggested skill: its `author`, its licence and its repository's
+/// date, as far as they are known.
+fn trust_line(author: &str, read: &crate::skills::github::Fetched) -> String {
     use crate::skills::trust::Licence;
-    let mut out = vec![r.skill.author().to_string()];
-    if let Some(f) = r.record.as_ref().map(|f| &f.facts) {
-        match &f.licence {
-            Licence::Open(name) => out.push(crate::trf!("licence {name}", "{name} licence")),
-            Licence::Limited => {
-                out.push(crate::tr!("licence restreinte", "restricted licence").into())
-            }
-            Licence::Unknown => {}
-        }
-        if f.updated_at > 0 {
-            let day = super::ai_ui::date_label((f.updated_at / 86_400) as i64);
-            out.push(crate::trf!(
-                "dépôt mis à jour le {day}",
-                "repository updated on {day}"
-            ));
-        }
+    let mut out = vec![author.to_string()];
+    match &read.facts.licence {
+        Licence::Open(name) => out.push(crate::trf!("licence {name}", "{name} licence")),
+        Licence::Limited => out.push(crate::tr!("licence restreinte", "restricted licence").into()),
+        Licence::Unknown => {}
+    }
+    if read.facts.updated_at > 0 {
+        let day = super::ai_ui::date_label((read.facts.updated_at / 86_400) as i64);
+        out.push(crate::trf!(
+            "dépôt mis à jour le {day}",
+            "repository updated on {day}"
+        ));
     }
     out.join(" · ")
 }
@@ -2109,6 +2090,7 @@ impl NotesApp {
             self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
             self.read_added_skills(projects);
             self.skill_add.known = crate::skills::trust::load();
+            self.skill_add.suggested = crate::skills::suggest::load();
             ctx.request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));
         }
         self.skill_received(ctx);
@@ -2564,56 +2546,6 @@ impl NotesApp {
             if super::projects::quiet_link(ui, less, t).clicked() {
                 self.skills_all.remove(&all_key);
             }
-        }
-    }
-
-    /// The skills recommended for `project`, where `active` are read; None: its folder isn't
-    /// read yet (`read_signals`).
-    fn skill_advice(
-        &self,
-        project: &crate::skills::ProjectFolder,
-        active: &[crate::skills::overlap::Active],
-    ) -> Option<Advice> {
-        use crate::skills::recommend::{recommend, to_check};
-        let page = self.ws.page(&project.id);
-        let template = page.and_then(|p| p.project.as_ref()?.template);
-        let s = &self.skill_add;
-        let read = s.signals.as_ref();
-        let read = read.filter(|r| r.folder == project.folder && r.template == template)?;
-        let (signals, active) = (&read.signals, active_names(active));
-        let unchecked = !to_check(signals, &s.added, &s.known, &active).is_empty();
-        Some(Advice {
-            list: recommend(signals, &s.added, &s.known, &active),
-            covered: !recommend(signals, &s.added, &s.known, &Default::default()).is_empty(),
-            unchecked: unchecked.then(|| (signals.clone(), active)),
-        })
-    }
-
-    /// Reads on GitHub, off the UI thread, the skills to check before they are recommended.
-    fn rank_skills(
-        &mut self,
-        ctx: &egui::Context,
-        signals: crate::skills::signals::Signals,
-        active: std::collections::HashSet<String>,
-    ) {
-        let s = &mut self.skill_add;
-        s.ranking = true;
-        s.rank_error = None;
-        let (added, done, c) = (s.added.clone(), s.ranked.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let checked = crate::skills::recommend::check(&signals, &added, &active);
-            *done.lock_or_recover() = Some(checked);
-            c.request_repaint();
-        });
-    }
-
-    /// Takes what `rank_skills` gave, once it is done.
-    fn take_ranked(&mut self) {
-        let s = &mut self.skill_add;
-        if let Some(result) = s.ranked.lock_or_recover().take() {
-            s.ranking = false;
-            s.rank_error = result.err();
-            s.known = crate::skills::trust::load();
         }
     }
 

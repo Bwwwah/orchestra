@@ -74,13 +74,13 @@ struct Page {
     lessons: usize,
     /// The card « Nettoyer »; None without a project.
     clean: Option<clean::Card>,
-    /// The card « Trouver les meilleurs »; None without a project.
-    best: Option<best::Card>,
+    /// « Suggestions pour ce projet »; None without a project, or when the person chooses alone.
+    suggestions: Option<suggestions::Card>,
     /// « Refaire ce tri chaque mois »: the day of the next sort (days since 1970); None: off.
     next_sort: Option<i64>,
     /// What the search found, shown in place of the skills once something is typed.
     search: search::Shown,
-    /// The skill just added from there, to be undone.
+    /// What was just added, from there or from the suggestions, to be undone.
     gained: Option<String>,
 }
 
@@ -102,8 +102,8 @@ enum Asked {
     Remove(PathBuf),
     /// On the card « Nettoyer ».
     Clean(clean::Asked),
-    /// On the card « Trouver les meilleurs ».
-    Best(best::Asked),
+    /// On « Suggestions pour ce projet », or « Annuler » after an addition.
+    Suggestion(suggestions::Asked),
     /// « Refaire ce tri chaque mois », ticked or not.
     Monthly(bool),
     /// In the search.
@@ -578,33 +578,16 @@ fn card_grid(ui: &mut egui::Ui, cards: &[Card], on: bool, project: bool) -> Opti
     asked
 }
 
-/// « Nettoyer » and « Trouver les meilleurs », side by side when there is room for both.
+/// « Suggestions pour ce projet », then « Nettoyer ».
 fn tidy_cards(ui: &mut egui::Ui, page: &Page) -> Option<Asked> {
-    let (cols, w) = grid(ui.available_width());
     let mut asked = None;
-    let mut clean = |ui: &mut egui::Ui| {
-        let c = page.clean.as_ref()?;
-        clean::card(ui, c).map(Asked::Clean)
-    };
-    let mut best = |ui: &mut egui::Ui| {
-        let c = page.best.as_ref()?;
-        best::card(ui, c).map(Asked::Best)
-    };
-    if cols == 1 {
-        asked = clean(ui).or(asked);
+    if let Some(c) = &page.suggestions {
+        asked = suggestions::card(ui, c).map(Asked::Suggestion);
         ui.add_space(GAP - ui.spacing().item_spacing.y);
-        return best(ui).or(asked);
     }
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        let cards: [&mut dyn FnMut(&mut egui::Ui) -> Option<Asked>; 2] = [&mut clean, &mut best];
-        for card in cards {
-            ui.vertical(|ui| {
-                ui.set_width(w);
-                asked = card(ui).or(asked.take());
-            });
-        }
-    });
+    if let Some(c) = &page.clean {
+        asked = clean::card(ui, c).map(Asked::Clean).or(asked);
+    }
     asked
 }
 
@@ -710,19 +693,19 @@ fn screen(
                 ui.add_space(8.0);
             }
             part(ui, Part::Folder);
-            if search::on(query) {
-                if let Some(said) = &page.gained {
-                    if kit::done_message(ui, said) {
-                        asked = Some(Asked::Best(best::Asked::Undo));
-                    }
-                    ui.add_space(8.0);
+            if let Some(said) = &page.gained {
+                if kit::done_message(ui, said) {
+                    asked = Some(Asked::Suggestion(suggestions::Asked::Undo));
                 }
+                ui.add_space(8.0);
+            }
+            if search::on(query) {
                 asked = found(ui, page, query.trim()).or(asked.take());
                 // Clear of the AI's bubble.
                 ui.add_space(72.0);
                 return;
             }
-            if page.clean.is_some() || page.best.is_some() {
+            if page.clean.is_some() || page.suggestions.is_some() {
                 asked = tidy_cards(ui, page).or(asked.take());
                 ui.add_space(4.0);
                 if let Some(on) = monthly::choice(ui, page.next_sort) {
@@ -857,7 +840,7 @@ impl NotesApp {
         let (on, off, provided) = cards(s, installed, id, &self.ws.teams, tally.as_ref());
         let uses = uses.as_ref().map(|f| f as &dyn Fn(&[String]) -> u32);
         let clean = self.clean_card(id, uses);
-        let best = self.best_card(id);
+        let suggestions = self.suggestions_card(id);
         let projects = s
             .projects
             .iter()
@@ -880,7 +863,7 @@ impl NotesApp {
             provided,
             lessons: lessons.iter().filter(|k| k.answer.is_none()).count(),
             clean,
-            best,
+            suggestions,
             next_sort: monthly::next_shown(&self.ws.settings.skill_sort_since),
             search: s.search.shown(&s.added, s.busy || s.bringing.is_some()),
             gained,
@@ -902,7 +885,7 @@ impl NotesApp {
         let mut query = self.skill_add.search.text.clone();
         let shown = self.skills_project();
         self.read_for_clean(&ctx, shown.as_deref());
-        self.take_ranked();
+        self.look_for_suggestions(&ctx, shown.as_deref());
         let page = self.skills_page(&ctx);
         let mut show_off = self.skill_add.show_off;
         let asked = egui::ScrollArea::vertical()
@@ -936,11 +919,7 @@ impl NotesApp {
     /// Does what was `asked` on the screen, showing `project`.
     fn skills_asked(&mut self, ctx: &egui::Context, asked: Asked, project: Option<String>) {
         match asked {
-            Asked::Project(id) => {
-                self.skill_add.project = Some(id);
-                // Said of the skills of the project shown until now.
-                self.skill_add.rank_error = None;
-            }
+            Asked::Project(id) => self.skill_add.project = Some(id),
             Asked::Folder => self.choose_skill_folder(ctx),
             Asked::Lessons => self.skill_add.lessons_open = true,
             Asked::Detail(dir) => self.skill_detail(dir),
@@ -986,9 +965,9 @@ impl NotesApp {
                     self.clean_asked(ctx, &id, asked);
                 }
             }
-            Asked::Best(asked) => {
+            Asked::Suggestion(asked) => {
                 if let Some(id) = project {
-                    self.best_asked(ctx, &id, asked);
+                    self.suggestion_asked(ctx, &id, asked);
                 }
             }
             Asked::Monthly(on) => self.sort_monthly(on),
@@ -1298,7 +1277,7 @@ mod tests {
             provided: vec!["fourni".into()],
             lessons: 0,
             clean: None,
-            best: None,
+            suggestions: None,
             next_sort: None,
             ..Default::default()
         }
@@ -1309,7 +1288,7 @@ mod tests {
         const LABEL: &str = "Refaire ce tri chaque mois";
         let with = Page {
             clean: Some(Default::default()),
-            best: Some(Default::default()),
+            suggestions: Some(Default::default()),
             ..page()
         };
         let mut h = harness(with, 1100.0);
@@ -1318,7 +1297,7 @@ mod tests {
             b.click();
             b.rect()
         };
-        let cards = h.get_by_label("Trouver les meilleurs").rect();
+        let cards = h.get_by_label("Nettoyer").rect();
         assert!(check(&h).top() > cards.bottom());
         h.run();
         assert_eq!(h.state().3, Some(Asked::Monthly(true)));
@@ -1327,24 +1306,21 @@ mod tests {
     }
 
     #[test]
-    fn the_two_tidying_cards_are_side_by_side_when_there_is_room() {
-        let rects = |w: f32| {
-            let with = Page {
-                clean: Some(Default::default()),
-                best: Some(Default::default()),
-                ..page()
-            };
-            let h = harness(with, w);
-            let (a, b) = (
-                h.get_by_label("Nettoyer"),
-                h.get_by_label("Trouver les meilleurs"),
-            );
-            (a.rect(), b.rect())
+    fn the_suggestions_come_before_the_tidying_and_the_skills() {
+        const TITLE: &str = "Suggestions pour ce projet";
+        let with = |suggestions| Page {
+            clean: Some(Default::default()),
+            suggestions,
+            ..page()
         };
-        let (a, b) = rects(1100.0);
-        assert!(b.left() > a.right() && a.top() == b.top());
-        let (a, b) = rects(700.0);
-        assert!(b.top() > a.bottom() && a.left() == b.left());
+        let h = harness(with(Some(Default::default())), 1100.0);
+        let top = |label: &str| h.get_by_label(label).rect().top();
+        assert!(top(TITLE) < top("Nettoyer"));
+        assert!(top("Nettoyer") < top("Skills actifs"));
+        // « Je choisis »: nothing is suggested.
+        let h = harness(with(None), 1100.0);
+        assert!(h.query_by_label(TITLE).is_none());
+        h.get_by_label("Nettoyer");
     }
 
     /// Its last part: the text searched.
@@ -1581,6 +1557,14 @@ mod tests {
         h.get_by_label("« pdf » est ajouté et actif dans ce projet.");
         h.get_by_label("Annuler").click();
         h.run_steps(3);
-        assert_eq!(h.state().3, Some(Asked::Best(best::Asked::Undo)));
+        let undo = Some(Asked::Suggestion(suggestions::Asked::Undo));
+        assert_eq!(h.state().3, undo);
+        // Added from the suggestions, it is said without a search too.
+        h.state_mut().3 = None;
+        h.state_mut().4.clear();
+        h.run_steps(24);
+        h.get_by_label("Annuler").click();
+        h.run_steps(3);
+        assert_eq!(h.state().3, undo);
     }
 }

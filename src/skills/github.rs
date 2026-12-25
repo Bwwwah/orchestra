@@ -19,8 +19,11 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// Where a skill is fetched from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -457,10 +460,9 @@ pub(super) fn stage_folders(
     let mut repos: Vec<(Source, Vec<&str>)> = Vec::new();
     for (repo, path) in wanted {
         let src = parse(repo)?;
-        if path
-            .split('/')
-            .any(|c| c.is_empty() || c == "." || c == "..")
-        {
+        // No path: the skill is the repository itself.
+        let bad = |c: &str| c.is_empty() || c == "." || c == "..";
+        if !path.is_empty() && path.split('/').any(bad) {
             return Err(crate::trf!(
                 "« {path} » : chemin invalide dans {repo}",
                 "« {path} »: invalid path in {repo}"
@@ -482,7 +484,8 @@ pub(super) fn stage_folders(
             for path in paths {
                 let at = got.dir.join(path);
                 if !at.join("SKILL.md").is_file() {
-                    missing.push(path.rsplit('/').next().unwrap_or(path).to_string());
+                    let name = path.rsplit('/').next().filter(|n| !n.is_empty());
+                    missing.push(name.unwrap_or(&src.repo).to_string());
                     continue;
                 }
                 let staged = got.stage(&at, src, store, work, None)?;
@@ -1088,11 +1091,26 @@ fn copy_skill(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A git command is stopped after this long: the suggestions (`suggest`) fetch repositories
+/// nobody chose, one of which may be huge.
+const GIT_LIMIT: Duration = Duration::from_secs(300);
+
+/// Reads all a command writes, while it runs.
+fn read_all(from: Option<impl Read + Send + 'static>) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut from) = from {
+            let _ = from.read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
 /// Runs git in `dir`: never asks for a password, never downloads Git LFS files.
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let p = crate::sync::shell_path();
     let exe = crate::sync::which("git", &p).unwrap_or_else(|| PathBuf::from("git"));
-    let o = crate::proc::command(exe)
+    let mut child = crate::proc::command(exe)
         .args([
             "-c",
             "advice.detachedHead=false",
@@ -1105,12 +1123,30 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_LFS_SKIP_SMUDGE", "1")
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("git : {e}"))?;
-    if o.status.success() {
-        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    let (out, err) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| format!("git : {e}"))? {
+            break status;
+        }
+        if start.elapsed() > GIT_LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::tr!("trop long, arrêté", "too long, stopped").into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (out, err) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
+    if status.success() {
+        return Ok(out);
     }
-    let err = String::from_utf8_lossy(&o.stderr);
     Err(err
         .lines()
         .map(str::trim)

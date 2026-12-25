@@ -173,7 +173,7 @@ fn same_work(a: &Active, b: &Active, clashes: &[Clash]) -> bool {
 /// What the skill `name` is made for that the project lacks. Only its name tells: a
 /// description often quotes languages as examples. Nothing without code in the project: it may
 /// be about to start.
-fn misfit(name: &str, s: &Signals) -> Option<Why> {
+pub(super) fn misfit(name: &str, s: &Signals) -> Option<Why> {
     if s.languages.is_empty() {
         return None;
     }
@@ -199,7 +199,7 @@ const WEB: [&str; 9] = [
 ];
 
 /// The language a word of a skill's name is about.
-fn language(word: &str) -> Option<Language> {
+pub(super) fn language(word: &str) -> Option<Language> {
     Some(match word {
         "rust" | "cargo" => Language::Rust,
         "javascript" | "typescript" | "nodejs" => Language::JavaScript,

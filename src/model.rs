@@ -712,6 +712,23 @@ pub struct CollabSettings {
     pub server_space: String,
 }
 
+/// What Orchestra does with the skills that would suit a project (`skills::suggest`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSuggest {
+    /// « Je choisis »: nothing is looked for nor suggested.
+    Choose,
+    /// « Me proposer ».
+    #[default]
+    Propose,
+}
+
+impl SkillSuggest {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Settings {
     #[serde(default)]
@@ -837,6 +854,13 @@ pub struct Settings {
     /// the default: not asked for.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub skill_sort_since: String,
+    /// Skills: whether some are looked for and suggested for each project.
+    #[serde(
+        default,
+        skip_serializing_if = "SkillSuggest::is_default",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub skill_suggest: SkillSuggest,
     /// The team discussion (discussion.rs): for each channel, how many messages of the others
     /// the person has seen here (`discussion::unread`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -4077,6 +4101,24 @@ mod tests {
         s.skill_sort_since = "2026-12-23".into();
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.skill_sort_since, "2026-12-23");
+    }
+
+    /// Skills are suggested unless the person said otherwise: in a file written before the
+    /// setting, or holding a choice this version doesn't know.
+    #[test]
+    fn skills_are_suggested_by_default() {
+        use super::{Settings, SkillSuggest};
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap();
+        let mut s = read(r#"{"dark": true}"#);
+        assert_eq!(s.skill_suggest, SkillSuggest::Propose);
+        assert!(!serde_json::to_string(&s).unwrap().contains("skill_suggest"));
+        assert_eq!(
+            read(r#"{"skill_suggest": "later"}"#).skill_suggest,
+            SkillSuggest::Propose
+        );
+        s.skill_suggest = SkillSuggest::Choose;
+        let back = read(&serde_json::to_string(&s).unwrap());
+        assert_eq!(back.skill_suggest, SkillSuggest::Choose);
     }
 
     /// Each use of an AI has its own choice, kept apart; automatic stays as before (the model

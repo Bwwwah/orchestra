@@ -4,7 +4,6 @@
 //! template opens its pack in the search of the screen Skills; the skills recommended for a
 //! project come from the packs and from `SELECTION`, a few well-known skills made the same way.
 
-use super::github::Added;
 use crate::templates::Template;
 
 /// A skill of a pack: its GitHub repository and its folder there.
@@ -228,29 +227,6 @@ impl PackSkill {
     pub fn by_organisation(&self) -> bool {
         matches!(self.author(), "Anthropic" | "Cloudflare")
     }
-
-    /// Whether it is already among Orchestra's skills, fetched from its repository.
-    pub fn is_in(&self, added: &[Added]) -> bool {
-        super::catalog::Found {
-            repo: self.repo.into(),
-            skill: self.name().into(),
-            name: self.name().into(),
-            installs: 0,
-        }
-        .is_in(added)
-    }
-
-    /// Another skill of its name already in Orchestra, which it can't go next to.
-    pub fn taken_by<'a>(&self, added: &'a [Added]) -> Option<&'a Added> {
-        if self.is_in(added) {
-            return None;
-        }
-        added.iter().find(|a| {
-            a.dir
-                .file_name()
-                .is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(self.name()))
-        })
-    }
 }
 
 /// A pack of skills.
@@ -421,26 +397,7 @@ impl Pack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skills::github::{Fetched, folder_name, parse};
-
-    fn added(repo: &str, path: &str, folder: &str) -> Added {
-        Added {
-            fetched: Fetched {
-                name: folder.into(),
-                repo: repo.into(),
-                path: path.into(),
-                commit: "0".repeat(40),
-                reference: String::new(),
-                added_at: 0,
-                folder: String::new(),
-                scan: None,
-                autonomous: None,
-                facts: Default::default(),
-            },
-            description: String::new(),
-            dir: std::path::PathBuf::from("/store").join(folder),
-        }
-    }
+    use crate::skills::github::{folder_name, parse};
 
     /// Every skill of a pack or of the selection is a GitHub folder the fetch accepts, its name
     /// a folder name of its own, and no two skills of them all share a name.
@@ -511,21 +468,10 @@ mod tests {
         }
     }
 
-    /// A skill in Orchestra from the same repository is known; one of the same name from
-    /// elsewhere takes its place.
     #[test]
-    fn a_skill_already_there_is_told_from_another_of_its_name() {
-        let pack = &PACKS[2];
-        let have = [
-            added(ANTHROPIC, "skills/pdf", "pdf"),
-            added("someone/else", "docx", "docx"),
-        ];
-        let docx = pack.skills.iter().find(|s| s.name() == "docx").unwrap();
-        assert_eq!(docx.taken_by(&have).unwrap().fetched.repo, "someone/else");
-        let pdf = pack.skills.iter().find(|s| s.name() == "pdf").unwrap();
-        assert!(pdf.is_in(&have) && pdf.taken_by(&have).is_none());
+    fn a_skill_is_fetched_from_its_folder() {
         assert_eq!(
-            Pack::wanted(&[*pdf]),
+            Pack::wanted(&[find("pdf").unwrap()]),
             [(ANTHROPIC.to_string(), "skills/pdf".to_string())]
         );
     }

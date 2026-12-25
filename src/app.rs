@@ -1816,7 +1816,7 @@ impl eframe::App for NotesApp {
         self.ais_tick();
         self.orch_tick(&ctx, true);
         self.install_tick(&ctx);
-        self.best_tick();
+        self.suggestions_tick();
         self.skill_search_tick(&ctx);
         self.monthly_tick(&ctx);
         self.sign_in_tick(&ctx);

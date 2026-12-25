@@ -33,6 +33,7 @@ pub mod preview;
 pub mod recommend;
 pub mod scan;
 pub mod signals;
+pub mod suggest;
 pub mod trust;
 pub mod update;
 

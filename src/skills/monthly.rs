@@ -154,9 +154,7 @@ mod tests {
         Recommendation {
             skill: packs::find(name).unwrap(),
             what: "Lit et remplit des PDF",
-            why: String::new(),
             because: String::new(),
-            have: None,
             record: None,
         }
     }

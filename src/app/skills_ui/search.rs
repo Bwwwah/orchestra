@@ -7,8 +7,8 @@
 //! « Annuler » removes the skill. What a found skill says it does was written by a stranger: it
 //! is shown as plain text, and never given to an AI.
 
-use super::best::Gained;
 use super::clean::text;
+use super::suggestions::Gained;
 use super::*;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
