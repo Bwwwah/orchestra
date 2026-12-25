@@ -351,7 +351,7 @@ fn all_key(st: StepStatus) -> &'static str {
 /// The columns stand a shade off the page, the cards a shade off the columns.
 fn column_fill(dark: bool, t: &Tone) -> Color32 {
     if dark {
-        t.card
+        crate::app::style::palette::COLUMN
     } else {
         t.card.lerp_to_gamma(t.fill, 0.7)
     }
@@ -359,7 +359,7 @@ fn column_fill(dark: bool, t: &Tone) -> Color32 {
 
 fn card_fill(dark: bool, t: &Tone) -> Color32 {
     if dark {
-        t.card.lerp_to_gamma(t.fill, 0.55)
+        crate::app::style::palette::CARD
     } else {
         t.card
     }
@@ -742,7 +742,11 @@ pub(super) fn peek(ui: &egui::Ui, t: &Tone, add: impl FnOnce(&mut egui::Ui)) -> 
             // Its shadow falls on the page, never on the side bar.
             ui.set_clip_rect(r.expand2(egui::vec2(30.0, 0.0)).intersect(seen));
             let ground = egui::Frame::new()
-                .fill(t.card)
+                .fill(if ui.visuals().dark_mode {
+                    crate::app::style::palette::SIDE
+                } else {
+                    t.card
+                })
                 .shadow(egui::epaint::Shadow {
                     offset: [-4, 0],
                     blur: 24,
