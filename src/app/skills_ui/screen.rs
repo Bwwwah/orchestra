@@ -459,12 +459,11 @@ fn card_ui(ui: &mut egui::Ui, c: &Card, on: bool, project: bool) -> Option<Asked
                     pill(ui, team, *color);
                 }
                 if c.ours.is_some_and(|o| o.danger) {
-                    pill(ui, crate::tr!("Bloqué", "Blocked"), palette::SENT_BACK).on_hover_text(
-                        crate::tr!(
-                            "La vérification de sécurité a trouvé un danger dans ce skill.",
-                            "The security check found a danger in this skill."
-                        ),
-                    );
+                    let said = crate::tr!("À confirmer", "To confirm");
+                    pill(ui, said, palette::SENT_BACK).on_hover_text(crate::tr!(
+                        "La vérification de sécurité a trouvé un danger dans ce skill : il te sera expliqué avant de l'activer.",
+                        "The security check found a danger in this skill: it is explained to you before switching it on."
+                    ));
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let name = RichText::new(&c.name)
@@ -729,8 +728,8 @@ impl NotesApp {
             s.adding = true;
             s.tab = AddTab::Catalog;
         }
-        if std::mem::take(&mut s.reveal_confirm)
-            && let Some((dir, _)) = s.confirm.clone()
+        if s.reveal_confirm
+            && let Some(dir) = s.confirm.as_ref().map(|c| c.dir.clone())
         {
             self.skill_detail(dir);
         }

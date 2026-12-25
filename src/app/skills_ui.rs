@@ -8,6 +8,7 @@ use super::*;
 
 mod best;
 mod clean;
+mod explain;
 mod list;
 mod monthly;
 mod screen;
@@ -122,10 +123,9 @@ pub(super) struct SkillAdd {
     /// Where each of `added` stands in each project's folders (`link::project_roots`), by its
     /// folder, then by project id in `projects` order.
     project_spots: std::collections::HashMap<std::path::PathBuf, Vec<(String, Spots)>>,
-    /// The skill of `added`, by folder, whose scan found a danger and that the person asked to
-    /// switch on, with where (None: all projects, or a project's id): confirmed or not under its
-    /// row.
-    confirm: Option<(std::path::PathBuf, Option<String>)>,
+    /// The skill of `added` whose scan found something and that the person asked to switch on:
+    /// explained, then confirmed or not under its row.
+    confirm: Option<explain::Asking>,
     /// Under a skill of `added`, by folder: what switching it on or off gave, as (it worked,
     /// sentence).
     switch_note: Option<(std::path::PathBuf, bool, String)>,
@@ -164,8 +164,7 @@ pub(super) struct SkillAdd {
     /// The window « Ajouter un skill » is open, on the tab `tab`.
     adding: bool,
     tab: AddTab,
-    /// The page scrolls once to the confirmation of `confirm` (a danger, asked from a
-    /// project's « … » menu).
+    /// The skill's window scrolls once to the confirmation of `confirm`.
     reveal_confirm: bool,
     /// The skills of Orchestra as one project's « … › Skills » menu shows them: (its page id,
     /// when they were read, what was read).
@@ -259,8 +258,10 @@ pub(super) struct ProjectSkill {
     pub on: bool,
     /// Switched on for all projects.
     pub global: bool,
-    /// Its scan found a danger: switching it on asks a confirmation in Settings.
+    /// Its scan found a danger: switching it on asks a confirmation on the screen Skills.
     pub danger: bool,
+    /// Its scan found points to check: they are explained there first too.
+    pub to_check: bool,
 }
 
 /// What a project's « … › Skills » menu lists.
@@ -435,16 +436,15 @@ fn project_skill_list(s: &SkillAdd, page_id: &str) -> ProjectSkills {
                 .get(&a.dir)
                 .and_then(|ps| ps.iter().find(|(id, _)| id == page_id))
                 .is_some_and(|(_, spots)| any_on(spots));
+            use crate::skills::scan::Verdict;
+            let verdict = a.fetched.scan.as_ref().map(|r| r.verdict());
             ProjectSkill {
                 dir: a.dir.clone(),
                 name: a.fetched.name.clone(),
                 on,
                 global: s.spots.get(&a.dir).is_some_and(|sp| any_on(sp)),
-                danger: a
-                    .fetched
-                    .scan
-                    .as_ref()
-                    .is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger),
+                danger: verdict == Some(Verdict::Danger),
+                to_check: verdict == Some(Verdict::Review),
             }
         })
         .collect();
@@ -797,13 +797,13 @@ fn scan_color(r: &crate::skills::scan::Report) -> Color32 {
 }
 
 /// A scan's verdict in one word, for its badge, with its color: « sûr », « à vérifier », or
-/// « bloqué » for a danger (switched on only once the person confirms).
+/// « à confirmer » for a danger (switched on only once the person confirms).
 fn scan_badge_label(r: &crate::skills::scan::Report) -> (&'static str, Color32) {
     use crate::skills::scan::Verdict;
     let word = match r.verdict() {
         Verdict::Clean => crate::tr!("sûr", "safe"),
         Verdict::Review => crate::tr!("à vérifier", "to check"),
-        Verdict::Danger => crate::tr!("bloqué", "blocked"),
+        Verdict::Danger => crate::tr!("à confirmer", "to confirm"),
     };
     (word, scan_color(r))
 }
@@ -850,13 +850,13 @@ fn scan_badge(ui: &mut egui::Ui, r: &crate::skills::scan::Report) -> egui::Respo
     resp.on_hover_text(scan_badge_hover(r))
 }
 
-/// The words for a scan's verdict: « Scan sûr », « À vérifier », « Bloqué ».
+/// The words for a scan's verdict: « Scan sûr », « À vérifier », « À confirmer ».
 fn kit_scan_label(r: &crate::skills::scan::Report) -> (&'static str, Color32) {
     use crate::skills::scan::Verdict;
     let word = match r.verdict() {
         Verdict::Clean => crate::tr!("Scan sûr", "Safe scan"),
         Verdict::Review => crate::tr!("À vérifier", "To check"),
-        Verdict::Danger => crate::tr!("Bloqué", "Blocked"),
+        Verdict::Danger => crate::tr!("À confirmer", "To confirm"),
     };
     (word, scan_color(r))
 }
@@ -1393,52 +1393,6 @@ fn switch_status(
     }
 }
 
-/// Under a skill of Orchestra whose scan found a danger, once « Activer » is clicked: what the
-/// scan found, then « Activer quand même » and « Annuler ». Gives (confirmed, cancelled).
-fn danger_confirmation(
-    ui: &mut egui::Ui,
-    name: &str,
-    r: &crate::skills::scan::Report,
-    t: &Tone,
-    l: &Look,
-) -> (bool, bool) {
-    let (mut yes, mut no) = (false, false);
-    ui.add_space(4.0);
-    egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0, super::style::RED))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.add(
-                egui::Label::new(
-                    RichText::new(crate::trf!(
-                        "La vérification de sécurité a trouvé {} dans « {name} ». Une fois activé, Claude Code, Codex, Copilot et Gemini peuvent suivre ses instructions et lancer ce qu'il contient. Ne l'activez que si vous avez vérifié ces points :",
-                        "The security check found {} in « {name} ». Once switched on, Claude Code, Codex, Copilot and Gemini can follow its instructions and run what it holds. Only switch it on if you checked these points:",
-                        r.summary()
-                    ))
-                    .size(super::style::SMALL)
-                    .color(super::style::RED),
-                )
-                .wrap(),
-            );
-            for (danger, line) in scan_lines(r, 6) {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(line)
-                            .size(super::style::SMALL)
-                            .color(if danger { super::style::RED } else { t.secondary }),
-                    )
-                    .wrap(),
-                );
-            }
-            ui.add_space(6.0);
-            (yes, no) = risky_buttons(ui, crate::tr!("Activer quand même", "Switch on anyway"), t, l);
-        });
-    (yes, no)
-}
-
 /// A tool rule a skill allows (`allowed-tools`, as Claude Code writes it), in words:
 /// « Bash(python3 scripts/x.py:*) » → « lancer python3 scripts/x.py … »; None: a rule these
 /// words don't know, shown as it is.
@@ -1544,8 +1498,8 @@ fn autonomous_toggle(
             // The box is greyed: why, in words, not only on hover.
             ui.label(small(
                 crate::tr!(
-                    "bloqué : la vérification de sécurité a trouvé un danger",
-                    "blocked: the security check found a danger"
+                    "impossible : la vérification de sécurité a trouvé un danger",
+                    "not possible: the security check found a danger"
                 ),
                 t.secondary,
             ));
@@ -2139,9 +2093,8 @@ impl NotesApp {
         }
         self.skill_add.switch_note = None;
         self.switch_skill(i, Some(page_id.to_string()), on, false);
-        if self.skill_add.confirm.as_ref().is_some_and(|c| c.0 == dir) {
+        if self.skill_add.confirm.as_ref().is_some_and(|c| c.dir == dir) {
             // Its confirmation shows in its window, on the screen Skills.
-            self.skill_add.reveal_confirm = true;
             self.open_settings(SettingsTab::Skills);
             return;
         }
@@ -2991,6 +2944,8 @@ impl NotesApp {
         let mut switch: Option<(usize, Option<String>, bool)> = None;
         let mut confirmed = false;
         let mut cancel = false;
+        // « Voir ses fichiers »: the skill's folder.
+        let mut see_files: Option<std::path::PathBuf> = None;
         let mut update: Option<usize> = None;
         // « Retirer… » clicked on a skill, then its confirmation answered.
         let mut remove_asked: Option<usize> = None;
@@ -3142,15 +3097,17 @@ impl NotesApp {
                 autonomous_yes |= yes;
                 autonomous_no |= no;
             }
-            if self.skill_add.confirm.as_ref().map(|c| &c.0) == Some(&a.dir)
-                && let Some(r) = &a.fetched.scan
-            {
+            if let Some(asking) = self.skill_add.confirm.as_ref().filter(|c| c.dir == a.dir) {
                 if std::mem::take(&mut self.skill_add.reveal_confirm) {
-                    ui.scroll_to_cursor(Some(egui::Align::Center));
+                    // Its top at the top: its buttons, at its bottom, show too.
+                    ui.scroll_to_cursor(Some(egui::Align::TOP));
                 }
-                let (yes, no) = danger_confirmation(ui, &a.fetched.name, r, t, l);
-                confirmed |= yes;
-                cancel |= no;
+                match explain::panel(ui, &a.fetched.name, asking, t) {
+                    Some(explain::Answer::Files) => see_files = Some(a.dir.clone()),
+                    Some(explain::Answer::Yes) => confirmed = true,
+                    Some(explain::Answer::No) => cancel = true,
+                    None => {}
+                }
             }
             if self.skill_add.remove.as_ref() == Some(&a.dir) {
                 // The AIs it is switched on for, for all projects or in a project.
@@ -3189,6 +3146,11 @@ impl NotesApp {
         if cancel {
             self.skill_add.confirm = None;
         }
+        if let Some(dir) = see_files
+            && let Err(e) = crate::opener::open_path(&dir)
+        {
+            self.fail(e);
+        }
         if remove_cancel {
             self.skill_add.remove = None;
         }
@@ -3225,10 +3187,10 @@ impl NotesApp {
             }
         }
         if confirmed
-            && let Some((dir, project)) = self.skill_add.confirm.take()
-            && let Some(i) = self.skill_add.added.iter().position(|a| a.dir == dir)
+            && let Some(asking) = self.skill_add.confirm.take()
+            && let Some(i) = self.skill_add.added.iter().position(|a| a.dir == asking.dir)
         {
-            self.switch_skill(i, project, true, true);
+            self.switch_skill(i, asking.project, true, true);
         } else if let Some((i, project, on)) = switch {
             self.switch_skill(i, project, on, false);
         }
@@ -3236,9 +3198,10 @@ impl NotesApp {
 
     /// Switches the skill `i` of Orchestra on (`on`) or off for all the AIs, for all projects
     /// (`project` None) or for the project of that id only; `confirmed`: the person accepted
-    /// the danger its scan found. A danger not confirmed yet asks first.
+    /// what its scan found. A danger or a point to check not confirmed yet is explained first.
     fn switch_skill(&mut self, i: usize, project: Option<String>, on: bool, confirmed: bool) {
         use crate::skills::link::{self, Refused};
+        use crate::skills::scan::{Gate, gate};
         let Some(a) = self.skill_add.added.get(i).cloned() else {
             return;
         };
@@ -3257,6 +3220,18 @@ impl NotesApp {
         };
         let name = &a.fetched.name;
         self.skill_add.confirm = None;
+        // An old report isn't explained: `link::switch_on` refuses it, and it is made again.
+        if on
+            && !confirmed
+            && let Some(r) = &a.fetched.scan
+            && matches!(gate(&a.dir, Some(r)), Gate::Scanned(_))
+            && let Some(asking) = explain::Asking::new(&a.dir, project.clone(), r)
+        {
+            self.skill_add.confirm = Some(asking);
+            self.skill_add.reveal_confirm = true;
+            self.skill_add.switch_note = None;
+            return;
+        }
         let note = if !on {
             match link::switch_off(&a.dir, &roots) {
                 Ok(()) => {
@@ -3288,11 +3263,6 @@ impl NotesApp {
                         ),
                     };
                     (true, note)
-                }
-                Err(Refused::Danger) => {
-                    self.skill_add.confirm = Some((a.dir.clone(), project));
-                    self.skill_add.switch_note = None;
-                    return;
                 }
                 Err(why) => {
                     if matches!(why, Refused::NotScanned | Refused::Changed) {
@@ -4567,7 +4537,7 @@ mod skills_tests {
         assert_eq!(parts.len(), 2);
     }
 
-    /// A scan's verdict is one word on the skill's line: sûr, à vérifier or bloqué, its color
+    /// A scan's verdict is said on the skill's line: sûr, à vérifier or à confirmer, its color
     /// and, on hover, what it means and what the scan found.
     #[test]
     fn the_scan_is_one_badge() {
@@ -4595,7 +4565,7 @@ mod skills_tests {
         r.findings = vec![finding(Level::Review)];
         assert_eq!(super::scan_badge_label(&r), ("à vérifier", ORANGE));
         r.findings.insert(0, finding(Level::Danger));
-        assert_eq!(super::scan_badge_label(&r), ("bloqué", RED));
+        assert_eq!(super::scan_badge_label(&r), ("à confirmer", RED));
         let hover = super::scan_badge_hover(&r);
         assert!(hover.starts_with("Vérification de sécurité : 1 danger, 1 point à vérifier\n"));
         assert!(hover.contains("qu'après votre confirmation"));
@@ -4625,7 +4595,7 @@ mod skills_tests {
             line: 1,
             excerpt: "wget x".into(),
         }];
-        assert_eq!(super::kit_scan_label(&r), ("Bloqué", RED));
+        assert_eq!(super::kit_scan_label(&r), ("À confirmer", RED));
         let mut f = Fetched {
             name: "pdf".into(),
             repo: "acme/skills".into(),
