@@ -67,7 +67,7 @@ impl Agent {
     }
 
     /// The folders this AI reads the skills of all projects from, `home` being the person's.
-    fn user_roots(self, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    pub(crate) fn user_roots(self, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
         let config = |var: &str, usual: &str| {
             env(var)
                 .filter(|v| !v.trim().is_empty())
@@ -86,7 +86,7 @@ impl Agent {
     }
 
     /// The folders, inside a project's folder, this AI reads that project's skills from.
-    fn project_roots(self) -> &'static [&'static str] {
+    pub(crate) fn project_roots(self) -> &'static [&'static str] {
         match self {
             Agent::ClaudeCode => &[".claude/skills"],
             Agent::Codex => &[".agents/skills"],

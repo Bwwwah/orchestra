@@ -351,7 +351,7 @@ impl Agent {
     }
 
     /// `session_dir` for the account whose configuration folder is `home`.
-    fn session_dir_in(self, cwd: &Path, home: &Path) -> PathBuf {
+    pub(crate) fn session_dir_in(self, cwd: &Path, home: &Path) -> PathBuf {
         match self {
             Agent::ClaudeCode => {
                 let enc: String = cwd
@@ -526,12 +526,12 @@ impl Agent {
 
     /// Its session files: one JSON record per line, appended (Claude Code, Codex), or one
     /// JSON document rewritten after each message (Vibe).
-    fn appends(self) -> bool {
+    pub(crate) fn appends(self) -> bool {
         matches!(self, Agent::ClaudeCode | Agent::Codex | Agent::Copilot)
     }
 
     /// How deep its session files are under `session_dir`.
-    fn session_depth(self) -> usize {
+    pub(crate) fn session_depth(self) -> usize {
         match self {
             Agent::Codex => 4,
             // unified/<session>/generations/<n>/projection-state.json (older versions: 1).

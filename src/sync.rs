@@ -1092,7 +1092,7 @@ const CODEX_FILE_FEATURES: [&str; 5] = ["shell_tool", "unified_exec", "view_imag
 /// its default. A conversation is carried on with `claude -p <reply> --resume <id>` or
 /// `codex exec resume <id> <reply>`. None for a conversation id unsafe on a command line.
 /// A request that may open no file (`Request::no_files`) leaves the agent without any tool.
-fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<String>> {
+pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<String>> {
     let Request {
         prompt,
         resume,

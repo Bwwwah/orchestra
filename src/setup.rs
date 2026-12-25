@@ -537,7 +537,7 @@ pub(crate) fn copilot_mcp_config() -> PathBuf {
     copilot_home().join("mcp-config.json")
 }
 
-fn codex_config() -> PathBuf {
+pub(crate) fn codex_config() -> PathBuf {
     crate::catalog::codex_home().join("config.toml")
 }
 
@@ -1227,7 +1227,7 @@ impl Ai {
         }
     }
     /// For the AIs set up in a TOML file (Mistral Vibe).
-    fn toml_file(self) -> Option<PathBuf> {
+    pub(crate) fn toml_file(self) -> Option<PathBuf> {
         match self {
             Ai::Vibe => Some(vibe_config()),
             _ => None,
@@ -1241,7 +1241,7 @@ impl Ai {
         };
         detect(path).into_iter().find(|a| a.tool == tool)
     }
-    fn json_file(self) -> Option<PathBuf> {
+    pub(crate) fn json_file(self) -> Option<PathBuf> {
         match self {
             Ai::ClaudeDesktop => claude_desktop_config(),
             Ai::Cursor => Some(cursor_settings()),
@@ -1346,7 +1346,7 @@ pub fn install_plan(ai: Ai, has: impl Fn(&str) -> bool) -> Option<Install> {
     }
 }
 
-fn installed(ai: Ai, path: &str) -> bool {
+pub(crate) fn installed(ai: Ai, path: &str) -> bool {
     match ai {
         Ai::ClaudeCode | Ai::Codex => ai.agent(path).is_some(),
         Ai::Antigravity => crate::sync::which("agy", path).is_some(),
