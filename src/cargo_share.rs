@@ -454,6 +454,8 @@ mod tests {
                     &copy.display().to_string(),
                 ))
                 .env_remove("CARGO_BUILD_TARGET")
+                // The CI turns it off; `clean` knows a copy's own crates by it.
+                .env("CARGO_INCREMENTAL", "1")
                 .output()
                 .unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
