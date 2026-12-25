@@ -1595,7 +1595,12 @@ fn unplug_orchestra(ai: Ai, path: &str) -> Result<(), String> {
     let Some(f) = ai.json_file() else {
         return Ok(());
     };
-    let Ok(text) = std::fs::read_to_string(&f) else {
+    unplug_json(&f)
+}
+
+/// Orchestra's entry taken out of the `mcpServers` of `f`, nothing else.
+pub(crate) fn unplug_json(f: &Path) -> Result<(), String> {
+    let Ok(text) = std::fs::read_to_string(f) else {
         return Ok(());
     };
     let mut v: Value =
@@ -1606,7 +1611,7 @@ fn unplug_orchestra(ai: Ai, path: &str) -> Result<(), String> {
         .is_some()
     {
         std::fs::write(
-            &f,
+            f,
             serde_json::to_string_pretty(&v).unwrap_or_default() + "\n",
         )
         .map_err(|e| e.to_string())?;

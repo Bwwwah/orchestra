@@ -27,6 +27,7 @@ mod sessions;
 mod shortcuts;
 mod sidebar;
 mod space;
+mod own_ais;
 pub(in crate::app) mod teams;
 mod updates;
 

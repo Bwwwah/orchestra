@@ -304,6 +304,7 @@ struct Ctx<'a> {
     runs: &'a [StepRun],
     /// The space's teams, offered in a task's details (empty: no choice shown).
     teams: &'a [crate::model::Team],
+    own_ais: &'a [crate::own_ai::OwnAi],
     /// The sub-tasks no session can start yet, and why (`waiting`).
     waiting: Vec<(String, String)>,
     /// The tasks the AI is splitting or has proposed to, and why it can't (`AiJobs`).
@@ -374,6 +375,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         sessions: cx.step_sessions.as_slice(),
         runs: cx.step_runs.as_slice(),
         teams: cx.teams.as_slice(),
+        own_ais: cx.own_ais.as_slice(),
         waiting: waiting(cx.pr, &cx.teams),
         splitting: cx.ai.splitting(page_id),
         no_split: cx.ai.no_split.clone(),

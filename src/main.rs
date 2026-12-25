@@ -61,6 +61,7 @@ mod secret;
 mod secure;
 mod pricing;
 mod sessions;
+mod own_ai;
 mod setup;
 mod shot;
 mod skills;

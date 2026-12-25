@@ -51,6 +51,7 @@ pub(super) fn rows(
     let details = Item::new(crate::tr!("Ouvrir le détail", "Open the details")).icon(Icon::Page);
     let asked = m.item(details);
     launch_row(m, c, s, folder, actions);
+    own_rows(m, c, s, folder);
     split_row(m, c, s, actions);
     m.separator();
     if let Some(st) = state_rows(m, Some(s.status)) {
@@ -98,6 +99,24 @@ fn task_prompt(project: &str, s: &Step) -> String {
         s.id
     ));
     text
+}
+
+/// The AIs added by hand, on this task: the command is confirmed each time.
+fn own_rows(m: &mut Menu, c: &Ctx, s: &Step, folder: &str) {
+    let at_work = c.sessions.iter().any(|x| x.step == s.id);
+    if c.ro || c.own_ais.is_empty() || folder.is_empty() || at_work || s.status == StepStatus::Done {
+        return;
+    }
+    let row = Item::new(crate::tr!("Ouvrir une autre IA", "Open another AI")).icon(Icon::Code);
+    m.sub(row, |m| {
+        for ai in c.own_ais {
+            let go = crate::tr!("Lancer", "Run");
+            if m.confirm(Item::new(&ai.name), &ai.question(true), go) {
+                let task = task_prompt(c.page_id, s);
+                crate::app::term_ui::request_own(m.ctx(), ai, folder, Some(&task));
+            }
+        }
+    });
 }
 
 /// « Lancer une session » on this task alone, greyed out with why when it can't. Nothing when
@@ -354,6 +373,7 @@ pub(in crate::app::projects) fn step_menu(
         sessions: cx.step_sessions.as_slice(),
         runs: cx.step_runs.as_slice(),
         teams: cx.teams.as_slice(),
+        own_ais: cx.own_ais.as_slice(),
         waiting: waiting(cx.pr, &cx.teams),
         splitting: cx.ai.splitting(cx.page_id),
         no_split: cx.ai.no_split.clone(),
@@ -387,6 +407,7 @@ mod tests {
         ticked: Vec<String>,
         sessions: Vec<StepSession>,
         splitting: Vec<String>,
+        own_ais: Vec<crate::own_ai::OwnAi>,
         no_split: Option<String>,
         opened: bool,
         gone: bool,
@@ -420,6 +441,7 @@ mod tests {
             ticked: vec![],
             sessions: vec![],
             splitting: vec![],
+            own_ais: vec![],
             no_split: None,
             opened: false,
             gone: false,
@@ -449,6 +471,7 @@ mod tests {
                         sessions: &s.sessions,
                         runs: &[],
                         teams: &s.teams,
+                        own_ais: &s.own_ais,
                         waiting: waiting(&s.pr, &s.teams),
                         splitting: s.splitting.clone(),
                         no_split: s.no_split.clone(),
@@ -514,7 +537,30 @@ mod tests {
         });
         assert!(!seen(&h, "Lancer une session"));
         click(&mut h, "Ouvrir OpenCode sur cette tâche");
-        assert!(h.state().actions.is_empty());
+        let asked = crate::app::term_ui::asked(&h.ctx).unwrap();
+        assert!(asked.cmd.unwrap().starts_with("opencode --prompt "));
+    }
+
+    /// An AI added by hand runs on a task only once its command is confirmed.
+    #[test]
+    fn an_ai_added_by_hand_is_confirmed_before_it_runs() {
+        let own = crate::own_ai::OwnAi {
+            id: "a".into(),
+            name: "Mon IA".into(),
+            command: "monia".into(),
+            one_run: "monia run {consigne}".into(),
+            ..Default::default()
+        };
+        let asked = |h: &Harness<'static, Tested>| crate::app::term_ui::asked(&h.ctx);
+        let mut h = opened(|s| s.own_ais = vec![own]);
+        click(&mut h, "Ouvrir une autre IA");
+        click(&mut h, "Mon IA");
+        assert!(asked(&h).is_none(), "not confirmed yet");
+        click(&mut h, "Lancer");
+        let r = asked(&h).unwrap();
+        assert!(r.once && r.cwd == "/tmp");
+        assert!(r.cmd.unwrap().starts_with("monia run "));
+        assert!(!seen(&opened(|_| {}), "Ouvrir une autre IA"));
     }
 
     #[test]

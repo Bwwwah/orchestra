@@ -774,6 +774,13 @@ pub struct Settings {
     /// AIs the person unplugged in the settings (by key): never plugged back automatically.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ai_off: Vec<String>,
+    /// The AIs the person added by hand (`own_ai`).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub own_ais: Vec<crate::own_ai::OwnAi>,
     /// AIs (by key) the person runs with an API key instead of their subscription. Absent:
     /// subscription, the default; the key itself is in the Keychain (secret.rs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

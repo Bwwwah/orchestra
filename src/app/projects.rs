@@ -1085,6 +1085,8 @@ pub(super) struct Cx<'a> {
     pub team: super::members_ui::TeamCx,
     /// The space's teams (`Workspace::teams`), offered for a task.
     pub teams: Vec<crate::model::Team>,
+    /// The AIs added by hand, offered for a task.
+    pub own_ais: Vec<crate::own_ai::OwnAi>,
     /// The « … » button of that head, for the caller to put the menu under
     /// (`NotesApp::project_menu`).
     pub menu_button: Option<egui::Response>,
@@ -2916,6 +2918,7 @@ mod new_step_field_tests {
                     answered: &mut s.answered,
                     team: Default::default(),
                     teams: s.teams.clone(),
+                    own_ais: vec![],
                     menu_button: None,
                 };
                 // The gutter a page keeps left of its blocks, where the tasks' handles are.

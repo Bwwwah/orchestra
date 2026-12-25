@@ -24,6 +24,8 @@ struct Around {
     ais: Vec<crate::auto::Agent>,
     /// The models of the providers connected in OpenCode.
     models: Vec<crate::catalog::ModelInfo>,
+    /// The AIs added by hand, allowed by the space.
+    own_ais: Vec<crate::own_ai::OwnAi>,
 }
 
 /// What a row asks for, beyond what it changes in the page itself.
@@ -34,6 +36,8 @@ enum Ask {
     ReadSkills,
     /// An AI opened in the project's folder, with this model (empty: its own default).
     OpenAi(crate::auto::Agent, String),
+    /// An AI added by hand (its id), its command confirmed.
+    OpenOwn(String),
     /// A skill of Orchestra (its folder) switched on or off for this project.
     SwitchSkill(std::path::PathBuf, bool),
     ShowSkills,
@@ -126,7 +130,7 @@ fn ai_rows(m: &mut Menu, pr: &Project, x: &Around, ask: &mut Option<Ask>) {
             *ask = Some(Ask::Fill);
         }
     }
-    if !x.ais.is_empty() && !folder.is_empty() {
+    if !(x.ais.is_empty() && x.own_ais.is_empty()) && !folder.is_empty() {
         let open = Item::new(crate::tr!("Ouvrir une IA dans le terminal", "Open an AI in the terminal"));
         m.sub(open.icon(Icon::Code), |m| open_rows(m, x, ask));
     }
@@ -162,6 +166,13 @@ fn open_rows(m: &mut Menu, x: &Around, ask: &mut Option<Ask>) {
                 });
             }
         });
+    }
+    m.separator();
+    for ai in &x.own_ais {
+        let go = crate::tr!("Lancer", "Run");
+        if m.confirm(Item::new(&ai.name), &ai.question(false), go) {
+            *ask = Some(Ask::OpenOwn(ai.id.clone()));
+        }
     }
 }
 
@@ -294,6 +305,13 @@ fn standing(m: &mut Menu, pr: &Project, x: &Around) {
 }
 
 impl NotesApp {
+    /// The AIs added by hand that the space allows.
+    pub(in crate::app) fn own_ais_here(&self) -> Vec<crate::own_ai::OwnAi> {
+        let space = crate::space::current();
+        let all = self.ws.settings.own_ais.iter();
+        all.filter(|a| space.may_run(&a.key())).cloned().collect()
+    }
+
     /// The AIs installed here that open in a terminal and that the space allows.
     fn terminal_ais(&self) -> Vec<crate::auto::Agent> {
         let states = self.ais.states.lock_or_recover();
@@ -325,6 +343,7 @@ impl NotesApp {
                     Vec::new()
                 },
                 ais,
+                own_ais: self.own_ais_here(),
             };
             rows(m, self.ws.page_mut(id)?, &x)
         })
@@ -344,6 +363,13 @@ impl NotesApp {
             Some(Ask::OpenAi(agent, model)) => {
                 if let Some(pr) = self.ws.page(id).and_then(|p| p.project.as_ref()) {
                     crate::app::term_ui::request_ai(&ctx, agent, pr.folder.trim(), &model, "");
+                }
+            }
+            Some(Ask::OpenOwn(own)) => {
+                let ai = self.ws.settings.own_ais.iter().find(|a| a.id == own);
+                let pr = self.ws.page(id).and_then(|p| p.project.as_ref());
+                if let (Some(ai), Some(pr)) = (ai, pr) {
+                    crate::app::term_ui::request_own(&ctx, ai, pr.folder.trim(), None);
                 }
             }
             Some(Ask::ReadSkills) => {

@@ -1269,6 +1269,7 @@ impl NotesApp {
             .map(|s| (s.rel.clone(), projects::page_tree(&self.ws, &cur)));
         // The space's teams, offered for a task of the project.
         let teams = if project_page { self.ws.teams.clone() } else { vec![] };
+        let own_ais = self.own_ais_here();
         // Where the debates on its tasks stand.
         let debates = projects::group_debates(&self.ws, &cur);
         // The AIs' questions about this project, and the answers given (inbox).
@@ -1481,6 +1482,7 @@ impl NotesApp {
                             projects::Cx {
                                 team,
                                 teams: teams.clone(),
+                                own_ais: own_ais.clone(),
                                 page_id: &page_id,
                                 pr,
                                 new_step: &mut self.new_step,

@@ -18,6 +18,8 @@ pub struct TermRequest {
     /// Environment variables handed to the program (a test version's `ORCHESTRA_DIR`).
     pub env: Vec<(String, String)>,
     pub on: On,
+    /// Confirmed for this once: the terminal comes back with the app as a plain shell.
+    pub once: bool,
 }
 
 /// The account of the AI that a terminal's command starts.
@@ -95,6 +97,22 @@ pub fn request_ai(ctx: &egui::Context, agent: Agent, cwd: &str, model: &str, pro
     );
 }
 
+/// Run an AI added by hand in `cwd`, for `task` if any. Only once the person confirmed it.
+pub fn request_own(ctx: &egui::Context, ai: &crate::own_ai::OwnAi, cwd: &str, task: Option<&str>) {
+    let run = ai.run(task);
+    send(
+        ctx,
+        TermRequest {
+            title: ai.name.clone(),
+            cwd: cwd.into(),
+            cmd: Some(run.cmd),
+            input: run.input,
+            once: true,
+            ..Default::default()
+        },
+    );
+}
+
 /// Install an AI or sign in to its usual account, in the person's home folder.
 pub fn request_usual(ctx: &egui::Context, title: &str, cmd: String, input: Option<String>) {
     let home = dirs::home_dir().unwrap_or_default();
@@ -145,6 +163,12 @@ fn on_account(cmd: Option<String>, account: Option<&Account>) -> Result<OnAccoun
     };
     let (c, envs) = a.command(c)?;
     Ok((Some(c), envs, a.session_env()))
+}
+
+/// The terminal asked for, not taken yet.
+#[cfg(test)]
+pub fn asked(ctx: &egui::Context) -> Option<TermRequest> {
+    ctx.data(|d| d.get_temp(request_key()))
 }
 
 fn send(ctx: &egui::Context, r: TermRequest) {
@@ -255,7 +279,7 @@ impl NotesApp {
             c2.request_repaint()
         }) {
             Ok(mut t) => {
-                t.cmd = cmd;
+                t.cmd = cmd.filter(|_| !r.once);
                 t.account = account.map(|a| a.id).unwrap_or_default();
                 if let Some(text) = r.input.clone() {
                     t.pending = Some((std::time::Instant::now(), text));
