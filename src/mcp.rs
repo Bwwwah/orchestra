@@ -325,7 +325,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "get_project_state",
-            "Read a project's state of play as Markdown: status, folder, summary, steps (with step ids and, in a team space, the person responsible), AI sessions, and its page notes. Name it by id or title, or give `folder` (the current working directory) to find the project that holds it. In an autonomous session it is compact by default (open steps only, latest decisions, no session list): `detail` = « full » gives everything.",
+            "Read a project's state of play as Markdown: status, folder, summary, steps (with step ids, their team and, in a team space, the person responsible), AI sessions, and its page notes. The sub-tasks of a group are listed under its title, numbered in their order, with those each comes after and the teams it still waits for: don't take one that waits. Name it by id or title, or give `folder` (the current working directory) to find the project that holds it. In an autonomous session it is compact by default (open steps only, latest decisions, no session list): `detail` = « full » gives everything.",
             json!({"project": project, "folder":{"type":"string","description":"A path inside the project's folder"},
                    "detail":{"type":"string","enum":["compact","full"],"description":"compact: open steps, the latest decisions, no session list; full: everything. Default: compact in an autonomous session, full otherwise"}}),
             &[],
@@ -354,20 +354,24 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "add_steps",
-            "Add steps to follow to a project, in order. Each item is written « Theme: action » (in French « Thème : action à l'infinitif »): a short theme of 1 to 4 words, a colon, then ONE action with its verb first, e.g. « Sécurité : échapper le nom du dossier passé à git (src/git.rs) ». One action per step (no « ; », « puis », « then »), 400 characters at most, no Markdown, no numbering. Each step must stand on its own: it will be done later by an AI starting a new conversation that sees only the step's text, the project's state and the code, so name the place concerned (file, module or screen), the expected result and the details that matter (values, rules, names), and never refer to « the previous step », « above » or the text it came from. An item may also be an object {\"title\", \"description\"}: then keep the title short (about 80 characters, still « Theme: action ») and put the details in `description` (plain text, a few lines). If one item doesn't fit, nothing is added and the error says which to rewrite.",
-            json!({"project": project, "steps":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"}},"required":["title"]}]}},"source":source,
+            "Add steps to follow to a project, in order. Each item is written « Theme: action » (in French « Thème : action à l'infinitif »): a short theme of 1 to 4 words, a colon, then ONE action with its verb first, e.g. « Sécurité : échapper le nom du dossier passé à git (src/git.rs) ». One action per step (no « ; », « puis », « then »), 400 characters at most, no Markdown, no numbering. Each step must stand on its own: it will be done later by an AI starting a new conversation that sees only the step's text, the project's state and the code, so name the place concerned (file, module or screen), the expected result and the details that matter (values, rules, names), and never refer to « the previous step », « above » or the text it came from. An item may also be an object {\"title\", \"description\"}: then keep the title short (about 80 characters, still « Theme: action ») and put the details in `description` (plain text, a few lines). For work that several teams do one after the other, give `group`: the steps become the sub-tasks of a new group of that title, each object item with its `team` and, in `after`, the sub-tasks it waits for. One whose turn hasn't come can't be taken, and the last one finished waits for the merge on main. A step added without a team stays without one: nothing sorts it afterwards. If one item doesn't fit (its title, an unknown team, an order that goes round in circles), nothing is added and the error says why.",
+            json!({"project": project, "steps":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},
+                    "team":{"type":"string","description":"This step's team, by id or name, instead of the one given for all (empty: no team)"},
+                    "after":{"type":"array","items":{"type":"integer","minimum":1},"description":"Only with `group`: the places in `steps`, from 1, of the sub-tasks to finish before this one (none: it can start at once)"}},"required":["title"]}]}},"source":source,
+                "group":{"type":"string","description":"The title of the group to make with these steps, 2 to 20 of them, as its sub-tasks. Empty: ordinary steps"},
                 "assignee": assignee("The person responsible for all the steps added"),
-                "team":{"type":"string","description":"The team of the space all the steps added belong to: its id or its name (e.g. Développement). Empty: no team"}}),
+                "team":{"type":"string","description":"The team of the space all the steps added belong to, unless an item names its own: its id or its name (e.g. Développement). Empty: no team"}}),
             &["project", "steps"],
         ),
         tool(
             "update_step",
-            "Change a step's status (todo, doing, done), title, description, priority, due day or responsible person. Steps are named by step_id (from get_project_state) or by their title. A new title is written « Theme: action », one action, like in add_steps. A step set done is finished, whatever its team: it doesn't go on to another team. The last sub-task of a group, and a step done again after the Security team sent it back, wait for the merge on main instead, which only the manager does.",
+            "Change a step's status (todo, doing, done), title, description, priority, due day, team or responsible person. Steps are named by step_id (from get_project_state) or by their title. A new title is written « Theme: action », one action, like in add_steps. A step set done is finished, whatever its team: it doesn't go on to another team. The last sub-task of a group, and a step done again after the Security team sent it back, wait for the merge on main instead, which only the manager does.",
             json!({"project": project, "step":{"type":"string","description":"step_id or title"},"status":{"type":"string","enum":["todo","doing","done"]},"title":{"type":"string"},
                 "description":{"type":"string","description":"The step's details (empty: none)"},
                 "priority":{"type":"string","enum":["high","normal","low"]},
                 "due":{"type":"string","description":"YYYY-MM-DD (empty: no date)"},
                 "assignee": assignee("The person responsible for the step (empty: nobody)"),
+                "team":{"type":"string","description":"The team to give an open step to, by id or name (empty: no team). Refused for a step that is done, waits for the merge, was sent back, or that another AI is doing, and, in a session Orchestra started, for a step of a team that works with other AIs. Not with `send_back`."},
                 "send_back":{"type":"string","description":"Refuse the work, with why (required). A step at the Security team's stage or waiting for the merge goes back to the Development team (to do, shown « Renvoyée »), and can't be merged until that team finishes it again. For a sub-task of a group, name your own sub-task (Tests or Security, once its turn has come): the group's Development sub-task is to do again with your reason (without one, the sub-task before yours), then yours and those that follow, in order; don't set yours done. After three returns in a row by AIs on the same group, the person is asked instead. Only for an AI of the Security team, or of the Tests team at a Tests sub-task, in a session Orchestra started for it. Not with `status`."}}),
             &["project", "step"],
         ),
@@ -1108,7 +1112,7 @@ fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolErr
         }
     });
     let shown = seen.as_ref().unwrap_or(p);
-    out.push_str(&project::project_to_markdown_with(shown, compact));
+    out.push_str(&project::project_to_markdown_with(shown, &ws.teams, compact));
     // Questions asked with ask_human, and the answers typed in the inbox.
     if let Some(q) = ws.questions_markdown(&p.id) {
         out.push_str("\n## Questions posées à la personne (ask_human) et réponses\n\n");
@@ -1257,15 +1261,17 @@ fn update_project(args: &Value, ws: &mut Workspace) -> Result<String, ToolError>
 fn add_steps(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let id = project_id(&ws, need(args, "project")?)?;
     let src = s(args, "source").unwrap_or("ia").to_string();
-    let items = step_items(args);
+    let items = step_items(args)?;
     if items.is_empty() {
         return Err(ToolError::Failed("no steps given".into()));
     }
-    let (steps, details): (Vec<String>, Vec<String>) = items.into_iter().unzip();
+    let group = s(args, "group").map(str::trim).filter(|g| !g.is_empty());
+    let given = args.get("steps").and_then(Value::as_array).map_or(0, Vec::len);
+    check_order(&items, given, group.is_some())?;
     // Every step in the AI step format, or none is added: the AI rewrites them.
-    let (steps, bad): (Vec<_>, Vec<_>) = steps
+    let (steps, bad): (Vec<_>, Vec<_>) = items
         .iter()
-        .map(|t| project::ai_step(t))
+        .map(|i| project::ai_step(&i.title))
         .partition(Result::is_ok);
     if !bad.is_empty() {
         let why: Vec<String> = bad.into_iter().filter_map(Result::err).collect();
@@ -1275,20 +1281,43 @@ fn add_steps(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         )));
     }
     let steps: Vec<String> = steps.into_iter().filter_map(Result::ok).collect();
-    let team = team_of(args, ws)?;
+    // Each step's own team, else the one given for all. None: « Sans équipe », and it stays
+    // so: no AI is asked to sort what an AI adds.
+    let shared = team_of(args, ws)?;
+    let teams = items
+        .iter()
+        .map(|i| match &i.team {
+            Some(t) => team_named(t, ws),
+            None => Ok(shared.clone()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let p = ws.page_mut(&id).unwrap();
     let pr = p.project.as_mut().unwrap();
     // Checked before anything is added.
     let who = assignee(args, pr)?.unwrap_or_default();
     let ids: Vec<String> = steps.iter().map(|t| pr.add_step(t, &src)).collect();
-    if team.is_some() {
-        for sid in &ids {
+    for ((sid, item), team) in ids.iter().zip(&items).zip(&teams) {
+        if team.is_some() {
             pr.set_step_team(sid, team.as_deref());
         }
+        if !item.description.trim().is_empty() {
+            pr.set_step_description(sid, &item.description);
+        }
     }
-    for (sid, d) in ids.iter().zip(&details) {
-        if !d.trim().is_empty() {
-            pr.set_step_description(sid, d);
+    if let Some(title) = group {
+        let g = pr.add_group(title, None);
+        // All in the group first: a step can wait for a later one of the list.
+        for sid in &ids {
+            pr.set_step_group(sid, Some(&g), &[]);
+        }
+        for (sid, item) in ids.iter().zip(&items) {
+            let after: Vec<String> = item.after.iter().map(|i| ids[*i].clone()).collect();
+            if !pr.set_step_group(sid, Some(&g), &after) {
+                return Err(ToolError::Failed(format!(
+                    "no step added: the order of « {} » can't be followed",
+                    item.title
+                )));
+            }
         }
     }
     if !who.is_empty() {
@@ -1304,9 +1333,15 @@ fn add_steps(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
 /// The `team` named in `args`, by id or by name whatever its case (None: not given, or
 /// empty). Err: no team of the space has that id or name, with the ones there are.
 fn team_of(args: &Value, ws: &Workspace) -> Result<Option<String>, ToolError> {
-    let Some(want) = s(args, "team").map(str::trim).filter(|t| !t.is_empty()) else {
+    team_named(s(args, "team").unwrap_or(""), ws)
+}
+
+/// The team called `want` (see `team_of`).
+fn team_named(want: &str, ws: &Workspace) -> Result<Option<String>, ToolError> {
+    let want = want.trim();
+    if want.is_empty() {
         return Ok(None);
-    };
+    }
     let low = want.to_lowercase();
     if let Some(t) = ws
         .teams
@@ -1323,6 +1358,23 @@ fn team_of(args: &Value, ws: &Workspace) -> Result<Option<String>, ToolError> {
     }))
 }
 
+/// Whether step `x` can go to another team: open, not refused by a team that waits for it to
+/// be done again, and no other AI at work on it.
+fn may_change_team(x: &project::Step) -> Result<(), String> {
+    let why = if x.status == project::StepStatus::Done {
+        "is done: only an open step changes team"
+    } else if x.awaiting_merge() {
+        "waits for the merge on main, which is the manager's: its team no longer changes"
+    } else if x.sent_back.is_some() {
+        "was sent back: the team it went back to has to finish it again first"
+    } else if x.held_elsewhere(&crate::store::holder_id(), crate::model::now_ms()) {
+        "is being done by another AI: it can change team once that AI is done"
+    } else {
+        return Ok(());
+    };
+    Err(format!("the step « {} » {why}", x.title))
+}
+
 fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let id = project_id(&ws, need(args, "project")?)?;
     let teams = ws.teams.clone();
@@ -1334,6 +1386,14 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         runs.find(|r| r.project == id && r.tool == a.label())
             .map(|r| r.account.clone())
     });
+    // Why this session leaves a team's step to another one.
+    let not_its_own = |x: &project::Step| {
+        let agent = session?;
+        let account = |t: &crate::model::Team| crate::team_ai::account(agent, &id, Some(t));
+        crate::team_ai::refusal(x, &teams, agent, on.as_deref(), account)
+    };
+    // The team to give it to (Some(None): none any more).
+    let to_team = s(args, "team").map(|t| team_named(t, ws)).transpose()?;
     let relays = ws.page(&id).map(crate::teams::relays_in).unwrap_or_default();
     // The questions the person answered, by id: `teams::returns_question`'s among them.
     let answered: Vec<String> = ws
@@ -1352,6 +1412,25 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let mut sent_back = None;
     // What the AI that takes a team's step is told of the team's skills.
     let mut skills = String::new();
+    // Before the status: a step taken in the same call is taken for its new team.
+    if let Some(team) = to_team {
+        if s(args, "send_back").is_some() {
+            return Err(ToolError::Failed(
+                "`send_back` chooses the team the step goes back to: don't give `team` with it".into(),
+            ));
+        }
+        if let Some(x) = pr.steps.iter().find(|x| x.id == sid)
+            && x.team_id != team
+        {
+            may_change_team(x)?;
+            // One this session can't take isn't its to give away either: else the checks of
+            // Tests or Security could be moved to the team they check.
+            if let Some(why) = not_its_own(x) {
+                return Err(ToolError::Failed(why));
+            }
+            pr.set_step_team(&sid, team.as_deref());
+        }
+    }
     if let Some(why) = s(args, "send_back") {
         if s(args, "status").is_some() {
             return Err(ToolError::Failed(
@@ -1420,10 +1499,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             // A team's step is for a session of the team's AI, on its account.
             let step = pr.steps.iter().find(|x| x.id == sid);
             if let (Some(agent), Some(x)) = (session, step) {
-                let account = |t: &crate::model::Team| crate::team_ai::account(agent, &id, Some(t));
-                if let Some(why) =
-                    crate::team_ai::refusal(x, &teams, agent, on.as_deref(), account)
-                {
+                if let Some(why) = not_its_own(x) {
                     return Err(ToolError::Failed(why));
                 }
                 if let Some(t) = crate::team_ai::team_of(x, &teams) {
@@ -1894,28 +1970,100 @@ fn project_id(ws: &Workspace, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no project matches \"{key}\""))
 }
 
-/// The items of add_steps' `steps`: (title, description), each a string (no description)
-/// or an object {title, description}. Items without a title are left out.
-fn step_items(args: &Value) -> Vec<(String, String)> {
-    args.get("steps")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| match v {
-                    Value::String(t) => Some((t.trim().to_string(), String::new())),
-                    Value::Object(o) => Some((
-                        o.get("title")?.as_str()?.trim().to_string(),
-                        o.get("description")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                    )),
-                    _ => None,
-                })
-                .filter(|(t, _)| !t.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
+/// One item of add_steps' `steps`: a string (its title alone) or an object.
+#[derive(Default)]
+struct StepItem {
+    title: String,
+    description: String,
+    /// The team it names (empty: none). None: the one given for all the steps.
+    team: Option<String>,
+    /// The places in `steps`, from 0, of those it waits for.
+    after: Vec<usize>,
+}
+
+/// The items of add_steps' `steps`; those without a title are left out. Err: a `team` or an
+/// `after` that can't be read.
+fn step_items(args: &Value) -> Result<Vec<StepItem>, String> {
+    let list = args.get("steps").and_then(Value::as_array);
+    let mut items = Vec::new();
+    for v in list.into_iter().flatten() {
+        let title = v.as_str().or_else(|| s(v, "title")).unwrap_or("").trim();
+        if title.is_empty() {
+            continue;
+        }
+        let team = match v.get("team") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(t)) => Some(t.clone()),
+            Some(_) => return Err(format!("no step added: the `team` of « {title} » must be a text")),
+        };
+        let mut after: Vec<usize> = Vec::new();
+        match v.get("after") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(a)) if a.iter().all(|n| n.as_u64().is_some_and(|n| n > 0)) => {
+                after.extend(a.iter().filter_map(Value::as_u64).map(|n| n as usize - 1));
+                after.sort_unstable();
+                after.dedup();
+            }
+            Some(_) => {
+                return Err(format!(
+                    "no step added: the `after` of « {title} » must be a list of numbers, the places in `steps` (from 1) of those it waits for"
+                ));
+            }
+        }
+        items.push(StepItem {
+            title: title.to_string(),
+            description: s(v, "description").unwrap_or("").to_string(),
+            team,
+            after,
+        });
+    }
+    Ok(items)
+}
+
+/// Why `items` (out of `given` in the call) can't be the sub-tasks of a group, or, without
+/// `group`, wait for each other.
+fn check_order(items: &[StepItem], given: usize, group: bool) -> Result<(), String> {
+    if !group {
+        return match items.iter().find(|i| !i.after.is_empty()) {
+            Some(i) => Err(format!(
+                "no step added: « {} » has an `after`, which only orders the sub-tasks of a group: give `group`, the group's title",
+                i.title
+            )),
+            None => Ok(()),
+        };
+    }
+    // `after` counts the items as they were given.
+    if items.len() != given {
+        return Err("no step added: in a group, every step needs a title".into());
+    }
+    if items.len() < 2 || items.len() > project::AFTER_MAX {
+        return Err(format!(
+            "no step added: a group holds 2 to {} steps, this one has {} (for a single step, leave `group` out)",
+            project::AFTER_MAX,
+            items.len()
+        ));
+    }
+    for i in items {
+        if let Some(n) = i.after.iter().find(|n| **n >= items.len()) {
+            return Err(format!(
+                "no step added: « {} » waits for step {}, but `steps` has only {}",
+                i.title,
+                n.saturating_add(1),
+                items.len()
+            ));
+        }
+    }
+    let after: Vec<Vec<usize>> = items.iter().map(|i| i.after.clone()).collect();
+    crate::sync::split::order(&after).map(|_| ()).map_err(|stuck| {
+        let stuck: Vec<String> = stuck
+            .iter()
+            .map(|i| format!("{} (« {} »)", i + 1, items[*i].title))
+            .collect();
+        format!(
+            "no step added: the order goes round in circles, these steps could never start: {}",
+            stuck.join(", ")
+        )
+    })
 }
 
 fn str_list(args: &Value, key: &str) -> Vec<String> {
@@ -2417,7 +2565,7 @@ mod tests {
         .unwrap();
         let ws = store::load();
         let page = ws.page(&pid).unwrap();
-        let compact = project::project_to_markdown_with(page, true);
+        let compact = project::project_to_markdown_with(page, &ws.teams, true);
         assert!(
             compact.contains("Ouvert") && !compact.contains("Fini un"),
             "{compact}"
@@ -2427,7 +2575,7 @@ mod tests {
             "{compact}"
         );
         assert!(!compact.contains("Sessions IA"), "{compact}");
-        let full = project::project_to_markdown_with(page, false);
+        let full = project::project_to_markdown_with(page, &ws.teams, false);
         assert!(
             full.contains("Fini un") && full.contains("Sessions IA"),
             "{full}"
@@ -2547,6 +2695,150 @@ mod tests {
         assert_eq!(teams, vec![some("dev"), some("dev"), some("tests"), None]);
     }
 
+    /// A project of a space with the usual teams.
+    fn project_with_teams() -> String {
+        let pid = project_with_steps(&[]);
+        let mut ws = store::load();
+        ws.teams = crate::teams::defaults();
+        save(&ws).unwrap();
+        pid
+    }
+
+    #[test]
+    fn add_steps_makes_a_group_of_ordered_sub_tasks() {
+        let _g = fresh_workspace();
+        let pid = project_with_teams();
+        // The first of the list waits for the second one.
+        let out = call(
+            "add_steps",
+            json!({"project": pid, "group": "Exporter en PDF", "team": "tests", "steps": [
+                {"title": "Export : écrire le fichier", "team": "Développement", "after": [2, 2], "description": "En A4."},
+                {"title": "Export : dessiner le bouton", "team": "design"},
+                {"title": "Export : tester un long document", "after": [1, 2]},
+                {"title": "Export : relire le tout", "team": "", "after": [3]},
+            ]}),
+        )
+        .unwrap();
+        assert!(out.starts_with("4 step(s) added"), "{out}");
+        let pr = store::load().page(&pid).unwrap().project.clone().unwrap();
+        assert_eq!(pr.groups.len(), 1);
+        assert_eq!(pr.groups[0].title, "Exporter en PDF");
+        assert!(pr.steps.iter().all(|s| s.group_id.as_ref() == Some(&pr.groups[0].id)));
+        let teams: Vec<Option<&str>> = pr.steps.iter().map(|s| s.team_id.as_deref()).collect();
+        assert_eq!(teams, [Some("dev"), Some("design"), Some("tests"), None]);
+        let id = |i: usize| pr.steps[i].id.clone();
+        assert_eq!(pr.steps[0].after, [id(1)]);
+        assert!(pr.steps[1].after.is_empty());
+        assert_eq!(pr.steps[2].after, [id(0), id(1)]);
+        assert_eq!(pr.steps[0].description, "En A4.");
+        // The state of play: in their order, with what each waits for.
+        call("add_steps", json!({"project": pid, "steps": ["Doc : relire la page"]})).unwrap();
+        let state = || call("get_project_state", json!({"project": pid, "detail": "compact"})).unwrap();
+        let line = |md: &str, title: &str| {
+            md.lines().find(|l| l.starts_with([' ', '-']) && l.contains(title) && l.contains("step_id")).unwrap().to_string()
+        };
+        let md = state();
+        assert!(md.contains("- Groupe « Exporter en PDF » : 0/4 sous-tâches terminées\n  - [ ] 1. Export : dessiner le bouton"), "{md}");
+        let draw = line(&md, "dessiner");
+        assert!(draw.contains("équipe Design") && !draw.contains("attend"), "{draw}");
+        let write = line(&md, "écrire");
+        assert!(write.starts_with("  - [ ] 2. "), "{write}");
+        assert!(write.contains("équipe Développement — après 1 — attend Design : ne la prends pas encore"), "{write}");
+        assert!(md.contains("\n      > En A4.\n"), "{md}");
+        let test = line(&md, "tester");
+        assert!(test.contains("après 1, 2 — attend Développement, Design"), "{test}");
+        assert!(line(&md, "relire la page").starts_with("- [ ] Doc"), "{md}");
+        // The first one done: counted, and the next one is free.
+        call("update_step", json!({"project": pid, "step": id(1), "status": "done"})).unwrap();
+        let md = state();
+        assert!(md.contains("1/4 sous-tâches terminées"), "{md}");
+        assert!(!line(&md, "écrire").contains("attend"), "{md}");
+    }
+
+    #[test]
+    fn add_steps_refuses_a_group_that_cant_be_followed() {
+        let _g = fresh_workspace();
+        let pid = project_with_teams();
+        let one = |after: Value| json!({"title": "Test : faire un", "after": after});
+        let two = |after: Value| json!({"title": "Test : faire deux", "after": after});
+        let refused = |group: &str, steps: Value| {
+            call("add_steps", json!({"project": pid, "group": group, "steps": steps})).unwrap_err()
+        };
+        for (group, steps, why) in [
+            ("G", json!([one(json!([2])), two(json!([1]))]), "circles"),
+            ("G", json!([one(json!([1])), two(json!([]))]), "circles"),
+            ("G", json!([one(json!([])), two(json!([3]))]), "waits for step 3"),
+            ("G", json!([one(json!([0])), two(json!([]))]), "list of numbers"),
+            ("G", json!([one(json!(["Test : faire deux"])), two(json!([]))]), "list of numbers"),
+            ("G", json!([one(json!([])), " ", two(json!([1]))]), "needs a title"),
+            ("G", json!([one(json!([]))]), "2 to 20"),
+            ("G", json!([one(json!([])), {"title": "Test : faire deux", "team": "Marketing"}]), "Marketing"),
+            ("G", json!([one(json!([])), {"title": "Test : faire deux", "team": 3}]), "must be a text"),
+            // An order without a group.
+            ("", json!([one(json!([])), two(json!([1]))]), "give `group`"),
+        ] {
+            let err = refused(group, steps.clone());
+            assert!(err.contains(why), "{steps}: {err}");
+        }
+        let pr = store::load().page(&pid).unwrap().project.clone().unwrap();
+        assert!(pr.steps.is_empty() && pr.groups.is_empty(), "nothing added");
+        // Without a group, each step can still name its team.
+        call("add_steps", json!({"project": pid, "steps": [{"title": "Test : faire un", "team": "dev"}, "Test : faire deux"]})).unwrap();
+        let teams: Vec<Option<String>> = steps(&pid).into_iter().map(|s| s.team_id).collect();
+        assert_eq!(teams, [Some("dev".to_string()), None]);
+    }
+
+    #[test]
+    fn update_step_changes_the_team_of_an_open_step() {
+        let _g = fresh_workspace();
+        let pid = project_with_teams();
+        call("add_steps", json!({"project": pid, "steps": ["Test : faire un"]})).unwrap();
+        let sid = steps(&pid)[0].id.clone();
+        let set = |team: &str| call("update_step", json!({"project": pid, "step": sid, "team": team}));
+        let team = || steps(&pid)[0].team_id.clone();
+        let change = |f: &dyn Fn(&mut project::Project)| {
+            let mut ws = store::load();
+            f(ws.page_mut(&pid).unwrap().project.as_mut().unwrap());
+            save(&ws).unwrap();
+        };
+        set("Développement").unwrap();
+        assert_eq!(team().as_deref(), Some("dev"));
+        assert!(set("Marketing").unwrap_err().contains("Marketing"));
+        let err = call("update_step", json!({"project": pid, "step": sid, "team": "security", "send_back": "Fuite"})).unwrap_err();
+        assert!(err.contains("`team`"), "{err}");
+        set("").unwrap();
+        assert_eq!(team(), None);
+        // Another computer's AI is on it.
+        set("dev").unwrap();
+        change(&|pr| pr.claim_step(&sid, "autre#codex").unwrap());
+        assert!(set("design").unwrap_err().contains("another AI"));
+        change(&|pr| {
+            pr.set_step_status(&sid, project::StepStatus::Todo);
+        });
+        // A session Orchestra started doesn't move the step of a team that works with other AIs.
+        let mut ws = store::load();
+        ws.teams.iter_mut().find(|t| t.id == "security").unwrap().add_ai("codex");
+        save(&ws).unwrap();
+        set("security").unwrap();
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        holder(Some("claude-code"));
+        let err = set("dev").unwrap_err();
+        holder(None);
+        assert!(err.contains("Codex"), "{err}");
+        assert_eq!(team().as_deref(), Some("security"));
+        // Waiting for the merge, then done: no longer open.
+        change(&|pr| {
+            pr.set_step_team(&sid, Some(crate::teams::MERGE));
+        });
+        assert!(set("dev").unwrap_err().contains("manager"));
+        change(&|pr| {
+            pr.set_step_team(&sid, Some("dev"));
+            pr.set_step_status(&sid, project::StepStatus::Done);
+        });
+        assert!(set("design").unwrap_err().contains("only an open step"));
+        assert_eq!(team().as_deref(), Some("dev"));
+    }
+
     #[test]
     fn update_step_done_finishes_a_teams_step_but_never_merges() {
         let _g = fresh_workspace();
@@ -2603,7 +2895,7 @@ mod tests {
             assert!(err.contains("attend Design"), "{st}: {err}");
         }
         let md = call("get_project_state", json!({"project": pid})).unwrap();
-        assert!(md.contains("attend « Écran : dessiner » : ne la prends pas encore"), "{md}");
+        assert!(md.contains("attend Design : ne la prends pas encore"), "{md}");
         let told = || -> Vec<String> {
             let inbox = store::load().inbox;
             inbox.into_iter().filter(|m| m.kind == crate::teams::RELAY_KIND).map(|m| m.title).collect()

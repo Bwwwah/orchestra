@@ -24,7 +24,7 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 | `create_database`, `query_database`, `add_database_row`, `update_database_row`, `delete_database_row` | les bases |
 | `list_projects`, `get_project_state` | où en est un projet (par id, titre ou dossier) |
 | `create_project`, `update_project` | statut, état des lieux (`done`, `in_progress`, `blockers`) |
-| `add_steps`, `update_step` | les étapes, et leur personne responsable (`assignee`) dans un espace d'équipe |
+| `add_steps`, `update_step` | les étapes, leur équipe (`team`), leurs groupes de sous-tâches (`group`, `after`), et leur personne responsable (`assignee`) dans un espace d'équipe |
 | `list_members` | les membres d'un projet d'équipe (personnes et IA de l'espace ; seule une personne peut être responsable) |
 | `link_session` | rattacher une session de travail au projet |
 | `ask_human` | poser une question dans la boîte de réception |
@@ -35,6 +35,36 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
 `update_step` pendant le travail, `update_project` et `link_session` à la fin.
+
+### Ajouter des sous-tâches ordonnées
+
+Avec `group` (un titre), `add_steps` crée un groupe, dont les étapes de `steps` (2 à 20) sont
+les sous-tâches. Chaque étape au format objet peut nommer son équipe (`team`, id ou nom) et
+celles à finir avant elle (`after`, leurs numéros dans la liste, à partir de 1) :
+
+```json
+{"project": "Site", "group": "Exporter en PDF", "steps": [
+  {"title": "Export : dessiner le bouton", "team": "Design"},
+  {"title": "Export : écrire le fichier PDF", "team": "Développement", "after": [1]},
+  {"title": "Export : tester un long document", "team": "Tests", "after": [2]}
+]}
+```
+
+- Sans ces champs, `add_steps` ajoute des étapes simples. `team` marche aussi sans groupe, et
+  passe avant l'équipe donnée pour toute la liste ; `after` demande un groupe.
+- Une équipe inconnue, un numéro hors de la liste ou un ordre en boucle est refusé avec la
+  raison, et rien n'est ajouté.
+- Une étape ajoutée sans équipe reste « Sans équipe » : aucune IA n'est appelée pour la ranger.
+- `get_project_state` montre chaque groupe avec ses sous-tâches numérotées dans l'ordre, leur
+  équipe, celles qu'elles suivent (« après 1 ») et ce qui les bloque (« attend Design »). Une
+  sous-tâche bloquée ne peut être ni prise ni terminée.
+
+`update_step` avec `team` change l'équipe d'une étape ouverte. C'est refusé si elle est finie,
+attend la fusion, a été renvoyée, ou si une autre IA s'en occupe. Une session lancée par
+Orchestra ne peut pas non plus déplacer l'étape d'une équipe qui travaille avec d'autres IA :
+elle pourrait sinon contourner les Tests ou la Sécurité.
+
+### Finir ou renvoyer une étape
 
 Une étape passée « done » est finie, quelle que soit son équipe : elle ne va pas à une autre
 équipe. La dernière sous-tâche d'un groupe, et une étape refaite après un renvoi de la Sécurité,

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 /// Longest id, and most sub-tasks to wait for, taken from another computer.
 const ID_MAX: usize = 80;
-const AFTER_MAX: usize = 20;
+pub const AFTER_MAX: usize = 20;
 
 /// What the AI proposed for a request (`sync::split`), kept while it is debated.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +262,23 @@ impl Project {
             // `prerequisites` leaves circles out: one is always ready.
             let next = left.iter().position(ready).unwrap_or(0);
             out.push(left.remove(next));
+        }
+        out
+    }
+
+    /// The project's steps in their order, the sub-tasks of a group together where its first
+    /// one is, with their group and all its `subtasks`.
+    pub fn steps_by_group(&self) -> Vec<(&Step, Option<(&TaskGroup, Vec<&Step>)>)> {
+        let mut out: Vec<(&Step, Option<(&TaskGroup, Vec<&Step>)>)> = Vec::new();
+        for s in &self.steps {
+            match self.group_of(s) {
+                None => out.push((s, None)),
+                Some(_) if out.iter().any(|(x, _)| x.id == s.id) => {}
+                Some(g) => {
+                    let all = self.subtasks(&g.id);
+                    out.extend(all.iter().map(|x| (*x, Some((g, all.clone())))));
+                }
+            }
         }
         out
     }
