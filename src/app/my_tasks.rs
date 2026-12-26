@@ -13,6 +13,7 @@ use crate::debate::Status;
 use crate::launch_queue::{Hold, Queue};
 use crate::project::{Project, ProjectStatus, Step, StepStatus};
 
+pub(super) mod going;
 mod screen;
 
 /// The tasks shown at first for a project in « Prêtes à lancer ».
@@ -90,6 +91,8 @@ struct Next<'a> {
     team: Option<&'a crate::model::Team>,
     /// Why it can't start yet.
     waits: Option<String>,
+    /// The question it waits for: its message in the inbox.
+    question: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -97,8 +100,16 @@ enum Running {
     /// `run`: the live session to watch; empty: a limit stopped it and it starts again by itself.
     Session { run: String, title: String, project: String, ai: String, state: String },
     /// A task in the launch queue; `out`: it can be taken out. `said`: what the line waits for,
-    /// or why it is stopped, on its first task.
-    Queued { project_id: String, step: String, title: String, project: String, said: String, out: bool },
+    /// or why it is stopped, on its first task, with `held` when only a click sends it on.
+    Queued {
+        project_id: String,
+        step: String,
+        title: String,
+        project: String,
+        said: String,
+        held: bool,
+        out: bool,
+    },
 }
 
 /// The team `s` is at; the one that finished it when it waits for the merge.
@@ -129,9 +140,10 @@ fn mine<'a>(ws: &'a Workspace, me: &str) -> Vec<Mine<'a>> {
     ws.projects().into_iter().filter_map(shown).collect()
 }
 
-/// A question of the project waits for the person's answer.
-fn question_in(ws: &Workspace, project: &str) -> bool {
-    ws.inbox.iter().any(|m| m.project == project && m.waits_for_person())
+/// The question of the project that waits for the person's answer: its message.
+fn question_in<'a>(ws: &'a Workspace, project: &str) -> Option<&'a str> {
+    let m = ws.inbox.iter().find(|m| m.project == project && m.waits_for_person())?;
+    Some(&m.id)
 }
 
 /// « Ce qui t'attend »: the questions, the merges, the debates to decide, then the blocked tasks.
@@ -182,7 +194,7 @@ fn waiting<'a>(ws: &'a Workspace, me: &str, now: &Now) -> Vec<Waiting<'a>> {
             out.push(Waiting { todo: Todo::Decide(d.id.clone()), title, project, team: None, why: String::new() });
         }
     }
-    for p in projects.iter().filter(|p| !question_in(ws, p.id)) {
+    for p in projects.iter().filter(|p| question_in(ws, p.id).is_none()) {
         for s in p.steps.iter().filter(|s| blocked(s)) {
             out.push(on(p, s, Todo::Unblock { project: p.id.into(), step: s.id.clone() }));
         }
@@ -202,12 +214,14 @@ fn ready<'a>(ws: &'a Workspace, me: &str, now: &Now) -> Vec<Ready<'a>> {
         let line = now.queue.line(p.id);
         let elsewhere = |s: &Step| {
             s.awaiting_merge()
-                || (blocked(s) && !question)
+                || (blocked(s) && question.is_none())
                 || line.is_some_and(|l| l.has(&s.id))
                 || at_work(ws, now, p.id, &s.id)
         };
+        // A session on the whole project takes its tasks one by one.
+        let whole = now.sessions.iter().any(|x| x.project == p.id && x.step.is_empty());
         let waits = |s: &Step| {
-            if s.held_elsewhere("", now.at) {
+            if s.held_elsewhere("", now.at) || (whole && s.status == StepStatus::Doing) {
                 return Some(crate::tr!("Une IA travaille déjà sur cette tâche.", "An AI is already at work on this task.").into());
             }
             if blocked(s) {
@@ -217,8 +231,13 @@ fn ready<'a>(ws: &'a Workspace, me: &str, now: &Now) -> Vec<Ready<'a>> {
             Some(crate::trf!("Attend {teams}.", "Waits for {teams}."))
         };
         let left = p.steps.iter().filter(|s| !elsewhere(s));
-        let mut tasks: Vec<Next> =
-            left.map(|s| Next { step: s, team: team_of(s, &ws.teams), waits: waits(s) }).collect();
+        let next = |s: &'a Step| Next {
+            step: s,
+            team: team_of(s, &ws.teams),
+            waits: waits(s),
+            question: question.filter(|_| blocked(s)).map(str::to_string),
+        };
+        let mut tasks: Vec<Next> = left.map(|s| next(s)).collect();
         tasks.sort_by_key(|t| t.waits.is_some());
         tasks.truncate(NEXT);
         (!tasks.is_empty()).then(|| Ready { id: p.id, open: p.steps.len(), name: p.name, tasks })
@@ -269,6 +288,7 @@ fn running(ws: &Workspace, now: &Now) -> Vec<Running> {
             Some(Hold::Paused) => crate::tr!("File en pause.", "Queue paused.").into(),
             None => line.now.clone(),
         };
+        let mut held = line.hold.is_some();
         let current = pr.steps.iter().filter(|s| line.on(&s.id) && !at_work(ws, now, &page.id, &s.id));
         let next = pr.steps.iter().filter(|s| !line.on(&s.id) && line.has(&s.id));
         for s in current.chain(next) {
@@ -278,6 +298,7 @@ fn running(ws: &Workspace, now: &Now) -> Vec<Running> {
                 title: s.title.clone(),
                 project: name_of(page),
                 said: std::mem::take(&mut said),
+                held: std::mem::take(&mut held),
                 out: !line.on(&s.id) || line.current_over(),
             });
         }

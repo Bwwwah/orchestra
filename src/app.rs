@@ -96,6 +96,8 @@ enum Action {
     /// « Lancer les N » on the tasks selected (project id, those that can go, how many can't):
     /// they join the project's launch queue.
     QueueTasks(String, Vec<String>, usize),
+    /// The same from « Mes tâches »: tasks of one or several projects (project id, step ids).
+    QueueChosen(Vec<(String, Vec<String>)>),
     /// A click on a project's launch queue.
     Queue(String, crate::launch_queue::Act),
     /// « Découper avec l'IA » on a step (project id, step id): the AI proposes sub-tasks.
@@ -1149,6 +1151,7 @@ impl NotesApp {
                 | Action::SplitStep(..)
                 | Action::PrepareTask(..) => {}
                 Action::QueueTasks(id, tasks, left) => self.queue_tasks(&id, &tasks, left),
+                Action::QueueChosen(tasks) => self.queue_chosen(&tasks),
                 Action::Queue(id, act) => self.queue_act(&id, &act),
                 Action::ShowOrchestra => {
                     self.leave_settings();

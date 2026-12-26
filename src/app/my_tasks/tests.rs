@@ -79,7 +79,11 @@ impl World {
         self.queue.add(project, tasks);
     }
 
-    fn question(&mut self, id: &str, project: &str) {
+    pub fn act(&mut self, project: &str, act: &Act) {
+        self.queue.line_mut(project).unwrap().act(act);
+    }
+
+    pub fn question(&mut self, id: &str, project: &str) {
         self.ws.inbox.push(InboxMsg {
             id: id.into(),
             kind: "question".into(),

@@ -152,6 +152,11 @@ pub(super) fn group_box(
     }
 }
 
+/// The box that selects the task `name`, outside a project's page. Whether it was clicked.
+pub(in crate::app) fn pick_box(ui: &mut egui::Ui, on: bool, why: Option<&str>, name: &str) -> bool {
+    select_box(ui, if on { Part::All } else { Part::None }, why, name)
+}
+
 /// A violet box: full with a check when all is selected, with a dash when some is, else its
 /// outline. Grey when it can't be selected, with `why` on hover. Whether it was clicked.
 fn select_box(ui: &mut egui::Ui, part: Part, why: Option<&str>, name: &str) -> bool {

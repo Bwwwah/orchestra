@@ -163,6 +163,8 @@ pub mod palette {
     pub const ACCENT_FILL: Color32 = Color32::from_rgb(0x24, 0x1F, 0x3D);
     /// Behind the chosen card among several full width ones, whose words stay readable.
     pub const CHOSEN_CARD: Color32 = Color32::from_rgb(0x1F, 0x1B, 0x33);
+    /// Behind the row chosen among those of a card.
+    pub const CHOSEN_ROW: Color32 = Color32::from_rgb(0x1C, 0x19, 0x30);
     /// Behind what an AI says or asks, full width: a question waiting, a recommendation.
     pub const AI_CARD: Color32 = Color32::from_rgb(0x1A, 0x17, 0x29);
     /// The border of such a card, and the rows of what it proposes.
@@ -434,6 +436,7 @@ mod palette_tests {
             (ACCENT_LIGHT, "#B4A9FF"),
             (ACCENT_FILL, "#241F3D"),
             (CHOSEN_CARD, "#1F1B33"),
+            (CHOSEN_ROW, "#1C1930"),
             (TEAM_DESIGN, "#F472B6"),
             (TEAM_DEV, "#60A5FA"),
             (TEAM_TESTS, "#4ADE80"),

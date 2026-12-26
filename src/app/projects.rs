@@ -31,7 +31,9 @@ mod task_cards;
 mod task_debate;
 mod task_select;
 mod tasks;
-pub(super) use tasks::set_status;
+pub(super) use launch::task_block;
+pub(super) use task_select::pick_box;
+pub(super) use tasks::{ai_choices, bar_frame, chosen_count, launch_label, set_ai};
 mod team_board;
 mod team_steps;
 use assign::{
@@ -46,7 +48,8 @@ use goal::{goal_line, plan_card};
 pub(super) use head::crumbs;
 use head::project_head;
 use launch::{
-    LaunchBlock, LaunchSplit, MY_STEP_LAUNCH_W, STEP_LAUNCH_W, launch_block, launch_block_line,
+    LaunchBlock, LaunchSplit, MY_STEP_LAUNCH_W, STEP_LAUNCH_W, by_hand_why, launch_block,
+    launch_block_line,
     launch_split, launch_split_ui, step_launch_block,
 };
 pub use outside_view::ReviewJob;

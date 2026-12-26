@@ -3,6 +3,7 @@
 
 use super::launch::room;
 use super::*;
+use crate::app::my_tasks::going::{Plan, StopAt, Using};
 use crate::launch_queue::{Act, Ended, Hold, How, Line, Next, Queued, Refusal, Seen};
 
 /// The most a session may use before it stops, for its AI: a stop on one of these is the
@@ -17,6 +18,12 @@ pub(super) fn stopped_by_limit(why: &str, r: (Option<f32>, f32), global: f32, we
     ];
     stops.extend(ceiling.map(Stop::Ceiling));
     stops.iter().any(|s| s.text() == why)
+}
+
+/// Where a session of the queue stops: the ceiling chosen as it is (`want`), while a usual start
+/// moves it over what is already used (`five`).
+fn queue_ceiling(want: Option<f32>, five: Option<f32>, share: f32, global: f32) -> f32 {
+    want.unwrap_or_else(|| ceiling_choice(None, five, share, global))
 }
 
 /// How the queue takes the end of a session: `issue`, what it made of its step (None: it
@@ -71,14 +78,8 @@ impl NotesApp {
     /// « Lancer les N »: these tasks join the line of the project `id`. `left`: how many of
     /// those selected can't.
     pub(in crate::app) fn queue_tasks(&mut self, id: &str, tasks: &[String], left: usize) {
-        let at = crate::model::now_ms();
-        let queued = |task: &String| Queued {
-            task: task.clone(),
-            agent: self.queue_agent(id, task, None),
-            at,
-        };
-        let queued: Vec<Queued> = tasks.iter().map(queued).collect();
-        let n = self.orch.queue.add(id, queued);
+        self.group_started(tasks.len());
+        let n = self.enqueue(id, tasks);
         let mut said = match n {
             0 => crate::tr!("Ces tâches sont déjà dans la file.", "These tasks are already in the queue.").to_string(),
             1 => crate::tr!("1 tâche ajoutée à la file de lancement.", "1 task added to the launch queue.").into(),
@@ -106,6 +107,103 @@ impl NotesApp {
         }
         self.ack(said);
         self.save_queue();
+    }
+
+    /// `queue_tasks` for the tasks of several projects (each with its own), said once.
+    pub(in crate::app) fn queue_chosen(&mut self, tasks: &[(String, Vec<String>)]) {
+        if let [(id, tasks)] = tasks {
+            return self.queue_tasks(id, tasks, 0);
+        }
+        self.group_started(tasks.iter().map(|(_, t)| t.len()).sum());
+        let n: usize = tasks.iter().map(|(id, tasks)| self.enqueue(id, tasks)).sum();
+        let mut said = crate::trf!(
+            "{n} tâches ajoutées à la file de lancement : une à la fois dans chaque projet.",
+            "{n} tasks added to the launch queue: one at a time in each project."
+        );
+        let held = |id: &String| self.orch.queue.line(id).is_some_and(|l| l.hold.is_some());
+        let held = tasks.iter().filter(|(id, _)| held(id));
+        let held: Vec<String> =
+            held.filter_map(|(id, _)| Some(self.ws.page(id)?.display_title())).collect();
+        if !held.is_empty() {
+            let names = held.join(", ");
+            said.push_str(&crate::trf!(
+                " File arrêtée dans {names} : clique sur « Reprendre » pour qu'elle reparte.",
+                " Queue stopped in {names}: click « Resume » to send it on."
+            ));
+        }
+        self.ack(said);
+        self.save_queue();
+    }
+
+    /// Adds these tasks to the line of the project `id`: how many joined it.
+    fn enqueue(&mut self, id: &str, tasks: &[String]) -> usize {
+        let at = crate::model::now_ms();
+        let queued = |task: &String| Queued {
+            task: task.clone(),
+            agent: self.queue_agent(id, task, None),
+            at,
+        };
+        let queued: Vec<Queued> = tasks.iter().map(queued).collect();
+        self.orch.queue.add(id, queued)
+    }
+
+    /// Several tasks started at once: « Mes tâches » said before that the AIs work alone.
+    fn group_started(&mut self, n: usize) {
+        if n > 1 && !self.ws.settings.orch.group_started {
+            self.ws.settings.orch.group_started = true;
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// What `s`, a task of the project `id`, would start with, for « Mes tâches ». `figures`:
+    /// those already read, by subscription; None: `s` isn't chosen, its use isn't shown.
+    pub(in crate::app) fn task_plan(
+        &self,
+        id: &str,
+        s: &crate::project::Step,
+        figures: Option<&mut HashMap<Meter, Figures>>,
+    ) -> Option<Plan> {
+        let pr = self.ws.page(id)?.project.as_ref()?;
+        let agent = self.queue_agent(id, &s.id, None)?;
+        let plugged = self.ais.plugged();
+        let can_launch = plugged.contains(&crate::setup::Ai::ClaudeCode);
+        let mut block = crate::app::projects::task_block(pr, s, &self.ws.teams, can_launch);
+        if s.ai_reserved_from(&crate::identity::my_id()) {
+            let why = crate::tr!(
+                "Cette tâche est confiée à un autre membre.",
+                "This task is given to another member."
+            );
+            block = Some(why.into());
+        }
+        let block = block.or_else(|| super::launch::usable(agent, &plugged).err());
+        let team = first_team(&self.ws, agent, id, Some(&s.id));
+        let account = match crate::team_ai::account(agent, id, team) {
+            Ok(account) => account,
+            Err(why) => return Some(Plan { agent, block: block.or(Some(why)), using: None }),
+        };
+        let using = figures.and_then(|seen| {
+            let fig = *seen
+                .entry(meter_of(agent, account.as_ref()))
+                .or_insert_with(|| self.agent_figures(agent, account.as_ref()));
+            let o = &self.ws.settings.orch;
+            let global = o.five_limit(agent);
+            let d = self.queue_draft(id)?;
+            let want = draft_ceiling(&d, self.running_ceiling_on(agent, account.as_ref()));
+            let stop = |ceiling: f32| StopAt {
+                at: ceiling.min(global),
+                full: room(agent, fig, o, ceiling).err(),
+            };
+            Some(Using {
+                name: match &account {
+                    Some(a) => format!("{} ({})", agent.label(), a.name),
+                    None => agent.label().to_string(),
+                },
+                used: fig.five,
+                queued: stop(queue_ceiling(want, fig.five, o.default_limit, global)),
+                alone: stop(ceiling_choice(want, fig.five, o.default_limit, global)),
+            })
+        });
+        Some(Plan { agent, block, using })
     }
 
     /// A click on the line of the project `id`.
@@ -257,8 +355,7 @@ impl NotesApp {
         let global = o.five_limit(agent);
         let beside = self.running_ceiling_on(agent, account.as_ref());
         let want = draft_ceiling(&d, beside);
-        // The ceiling chosen as it is: a usual start moves it over what is already used.
-        let ceiling = want.unwrap_or_else(|| ceiling_choice(None, five.five, o.default_limit, global));
+        let ceiling = queue_ceiling(want, five.five, o.default_limit, global);
         room(agent, five, o, ceiling).map_err(Refusal::Limit)?;
         let l = Launch {
             mission: &d.mission,

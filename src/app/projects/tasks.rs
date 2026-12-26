@@ -14,6 +14,8 @@ mod select_bar;
 pub(in crate::app) use board::as_board;
 pub(super) use menu::{Picked, apply_picked, step_menu};
 pub(super) use select_bar::{Batch, select_bar};
+pub(in crate::app) use menu::ai_choices;
+pub(in crate::app) use select_bar::{bar_frame, chosen_count, launch_label};
 
 /// The AI at work on task `s`, in one of the `sessions` here or from another computer.
 pub(super) fn at_work(sessions: &[StepSession], s: &Step) -> Option<String> {
@@ -169,7 +171,7 @@ enum Change {
 
 /// Step `id` set to `st`, finished as `teams::finish` says. One waiting for the merge is
 /// finished by a manager only (`me`: the person's key): nothing changes for the others.
-pub(in crate::app) fn set_status(pr: &mut Project, id: &str, st: StepStatus, me: &str) {
+pub(super) fn set_status(pr: &mut Project, id: &str, st: StepStatus, me: &str) {
     if st == StepStatus::Done {
         let merge = pr.steps.iter().any(|s| s.id == id && s.awaiting_merge());
         if merge && !pr.role_of(me).may_merge() {
@@ -179,6 +181,11 @@ pub(in crate::app) fn set_status(pr: &mut Project, id: &str, st: StepStatus, me:
     } else {
         pr.set_step_status(id, st);
     }
+}
+
+/// Entrusts step `id` to `ai` (None: any), unless it is another member's than `me` to choose.
+pub(in crate::app) fn set_ai(pr: &mut Project, id: &str, ai: Option<crate::auto::Agent>, me: &str) {
+    apply(pr, Change::Assign(vec![id.to_string()], ai, String::new()), me, &[]);
 }
 
 fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team]) {

@@ -264,7 +264,7 @@ fn folder_of(pr: &Project) -> Result<String, String> {
 }
 
 /// The AI chosen: wired for working alone, plugged in, and allowed by the space.
-fn usable(agent: Agent, plugged: &[crate::setup::Ai]) -> Result<(), String> {
+pub(super) fn usable(agent: Agent, plugged: &[crate::setup::Ai]) -> Result<(), String> {
     if !agent.ready() {
         return Err(crate::trf!(
             "le travail autonome n'est pas encore possible avec {}",

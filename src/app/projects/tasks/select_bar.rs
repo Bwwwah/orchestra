@@ -178,12 +178,8 @@ fn to_launch(c: &Ctx, pr: &Project, folder: &str, ids: &[String]) -> Result<Vec<
         if !menu::session_offered(c, s) {
             continue;
         }
-        let block = if let Some((agent, _)) = crate::team_ai::by_hand(s, c.teams) {
-            Some(crate::trf!(
-                "{} ne travaille pas seule : ouvre-la depuis le menu « ⋯ » de la tâche.",
-                "{} doesn't work alone: open it from the task's « ⋯ » menu.",
-                agent.label()
-            ))
+        let block = if let Some(why) = by_hand_why(s, c.teams) {
+            Some(why)
         } else if ids.len() > 1 {
             menu::session_missing(c, s, folder)
         } else {
@@ -206,6 +202,54 @@ fn to_launch(c: &Ctx, pr: &Project, folder: &str, ids: &[String]) -> Result<Vec<
     }))
 }
 
+/// The frame of the bar of the tasks selected, over the bottom of the screen, as wide as `room`
+/// less the AI bubble's place. `add` is given its width. Returns the height it takes.
+pub(in crate::app) fn bar_frame(
+    ui: &egui::Ui,
+    id: egui::Id,
+    room: egui::Rangef,
+    add: impl FnOnce(&mut egui::Ui, f32),
+) -> f32 {
+    let seen = ui.clip_rect();
+    let x = room.min.max(seen.left());
+    let w = (room.max.min(seen.right() - BALL_ROOM) - x).max(200.0);
+    let area = egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::LEFT_BOTTOM)
+        .fixed_pos(egui::pos2(x, seen.bottom() - BOTTOM))
+        .show(ui.ctx(), |ui| {
+            let frame = egui::Frame::new()
+                .fill(palette::AI_ROW)
+                .stroke(egui::Stroke::new(1.0, palette::SELECT_BORDER))
+                .corner_radius(kit::CARD_ROUND)
+                .inner_margin(egui::Margin::symmetric(14, 9));
+            frame.show(ui, |ui| {
+                ui.set_width(w - 30.0);
+                ui.spacing_mut().item_spacing = egui::Vec2::splat(8.0);
+                add(ui, w);
+            });
+        });
+    area.response.rect.height()
+}
+
+/// « 3 tâches choisies », at the start of the bar.
+pub(in crate::app) fn chosen_count(ui: &mut egui::Ui, n: usize) {
+    let said = match n {
+        1 => crate::tr!("1 tâche choisie", "1 task chosen").to_string(),
+        n => crate::trf!("{n} tâches choisies", "{n} tasks chosen"),
+    };
+    let said = RichText::new(said).font(typo::semibold(typo::TEXT));
+    ui.label(said.color(palette::TEXT));
+}
+
+/// « Lancer », or « Lancer les 3 ».
+pub(in crate::app) fn launch_label(n: usize) -> String {
+    match n {
+        1 => crate::tr!("Lancer", "Start").to_string(),
+        _ => crate::trf!("Lancer les {n}", "Start the {n}"),
+    }
+}
+
 /// The bar, while tasks are selected in the project of `cx`. Returns the height it takes at the
 /// bottom of the screen, 0 without it.
 pub(in crate::app::projects) fn select_bar(ui: &mut egui::Ui, cx: &mut Cx) -> f32 {
@@ -221,61 +265,37 @@ pub(in crate::app::projects) fn select_bar(ui: &mut egui::Ui, cx: &mut Cx) -> f3
     let ready = c.autonomous.then(|| to_launch(&c, cx.pr, cx.pr.folder.trim(), &ids));
     let (free, left) = sort(cx.pr, c.sessions, &ids, None);
 
-    let (seen, room) = (ui.clip_rect(), ui.max_rect());
-    let x = room.left().max(seen.left());
-    let w = (room.right().min(seen.right() - BALL_ROOM) - x).max(200.0);
     let mut picked = None;
-    let area = egui::Area::new(egui::Id::unique(("task-select-bar", page_id)))
-        .order(egui::Order::Foreground)
-        .pivot(egui::Align2::LEFT_BOTTOM)
-        .fixed_pos(egui::pos2(x, seen.bottom() - BOTTOM))
-        .show(ui.ctx(), |ui| {
-            let frame = egui::Frame::new()
-                .fill(palette::AI_ROW)
-                .stroke(egui::Stroke::new(1.0, palette::SELECT_BORDER))
-                .corner_radius(kit::CARD_ROUND)
-                .inner_margin(egui::Margin::symmetric(14, 9));
-            frame.show(ui, |ui| {
-                ui.set_width(w - 30.0);
-                ui.spacing_mut().item_spacing = egui::Vec2::splat(8.0);
-                let count = |ui: &mut egui::Ui| {
-                    let said = match ids.len() {
-                        1 => crate::tr!("1 tâche choisie", "1 task chosen").to_string(),
-                        n => crate::trf!("{n} tâches choisies", "{n} tasks chosen"),
-                    };
-                    let said = RichText::new(said).font(typo::semibold(typo::TEXT));
-                    ui.label(said.color(palette::TEXT));
-                };
-                let mut buttons = |ui: &mut egui::Ui| {
-                    picked = bar_buttons(ui, c.teams, &free, &left, ids.len(), ready.as_ref());
-                };
-                if w < ONE_LINE {
-                    count(ui);
-                    ui.horizontal_wrapped(buttons);
-                    return;
-                }
-                // As high as its buttons from the start: the count is centred on them.
-                let size = egui::vec2(ui.available_width(), kit::BUTTON_H);
-                let row = egui::Layout::left_to_right(egui::Align::Center);
-                ui.allocate_ui_with_layout(size, row, |ui| {
-                    count(ui);
-                    // Pushed to the right: as wide as they were at the last pass.
-                    let key = egui::Id::unique(("task-select-bar-buttons", page_id));
-                    let wide: f32 = ui.data(|d| d.get_temp(key)).unwrap_or_default();
-                    ui.add_space((ui.available_width() - wide).max(0.0));
-                    let start = ui.cursor().left();
-                    buttons(ui);
-                    let got = ui.min_rect().right() - start;
-                    if (got - wide).abs() > 0.5 {
-                        ui.data_mut(|d| d.insert_temp(key, got));
-                        ui.ctx().request_discard("the selection bar's buttons moved");
-                    }
-                });
-            });
+    let id = egui::Id::unique(("task-select-bar", page_id));
+    let h = bar_frame(ui, id, ui.max_rect().x_range(), |ui, w| {
+        let mut buttons = |ui: &mut egui::Ui| {
+            picked = bar_buttons(ui, c.teams, &free, &left, ids.len(), ready.as_ref());
+        };
+        if w < ONE_LINE {
+            chosen_count(ui, ids.len());
+            ui.horizontal_wrapped(buttons);
+            return;
+        }
+        // As high as its buttons from the start: the count is centred on them.
+        let size = egui::vec2(ui.available_width(), kit::BUTTON_H);
+        let row = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, row, |ui| {
+            chosen_count(ui, ids.len());
+            // Pushed to the right: as wide as they were at the last pass.
+            let key = egui::Id::unique(("task-select-bar-buttons", page_id));
+            let wide: f32 = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+            ui.add_space((ui.available_width() - wide).max(0.0));
+            let start = ui.cursor().left();
+            buttons(ui);
+            let got = ui.min_rect().right() - start;
+            if (got - wide).abs() > 0.5 {
+                ui.data_mut(|d| d.insert_temp(key, got));
+                ui.ctx().request_discard("the selection bar's buttons moved");
+            }
         });
+    });
     // The page already keeps the room of the AI bubble at its end: a bar as high needs no more
     // for the last card to be scrolled over it.
-    let h = area.response.rect.height();
     ui.add_space((h - BUBBLE).max(0.0));
     let over = h + ABOVE;
 
@@ -398,10 +418,7 @@ fn bar_buttons(
     }
 
     if let Some(ready) = ready {
-        let label = match n {
-            1 => crate::tr!("Lancer", "Start").to_string(),
-            _ => crate::trf!("Lancer les {n}", "Start the {n}"),
-        };
+        let label = launch_label(n);
         let r = ui.add_enabled_ui(ready.is_ok(), |ui| kit::button(ui, &label, true)).inner;
         let r = match ready {
             Err(why) => r.on_disabled_hover_text(why),

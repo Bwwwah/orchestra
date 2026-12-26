@@ -298,7 +298,7 @@ pub(super) fn priority_choices(m: &mut Menu, now: Option<StepPriority>) -> Optio
 }
 
 /// Any AI (Some(None)), or one of those that can work alone.
-pub(super) fn ai_choices(m: &mut Menu) -> Option<Option<crate::auto::Agent>> {
+pub(in crate::app) fn ai_choices(m: &mut Menu) -> Option<Option<crate::auto::Agent>> {
     let any = m.item(Item::new(crate::tr!("N'importe quelle IA", "Any AI")));
     let mut picked = any.then_some(None);
     for a in crate::auto::Agent::ALL.into_iter().filter(|a| a.ready()) {

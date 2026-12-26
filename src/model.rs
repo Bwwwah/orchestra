@@ -1997,6 +1997,10 @@ pub struct OrchSettings {
     /// so as not to write it again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub morning_digest: Option<MorningDigest>,
+    /// Several tasks were already started at once: « Mes tâches » no longer explains, before
+    /// the first time, that the AIs will work alone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub group_started: bool,
 }
 
 /// « Hier en résumé » in words: at most one sentence per team that moved on `day`.
@@ -2057,6 +2061,7 @@ impl Default for OrchSettings {
             budget_usd: 5.0,
             per_agent: Default::default(),
             morning_digest: None,
+            group_started: false,
         }
     }
 }
