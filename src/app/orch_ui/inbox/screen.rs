@@ -136,6 +136,7 @@ pub(in crate::app) fn kind_look(kind: &str) -> (Color32, &'static str) {
         crate::teams::RELAY_KIND => (palette::ACCENT_LIGHT, crate::tr!("Relais", "Relay")),
         crate::skills::monthly::KIND => (palette::BLOCKED, "Skills"),
         crate::preflight::known::KIND => (palette::BLOCKED, crate::tr!("Sécurité", "Security")),
+        crate::start_asks::MOCKUPS_KIND => (palette::BLOCKED, crate::tr!("Maquette", "Mockup")),
         crate::debate::TASK_KIND => (palette::ACCENT_LIGHT, crate::tr!("Débat", "Debate")),
         _ => (palette::TEXT_FAINT, crate::tr!("Info", "Info")),
     }
@@ -262,6 +263,8 @@ enum Do {
     Security(usize, PointAsked),
     /// A button of a message about what a session's start asks.
     Ask(usize, asks::Asked),
+    /// A button of a message about mockups: its project, their step.
+    Mockups(String, String, crate::app::mockup_choice::Asked),
     /// A skill the session didn't read: its project, the skill's name.
     Skill(String, String),
     AllRead,
@@ -645,6 +648,11 @@ impl NotesApp {
                         if let Some(asked) = self.asks_shown(ui, m) {
                             todo = Some(Do::Ask(i, asked));
                         }
+                        if let Some(crate::start_asks::Ask::Mockups(k)) = &m.asks
+                            && let Some(asked) = self.mockups_in_inbox(ui, &m.project, &k.step)
+                        {
+                            todo = Some(Do::Mockups(m.project.clone(), k.step.clone(), asked));
+                        }
                         let (_, analysis) = split_analysis(&m.text);
                         if m.kind == "question" {
                             if let Some(a) = analysis.filter(|a| !a.is_empty()) {
@@ -817,6 +825,9 @@ impl NotesApp {
             }
             Do::Security(i, asked) => self.security_point_asked(&ctx, i, asked),
             Do::Ask(i, asked) => self.ask_answered(i, asked),
+            Do::Mockups(project, step, asked) => {
+                self.mockup_asked(&ctx, &project, &step, asked, actions);
+            }
             Do::Skill(project, name) => self.show_skill(&project, &name),
             Do::AllRead => {
                 for m in self.ws.inbox.iter_mut() {

@@ -40,7 +40,7 @@ fn thumbnail(ui: &mut egui::Ui, k: &Kept) {
     let texture = match ui.data(|d| d.get_temp::<Option<egui::TextureHandle>>(key)) {
         Some(known) => known,
         None => {
-            let loaded = load(ui.ctx(), &k.path);
+            let loaded = load(ui.ctx(), &k.path, PIXELS);
             ui.data_mut(|d| d.insert_temp(key, loaded.clone()));
             loaded
         }
@@ -71,11 +71,16 @@ fn thumbnail(ui: &mut egui::Ui, k: &Kept) {
     }
 }
 
-fn load(ctx: &egui::Context, path: &std::path::Path) -> Option<egui::TextureHandle> {
+/// The PNG picture at `path`, made to fit in `max` pixels.
+pub(super) fn load(
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    max: (usize, usize),
+) -> Option<egui::TextureHandle> {
     let bytes = std::fs::read(path).ok()?;
     let picture = eframe::icon_data::from_png_bytes(&bytes).ok()?;
     let (w, h) = (picture.width as usize, picture.height as usize);
-    let (small_w, small_h, rgba) = shrink(&picture.rgba, w, h, PIXELS);
+    let (small_w, small_h, rgba) = shrink(&picture.rgba, w, h, max);
     let image = egui::ColorImage::from_rgba_unmultiplied([small_w, small_h], &rgba);
     Some(ctx.load_texture(path.display().to_string(), image, egui::TextureOptions::LINEAR))
 }

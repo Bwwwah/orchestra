@@ -804,7 +804,7 @@ impl NotesApp {
             View::Debates => Some(Entry::Debates),
             View::Skills => Some(Entry::Skills),
             View::Browser if self.browser_from_session() => Some(Entry::Sessions),
-            View::Browser => Some(Entry::Projects),
+            View::Browser | View::Mockups => Some(Entry::Projects),
             View::Trash | View::DesignTeam => None,
             View::Page => self.current.as_deref().map(|id| {
                 if super::wiki::in_wiki(&self.ws, id) {
@@ -837,7 +837,7 @@ impl NotesApp {
         self.settings_tab.is_some()
             || matches!(
                 self.view,
-                View::Page | View::Trash | View::Browser | View::DesignTeam
+                View::Page | View::Trash | View::Browser | View::DesignTeam | View::Mockups
             )
             || self.follows_session()
             || self.debate_shown().is_some()

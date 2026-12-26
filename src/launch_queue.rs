@@ -167,6 +167,12 @@ fn finished(pr: &Project, task: &str) -> bool {
     s.is_none_or(|s| s.status == StepStatus::Done || s.awaiting_merge())
 }
 
+/// Nothing is left for its AI to do: finished, or its mockups wait for the person's choice. The
+/// line then goes on with the tasks that don't wait for that choice.
+fn delivered(pr: &Project, task: &str) -> bool {
+    finished(pr, task) || pr.steps.iter().any(|s| s.id == task && s.awaiting_choice())
+}
+
 fn latest<'a>(project: &str, runs: &'a [RunRecord], cur: &Current) -> Option<&'a RunRecord> {
     runs.iter().rev().find(|r| {
         r.project == project && r.step == cur.queued.task && r.started >= cur.since
@@ -190,7 +196,7 @@ impl Current {
         let closed = |r: &RunRecord| {
             !r.closed.is_empty() && !DISCARDED.contains(&r.closed.as_str())
         };
-        finished(seen.pr, &self.queued.task)
+        delivered(seen.pr, &self.queued.task)
             && (!work || latest(seen.project, seen.runs, self).is_some_and(closed))
     }
 
@@ -230,7 +236,7 @@ impl Current {
             let said = crate::tr!("Son travail est en cours de fusion.", "Its work is being merged.");
             return Follow::Wait(said.into());
         }
-        let done = finished(seen.pr, &self.queued.task);
+        let done = delivered(seen.pr, &self.queued.task);
         let work = self.ended.as_ref().is_none_or(|e| e.work);
         let how = self.ended.as_ref().map(|e| e.how.clone());
         match how {
@@ -308,7 +314,7 @@ impl Line {
         merging: &[String],
     ) -> Option<&'a RunRecord> {
         let cur = self.current.as_ref()?;
-        if !cur.ended.as_ref().is_some_and(|e| e.work) || !finished(pr, &cur.queued.task) {
+        if !cur.ended.as_ref().is_some_and(|e| e.work) || !delivered(pr, &cur.queued.task) {
             return None;
         }
         latest(project, runs, cur).filter(|r| {
@@ -453,6 +459,12 @@ impl Line {
 /// Why `s` can't start yet; None: its turn has come.
 fn blocked(pr: &Project, s: &Step, seen: &Seen) -> Option<String> {
     let title = crate::richtext::one_line(&s.title, 80);
+    if s.awaiting_choice() {
+        return Some(crate::trf!(
+            "« {title} » attend le choix d'une maquette.",
+            "« {title} » waits for a mockup to be chosen."
+        ));
+    }
     if let Some(before) = pr.waiting_titles(s) {
         return Some(crate::trf!(
             "« {title} » attend {before}.",

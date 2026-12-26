@@ -78,6 +78,7 @@ fn key(v: View) -> &'static str {
         View::Skills => "skills",
         View::Browser => "browser",
         View::DesignTeam => "design-team",
+        View::Mockups => "mockups",
     }
 }
 
@@ -171,6 +172,8 @@ impl NotesApp {
         let now = self.place();
         let page = match now.view {
             View::Browser => self.browser_project().to_string(),
+            // Its step isn't kept: the app reopens on the project's page.
+            View::Mockups => self.mockups.project().to_string(),
             _ => now.page.clone().unwrap_or_default(),
         };
         let s = &mut self.ws.settings;
@@ -281,10 +284,12 @@ mod tests {
             ws.settings.last_screen = key(v).into();
             assert_eq!(at_start(&ws), Some(on(v)));
         }
-        // « Aperçu » comes back as its project's page.
-        ws.settings.last_screen = key(View::Browser).into();
+        // « Aperçu » and the mockups come back as their project's page.
         ws.settings.last_page = ids[0].clone();
-        assert_eq!(at_start(&ws), Some(page(&ids[0])));
+        for v in [View::Browser, View::Mockups] {
+            ws.settings.last_screen = key(v).into();
+            assert_eq!(at_start(&ws), Some(page(&ids[0])));
+        }
 
         ws.settings.start_fresh = true;
         assert_eq!(at_start(&ws), None);

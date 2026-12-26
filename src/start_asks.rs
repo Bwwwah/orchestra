@@ -32,6 +32,23 @@ pub enum Ask {
     Craft(Craft),
     Skills(Skills),
     Design(Design),
+    Mockups(Mockups),
+}
+
+/// The kind of the messages about mockups to choose.
+pub const MOCKUPS_KIND: &str = "maquettes";
+
+/// « Une maquette à choisir », for a step of the message's project. Where the choice stands is
+/// the step's (`Step::mockups`), read each time the message is shown.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mockups {
+    #[serde(default)]
+    pub step: String,
+    #[serde(default)]
+    pub title: String,
+    /// The team was asked for a single one.
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
+    pub single: bool,
 }
 
 /// « Équipe Design : installer ses apps de dessin ? ».
@@ -308,6 +325,23 @@ pub fn design_ask(ws: &Workspace, me: &str) -> Option<(String, Ask)> {
     Some((project.to_string(), Ask::Design(Design { task, declined: false })))
 }
 
+impl Workspace {
+    /// An AI brought mockups for the step `step` of the project `id`: it waits for the person's
+    /// choice, and the inbox says so. The ids of the messages this one takes the place of.
+    pub fn mockups_brought(&mut self, id: &str, step: &str) -> Vec<String> {
+        let single = self.teams.iter().any(|t| t.id == crate::teams::DESIGN && t.mockups() == 1);
+        let Some(pr) = self.page_mut(id).and_then(|p| p.project.as_mut()) else {
+            return Vec::new();
+        };
+        if !pr.await_choice(step, &crate::store::computer_id()) {
+            return Vec::new();
+        }
+        let title = pr.steps.iter().find(|s| s.id == step).map(|s| s.title.clone());
+        let ask = Mockups { step: step.into(), title: title.unwrap_or_default(), single };
+        send(self, id, Ask::Mockups(ask))
+    }
+}
+
 /// The skills of the team `team` the person chose to leave as they are.
 pub fn kept(team: &str) -> Vec<String> {
     let known = load(&file()).skills.remove(&team_key(team));
@@ -350,6 +384,21 @@ impl Ask {
                     ),
                 )
             }
+            Ask::Mockups(k) => {
+                let task = crate::richtext::one_line(&k.title, 120);
+                let title = if k.single {
+                    crate::tr!("Équipe Design : une maquette à valider", "Design team: a mockup to approve")
+                } else {
+                    crate::tr!("Équipe Design : une maquette à choisir", "Design team: a mockup to choose")
+                };
+                (
+                    title,
+                    crate::trf!(
+                        "Tâche « {task} » : le dessin est prêt. La suite du travail attend ton choix.",
+                        "Task « {task} »: the drawing is ready. The rest of the work waits for your choice."
+                    ),
+                )
+            }
             Ask::Design(d) => {
                 let task = d.task.as_ref().map_or("", |t| t.title.as_str());
                 let task = crate::richtext::one_line(task, 120);
@@ -377,6 +426,9 @@ impl Ask {
             // A team's skills are the same in every project.
             (Ask::Skills(a), Some(Ask::Skills(b))) => a.team == b.team,
             (Ask::Design(_), other) => matches!(other, Some(Ask::Design(_))),
+            (Ask::Mockups(a), other) => {
+                m.project == id && matches!(other, Some(Ask::Mockups(b)) if a.step == b.step)
+            }
             (Ask::Craft(_), _) => former(&CRAFT_TITLES),
             (Ask::Skills(_), _) => former(&SKILLS_TITLES),
         }
@@ -394,6 +446,7 @@ pub fn send(ws: &mut Workspace, id: &str, ask: Ask) -> Vec<String> {
     let kind = match ask {
         Ask::Craft(_) | Ask::Design(_) => "info",
         Ask::Skills(_) => crate::skills::monthly::KIND,
+        Ask::Mockups(_) => MOCKUPS_KIND,
     };
     ws.push_inbox(InboxMsg {
         id: new_id(),
@@ -459,7 +512,7 @@ mod tests {
         let words = |a: Ask| match a {
             Ask::Craft(c) => c.tasks.into_iter().map(|t| t.title).collect(),
             Ask::Skills(k) => k.skills,
-            Ask::Design(_) => panic!("never asked by a session's start"),
+            Ask::Design(_) | Ask::Mockups(_) => panic!("never asked by a session's start"),
         };
         asks.into_iter().map(words).collect()
     }

@@ -63,6 +63,7 @@ découpé par zone :
 |---|---|
 | `app/space_rail.rs`, `app/nav_column.rs` | à gauche de la fenêtre : la barre des espaces, puis la colonne de navigation |
 | `app/design_team.rs` | l'écran qui prépare l'équipe Design : apps de dessin, IA, skills, nombre de maquettes (`Team::mockups`) |
+| `app/mockup_choice.rs` | le choix d'une maquette : l'écran qui les compare, sa forme courte dans la boîte de réception, et ce que chaque clic change dans le projet |
 | `app/chrome.rs` | bande du haut (Retour, Suivant), en-tête de page |
 | `app/places.rs` | l'historique des écrans, l'écran rouvert au démarrage |
 | `app/morning.rs` | l'accueil, « Tableau du matin » |

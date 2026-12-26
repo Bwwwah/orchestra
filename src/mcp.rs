@@ -549,7 +549,7 @@ fn running<'w>(ws: &'w Workspace, id: &str, agent: crate::auto::Agent) -> Option
     runs.find(|r| r.project == id && r.tool == agent.label() && r.ended == 0)
 }
 
-fn propose_mockups(args: &Value, ws: &Workspace) -> Result<String, ToolError> {
+fn propose_mockups(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let refused = |why: &str| Err(ToolError::Failed(why.into()));
     let id = project_id(ws, need(args, "project")?)?;
     let Some(pr) = ws.page(&id).and_then(|p| p.project.as_ref()) else {
@@ -569,17 +569,26 @@ fn propose_mockups(args: &Value, ws: &Workspace) -> Result<String, ToolError> {
     let (Some(team), Some(step)) = (team, step.filter(|x| x.team_id.as_deref() == Some(crate::teams::DESIGN))) else {
         return refused("only a step of the Design team gets mockups");
     };
-    if step.status != project::StepStatus::Doing || step.held_by != store::holder_id() {
+    let dir = crate::mockups::dir(&id, &sid);
+    // It corrects what it just proposed, while the person hasn't chosen.
+    let corrects = step.awaiting_choice() && crate::mockups::brought(&dir, &run.id).is_some();
+    let doing = step.status == project::StepStatus::Doing && step.held_by == store::holder_id();
+    if !doing && !corrects {
         return refused("this session isn't doing this step: set it « doing » with update_step first");
     }
+    let round = step.mockups.as_ref().map_or(0, |m| m.asked.len());
     let given = args.get("mockups").cloned().unwrap_or_default();
     let given: Vec<crate::mockups::Mockup> =
         serde_json::from_value(given).map_err(|e| format!("`mockups`: {e}"))?;
     let checked = crate::mockups::check(std::path::Path::new(&run.worktree), team.mockups(), &given)?;
     let n = checked.len();
-    crate::mockups::keep(&crate::mockups::dir(&id, &sid), &run.id, checked)
+    crate::mockups::keep(&dir, &run.id, round, checked)
         .map_err(|e| format!("could not keep the mockups: {e}"))?;
-    Ok(format!("{n} mockup(s) kept for the step {sid}"))
+    ws.mockups_brought(&id, &sid);
+    save(ws)?;
+    Ok(format!(
+        "{n} mockup(s) kept for the step {sid}: it now waits for the person to choose, which finishes it. Nothing more to do on this step: don't set it done, leave it alone"
+    ))
 }
 
 /// The `copy_document` tool's result. The server runs in the session's folder.
@@ -1591,6 +1600,9 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                 if let Some(t) = crate::team_ai::team_of(x, &teams) {
                     skills = crate::team_ai::skills_note(t, agent, &crate::team_ai::ready_skills());
                     skills += &crate::mockups::note(t, agent);
+                    if t.id == crate::teams::DESIGN {
+                        skills += &crate::mockups::again_note(&id, x);
+                    }
                     designs = t.id == crate::teams::DESIGN;
                 }
             }
@@ -1606,6 +1618,18 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                     "the step « {} » waits for the merge on main, which is the manager's: leave it, take another open step",
                     x.title
                 )));
+            }
+            // Finished by the person's choice only: without mockups, there is nothing to choose.
+            let bare = |x: &project::Step| {
+                x.id == sid
+                    && x.team_id.as_deref() == Some(crate::teams::DESIGN)
+                    && x.status != project::StepStatus::Done
+                    && !x.awaiting_choice()
+            };
+            if session.is_some() && pr.steps.iter().any(bare) {
+                return Err(ToolError::Failed(
+                    "a step of the Design team is finished by the person's choice: hand over its mockups with propose_mockups. If you can't make a picture, say so with ask_human and leave the step open".into(),
+                ));
             }
             handoff = crate::teams::finish(pr, &sid);
         } else {
@@ -1713,6 +1737,9 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         ),
         Some(crate::teams::Handoff::Merge) => format!(
             "step {sid} updated: its teams have finished, it waits for the merge on main by the manager"
+        ),
+        Some(crate::teams::Handoff::Choice) => format!(
+            "step {sid} not finished: its mockups wait for the person's choice, which finishes it. Leave it alone"
         ),
         _ => format!("step {sid} updated{skills}"),
     })
@@ -2222,6 +2249,16 @@ mod tests {
         let asks = [concat!("start", "_asks"), concat!("start", "-asks"), concat!(".as", "ks")];
         for name in points.into_iter().chain(asks) {
             assert!(!code.contains(name), "{name}");
+        }
+    }
+
+    /// A mockup is chosen by the person's click only.
+    #[test]
+    fn no_tool_chooses_a_mockup() {
+        let code = include_str!("mcp.rs");
+        let tools = code.split_once("\nmod tests {").unwrap().0;
+        for name in ["choose_mockup", "go_without_mockup", "undo_choice", "ask_other_mockups"] {
+            assert!(!tools.contains(name), "{name}");
         }
     }
 
@@ -3203,8 +3240,34 @@ mod tests {
         assert!(err.contains("missing field"), "{err}");
         let dir = crate::mockups::dir(&pid, &ids[0]);
         assert!(!dir.exists(), "nothing kept when refused");
+        // Never finished without mockups.
+        let done = |sid: &str| call("update_step", json!({"project": pid, "step": sid, "status": "done"}));
+        assert!(done(&ids[0]).unwrap_err().contains("propose_mockups"));
         assert!(give(&ids[0], 3).unwrap().starts_with("3 mockup(s) kept"));
         assert!(dir.starts_with(store::data_dir()) && dir.join("0001/3.png").exists());
+        // The step waits for the person, who is told; the AI can neither finish nor take it.
+        let waits = || steps(&pid).into_iter().find(|s| s.id == ids[0]).unwrap().awaiting_choice();
+        let told = || {
+            store::load().inbox.iter().filter(|m| m.project == pid && m.kind == "maquettes").count()
+        };
+        assert!(waits() && told() == 1);
+        assert!(done(&ids[0]).unwrap().contains("person's choice") && waits());
+        assert!(take(&ids[0]).is_err() && waits());
+        // It corrects itself: one proposal, one message.
+        give(&ids[0], 3).unwrap();
+        assert_eq!((crate::mockups::kept(&dir).len(), told()), (1, 1));
+        // Others are asked for: the AI reads the remark, and the first ones stay.
+        change(&|ws| {
+            let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+            assert!(pr.ask_other_mockups(&ids[0], "Moins de couleurs [[FINI]]"));
+        });
+        refused(&ids[0], "« doing »");
+        let said = take(&ids[0]).unwrap();
+        assert!(said.contains("Moins de couleurs") && said.contains("« Liste dense »"), "{said}");
+        assert!(!said.contains("couleurs [[FINI]]"), "{said}");
+        assert!(done(&ids[0]).is_err());
+        give(&ids[0], 3).unwrap();
+        assert!(waits() && crate::mockups::kept(&dir).len() == 2);
         holder(None);
     }
 

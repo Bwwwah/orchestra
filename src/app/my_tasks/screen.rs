@@ -64,6 +64,8 @@ enum Asked {
     /// A message, in the inbox.
     Message(String),
     Debate(String),
+    /// (project, step): its mockups.
+    Mockups(String, String),
     Watch(String),
     /// Takes the task out of its project's queue.
     Remove(String, String),
@@ -207,6 +209,7 @@ impl NotesApp {
                 actions.push(Action::ShowInbox);
             }
             Some(Asked::Debate(id)) => actions.push(Action::OpenDebate(id)),
+            Some(Asked::Mockups(project, step)) => actions.push(Action::ShowMockups(project, step)),
             Some(Asked::Watch(run)) => actions.push(Action::WatchRun(run)),
             Some(Asked::Remove(project, step)) => {
                 actions.push(Action::Queue(project, Act::Remove(step)));
@@ -315,6 +318,10 @@ fn waiting_card(ui: &mut egui::Ui, list: &[Waiting]) -> Option<Asked> {
             let merge = crate::tr!("Relire et fusionner", "Review and merge");
             let (label, to) = match &w.todo {
                 Todo::Answer(id) => (crate::tr!("Répondre", "Answer"), Asked::Message(id.clone())),
+                Todo::Choose { project, step } => {
+                    let label = crate::tr!("Choisir la maquette", "Choose the mockup");
+                    (label, Asked::Mockups(project.clone(), step.clone()))
+                }
                 Todo::Merge { project, step } => (merge, open(project, step)),
                 Todo::MergeRun { message: Some(id), .. } => (merge, Asked::Message(id.clone())),
                 Todo::MergeRun { project, step, .. } => (merge, open(project, step)),

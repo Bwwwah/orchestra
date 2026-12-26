@@ -244,11 +244,11 @@ fn fetch(skill: PackSkill) -> Result<(), String> {
     pending.install().map(|_| ())
 }
 
-fn words(ui: &mut egui::Ui, said: &str, font: FontId, ink: Color32) {
+pub(super) fn words(ui: &mut egui::Ui, said: &str, font: FontId, ink: Color32) {
     ui.add(egui::Label::new(RichText::new(said).font(font).color(ink)).wrap());
 }
 
-fn card(ui: &mut egui::Ui, title: &str, help: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn card(ui: &mut egui::Ui, title: &str, help: &str, add: impl FnOnce(&mut egui::Ui)) {
     kit::card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         words(ui, title, typo::title(typo::CARD_TITLE), palette::TEXT);

@@ -505,6 +505,10 @@ impl Start<'_> {
         {
             out += &crate::team_ai::skills_note(team, self.agent, &skills);
             out += &crate::mockups::note(team, self.agent);
+            let step = self.pr.steps.iter().find(|s| Some(s.id.as_str()) == self.l.step);
+            if let Some(s) = step.filter(|_| team.id == crate::teams::DESIGN) {
+                out += &crate::mockups::again_note(project, s);
+            }
         }
         if let Some(c) = endless {
             out += &auto::endless_rule(project, !c.when_done);

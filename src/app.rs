@@ -31,6 +31,8 @@ enum View {
     Browser,
     /// The Design team made ready: its tools, its AI, its skills (design_team.rs).
     DesignTeam,
+    /// The mockups of a step, to choose one (mockup_choice.rs).
+    Mockups,
 }
 
 const INBOX_BADGE_DELAY: Duration = Duration::from_secs(3);
@@ -112,6 +114,8 @@ enum Action {
     PrepareTask(String, String),
     /// « Ouvrir le débat » (its id).
     OpenDebate(String),
+    /// The mockups of a step, to choose one (project id, step).
+    ShowMockups(String, String),
     /// Show the Orchestration page.
     ShowOrchestra,
     /// « Projets » in the path above a project's title: the projects.
@@ -233,6 +237,8 @@ pub struct NotesApp {
     asks_look: Option<orch_ui::AsksLook>,
     /// The Design team's screen: where its skills stand, and those being fetched.
     design_team: design_team::DesignUi,
+    /// The step whose mockups are shown, and what the person typed there.
+    mockups: mockup_choice::ChoiceUi,
     /// The page whose « Versions » window is open, with its versions (history.rs).
     page_versions: Option<page_versions::Open>,
     /// Text of the "add a step" field on a project page.
@@ -420,6 +426,7 @@ impl NotesApp {
             security_look: None,
             asks_look: None,
             design_team: Default::default(),
+            mockups: Default::default(),
             page_versions: None,
             new_step: String::new(),
             watcher: None,
@@ -1093,6 +1100,7 @@ impl NotesApp {
                     self.show_started(made);
                 }
                 Action::OpenDebate(id) => self.show_debate(id),
+                Action::ShowMockups(project, step) => self.show_mockups(&project, &step),
                 Action::OpenRow { page, block, row } => {
                     let found = self
                         .ws
@@ -1997,6 +2005,7 @@ impl eframe::App for NotesApp {
                 View::Debates => self.debates_screen(ui, &mut actions),
                 View::Skills => self.skills_screen(ui),
                 View::DesignTeam => self.design_team_screen(ui),
+                View::Mockups => self.mockups_screen(ui, &mut actions),
                 View::Browser => self.browser_screen(ui, &mut actions),
                 // The inbox's list and message scroll on their own.
                 View::Inbox => self.inbox_screen(ui, &mut actions),
@@ -2866,6 +2875,7 @@ mod lan_ui;
 mod live_ui;
 mod members_ui;
 mod messaging_ui;
+mod mockup_choice;
 mod morning;
 mod my_tasks;
 mod nav_column;

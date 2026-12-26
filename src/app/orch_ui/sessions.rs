@@ -1035,6 +1035,11 @@ impl NotesApp {
                 x.resume_at = 0;
             }
             self.dirty_since.get_or_insert_with(Instant::now);
+            // Its mockups came before the limit: the person's turn, nothing to start again.
+            let pr = self.ws.page(&rec.project).and_then(|p| p.project.as_ref());
+            if pr.is_some_and(|pr| pr.steps.iter().any(|s| s.id == rec.step && s.awaiting_choice())) {
+                continue;
+            }
             // The same ceiling as before (the window has reset since); older records without
             // one: the same share, from the window's figure now.
             // The same AI as before (named by its label in the record).
@@ -1661,6 +1666,13 @@ impl NotesApp {
         if rec.step.is_empty() {
             return;
         }
+        let brought = crate::mockups::brought(&crate::mockups::dir(&rec.project, &rec.step), &rec.id);
+        let (issue, gone) = design_issue(&mut self.ws, rec, issue, brought);
+        if brought.is_some() {
+            self.inbox_removed.extend(gone);
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+        let issue = &issue;
         let holder = holder_of(agent_of(rec), &crate::store::computer_id());
         let relays = self.ws.page(&rec.project).map(crate::teams::relays_in);
         if let Some(pr) = self
@@ -2728,6 +2740,41 @@ pub(super) fn agent_of(rec: &crate::model::RunRecord) -> Agent {
         .into_iter()
         .find(|a| a.label() == rec.tool)
         .unwrap_or(Agent::ClaudeCode)
+}
+
+/// What the end of `rec` makes of its step when it is the Design team's, `issue` for another
+/// one, and the messages replaced. `brought`: when it brought mockups. They may not have been
+/// read from the disk yet: the step waits for the choice all the same. Without any, it isn't
+/// finished, whatever the AI says.
+fn design_issue(
+    ws: &mut crate::model::Workspace,
+    rec: &crate::model::RunRecord,
+    issue: &StepIssue,
+    brought: Option<u64>,
+) -> (StepIssue, Vec<String>) {
+    let same = (issue.clone(), vec![]);
+    let pr = ws.page(&rec.project).and_then(|p| p.project.as_ref());
+    let step = pr.and_then(|pr| pr.steps.iter().find(|s| s.id == rec.step));
+    let Some(s) = step.filter(|s| {
+        s.team_id.as_deref() == Some(crate::teams::DESIGN)
+            && s.status != crate::project::StepStatus::Done
+            && !s.awaiting_choice()
+    }) else {
+        return same;
+    };
+    let known = s.mockups.as_ref().map_or(0, |m| m.at);
+    if brought.is_some_and(|at| at > known) {
+        return (issue.clone(), ws.mockups_brought(&rec.project, &rec.step));
+    }
+    // Antigravity's sessions can't bring any (`mockups::note`).
+    if *issue != StepIssue::Finished || agent_of(rec) == Agent::Antigravity {
+        return same;
+    }
+    let why = crate::tr!(
+        "la session s'est terminée sans livrer de maquette",
+        "the session ended without bringing a mockup"
+    );
+    (StepIssue::Blocked(why.into()), vec![])
 }
 
 /// What the end of a session on one step makes of that step, from why it stopped (`why`),

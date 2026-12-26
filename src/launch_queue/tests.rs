@@ -115,6 +115,30 @@ fn failed() -> How {
     How::Failed { why: "arrêtée à la main".into() }
 }
 
+/// Its session is over: the line goes on with what doesn't wait for the choice.
+#[test]
+fn mockups_to_choose_only_hold_back_what_follows_them() {
+    let mut w = World::new(&["Dessiner", "Coder", "Autre"]);
+    let group = w.pr.add_group("Export", None);
+    let (design, dev) = (w.ids[0].clone(), w.ids[1].clone());
+    assert!(w.pr.set_step_group(&design, Some(&group), &[]));
+    assert!(w.pr.set_step_group(&dev, Some(&group), std::slice::from_ref(&design)));
+    w.starts(0);
+    w.pr.await_choice(&design, "ici");
+    assert_eq!(w.advance(), None, "its session goes on");
+    w.busy = false;
+    let rec = w.runs.last_mut().unwrap();
+    rec.outcome = "mission terminée".into();
+    let rec = rec.clone();
+    w.queue.ended(&rec, Ended { how: How::Finished, work: false });
+    w.starts(2);
+    w.ends(How::Finished, false);
+    assert_eq!(w.advance(), None);
+    assert!(w.line().now.contains("Dessiner"), "{}", w.line().now);
+    w.pr.go_without_mockup(&design);
+    w.starts(1);
+}
+
 #[test]
 fn one_task_at_a_time_in_the_projects_order() {
     let mut w = World::new(&["A", "B"]);

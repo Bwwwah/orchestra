@@ -18,6 +18,44 @@ fn workspace() -> (crate::model::Workspace, String) {
     (ws, id)
 }
 
+/// The Design team's step waits for the person's choice even when the end of the session comes
+/// before its mockups are read from the disk, and is never finished without any.
+#[test]
+fn a_design_session_never_finishes_its_step_by_itself() {
+    let (mut ws, id) = workspace();
+    let pr = ws.page_mut(&id).unwrap().project.as_mut().unwrap();
+    let step = pr.add_step("Dessiner", "moi");
+    pr.set_step_team(&step, Some(crate::teams::DESIGN));
+    pr.claim_step(&step, "ici#claude-code").unwrap();
+    let mut rec = crate::model::RunRecord {
+        id: "r".into(),
+        project: id.clone(),
+        step: step.clone(),
+        tool: Agent::ClaudeCode.label().into(),
+        ..Default::default()
+    };
+    let done = StepIssue::Finished;
+    let blocked = |i: StepIssue| matches!(i, StepIssue::Blocked(_));
+    assert!(blocked(design_issue(&mut ws, &rec, &done, None).0));
+    let cut = design_issue(&mut ws, &rec, &StepIssue::Interrupted, None).0;
+    assert_eq!(cut, StepIssue::Interrupted);
+    // This AI can't bring any: its word is taken.
+    rec.tool = Agent::Antigravity.label().into();
+    assert_eq!(design_issue(&mut ws, &rec, &done, None).0, done);
+    rec.tool = Agent::ClaudeCode.label().into();
+    let at = crate::model::now_ms();
+    design_issue(&mut ws, &rec, &done, Some(at));
+    let pr = |ws: &mut crate::model::Workspace| ws.page_mut(&id).unwrap().project.clone().unwrap();
+    assert!(pr(&mut ws).steps[0].awaiting_choice() && ws.inbox.len() == 1);
+    assert!(!pr(&mut ws).end_step(&step, "ici#claude-code", &done));
+    // Known already: nothing is said twice, nor once others were asked for.
+    design_issue(&mut ws, &rec, &done, Some(at));
+    assert_eq!(ws.inbox.len(), 1);
+    let project = ws.page_mut(&id).unwrap().project.as_mut().unwrap();
+    project.ask_other_mockups(&step, "");
+    assert!(blocked(design_issue(&mut ws, &rec, &done, Some(at)).0));
+}
+
 /// A session on `project` whose turn just ended on the answer `text`.
 pub(super) fn session(project: &str, text: &str) -> LiveRun {
     let mut reader = auto::Reader::on(None);

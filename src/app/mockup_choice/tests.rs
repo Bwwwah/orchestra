@@ -1,0 +1,419 @@
+//! Each way out of the choice, in the workspace then on the screen.
+
+use super::*;
+use crate::mockups::Proposal;
+use crate::mockups::tests::mockup;
+use crate::project::{Project, ProjectMember};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+/// Proposals of these many mockups, whose names say where they are. No picture on the disk.
+fn proposals(sizes: &[usize]) -> Vec<Kept> {
+    let one = |(n, size): (usize, &usize)| {
+        let mut list: Vec<Mockup> = (0..*size)
+            .map(|i| mockup("", i == 1 || *size == 1))
+            .collect();
+        for (i, m) in list.iter_mut().enumerate() {
+            m.name = format!("Piste {}.{}", n + 1, i + 1);
+        }
+        let number = n as u32 + 1;
+        let folder = std::env::temp_dir()
+            .join("orch-no-mockup")
+            .join(number.to_string());
+        Kept {
+            number,
+            folder,
+            proposal: Proposal {
+                mockups: list,
+                ..Default::default()
+            },
+        }
+    };
+    sizes.iter().enumerate().map(one).collect()
+}
+
+/// A project whose Design step waits for the choice, before a Development one.
+struct World {
+    ws: Workspace,
+    project: String,
+    design: String,
+    dev: String,
+}
+
+impl World {
+    fn new() -> World {
+        let mut ws = Workspace {
+            teams: crate::teams::defaults(),
+            ..Default::default()
+        };
+        let project = ws.create_project("Site", "");
+        let pr = ws.page_mut(&project).unwrap().project.as_mut().unwrap();
+        let group = pr.add_group("Export", None);
+        let design = pr.add_step("Dessiner", "moi");
+        let dev = pr.add_step("Coder", "moi");
+        pr.set_step_team(&design, Some(crate::teams::DESIGN));
+        pr.set_step_team(&dev, Some("dev"));
+        pr.set_step_group(&design, Some(&group), &[]);
+        pr.set_step_group(&dev, Some(&group), std::slice::from_ref(&design));
+        ws.mockups_brought(&project, &design);
+        World {
+            ws,
+            project,
+            design,
+            dev,
+        }
+    }
+
+    fn pr(&mut self) -> &mut Project {
+        self.ws
+            .page_mut(&self.project)
+            .unwrap()
+            .project
+            .as_mut()
+            .unwrap()
+    }
+
+    fn ask(&mut self, me: &str, asked: &Asked) -> Result<String, String> {
+        let kept = proposals(&[3]);
+        let on = (self.project.as_str(), self.design.as_str());
+        settle(
+            &mut self.ws,
+            &Default::default(),
+            on,
+            me,
+            asked,
+            &kept,
+            "Damien",
+        )
+    }
+
+    fn dev_waits(&mut self) -> bool {
+        let dev = self.dev.clone();
+        let pr = self.pr();
+        pr.steps
+            .iter()
+            .find(|s| s.id == dev)
+            .is_some_and(|s| !pr.waiting_on(s).is_empty())
+    }
+
+    fn decisions(&mut self) -> Vec<String> {
+        self.pr().decisions.iter().map(|d| d.text.clone()).collect()
+    }
+}
+
+fn choose(place: usize, detail: &str) -> Asked {
+    Asked::Choose {
+        proposal: 1,
+        place,
+        detail: detail.into(),
+    }
+}
+
+#[test]
+fn a_choice_unlocks_the_next_team_and_is_noted_then_undone() {
+    let mut w = World::new();
+    assert!(w.dev_waits());
+    assert_eq!(w.ws.unread(), 1, "the message of the mockups");
+    w.ask("", &choose(2, "Bouton plus grand")).unwrap();
+    assert!(!w.dev_waits());
+    let noted = w.decisions();
+    assert!(
+        noted[0].contains("« Piste 1.3 »") && noted[0].contains("Bouton plus grand"),
+        "{noted:?}"
+    );
+    // Its message is read; the one of the team that takes over is new.
+    let unread: Vec<&str> =
+        w.ws.inbox
+            .iter()
+            .filter(|m| !m.read)
+            .map(|m| m.kind.as_str())
+            .collect();
+    assert_eq!(unread, [crate::teams::RELAY_KIND]);
+    assert!(w.ask("", &choose(0, "")).is_err(), "chosen once");
+    w.ask("", &Asked::Undo).unwrap();
+    assert!(w.dev_waits());
+    assert_eq!(w.decisions().len(), 2);
+    // Too late once the next team has started.
+    w.ask("", &choose(0, "")).unwrap();
+    let dev = w.dev.clone();
+    w.pr().claim_step(&dev, "ici#codex").unwrap();
+    assert!(w.ask("", &Asked::Undo).is_err());
+}
+
+#[test]
+fn a_mockup_replaced_meanwhile_is_not_chosen() {
+    let mut w = World::new();
+    let gone = Asked::Choose {
+        proposal: 9,
+        place: 0,
+        detail: String::new(),
+    };
+    assert!(w.ask("", &gone).unwrap_err().contains("remplacer"));
+    assert!(w.dev_waits() && w.decisions().is_empty());
+}
+
+#[test]
+fn others_are_asked_for_three_times_at_most() {
+    let mut w = World::new();
+    let design = w.design.clone();
+    for _ in 0..MAX_ROUNDS {
+        w.ask("", &Asked::Others("Plus sobre".into())).unwrap();
+        assert!(
+            w.dev_waits()
+                && w.pr()
+                    .steps
+                    .iter()
+                    .any(|s| s.id == design && s.wants_others())
+        );
+        let project = w.project.clone();
+        w.ws.mockups_brought(&project, &design);
+    }
+    assert!(w.ask("", &Asked::Others(String::new())).is_err());
+    w.ask("", &Asked::Without).unwrap();
+    assert!(!w.dev_waits());
+    assert!(w.decisions()[0].contains("sans maquette"));
+}
+
+#[test]
+fn another_member_doesn_t_choose() {
+    let mut w = World::new();
+    let member = |id: &str, role| ProjectMember {
+        id: id.into(),
+        name: id.into(),
+        role,
+        ai: String::new(),
+    };
+    w.pr().members = vec![
+        member("ana", crate::team::Role::Admin),
+        member("bo", crate::team::Role::Member),
+    ];
+    for asked in [choose(0, ""), Asked::Others(String::new()), Asked::Without] {
+        assert!(w.ask("bo", &asked).is_err());
+    }
+    assert!(w.dev_waits());
+    w.ask("ana", &choose(0, "")).unwrap();
+    // Nor in a project in read-only.
+    let mut w = World::new();
+    w.pr().read_only = true;
+    assert!(w.ask("", &choose(0, "")).is_err());
+}
+
+struct S {
+    page: Page,
+    draft: Draft,
+    inbox: bool,
+    asked: Option<Asked>,
+}
+
+type Drawn = Harness<'static, S>;
+
+fn page(sizes: &[usize]) -> Page {
+    Page {
+        task: "Dessiner l'écran".into(),
+        project: "Site".into(),
+        stage: Stage::Waiting,
+        may: true,
+        rounds: 0,
+        picked: None,
+        kept: Arc::new(proposals(sizes)),
+    }
+}
+
+fn drawn(page: Page, inbox: bool, width: f32) -> Drawn {
+    let s = S {
+        page,
+        draft: Draft::default(),
+        inbox,
+        asked: None,
+    };
+    let mut h = Harness::builder()
+        .with_size([width, 2400.0])
+        .build_ui_state(
+            |ui, s: &mut S| {
+                if !crate::app::fonts_ready(ui) {
+                    return;
+                }
+                let asked = match s.inbox {
+                    true => inbox_card(ui, &s.page),
+                    false => screen(ui, &s.page, &mut s.draft),
+                };
+                s.asked = asked.or(s.asked.take());
+            },
+            s,
+        );
+    h.run_steps(6);
+    h
+}
+
+fn click(h: &mut Drawn, label: &str) -> Option<Asked> {
+    h.state_mut().asked = None;
+    // Its name is also written beside it.
+    let button = egui::Role::Button;
+    let of = |h: &Drawn| h.query_by_role_and_label(button, label).is_some();
+    let role = if of(h) {
+        button
+    } else {
+        egui::Role::RadioButton
+    };
+    h.get_by_role_and_label(role, label).click();
+    h.run_steps(24);
+    h.state_mut().asked.take()
+}
+
+#[test]
+fn the_option_looked_at_is_the_one_chosen_with_its_detail() {
+    let mut h = drawn(page(&[3]), false, 1300.0);
+    h.get_by_label("Choix d'une maquette");
+    // The advised one first.
+    assert_eq!(click(&mut h, "Choisir cette maquette"), Some(choose(1, "")));
+    assert_eq!(click(&mut h, "Piste 1.3"), None);
+    h.get_by_role_and_label(egui::Role::TextInput, "Un détail à changer ?");
+    h.get_by_role(egui::Role::TextInput).focus();
+    h.run_steps(2);
+    h.get_by_role(egui::Role::TextInput)
+        .type_text(" Bouton plus grand ");
+    h.run_steps(4);
+    assert_eq!(
+        click(&mut h, "Choisir cette maquette"),
+        Some(choose(2, "Bouton plus grand"))
+    );
+}
+
+#[test]
+fn the_keyboard_compares_the_options_in_full_screen() {
+    let mut h = drawn(page(&[3]), false, 1300.0);
+    click(&mut h, "Voir en plein écran");
+    assert!(h.state().draft.full);
+    h.get_by_label("Piste 1.2 · 2 / 3");
+    for (key, name) in [
+        (egui::Key::ArrowRight, "Piste 1.3 · 3 / 3"),
+        (egui::Key::ArrowRight, "Piste 1.1 · 1 / 3"),
+        (egui::Key::ArrowLeft, "Piste 1.3 · 3 / 3"),
+    ] {
+        h.key_press(key);
+        h.run_steps(4);
+        h.get_by_label(name);
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!h.state().draft.full && h.state().asked.is_none());
+}
+
+#[test]
+fn a_single_mockup_is_approved() {
+    let mut h = drawn(page(&[1]), false, 700.0);
+    h.get_by_label("Valider cette maquette ?");
+    assert_eq!(click(&mut h, "Valider cette maquette"), Some(choose(0, "")));
+}
+
+#[test]
+fn earlier_options_can_still_be_chosen() {
+    let mut h = drawn(page(&[3, 2]), false, 1300.0);
+    h.get_by_role_and_label(egui::Role::Button, "Piste 2.1");
+    click(&mut h, "Proposition 1");
+    assert_eq!(click(&mut h, "Choisir cette maquette"), Some(choose(1, "")));
+}
+
+#[test]
+fn others_are_asked_for_with_a_remark_and_going_without_is_confirmed() {
+    let mut h = drawn(page(&[3]), false, 1300.0);
+    assert_eq!(click(&mut h, "Demander d'autres pistes"), None);
+    h.get_by_role_and_label(egui::Role::TextInput, "Que veux-tu voir changer ?");
+    assert_eq!(
+        click(&mut h, "Envoyer la demande"),
+        Some(Asked::Others(String::new()))
+    );
+    assert_eq!(click(&mut h, "Continuer sans maquette"), None);
+    assert_eq!(
+        click(&mut h, "Confirmer : continuer sans maquette"),
+        Some(Asked::Without)
+    );
+    // Three times already: said, and no longer offered.
+    let h = drawn(
+        Page {
+            rounds: MAX_ROUNDS,
+            ..page(&[3])
+        },
+        false,
+        1300.0,
+    );
+    h.get_by_label_contains("Tu as déjà demandé d'autres pistes 3 fois");
+    assert!(h.query_by_label("Demander d'autres pistes").is_none());
+}
+
+#[test]
+fn who_can_t_choose_or_see_is_told_why() {
+    let h = drawn(
+        Page {
+            may: false,
+            ..page(&[3])
+        },
+        false,
+        1300.0,
+    );
+    h.get_by_label_contains("Le choix revient à la personne responsable");
+    assert!(h.query_by_label("Choisir cette maquette").is_none());
+    assert!(h.query_by_label("Continuer sans maquette").is_none());
+    // Drawn on another computer: the person can still decide.
+    let h = drawn(page(&[]), false, 700.0);
+    h.get_by_label_contains("Les images ne sont pas sur cet ordinateur");
+    h.get_by_label("Continuer sans maquette");
+    assert!(h.query_by_label("Choisir cette maquette").is_none());
+}
+
+#[test]
+fn a_choice_made_can_be_undone_while_it_is_possible() {
+    for inbox in [true, false] {
+        let done = |undo| Page {
+            stage: Stage::Picked("Dense".into(), undo),
+            ..page(&[3])
+        };
+        let mut h = drawn(done(true), inbox, 1300.0);
+        assert_eq!(click(&mut h, "Annuler"), Some(Asked::Undo));
+        let h = drawn(done(false), inbox, 1300.0);
+        h.get_by_label("Maquette choisie : « Dense ».");
+        assert!(h.query_by_label("Annuler").is_none());
+    }
+}
+
+#[test]
+fn the_message_chooses_or_opens_the_comparison() {
+    for width in [320.0, 700.0] {
+        let mut h = drawn(page(&[1, 3]), true, width);
+        let got = click(&mut h, "Choisir cette maquette : Piste 2.3");
+        assert_eq!(
+            got,
+            Some(Asked::Choose {
+                proposal: 2,
+                place: 2,
+                detail: String::new()
+            })
+        );
+        assert_eq!(
+            click(&mut h, "Comparer les maquettes en grand"),
+            Some(Asked::Open)
+        );
+        assert_eq!(
+            click(&mut h, "Voir « Piste 2.1 » en grand"),
+            Some(Asked::Open)
+        );
+        let r = h.get_by_label("Comparer les maquettes en grand").rect();
+        assert!(r.right() <= width, "{r:?}");
+    }
+}
+
+#[test]
+fn the_one_chosen_is_the_one_shown_until_another_is_looked_at() {
+    let p = Page {
+        picked: Some((1, 2)),
+        ..page(&[3, 2])
+    };
+    let shown = |d: &Draft| looked(&p, d).map(|(k, i)| (k.number, i));
+    let mut d = Draft::default();
+    assert_eq!(shown(&d), Some((1, 2)));
+    (d.proposal, d.place) = (Some(2), Some(0));
+    assert_eq!(shown(&d), Some((2, 0)));
+    // Gone since: the last proposal, on its advised one.
+    d.proposal = Some(9);
+    assert_eq!(shown(&d), Some((2, 1)));
+}

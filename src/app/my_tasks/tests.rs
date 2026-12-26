@@ -314,6 +314,21 @@ fn a_session_at_a_limit_says_when_it_goes_on() {
     }
 }
 
+#[test]
+fn mockups_wait_for_who_chooses_them() {
+    let mut w = World::new();
+    let site = w.project("Site", &["Dessiner", "Pied"]);
+    let step = step_id(&w.ws, &site, "Dessiner");
+    w.pr(&site).await_choice(&step, "ici");
+    let todo = Todo::Choose { project: site.clone(), step };
+    assert_eq!(w.waiting(), [(todo, "Dessiner".to_string())]);
+    assert_eq!(w.ready(), [["Pied"]]);
+    // A member who isn't responsible for it only sees that it waits.
+    w.share(&site, Role::Member);
+    assert_eq!(w.count(), 0);
+    assert_eq!(w.ready(), [["Pied", "Dessiner (Attend le choix d'une maquette.)"]]);
+}
+
 /// « Question sur Site » says nothing that the project, under it, doesn't.
 #[test]
 fn a_question_is_shown_by_its_own_words() {

@@ -54,6 +54,8 @@ struct Mine<'a> {
 enum Todo {
     /// A question: its message in the inbox.
     Answer(String),
+    /// The mockups of the task are there: one is to be chosen.
+    Choose { project: String, step: String },
     /// Every team finished the task.
     Merge { project: String, step: String },
     /// The launch queue waits for the work of this session: its message, if it is still there.
@@ -146,7 +148,8 @@ fn question_in<'a>(ws: &'a Workspace, project: &str) -> Option<&'a str> {
     Some(&m.id)
 }
 
-/// « Ce qui t'attend »: the questions, the merges, the debates to decide, then the blocked tasks.
+/// « Ce qui t'attend »: the questions, the mockups to choose, the merges, the debates to decide,
+/// then the blocked tasks.
 /// One blocked in a project where a question waits isn't there: the answer is what unblocks it.
 fn waiting<'a>(ws: &'a Workspace, me: &str, now: &Now) -> Vec<Waiting<'a>> {
     let projects = mine(ws, me);
@@ -172,6 +175,9 @@ fn waiting<'a>(ws: &'a Workspace, me: &str, now: &Now) -> Vec<Waiting<'a>> {
         why: crate::richtext::one_line(&s.blocked, 200),
     };
     for p in &projects {
+        for s in p.steps.iter().filter(|s| s.awaiting_choice() && p.pr.may_choose(s, me)) {
+            out.push(on(p, s, Todo::Choose { project: p.id.into(), step: s.id.clone() }));
+        }
         let merges = p.pr.role_of(me).may_merge();
         let to_merge = |s: &&&Step| s.awaiting_merge() && s.sent_back.is_none();
         for s in p.steps.iter().filter(to_merge).filter(|_| merges) {
@@ -217,6 +223,7 @@ fn ready<'a>(ws: &'a Workspace, me: &str, now: &Now) -> Vec<Ready<'a>> {
         let line = now.queue.line(p.id);
         let elsewhere = |s: &Step| {
             s.awaiting_merge()
+                || (s.awaiting_choice() && p.pr.may_choose(s, me))
                 || (blocked(s) && question.is_none())
                 || line.is_some_and(|l| l.has(&s.id))
                 || at_work(ws, now, p.id, &s.id)

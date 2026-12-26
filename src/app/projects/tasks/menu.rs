@@ -50,6 +50,16 @@ pub(super) fn rows(
     let open = s.status != StepStatus::Done;
     let details = Item::new(crate::tr!("Ouvrir le détail", "Open the details")).icon(Icon::Page);
     let asked = m.item(details);
+    if s.mockups.is_some() {
+        let label = if s.awaiting_choice() {
+            crate::tr!("Choisir la maquette", "Choose the mockup")
+        } else {
+            crate::tr!("Voir les maquettes", "See the mockups")
+        };
+        if m.item(Item::new(label).icon(Icon::Board)) {
+            actions.push(Action::ShowMockups(c.page_id.to_string(), s.id.clone()));
+        }
+    }
     launch_row(m, c, s, folder, actions);
     own_rows(m, c, s, folder);
     split_row(m, c, s, actions);

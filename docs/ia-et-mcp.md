@@ -95,8 +95,28 @@ Orchestra refuse le tout, avec la raison, s'il manque une maquette ou une valeur
 fichier est hors de la copie, passe par un lien symbolique, n'est pas un PNG entier, ou dépasse
 10 Mo ou 8 000 pixels de côté. Sinon, images et fiches sont copiées dans `mockups/` du dossier de
 l'espace, sur cet ordinateur : jamais dans le dépôt ni dans `workspace.json`. Un nouvel appel
-de la même session remplace le précédent ; les maquettes des autres sessions restent. Rien ne
-les efface encore.
+de la même session remplace le précédent, sauf si la personne a demandé d'autres pistes entre
+les deux ; les maquettes des autres sessions restent. Rien ne les efface encore.
+
+L'étape attend alors le choix de la personne (`project/choice.rs`) : la session peut finir,
+celles qui dépendent de l'étape ne partent pas, les autres continuent. Un message arrive dans la
+boîte de réception, « Mes tâches » le montre dans « Ce qui t'attend », et l'écran du choix
+(`src/app/mockup_choice.rs`) met les pistes côte à côte, celle regardée en grand avec sa fiche.
+La personne peut :
+
+- **choisir** une maquette, avec un détail à changer : l'étape est finie, une décision est notée
+  dans le projet, la suite part. « Annuler » le défait tant qu'aucune étape suivante n'a commencé ;
+- **demander d'autres pistes**, avec une remarque : l'équipe Design reprend l'étape et la reçoit
+  (`mockups::again_note`). Les premières pistes restent au choix. Trois demandes au plus ;
+- **continuer sans maquette**, confirmé par un second clic : c'est sans retour.
+
+Dans un projet partagé, le choix revient à la personne responsable de l'étape ou à un manager.
+Aucun outil MCP ne le fait : `update_step` ne finit pas une étape de l'équipe Design sans
+maquettes, ni une étape qui attend le choix.
+
+**Pas encore fait.** Les équipes suivantes ne reçoivent ni l'image ni la fiche choisies : seule
+la décision du projet leur dit laquelle. Les images ne passent pas d'un ordinateur à l'autre : ailleurs,
+l'écran dit où elles sont, et la personne peut décider sans les voir.
 
 **Limite.** En mode prudent, une session ne peut ni ouvrir une page HTML ni copier une capture
 dans sa copie : sans FigCraft ni VectorCraft, elle n'a pas de moyen de produire l'image. La

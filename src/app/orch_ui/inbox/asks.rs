@@ -292,6 +292,8 @@ impl NotesApp {
                 skills_list(ui, k, &look.now)
             }
             Ask::Design(d) => design_card(ui, d, self.design_apps_ready()),
+            // Its own buttons (`mockups_in_inbox`).
+            Ask::Mockups(_) => None,
         }
     }
 
