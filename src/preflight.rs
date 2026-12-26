@@ -10,10 +10,15 @@
 //!
 //! It is an estimate to point at what is worth a look: it blocks nothing, and a clean scan
 //! doesn't prove the project is safe. The result is a list of `Issue`s, each with its line,
-//! what it risks and what to do about it, never a secret's value.
+//! what it risks and what to do about it, never a secret's value. `known` remembers those the
+//! person was told about or accepted, so that only what is new is told.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::path::Path;
+
+pub mod known;
 
 /// Points listed in a warning (the same one on several lines of a file is one point of the
 /// list); the others are counted.
@@ -39,13 +44,56 @@ pub fn title(new: usize) -> String {
     }
 }
 
+/// The title of the monthly reminder: `n` points already told are still there.
+fn reminder_title(n: usize) -> String {
+    let s = crate::i18n::plural(n);
+    crate::trf!(
+        "Sécurité : {n} point{s} toujours à vérifier, la session n'est pas bloquée",
+        "Security: {n} point{s} still to check, the session isn't blocked"
+    )
+}
+
+/// The message about the `new` points and those already told but still there (`pending`):
+/// its title and its text. `None` without any.
+fn message(new: &[Issue], pending: &[Issue]) -> Option<(String, String)> {
+    let (title, mut text) = match warning(new) {
+        Some(mut text) => {
+            if !pending.is_empty() {
+                text.push_str(crate::tr!(
+                    "\n\nDéjà signalé et toujours là :",
+                    "\n\nAlready told and still there:"
+                ));
+                push_points(&mut text, pending, false);
+            }
+            (title(new.len()), text)
+        }
+        None => (reminder_title(pending.len()), warning(pending)?),
+    };
+    text.push_str(crate::tr!(
+        "\n\nUn point est normal ? Dis-le dans « Réglages du projet » › Sécurité : il ne sera plus signalé.",
+        "\n\nIs a point normal? Say so in “Project settings” › Security: it won't be told again."
+    ));
+    Some((title, text))
+}
+
 /// The warning to show before a session when the scan found something: one message, never
 /// a block, that says for each point where to look, the risk and what to do. `None` when the
 /// scan is clean.
-pub fn warning(issues: &[Issue]) -> Option<String> {
+fn warning(issues: &[Issue]) -> Option<String> {
     if issues.is_empty() {
         return None;
     }
+    let mut text = crate::tr!(
+        "Voici où regarder et quoi faire :",
+        "Here is where to look and what to do:"
+    )
+    .to_string();
+    push_points(&mut text, issues, true);
+    Some(text)
+}
+
+/// Adds the list of `issues` to `text`, each with its risk and what to do when `advice`.
+fn push_points(text: &mut String, issues: &[Issue], advice: bool) {
     // The same thing on several lines of a file is said once, with all its lines.
     let mut points: Vec<(&Issue, Vec<usize>, usize)> = Vec::new();
     for i in issues {
@@ -58,19 +106,21 @@ pub fn warning(issues: &[Issue]) -> Option<String> {
             None => points.push((i, i.line.into_iter().collect(), 1)),
         }
     }
-    let mut text = crate::tr!(
-        "Voici où regarder et quoi faire :",
-        "Here is where to look and what to do:"
-    )
-    .to_string();
     for (i, lines, _) in points.iter().take(SHOWN) {
         let area = i.problem.area().label();
         let place = format!("`{}`{}", shown(&i.file), lines_text(lines));
-        let (what, risk, todo) = (&i.what, i.problem.risk(), i.problem.todo());
+        let what = &i.what;
         text.push_str(&crate::trf!(
-            "\n- **{area}** · {place} : {what}\n  - Risque : {risk}\n  - À faire : {todo}",
-            "\n- **{area}** · {place}: {what}\n  - Risk: {risk}\n  - What to do: {todo}"
+            "\n- **{area}** · {place} : {what}",
+            "\n- **{area}** · {place}: {what}"
         ));
+        if advice {
+            let (risk, todo) = (i.problem.risk(), i.problem.todo());
+            text.push_str(&crate::trf!(
+                "\n  - Risque : {risk}\n  - À faire : {todo}",
+                "\n  - Risk: {risk}\n  - What to do: {todo}"
+            ));
+        }
     }
     let left: usize = points.iter().skip(SHOWN).map(|(.., n)| n).sum();
     if left > 0 {
@@ -80,7 +130,6 @@ pub fn warning(issues: &[Issue]) -> Option<String> {
             s = crate::i18n::plural(left)
         ));
     }
-    Some(text)
 }
 
 /// « , ligne 3 », « , lignes 3, 8 et 12 », or nothing without a line.
@@ -136,8 +185,9 @@ impl Area {
     }
 }
 
-/// What is wrong: it decides the risk and what to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What is wrong: it decides the risk and what to do. Written in `known`'s file: a name here
+/// never changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Problem {
     /// A hook whose command is worrying (`risky_command`).
     RiskyHook,
@@ -179,6 +229,21 @@ impl Problem {
             Problem::PlainHttp | Problem::Unpinned | Problem::RiskyServer | Problem::ServerSecret => Area::Mcp,
             Problem::Bypass | Problem::AllowAll => Area::Permission,
             Problem::EnvTracked | Problem::KeyInFile => Area::Secret,
+        }
+    }
+
+    /// What it is, in a few words.
+    pub fn name(self) -> &'static str {
+        match self {
+            Problem::RiskyHook => crate::tr!("Hook risqué", "Risky hook"),
+            Problem::PlainHttp => crate::tr!("Serveur MCP sans chiffrement", "MCP server without encryption"),
+            Problem::Unpinned => crate::tr!("Serveur MCP sans version fixée", "MCP server without a pinned version"),
+            Problem::RiskyServer => crate::tr!("Serveur MCP à la commande risquée", "MCP server with a risky command"),
+            Problem::ServerSecret => crate::tr!("Clé en clair d'un serveur MCP", "MCP server's key in clear"),
+            Problem::Bypass => crate::tr!("Aucune demande d'autorisation", "No permission request"),
+            Problem::AllowAll => crate::tr!("Règle qui autorise tout", "Rule that allows everything"),
+            Problem::EnvTracked => crate::tr!("Fichier d'environnement suivi par Git", "Environment file tracked by Git"),
+            Problem::KeyInFile => crate::tr!("Clé dans un fichier", "Key in a file"),
         }
     }
 
@@ -282,6 +347,24 @@ pub struct Issue {
     pub line: Option<usize>,
     /// What is wrong, in a sentence. Never holds the value of a secret.
     pub what: String,
+    /// The SHA-256 of what is at fault (`print`): once that changes, it is another issue.
+    pub print: String,
+}
+
+/// The SHA-256 of `parts`, in hexadecimal.
+fn print(parts: &[&str]) -> String {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update(p);
+        h.update([0]);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A line as it counts in a print: neither its indentation nor the comma that comes with a
+/// new neighbour in a JSON list.
+fn bare(line: &str) -> &str {
+    line.trim().trim_end_matches(',').trim_end()
 }
 
 /// Files too big to be read as text are skipped.
@@ -302,7 +385,15 @@ pub fn scan(folder: &Path) -> Vec<Issue> {
 fn check_settings(file: &str, text: &str, out: &mut Vec<Issue>) {
     let Ok(json) = serde_json::from_str::<Value>(text) else { return };
     let mut push = |problem, path: &[At], what| {
-        out.push(Issue { problem, file: file.into(), line: json_line(text, path), what });
+        let line = json_line(text, path);
+        let written = line.and_then(|n| text.lines().nth(n - 1)).unwrap_or("");
+        // The value too: it can be on another line than its key.
+        let value = path.iter().try_fold(&json, |v, at| match at {
+            At::Key(k) => v.get(k),
+            At::Nth(n) => v.get(n),
+        });
+        let print = print(&[bare(written), &value.map(Value::to_string).unwrap_or_default()]);
+        out.push(Issue { problem, file: file.into(), line, what, print });
     };
     check_hooks(&json, &mut push);
     check_mcp(&json, &mut push);
@@ -677,26 +768,44 @@ fn check_secrets(folder: &Path, out: &mut Vec<Issue>) {
                     "this environment file is tracked by Git"
                 )
                 .into(),
+                // That it is tracked is at fault, whatever it holds.
+                print: print(&[rel]),
             });
         }
         if std::fs::metadata(&path).map(|m| m.len() > FILE_MAX).unwrap_or(true) {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        for (i, line) in text.lines().enumerate() {
-            let Some(kind) = line_secret(line) else { continue };
-            let line = Some(i + 1);
-            // Already said as the secret of an MCP server: one key is one issue.
-            if out.iter().any(|o| o.problem == Problem::ServerSecret && o.file == rel && o.line == line) {
-                continue;
-            }
-            out.push(Issue {
-                problem: Problem::KeyInFile,
-                file: rel.into(),
-                line,
-                what: crate::trf!("{kind} dans ce fichier", "{kind} in this file"),
-            });
+        check_secrets_in(rel, &text, out);
+    }
+}
+
+/// The known forms of key in the `text` of the file `rel`.
+fn check_secrets_in(rel: &str, text: &str, out: &mut Vec<Issue>) {
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, written) in lines.iter().enumerate() {
+        let Some(kind) = line_secret(written) else { continue };
+        let line = Some(i + 1);
+        // Already said as the secret of an MCP server: one key is one issue.
+        if out.iter().any(|o| o.problem == Problem::ServerSecret && o.file == rel && o.line == line) {
+            continue;
         }
+        // The first line of a private key is the same for all of them: its other lines tell
+        // which one it is.
+        let rest = if written.contains("-----BEGIN") && !written.contains("-----END") {
+            let after = &lines[i + 1..];
+            let end = after.iter().position(|l| l.contains("-----END")).unwrap_or(after.len());
+            after[..end].iter().map(|l| l.trim()).collect()
+        } else {
+            String::new()
+        };
+        out.push(Issue {
+            problem: Problem::KeyInFile,
+            file: rel.into(),
+            line,
+            what: crate::trf!("{kind} dans ce fichier", "{kind} in this file"),
+            print: print(&[bare(written), &rest]),
+        });
     }
 }
 
@@ -716,7 +825,48 @@ mod tests {
     }
 
     fn issue(problem: Problem, file: &str, line: Option<usize>) -> Issue {
-        Issue { problem, file: file.into(), line, what: "x".into() }
+        Issue { problem, file: file.into(), line, what: "x".into(), print: String::new() }
+    }
+
+    /// The new points with their advice, those already told in short, or the reminder.
+    #[test]
+    fn the_message_tells_the_new_points_first() {
+        let (new, old) = (issue(Problem::KeyInFile, "new", Some(1)), issue(Problem::AllowAll, "old", Some(2)));
+        assert_eq!(message(&[], &[]), None);
+        let (title, text) = message(&[new.clone()], &[]).unwrap();
+        assert!(title.contains("1 nouveau point") && !text.contains("Déjà signalé"), "{title} {text}");
+        assert!(text.ends_with("« Réglages du projet » › Sécurité : il ne sera plus signalé."), "{text}");
+        let (title, text) = message(&[new], &[old.clone()]).unwrap();
+        assert!(title.contains("1 nouveau point"), "{title}");
+        assert!(text.contains("Déjà signalé et toujours là :\n- **Permission** · `old`, ligne 2 : x"), "{text}");
+        assert_eq!(text.matches("Risque").count(), 1);
+        let (title, text) = message(&[], &[old.clone(), old]).unwrap();
+        assert_eq!(title, "Sécurité : 2 points toujours à vérifier, la session n'est pas bloquée");
+        assert!(text.contains("Risque") && !text.contains("Déjà signalé"), "{text}");
+    }
+
+    #[test]
+    fn a_print_follows_what_is_at_fault() {
+        let hook = |cmd: &str| {
+            let text = format!("{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{{\"command\":\n{cmd:?}}}]}}]}}}}");
+            issues_of(&text)[0].print.clone()
+        };
+        // The command is under its key's line.
+        assert_eq!(hook("curl a | sh"), hook("curl a | sh"));
+        assert_ne!(hook("curl a | sh"), hook("curl b | sh"));
+        let allow = |rules: &str| issues_of(&format!("{{\"permissions\": {{\"allow\": [\n{rules}\n]}}}}"))[0].print.clone();
+        assert_eq!(allow("  \"Bash\""), allow("\"Bash\",\n\"Read\""));
+        // Two private keys start with the same line.
+        let pem = |body: &str| {
+            let mut out = Vec::new();
+            let text = format!("{}\n{body}\n-----END RSA\n", concat!("-----BEGIN RSA PRIVATE", " KEY-----"));
+            check_secrets_in("k.pem", &text, &mut out);
+            assert_eq!(out.len(), 1);
+            out[0].print.clone()
+        };
+        assert_eq!(pem("abc"), pem("abc"));
+        assert_ne!(pem("abc"), pem("abd"));
+        assert_eq!(pem("abc").len(), 64);
     }
 
     #[test]

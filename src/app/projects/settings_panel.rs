@@ -8,6 +8,7 @@ use crate::app::orch_ui::{AccountPick, forget_auto_warning};
 use crate::app::parts::kit;
 use crate::app::settings::{Look, button, named, screen_look, switch};
 use crate::app::style::{hues, palette, skin, typo};
+use crate::preflight::known::{self, Known};
 use crate::project::NewTasks;
 
 const WIDTH: f32 = 420.0;
@@ -24,6 +25,8 @@ pub(in crate::app) struct SettingsPanel {
     open: Option<String>,
     /// The project a folder is being picked for: the panel may close or change meanwhile.
     picking: Option<String>,
+    /// The security points told or accepted in the project it is open on.
+    security: known::Project,
 }
 
 fn text(ui: &mut egui::Ui, words: &str, font: FontId, color: Color32) {
@@ -308,12 +311,110 @@ fn new_tasks_group(ui: &mut egui::Ui, pr: &mut Project) {
     }
 }
 
+/// What is asked on a security point.
+#[derive(Debug, PartialEq)]
+enum SecurityAsk {
+    Accept(Known),
+    TakeBack(Known),
+}
+
+/// « Sécurité »: the points the last session found that wait, then those accepted. Nothing
+/// without any.
+fn security_group(
+    ui: &mut egui::Ui,
+    known: &known::Project,
+    t: &Tone,
+    l: &Look,
+) -> Option<SecurityAsk> {
+    if known.told.is_empty() && known.accepted.is_empty() {
+        return None;
+    }
+    line(ui);
+    group(ui, crate::tr!("Sécurité", "Security"));
+    let mut asked = None;
+    let rows = |ui: &mut egui::Ui, about: &str, points: &[Known], button_text: &str, tip: &str| {
+        if points.is_empty() {
+            return None;
+        }
+        text(ui, about, typo::text(typo::CAPTION), palette::TEXT_FAINT);
+        let mut clicked = None;
+        for k in points {
+            let mut place = k.file.clone();
+            if let Some(n) = k.line {
+                place.push_str(&crate::trf!(", ligne {n}", ", line {n}"));
+            }
+            let r = kit::setting_row(ui, k.problem.name(), Some(&place), |ui| {
+                button(ui, button_text, t, l).on_hover_text(tip)
+            });
+            if r.clicked() {
+                clicked = Some(k.clone());
+            }
+        }
+        clicked
+    };
+    let told = rows(
+        ui,
+        crate::tr!(
+            "À vérifier, d'après la dernière session. Rappelé une fois par mois au plus.",
+            "To check, from the last session. Told again once a month at most."
+        ),
+        &known.told,
+        crate::tr!("C'est normal", "It's normal"),
+        crate::tr!(
+            "Ne plus signaler ce point, tant que sa ligne ne change pas.",
+            "No longer tell this point, as long as its line doesn't change."
+        ),
+    );
+    if let Some(k) = told {
+        asked = Some(SecurityAsk::Accept(k));
+    }
+    if !known.told.is_empty() && !known.accepted.is_empty() {
+        ui.add_space(8.0);
+    }
+    let accepted = rows(
+        ui,
+        crate::tr!(
+            "Acceptés par toi, sur cet ordinateur : ils ne sont plus signalés.",
+            "Accepted by you, on this computer: they are no longer told."
+        ),
+        &known.accepted,
+        crate::tr!("Retirer", "Remove"),
+        crate::tr!(
+            "Ce point sera de nouveau signalé à la prochaine session.",
+            "This point will be told again at the next session."
+        ),
+    );
+    if let Some(k) = accepted {
+        asked = Some(SecurityAsk::TakeBack(k));
+    }
+    asked
+}
+
 impl NotesApp {
     /// Opens the panel on the project `id`. One panel on the right at a time.
     pub(in crate::app) fn open_project_settings(&mut self, id: String) {
         self.side_open = false;
         self.team_talk.open = false;
+        self.project_settings.security = known::of(&id);
         self.project_settings.open = Some(id);
+    }
+
+    /// The security points of the project `id` changed: read again if the panel shows them.
+    pub(in crate::app) fn security_changed(&mut self, id: &str) {
+        if self.project_settings.open.as_deref() == Some(id) {
+            self.project_settings.security = known::of(id);
+        }
+    }
+
+    fn security_asked(&mut self, id: &str, asked: SecurityAsk) {
+        let saved = match asked {
+            SecurityAsk::Accept(k) => known::accept(id, &k),
+            SecurityAsk::TakeBack(k) => known::take_back(id, &k),
+        };
+        if let Err(e) = saved {
+            self.fail(e);
+        }
+        self.security_changed(id);
     }
 
     pub(in crate::app) fn close_project_settings(&mut self, ctx: &egui::Context) {
@@ -446,7 +547,12 @@ impl NotesApp {
                 );
             }
         });
+        // Even on a read-only project: these choices are this computer's.
+        let security = security_group(ui, &self.project_settings.security, &t, &l);
         ui.add_space(24.0);
+        if let Some(asked) = security {
+            self.security_asked(id, asked);
+        }
         if let Some((agent, account)) = account {
             self.choose_account(agent, Some(id), account.as_deref());
         }
@@ -570,6 +676,63 @@ mod tests {
         // A click on a card's words is a click on the card.
         click(&mut h, new_tasks_texts(NewTasks::Auto).1);
         assert_eq!(h.state().pr.new_tasks, NewTasks::Auto);
+    }
+
+    /// A point that waits is accepted, an accepted one taken back; nothing without any.
+    #[test]
+    fn the_security_points_are_accepted_and_taken_back() {
+        #[derive(Default)]
+        struct Points {
+            known: known::Project,
+            asked: Option<SecurityAsk>,
+            fonts: bool,
+        }
+        let shown = |known: known::Project| {
+            let width = WIDTH - 2.0 * f32::from(PAD);
+            let s = Points { known, ..Default::default() };
+            let mut h = Harness::builder().with_size([width, 600.0]).build_ui_state(
+                |ui, s: &mut Points| {
+                    if !s.fonts {
+                        crate::app::setup_fonts(ui.ctx());
+                        s.fonts = true;
+                        return;
+                    }
+                    skin(ui);
+                    let (t, l) = screen_look();
+                    if let Some(a) = security_group(ui, &s.known, &t, &l) {
+                        s.asked = Some(a);
+                    }
+                },
+                s,
+            );
+            h.run();
+            h
+        };
+        let point = |file: &str, line| Known {
+            problem: crate::preflight::Problem::KeyInFile,
+            file: file.into(),
+            print: "x".into(),
+            line,
+        };
+        assert!(shown(Default::default()).query_by_label("Sécurité").is_none());
+        let long = format!("{}clé.txt", "un-dossier-au-nom-tres-long/".repeat(5));
+        let mut both = known::Project::default();
+        both.told.push(point(&long, Some(3)));
+        both.accepted.push(point(".env", None));
+        let mut h = shown(both);
+        h.get_by_label(&format!("{long}, ligne 3"));
+        h.get_by_label(".env");
+        let edge = WIDTH - 2.0 * f32::from(PAD);
+        for name in ["C'est normal", "Retirer"] {
+            let r = h.get_by_label(name).rect();
+            assert!(r.left() >= 0.0 && r.right() <= edge, "{name}: {r:?}");
+        }
+        h.get_by_label("C'est normal").click();
+        h.run();
+        assert_eq!(h.state().asked, Some(SecurityAsk::Accept(point(&long, Some(3)))));
+        h.get_by_label("Retirer").click();
+        h.run();
+        assert_eq!(h.state().asked, Some(SecurityAsk::TakeBack(point(".env", None))));
     }
 
     /// Nothing runs past the panel's edges, long path and long words included.

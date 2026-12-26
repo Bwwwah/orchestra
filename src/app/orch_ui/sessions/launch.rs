@@ -713,8 +713,6 @@ impl NotesApp {
         let term = start.terminal(ctx, &self.ws.settings, key)?;
         // A problem found in the project is only a warning: the session goes on.
         let issues = crate::preflight::scan(Path::new(&start.copy.worktree));
-        let scan_title = crate::preflight::title(issues.len());
-        let scan_warning = crate::preflight::warning(&issues);
         let craft_proposal = crate::catalog::craft_module_proposal(pr);
         let skills_left_out = start
             .team
@@ -735,8 +733,8 @@ impl NotesApp {
         self.ws.settings.screen_granted_version = granted_version;
         self.dirty_since.get_or_insert_with(Instant::now);
         self.orch.runs.push(live);
+        self.tell_security(project, issues);
         for (title, text) in [
-            (scan_title.as_str(), scan_warning),
             ("Apps Craft : activer le module ?", craft_proposal),
             (
                 crate::tr!("Skills de l'équipe non utilisés", "Team skills not used"),
@@ -761,5 +759,20 @@ impl NotesApp {
             pr.start_step(id, &holder_of(agent, &crate::store::computer_id()));
         }
         Ok(())
+    }
+
+    /// A message about what the scan of `project` found, only for what is new or is to be
+    /// told again.
+    fn tell_security(&mut self, project: &str, issues: Vec<crate::preflight::Issue>) {
+        use crate::preflight::known;
+        let (news, saved) = known::look(project, issues);
+        if let Some(news) = news {
+            let gone = known::send(&mut self.ws, project, &news);
+            self.inbox_removed.extend(gone);
+        }
+        if let Err(e) = saved {
+            self.fail(e);
+        }
+        self.security_changed(project);
     }
 }

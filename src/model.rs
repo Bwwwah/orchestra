@@ -1293,7 +1293,8 @@ pub struct InboxMsg {
     pub id: String,
     pub at: u64,
     /// "question", "fin", "rapport", "info", "erreur", "mention" (mentions.rs),
-    /// "assignation" (assignments.rs), "skills" (skills/monthly.rs).
+    /// "assignation" (assignments.rs), "skills" (skills/monthly.rs), "securite"
+    /// (preflight/known.rs).
     pub kind: String,
     /// Project page id, when it is about one.
     #[serde(default)]
