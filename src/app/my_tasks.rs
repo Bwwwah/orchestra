@@ -230,6 +230,9 @@ fn ready<'a>(ws: &'a Workspace, me: &str, now: &Now) -> Vec<Ready<'a>> {
             if blocked(s) {
                 return Some(crate::tr!("Attend ta réponse à une question.", "Waits for your answer to a question.").into());
             }
+            if s.awaiting_choice() {
+                return Some(crate::tr!("Attend le choix d'une maquette.", "Waits for a mockup to be chosen.").into());
+            }
             let teams = crate::teams::waits_for(p.pr, s, &ws.teams)?;
             Some(crate::trf!("Attend {teams}.", "Waits for {teams}."))
         };

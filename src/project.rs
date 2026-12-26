@@ -12,7 +12,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+mod choice;
 mod groups;
+pub use choice::{DETAIL_MAX, MAX_ROUNDS, Picked, StepMockups};
 pub use groups::{AFTER_MAX, GroupPlan, TaskGroup};
 
 /// Longest state of play kept (characters), and longest step title. Step titles are what
@@ -366,6 +368,14 @@ pub struct Step {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub finished_by: Option<String>,
+    /// The mockups of a step of the Design team, whether they wait for the person's choice, and
+    /// the one chosen (project/choice.rs). Shared, without the pictures. Unreadable: none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub mockups: Option<StepMockups>,
 }
 
 /// A step sent back by the Security team before the merge, or a sub-task by Security or
@@ -573,9 +583,12 @@ pub const HOLD_MS: u64 = 3 * 3600 * 1000;
 
 impl Step {
     /// It can be split into sub-tasks: not started nor finished, not a sub-task already, and
-    /// not waiting for its merge.
+    /// not waiting for its merge or the choice of a mockup.
     pub fn can_split(&self) -> bool {
-        self.status == StepStatus::Todo && self.group_id.is_none() && !self.awaiting_merge()
+        self.status == StepStatus::Todo
+            && self.group_id.is_none()
+            && !self.awaiting_merge()
+            && !self.awaiting_choice()
     }
 
     /// Reserved by an AI on another computer, and still within `HOLD_MS` at `now`.
@@ -1256,6 +1269,7 @@ impl Project {
                     s.group_id = ts.group_id.clone();
                     s.after = ts.after.clone();
                     s.finished_by = ts.finished_by.clone();
+                    s.mockups = ts.mockups.as_ref().map(StepMockups::cleaned);
                     s.clean_links();
                     changed = true;
                 }
@@ -1269,6 +1283,7 @@ impl Project {
                     s.description = clean_description(&ts.description);
                     s.branch = received_branch(&ts.branch);
                     s.sent_back = ts.sent_back.as_ref().map(SentBack::cleaned);
+                    s.mockups = ts.mockups.as_ref().map(StepMockups::cleaned);
                     s.clean_links();
                     if !is_day(&s.due) {
                         s.due.clear();
@@ -1433,6 +1448,7 @@ impl Project {
             group_id: None,
             after: Vec::new(),
             finished_by: None,
+            mockups: None,
         };
         let id = s.id.clone();
         self.steps.push(s);
@@ -1711,6 +1727,13 @@ impl Project {
                 s.title
             ));
         }
+        if s.awaiting_choice() {
+            return Err(crate::trf!(
+                "l'étape « {} » attend que la personne choisisse une maquette : ne la fais pas, prends une autre étape ouverte",
+                "the step « {} » waits for the person to choose a mockup: don't do it, take another open step",
+                s.title
+            ));
+        }
         if s.held_elsewhere(me, now) {
             let mins = (now - s.held_at) / 60_000;
             return Err(crate::trf!(
@@ -1876,6 +1899,7 @@ impl Project {
     pub fn next_step_as(&self, me: &str, person: Option<&str>, now: u64) -> Option<&Step> {
         let free = |s: &&Step| {
             (me.is_empty() || (!s.held_elsewhere(me, now) && !s.kept_from(me, person)))
+                && !s.awaiting_choice()
                 && self.waiting_on(s).is_empty()
         };
         self.steps
@@ -1903,6 +1927,7 @@ impl Project {
                 && !s.ai_reserved_from(person)
                 && !s.on_own_branch()
                 && !s.awaiting_merge()
+                && !s.awaiting_choice()
                 && self.waiting_on(s).is_empty()
         }) {
             match plan.iter_mut().find(|(a, _)| *a == s.agent) {
@@ -1930,6 +1955,7 @@ impl Project {
             s.id == id
                 && s.status != StepStatus::Done
                 && !s.awaiting_merge()
+                && !s.awaiting_choice()
                 && self.waiting_on(s).is_empty()
                 && !s.held_by_other_computer(computer, now)
         });
@@ -1964,7 +1990,10 @@ impl Project {
         let Some(s) = self.steps.iter().find(|s| s.id == id) else {
             return false;
         };
-        if s.status == StepStatus::Done || s.held_by_other_computer(computer, now_ms()) {
+        if s.status == StepStatus::Done
+            || s.awaiting_choice()
+            || s.held_by_other_computer(computer, now_ms())
+        {
             return false;
         }
         let doing = s.status == StepStatus::Doing;
@@ -2660,6 +2689,11 @@ pub fn project_to_markdown_with(
             _ if s.awaiting_merge() => crate::tr!(
                 " — attend la fusion sur main, réservée au manager : ne la prends pas",
                 " — waits for the merge on main, which is the manager's: don't take it"
+            )
+            .to_string(),
+            _ if s.awaiting_choice() => crate::tr!(
+                " — attend que la personne choisisse une maquette : ne la prends pas",
+                " — waits for the person to choose a mockup: don't take it"
             )
             .to_string(),
             // A sub-task whose turn hasn't come.

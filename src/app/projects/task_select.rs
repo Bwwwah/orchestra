@@ -104,6 +104,13 @@ pub(super) fn locked(b: &Board, s: &Step) -> Option<String> {
             "{ai} is at work on this task: you can select it once the AI is done."
         ));
     }
+    if s.awaiting_choice() {
+        let said = crate::tr!(
+            "Cette tâche attend le choix d'une maquette : choisis-la d'abord.",
+            "This task waits for a mockup to be chosen: choose it first."
+        );
+        return Some(said.into());
+    }
     s.awaiting_merge().then(|| {
         crate::tr!(
             "Cette tâche attend la fusion : il n'y a plus rien d'autre à y changer.",

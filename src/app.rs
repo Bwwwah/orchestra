@@ -29,6 +29,8 @@ enum View {
     Skills,
     /// « Aperçu »: a project's app in a web view (browser_ui.rs).
     Browser,
+    /// The Design team made ready: its tools, its AI, its skills (design_team.rs).
+    DesignTeam,
 }
 
 const INBOX_BADGE_DELAY: Duration = Duration::from_secs(3);
@@ -229,6 +231,8 @@ pub struct NotesApp {
     security_look: Option<orch_ui::SecurityLook>,
     /// The skills of the message shown in the inbox that asks to allow some.
     asks_look: Option<orch_ui::AsksLook>,
+    /// The Design team's screen: where its skills stand, and those being fetched.
+    design_team: design_team::DesignUi,
     /// The page whose « Versions » window is open, with its versions (history.rs).
     page_versions: Option<page_versions::Open>,
     /// Text of the "add a step" field on a project page.
@@ -415,6 +419,7 @@ impl NotesApp {
             project_settings: Default::default(),
             security_look: None,
             asks_look: None,
+            design_team: Default::default(),
             page_versions: None,
             new_step: String::new(),
             watcher: None,
@@ -533,6 +538,7 @@ impl NotesApp {
                 "follow" => app.demo_follow(),
                 "inbox" => app.view = View::Inbox,
                 "my-tasks" => app.view = View::Tasks,
+                "design-team" => app.view = View::DesignTeam,
                 "debates" => app.view = View::Debates,
                 // « Aperçu » of the page open, else of the first project.
                 "browser" => {
@@ -1843,6 +1849,8 @@ impl eframe::App for NotesApp {
         self.skill_search_tick(&ctx);
         self.monthly_tick(&ctx);
         self.skill_auto_tick(&ctx);
+        self.craft_collect(&ctx);
+        self.design_ask_tick(&ctx);
         self.sign_in_tick(&ctx);
         self.account_tick(&ctx);
         self.update_tick(&ctx);
@@ -1988,6 +1996,7 @@ impl eframe::App for NotesApp {
                 }
                 View::Debates => self.debates_screen(ui, &mut actions),
                 View::Skills => self.skills_screen(ui),
+                View::DesignTeam => self.design_team_screen(ui),
                 View::Browser => self.browser_screen(ui, &mut actions),
                 // The inbox's list and message scroll on their own.
                 View::Inbox => self.inbox_screen(ui, &mut actions),
@@ -2848,6 +2857,7 @@ mod conversation;
 mod craft_ui;
 mod debate_tasks;
 mod debate_ui;
+mod design_team;
 mod faces;
 mod first_run;
 mod host_ui;

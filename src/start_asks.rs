@@ -3,13 +3,16 @@
 //! its sessions work without. One message as long as nothing changed: a session's start only
 //! writes another for a new task or a new skill, in the place of the unread one.
 //!
+//! The drawing apps of the Design team are proposed here too, once and for all on this
+//! computer: at the first task given to that team, before any session (`design_ask`).
+//!
 //! What was told and what the person refused is kept in `<data>/start-asks.json`, on this
 //! computer only: skills are allowed by computer, and the workspace's projects are shared.
 //! Only the person's clicks change it (`app/orch_ui/inbox/asks.rs`), never a tool of the MCP
 //! server.
 
 use crate::model::{InboxMsg, Team, Workspace, new_id, now_ms};
-use crate::project::Project;
+use crate::project::{Project, Step, StepStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -28,6 +31,18 @@ const SKILLS_TITLES: [&str; 2] = ["Skills de l'équipe non utilisés", "Team ski
 pub enum Ask {
     Craft(Craft),
     Skills(Skills),
+    Design(Design),
+}
+
+/// « Équipe Design : installer ses apps de dessin ? ».
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Design {
+    /// The first task given to the team.
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
+    pub task: Option<Task>,
+    /// « Sans ces apps ».
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
+    pub declined: bool,
 }
 
 /// « Apps Craft : activer le module ? », for the message's project.
@@ -152,6 +167,9 @@ struct Known {
     /// By space and team (`team_key`).
     #[serde(default, deserialize_with = "crate::lenient::map")]
     skills: BTreeMap<String, KnownSkills>,
+    /// The apps of the Design team were proposed: never again, whatever the answer.
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
+    design_told: bool,
 }
 
 /// The teams made with each space have the same ids everywhere.
@@ -257,6 +275,39 @@ pub fn keep(team: &str, name: &str, yes: bool) -> Result<(), String> {
     .1
 }
 
+/// Whether the apps of the Design team were already proposed on this computer.
+pub fn design_told() -> bool {
+    load(&file()).design_told
+}
+
+/// Keeps that they were, before the message is written: it is never written twice.
+pub fn tell_design() -> Result<(), String> {
+    change(&file(), |k| k.design_told = true).1
+}
+
+/// What to ask about the first open task given to the Design team that is `me`'s or
+/// nobody's, with its project's id. None without such a task.
+pub fn design_ask(ws: &Workspace, me: &str) -> Option<(String, Ask)> {
+    if !ws.teams.iter().any(|t| t.id == crate::teams::DESIGN) {
+        return None;
+    }
+    let mut tasks: Vec<(&str, &Step)> = Vec::new();
+    for p in ws.projects() {
+        let Some(pr) = p.project.as_ref().filter(|pr| !pr.read_only) else {
+            continue;
+        };
+        let here = pr.steps.iter().filter(|s| {
+            s.team_id.as_deref() == Some(crate::teams::DESIGN)
+                && s.status != StepStatus::Done
+                && (s.assignee.is_empty() || s.assignee == me)
+        });
+        tasks.extend(here.map(|s| (p.id.as_str(), s)));
+    }
+    let (project, s) = tasks.into_iter().min_by_key(|(_, s)| s.created)?;
+    let task = Some(Task { id: s.id.clone(), title: s.title.clone() });
+    Some((project.to_string(), Ask::Design(Design { task, declined: false })))
+}
+
 /// The skills of the team `team` the person chose to leave as they are.
 pub fn kept(team: &str) -> Vec<String> {
     let known = load(&file()).skills.remove(&team_key(team));
@@ -299,6 +350,20 @@ impl Ask {
                     ),
                 )
             }
+            Ask::Design(d) => {
+                let task = d.task.as_ref().map_or("", |t| t.title.as_str());
+                let task = crate::richtext::one_line(task, 120);
+                (
+                    crate::tr!(
+                        "Équipe Design : installer ses apps de dessin ?",
+                        "Design team: install its drawing apps?"
+                    ),
+                    crate::trf!(
+                        "La tâche « {task} » est confiée à l'équipe Design. Deux apps gratuites, encore jeunes, l'aident à dessiner : FigCraft pour les maquettes d'écrans, VectorCraft pour les icônes et les logos. Rien ne s'installe sans ton clic, et la tâche n'attend pas ta réponse : sans ces apps, l'équipe travaille avec ses autres outils. Cette proposition n'est faite qu'une fois.",
+                        "The task « {task} » is given to the Design team. Two free apps, still young, help it draw: FigCraft for screen mockups, VectorCraft for icons and logos. Nothing is installed without your click, and the task doesn't wait for your answer: without these apps, the team works with its other tools. This is only proposed once."
+                    ),
+                )
+            }
         }
     }
 
@@ -311,6 +376,7 @@ impl Ask {
             (Ask::Craft(_), Some(Ask::Craft(_))) => m.project == id,
             // A team's skills are the same in every project.
             (Ask::Skills(a), Some(Ask::Skills(b))) => a.team == b.team,
+            (Ask::Design(_), other) => matches!(other, Some(Ask::Design(_))),
             (Ask::Craft(_), _) => former(&CRAFT_TITLES),
             (Ask::Skills(_), _) => former(&SKILLS_TITLES),
         }
@@ -326,7 +392,7 @@ pub fn send(ws: &mut Workspace, id: &str, ask: Ask) -> Vec<String> {
     ws.inbox.retain(|m| !former(m));
     let (title, text) = ask.words();
     let kind = match ask {
-        Ask::Craft(_) => "info",
+        Ask::Craft(_) | Ask::Design(_) => "info",
         Ask::Skills(_) => crate::skills::monthly::KIND,
     };
     ws.push_inbox(InboxMsg {
@@ -393,6 +459,7 @@ mod tests {
         let words = |a: Ask| match a {
             Ask::Craft(c) => c.tasks.into_iter().map(|t| t.title).collect(),
             Ask::Skills(k) => k.skills,
+            Ask::Design(_) => panic!("never asked by a session's start"),
         };
         asks.into_iter().map(words).collect()
     }
@@ -464,6 +531,60 @@ mod tests {
         // Allowed after « Garder ainsi »: the choice changed.
         assert!(asked(&tmp, &pr, Some(&dev), &["tdd", "pdf", "lint"]).is_empty());
         assert_eq!(asked(&tmp, &pr, Some(&dev), &["pdf", "lint"]), [["tdd"]]);
+    }
+
+    #[test]
+    fn the_design_apps_are_proposed_for_the_first_task_given_to_the_team() {
+        let mut ws = Workspace { teams: crate::teams::defaults(), ..Default::default() };
+        let mut pr = project(&["Accueil : dessiner", "Menu : dessiner", "Code : écrire"]);
+        for (k, s) in pr.steps.iter_mut().enumerate() {
+            s.created = 100 - k as u64;
+        }
+        let mut page = crate::model::Page::new("Site", None);
+        page.id = "p".into();
+        page.project = Some(pr);
+        ws.pages.push(page);
+        // No task of the team: nothing.
+        assert_eq!(design_ask(&ws, "moi"), None);
+        let asked = |ws: &Workspace| match design_ask(ws, "moi") {
+            Some((id, Ask::Design(d))) => Some((id, d.task.unwrap().title)),
+            _ => None,
+        };
+        let step = |ws: &mut Workspace, k: usize, change: fn(&mut Step)| {
+            change(&mut ws.pages[0].project.as_mut().unwrap().steps[k]);
+        };
+        for k in [0, 1] {
+            step(&mut ws, k, |s| s.team_id = Some(crate::teams::DESIGN.into()));
+        }
+        assert_eq!(asked(&ws), Some(("p".into(), "Menu : dessiner".into())));
+        // Someone else's, or finished: not this one.
+        step(&mut ws, 1, |s| s.assignee = "alice".into());
+        assert_eq!(asked(&ws), Some(("p".into(), "Accueil : dessiner".into())));
+        step(&mut ws, 0, |s| s.status = StepStatus::Done);
+        assert_eq!(asked(&ws), None);
+        step(&mut ws, 1, |s| s.assignee = "moi".into());
+        ws.pages[0].project.as_mut().unwrap().read_only = true;
+        assert_eq!(asked(&ws), None);
+        ws.pages[0].project.as_mut().unwrap().read_only = false;
+        let (id, ask) = design_ask(&ws, "moi").unwrap();
+        assert!(send(&mut ws, &id, ask).is_empty());
+        let m = ws.inbox.last().unwrap();
+        // It asks nothing a task would wait for.
+        assert!(m.text.contains("« Menu : dessiner »") && !m.waits_for_person());
+    }
+
+    #[test]
+    fn the_design_apps_are_proposed_only_once() {
+        let tmp = Tmp::new();
+        let file = tmp.file();
+        assert!(!load(&file).design_told);
+        change(&file, |k| k.design_told = true).1.unwrap();
+        // What a session's start keeps doesn't lose it.
+        assert_eq!(asked(&tmp, &project(&["Faire un PDF"]), None, &[]).len(), 1);
+        assert!(load(&file).design_told);
+        let msg = r#"{"design": {"task": 3, "declined": true, "later": 1}}"#;
+        let read: Ask = serde_json::from_str(msg).unwrap();
+        assert_eq!(read, Ask::Design(Design { task: None, declined: true }));
     }
 
     #[test]

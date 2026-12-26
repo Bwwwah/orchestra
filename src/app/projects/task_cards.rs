@@ -154,6 +154,14 @@ pub(super) fn state(b: &Board, s: &Step) -> (egui::Color32, String) {
         let said = crate::tr!("attend la fusion", "waits for the merge");
         return (palette::TEXT_SECOND, said.into());
     }
+    if s.awaiting_choice() {
+        let said = if b.pr.may_choose(s, b.me) {
+            crate::tr!("attend ton choix", "waits for your choice")
+        } else {
+            crate::tr!("attend le choix d'une maquette", "waits for a mockup to be chosen")
+        };
+        return (palette::BLOCKED, said.into());
+    }
     if !s.blocked.is_empty() {
         return (palette::BLOCKED, crate::tr!("bloquée", "blocked").into());
     }

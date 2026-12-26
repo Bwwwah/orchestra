@@ -1267,6 +1267,14 @@ pub struct Team {
     /// Its place among the teams (smaller first; same place: by id).
     #[serde(default)]
     pub rank: u32,
+    /// The Design team: how many mockups it prepares for a task (`Team::mockups`). None: never
+    /// chosen, not written, so that the default teams stay the same text on every computer.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub mockups: Option<u8>,
 }
 
 /// A person or an AI in a team.

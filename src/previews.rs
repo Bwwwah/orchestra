@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 /// The most previews kept for one session: the latest ones.
 pub const KEEP: usize = 24;
 /// A bigger picture isn't kept: file size, then width or height in pixels.
-const MAX_BYTES: usize = 10 * 1024 * 1024;
-const MAX_SIDE: u32 = 8000;
+pub const MAX_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_SIDE: u32 = 8000;
 
 /// One picture a Crafting App sent back.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,7 +45,8 @@ pub fn pngs_in(content: &Value) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn fits(png: &[u8]) -> bool {
+/// Whether `png` is a PNG picture of a size kept.
+pub fn fits(png: &[u8]) -> bool {
     png.len() <= MAX_BYTES
         && crate::clip::is_real_png(png)
         && [16, 20].iter().all(|&at| {

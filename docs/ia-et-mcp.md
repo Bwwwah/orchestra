@@ -31,6 +31,7 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 | `post_message` | écrire dans la discussion d'équipe de l'espace (`src/discussion.rs`) : canal Général ou celui d'une équipe, avec une étape attachée si besoin. Signé du nom de l'IA ; les secrets reconnus sont masqués avant l'enregistrement |
 | `take_screenshot` | capture de l'écran entier ou de la fenêtre d'une app (`app` = « Orchestra », « Safari »…), pour vérifier une interface. Sur macOS, l'app qui lance l'IA (Terminal, Orchestra…) doit avoir la permission « Enregistrement de l'écran », et System Events la permission « Accessibilité » pour ne capturer qu'une fenêtre |
 | `copy_document` | sessions autonomes seulement (`ORCHESTRA_HOLDER`) : copie un document existant à côté de l'original (« nom (copie IA).ext », sans jamais écraser un fichier ; ni fichier caché, ni rien hors du dossier de la session). La consigne d'une session qui reçoit des apps Craft demande à l'IA de travailler sur cette copie (`src/doc_copy.rs`) ; c'est une consigne, rien n'empêche techniquement d'écrire sur l'original |
+| `propose_mockups` | sessions autonomes seulement, sur une étape de l'équipe Design qu'elles ont passée « doing » : livre les maquettes demandées, chacune une image PNG et sa fiche (voir « Les maquettes de l'équipe Design ») |
 | `resolve_comment` | sessions autonomes seulement : marque « Traité » un commentaire que la personne a laissé sur une ligne du diff et envoyé à l'IA, avec une réponse courte affichée dessous (`src/changes/comments.rs`) ; les secrets reconnus sont masqués |
 
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
@@ -78,6 +79,29 @@ refaites dans l'ordre. Après trois renvois de suite par des IA sur le même gro
 pose la question à la personne ; sa réponse, ou un renvoi fait par elle, remet le compte à
 zéro.
 
+### Les maquettes de l'équipe Design
+
+Une session qui prend une étape de l'équipe Design reçoit une consigne de plus (`mockups::note`) :
+livrer le nombre de maquettes choisi pour l'équipe, sans écrire le code de l'app. Elle dessine
+dans `.orchestra-maquettes`, un dossier de sa copie que Git ignore, puis appelle
+`propose_mockups` (`src/mockups.rs`) avec, pour chaque maquette :
+
+- une image PNG de la copie, un nom, une phrase sur son intérêt et une sur sa limite ;
+- une fiche : couleurs, tailles et graisses de texte, espacements, largeurs dessinées, textes
+  exacts, états vide, erreur et chargement ;
+- laquelle elle conseille (une seule).
+
+Orchestra refuse le tout, avec la raison, s'il manque une maquette ou une valeur, ou si un
+fichier est hors de la copie, passe par un lien symbolique, n'est pas un PNG entier, ou dépasse
+10 Mo ou 8 000 pixels de côté. Sinon, images et fiches sont copiées dans `mockups/` du dossier de
+l'espace, sur cet ordinateur : jamais dans le dépôt ni dans `workspace.json`. Un nouvel appel
+de la même session remplace le précédent ; les maquettes des autres sessions restent. Rien ne
+les efface encore.
+
+**Limite.** En mode prudent, une session ne peut ni ouvrir une page HTML ni copier une capture
+dans sa copie : sans FigCraft ni VectorCraft, elle n'a pas de moyen de produire l'image. La
+consigne lui dit alors de poser la question, sans finir l'étape.
+
 ## Les apps Craft
 
 Les apps Craft (WordCraft, DeckCraft, GridCraft, PdfCraft…, 14 au total, liste dans
@@ -94,6 +118,12 @@ une IA s'en sert pour écrire des documents, des présentations, des tableurs ou
   sur `github.com/storytold/<app>` est téléchargée. Elle n'est gardée (dans `craft/bin`) que
   si son empreinte SHA-256 est celle du fichier `SHA256SUMS` de la version.
 - **Activation** : un interrupteur par app, éteint par défaut, commun à toutes les IA.
+- **Depuis l'écran de l'équipe Design** (`src/app/design_team.rs`) : FigCraft et VectorCraft
+  sont conseillées, PhotoCraft et DesignCraft au choix. Un clic installe les apps cochées
+  l'une après l'autre, les active, et active le module « Apps Craft » dans les seuls projets
+  cochés. Une app qui échoue ne bloque pas les suivantes et reste désactivée. Hors de cet
+  écran, elles sont proposées une seule fois par ordinateur, dans la boîte de réception, à la
+  première tâche confiée à l'équipe.
 
 ### Qui reçoit les serveurs
 

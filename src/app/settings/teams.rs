@@ -29,6 +29,10 @@ pub(in crate::app) enum TeamAct {
     },
     /// The skill is added to the team's, or taken out of them.
     Skill(String),
+    /// The Design team prepares this many mockups for a task.
+    Mockups(u8),
+    /// The Design team's own screen: nothing of the team changes.
+    Prepare,
 }
 
 /// The change asked made to `team`; true when it changed.
@@ -41,6 +45,8 @@ pub(in crate::app) fn apply(team: &mut Team, act: &TeamAct) -> bool {
         TeamAct::Account { ai, account } => team.set_account(ai, account),
         TeamAct::Model { ai, model } => team.set_model(ai, model),
         TeamAct::Skill(name) => team.toggle_skill(name),
+        TeamAct::Mockups(n) => team.set_mockups(*n),
+        TeamAct::Prepare => false,
     }
 }
 
@@ -105,7 +111,7 @@ fn ai_of(key: &str) -> Option<Ai> {
     Ai::ALL.into_iter().find(|a| a.key() == key)
 }
 
-pub(super) fn caption(ui: &mut egui::Ui, text: &str) {
+pub(in crate::app) fn caption(ui: &mut egui::Ui, text: &str) {
     ui.add(
         egui::Label::new(
             RichText::new(text)
@@ -201,11 +207,37 @@ pub(in crate::app) fn team_card(ui: &mut egui::Ui, team: &Team, offer: &Offer) -
             for (i, m) in team.members.iter().enumerate() {
                 ui.push_id(("member", i), |ui| member_row(ui, i, m, offer, &mut act));
             }
-            add_member(ui, team, offer, &mut act);
+            add_member(ui, team, offer, true, &mut act);
             subtitle(ui, crate::tr!("Skills", "Skills"));
             team_skills(ui, team, offer, &mut act);
+            if team.id == crate::teams::DESIGN {
+                let open = crate::tr!(
+                    "Préparer ses outils et ses maquettes",
+                    "Prepare its tools and mockups"
+                );
+                if kit::accent_button(ui, open).clicked() {
+                    act = Some(TeamAct::Prepare);
+                }
+            }
         });
     });
+    act
+}
+
+/// The AIs of the team, each with its account, then « Ajouter une IA »: the people are left
+/// out.
+pub(in crate::app) fn ai_members(
+    ui: &mut egui::Ui,
+    team: &Team,
+    offer: &Offer,
+) -> Option<TeamAct> {
+    let mut act = None;
+    for (i, m) in team.members.iter().enumerate() {
+        if !m.ai.is_empty() {
+            ui.push_id(("member", i), |ui| member_row(ui, i, m, offer, &mut act));
+        }
+    }
+    add_member(ui, team, offer, false, &mut act);
     act
 }
 
@@ -333,12 +365,18 @@ fn model_choice(
     );
 }
 
-/// « Ajouter un membre »: the people, then the AIs, not in the team yet.
-fn add_member(ui: &mut egui::Ui, team: &Team, offer: &Offer, act: &mut Option<TeamAct>) {
+/// « Ajouter un membre »: the people (`with_people`), then the AIs, not in the team yet.
+fn add_member(
+    ui: &mut egui::Ui,
+    team: &Team,
+    offer: &Offer,
+    with_people: bool,
+    act: &mut Option<TeamAct>,
+) {
     let people: Vec<&(String, String)> = offer
         .people
         .iter()
-        .filter(|(id, _)| !team.has_person(id))
+        .filter(|(id, _)| with_people && !team.has_person(id))
         .collect();
     let ais: Vec<Ai> = offer
         .ais
@@ -346,14 +384,21 @@ fn add_member(ui: &mut egui::Ui, team: &Team, offer: &Offer, act: &mut Option<Te
         .copied()
         .filter(|a| !team.has_ai(a.key()))
         .collect();
+    // Without an AI installed, the caption at the end says it better.
+    let none_here = !with_people && !offer.looking && offer.ais.is_empty();
     ui.horizontal(|ui| {
-        if people.is_empty() && ais.is_empty() {
+        if people.is_empty() && ais.is_empty() && !none_here {
             caption(
                 ui,
                 if offer.looking {
                     crate::tr!(
                         "Recherche des IA installées…",
                         "Checking for installed AIs…"
+                    )
+                } else if !with_people {
+                    crate::tr!(
+                        "Toutes tes IA sont déjà dans l'équipe.",
+                        "All your AIs are in the team already."
                     )
                 } else {
                     crate::tr!(
@@ -364,23 +409,29 @@ fn add_member(ui: &mut egui::Ui, team: &Team, offer: &Offer, act: &mut Option<Te
             );
             return;
         }
-        let add = crate::tr!("Ajouter un membre…", "Add a member…");
-        let r = egui::ComboBox::from_id_salt("add-member")
-            .selected_text(add)
-            .show_ui(ui, |ui| {
-                for (id, name) in &people {
-                    if ui.selectable_label(false, name.as_str()).clicked() {
-                        *act = Some(TeamAct::AddPerson(id.clone()));
+        if !people.is_empty() || !ais.is_empty() {
+            let add = if with_people {
+                crate::tr!("Ajouter un membre…", "Add a member…")
+            } else {
+                crate::tr!("Ajouter une IA…", "Add an AI…")
+            };
+            let r = egui::ComboBox::from_id_salt("add-member")
+                .selected_text(add)
+                .show_ui(ui, |ui| {
+                    for (id, name) in &people {
+                        if ui.selectable_label(false, name.as_str()).clicked() {
+                            *act = Some(TeamAct::AddPerson(id.clone()));
+                        }
                     }
-                }
-                for a in &ais {
-                    let label = crate::trf!("{} (IA)", "{} (AI)", a.label());
-                    if ui.selectable_label(false, label).clicked() {
-                        *act = Some(TeamAct::AddAi(a.key().into()));
+                    for a in &ais {
+                        let label = crate::trf!("{} (IA)", "{} (AI)", a.label());
+                        if ui.selectable_label(false, label).clicked() {
+                            *act = Some(TeamAct::AddAi(a.key().into()));
+                        }
                     }
-                }
-            });
-        named(&r.response, add);
+                });
+            named(&r.response, add);
+        }
         if offer.ais.is_empty() && !offer.looking {
             caption(
                 ui,
@@ -469,15 +520,22 @@ impl NotesApp {
             }
             ui.add_space(12.0);
         }
-        if let Some((i, a)) = changed
-            && apply(&mut self.ws.teams[i], &a)
-        {
+        match changed {
+            Some((_, TeamAct::Prepare)) => self.show_design_team(),
+            Some((i, a)) => self.change_team(i, &a),
+            None => {}
+        }
+    }
+
+    /// The change asked made to the team at `i` of the space, kept at once.
+    pub(in crate::app) fn change_team(&mut self, i: usize, act: &TeamAct) {
+        if self.ws.teams.get_mut(i).is_some_and(|t| apply(t, act)) {
             self.dirty_since.get_or_insert_with(Instant::now);
         }
     }
 
     /// What the team cards offer, from the space, the AIs found and this computer's skills.
-    fn team_offer(&mut self, ctx: &egui::Context) -> Offer {
+    pub(in crate::app) fn team_offer(&mut self, ctx: &egui::Context) -> Offer {
         use crate::auto::Agent;
         let me = crate::app::members_ui::my_id(ctx);
         let people = space_people(&self.ws, &me, &self.my_name());
@@ -658,6 +716,18 @@ mod tests {
         let act = h.state().act.clone().unwrap();
         assert!(apply(&mut t, &act) && !apply(&mut t, &act));
         assert_eq!(t.members.last().unwrap().model, "github-copilot/gpt-6");
+    }
+
+    #[test]
+    fn only_the_design_team_has_a_screen_to_prepare_it() {
+        const OPEN: &str = "Préparer ses outils et ses maquettes";
+        assert!(harness(dev(), offer()).query_by_label(OPEN).is_none());
+        let mut design = crate::teams::defaults().remove(0);
+        let mut h = harness(design.clone(), offer());
+        click(&mut h, OPEN);
+        assert_eq!(h.state().act, Some(TeamAct::Prepare));
+        assert!(!apply(&mut design, &TeamAct::Prepare));
+        assert!(apply(&mut design, &TeamAct::Mockups(1)) && design.mockups() == 1);
     }
 
     #[test]

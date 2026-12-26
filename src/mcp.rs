@@ -136,6 +136,9 @@ fn handle(msg: &Value) -> Option<Value> {
             if in_autonomous_session() {
                 list.push(copy_document_tool());
                 list.push(resolve_comment_tool());
+                if mockups_wanted(&store::load()) {
+                    list.push(propose_mockups_tool());
+                }
                 let ready = crate::skills::autonomous::ready(&crate::skills::github::store_dir());
                 if !ready.is_empty() {
                     list.push(use_skill_tool(&ready));
@@ -422,6 +425,7 @@ pub fn tool_names() -> Vec<String> {
         .iter()
         .chain(std::iter::once(&copy_document_tool()))
         .chain(std::iter::once(&resolve_comment_tool()))
+        .chain(std::iter::once(&propose_mockups_tool()))
         .chain(std::iter::once(&use_skill_tool(&[])))
         .filter_map(|t| t["name"].as_str().map(str::to_string))
         .collect()
@@ -499,6 +503,83 @@ fn resolve_comment(args: &Value, ws: &mut Workspace) -> Result<String, ToolError
     }
     save(ws)?;
     Ok("comment marked as treated".into())
+}
+
+/// The mockups of the Design team (mockups.rs).
+fn propose_mockups_tool() -> Value {
+    let text = |d: &str| json!({"type":"string","description":d});
+    let list = |d: &str| json!({"type":"array","items":{"type":"string"},"description":d});
+    let states = json!({"type":"object","required":["empty","error","loading"],"properties":{
+        "empty":text("Nothing to show"),"error":text("It failed"),"loading":text("Still loading")}});
+    let widths = json!({"type":"object","required":["wide","narrow"],"properties":{
+        "wide":{"type":"integer"},"narrow":{"type":"integer"}},"description":"The widths drawn, in pixels"});
+    let sheet = json!({"type":"object","required":["colors","fonts","spacing","widths","texts","states"],"properties":{
+        "colors":list("Each with its use, and its name in the project if it has one: « background #0F1115 (palette::BG) »"),
+        "fonts":list("Sizes and weights of the texts: « title 20 px, 600 »"),
+        "spacing":list("« 16 px between the cards »"),
+        "widths":widths,
+        "texts":list("The exact texts of the screen"),
+        "states":states}});
+    let mockup = json!({"type":"object","required":["image","name","strength","limit","sheet"],"properties":{
+        "image":text("Its PNG picture, relative to the session's folder or in full; inside that folder only, no link"),
+        "name":text("Short"),
+        "strength":text("One sentence: what it is good for"),
+        "limit":text("One sentence: what it is less good for"),
+        "advised":{"type":"boolean","description":"true on the one you advise, exactly one"},
+        "sheet":sheet}});
+    tool(
+        "propose_mockups",
+        "Hand over the mockups of the Design team's step you are doing, all in one call: as many as the person asked for, each with its PNG picture and its sheet. Orchestra checks and copies them; when something is refused, nothing is kept: fix it and call again. Calling again replaces what this session proposed. Only for a session Orchestra started, on a step of the Design team it has set « doing ».",
+        json!({"project":text("Project id or title"),"step":text("step_id or title"),
+            "mockups":{"type":"array","items":mockup}}),
+        &["project", "step", "mockups"],
+    )
+}
+
+/// An open step of the space is the Design team's: its tool is listed, whatever step the
+/// session is on, since its session is written in the workspace after it starts.
+fn mockups_wanted(ws: &Workspace) -> bool {
+    let mut steps = ws.pages.iter().filter_map(|p| p.project.as_ref()).flat_map(|pr| &pr.steps);
+    steps.any(|x| x.status != project::StepStatus::Done && x.team_id.as_deref() == Some(crate::teams::DESIGN))
+}
+
+/// The session of `agent` running on project `id` (one at a time per project and AI).
+fn running<'w>(ws: &'w Workspace, id: &str, agent: crate::auto::Agent) -> Option<&'w crate::model::RunRecord> {
+    let mut runs = ws.runs.iter().rev();
+    runs.find(|r| r.project == id && r.tool == agent.label() && r.ended == 0)
+}
+
+fn propose_mockups(args: &Value, ws: &Workspace) -> Result<String, ToolError> {
+    let refused = |why: &str| Err(ToolError::Failed(why.into()));
+    let id = project_id(ws, need(args, "project")?)?;
+    let Some(pr) = ws.page(&id).and_then(|p| p.project.as_ref()) else {
+        return refused("not a project");
+    };
+    let sid = find_step(pr, need(args, "step")?)?;
+    // Who proposes, and from which folder, is what Orchestra wrote of the session it started,
+    // never what the caller says.
+    let Some(run) = session_agent().and_then(|a| running(ws, &id, a)) else {
+        return refused("only a session Orchestra started on this project proposes mockups");
+    };
+    if !run.step.is_empty() && run.step != sid {
+        return refused("this session was sent on another step: it proposes mockups for its own only");
+    }
+    let team = ws.teams.iter().find(|t| t.id == crate::teams::DESIGN);
+    let step = pr.steps.iter().find(|x| x.id == sid);
+    let (Some(team), Some(step)) = (team, step.filter(|x| x.team_id.as_deref() == Some(crate::teams::DESIGN))) else {
+        return refused("only a step of the Design team gets mockups");
+    };
+    if step.status != project::StepStatus::Doing || step.held_by != store::holder_id() {
+        return refused("this session isn't doing this step: set it « doing » with update_step first");
+    }
+    let given = args.get("mockups").cloned().unwrap_or_default();
+    let given: Vec<crate::mockups::Mockup> =
+        serde_json::from_value(given).map_err(|e| format!("`mockups`: {e}"))?;
+    let checked = crate::mockups::check(std::path::Path::new(&run.worktree), team.mockups(), &given)?;
+    let n = checked.len();
+    crate::mockups::keep(&crate::mockups::dir(&id, &sid), &run.id, checked)
+        .map_err(|e| format!("could not keep the mockups: {e}"))?;
+    Ok(format!("{n} mockup(s) kept for the step {sid}"))
 }
 
 /// The `copy_document` tool's result. The server runs in the session's folder.
@@ -725,6 +806,7 @@ fn reads_only(name: &str) -> bool {
             | "list_members"
             | "post_message"
             | "resolve_comment"
+            | "propose_mockups"
     )
 }
 
@@ -756,6 +838,7 @@ fn run_tool(name: &str, args: &Value, ws: &mut Workspace) -> Result<String, Tool
         "ask_human" => ask_human(args, ws),
         "resolve_comment" => resolve_comment(args, ws),
         "post_message" => post_message(args, ws),
+        "propose_mockups" => propose_mockups(args, ws),
         _ => Err(ToolError::Unknown),
     }
 }
@@ -1386,6 +1469,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         runs.find(|r| r.project == id && r.tool == a.label())
             .map(|r| r.account.clone())
     });
+    let copy = session.and_then(|a| running(ws, &id, a)).map(|r| std::path::PathBuf::from(&r.worktree));
     // Why this session leaves a team's step to another one.
     let not_its_own = |x: &project::Step| {
         let agent = session?;
@@ -1410,8 +1494,10 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let who = assignee(args, pr)?;
     let mut handoff = None;
     let mut sent_back = None;
-    // What the AI that takes a team's step is told of the team's skills.
+    // What the AI that takes a team's step is told of the team's skills, and of the mockups to
+    // deliver when it is Design's.
     let mut skills = String::new();
+    let mut designs = false;
     // Before the status: a step taken in the same call is taken for its new team.
     if let Some(team) = to_team {
         if s(args, "send_back").is_some() {
@@ -1504,9 +1590,15 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                 }
                 if let Some(t) = crate::team_ai::team_of(x, &teams) {
                     skills = crate::team_ai::skills_note(t, agent, &crate::team_ai::ready_skills());
+                    skills += &crate::mockups::note(t, agent);
+                    designs = t.id == crate::teams::DESIGN;
                 }
             }
             pr.claim_step_as(&sid, &me, person.as_deref())?;
+            if let Some(copy) = copy.filter(|_| designs) {
+                // Without it, the AI makes the folder itself.
+                let _ = crate::mockups::work_folder(&copy);
+            }
         } else if st == project::StepStatus::Done {
             // The merge on main is the manager's, never an AI's.
             if let Some(x) = pr.steps.iter().find(|x| x.id == sid && x.awaiting_merge()) {
@@ -3031,6 +3123,88 @@ mod tests {
         let said = call("update_step", json!({"project": pid, "step": sid, "status": "done"})).unwrap();
         assert!(said.contains("merge"), "{said}");
         assert!(steps(&pid)[0].awaiting_merge() && steps(&pid)[0].sent_back.is_none());
+        holder(None);
+    }
+
+    /// Mockups come from the session Orchestra started for the Design team, on the step it is
+    /// doing, from its own copy; they are kept in the data folder.
+    #[test]
+    fn only_the_design_session_proposes_mockups_for_its_own_step() {
+        use crate::mockups::tests::{Copy, mockup, png};
+        let _g = fresh_workspace();
+        let c = Copy::new();
+        let pid = project_with_steps(&[]);
+        let change = |f: &dyn Fn(&mut Workspace)| {
+            let mut ws = store::load();
+            f(&mut ws);
+            save(&ws).unwrap();
+        };
+        change(&|ws| ws.teams = crate::teams::defaults());
+        assert!(!mockups_wanted(&store::load()));
+        call("add_steps", json!({"project": pid, "steps": ["Écran : dessiner", "Écran : redessiner"], "team": "design"})).unwrap();
+        call("add_steps", json!({"project": pid, "steps": ["Écran : coder"], "team": "dev"})).unwrap();
+        assert!(mockups_wanted(&store::load()));
+        let ids: Vec<String> = steps(&pid).into_iter().map(|s| s.id).collect();
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        let list = |n: u8| -> Vec<crate::mockups::Mockup> {
+            (1..=n).map(|i| mockup(&c.file(&format!("{i}.png"), &png(4, 4, i)), i == 1)).collect()
+        };
+        let give = |sid: &str, n: u8| {
+            call("propose_mockups", json!({"project": pid, "step": sid, "mockups": list(n)}))
+        };
+        let take = |sid: &str| call("update_step", json!({"project": pid, "step": sid, "status": "doing"}));
+        let refused = |sid: &str, why: &str| {
+            let err = give(sid, 3).unwrap_err();
+            assert!(err.contains(why), "{why}: {err}");
+        };
+        // A session Orchestra didn't start, one of an AI it started none for, one that ended.
+        holder(Some(""));
+        refused(&ids[0], "Orchestra started");
+        holder(Some("claude-code"));
+        refused(&ids[0], "Orchestra started");
+        let run = |step: &str, ended: u64| crate::model::RunRecord {
+            id: "r1".into(),
+            project: pid.clone(),
+            tool: crate::auto::Agent::ClaudeCode.label().into(),
+            worktree: c.root().display().to_string(),
+            step: step.into(),
+            ended,
+            ..Default::default()
+        };
+        change(&|ws| ws.runs = vec![run("", 5)]);
+        refused(&ids[0], "Orchestra started");
+        change(&|ws| ws.runs = vec![run("", 0)]);
+        // Not taken yet; then another team's.
+        refused(&ids[0], "« doing »");
+        take(&ids[2]).unwrap();
+        refused(&ids[2], "Design team");
+        // Taken: it is told what to deliver.
+        std::fs::remove_dir_all(c.root().join(crate::mockups::WORK_DIR)).unwrap();
+        let said = take(&ids[0]).unwrap();
+        assert!(said.contains("propose_mockups") && said.contains("3 maquettes"), "{said}");
+        assert!(c.root().join(crate::mockups::WORK_DIR).join(".gitignore").exists());
+        // Held by another computer's AI.
+        let held = |by: String| {
+            change(&|ws| {
+                let pr = ws.page_mut(&pid).unwrap().project.as_mut().unwrap();
+                pr.steps[0].held_by = by.clone();
+            })
+        };
+        held("ailleurs#claude-code".into());
+        refused(&ids[0], "« doing »");
+        held(store::holder_id());
+        // Sent on another step.
+        change(&|ws| ws.runs = vec![run(&ids[1], 0)]);
+        refused(&ids[0], "another step");
+        change(&|ws| ws.runs = vec![run(&ids[0], 0)]);
+        // Fewer than asked for, or not mockups at all.
+        assert!(give(&ids[0], 2).unwrap_err().contains("asked for 3"));
+        let err = call("propose_mockups", json!({"project": pid, "step": ids[0], "mockups": [{"image": "a.png"}]})).unwrap_err();
+        assert!(err.contains("missing field"), "{err}");
+        let dir = crate::mockups::dir(&pid, &ids[0]);
+        assert!(!dir.exists(), "nothing kept when refused");
+        assert!(give(&ids[0], 3).unwrap().starts_with("3 mockup(s) kept"));
+        assert!(dir.starts_with(store::data_dir()) && dir.join("0001/3.png").exists());
         holder(None);
     }
 

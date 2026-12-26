@@ -329,3 +329,22 @@ fn the_prompt_only_has_the_rules_of_this_session() {
     let full = start(l, &pr, "dev").prompt(&ws, "MISSION");
     assert!(full.contains(&auto::ships_rule()) && full.contains("MODE SANS FIN"));
 }
+
+/// Sent on a step of the Design team, the AI is told to deliver mockups; not for another team,
+/// nor on the whole project, where it is told once it takes the step (`update_step`).
+#[test]
+fn a_design_step_asks_for_mockups() {
+    let mut design = crate::teams::defaults().remove(0);
+    assert!(design.set_mockups(2));
+    let pr = project(&["A"]);
+    let said = |team: &crate::model::Team, step: Option<&'static str>| {
+        let l = Launch { step, ..launch(Agent::ClaudeCode) };
+        let mut s = start(l, &pr, "b");
+        s.team = Some(team.clone());
+        s.prompt(&Default::default(), "M")
+    };
+    let given = said(&design, Some("s1"));
+    assert!(given.contains("2 maquettes") && given.contains("propose_mockups"), "{given}");
+    assert!(!said(&design, None).contains("propose_mockups"));
+    assert!(!said(&dev(Agent::ClaudeCode, ""), Some("s1")).contains("propose_mockups"));
+}

@@ -157,13 +157,14 @@ fn launch_row(m: &mut Menu, c: &Ctx, s: &Step, folder: &str, actions: &mut Vec<A
     }
 }
 
-/// Whether a session on `s` alone makes sense: open, not only waiting for its merge, without a
-/// session already, and its AI isn't someone else's to choose.
+/// Whether a session on `s` alone makes sense: open, not only waiting for its merge or for the
+/// choice of a mockup, without a session already, and its AI isn't someone else's to choose.
 pub(super) fn session_offered(c: &Ctx, s: &Step) -> bool {
     !c.ro
         && c.autonomous
         && s.status != StepStatus::Done
         && !s.awaiting_merge()
+        && !s.awaiting_choice()
         && !s.ai_reserved_from(c.me)
         && !(c.running && s.status == StepStatus::Doing)
         && !c.sessions.iter().any(|x| x.step == s.id)

@@ -22,10 +22,17 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const TEAMS: &str = "teams";
 
+/// The id of the Design team, which has a screen of its own (`app/design_team.rs`).
+pub const DESIGN: &str = "design";
+
+/// How many mockups the Design team can prepare for a task at most, and prepares until the
+/// person chooses.
+pub const MOCKUPS: u8 = 3;
+
 /// The four teams of a new space, in their order (same ids as our colours).
 pub fn defaults() -> Vec<Team> {
     [
-        ("design", crate::tr!("Design", "Design"), "#F472B6"),
+        (DESIGN, crate::tr!("Design", "Design"), "#F472B6"),
         ("dev", crate::tr!("Développement", "Development"), "#60A5FA"),
         ("tests", crate::tr!("Tests", "Tests"), "#4ADE80"),
         ("security", crate::tr!("Sécurité", "Security"), "#F5A524"),
@@ -201,6 +208,25 @@ impl Team {
         !key.is_empty() && self.members.iter().any(|m| m.ai == key)
     }
 
+    /// An AI works in the team, whichever it is.
+    pub fn any_ai(&self) -> bool {
+        self.members.iter().any(|m| !m.ai.is_empty())
+    }
+
+    /// How many mockups the team prepares for a task, from 1 to `MOCKUPS`.
+    pub fn mockups(&self) -> u8 {
+        self.mockups.unwrap_or(MOCKUPS).clamp(1, MOCKUPS)
+    }
+
+    /// The team prepares `n` mockups for a task.
+    pub fn set_mockups(&mut self, n: u8) -> bool {
+        if !(1..=MOCKUPS).contains(&n) || self.mockups() == n {
+            return false;
+        }
+        self.mockups = Some(n);
+        true
+    }
+
     /// Adds the person of key `id`, once.
     pub fn add_person(&mut self, id: &str) -> bool {
         if id.is_empty() || self.has_person(id) {
@@ -314,6 +340,8 @@ pub enum Handoff {
     /// Not merged: the Security team sent it back (`send_back`) and the team it went back to
     /// hasn't finished it since. Nothing changed.
     SentBack,
+    /// Its mockups wait for the person's choice (`Step::awaiting_choice`). Nothing changed.
+    Choice,
 }
 
 /// The team that has the veto before the merge (`send_back`), by its id.
@@ -552,6 +580,9 @@ pub fn finish(pr: &mut Project, id: &str) -> Option<Handoff> {
     let s = pr.steps.iter().find(|s| s.id == id)?;
     if s.awaiting_merge() && s.sent_back.is_some() {
         return Some(Handoff::SentBack);
+    }
+    if s.awaiting_choice() {
+        return Some(Handoff::Choice);
     }
     pr.finish_step(id);
     let s = pr.steps.iter().find(|s| s.id == id)?;
@@ -794,6 +825,38 @@ pub fn rgb(hex: &str) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mockups_are_three_until_chosen_and_an_older_team_reads_whole() {
+        // As written before the field: read whole, and written back the same.
+        let old = r##"{"id":"design","name":"Design","color":"#F472B6","members":[{"ai":"claude"}],"skills":["impeccable"],"rank":0}"##;
+        let mut t: Team = serde_json::from_str(old).unwrap();
+        assert_eq!((t.mockups, t.mockups()), (None, 3));
+        assert!(t.any_ai());
+        assert_eq!(serde_json::to_string(&t).unwrap(), old);
+        assert!(!t.set_mockups(3) && !t.set_mockups(0) && !t.set_mockups(4));
+        assert!(t.set_mockups(2) && !t.set_mockups(2));
+        let text = serde_json::to_string(&t).unwrap();
+        assert_eq!(serde_json::from_str::<Team>(&text).unwrap(), t);
+        // Unreadable, or out of what this version offers: the team is still read.
+        for (value, shown) in [("\"deux\"", 3), ("null", 3), ("-1", 3), ("0", 1), ("9", 3)] {
+            let text = format!(r#"{{"id":"design","name":"Design","mockups":{value}}}"#);
+            let t: Team = serde_json::from_str(&text).unwrap();
+            assert_eq!((t.name.as_str(), t.mockups()), ("Design", shown), "{value}");
+        }
+    }
+
+    #[test]
+    fn the_number_of_mockups_reaches_the_other_members() {
+        let mut a = Workspace::default();
+        ensure_defaults(&mut a);
+        let mut b = a.clone();
+        assert!(a.teams[0].set_mockups(1));
+        reconcile(&mut a);
+        assert!(absorb(&mut b, a.teams_crdt.as_deref().unwrap()));
+        assert_eq!(b.teams[0].mockups(), 1);
+        assert_eq!(b.teams[1].mockups, None);
+    }
 
     #[test]
     fn a_team_is_composed_person_by_person_and_ai_by_ai() {

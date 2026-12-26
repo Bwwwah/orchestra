@@ -522,8 +522,10 @@ fn running_card(ui: &mut egui::Ui, list: &[Running]) -> Option<Asked> {
                         true => (palette::BLOCKED, crate::tr!("en attente", "waiting")),
                         false => (palette::DONE, crate::tr!("en session", "in a session")),
                     };
-                    // The project first: the end is what a narrow card cuts.
-                    let facts = [project, ai, state].map(|t| (t.as_str(), palette::TEXT_SECOND));
+                    // The project first: the end is what a narrow card cuts. When a session
+                    // at a limit goes on is said under it, in full.
+                    let state = if run.is_empty() { "" } else { state.as_str() };
+                    let facts = [project.as_str(), ai, state].map(|t| (t, palette::TEXT_SECOND));
                     words(ui, title, |ui| {
                         kit::status_dot(ui, ink, says);
                         captions(ui, &facts, true);
@@ -541,12 +543,17 @@ fn running_card(ui: &mut egui::Ui, list: &[Running]) -> Option<Asked> {
                     });
                 }
             });
-            // What the whole queue waits for, in full.
-            if let Running::Queued { project_id, said, held, .. } = r {
-                if !said.is_empty() {
-                    let said = RichText::new(said).font(typo::text(typo::CAPTION));
-                    ui.add(egui::Label::new(said.color(palette::BLOCKED)).wrap());
-                }
+            // What the session at a limit or the whole queue waits for, in full.
+            let waits = match r {
+                Running::Session { run, state, .. } if run.is_empty() => state.as_str(),
+                Running::Session { .. } => "",
+                Running::Queued { said, .. } => said,
+            };
+            if !waits.is_empty() {
+                let waits = RichText::new(waits).font(typo::text(typo::CAPTION));
+                ui.add(egui::Label::new(waits.color(palette::BLOCKED)).wrap());
+            }
+            if let Running::Queued { project_id, held, .. } = r {
                 let resume = crate::tr!("Reprendre", "Resume");
                 if *held && kit::accent_button(ui, resume).clicked() {
                     asked = Some(Asked::Resume(project_id.clone()));
@@ -881,6 +888,28 @@ mod tests {
         h.get_by_label("File en pause.");
         assert_eq!(click(&mut h, "Reprendre"), Some(Asked::Resume(site.clone())));
         assert_eq!(click(&mut h, "Retirer"), Some(Asked::Remove(site, menu)));
+    }
+
+    #[test]
+    fn when_a_session_at_a_limit_goes_on_is_never_cut() {
+        for width in [1500.0, 1300.0, 1000.0, 480.0] {
+            let mut w = World::new();
+            let site = w.project("Boutique en ligne de démonstration", &["Suspendue"]);
+            let step = step_id(&w.ws, &site, "Suspendue");
+            let resume_at = w.now().at + 125 * 60_000 + 30_000;
+            let tool = "Claude Code".into();
+            let run = crate::model::RunRecord { project: site, step, tool, resume_at, ..Default::default() };
+            w.ws.runs.push(run);
+            let mut h = harness(w, width, State::default());
+            h.run_steps(3);
+            let shown = h.output().shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("limite, ") => Some(&t.galley),
+                _ => None,
+            });
+            let shown = shown.expect("said on its own line");
+            assert!(shown.text().contains("reprend dans 2 h 0"), "{}", shown.text());
+            assert!(!shown.elided, "cut at {width}");
+        }
     }
 
     #[test]
