@@ -96,6 +96,13 @@ pub fn session_report(
     }
     let m = mode_note(r.mode);
     s.push_str(&crate::trf!("- **Mode** : {m}\n", "- **Mode**: {m}\n"));
+    if !r.skills_unread.is_empty() {
+        let names = r.skills_unread.join(", ");
+        s.push_str(&crate::trf!(
+            "- **Skills actifs non lus** : {names} (pas validés pour une IA seule, voir l'écran Skills)\n",
+            "- **Active skills not read**: {names} (not validated for an AI alone, see the Skills screen)\n"
+        ));
+    }
     s.push_str(crate::tr!(
         "\n## Étapes terminées\n\n",
         "\n## Steps finished\n\n"

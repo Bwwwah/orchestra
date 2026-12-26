@@ -255,6 +255,8 @@ enum Do {
     Run(String, &'static str),
     /// « Ajouter » or « Annuler » on a message about skills.
     Skills(usize, NewsAsked),
+    /// A skill the session didn't read: its project, the skill's name.
+    Skill(String, String),
     AllRead,
     ClearAll,
 }
@@ -643,6 +645,10 @@ impl NotesApp {
                             facts_card(ui, &key_facts(m, project.as_deref(), run.or(failed)));
                             if let Some(r) = run.or(failed) {
                                 run_lists(ui, r, t);
+                                let unread = &r.skills_unread;
+                                if let Some(name) = crate::app::skills_ui::unread_line(ui, unread) {
+                                    todo = Some(Do::Skill(r.project.clone(), name));
+                                }
                             }
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
@@ -791,6 +797,7 @@ impl NotesApp {
                 let id = self.ws.inbox[i].id.clone();
                 self.skills_news_asked(&ctx, &id, asked);
             }
+            Do::Skill(project, name) => self.show_skill(&project, &name),
             Do::AllRead => {
                 for m in self.ws.inbox.iter_mut() {
                     m.read = true;

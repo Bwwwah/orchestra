@@ -722,7 +722,11 @@ impl NotesApp {
         let id = crate::model::new_id();
         let (kept, mission) = start.l.missions(pr);
         let first_prompt = start.prompt(&self.ws, &mission);
-        let rec = start.record(&id, kept);
+        let mut rec = start.record(&id, kept);
+        // Antigravity reads no skill of Orchestra, validated or not.
+        if agent != Agent::Antigravity {
+            rec.skills_unread = crate::app::skills_ui::unread_in(Path::new(&folder));
+        }
         let live = start.live(id, term, first_prompt, &self.ws.settings);
         // A new session replaces any planned restart of this project.
         let replaced = cancel_resumes(&mut self.ws.runs, project);

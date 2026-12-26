@@ -1423,6 +1423,10 @@ pub struct RunRecord {
     /// (see verify.rs), with the end of a failed command's output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<String>,
+    /// The skills active in the project when it started that it doesn't read, not validated for
+    /// autonomous sessions (`skills::autonomous::unread`): their names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills_unread: Vec<String>,
     #[serde(default)]
     pub commits_allowed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

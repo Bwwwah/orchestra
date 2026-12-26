@@ -91,8 +91,9 @@ struct Page {
     suggest: SkillSuggest,
     /// What the search found, shown in place of the skills once something is typed.
     search: search::Shown,
-    /// What was just added, from there or from the suggestions, to be undone.
-    gained: Option<String>,
+    /// What was just added, from there or from the suggestions, to be undone, with the boxes of
+    /// those skills for the autonomous sessions.
+    gained: Option<(String, Vec<alone::Offer>)>,
     /// The skills just switched off here, to be undone, and whether it is said for the first
     /// time.
     switched_off: Option<(String, bool)>,
@@ -116,6 +117,8 @@ enum Asked {
     /// On (true) or off for all projects.
     Everywhere(PathBuf, bool),
     Autonomous(PathBuf, bool),
+    /// On the boxes of the skills just added.
+    Alone(alone::Asked),
     Update(PathBuf),
     Delete(PathBuf),
     /// « Annuler » after a deletion.
@@ -862,16 +865,21 @@ fn screen(
                 });
             }
             ui.add_space(8.0);
-            if let Some((name, asking)) = &page.search.explain {
-                if let Some(answer) = explain::panel(ui, name, asking, &tone(true)) {
+            if let Some((name, asking, alone)) = &page.search.explain {
+                let answer = explain::panel(ui, name, asking, alone.as_ref(), &tone(true));
+                if let Some(answer) = answer {
                     asked = Some(Asked::Search(search::Asked::Answer(answer)));
                 }
                 ui.add_space(8.0);
             }
             part(ui, Part::Folder);
-            if let Some(said) = &page.gained {
+            if let Some((said, offers)) = &page.gained {
                 if kit::done_message(ui, said) {
                     asked = Some(Asked::Suggestion(suggestions::Asked::Undo));
+                }
+                if !offers.is_empty() {
+                    let on_boxes = alone::choices(ui, offers).map(Asked::Alone);
+                    asked = on_boxes.or(asked.take());
                 }
                 ui.add_space(8.0);
             }
@@ -948,7 +956,7 @@ impl NotesApp {
     }
 
     /// Opens the window of the skill in `dir`, its details shown.
-    fn skill_detail(&mut self, dir: PathBuf) {
+    pub(super) fn skill_detail(&mut self, dir: PathBuf) {
         self.skill_add.open.insert(dir.clone());
         self.skill_add.detail = Some(dir);
     }
@@ -1013,7 +1021,7 @@ impl NotesApp {
             })
             .collect();
         let lessons = self.lessons_to_keep(ctx);
-        let gained = s.gained.as_ref().and_then(|g| g.said_for(id));
+        let gained = s.gained.as_ref().and_then(|g| g.said_for(id, &s.added));
         let switched_off = s.cleaned.as_ref().and_then(|c| c.said_for(id));
         let brings = |o: &Origin| {
             let mut all = installed.iter();
@@ -1134,6 +1142,9 @@ impl NotesApp {
                     self.clean_asked(ctx, &id, asked);
                 }
             }
+            Asked::Alone(asked) => self.gained_alone(asked),
+            // Without a project shown too: added for all of them.
+            Asked::Suggestion(suggestions::Asked::Undo) => self.undo_gained(),
             Asked::Suggestion(asked) => {
                 if let Some(id) = project {
                     self.suggestion_asked(ctx, &id, asked);
@@ -1146,7 +1157,7 @@ impl NotesApp {
     }
 
     /// What switching a skill gave, said at the bottom of the window.
-    fn say_skill_switched(&mut self) {
+    pub(super) fn say_skill_switched(&mut self) {
         match self.skill_add.switch_note.take() {
             Some((_, true, said)) => self.ack(said),
             Some((_, false, said)) => self.fail(said),
@@ -1887,7 +1898,7 @@ mod tests {
             search: search::Shown {
                 state: search::State::Found,
                 rows: vec![found_row("autre", search::RowState::Add)],
-                explain: Some(("louche".into(), asking)),
+                explain: Some(("louche".into(), asking, None)),
                 ..Default::default()
             },
             ..page()
@@ -1909,7 +1920,10 @@ mod tests {
     #[test]
     fn a_skill_added_can_be_undone() {
         let with = Page {
-            gained: Some("« pdf » est ajouté et actif dans ce projet.".into()),
+            gained: Some((
+                "« pdf » est ajouté et actif dans ce projet.".into(),
+                Vec::new(),
+            )),
             ..page()
         };
         let mut h = harness(with, 1100.0);

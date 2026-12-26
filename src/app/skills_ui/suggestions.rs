@@ -52,30 +52,24 @@ pub(super) struct Brought {
 
 /// What was last added, until it is undone or done again.
 pub(super) struct Gained {
-    /// The project's page id.
+    /// The project's page id; empty: added for all projects, without one shown.
     project: String,
     said: String,
     /// By folder in Orchestra, with whether its copy was made for this.
     skills: Vec<(PathBuf, bool)>,
+    /// Their boxes for the autonomous sessions.
+    alone: Vec<alone::Offer>,
 }
 
 impl Gained {
-    /// One skill, `name`, added from the search (`search`).
-    pub(super) fn one(project: String, name: String, dir: PathBuf, fresh: bool) -> Gained {
-        Gained {
-            project,
-            said: done_label(&[name]),
-            skills: vec![(dir, fresh)],
-        }
-    }
-
-    pub(super) fn said(&self) -> String {
-        self.said.clone()
-    }
-
-    /// What to say on the screen showing the project `id`.
-    pub(super) fn said_for(&self, id: &str) -> Option<String> {
-        (self.project == id).then(|| self.said())
+    /// What to say on the screen showing the project `id`, and the boxes of these skills as
+    /// `added` has them now.
+    pub(super) fn said_for(
+        &self,
+        id: &str,
+        added: &[github::Added],
+    ) -> Option<(String, Vec<alone::Offer>)> {
+        (self.project == id).then(|| (self.said.clone(), alone::now(&self.alone, added)))
     }
 }
 
@@ -630,14 +624,8 @@ impl NotesApp {
             match b.asker {
                 Asker::Screen => {
                     let said = said_added(&brought);
-                    s.gained = Some(Gained {
-                        project: b.project,
-                        said: said.clone(),
-                        skills: brought.into_iter().map(|k| (k.dir, k.fresh)).collect(),
-                    });
-                    if !matches!(self.view, View::Skills) {
-                        self.ack(said);
-                    }
+                    let skills = brought.into_iter().map(|k| (k.dir, k.fresh)).collect();
+                    self.gained(Some(b.project), said, skills);
                 }
                 Asker::Message(id) => self.added_from_message(&id, &brought),
                 Asker::Alone(a) => self.switched_on_alone(&b.project, a, brought),
@@ -652,34 +640,95 @@ impl NotesApp {
         }
     }
 
+    /// Keeps on the screen what was just added for `project` (None: for all of them), as
+    /// `said`, to be undone, each skill with its box for the autonomous sessions.
+    pub(super) fn gained(
+        &mut self,
+        project: Option<String>,
+        said: String,
+        skills: Vec<(PathBuf, bool)>,
+    ) {
+        if !matches!(self.view, View::Skills) {
+            self.ack(said.clone());
+        }
+        let s = &mut self.skill_add;
+        let offer = |(dir, fresh): &(PathBuf, bool)| {
+            let a = s.added.iter().find(|a| a.dir == *dir)?;
+            alone::Offer::new(a, *fresh)
+        };
+        let alone = skills.iter().filter_map(offer).collect();
+        s.gained = Some(Gained {
+            project: project.unwrap_or_default(),
+            said,
+            skills,
+            alone,
+        });
+    }
+
+    /// What was `asked` on the boxes of the skills last added.
+    pub(super) fn gained_alone(&mut self, asked: alone::Asked) {
+        let Some(gained) = &mut self.skill_add.gained else {
+            return;
+        };
+        match asked {
+            alone::Asked::Tick(dir, on) => {
+                if let Some(o) = gained.alone.iter_mut().find(|o| o.dir == dir) {
+                    o.on = on;
+                }
+            }
+            alone::Asked::Confirm => {
+                let offers = gained.alone.clone();
+                self.confirm_alone(&offers);
+            }
+        }
+    }
+
+    /// Confirms the box of the only skill last added as the person answered it, `shown`; nothing
+    /// when that skill wasn't switched on.
+    pub(super) fn confirm_gained(&mut self, shown: alone::Offer) {
+        let gained = self.skill_add.gained.as_mut();
+        let kept = gained.and_then(|g| g.alone.iter_mut().find(|o| o.dir == shown.dir));
+        if let Some(kept) = kept {
+            *kept = shown;
+            self.gained_alone(alone::Asked::Confirm);
+        }
+    }
+
     /// « Annuler »: the skills last added are taken back from the project.
-    fn undo_gained(&mut self) {
+    pub(super) fn undo_gained(&mut self) {
         let Some(mut gained) = self.skill_add.gained.take() else {
             return;
         };
-        if !self.take_back_skills(&gained.project, &mut gained.skills) {
+        if self.take_back_skills(&gained.project, &mut gained.skills) {
+            self.take_back_alone(&gained.alone);
+        } else {
             self.skill_add.gained = Some(gained);
         }
     }
 
     /// Takes `skills` (their folders in Orchestra, with whether their copy was made for the
-    /// project `id`) back from it, says what it gave, and leaves there those that couldn't be;
-    /// whether none is left.
+    /// project `id`; empty: for all projects) back from it, says what it gave, and leaves there
+    /// those that couldn't be; whether none is left.
     pub(super) fn take_back_skills(&mut self, id: &str, skills: &mut Vec<(PathBuf, bool)>) -> bool {
         let projects = self.project_folders();
         self.read_added_skills(projects);
         let s = &mut self.skill_add;
         s.for_project = None;
-        let mut elsewhere = link::user_roots();
-        let mut folder = None;
+        let everywhere = id.is_empty();
+        let mut here = everywhere.then(link::user_roots);
+        let mut elsewhere = if everywhere {
+            Vec::new()
+        } else {
+            link::user_roots()
+        };
         for p in &s.projects {
             if p.id == id {
-                folder = Some(p.folder.clone());
+                here = Some(link::project_roots(&p.folder));
             } else {
                 elsewhere.extend(link::project_roots(&p.folder));
             }
         }
-        let Some(folder) = folder else {
+        let Some(here) = here else {
             self.fail(crate::tr!(
                 "Le dossier de ce projet n'est plus sur cet ordinateur : rien n'est changé.",
                 "This project's folder is no longer on this computer: nothing is changed."
@@ -694,7 +743,7 @@ impl NotesApp {
                 return false;
             };
             let name = &a.fetched.name;
-            let Err(e) = link::take_back(&store, dir, *fresh, &folder, &elsewhere) else {
+            let Err(e) = link::take_back(&store, dir, *fresh, &here, &elsewhere) else {
                 s.updates.remove(dir);
                 return false;
             };
@@ -706,10 +755,17 @@ impl NotesApp {
         });
         let all = failed.is_empty();
         if all {
-            self.ack(crate::tr!(
-                "Les skills ajoutés sont retirés de ce projet.",
-                "The skills added are taken back from this project."
-            ));
+            self.ack(if everywhere {
+                crate::tr!(
+                    "Le skill ajouté est retiré.",
+                    "The skill added is taken back."
+                )
+            } else {
+                crate::tr!(
+                    "Les skills ajoutés sont retirés de ce projet.",
+                    "The skills added are taken back from this project."
+                )
+            });
         }
         self.relist_skills();
         for e in failed {
