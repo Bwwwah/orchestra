@@ -44,6 +44,7 @@ mod maestro;
 mod mcp;
 mod measure;
 mod mentions;
+mod mockups;
 mod messaging;
 mod model;
 mod netdiag;

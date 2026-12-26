@@ -504,6 +504,7 @@ impl Start<'_> {
             && let Some(team) = &self.team
         {
             out += &crate::team_ai::skills_note(team, self.agent, &skills);
+            out += &crate::mockups::note(team, self.agent);
         }
         if let Some(c) = endless {
             out += &auto::endless_rule(project, !c.when_done);
@@ -718,6 +719,10 @@ impl NotesApp {
         let id = crate::model::new_id();
         let (kept, mission) = start.l.missions(pr);
         let first_prompt = start.prompt(&self.ws, &mission);
+        // The AI is told to draw there; without it, it makes the folder itself.
+        if step.is_some() && start.team.as_ref().is_some_and(|t| t.id == crate::teams::DESIGN) {
+            let _ = crate::mockups::work_folder(Path::new(&start.copy.worktree));
+        }
         let mut rec = start.record(&id, kept);
         // Antigravity reads no skill of Orchestra, validated or not.
         if agent != Agent::Antigravity {

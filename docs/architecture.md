@@ -47,6 +47,8 @@ vient d'écrire par MCP, une synchronisation est passée).
   (`Workspace::diff_comments`), qui retrouvent leur ligne quand l'IA modifie encore le fichier ;
   « Envoyer à … » les donne à l'IA en un seul message, tout de suite pendant un tour, sinon avec
   la consigne du tour suivant (`Tick::comments_note`), et l'IA répond avec `resolve_comment`
+- `mockups.rs` : les maquettes livrées par l'équipe Design (images et fiches) : contrôle, copie dans
+  le dossier de l'espace, consigne donnée à la session
 - `store.rs` : emplacement des données (`$ORCHESTRA_DIR`), chargement, enregistrement
   atomique, export / import Markdown.
 - `data_folder.rs` : le dossier des données choisi dans les réglages, appliqué au lancement
