@@ -175,15 +175,11 @@ pub(super) struct SkillAdd {
     comparing: Option<String>,
     compare_done: std::sync::Arc<std::sync::Mutex<Option<Compared>>>,
     /// The screen (`screen`): the project chosen, by its page id; the skill
-    /// whose window is open, by folder; the window of the lessons; the skills switched off
-    /// shown too.
+    /// whose window is open, by folder; the window of the lessons.
     project: Option<String>,
     detail: Option<std::path::PathBuf>,
     lessons_open: bool,
-    show_off: bool,
-    /// The card « Nettoyer » (`clean`): the proposals unticked, by project id and folder, and
-    /// what it last switched off.
-    spared: std::collections::HashSet<(String, std::path::PathBuf)>,
+    /// The skills last switched off for a project only (`clean`).
     cleaned: Option<clean::Cleaned>,
     /// The addition of suggestions running off the UI thread and what it fetched; what was last
     /// added, from there or from the search.
@@ -2854,6 +2850,8 @@ impl NotesApp {
             self.skill_add.switch_note = None;
             return;
         }
+        // What was switched off before may no longer be as « Annuler » would put it back.
+        self.skill_add.cleaned = None;
         let note = if !on {
             match link::switch_off(&a.dir, &roots) {
                 Ok(()) => {

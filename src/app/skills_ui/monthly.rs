@@ -1,7 +1,7 @@
-//! « Refaire ce tri chaque mois », under the two cards of the screen Skills: once a month, what
-//! they would propose for each project is worked out on this computer, off the UI thread, and
-//! told in one message of the inbox (`skills::monthly`). No AI is asked, nothing is read on
-//! GitHub, and nothing is switched off or added: the person does it from the cards.
+//! « Refaire ce tri chaque mois », in the settings of the screen Skills: once a month, what it
+//! would switch off or suggest for each project is worked out on this computer, off the UI
+//! thread, and told in one message of the inbox (`skills::monthly`). No AI is asked, nothing is
+//! read on GitHub, and nothing is switched off or added: the person does it from the screen.
 
 use super::clean::{candidates, text};
 use super::screen::{uses_in, work_folders};
@@ -88,7 +88,7 @@ pub(super) fn choice(ui: &mut egui::Ui, next: Option<i64>) -> Option<bool> {
     clicked.then_some(!on)
 }
 
-/// What the two cards would propose for the project of `job`, made of `signals`: `s` and
+/// What the screen would propose for the project of `job`, made of `signals`: `s` and
 /// `installed` are the skills just read, `now` is in seconds since 1970.
 fn look(
     s: &SkillAdd,
