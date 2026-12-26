@@ -178,12 +178,17 @@ pub fn inline(text: &str) -> String {
         i += 1;
     }
     // __bold__ → **bold** (the app's inline styles use asterisks), only when paired.
-    let out = if s.matches("__").count().is_multiple_of(2) {
-        s.replace("__", "**")
-    } else {
-        s
-    };
-    out.trim().to_string()
+    // Not in a code span: `__init__.py` is a file's name.
+    let mut parts: Vec<String> = s.split('`').map(str::to_string).collect();
+    let spans = parts.len() % 2 == 1; // every ` has its pair
+    let bold = |i: usize| !spans || i.is_multiple_of(2);
+    let marks: usize = parts.iter().enumerate().filter(|(i, _)| bold(*i)).map(|(_, p)| p.matches("__").count()).sum();
+    if marks.is_multiple_of(2) {
+        for (_, p) in parts.iter_mut().enumerate().filter(|(i, _)| bold(*i)) {
+            *p = p.replace("__", "**");
+        }
+    }
+    parts.join("`").trim().to_string()
 }
 
 fn in_code_span(chars: &[char], i: usize) -> bool {
@@ -452,6 +457,14 @@ pub fn parse(md: &str) -> Vec<RBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn underscores_of_a_code_span_are_kept() {
+        assert_eq!(inline("__gras__ et `src/__init__.py`"), "**gras** et `src/__init__.py`");
+        assert_eq!(inline("`a__b` __gras__"), "`a__b` **gras**");
+        // Not a code span: the backtick has no pair.
+        assert_eq!(inline("l'accent ` seul, __gras__"), "l'accent ` seul, **gras**");
+    }
 
     #[test]
     fn claude_style() {

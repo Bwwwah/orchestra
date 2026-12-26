@@ -712,8 +712,9 @@ impl NotesApp {
         };
         let term = start.terminal(ctx, &self.ws.settings, key)?;
         // A problem found in the project is only a warning: the session goes on.
-        let scan_warning =
-            crate::preflight::warning(&crate::preflight::scan(Path::new(&start.copy.worktree)));
+        let issues = crate::preflight::scan(Path::new(&start.copy.worktree));
+        let scan_title = crate::preflight::title(issues.len());
+        let scan_warning = crate::preflight::warning(&issues);
         let craft_proposal = crate::catalog::craft_module_proposal(pr);
         let skills_left_out = start
             .team
@@ -735,7 +736,7 @@ impl NotesApp {
         self.dirty_since.get_or_insert_with(Instant::now);
         self.orch.runs.push(live);
         for (title, text) in [
-            ("Sécurité : à vérifier avant la session", scan_warning),
+            (scan_title.as_str(), scan_warning),
             ("Apps Craft : activer le module ?", craft_proposal),
             (
                 crate::tr!("Skills de l'équipe non utilisés", "Team skills not used"),
