@@ -348,3 +348,45 @@ fn a_design_step_asks_for_mockups() {
     assert!(!said(&design, None).contains("propose_mockups"));
     assert!(!said(&dev(Agent::ClaudeCode, ""), Some("s1")).contains("propose_mockups"));
 }
+
+/// Sent on the Tests sub-task of a group with a mockup, the AI is told to compare the screen
+/// with it; not on the Development one.
+#[test]
+fn the_tests_are_told_to_compare_the_screen_with_the_mockup() {
+    let (pr, [_, dev, tests]) = crate::project::compared_tests::project();
+    let said = |step: &str| {
+        let l = Launch { step: Some(step), ..launch(Agent::ClaudeCode) };
+        start(l, &pr, "b").prompt(&Default::default(), "M")
+    };
+    let given = said(&tests);
+    assert!(given.contains("Maquette à suivre") && given.contains("compare_mockup"), "{given}");
+    assert!(!said(&dev).contains("compare_mockup"));
+}
+
+/// Sent on the sub-task after a chosen mockup, the AI gets its values (here without the
+/// picture, drawn on another computer).
+#[test]
+fn a_sub_task_gets_the_mockup_chosen_before_it() {
+    let mut pr = project(&["Dessiner", "Coder"]);
+    let [design, dev] = [0, 1].map(|i: usize| pr.steps[i].id.clone());
+    let group = pr.add_group("Export", None);
+    assert!(pr.set_step_group(&design, Some(&group), &[]));
+    assert!(pr.set_step_group(&dev, Some(&group), std::slice::from_ref(&design)));
+    let said = |pr: &Project| {
+        let l = Launch { step: Some(&dev), ..launch(Agent::ClaudeCode) };
+        start(l, pr, "b").prompt(&Default::default(), "M")
+    };
+    let before = said(&pr);
+    assert!(!before.contains("Maquette à suivre"));
+    pr.await_choice(&design, "ailleurs");
+    let picked = crate::project::Picked {
+        name: "Dense".into(),
+        sheet: Some(crate::mockups::tests::mockup("", true).sheet),
+        ..Default::default()
+    };
+    assert!(pr.choose_mockup(&design, picked));
+    let given = said(&pr);
+    for what in ["« Dense »", "fond #0F1115", "n'est pas disponible"] {
+        assert!(given.contains(what), "{what}: {given}");
+    }
+}

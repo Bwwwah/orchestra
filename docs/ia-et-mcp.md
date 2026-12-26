@@ -32,6 +32,8 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 | `take_screenshot` | capture de l'écran entier ou de la fenêtre d'une app (`app` = « Orchestra », « Safari »…), pour vérifier une interface. Sur macOS, l'app qui lance l'IA (Terminal, Orchestra…) doit avoir la permission « Enregistrement de l'écran », et System Events la permission « Accessibilité » pour ne capturer qu'une fenêtre |
 | `copy_document` | sessions autonomes seulement (`ORCHESTRA_HOLDER`) : copie un document existant à côté de l'original (« nom (copie IA).ext », sans jamais écraser un fichier ; ni fichier caché, ni rien hors du dossier de la session). La consigne d'une session qui reçoit des apps Craft demande à l'IA de travailler sur cette copie (`src/doc_copy.rs`) ; c'est une consigne, rien n'empêche techniquement d'écrire sur l'original |
 | `propose_mockups` | sessions autonomes seulement, sur une étape de l'équipe Design qu'elles ont passée « doing » : livre les maquettes demandées, chacune une image PNG et sa fiche (voir « Les maquettes de l'équipe Design ») |
+| `capture_page` | sessions autonomes seulement, sur une étape de l'équipe Design, si Chrome, Edge ou Brave est installé : transforme une page HTML de la session en image PNG (voir « Capturer une page HTML ») |
+| `compare_mockup` | sessions autonomes seulement, sur une étape de l'équipe Tests qu'elles ont passée « doing » et dont le groupe a une maquette : donne les captures de l'écran réalisé et ses écarts avec la maquette (voir « Comparer l'écran réalisé à la maquette ») |
 | `resolve_comment` | sessions autonomes seulement : marque « Traité » un commentaire que la personne a laissé sur une ligne du diff et envoyé à l'IA, avec une réponse courte affichée dessous (`src/changes/comments.rs`) ; les secrets reconnus sont masqués |
 
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
@@ -114,13 +116,80 @@ Dans un projet partagé, le choix revient à la personne responsable de l'étape
 Aucun outil MCP ne le fait : `update_step` ne finit pas une étape de l'équipe Design sans
 maquettes, ni une étape qui attend le choix.
 
-**Pas encore fait.** Les équipes suivantes ne reçoivent ni l'image ni la fiche choisies : seule
-la décision du projet leur dit laquelle. Les images ne passent pas d'un ordinateur à l'autre : ailleurs,
-l'écran dit où elles sont, et la personne peut décider sans les voir.
+Une fois la maquette choisie, les autres sous-tâches du même groupe la suivent. La session qui
+prend l'une d'elles, lancée dessus ou en la passant « doing », reçoit (`mockups::hand_over`) :
 
-**Limite.** En mode prudent, une session ne peut ni ouvrir une page HTML ni copier une capture
-dans sa copie : sans FigCraft ni VectorCraft, elle n'a pas de moyen de produire l'image. La
-consigne lui dit alors de poser la question, sans finir l'étape.
+- l'image, copiée dans `.orchestra-maquettes/choisie-<étape>.png` de sa copie. Orchestra demande à
+  Git s'il l'ignore bien : sinon (le dépôt a son propre dossier de ce nom), elle est retirée. Elle
+  disparaît avec la copie ;
+- la fiche et le détail demandé par la personne, cités comme des valeurs et non des consignes ;
+- la règle : respecter ces valeurs, demander avant de s'en écarter.
+
+Le détail de la sous-tâche et « Session en direct » montrent la miniature et « Voir la maquette ».
+
+Les images ne passent pas d'un ordinateur à l'autre : Orchestra ne synchronise pas de fichiers.
+Dans un projet partagé, la fiche choisie part avec l'étape (`Picked::sheet`) ; ailleurs, la session
+la reçoit seule, avec la consigne de le dire, et l'écran dit où est restée l'image.
+
+#### Capturer une page HTML
+
+FigCraft et VectorCraft restent le premier choix : la consigne le dit. Sans eux, la session écrit
+une page HTML dans `.orchestra-maquettes` et appelle `capture_page` (`src/capture.rs`) avec la page
+et sa largeur. Orchestra ouvre la page avec un navigateur installé (Chrome, sinon Edge, sinon
+Brave), sans fenêtre, et range l'image à côté, sous le même nom en `.png`. L'image prend toute la
+hauteur de la page, 8 000 pixels au plus. La réponse montre l'image, et dit ce qui est coupé ou n'a
+pas été chargé.
+
+Le navigateur tourne hors des limites de la session. La page ne doit donc rien y gagner :
+
+- **Profil** : neuf et vide, effacé ensuite. Celui de la personne n'est jamais ouvert.
+- **Réseau** : toutes les demandes, même vers cet ordinateur, vont à un petit serveur d'Orchestra
+  qui refuse tout sauf les fichiers de `.orchestra-maquettes`. Les appels directs (WebRTC), qui
+  passeraient à côté, sont coupés. Une police du web n'est donc pas chargée.
+- **Disque** : la page vient de ce serveur, pas d'un fichier. Elle ne peut pas ouvrir le reste du
+  disque, et un lien symbolique dans le dossier est refusé.
+
+Un test ouvre une page piège dans le vrai navigateur et vérifie que rien n'est lu ni envoyé. Il est
+sauté sans navigateur, et sur les serveurs de compilation (variable `CI`).
+
+**Limites.** Essayé avec Brave sur Mac seulement : ni Chrome, ni Edge, ni Windows, ni Linux. Une
+capture est abandonnée après 30 secondes. Sans navigateur compatible ni app Craft, l'outil n'est pas
+proposé, et la consigne dit à la session de poser la question, sans finir l'étape.
+
+### Comparer l'écran réalisé à la maquette
+
+Une session qui prend la sous-tâche Tests d'un groupe dont la maquette est choisie reçoit une
+consigne de plus (`compare::note`, `src/compare.rs`) : capturer l'écran réalisé aux deux largeurs
+de la fiche, le comparer à l'image et à la fiche, puis appeler `compare_mockup` avec :
+
+- `wide` et `narrow` : les captures, en PNG. Un fichier de la copie, ou celui que
+  `take_screenshot` vient de donner ;
+- `gaps` : les écarts, une phrase chacun, avec `fix` vrai (à corriger) ou faux (acceptable) ;
+- `missing` : pourquoi une capture manque. Obligatoire dans ce cas.
+
+La façon de capturer dépend du projet : `take_screenshot` pour une app, la page servie dans
+l'aperçu ou un navigateur pour un projet web, `ORCHESTRA_SHOT` pour Orchestra lui-même, toujours
+avec `ORCHESTRA_DIR` sur une copie des données. C'est une consigne : rien n'empêche techniquement
+une session de l'oublier.
+
+- **Un écart à corriger** : la session renvoie ensuite le travail avec `send_back`, dans la limite
+  des trois renvois. Orchestra refuse de finir l'étape tant qu'il en reste un.
+- **Pas de comparaison** : l'étape ne se finit pas non plus. Si la session se termine quand même,
+  l'étape est marquée bloquée, avec la raison.
+- **Écran pas vu** (autorisation, serveur arrêté, commande refusée) : l'étape peut se finir, et la
+  personne lit « Écran non comparé à la maquette » avant la fusion. Ce n'est jamais présenté
+  comme conforme.
+
+Le résultat est gardé avec l'étape (`Step::compared`, `src/project/compared.rs`) et part avec un
+projet partagé. Les captures restent sur cet ordinateur, dans `compared/` du dossier de l'espace,
+jamais dans le dépôt. Un travail renvoyé est comparé de nouveau, à partir de rien.
+
+Avant la fusion, « Relire et fusionner », le détail de la tâche et le message de fin de session
+mènent à l'écran qui montre la maquette et la capture côte à côte, avec les écarts.
+
+**Limites.** En mode prudent, une session ne peut pas lancer une app ni un serveur : elle dira
+souvent que la capture est impossible. Antigravity n'a pas les outils d'Orchestra : son étape se
+finit sans comparaison, et l'écran le dit.
 
 ## Les apps Craft
 
@@ -136,7 +205,9 @@ une IA s'en sert pour écrire des documents, des présentations, des tableurs ou
   `Programs`), puis dans l'app installée.
 - **Installation**, dans Réglages → IA, rubrique « Apps Craft » : la dernière version publiée
   sur `github.com/storytold/<app>` est téléchargée. Elle n'est gardée (dans `craft/bin`) que
-  si son empreinte SHA-256 est celle du fichier `SHA256SUMS` de la version.
+  si son empreinte SHA-256 est celle du fichier `SHA256SUMS` de la version. Les polices
+  livrées à côté de l'outil (VectorCraft) sont gardées dans `craft/share/<app>/fonts`, où il
+  les cherche ; une nouvelle installation les remplace.
 - **Activation** : un interrupteur par app, éteint par défaut, commun à toutes les IA.
 - **Depuis l'écran de l'équipe Design** (`src/app/design_team.rs`) : FigCraft et VectorCraft
   sont conseillées, PhotoCraft et DesignCraft au choix. Un clic installe les apps cochées

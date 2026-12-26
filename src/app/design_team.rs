@@ -386,8 +386,8 @@ fn tools_card(ui: &mut egui::Ui, page: &Page, asked: &mut Option<Asked>) {
                     ui.spacing_mut().interact_size.y = 0.0;
                     if app.now.to_pick() {
                         let name = crate::trf!("Choisir {label}", "Choose {label}");
-                        let tick = super::projects::check_box(ui, app.ticked, !busy, &name);
-                        if tick.clicked() {
+                        let wait = crate::tr!("Une installation est en cours.", "An install is under way.");
+                        if super::projects::pick_box(ui, app.ticked, busy.then_some(wait), &name) {
                             *asked = Some(Asked::TickApp(i, !app.ticked));
                         }
                     }

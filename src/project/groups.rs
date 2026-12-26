@@ -433,6 +433,10 @@ impl Project {
             self.set_step_team(&sid, team.as_deref());
             self.set_step_status(&sid, StepStatus::Todo);
             self.set_step_sent_back(&sid, None);
+            // The screen changes: what was compared with the mockup no longer holds.
+            if let Some(x) = self.steps.iter_mut().find(|x| x.id == sid) {
+                x.compared.clear();
+            }
         }
         self.set_step_sent_back(&target, Some(back));
         Some(target)

@@ -115,6 +115,8 @@ pub(super) enum Asked {
     Team(String, Option<String>),
     /// The project's changes, in its « Versions » tab.
     Changes,
+    /// The screen made beside the mockup of this Design step.
+    Compare(String),
     /// The debate on a task (its id).
     OpenDebate(String),
     /// Another debate on a task whose own is gone (its group).
@@ -217,6 +219,9 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             let key = egui::Id::unique(("project-tab", page_id));
             ui.data_mut(|d| d.insert_temp(key, ProjectTab::Versions));
             ui.ctx().request_repaint();
+        }
+        Some(Asked::Compare(design)) => {
+            cx.actions.push(Action::ShowMockups(page_id.to_string(), design));
         }
         Some(Asked::OpenDebate(id)) => cx.actions.push(Action::OpenDebate(id)),
         Some(Asked::Debate(group)) => {

@@ -510,6 +510,12 @@ impl Start<'_> {
                 out += &crate::mockups::again_note(project, s);
             }
         }
+        // The mockup chosen in its group, its picture put in the copy.
+        if let Some(s) = self.pr.steps.iter().find(|s| Some(s.id.as_str()) == self.l.step) {
+            let copy = Path::new(&self.copy.worktree);
+            out += &crate::mockups::hand_over(project, self.pr, s, Some(copy));
+            out += &crate::compare::note(self.pr, s, self.agent, Some(copy));
+        }
         if let Some(c) = endless {
             out += &auto::endless_rule(project, !c.when_done);
         }

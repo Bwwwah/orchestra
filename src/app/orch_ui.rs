@@ -388,6 +388,8 @@ pub struct Orch {
     started: bool,
     /// Finished sessions to merge into main by themselves, once their terminal is closed.
     to_main: Vec<String>,
+    /// Among them, those on dev that changed no file (a Design step): nothing to say of them.
+    unchanged: HashSet<String>,
     /// Keeps the computer awake while sessions run.
     awake: crate::awake::Awake,
     /// When closing the window last only hid it because sessions were running.

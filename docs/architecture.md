@@ -49,6 +49,9 @@ vient d'écrire par MCP, une synchronisation est passée).
   la consigne du tour suivant (`Tick::comments_note`), et l'IA répond avec `resolve_comment`
 - `mockups.rs` : les maquettes livrées par l'équipe Design (images et fiches) : contrôle, copie dans
   le dossier de l'espace, consigne donnée à la session
+- `compare.rs` : la comparaison de l'écran réalisé à la maquette choisie, par l'équipe Tests :
+  consigne, contrôle, captures gardées dans le dossier de l'espace ; `project/compared.rs` : ce qui
+  en reste avec l'étape
 - `store.rs` : emplacement des données (`$ORCHESTRA_DIR`), chargement, enregistrement
   atomique, export / import Markdown.
 - `data_folder.rs` : le dossier des données choisi dans les réglages, appliqué au lancement
@@ -63,7 +66,7 @@ découpé par zone :
 |---|---|
 | `app/space_rail.rs`, `app/nav_column.rs` | à gauche de la fenêtre : la barre des espaces, puis la colonne de navigation |
 | `app/design_team.rs` | l'écran qui prépare l'équipe Design : apps de dessin, IA, skills, nombre de maquettes (`Team::mockups`) |
-| `app/mockup_choice.rs` | le choix d'une maquette : l'écran qui les compare, sa forme courte dans la boîte de réception, et ce que chaque clic change dans le projet |
+| `app/mockup_choice.rs` | le choix d'une maquette : l'écran qui les compare, sa forme courte dans la boîte de réception, et ce que chaque clic change dans le projet ; `mockup_choice/made.rs` : la maquette et l'écran réalisé côte à côte, avant la fusion |
 | `app/chrome.rs` | bande du haut (Retour, Suivant), en-tête de page |
 | `app/places.rs` | l'historique des écrans, l'écran rouvert au démarrage |
 | `app/morning.rs` | l'accueil, « Tableau du matin » |
