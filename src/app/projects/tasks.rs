@@ -1678,6 +1678,18 @@ fn task_panel(
     ) {
         changes.push(Change::Description(id.to_string(), text));
     }
+    // The mockup its team follows.
+    if !pr.mockups_for(s).is_empty() {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(crate::tr!("Maquette choisie", "Mockup chosen"))
+                .size(12.5)
+                .color(t.tertiary),
+        );
+        if let Some(step) = crate::app::mockup_choice::followed(ui, c.page_id, pr, s) {
+            actions.push(Action::ShowMockups(c.page_id.to_string(), step));
+        }
+    }
     // Where it comes from.
     let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
     let by = if s.source.is_empty() {

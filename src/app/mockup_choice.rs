@@ -10,7 +10,7 @@ use super::design_team::{card, words};
 use super::parts::kit;
 use super::style::{self, palette, typo};
 use super::*;
-use crate::mockups::{self, Kept, Mockup};
+use crate::mockups::{self, Kept, Mockup, Sheet};
 use crate::project::{DETAIL_MAX, MAX_ROUNDS, Picked, StepStatus};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -54,6 +54,8 @@ struct Page {
     rounds: usize,
     /// The number of the proposal chosen from, and the place of the option in it.
     picked: Option<(u32, usize)>,
+    /// The values of the one chosen, for a computer without the pictures.
+    sheet: Option<Sheet>,
     /// Those on this computer, oldest first.
     kept: Arc<Vec<Kept>>,
 }
@@ -319,13 +321,12 @@ fn about(ui: &mut egui::Ui, m: &Mockup) {
 }
 
 /// The values of a mockup.
-fn sheet_card(ui: &mut egui::Ui, m: &Mockup) {
+fn sheet_card(ui: &mut egui::Ui, s: &Sheet) {
     let help = crate::tr!(
-        "Les valeurs que l'IA a notées pour cette maquette.",
-        "The values the AI noted for this mockup."
+        "Les valeurs notées par l'IA. Une fois la maquette choisie, les équipes suivantes les reçoivent avec l'image, ou seules sur un autre ordinateur.",
+        "The values the AI noted. Once the mockup is chosen, the teams that follow get them with the picture, or alone on another computer."
     );
     card(ui, crate::tr!("Sa fiche", "Its sheet"), help, |ui| {
-        let s = &m.sheet;
         let part = |ui: &mut egui::Ui, title: &str, lines: &[String]| {
             words(ui, title, typo::semibold(typo::CAPTION), palette::TEXT_FAINT);
             caption(ui, &lines.join("\n"), palette::TEXT);
@@ -519,6 +520,11 @@ fn screen(ui: &mut egui::Ui, p: &Page, d: &mut Draft) -> Option<Asked> {
         }
     }
     let Some((k, mut at)) = looked(p, d) else {
+        if let Some(sheet) = &p.sheet {
+            caption(ui, picture_elsewhere(), palette::TEXT_SECOND);
+            ui.add_space(8.0);
+            sheet_card(ui, sheet);
+        }
         return if open { decide(ui, p, None, d).or(asked) } else { asked };
     };
     let many = k.proposal.mockups.len() > 1;
@@ -571,7 +577,7 @@ fn screen(ui: &mut egui::Ui, p: &Page, d: &mut Draft) -> Option<Asked> {
     if w < TWO_COLUMNS {
         large(ui, d, &mut asked);
         ui.add_space(GAP);
-        sheet_card(ui, m);
+        sheet_card(ui, &m.sheet);
     } else {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
@@ -581,7 +587,7 @@ fn screen(ui: &mut egui::Ui, p: &Page, d: &mut Draft) -> Option<Asked> {
             });
             ui.vertical(|ui| {
                 ui.set_width(SHEET_W);
-                sheet_card(ui, m);
+                sheet_card(ui, &m.sheet);
             });
         });
     }
@@ -615,6 +621,51 @@ fn forget(ctx: &egui::Context, project: &str, step: &str) {
             ctx.data_mut(|d| d.remove::<Shot>(key));
         }
     }
+}
+
+fn picture_elsewhere() -> &'static str {
+    crate::tr!(
+        "L'image est restée sur l'ordinateur où l'IA l'a dessinée.",
+        "The picture stayed on the computer where the AI drew it."
+    )
+}
+
+/// The mockups that task `s` of `project` follows, chosen in its group: the picture of each, its
+/// name and « Voir la maquette ». Nothing without any. The Design step whose choice to show.
+pub(super) fn followed(
+    ui: &mut egui::Ui,
+    project: &str,
+    pr: &crate::project::Project,
+    s: &crate::project::Step,
+) -> Option<String> {
+    let mut open = None;
+    for x in pr.mockups_for(s) {
+        let Some(p) = x.picked() else { continue };
+        let kept = look(ui.ctx(), project, &x.id);
+        ui.push_id(("mockup-followed", &x.id), |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let see = crate::tr!("Voir la maquette", "See the mockup");
+            let mut clicked = false;
+            match mockups::chosen(x, &kept) {
+                Some((k, at)) => {
+                    let shot = shot(ui.ctx(), &k.picture(at), SMALL);
+                    let size = egui::vec2(ui.available_width().min(OPTION_W), OPTION_H);
+                    let name = format!("{see} : {}", p.name);
+                    clicked = picture(ui, &shot, size, &name).clicked();
+                }
+                None => caption(ui, picture_elsewhere(), palette::TEXT_FAINT),
+            }
+            words(ui, &p.name, typo::semibold(13.0), palette::TEXT);
+            if !p.detail.is_empty() {
+                let said = crate::trf!("Détail à changer : {}", "Detail to change: {}", p.detail);
+                caption(ui, &said, palette::TEXT_SECOND);
+            }
+            if kit::button(ui, see, false).clicked() || clicked {
+                open = Some(x.id.clone());
+            }
+        });
+    }
+    open
 }
 
 /// What the project's decisions keep of the choice.
@@ -651,6 +702,7 @@ impl NotesApp {
             may: !pr.read_only && pr.may_choose(s, &members_ui::my_id(ctx)),
             rounds: s.mockups.as_ref().map_or(0, |m| m.asked.len()),
             picked: s.picked().map(|p| (p.proposal, p.place)),
+            sheet: s.picked().and_then(|p| p.sheet.clone()),
             kept: look(ctx, project, step),
         })
     }
@@ -796,6 +848,7 @@ fn settle(
                 detail: detail.clone(),
                 by: name.into(),
                 at: now,
+                sheet: Some(m.sheet.clone()),
             };
             let note = decision(&task, &picked);
             let said = crate::trf!("Maquette « {} » choisie.", "Mockup « {} » chosen.", m.name);

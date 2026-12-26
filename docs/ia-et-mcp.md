@@ -114,9 +114,20 @@ Dans un projet partagé, le choix revient à la personne responsable de l'étape
 Aucun outil MCP ne le fait : `update_step` ne finit pas une étape de l'équipe Design sans
 maquettes, ni une étape qui attend le choix.
 
-**Pas encore fait.** Les équipes suivantes ne reçoivent ni l'image ni la fiche choisies : seule
-la décision du projet leur dit laquelle. Les images ne passent pas d'un ordinateur à l'autre : ailleurs,
-l'écran dit où elles sont, et la personne peut décider sans les voir.
+Une fois la maquette choisie, les autres sous-tâches du même groupe la suivent. La session qui
+prend l'une d'elles, lancée dessus ou en la passant « doing », reçoit (`mockups::hand_over`) :
+
+- l'image, copiée dans `.orchestra-maquettes/choisie-<étape>.png` de sa copie. Orchestra demande à
+  Git s'il l'ignore bien : sinon (le dépôt a son propre dossier de ce nom), elle est retirée. Elle
+  disparaît avec la copie ;
+- la fiche et le détail demandé par la personne, cités comme des valeurs et non des consignes ;
+- la règle : respecter ces valeurs, demander avant de s'en écarter.
+
+Le détail de la sous-tâche et « Session en direct » montrent la miniature et « Voir la maquette ».
+
+Les images ne passent pas d'un ordinateur à l'autre : Orchestra ne synchronise pas de fichiers.
+Dans un projet partagé, la fiche choisie part avec l'étape (`Picked::sheet`) ; ailleurs, la session
+la reçoit seule, avec la consigne de le dire, et l'écran dit où est restée l'image.
 
 **Limite.** En mode prudent, une session ne peut ni ouvrir une page HTML ni copier une capture
 dans sa copie : sans FigCraft ni VectorCraft, elle n'a pas de moyen de produire l'image. La

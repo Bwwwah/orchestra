@@ -87,6 +87,9 @@ struct Facts {
     /// The project's open steps, the session's own in progress: the plan when the AI wrote
     /// none.
     steps: Vec<PlanItem>,
+    /// Its project, and the step it is on (None: none yet).
+    project: String,
+    on: Option<String>,
     checks: Checks,
     /// The active skills it doesn't read (`RunRecord::skills_unread`).
     skills_unread: Vec<String>,
@@ -105,6 +108,8 @@ enum Do {
     Preview,
     /// One of the skills it doesn't read, by its name.
     Skill(String),
+    /// « Voir la maquette »: the one chosen for this step of the Design team.
+    Mockup(String),
 }
 
 /// The session file's AI, when Orchestra reads its conversation.
@@ -624,6 +629,8 @@ impl NotesApp {
             base: r.base.clone(),
             write,
             steps: open,
+            project: r.project.clone(),
+            on,
             checks: Checks { running, rows },
         }
     }
@@ -868,6 +875,7 @@ impl NotesApp {
                 let project = self.orch.runs[i].project.clone();
                 self.show_skill(&project, &name);
             }
+            Some(Do::Mockup(step)) => actions.push(Action::ShowMockups(f.project.clone(), step)),
             None => {}
         }
         // The duration and the AI's lines move: keep them fresh.
@@ -917,6 +925,20 @@ impl NotesApp {
                         plan_row(ui, item);
                     }
                 });
+                // The mockup its step follows.
+                let pr = self.ws.page(&f.project).and_then(|p| p.project.as_ref());
+                let on = pr.and_then(|pr| pr.steps.iter().find(|s| Some(&s.id) == f.on.as_ref()));
+                if let Some((pr, s)) = pr.zip(on)
+                    && !pr.mockups_for(s).is_empty()
+                {
+                    let title = crate::tr!("Maquette choisie", "Mockup chosen");
+                    side_card(ui, title, None, |ui| {
+                        let seen = crate::app::mockup_choice::followed(ui, &f.project, pr, s);
+                        if let Some(step) = seen {
+                            todo = Some(Do::Mockup(step));
+                        }
+                    });
+                }
                 // The files changed in the copy.
                 let files = (!f.base.is_empty())
                     .then(|| changed_files(ui.ctx(), run, &f.worktree, &f.base))

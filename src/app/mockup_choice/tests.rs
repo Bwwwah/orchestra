@@ -215,8 +215,53 @@ fn page(sizes: &[usize]) -> Page {
         may: true,
         rounds: 0,
         picked: None,
+        sheet: None,
         kept: Arc::new(proposals(sizes)),
     }
+}
+
+/// The task after the choice shows the mockup it follows, whose picture isn't here.
+#[test]
+fn the_next_task_shows_the_mockup_it_follows() {
+    let mut w = World::new();
+    let (project, design, dev) = (w.project.clone(), w.design.clone(), w.dev.clone());
+    let shown = |w: &mut World, step: &str| {
+        let (pr, project, step) = (w.pr().clone(), project.clone(), step.to_string());
+        let mut h = Harness::builder().with_size([320.0, 500.0]).build_ui_state(
+            move |ui, open: &mut Option<String>| {
+                if !crate::app::fonts_ready(ui) {
+                    return;
+                }
+                let s = pr.steps.iter().find(|s| s.id == step).unwrap();
+                *open = followed(ui, &project, &pr, s).or(open.take());
+            },
+            None,
+        );
+        h.run_steps(6);
+        h
+    };
+    assert!(shown(&mut w, &dev).query_by_label("Voir la maquette").is_none());
+    w.ask("", &choose(2, "Bouton plus grand")).unwrap();
+    assert!(shown(&mut w, &design).query_by_label("Voir la maquette").is_none());
+    let mut h = shown(&mut w, &dev);
+    h.get_by_label("Piste 1.3");
+    h.get_by_label("Détail à changer : Bouton plus grand");
+    h.get_by_label("L'image est restée sur l'ordinateur où l'IA l'a dessinée.");
+    h.get_by_label("Voir la maquette").click();
+    h.run_steps(24);
+    assert_eq!(h.state().as_ref(), Some(&design));
+}
+
+#[test]
+fn the_values_chosen_are_shown_without_the_picture() {
+    let chosen = Page {
+        stage: Stage::Picked("Dense".into(), false),
+        sheet: Some(mockup("", true).sheet),
+        ..page(&[])
+    };
+    let h = drawn(chosen, false, 700.0);
+    h.get_by_label("L'image est restée sur l'ordinateur où l'IA l'a dessinée.");
+    h.get_by_label("fond #0F1115");
 }
 
 fn drawn(page: Page, inbox: bool, width: f32) -> Drawn {

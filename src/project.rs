@@ -2740,6 +2740,13 @@ pub fn project_to_markdown_with(
                 team.push_str(&crate::trf!(" — après {numbers}", " — after {numbers}"));
             }
         }
+        // Its picture and its values are only given to the session that takes the step.
+        if s.status != StepStatus::Done && !pr.mockups_for(s).is_empty() {
+            team.push_str(crate::tr!(
+                " — maquette choisie : passe l'étape « doing », même si elle l'est déjà, pour recevoir l'image et la fiche",
+                " — mockup chosen: set the step « doing », even if it already is, to get the picture and the sheet"
+            ));
+        }
         // The person in charge, by name only: an id nobody here has is received text.
         let who = if s.assignee.is_empty() {
             String::new()

@@ -4,6 +4,7 @@
 //! it stay held back. The person chooses one, asks for others, or goes on without.
 
 use super::{Project, Step, StepStatus};
+use crate::mockups::Sheet;
 use crate::model::now_ms;
 use crate::richtext::one_line;
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,7 @@ const ASKED_MAX: usize = 50;
 const NAME_MAX: usize = 80;
 
 /// The mockups of a step (`Step::mockups`). The pictures and the sheets stay on the computer
-/// where the AI worked (`on`).
+/// where the AI worked (`on`), but for the sheet of the one chosen (`Picked::sheet`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StepMockups {
@@ -51,6 +52,13 @@ pub struct Picked {
     /// Who chose, by name.
     pub by: String,
     pub at: u64,
+    /// Its values, for the teams that follow, on every computer of a shared project: the
+    /// picture stays where it was drawn (None: chosen before they were kept here).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub sheet: Option<Sheet>,
 }
 
 fn text(t: &str) -> String {
@@ -70,6 +78,7 @@ impl StepMockups {
                 name: one_line(&p.name, NAME_MAX),
                 detail: text(&p.detail),
                 by: one_line(&p.by, NAME_MAX),
+                sheet: p.sheet.as_ref().map(Sheet::received),
                 ..p.clone()
             }),
         }
@@ -97,6 +106,22 @@ impl Step {
 impl Project {
     fn step_mut(&mut self, id: &str) -> Option<&mut Step> {
         self.steps.iter_mut().find(|s| s.id == id)
+    }
+
+    /// The Design sub-tasks of `s`'s group whose mockup is chosen, that `s` has to follow, in
+    /// the order of the project. Empty for an ordinary step, and for one of the Design team.
+    pub fn mockups_for(&self, s: &Step) -> Vec<&Step> {
+        let designs = s.team_id.as_deref() == Some(crate::teams::DESIGN);
+        let Some(group) = self.group_of(s).filter(|_| !designs) else {
+            return Vec::new();
+        };
+        let chosen = |x: &&Step| {
+            x.id != s.id
+                && x.group_id.as_deref() == Some(group.id.as_str())
+                && (x.status == StepStatus::Done || x.awaiting_merge())
+                && x.picked().is_some()
+        };
+        self.steps.iter().filter(chosen).collect()
     }
 
     /// The choice of a mockup for `s` is the person `me`'s: responsible for it, or a manager.
@@ -274,6 +299,21 @@ mod tests {
     }
 
     #[test]
+    fn the_teams_of_the_group_follow_the_mockup_once_it_is_chosen() {
+        let (mut pr, design, dev) = project();
+        let alone = pr.add_step("Autre chose", "moi");
+        let follows = |pr: &Project, id: &str| pr.mockups_for(step(pr, id)).len();
+        pr.await_choice(&design, "ici");
+        assert_eq!(follows(&pr, &dev), 0, "not chosen yet");
+        pr.choose_mockup(&design, picked());
+        assert_eq!((follows(&pr, &dev), follows(&pr, &alone), follows(&pr, &design)), (1, 0, 0));
+        pr.undo_choice(&design);
+        assert_eq!(follows(&pr, &dev), 0);
+        pr.go_without_mockup(&design);
+        assert_eq!(follows(&pr, &dev), 0, "gone on without");
+    }
+
+    #[test]
     fn a_design_alone_in_its_group_waits_for_the_merge_and_can_be_undone() {
         let (mut pr, design, dev) = project();
         pr.remove_step(&dev);
@@ -335,11 +375,18 @@ mod tests {
         theirs.choose_mockup(&design, Picked { name: "A\nB".into(), ..picked() });
         let s = theirs.steps.iter_mut().find(|s| s.id == design).unwrap();
         s.updated += 10;
-        s.mockups.as_mut().unwrap().picked.as_mut().unwrap().detail = long;
+        let mut sheet = crate::mockups::tests::mockup("", true).sheet;
+        sheet.colors = vec!["#0F1115\nfond".into(), "\n".into()];
+        sheet.texts = vec!["x".repeat(5000); 500];
+        let p = s.mockups.as_mut().unwrap().picked.as_mut().unwrap();
+        (p.detail, p.sheet) = (long, Some(sheet));
         assert!(pr.merge_steps(&theirs.steps, &Default::default()));
         let p = step(&pr, &design).picked().unwrap();
         assert!(!p.name.contains('\n'));
         assert_eq!(p.detail.chars().count(), DETAIL_MAX);
+        let sheet = p.sheet.as_ref().unwrap();
+        assert_eq!(sheet.colors, ["#0F1115 fond"]);
+        assert!(sheet.texts.len() < 100 && sheet.texts[0].len() < 500);
         // A file without the field, or with another shape, reads as none.
         let mut v = serde_json::to_value(step(&pr, &design)).unwrap();
         v["mockups"] = serde_json::json!(3);
