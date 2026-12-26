@@ -7,7 +7,12 @@
 //! space. A skill switched on here is fetched into Orchestra and checked, never switched on for
 //! the person's own AIs; it serves the team's sessions once the person allowed it in its usual
 //! request (`ask_alone`).
+//!
+//! The apps are this computer's: those ticked are installed on a click (`craft_prepare`), and
+//! the module « Apps Craft » goes on only in the projects ticked. Outside this screen, they are
+//! proposed once, in the inbox, at the first task given to the team (`design_ask_tick`).
 
+use super::craft_ui::Install;
 use super::parts::kit;
 use super::settings::SettingsTab;
 use super::settings::teams::{self, Offer, TeamAct, caption};
@@ -23,6 +28,8 @@ use std::sync::{Arc, Mutex};
 
 /// The skills are read again this often while the screen is shown.
 const LOOK_EVERY: Duration = Duration::from_secs(3);
+/// A first task given to the team is looked for this often, until its apps were proposed.
+const ASK_EVERY: Duration = Duration::from_secs(5);
 /// Two columns from this width on.
 const TWO_COLUMNS: f32 = 820.0;
 const MAX_W: f32 = 1100.0;
@@ -66,9 +73,41 @@ enum Tool {
     /// Not known yet.
     Looking,
     Missing,
+    /// Being installed: its rank among those chosen together, and how many they are.
+    Installing(usize, usize),
+    /// To be installed after another.
+    Next,
     /// Installed, switched off in the settings.
     Off,
     On,
+}
+
+impl Tool {
+    /// It can be ticked, to install it or switch it on.
+    fn to_pick(self) -> bool {
+        matches!(self, Tool::Missing | Tool::Off)
+    }
+
+    fn at_work(self) -> bool {
+        matches!(self, Tool::Installing(..) | Tool::Next)
+    }
+}
+
+/// An app as its line shows it.
+#[derive(Clone, Debug)]
+struct AppLine {
+    now: Tool,
+    ticked: bool,
+    /// Why its last install failed.
+    failed: Option<String>,
+}
+
+/// A project whose module « Apps Craft » is off.
+#[derive(Clone, Debug)]
+struct ProjectLine {
+    id: String,
+    title: String,
+    ticked: bool,
 }
 
 /// Where a skill stands on this computer.
@@ -88,7 +127,10 @@ enum SkillNow {
 struct Page {
     offer: Offer,
     /// In `APPS`' order.
-    tools: Vec<Tool>,
+    tools: Vec<AppLine>,
+    projects: Vec<ProjectLine>,
+    /// How many projects have the module on already.
+    module_on: usize,
     /// In `SKILLS`' order.
     skills: Vec<SkillNow>,
 }
@@ -98,6 +140,12 @@ enum Asked {
     Team(TeamAct),
     /// Réglages › Apps Craft.
     Apps,
+    /// The box of an app, by its place in `APPS`.
+    TickApp(usize, bool),
+    /// The box of a project, by its id.
+    TickProject(String, bool),
+    /// Installs the apps ticked, and switches them on with the module of the projects ticked.
+    Prepare,
     Dashboard,
     /// The switch of a skill, by its place in `SKILLS`.
     Switch(usize),
@@ -114,6 +162,12 @@ pub(super) struct DesignUi {
     look: Option<(Instant, Vec<Added>)>,
     fetching: Vec<&'static str>,
     fetched: Fetched,
+    /// The boxes the person changed: the apps in `APPS`' order, the projects by their id.
+    apps: [Option<bool>; APPS.len()],
+    projects: HashMap<String, bool>,
+    /// When a first task given to the team was last looked for; its apps were proposed.
+    ask_at: Option<Instant>,
+    told: bool,
 }
 
 fn has_skill(team: &Team, name: &str) -> bool {
@@ -149,6 +203,35 @@ fn tool_now(id: &str, found: Option<&[Found]>, on: bool) -> Tool {
     }
 }
 
+/// The projects whose module « Apps Craft » can be switched on, the one `open` first and ticked
+/// unless the person `changed` its box; and how many have it on already.
+fn project_lines(
+    ws: &Workspace,
+    open: Option<&str>,
+    changed: &HashMap<String, bool>,
+) -> (Vec<ProjectLine>, usize) {
+    let mut lines = Vec::new();
+    let mut on = 0;
+    for p in ws.projects() {
+        let Some(pr) = p.project.as_ref() else { continue };
+        if pr.status == crate::project::ProjectStatus::Done {
+            continue;
+        }
+        if pr.has_module(crate::project::Module::Craft) {
+            on += 1;
+        } else if !pr.read_only {
+            let ticked = changed.get(&p.id).copied();
+            lines.push(ProjectLine {
+                id: p.id.clone(),
+                title: p.display_title(),
+                ticked: ticked.unwrap_or(open == Some(p.id.as_str())),
+            });
+        }
+    }
+    lines.sort_by_key(|p| open != Some(p.id.as_str()));
+    (lines, on)
+}
+
 /// Fetches `skill` into Orchestra, checked as it is staged. One come there meanwhile is kept
 /// as it is.
 fn fetch(skill: PackSkill) -> Result<(), String> {
@@ -174,8 +257,116 @@ fn card(ui: &mut egui::Ui, title: &str, help: &str, add: impl FnOnce(&mut egui::
     });
 }
 
+/// Where an app stands, in words and in colour.
+fn tool_says(now: Tool) -> (String, Color32) {
+    let (said, ink) = match now {
+        Tool::Looking => (crate::tr!("Recherche…", "Looking…"), palette::TEXT_FAINT),
+        Tool::Missing => (crate::tr!("Pas installée", "Not installed"), palette::TEXT_FAINT),
+        Tool::Installing(_, 1) => (crate::tr!("Installation…", "Installing…"), palette::ACCENT_LIGHT),
+        Tool::Installing(k, n) => {
+            let said = crate::trf!("Installation… ({k} sur {n})", "Installing… ({k} of {n})");
+            return (said, palette::ACCENT_LIGHT);
+        }
+        Tool::Next => (crate::tr!("En attente", "Waiting"), palette::TEXT_SECOND),
+        Tool::Off => (
+            crate::tr!("Installée, mais coupée", "Installed, but off"),
+            palette::BLOCKED,
+        ),
+        Tool::On => (crate::tr!("Installée", "Installed"), palette::DONE),
+    };
+    (said.to_string(), ink)
+}
+
+/// The words of the main button for what is ticked: `missing` apps to install, `off` ones to
+/// switch on, `projects` for the module. None: nothing to do.
+fn prepare_label(missing: usize, off: usize, projects: usize) -> Option<String> {
+    Some(match (missing, missing + off, projects) {
+        (0, 0, 0) => return None,
+        (0, 0, 1) => crate::tr!("Activer dans le projet choisi", "Switch on in the chosen project").into(),
+        (0, 0, n) => crate::trf!("Activer dans les {n} projets choisis", "Switch on in the {n} chosen projects"),
+        (0, 1, _) => crate::tr!("Activer l'app choisie", "Switch the chosen app on").into(),
+        (0, n, _) => crate::trf!("Activer les {n} choisies", "Switch the {n} chosen on"),
+        (_, 1, _) => crate::tr!("Installer l'app choisie", "Install the chosen app").into(),
+        (_, n, _) => crate::trf!("Installer les {n} choisies", "Install the {n} chosen"),
+    })
+}
+
+/// Under the apps: what installing them means, the projects that will use them, and the button.
+fn prepare(ui: &mut egui::Ui, page: &Page, asked: &mut Option<Asked>) {
+    let tools = &page.tools;
+    let count = |t: Tool| tools.iter().filter(|a| a.ticked && a.now == t).count();
+    let (missing, off) = (count(Tool::Missing), count(Tool::Off));
+    let on = tools.iter().any(|a| a.now == Tool::On);
+    let busy = tools.iter().any(|a| a.now.at_work());
+    let ticked: Vec<&ProjectLine> = page.projects.iter().filter(|p| p.ticked).collect();
+    if tools.iter().any(|a| a.now == Tool::Missing) {
+        let said = crate::tr!(
+            "Ces apps sont gratuites et encore jeunes : elles peuvent avoir des défauts. Une fois installées, l'IA y crée et y modifie elle-même ses dessins. Chaque app vient de sa page GitHub et n'est gardée que si son empreinte est la bonne.",
+            "These apps are free and still young: they may have flaws. Once installed, the AI creates and changes its drawings in them by itself. Each app comes from its GitHub page and is only kept if its checksum is right."
+        );
+        words(ui, said, typo::text(13.0), palette::TEXT_SECOND);
+        let said = crate::tr!(
+            "Dans une session autonome, elles ne lisent et n'écrivent que dans la copie de la session. Elles s'ajoutent aussi à tes IA pour les terminaux que tu ouvres : là, elles suivent les permissions que tu donnes à l'IA.",
+            "In an autonomous session, they only read and write in the session's copy. They are also added to your AIs for the terminals you open: there, they follow the permissions you give the AI."
+        );
+        words(ui, said, typo::text(13.0), palette::TEXT_SECOND);
+    }
+    // The module alone gives nothing: no project to choose without an app.
+    let useful = missing + off > 0 || on;
+    if useful && !busy && !page.projects.is_empty() {
+        let label = match ticked[..] {
+            [] if page.module_on > 0 => {
+                crate::tr!("Choisir d'autres projets", "Choose other projects").to_string()
+            }
+            [] => crate::tr!("Projets : aucun", "Projects: none").to_string(),
+            [p] => {
+                let title = crate::richtext::one_line(&p.title, 28);
+                crate::trf!("Projet : {title}", "Project: {title}")
+            }
+            _ => crate::trf!("Projets : {} choisis", "Projects: {} chosen", ticked.len()),
+        };
+        let button = kit::button(ui, &label, false);
+        kit::menu::show(&button, |m| {
+            for p in &page.projects {
+                let mut v = p.ticked;
+                if m.check(kit::menu::Item::new(&p.title), &mut v) {
+                    *asked = Some(Asked::TickProject(p.id.clone(), v));
+                }
+            }
+        });
+        let said = if ticked.is_empty() && page.module_on == 0 {
+            crate::tr!(
+                "Choisis au moins un projet : sans lui, les sessions autonomes ne s'en serviront pas.",
+                "Choose at least one project: without it, autonomous sessions won't use them."
+            )
+        } else {
+            crate::tr!(
+                "Le module « Apps Craft » s'active seulement dans les projets choisis. Il se coupe dans « Réglages du projet ».",
+                "The module « Crafting Apps » goes on only in the chosen projects. It is switched off in « Project settings »."
+            )
+        };
+        words(ui, said, typo::text(13.0), palette::TEXT_SECOND);
+        let already = match page.module_on {
+            0 => None,
+            1 => Some(crate::tr!("Déjà activé dans 1 projet.", "Already on in 1 project.").to_string()),
+            n => Some(crate::trf!("Déjà activé dans {n} projets.", "Already on in {n} projects.")),
+        };
+        if let Some(said) = already {
+            words(ui, &said, typo::text(13.0), palette::DONE);
+        }
+    }
+    let projects = if useful { ticked.len() } else { 0 };
+    if let Some(label) = prepare_label(missing, off, projects).filter(|_| !busy)
+        && kit::button(ui, &label, true).clicked()
+    {
+        *asked = Some(Asked::Prepare);
+    }
+}
+
 /// « Ses outils de dessin ».
-fn tools_card(ui: &mut egui::Ui, tools: &[Tool], asked: &mut Option<Asked>) {
+fn tools_card(ui: &mut egui::Ui, page: &Page, asked: &mut Option<Asked>) {
+    let tools = &page.tools;
+    let busy = tools.iter().any(|a| a.now.at_work());
     let help = crate::tr!(
         "Des apps gratuites que l'IA pilote elle-même pour dessiner.",
         "Free apps the AI drives itself to draw."
@@ -185,7 +376,7 @@ fn tools_card(ui: &mut egui::Ui, tools: &[Tool], asked: &mut Option<Asked>) {
         crate::tr!("Ses outils de dessin", "Its drawing tools"),
         help,
         |ui| {
-            for ((id, advised), now) in APPS.iter().zip(tools) {
+            for (i, ((id, advised), app)) in APPS.iter().zip(tools).enumerate() {
                 let label = crate::craft::app(id).map_or(*id, |a| a.label);
                 ui.add_space(4.0);
                 ui.spacing_mut().item_spacing.y = 3.0;
@@ -193,6 +384,13 @@ fn tools_card(ui: &mut egui::Ui, tools: &[Tool], asked: &mut Option<Asked>) {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     // As high as its words, so that what the app is for stays close.
                     ui.spacing_mut().interact_size.y = 0.0;
+                    if app.now.to_pick() {
+                        let name = crate::trf!("Choisir {label}", "Choose {label}");
+                        let tick = super::projects::check_box(ui, app.ticked, !busy, &name);
+                        if tick.clicked() {
+                            *asked = Some(Asked::TickApp(i, !app.ticked));
+                        }
+                    }
                     ui.label(
                         RichText::new(label)
                             .font(typo::semibold(typo::TEXT))
@@ -212,33 +410,23 @@ fn tools_card(ui: &mut egui::Ui, tools: &[Tool], asked: &mut Option<Asked>) {
                             palette::ACCENT_LIGHT,
                         );
                     }
-                    let (said, ink) = match now {
-                        Tool::Looking => {
-                            (crate::tr!("Recherche…", "Looking…"), palette::TEXT_FAINT)
-                        }
-                        Tool::Missing => (
-                            crate::tr!("Pas installée", "Not installed"),
-                            palette::TEXT_FAINT,
-                        ),
-                        Tool::Off => (
-                            crate::tr!("Installée, mais coupée", "Installed, but off"),
-                            palette::BLOCKED,
-                        ),
-                        Tool::On => (crate::tr!("Installée", "Installed"), palette::DONE),
-                    };
-                    small(ui, said, ink);
+                    let (said, ink) = tool_says(app.now);
+                    small(ui, &said, ink);
                 });
                 words(ui, app_use(id), typo::text(13.0), palette::TEXT_SECOND);
+                if let Some(e) = app.failed.as_ref().filter(|_| app.now == Tool::Missing) {
+                    let said = crate::trf!(
+                        "{label} n'est pas installée : {e}. Tu peux réessayer.",
+                        "{label} isn't installed: {e}. You can try again."
+                    );
+                    words(ui, &said, typo::text(13.0), palette::DANGER);
+                }
                 ui.spacing_mut().item_spacing.y = 8.0;
             }
             ui.add_space(4.0);
-            if kit::button(
-                ui,
-                crate::tr!("Voir les apps Craft", "See the Crafting Apps"),
-                false,
-            )
-            .clicked()
-            {
+            prepare(ui, page, asked);
+            let others = crate::tr!("Voir les autres apps Craft", "See the other Crafting Apps");
+            if kit::button(ui, others, false).clicked() {
                 *asked = Some(Asked::Apps);
             }
         },
@@ -411,7 +599,7 @@ fn screen(ui: &mut egui::Ui, team: &Team, page: &Page) -> Option<Asked> {
         mockups_card(ui, team, asked);
     };
     if w < TWO_COLUMNS {
-        tools_card(ui, &page.tools, &mut asked);
+        tools_card(ui, page, &mut asked);
         ui.add_space(GAP);
         others(ui, &mut asked);
         return asked;
@@ -423,7 +611,7 @@ fn screen(ui: &mut egui::Ui, team: &Team, page: &Page) -> Option<Asked> {
         ui.allocate_ui_with_layout(half, down, |ui| {
             ui.set_width(half.x);
             ui.spacing_mut().item_spacing.x = 8.0;
-            tools_card(ui, &page.tools, &mut asked);
+            tools_card(ui, page, &mut asked);
         });
         ui.allocate_ui_with_layout(half, down, |ui| {
             ui.set_width(half.x);
@@ -477,8 +665,19 @@ impl NotesApp {
             })
             .inner;
         if let (Some(i), Some(asked)) = (at, asked) {
-            self.design_asked(&ctx, i, asked);
+            match (asked, page) {
+                (Asked::Prepare, Some(page)) => self.design_prepare(&ctx, &page),
+                (asked, _) => self.design_asked(&ctx, i, asked),
+            }
         }
+    }
+
+    /// Installs the apps ticked on the `page` shown, for the projects ticked.
+    fn design_prepare(&mut self, ctx: &egui::Context, page: &Page) {
+        let apps = APPS.iter().zip(&page.tools).filter(|(_, a)| a.ticked);
+        let apps: Vec<&'static str> = apps.map(|((id, _), _)| *id).collect();
+        let projects = page.projects.iter().filter(|p| p.ticked);
+        self.craft_prepare(ctx, &apps, projects.map(|p| p.id.clone()).collect());
     }
 
     fn design_page(&mut self, ctx: &egui::Context) -> Page {
@@ -497,15 +696,72 @@ impl NotesApp {
             true => SkillNow::Fetching,
             false => skill_now(name, added),
         });
-        let on = APPS.map(|(id, _)| self.ws.settings.craft_enabled(id));
-        let found = self.craft_seen(ctx);
-        let tools = APPS.iter().zip(on);
-        let tools = tools.map(|((id, _), on)| tool_now(id, found, on)).collect();
+        self.craft_seen(ctx);
+        let line = |(i, (id, advised)): (usize, &(&'static str, bool))| {
+            let on = self.ws.settings.craft_enabled(id);
+            let now = match self.craft.install_of(id) {
+                Some(Install::Now(k, n)) => Tool::Installing(k, n),
+                Some(Install::Next) => Tool::Next,
+                None => tool_now(id, self.craft.found(), on),
+            };
+            AppLine {
+                now,
+                ticked: now.to_pick() && self.design_team.apps[i].unwrap_or(*advised),
+                failed: self.craft.failure_of(id).map(String::from),
+            }
+        };
+        let tools = APPS.iter().enumerate().map(line).collect();
+        let open = self.current.as_deref();
+        let open = open.and_then(|id| Some(self.ws.project_of(id)?.id.as_str()));
+        let (projects, module_on) = project_lines(&self.ws, open, &self.design_team.projects);
         Page {
             offer: self.team_offer(ctx),
             tools,
+            projects,
+            module_on,
             skills: skills.to_vec(),
         }
+    }
+
+    /// Whether the apps advised are installed and on, as far as is known.
+    pub(super) fn design_apps_ready(&self) -> bool {
+        let advised = APPS.iter().filter(|(_, advised)| *advised);
+        advised.into_iter().all(|(id, _)| {
+            let on = self.ws.settings.craft_enabled(id);
+            tool_now(id, self.craft.found(), on) == Tool::On
+        })
+    }
+
+    /// Proposes the apps in the inbox, once and for all, at the first task given to the team.
+    /// Each frame, whatever the screen.
+    pub(super) fn design_ask_tick(&mut self, ctx: &egui::Context) {
+        let ui = &mut self.design_team;
+        if ui.told || ui.ask_at.is_some_and(|at| at.elapsed() < ASK_EVERY) {
+            return;
+        }
+        ui.ask_at = Some(Instant::now());
+        if crate::start_asks::design_told() {
+            ui.told = true;
+            return;
+        }
+        let me = crate::identity::my_id();
+        let Some((project, ask)) = crate::start_asks::design_ask(&self.ws, &me) else {
+            return;
+        };
+        // Not known yet: at the next look. All there: nothing to propose.
+        if self.craft_seen(ctx).is_none() || self.design_apps_ready() {
+            ctx.request_repaint_after(ASK_EVERY);
+            return;
+        }
+        // Not tried again before the next start when it can't be kept.
+        self.design_team.told = true;
+        if let Err(e) = crate::start_asks::tell_design() {
+            self.fail(e);
+            return;
+        }
+        let gone = crate::start_asks::send(&mut self.ws, &project, ask);
+        self.inbox_removed.extend(gone);
+        self.dirty_since.get_or_insert_with(Instant::now);
     }
 
     /// Reads what the skills fetched gave.
@@ -544,6 +800,12 @@ impl NotesApp {
         match asked {
             Asked::Team(act) => self.change_team(i, &act),
             Asked::Apps => self.open_settings(SettingsTab::Craft),
+            Asked::TickApp(k, on) => self.design_team.apps[k] = Some(on),
+            Asked::TickProject(id, on) => {
+                self.design_team.projects.insert(id, on);
+            }
+            // Needs the page: `design_prepare`.
+            Asked::Prepare => {}
             Asked::Dashboard => self.show_team_dashboard(crate::teams::DESIGN.into()),
             Asked::Switch(k) => {
                 let name = SKILLS[k];
@@ -587,9 +849,22 @@ mod tests {
                 ais: vec![Ai::ClaudeCode, Ai::Codex],
                 ..Default::default()
             },
-            tools: vec![tool; APPS.len()],
+            tools: APPS
+                .iter()
+                .map(|(_, advised)| AppLine {
+                    now: tool,
+                    ticked: tool.to_pick() && *advised,
+                    failed: None,
+                })
+                .collect(),
+            projects: vec![],
+            module_on: 0,
             skills: vec![skill; SKILLS.len()],
         }
+    }
+
+    fn project_line(title: &str, ticked: bool) -> ProjectLine {
+        ProjectLine { id: title.to_lowercase(), title: title.into(), ticked }
     }
 
     fn harness(team: Team, page: Page, width: f32) -> Harness<'static, S> {
@@ -625,7 +900,9 @@ mod tests {
     #[test]
     fn the_four_cards_are_on_two_columns_or_one() {
         for (width, two) in [(1000.0, true), (420.0, false)] {
-            let h = harness(design(), page(Tool::Missing, SkillNow::Missing), width);
+            let mut missing = page(Tool::Missing, SkillNow::Missing);
+            missing.projects = vec![project_line("Un projet au nom vraiment très long, pour voir", true)];
+            let h = harness(design(), missing, width);
             let at = |label: &str| h.get_by_label(label).rect();
             let tools = at("Ses outils de dessin");
             let who = at("Qui dessine");
@@ -638,7 +915,8 @@ mod tests {
                 "3 pistes",
                 "impeccable",
                 "frontend-design",
-                "Voir les apps Craft",
+                "Installer les 2 choisies",
+                "Voir les autres apps Craft",
             ] {
                 for n in h.get_all_by_label(label) {
                     assert!(n.rect().right() <= width, "{label} at {width}");
@@ -756,10 +1034,114 @@ mod tests {
         let mut h = harness(design(), page(Tool::Off, SkillNow::Ready), 1000.0);
         assert_eq!(h.get_all_by_label("Installée, mais coupée").count(), 4);
         assert_eq!(h.get_all_by_label("conseillée").count(), 2);
-        assert_eq!(click(&mut h, "Voir les apps Craft"), Some(Asked::Apps));
+        assert_eq!(click(&mut h, "Voir les autres apps Craft"), Some(Asked::Apps));
         assert_eq!(
             click(&mut h, "Voir son tableau de bord"),
             Some(Asked::Dashboard)
         );
+    }
+
+    #[test]
+    fn the_apps_ticked_are_installed_on_a_click() {
+        // Never one that reads and writes anywhere.
+        assert!(APPS.iter().all(|(id, _)| crate::catalog::craft_server(id).unwrap().confined));
+        let mut p = page(Tool::Missing, SkillNow::Ready);
+        p.projects = vec![project_line("Site", true), project_line("App", false)];
+        let mut h = harness(design(), p, 1000.0);
+        assert_eq!(click(&mut h, "Installer les 2 choisies"), Some(Asked::Prepare));
+        assert_eq!(click(&mut h, "Choisir FigCraft"), Some(Asked::TickApp(0, false)));
+        assert_eq!(click(&mut h, "Choisir PhotoCraft"), Some(Asked::TickApp(2, true)));
+        // The projects, in the menu of their button.
+        click(&mut h, "Projet : Site");
+        assert_eq!(click(&mut h, "App"), Some(Asked::TickProject("app".into(), true)));
+    }
+
+    #[test]
+    fn the_button_says_what_is_left_to_do() {
+        assert_eq!(prepare_label(0, 0, 0), None);
+        let said = |m, o, p| prepare_label(m, o, p).unwrap();
+        assert_eq!(said(2, 0, 1), "Installer les 2 choisies");
+        assert_eq!(said(1, 0, 0), "Installer l'app choisie");
+        assert_eq!(said(1, 1, 0), "Installer les 2 choisies");
+        assert_eq!(said(0, 1, 3), "Activer l'app choisie");
+        assert_eq!(said(0, 0, 2), "Activer dans les 2 projets choisis");
+        // Without any app, a project ticked alone has no button.
+        let mut p = page(Tool::Missing, SkillNow::Ready);
+        p.tools.iter_mut().for_each(|a| a.ticked = false);
+        p.projects = vec![project_line("Site", true)];
+        let h = harness(design(), p, 1000.0);
+        assert!(h.query_by_label("Projet : Site").is_none());
+        assert!(h.query_by_label("Activer dans le projet choisi").is_none());
+    }
+
+    #[test]
+    fn the_projects_with_the_module_on_already_are_counted() {
+        let mut p = page(Tool::On, SkillNow::Ready);
+        p.projects = vec![project_line("App", false)];
+        let h = harness(design(), p, 1000.0);
+        h.get_by_label("Projets : aucun");
+        h.get_by_label_contains("Choisis au moins un projet");
+        let mut p = page(Tool::On, SkillNow::Ready);
+        p.projects = vec![project_line("App", false)];
+        p.module_on = 1;
+        let h = harness(design(), p, 1000.0);
+        h.get_by_label("Choisir d'autres projets");
+        h.get_by_label("Déjà activé dans 1 projet.");
+        assert!(h.query_by_label_contains("Choisis au moins un projet").is_none());
+    }
+
+    #[test]
+    fn an_install_says_how_far_it_is_then_why_it_failed() {
+        let mut p = page(Tool::Missing, SkillNow::Ready);
+        p.tools[0].now = Tool::Installing(1, 2);
+        p.tools[1].now = Tool::Next;
+        let h = harness(design(), p, 1000.0);
+        h.get_by_label("Installation… (1 sur 2)");
+        h.get_by_label("En attente");
+        // Nothing else is asked for meanwhile.
+        assert!(h.query_by_label_contains("choisie").is_none());
+        assert!(h.query_by_label("Choisir FigCraft").is_none());
+
+        let mut p = page(Tool::On, SkillNow::Ready);
+        p.tools[0] = AppLine {
+            now: Tool::Missing,
+            ticked: true,
+            failed: Some("pas de réseau".into()),
+        };
+        let mut h = harness(design(), p, 1000.0);
+        h.get_by_label("FigCraft n'est pas installée : pas de réseau. Tu peux réessayer.");
+        assert_eq!(click(&mut h, "Installer l'app choisie"), Some(Asked::Prepare));
+    }
+
+    #[test]
+    fn the_open_project_comes_first_and_ticked() {
+        use crate::project::{Module, Project, ProjectStatus};
+        let mut ws = Workspace::default();
+        let mut add = |id: &str, on: bool, change: fn(&mut Project)| {
+            let mut pr = Project::default();
+            pr.set_module(Module::Craft, Some(on));
+            change(&mut pr);
+            let mut page = crate::model::Page::new(id, None);
+            page.id = id.into();
+            page.project = Some(pr);
+            ws.pages.push(page);
+        };
+        add("a", false, |_| {});
+        add("b", false, |_| {});
+        add("on", true, |_| {});
+        add("locked", false, |pr| pr.read_only = true);
+        add("over", false, |pr| pr.status = ProjectStatus::Done);
+        let mut changed = HashMap::new();
+        for open in ["a", "b"] {
+            let (lines, on) = project_lines(&ws, Some(open), &changed);
+            assert_eq!((lines.len(), on), (2, 1));
+            assert_eq!(lines[0].id, open);
+            assert!(lines[0].ticked && !lines[1].ticked);
+        }
+        assert!(project_lines(&ws, None, &changed).0.iter().all(|p| !p.ticked));
+        changed.insert("a".to_string(), false);
+        changed.insert("b".to_string(), true);
+        let (lines, _) = project_lines(&ws, Some("a"), &changed);
+        assert!(!lines[0].ticked && lines[1].ticked);
     }
 }

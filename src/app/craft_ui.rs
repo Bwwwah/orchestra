@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::craft::{self, CraftApp, Found};
+use crate::project::Module;
 use std::sync::{Arc, Mutex};
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
@@ -13,16 +14,153 @@ pub struct CraftUi {
     found: Option<Vec<Found>>,
     detect: Slot<Vec<Found>>,
     detecting: bool,
+    /// Asked for while a detection was running: what it brings may be out of date.
+    detect_again: bool,
     /// The apps whose tool is being installed.
     installing: Vec<&'static str>,
+    /// The apps chosen together, being installed one after the other.
+    batch: Option<Batch>,
+    /// Why the last install of an app failed.
+    failed: HashMap<&'static str, String>,
     installed: Slot<Vec<(CraftApp, Result<std::path::PathBuf, String>)>>,
     /// What the AIs' settings said once a switch moved (`setup::sync_craft_all`).
     synced: Slot<crate::setup::Report>,
 }
 
+/// Apps installed together, then switched on.
+struct Batch {
+    /// Those not installed yet, the first one at work.
+    left: Vec<&'static str>,
+    /// How many there were.
+    of: usize,
+    /// The projects whose module « Apps Craft » goes on with the first one installed.
+    projects: Vec<String>,
+}
+
+/// Where the install of an app stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Install {
+    /// At work: its rank among those chosen together, and how many they are.
+    Now(usize, usize),
+    /// After others.
+    Next,
+}
+
+impl CraftUi {
+    /// Where the install of the app `id` stands, None when it isn't being installed.
+    pub(super) fn install_of(&self, id: &str) -> Option<Install> {
+        if let Some(b) = &self.batch
+            && let Some(at) = b.left.iter().position(|x| *x == id)
+        {
+            return Some(match at {
+                0 => Install::Now(b.of + 1 - b.left.len(), b.of),
+                _ => Install::Next,
+            });
+        }
+        let alone = self.installing.iter().any(|x| *x == id);
+        alone.then_some(Install::Now(1, 1))
+    }
+
+    /// Why its last install failed.
+    pub(super) fn failure_of(&self, id: &str) -> Option<&str> {
+        self.failed.get(id).map(String::as_str)
+    }
+
+    /// What was found on this computer, None: not known yet.
+    pub(super) fn found(&self) -> Option<&[Found]> {
+        self.found.as_deref()
+    }
+}
+
+/// Switches the module « Apps Craft » on in those of `projects` that can be changed; whether
+/// one did.
+fn module_on(ws: &mut Workspace, projects: &[String]) -> bool {
+    let mut changed = false;
+    for id in projects {
+        let page = ws.page_mut(id).filter(|p| !p.trashed);
+        let pr = page.and_then(|p| p.project.as_mut());
+        if let Some(pr) = pr.filter(|pr| !pr.read_only && !pr.has_module(Module::Craft)) {
+            pr.set_module(Module::Craft, Some(true));
+            changed = true;
+        }
+    }
+    changed
+}
+
 impl NotesApp {
+    /// Switches the apps `ids` on, and the module of the `projects`. Those whose tool is
+    /// missing are first installed, one after the other, and only switched on once there.
+    pub(super) fn craft_prepare(
+        &mut self,
+        ctx: &egui::Context,
+        ids: &[&'static str],
+        projects: Vec<String>,
+    ) {
+        if self.craft.batch.is_some() {
+            return;
+        }
+        let found = self.craft.found.as_deref().unwrap_or_default();
+        let there = |id: &str| found.iter().any(|f| f.app.id == id && f.cli.is_some());
+        let (ready, missing): (Vec<&'static str>, Vec<&'static str>) =
+            ids.iter().copied().partition(|id| there(id));
+        if !ready.is_empty() {
+            for id in &ready {
+                self.ws.settings.set_craft_enabled(id, true);
+            }
+            self.dirty_since.get_or_insert_with(Instant::now);
+            self.craft_sync(ctx);
+        }
+        // With only apps to install, the module waits for one: alone, it gives nothing.
+        let now = missing.is_empty() || !ready.is_empty();
+        if now && module_on(&mut self.ws, &projects) {
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+        let apps: Vec<CraftApp> = missing
+            .iter()
+            .filter(|id| !self.craft.installing.contains(id))
+            .filter_map(|id| craft::app(id))
+            .collect();
+        if apps.is_empty() {
+            return;
+        }
+        let left: Vec<&'static str> = apps.iter().map(|a| a.id).collect();
+        self.craft.failed.retain(|id, _| !left.contains(id));
+        self.craft.installing.extend(&left);
+        self.craft.batch = Some(Batch { of: left.len(), left, projects });
+        let (slot, c) = (self.craft.installed.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            craft::install_each(&apps, craft::install, |app, r| {
+                slot.lock_or_recover().get_or_insert_with(Vec::new).push((app, r));
+                c.request_repaint();
+            });
+        });
+    }
+
+    /// An app came back from its install, which `worked` or not: one of those chosen together
+    /// is switched on, with the module of the projects chosen. Whether it was one of them.
+    fn craft_batch_told(&mut self, ctx: &egui::Context, id: &str, worked: bool) -> bool {
+        let batch = self.craft.batch.as_mut();
+        let Some(b) = batch.filter(|b| b.left.iter().any(|x| *x == id)) else {
+            return false;
+        };
+        b.left.retain(|x| *x != id);
+        let over = b.left.is_empty();
+        if worked {
+            self.ws.settings.set_craft_enabled(id, true);
+            module_on(&mut self.ws, &b.projects);
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+        // Once for them all: two at a time would write the same files.
+        if over {
+            self.craft.batch = None;
+            self.craft_sync(ctx);
+        }
+        true
+    }
+
     fn craft_detect(&mut self, ctx: &egui::Context) {
         if self.craft.detecting {
+            self.craft.detect_again = true;
             return;
         }
         self.craft.detecting = true;
@@ -38,6 +176,7 @@ impl NotesApp {
             return;
         }
         self.craft.installing.push(app.id);
+        self.craft.failed.remove(app.id);
         let (slot, c) = (self.craft.installed.clone(), ctx.clone());
         std::thread::spawn(move || {
             let r = craft::install(app);
@@ -59,8 +198,9 @@ impl NotesApp {
         });
     }
 
-    /// Collect what the threads brought back.
-    fn craft_collect(&mut self, ctx: &egui::Context) {
+    /// Collect what the threads brought back. Each frame, whatever the screen: the apps chosen
+    /// together are switched on even once their screen is left.
+    pub(super) fn craft_collect(&mut self, ctx: &egui::Context) {
         let synced = self.craft.synced.lock_or_recover().take();
         if let Some(r) = synced {
             // Only failures are worth a word: a switch that took is what the person expects.
@@ -79,13 +219,31 @@ impl NotesApp {
                 ));
             }
         }
-        if let Some(f) = self.craft.detect.lock_or_recover().take() {
+        let detected = self.craft.detect.lock_or_recover().take();
+        if let Some(f) = detected {
             self.craft.detecting = false;
             self.craft.found = Some(f);
+            if std::mem::take(&mut self.craft.detect_again) {
+                self.craft_detect(ctx);
+            }
         }
         let done = self.craft.installed.lock_or_recover().take();
         for (app, r) in done.unwrap_or_default() {
             self.craft.installing.retain(|id| *id != app.id);
+            // Known at once, without waiting for the next detection.
+            let mut found = self.craft.found.iter_mut().flatten();
+            if let (Ok(p), Some(f)) = (&r, found.find(|f| f.app == app)) {
+                f.cli = Some(p.clone());
+            }
+            if let Err(e) = &r {
+                self.craft.failed.insert(app.id, e.clone());
+            }
+            let together = self.craft_batch_told(ctx, app.id, r.is_ok());
+            // The Design team's screen says it on the app's line.
+            if together && self.view == View::DesignTeam && !self.settings_shown() {
+                self.craft_detect(ctx);
+                continue;
+            }
             match r {
                 Ok(p) => self.info(crate::trf!(
                     "{} installé : {}",
@@ -105,7 +263,6 @@ impl NotesApp {
 
     /// What is on this computer, looked for the first time it is asked; None: not known yet.
     pub(super) fn craft_seen(&mut self, ctx: &egui::Context) -> Option<&[Found]> {
-        self.craft_collect(ctx);
         if self.craft.found.is_none() {
             self.craft_detect(ctx);
         }
@@ -120,7 +277,6 @@ impl NotesApp {
         const GAP: f32 = 12.0;
         const CARD_MIN_W: f32 = 230.0;
         let ctx = ui.ctx().clone();
-        self.craft_collect(&ctx);
         if self.craft.found.is_none() {
             self.craft_detect(&ctx);
         }
@@ -380,6 +536,47 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use std::path::PathBuf;
+
+    #[test]
+    fn apps_chosen_together_say_which_one_is_at_work() {
+        let mut c = CraftUi {
+            installing: vec!["figcraft", "vectorcraft", "pdfcraft"],
+            batch: Some(Batch {
+                left: vec!["figcraft", "vectorcraft"],
+                of: 2,
+                projects: vec![],
+            }),
+            ..Default::default()
+        };
+        assert_eq!(c.install_of("figcraft"), Some(Install::Now(1, 2)));
+        assert_eq!(c.install_of("vectorcraft"), Some(Install::Next));
+        // Installed on its own from the settings meanwhile.
+        assert_eq!(c.install_of("pdfcraft"), Some(Install::Now(1, 1)));
+        assert_eq!(c.install_of("photocraft"), None);
+        c.batch.as_mut().unwrap().left.remove(0);
+        assert_eq!(c.install_of("vectorcraft"), Some(Install::Now(2, 2)));
+    }
+
+    #[test]
+    fn the_module_goes_on_only_in_the_projects_chosen() {
+        let mut ws = Workspace::default();
+        let mut add = |read_only: bool| {
+            let id = ws.create_project("Projet", "");
+            let pr = ws.page_mut(&id).unwrap().project.as_mut().unwrap();
+            pr.set_module(Module::Craft, Some(false));
+            pr.read_only = read_only;
+            id
+        };
+        let (chosen, other, locked) = (add(false), add(false), add(true));
+        let asked = [chosen.clone(), locked.clone(), "gone".to_string()];
+        assert!(module_on(&mut ws, &asked));
+        let on = |id: &str| {
+            let pr = ws.page(id).unwrap().project.as_ref().unwrap();
+            pr.has_module(Module::Craft)
+        };
+        assert!(on(&chosen) && !on(&other) && !on(&locked));
+        assert!(!module_on(&mut ws, &asked), "nothing left to change");
+    }
 
     fn found(cli: bool, app: bool) -> Found {
         Found {

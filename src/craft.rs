@@ -395,10 +395,58 @@ pub fn sum_for(list: &str, file: &str) -> Option<String> {
 /// Download, check and install `app`'s tool from its newest release. Returns where it is.
 pub fn install(app: CraftApp) -> Result<PathBuf, String> {
     let repo = repo(app);
-    let rel = crate::update::latest(&repo)?;
+    let rel = crate::update::latest(&repo).map_err(clear_failure)?;
     install_release(app, &rel, &own_bin_dir(), |name, url, dir| {
-        crate::update::fetch(&repo, &rel, name, url, dir)
+        crate::update::fetch(&repo, &rel, name, url, dir).map_err(clear_failure)
     })
+}
+
+/// What `curl` or `gh` said of a download, in words the person can act on; anything else as it
+/// is.
+fn clear_failure(e: String) -> String {
+    let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
+    let network = [
+        "curl: (5)",
+        "curl: (6)",
+        "curl: (7)",
+        "curl: (28)",
+        "curl: (35)",
+        "curl: (56)",
+        "error connecting to",
+    ];
+    if has(&network) {
+        crate::tr!(
+            "GitHub ne répond pas, vérifie ta connexion à Internet",
+            "GitHub doesn't answer, check your Internet connection"
+        )
+        .into()
+    } else if has(&["error: 403", "error: 429", "HTTP 403", "HTTP 429"]) {
+        crate::tr!(
+            "GitHub refuse pour l'instant, trop de demandes ont été faites, réessaie dans une heure",
+            "GitHub refuses for now, too many requests were made, try again in an hour"
+        )
+        .into()
+    } else if has(&["error: 404", "HTTP 404"]) {
+        crate::tr!(
+            "aucune version de l'app n'est publiée sur GitHub",
+            "no version of the app is published on GitHub"
+        )
+        .into()
+    } else {
+        e
+    }
+}
+
+/// Installs `apps` one after the other with `install`, telling what each gave as soon as it is
+/// known: one that fails doesn't stop those that follow.
+pub fn install_each(
+    apps: &[CraftApp],
+    install: impl Fn(CraftApp) -> Result<PathBuf, String>,
+    mut told: impl FnMut(CraftApp, Result<PathBuf, String>),
+) {
+    for &app in apps {
+        told(app, install(app));
+    }
 }
 
 /// The work of `install`, with the release read and a way to download one of its files.
@@ -675,8 +723,12 @@ mod tests {
 
     /// A release whose tool for this system is a bare program, with its SHA256SUMS.
     fn release(dir: &Path, sums: &str) -> crate::update::Release {
+        release_of("pdfcraft", dir, sums)
+    }
+
+    fn release_of(id: &str, dir: &Path, sums: &str) -> crate::update::Release {
         let name = format!(
-            "pdfcraft-cli-v2.0.0-{}-{}",
+            "{id}-cli-v2.0.0-{}-{}",
             match this_os() {
                 Os::Mac => "macos",
                 Os::Linux => "linux",
@@ -742,6 +794,49 @@ mod tests {
         let mut evil = rel.clone();
         evil.tag = "../../x".into();
         assert!(install_release(pdf, &evil, &bin, fetch).is_err());
+    }
+
+    #[test]
+    fn a_failed_download_is_told_in_clear_words() {
+        let said = |e: &str| clear_failure(format!("dépôt introuvable ou privé ({e}) ; connectez « gh »"));
+        assert!(said("curl: (7) Failed to connect to api.github.com port 443").contains("connexion"));
+        assert!(said("curl: (22) The requested URL returned error: 403").contains("une heure"));
+        assert!(said("curl: (22) The requested URL returned error: 404").contains("aucune version"));
+        assert!(clear_failure("error connecting to api.github.com".into()).contains("connexion"));
+        assert_eq!(clear_failure("disque plein".into()), "disque plein");
+    }
+
+    /// Several apps from false releases: a tampered one is refused, and those after it are
+    /// still installed.
+    #[test]
+    fn apps_are_installed_one_after_the_other_whatever_one_gives() {
+        let t = tmp("each");
+        let bin = t.join("bin");
+        let install = |a: CraftApp| {
+            let up = t.join(a.id);
+            fs::create_dir_all(&up).unwrap();
+            let rel = release_of(a.id, &up, &format!("{}  {{name}}\n", "0".repeat(64)));
+            if a.id != "figcraft" {
+                let name = &rel.assets[0].0;
+                let sum = crate::update::sha256_file(&up.join(name)).unwrap();
+                fs::write(up.join("SHA256SUMS"), format!("{sum}  {name}\n")).unwrap();
+            }
+            install_release(a, &rel, &bin, |name, url, dir| {
+                let to = dir.join(name);
+                fs::copy(up.join(url), &to).map_err(|e| e.to_string())?;
+                Ok(to)
+            })
+        };
+        let apps = ["figcraft", "vectorcraft", "photocraft"].map(|id| app(id).unwrap());
+        let mut told = Vec::new();
+        install_each(&apps, install, |a, r| told.push((a.id, r)));
+        let ids: Vec<&str> = told.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["figcraft", "vectorcraft", "photocraft"]);
+        assert!(told[0].1.as_ref().unwrap_err().contains("SHA-256"));
+        assert!(told[1].1.is_ok() && told[2].1.is_ok());
+        let found = detect_in("", &[bin], &[]);
+        assert_eq!(of(&found, "figcraft").cli, None);
+        assert!(of(&found, "vectorcraft").cli.is_some() && of(&found, "photocraft").cli.is_some());
     }
 
     #[cfg(unix)]

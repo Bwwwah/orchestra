@@ -1,6 +1,7 @@
 //! A message about what a session's start asks (`start_asks`): « Activer Apps Craft » or « Non
 //! merci » for a project, and for each skill a team's sessions work without, « Autoriser »,
-//! which only opens its usual request with what it can run, or « Garder ainsi ».
+//! which only opens its usual request with what it can run, or « Garder ainsi ». And the drawing
+//! apps of the Design team: « Préparer l'équipe Design », its screen, or « Sans ces apps ».
 
 use super::security::line;
 use super::*;
@@ -9,7 +10,7 @@ use crate::app::style::{palette, typo};
 use crate::skills::autonomous;
 use crate::skills::github::{self, Added};
 use crate::skills::scan::Verdict;
-use crate::start_asks::{self, Ask, Craft, Skills};
+use crate::start_asks::{self, Ask, Craft, Design, Skills};
 
 /// The skills are read again this often while the message is shown.
 const LOOK_EVERY: Duration = Duration::from_secs(3);
@@ -57,6 +58,10 @@ pub(in crate::app) enum Asked {
     Allow(usize),
     /// « Garder ainsi » (true), or « Annuler » after it.
     Keep(usize, bool),
+    /// The screen of the Design team.
+    DesignOpen,
+    /// « Sans ces apps » (true), or « Annuler » after it.
+    DesignNo(bool),
 }
 
 /// Where the skill `name` stands, from those of Orchestra and those `kept` as they are.
@@ -119,6 +124,38 @@ pub(super) fn craft_card(ui: &mut egui::Ui, c: &Craft, now: CraftNow) -> Option<
         }
         if kit::button(ui, crate::tr!("Non merci", "No thanks"), false).clicked() {
             asked = Some(Asked::CraftNo(true));
+        }
+    });
+    asked
+}
+
+/// The buttons of the proposal of the Design team's apps, or what became of it. `ready`: those
+/// advised are installed and on.
+pub(super) fn design_card(ui: &mut egui::Ui, d: &Design, ready: bool) -> Option<Asked> {
+    if ready {
+        let said = crate::tr!(
+            "FigCraft et VectorCraft sont installées et actives : tu n'as plus rien à faire ici.",
+            "FigCraft and VectorCraft are installed and on: nothing left for you to do here."
+        );
+        line(ui, said, typo::text(13.0), palette::DONE);
+        return None;
+    }
+    if d.declined {
+        let said = crate::tr!(
+            "C'est noté : l'équipe travaille sans ces apps, et ce ne sera plus proposé. Elles restent dans l'écran de l'équipe Design.",
+            "Noted: the team works without these apps, and this won't be proposed again. They stay on the Design team's screen."
+        );
+        return kit::done_message(ui, said).then_some(Asked::DesignNo(false));
+    }
+    let mut asked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+        let open = crate::tr!("Préparer l'équipe Design", "Prepare the Design team");
+        if kit::button(ui, open, true).clicked() {
+            asked = Some(Asked::DesignOpen);
+        }
+        if kit::button(ui, crate::tr!("Sans ces apps", "Without these apps"), false).clicked() {
+            asked = Some(Asked::DesignNo(true));
         }
     });
     asked
@@ -213,6 +250,10 @@ fn skill_card(ui: &mut egui::Ui, i: usize, name: &str, now: SkillNow) -> Option<
 impl NotesApp {
     /// Looks at the skills of message `i`, shown, when it is due.
     pub(super) fn look_at_asks(&mut self, ctx: &egui::Context, i: usize) {
+        if matches!(self.ws.inbox[i].asks, Some(Ask::Design(_))) {
+            // Which of its apps are here: `asks_shown` reads it.
+            self.craft_seen(ctx);
+        }
         let m = &self.ws.inbox[i];
         let Some(Ask::Skills(k)) = &m.asks else {
             self.asks_look = None;
@@ -250,6 +291,7 @@ impl NotesApp {
                 let look = self.asks_look.as_ref().filter(|l| l.msg == m.id)?;
                 skills_list(ui, k, &look.now)
             }
+            Ask::Design(d) => design_card(ui, d, self.design_apps_ready()),
         }
     }
 
@@ -288,6 +330,14 @@ impl NotesApp {
                 Some(name) => start_asks::keep(&s.team, name, yes),
                 None => Ok(()),
             },
+            (Asked::DesignOpen, _) => {
+                self.show_design_team();
+                Ok(())
+            }
+            (Asked::DesignNo(no), Some(Ask::Design(d))) => {
+                d.declined = no;
+                Ok(())
+            }
             _ => Ok(()),
         };
         // Read again at once, and on coming back from the skill's request.
@@ -361,6 +411,26 @@ mod tests {
         }
         let h = craft(false, CraftNow { on: true, may: true, no_app: false });
         assert!(h.query_by_label("Choisir les apps Craft").is_none());
+    }
+
+    #[test]
+    fn the_design_apps_are_prepared_or_left_out() {
+        let design = |declined, ready| {
+            let d = Design { declined, ..Default::default() };
+            drawn(320.0, move |ui| design_card(ui, &d, ready))
+        };
+        let mut h = design(false, false);
+        for name in ["Préparer l'équipe Design", "Sans ces apps"] {
+            assert!(h.get_by_label(name).rect().right() <= 320.0, "{name}");
+        }
+        assert_eq!(click(&mut h, "Préparer l'équipe Design"), Some(Asked::DesignOpen));
+        assert_eq!(click(&mut h, "Sans ces apps"), Some(Asked::DesignNo(true)));
+        let mut h = design(true, false);
+        assert!(h.query_by_label("Préparer l'équipe Design").is_none());
+        assert_eq!(click(&mut h, "Annuler"), Some(Asked::DesignNo(false)));
+        // Installed since, even after « Sans ces apps ».
+        let h = design(true, true);
+        assert!(h.query_by_label("Annuler").is_none());
     }
 
     fn skills(now: &[SkillNow], width: f32) -> Drawn {

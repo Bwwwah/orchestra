@@ -94,6 +94,12 @@ une IA s'en sert pour écrire des documents, des présentations, des tableurs ou
   sur `github.com/storytold/<app>` est téléchargée. Elle n'est gardée (dans `craft/bin`) que
   si son empreinte SHA-256 est celle du fichier `SHA256SUMS` de la version.
 - **Activation** : un interrupteur par app, éteint par défaut, commun à toutes les IA.
+- **Depuis l'écran de l'équipe Design** (`src/app/design_team.rs`) : FigCraft et VectorCraft
+  sont conseillées, PhotoCraft et DesignCraft au choix. Un clic installe les apps cochées
+  l'une après l'autre, les active, et active le module « Apps Craft » dans les seuls projets
+  cochés. Une app qui échoue ne bloque pas les suivantes et reste désactivée. Hors de cet
+  écran, elles sont proposées une seule fois par ordinateur, dans la boîte de réception, à la
+  première tâche confiée à l'équipe.
 
 ### Qui reçoit les serveurs
 
