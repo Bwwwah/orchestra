@@ -3848,6 +3848,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    /// A copy goes by itself with its branch, here and on the remote, when nothing was done
+    /// in it or when its work was merged by hand; anything else to lose keeps both.
+    #[test]
+    fn a_copy_with_nothing_to_merge_goes_with_its_branch() {
+        let base =
+            std::env::temp_dir().join(format!("orch-tidy-{}", uuid::Uuid::new_v4().simple()));
+        let (repo, copies) = (base.join("repo"), base.join("worktrees"));
+        if !init_repo(&repo) {
+            return;
+        }
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        commit_all(&repo, "a");
+        assert!(ok(&base, &["init", "--bare", "remote.git"]));
+        let remote = base.join("remote.git");
+        assert!(ok(&repo, &["remote", "add", "origin", &remote.display().to_string()]));
+        let session = |title: &str| {
+            let c = make_copy_in(&copies, &repo.display().to_string(), title, "").unwrap();
+            let rec = crate::model::RunRecord {
+                root: c.root,
+                worktree: c.worktree,
+                branch: c.branch,
+                ..Default::default()
+            };
+            (PathBuf::from(&rec.worktree), rec)
+        };
+        let there = |r: &crate::model::RunRecord| {
+            git(&repo, &["branch"]).unwrap().contains(&r.branch) && Path::new(&r.worktree).is_dir()
+        };
+        let gone = |r: &crate::model::RunRecord| {
+            !git(&repo, &["branch"]).unwrap().contains(&r.branch) && !Path::new(&r.worktree).exists()
+        };
+        // Nothing done.
+        let (_, vide) = session("vide");
+        tidy(&vide).unwrap();
+        assert!(gone(&vide));
+        // A file not committed, then a commit not merged: both stay.
+        let (wt, rec) = session("travail");
+        std::fs::write(wt.join("b.txt"), "b").unwrap();
+        assert!(tidy(&rec).is_err() && there(&rec));
+        commit_all(&wt, "b");
+        assert!(tidy(&rec).is_err() && there(&rec));
+        // Merged by hand, the branch on the remote a commit behind.
+        assert!(ok(&wt, &["push", "-u", "origin", &format!("HEAD~1:refs/heads/{}", rec.branch)]));
+        assert!(ok(&repo, &["merge", "--no-ff", "-m", "à la main", &rec.branch]));
+        tidy(&rec).unwrap();
+        assert!(gone(&rec) && repo.join("b.txt").exists());
+        let on_remote = || git(&remote, &["branch"]).unwrap().contains(&rec.branch);
+        for _ in 0..100 {
+            if !on_remote() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!on_remote());
+        // Commits made off its branch: they are nowhere else.
+        let (wt, ailleurs) = session("ailleurs");
+        assert!(ok(&wt, &["switch", "--detach"]));
+        std::fs::write(wt.join("c.txt"), "c").unwrap();
+        commit_all(&wt, "c");
+        assert!(tidy(&ailleurs).is_err() && there(&ailleurs));
+        // The shared branch is never thrown away.
+        let dev = crate::model::RunRecord { branch: DEV.into(), ..ailleurs };
+        assert!(tidy(&dev).is_err());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     /// Two branches touching the same lines are reported before any merge, the others not,
     /// and nothing in the repository moves.
     #[test]

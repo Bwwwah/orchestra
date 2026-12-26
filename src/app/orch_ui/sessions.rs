@@ -281,6 +281,17 @@ impl NotesApp {
         // Copies no session needs any more (merged, discarded, or forgotten): removed
         // if they hold nothing uncommitted, their branches kept.
         auto::clean_copies_later(auto::stale_copies(&self.ws.runs));
+        // The finished sessions still waiting on a copy: it goes, with its branch, if its
+        // work got into the project another way (merged by hand) or if there was none.
+        for r in self.ws.runs.iter().filter(|r| {
+            r.closed.is_empty()
+                && r.resume_at == 0
+                && auto::own_branch(r)
+                && std::path::Path::new(&r.worktree).is_dir()
+        }) {
+            self.orch.to_main.push(r.id.clone());
+            self.orch.tidy.insert(r.id.clone());
+        }
         // And what the copies already gone built, a removal cut short included.
         crate::cargo_share::clean_later();
     }
@@ -1269,15 +1280,19 @@ impl NotesApp {
         for id in ready {
             let Some(rec) = self.ws.runs.iter().find(|x| x.id == id).cloned() else {
                 self.orch.to_main.retain(|x| *x != id);
+                self.orch.tidy.remove(&id);
                 continue;
             };
             let op = if rec.branch == auto::DEV {
                 CopyOp::Park
+            } else if self.orch.tidy.contains(&id) {
+                CopyOp::Tidy
             } else {
                 CopyOp::ToMain
             };
             if self.start_copy_job(ctx, rec, op) {
                 self.orch.to_main.retain(|x| *x != id);
+                self.orch.tidy.remove(&id);
             }
         }
     }
@@ -1312,7 +1327,7 @@ impl NotesApp {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let plan = match op {
             CopyOp::Merge | CopyOp::ToMain => merge_plan(&self.ws, &rec),
-            CopyOp::Park | CopyOp::Discard => None,
+            CopyOp::Park | CopyOp::Discard | CopyOp::Tidy => None,
         };
         if let Some(p) = plan.as_ref().filter(|p| !p.checks.is_empty()) {
             self.info(crate::trf!(
@@ -1324,8 +1339,9 @@ impl NotesApp {
         }
         self.orch.copy_jobs.push(CopyJob {
             id: rec.id.clone(),
-            merge: op != CopyOp::Discard,
+            merge: !matches!(op, CopyOp::Discard | CopyOp::Tidy),
             park: op == CopyOp::Park,
+            tidy: op == CopyOp::Tidy,
             title: rec.title.clone(),
             root: rec.root.clone(),
             done: rx,
@@ -1379,6 +1395,7 @@ impl NotesApp {
                 }),
                 CopyOp::Park => auto::park(&rec),
                 CopyOp::Discard => auto::discard(&rec),
+                CopyOp::Tidy => auto::tidy(&rec),
             };
             let _ = tx.send(res);
             ctx.request_repaint();
@@ -1592,9 +1609,11 @@ impl NotesApp {
         }
         let rec = rec.clone();
         let (commits, dirty) = auto::work_done(&rec, &base);
-        self.queue_ended(&rec, how, !commits.is_empty() || dirty > 0);
-        // Started from the maestro's plan: sending to GitHub is the person's.
-        if !rec.person_ships {
+        let work = !commits.is_empty() || dirty > 0;
+        self.queue_ended(&rec, how, work);
+        // Started from the maestro's plan: sending to GitHub is the person's. Without work,
+        // the branch is about to go: nothing to send.
+        if !rec.person_ships && work {
             auto::push_copy_later(rec.worktree.clone());
         }
         let mut md = auto::session_report(&rec, &commits, dirty, summary);
@@ -1648,9 +1667,13 @@ impl NotesApp {
         // On the shared dev branch: the work stays there and the copy goes, so dev can be
         // opened from the Versions card (unless the session starts again by itself).
         let on_dev = rec.branch == auto::DEV && resume_at == 0;
-        if on_dev || (to_main && (!commits.is_empty() || dirty > 0)) {
+        // Nothing done on a branch of its own (Claude Code didn't start…): both go.
+        let tidy = !work && resume_at == 0 && auto::own_branch(&rec);
+        if on_dev || (to_main && work) || tidy {
             self.orch.to_main.push(id.clone());
-            if commits.is_empty() && dirty == 0 {
+            if tidy {
+                self.orch.tidy.insert(id.clone());
+            } else if !work {
                 self.orch.unchanged.insert(id.clone());
             }
         }
@@ -1833,7 +1856,7 @@ impl NotesApp {
                 }
                 finished.push((
                     j.id.clone(),
-                    if j.park { 2 } else { j.merge as u8 },
+                    j.kind(),
                     j.title.clone(),
                     res,
                 ));
@@ -1843,7 +1866,7 @@ impl NotesApp {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 finished.push((
                     j.id.clone(),
-                    if j.park { 2 } else { j.merge as u8 },
+                    j.kind(),
                     j.title.clone(),
                     Err(crate::tr!("interrompu", "interrupted").into()),
                 ));
@@ -1895,16 +1918,19 @@ impl NotesApp {
                         x.closed = match merge {
                             2 if unchanged => crate::tr!("aucun fichier changé", "no file changed").into(),
                             2 => crate::tr!("gardé sur dev", "kept on dev").into(),
+                            3 => crate::tr!("rien à fusionner", "nothing to merge").into(),
                             1 => crate::tr!("fusionné", "merged").into(),
                             _ => crate::tr!("abandonné", "discarded").into(),
                         };
                     }
                     self.dirty_since.get_or_insert_with(Instant::now);
                     self.detect_changes();
-                    if !(merge == 2 && unchanged) {
+                    if !(merge == 2 && unchanged || merge == 3) {
                         self.info(format!("{title} : {m}"));
                     }
                 }
+                // Something to merge after all, or not sure: the copy stays, as before.
+                Err(e) if merge == 3 => eprintln!("orchestra: copy of {title} kept: {e}"),
                 // A merge: about its project and its report, so the inbox offers to sort it
                 // out with the AI. Held by its tests: already told above.
                 Err(e) if merge == 1 => {

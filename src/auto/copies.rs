@@ -792,6 +792,49 @@ pub fn discard(r: &crate::model::RunRecord) -> Result<String, String> {
     Ok(crate::tr!("Copie et branche supprimées.", "Copy and branch deleted.").into())
 }
 
+/// The session worked on a branch made for it alone (`orchestra/auto-…`).
+pub fn own_branch(r: &crate::model::RunRecord) -> bool {
+    r.branch.starts_with("orchestra/auto-")
+}
+
+/// Throw the copy and the branch of a session away when they hold nothing the branch its
+/// work goes into doesn't have: no work was done, or it was merged by hand. Err, and nothing
+/// moves, as soon as anything would be lost or can't be told.
+pub fn tidy(r: &crate::model::RunRecord) -> Result<String, String> {
+    let kept = |why: &str| Err(why.to_string());
+    if !own_branch(r) {
+        return kept("not a branch of its own");
+    }
+    let rd = PathBuf::from(&r.root);
+    let wt = PathBuf::from(&r.worktree);
+    // Commits made elsewhere than on its branch would be lost with the copy.
+    if git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim() != r.branch {
+        return kept("the copy is on another branch");
+    }
+    if !git(&wt, &["status", "--porcelain"])?.trim().is_empty() {
+        return kept("changes not committed");
+    }
+    let into = merge_target(r);
+    if into.is_empty() || into == "HEAD" || into == r.branch {
+        return kept("no branch to compare with");
+    }
+    let into = format!("refs/heads/{into}");
+    let merged = |b: &str| git(&rd, &["merge-base", "--is-ancestor", b, &into]).is_ok();
+    if !merged(&format!("refs/heads/{}", r.branch)) {
+        return kept("work not merged");
+    }
+    let remote = format!("refs/remotes/origin/{}", r.branch);
+    if git(&rd, &["rev-parse", "--verify", "--quiet", &remote]).is_ok() && !merged(&remote) {
+        return kept("work not merged on the remote");
+    }
+    drop_copy(&rd, &r.worktree, false)?;
+    let _ = git(&rd, &["worktree", "prune"]);
+    // -D: -d would compare with the branch on the remote, which may be behind.
+    git(&rd, &["branch", "-D", &r.branch])?;
+    delete_remote_later(r.root.clone(), r.branch.clone());
+    Ok(crate::tr!("Copie et branche supprimées.", "Copy and branch deleted.").into())
+}
+
 /// A session right in the project's folder `dir`: no copy and no git to go back with, so a
 /// backup of the folder in `backups` first, or no session.
 pub(super) fn in_place_copy(dir: &Path, backups: &Path, title: &str) -> Result<Copy, String> {

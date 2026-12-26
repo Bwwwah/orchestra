@@ -313,6 +313,8 @@ enum CopyOp {
     /// A session on the shared `dev` branch: its work stays there, its copy goes.
     Park,
     Discard,
+    /// A session with nothing left to merge: its copy and its branch go, if that is so.
+    Tidy,
 }
 
 /// A merge or a discard of a finished session's copy, running on its own thread.
@@ -321,6 +323,8 @@ struct CopyJob {
     merge: bool,
     /// Kept on `dev` rather than merged.
     park: bool,
+    /// Nothing to merge (`CopyOp::Tidy`).
+    tidy: bool,
     title: String,
     /// The project's repository.
     root: String,
@@ -333,6 +337,17 @@ struct CopyJob {
     tests: std::sync::Arc<std::sync::Mutex<Option<crate::verify::Outcome>>>,
     /// Stops those tests (the app quits): nothing is then merged.
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl CopyJob {
+    /// 0: discarded, 1: merged, 2: kept on `dev`, 3: nothing to merge.
+    fn kind(&self) -> u8 {
+        match self {
+            j if j.tidy => 3,
+            j if j.park => 2,
+            j => j.merge as u8,
+        }
+    }
 }
 
 /// A subscription: an AI, and the id of its added account (empty: its usual one). Each has
@@ -390,6 +405,8 @@ pub struct Orch {
     to_main: Vec<String>,
     /// Among them, those on dev that changed no file (a Design step): nothing to say of them.
     unchanged: HashSet<String>,
+    /// Among them too, those with nothing to merge: only their copy and branch go.
+    tidy: HashSet<String>,
     /// Keeps the computer awake while sessions run.
     awake: crate::awake::Awake,
     /// When closing the window last only hid it because sessions were running.
