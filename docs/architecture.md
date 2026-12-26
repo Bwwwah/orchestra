@@ -96,6 +96,7 @@ relève le résultat à chaque image dans une fonction `…_tick`.
 | `sync/openai.rs`, `sync/brief.rs` | un modèle compatible OpenAI (Ollama, Mistral…) et le résumé du projet qu'il reçoit, faute d'outils |
 | `auto.rs`, `auto/` | le mode autonome (voir [mode-autonome.md](mode-autonome.md)) : les IA et leurs commandes, puis un fichier par partie (`rules`, `copies`, `reader`, `prompts`, `limits`, `report`, `dates`) |
 | `preflight.rs`, `preflight/known.rs` | le contrôle de sécurité au début d'une session, et les points déjà signalés ou acceptés, par projet (`security-known.json`, sur cet ordinateur seulement, avec une empreinte et jamais la ligne) |
+| `start_asks.rs` | ce que le début d'une session demande dans la boîte de réception (module « Apps Craft », skills d'équipe à autoriser), et ce qui a déjà été dit ou refusé (`start-asks.json`, sur cet ordinateur seulement) |
 | `sessions.rs` | lecture en direct des fichiers de session de Claude Code et Codex |
 | `usage.rs` | utilisation de l'abonnement Claude, via la ligne d'état |
 | `terminal.rs` | pseudo-terminal (portable-pty + vt100) |

@@ -186,20 +186,6 @@ pub fn skills_note(team: &Team, agent: Agent, ready: &[String]) -> String {
     )
 }
 
-/// Said to the person when a session starts on a step of the team: its skills left out,
-/// because they aren't validated for autonomous sessions on this computer.
-pub fn skills_left_out(team: &Team, ready: &[String]) -> Option<String> {
-    let (_, left) = skills(team, ready);
-    (!left.is_empty()).then(|| {
-        crate::trf!(
-            "L'équipe {} utilise ces skills, mais ils ne sont pas validés pour les sessions autonomes sur cet ordinateur : {}. La session travaille sans eux ; l'écran Skills permet de les valider.",
-            "The team {} uses these skills, but they aren't validated for autonomous sessions on this computer: {}. The session works without them; the Skills screen lets you validate them.",
-            team.name,
-            left.join(", ")
-        )
-    })
-}
-
 /// The names of the skills validated for autonomous sessions on this computer.
 pub fn ready_skills() -> Vec<String> {
     crate::skills::autonomous::ready(&crate::skills::github::store_dir())
@@ -341,9 +327,6 @@ mod tests {
         assert!(!note.contains("danger") && !note.contains("pdf"), "{note}");
         assert!(skills_note(&t, Agent::Antigravity, &ready).is_empty());
         assert!(skills_note(&t, Agent::ClaudeCode, &[]).is_empty());
-        assert!(skills_left_out(&t, &ready).unwrap().contains("danger"));
-        t.skills.pop();
-        assert_eq!(skills_left_out(&t, &ready), None);
     }
 
     #[test]

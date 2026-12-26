@@ -62,6 +62,30 @@ impl NotesApp {
             self.skill_detail(dir);
         }
     }
+
+    /// `show_skill`, with the request that makes it usable by an AI working alone open: what it
+    /// can run, then the person's click. Nothing is validated from here; one whose check found
+    /// a danger only shows why it can't be.
+    pub(in crate::app) fn ask_alone(&mut self, id: &str, name: &str) {
+        self.show_skill(id, name);
+        let mut added = self.skill_add.added.iter();
+        let Some(a) = added.find(|a| a.fetched.name.eq_ignore_ascii_case(name)) else {
+            self.fail(crate::tr!(
+                "Ce skill n'est plus dans Orchestra.",
+                "This skill is no longer in Orchestra."
+            ));
+            return;
+        };
+        let scan = a.fetched.scan.as_ref();
+        let danger = scan.is_none_or(|r| r.verdict() == crate::skills::scan::Verdict::Danger);
+        if danger || autonomous::validated_as_listed(&a.fetched) {
+            return;
+        }
+        let dir = a.dir.clone();
+        let holds = crate::skills::preview::read(&dir);
+        self.skill_add.switch_note = None;
+        self.skill_add.autonomous_ask = Some((dir, holds));
+    }
 }
 
 #[cfg(test)]

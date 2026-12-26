@@ -215,6 +215,8 @@ pub struct NotesApp {
     project_settings: projects::SettingsPanel,
     /// The points of the security message shown in the inbox.
     security_look: Option<orch_ui::SecurityLook>,
+    /// The skills of the message shown in the inbox that asks to allow some.
+    asks_look: Option<orch_ui::AsksLook>,
     /// The page whose « Versions » window is open, with its versions (history.rs).
     page_versions: Option<page_versions::Open>,
     /// Text of the "add a step" field on a project page.
@@ -400,6 +402,7 @@ impl NotesApp {
             launch_settings: None,
             project_settings: Default::default(),
             security_look: None,
+            asks_look: None,
             page_versions: None,
             new_step: String::new(),
             watcher: None,

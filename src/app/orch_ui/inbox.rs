@@ -3,8 +3,10 @@
 
 use super::*;
 
+mod asks;
 mod screen;
 mod security;
+pub(in crate::app) use asks::AsksLook;
 pub(in crate::app) use screen::show_message;
 pub(in crate::app) use security::SecurityLook;
 

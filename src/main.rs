@@ -66,6 +66,7 @@ mod setup;
 mod shot;
 mod skills;
 mod space;
+mod start_asks;
 mod store;
 mod sync;
 mod team;

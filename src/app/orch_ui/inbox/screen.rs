@@ -6,6 +6,7 @@
 //! facts and what can be done with it. On a narrow window the list fills the screen and the
 //! message chosen takes its place, with a way back.
 
+use super::asks;
 use super::security::{PointAsked, points_list};
 use super::*;
 use crate::app::parts::kit;
@@ -259,6 +260,8 @@ enum Do {
     Skills(usize, NewsAsked),
     /// A button of a point of a message about security.
     Security(usize, PointAsked),
+    /// A button of a message about what a session's start asks.
+    Ask(usize, asks::Asked),
     /// A skill the session didn't read: its project, the skill's name.
     Skill(String, String),
     AllRead,
@@ -328,6 +331,7 @@ impl NotesApp {
         }
         if let (Some(r), Some(i)) = (detail_rect, current) {
             self.look_at_security(&ctx, i);
+            self.look_at_asks(&ctx, i);
             let mut p = pane(ui, r);
             if let Some(d) = self.inbox_detail(&mut p, i, !wide, &t) {
                 todo = Some(d);
@@ -638,6 +642,9 @@ impl NotesApp {
                         {
                             todo = Some(Do::Security(i, asked));
                         }
+                        if let Some(asked) = self.asks_shown(ui, m) {
+                            todo = Some(Do::Ask(i, asked));
+                        }
                         let (_, analysis) = split_analysis(&m.text);
                         if m.kind == "question" {
                             if let Some(a) = analysis.filter(|a| !a.is_empty()) {
@@ -680,7 +687,8 @@ impl NotesApp {
                                     _ => None,
                                 };
                                 // The main button: the unblocking one when an AI waits, else opening.
-                                let mut main = !fixable && m.skills.is_none() && m.security.is_none();
+                                let buttons = m.skills.is_some() || m.security.is_some() || m.asks.is_some();
+                                let mut main = !fixable && !buttons;
                                 if let Some(a) = unblock {
                                     let label = a.label();
                                     if kit::button(ui, label, true).clicked() {
@@ -808,6 +816,7 @@ impl NotesApp {
                 self.skills_news_asked(&ctx, &id, asked);
             }
             Do::Security(i, asked) => self.security_point_asked(&ctx, i, asked),
+            Do::Ask(i, asked) => self.ask_answered(i, asked),
             Do::Skill(project, name) => self.show_skill(&project, &name),
             Do::AllRead => {
                 for m in self.ws.inbox.iter_mut() {

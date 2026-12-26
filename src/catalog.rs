@@ -1042,28 +1042,19 @@ pub fn asks_craft_file(title: &str) -> bool {
         .any(|w| WORDS.contains(&w))
 }
 
-/// The proposal to show before an autonomous session: when the project has not the Crafting
-/// Apps module and an open step asks for a file they make, say so and offer to switch the
-/// module on (project settings → Modules). `None` otherwise. Keywords only, no AI.
-pub fn craft_module_proposal(pr: &crate::project::Project) -> Option<String> {
+/// The open steps that ask for a file the Crafting Apps make, in a project without their
+/// module: what a session's start proposes to switch it on for (`start_asks`). Keywords only,
+/// no AI.
+pub fn craft_asking(pr: &crate::project::Project) -> Vec<&crate::project::Step> {
     if pr.has_module(crate::project::Module::Craft) {
-        return None;
+        return Vec::new();
     }
-    let asking: Vec<&str> = pr
-        .steps
+    let open = |s: &&crate::project::Step| s.status != crate::project::StepStatus::Done;
+    pr.steps
         .iter()
-        .filter(|s| s.status != crate::project::StepStatus::Done && asks_craft_file(&s.title))
-        .map(|s| s.title.as_str())
-        .collect();
-    let first = asking.first()?;
-    let more = if asking.len() > 1 {
-        format!(" (et {} autre(s))", asking.len() - 1)
-    } else {
-        String::new()
-    };
-    Some(format!(
-        "L'étape « {first} »{more} demande un fichier (PowerPoint, Word, Excel ou PDF) que seules les apps Craft savent faire, et le module « Apps Craft » est désactivé pour ce projet. Pour l'activer : réglages du projet → Modules → Apps Craft. Sans lui, la session posera une question au lieu de contourner."
-    ))
+        .filter(open)
+        .filter(|s| asks_craft_file(&s.title))
+        .collect()
 }
 
 /// The names of the apps switched on (`on`, `Settings::craft_on`) whose server takes no
@@ -1896,17 +1887,22 @@ mod tests {
         let mut pr = crate::project::Project::default();
         pr.set_module(Module::Craft, Some(false));
         pr.add_step("Rapport : écrire le parseur", "moi");
-        assert_eq!(craft_module_proposal(&pr), None);
+        assert!(craft_asking(&pr).is_empty());
         let b = pr.add_step("Livrable : faire une présentation PowerPoint", "moi");
         pr.add_step("Export : générer un PDF", "moi");
-        let t = craft_module_proposal(&pr).unwrap();
-        assert!(t.contains("présentation PowerPoint") && t.contains("et 1 autre"));
+        let titles = |pr: &crate::project::Project| -> Vec<String> {
+            craft_asking(pr).iter().map(|s| s.title.clone()).collect()
+        };
+        assert_eq!(
+            titles(&pr),
+            ["Livrable : faire une présentation PowerPoint", "Export : générer un PDF"]
+        );
         // A finished step no longer asks.
         pr.set_step_status(&b, StepStatus::Done);
-        assert!(!craft_module_proposal(&pr).unwrap().contains("et 1 autre"));
+        assert_eq!(titles(&pr), ["Export : générer un PDF"]);
         // Module on: nothing to propose.
         pr.set_module(Module::Craft, Some(true));
-        assert_eq!(craft_module_proposal(&pr), None);
+        assert!(craft_asking(&pr).is_empty());
     }
 
     #[test]

@@ -713,11 +713,8 @@ impl NotesApp {
         let term = start.terminal(ctx, &self.ws.settings, key)?;
         // A problem found in the project is only a warning: the session goes on.
         let issues = crate::preflight::scan(Path::new(&start.copy.worktree));
-        let craft_proposal = crate::catalog::craft_module_proposal(pr);
-        let skills_left_out = start
-            .team
-            .as_ref()
-            .and_then(|t| crate::team_ai::skills_left_out(t, &crate::team_ai::ready_skills()));
+        let ready = crate::team_ai::ready_skills();
+        let (asks, asks_kept) = crate::start_asks::look(project, pr, start.team.as_ref(), &ready);
         let id = crate::model::new_id();
         let (kept, mission) = start.l.missions(pr);
         let first_prompt = start.prompt(&self.ws, &mission);
@@ -734,16 +731,12 @@ impl NotesApp {
         self.dirty_since.get_or_insert_with(Instant::now);
         self.orch.runs.push(live);
         self.tell_security(project, issues);
-        for (title, text) in [
-            ("Apps Craft : activer le module ?", craft_proposal),
-            (
-                crate::tr!("Skills de l'équipe non utilisés", "Team skills not used"),
-                skills_left_out,
-            ),
-        ] {
-            if let Some(text) = text {
-                self.ws.notify("info", project, title, &text, None);
-            }
+        for ask in asks {
+            let gone = crate::start_asks::send(&mut self.ws, project, ask);
+            self.inbox_removed.extend(gone);
+        }
+        if let Err(e) = asks_kept {
+            self.fail(e);
         }
         // The step a replaced restart was waiting on is released.
         for left in replaced {

@@ -2121,12 +2121,14 @@ mod tests {
         pub(super) static HOLDER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     }
 
-    /// Accepting a point of the scan before a session is the person's click: no tool does it,
-    /// nor changes what they accepted.
+    /// Accepting a point of the scan before a session, or answering what its start asks, is the
+    /// person's click: no tool does it, nor changes what they chose.
     #[test]
     fn no_tool_touches_the_security_points() {
         let code = include_str!("mcp.rs");
-        for name in [concat!("pre", "flight::"), concat!("security", "-known"), concat!(".sec", "urity")] {
+        let points = [concat!("pre", "flight::"), concat!("security", "-known"), concat!(".sec", "urity")];
+        let asks = [concat!("start", "_asks"), concat!("start", "-asks"), concat!(".as", "ks")];
+        for name in points.into_iter().chain(asks) {
             assert!(!code.contains(name), "{name}");
         }
     }

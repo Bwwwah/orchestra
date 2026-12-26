@@ -81,7 +81,7 @@ enum Click {
     Fix,
 }
 
-fn line(ui: &mut egui::Ui, said: &str, font: egui::FontId, color: Color32) {
+pub(super) fn line(ui: &mut egui::Ui, said: &str, font: egui::FontId, color: Color32) {
     // Written with Markdown's marks for the message in words.
     let said = RichText::new(said.replace('`', "")).font(font).color(color);
     ui.add(egui::Label::new(said).wrap());
