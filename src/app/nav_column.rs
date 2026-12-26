@@ -857,7 +857,7 @@ impl NotesApp {
             }
         }
         let me = super::members_ui::my_id(ctx);
-        let tasks = super::my_tasks::sidebar_count(&self.ws, &me).unwrap_or(0);
+        let tasks = super::my_tasks::sidebar_count(&self.ws, &me, &self.my_tasks_now());
         let unread = if self.inbox_badges_visible() {
             self.ws.unread()
         } else {

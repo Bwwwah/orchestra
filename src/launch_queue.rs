@@ -166,9 +166,9 @@ fn finished(pr: &Project, task: &str) -> bool {
     s.is_none_or(|s| s.status == StepStatus::Done || s.awaiting_merge())
 }
 
-fn latest<'a>(seen: &Seen<'a>, cur: &Current) -> Option<&'a RunRecord> {
-    seen.runs.iter().rev().find(|r| {
-        r.project == seen.project && r.step == cur.queued.task && r.started >= cur.since
+fn latest<'a>(project: &str, runs: &'a [RunRecord], cur: &Current) -> Option<&'a RunRecord> {
+    runs.iter().rev().find(|r| {
+        r.project == project && r.step == cur.queued.task && r.started >= cur.since
     })
 }
 
@@ -182,7 +182,7 @@ fn limit_text(until: u64, wall: u64) -> String {
 
 impl Current {
     fn follow(&mut self, seen: &Seen, go: bool) -> Follow {
-        let Some(rec) = latest(seen, self) else {
+        let Some(rec) = latest(seen.project, seen.runs, self) else {
             return if go {
                 Follow::Again(0)
             } else {
@@ -272,6 +272,25 @@ impl Line {
     /// The current task's session is over: the task can be taken out of the line.
     pub fn current_over(&self) -> bool {
         self.current.as_ref().is_some_and(|c| c.ended.is_some())
+    }
+
+    /// The session of the current task, over, whose work the person has to merge before the line
+    /// goes on. `merging`: see `Seen::merging`.
+    pub fn to_merge<'a>(
+        &self,
+        project: &str,
+        pr: &Project,
+        runs: &'a [RunRecord],
+        merging: &[String],
+    ) -> Option<&'a RunRecord> {
+        let cur = self.current.as_ref()?;
+        if !cur.ended.as_ref().is_some_and(|e| e.work) || !finished(pr, &cur.queued.task) {
+            return None;
+        }
+        latest(project, runs, cur).filter(|r| {
+            let over = !r.outcome.is_empty() && r.resume_at == 0;
+            over && r.closed.is_empty() && !merging.contains(&r.id)
+        })
     }
 
     /// What the line sees of the project moves it on: at most one thing to do.

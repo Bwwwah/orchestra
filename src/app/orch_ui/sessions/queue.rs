@@ -138,6 +138,35 @@ impl NotesApp {
         }
     }
 
+    /// The sessions being merged, or about to be (their ids).
+    fn merging(&self) -> Vec<String> {
+        let jobs = self.orch.copy_jobs.iter().map(|j| j.id.clone());
+        self.orch.to_main.iter().cloned().chain(jobs).collect()
+    }
+
+    /// The sessions and the queue, as « Mes tâches » shows them.
+    pub(in crate::app) fn my_tasks_now(&self) -> crate::app::my_tasks::Now<'_> {
+        let me = crate::store::computer_id();
+        let session = |r: &LiveRun| {
+            let pr = self.ws.page(&r.project).and_then(|p| p.project.as_ref());
+            let steps = pr.map_or(&[][..], |pr| &pr.steps);
+            let step = session_step(sent_on(&self.ws.runs, &r.id), steps, &holder_of(r.agent, &me));
+            crate::app::my_tasks::Session {
+                run: r.id.clone(),
+                project: r.project.clone(),
+                step: step.map(|s| s.id.clone()).unwrap_or_default(),
+                ai: r.agent.label().to_string(),
+                state: r.state_text(),
+            }
+        };
+        crate::app::my_tasks::Now {
+            sessions: self.orch.runs.iter().map(session).collect(),
+            queue: &self.orch.queue,
+            merging: self.merging(),
+            at: crate::model::now_ms(),
+        }
+    }
+
     /// Moves each line on.
     pub(super) fn queue_tick(&mut self, ctx: &egui::Context) {
         let left = self.orch.queue.open(&crate::store::space_id());
@@ -153,13 +182,7 @@ impl NotesApp {
         }
         let me = crate::identity::my_id();
         let computer = crate::store::computer_id();
-        let merging: Vec<String> = self
-            .orch
-            .to_main
-            .iter()
-            .cloned()
-            .chain(self.orch.copy_jobs.iter().map(|j| j.id.clone()))
-            .collect();
+        let merging = self.merging();
         for id in projects {
             let page = self.ws.page(&id).filter(|p| !p.trashed);
             let Some(pr) = page.and_then(|p| p.project.as_ref()) else {

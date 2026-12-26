@@ -19,7 +19,7 @@ enum View {
     Home,
     Trash,
     Projects,
-    /// « Mes tâches »: the steps the person is responsible for (my_tasks.rs).
+    /// « Mes tâches »: the open tasks of every project (my_tasks.rs).
     Tasks,
     Orchestra,
     Inbox,
