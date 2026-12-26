@@ -3,6 +3,7 @@
 //! « 1 sur 4 » and a bar per sub-task in its team's colour. An ordinary task is one line. The
 //! finished ones are folded in a last card.
 
+use super::task_select::Selection;
 use super::team_steps::{Asked, StepMenu, check_box, more_button, sent_back_line};
 use super::*;
 use crate::app::icons::Icon;
@@ -39,6 +40,8 @@ pub(super) struct Board<'a> {
     /// The debated groups whose sub-tasks are being worked out or proposed, shown above
     /// (new_task.rs).
     pub busy: Vec<String>,
+    /// The tasks that can be selected, in the order of the cards; filled by `selecting`.
+    pub selectable: Vec<String>,
 }
 
 impl Board<'_> {
@@ -160,11 +163,38 @@ pub(super) fn state(b: &Board, s: &Step) -> (egui::Color32, String) {
     (palette::TEXT_SECOND, crate::tr!("à faire", "to do").into())
 }
 
+/// `task_cards`, with the boxes and the quick buttons to select several tasks when that mode is
+/// on (task_select.rs). Escape ends it.
+pub(super) fn selecting(
+    ui: &mut egui::Ui,
+    b: &mut Board,
+    menu: &mut StepMenu<'_>,
+) -> Option<Asked> {
+    let on = task_select::load(ui.ctx(), b.page_id).filter(|_| !b.pr.read_only);
+    let mut selection = on.filter(|_| !task_select::escaped(ui.ctx()));
+    if let Some(selection) = &mut selection {
+        selection.keep(b.pr);
+        let shown = entries(b.pr).0.into_iter().flat_map(|e| match e {
+            Entry::Alone(s) => vec![s],
+            Entry::Group(_, subs) => subs,
+        });
+        let free = shown.filter(|s| task_select::locked(b, s).is_none());
+        b.selectable = free.map(|s| s.id.clone()).collect();
+        task_select::quick_picks(ui, b, selection);
+        ui.add_space(GAP);
+    }
+    let asked = task_cards(ui, b, menu, &mut selection);
+    task_select::store(ui.ctx(), b.page_id, selection);
+    asked
+}
+
 /// The cards of the project of `b`; returns what a click asked. `menu`: a task's « ⋯ ».
-pub(super) fn task_cards(
+/// `selection`: the tasks selected, while several are.
+fn task_cards(
     ui: &mut egui::Ui,
     b: &Board,
     menu: &mut StepMenu<'_>,
+    selection: &mut Option<Selection>,
 ) -> Option<Asked> {
     let (open, done) = entries(b.pr);
     let mut asked = None;
@@ -183,13 +213,15 @@ pub(super) fn task_cards(
     let ids: Vec<String> = open.iter().filter_map(|e| e.anchor(b.pr)).collect();
     for e in &open {
         let got = match e {
-            Entry::Alone(s) => kit::card(ui, |ui| task_row(ui, b, s, &ids, true, menu)).inner,
-            Entry::Group(g, subs) => group_card(ui, b, g, subs, menu),
+            Entry::Alone(s) => {
+                kit::card(ui, |ui| task_row(ui, b, s, &ids, true, menu, selection.as_mut())).inner
+            }
+            Entry::Group(g, subs) => group_card(ui, b, g, subs, menu, selection.as_mut()),
         };
         asked = asked.or(got);
     }
     if !done.is_empty() {
-        asked = asked.or(done_card(ui, b, &done, menu));
+        asked = asked.or(done_card(ui, b, &done, menu, selection.as_mut()));
     }
     asked
 }
@@ -229,6 +261,7 @@ fn group_card(
     g: &TaskGroup,
     subs: &[&Step],
     menu: &mut StepMenu<'_>,
+    mut selection: Option<&mut Selection>,
 ) -> Option<Asked> {
     let key = egui::Id::unique(("task-group-open", b.page_id, &g.id));
     let live = subs.iter().any(|s| s.status != StepStatus::Done);
@@ -250,6 +283,9 @@ fn group_card(
             bars(ui, b, subs);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
+                if let Some(selection) = selection.as_deref_mut() {
+                    task_select::group_box(ui, b, &g.title, subs, selection);
+                }
                 let title = words(&g.title, typo::semibold(typo::CARD_TITLE), palette::TEXT);
                 fold(ui, &mut open, &g.title, egui::Label::new(title));
             });
@@ -261,7 +297,8 @@ fn group_card(
                 .map(|s| s.id.clone())
                 .collect();
             for s in subs {
-                asked = asked.take().or(task_row(ui, b, s, &ids, false, menu));
+                let got = task_row(ui, b, s, &ids, false, menu, selection.as_deref_mut());
+                asked = asked.take().or(got);
             }
         }
     });
@@ -317,7 +354,8 @@ fn review_button(ui: &mut egui::Ui, b: &Board, s: &Step) -> Option<Asked> {
 
 /// A task on one line: its box, its title, where it stands, its team and its « ⋯ » (also a
 /// right click on the title); why it was sent back, under it. `ids`: its open neighbours.
-/// `alone`: no title above says that it can be merged, so the row does.
+/// `alone`: no title above says that it can be merged, so the row does. `selection`: while
+/// several tasks are selected, a click on the box or the title only selects this one.
 pub(super) fn task_row(
     ui: &mut egui::Ui,
     b: &Board,
@@ -325,6 +363,7 @@ pub(super) fn task_row(
     ids: &[String],
     alone: bool,
     menu: &mut StepMenu<'_>,
+    mut selection: Option<&mut Selection>,
 ) -> Option<Asked> {
     let ro = b.pr.read_only;
     let done = s.status == StepStatus::Done;
@@ -335,7 +374,9 @@ pub(super) fn task_row(
         ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let free = !ro && (!s.awaiting_merge() || b.merges());
-            if check_box(ui, done, free, &s.title).clicked() {
+            if let Some(selection) = selection.as_deref_mut() {
+                task_select::task_box(ui, b, s, selection);
+            } else if check_box(ui, done, free, &s.title).clicked() {
                 asked = Some(Asked::Tick(s.id.clone()));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -367,7 +408,10 @@ pub(super) fn task_row(
                         menu(egui::Popup::context_menu(&title), s, ids);
                     }
                     if title.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        asked = Some(Asked::Open(s.id.clone()));
+                        match selection {
+                            Some(selection) => task_select::click(ui, b, s, selection),
+                            None => asked = Some(Asked::Open(s.id.clone())),
+                        }
                     }
                 });
             });
@@ -459,6 +503,7 @@ fn done_card(
     b: &Board,
     done: &[Entry],
     menu: &mut StepMenu<'_>,
+    mut selection: Option<&mut Selection>,
 ) -> Option<Asked> {
     let key = egui::Id::unique(("tasks-done-open", b.page_id));
     let mut open: bool = ui.data(|d| d.get_temp(key)).unwrap_or(false);
@@ -477,7 +522,8 @@ fn done_card(
         if open {
             for e in done {
                 if let Entry::Alone(s) = e {
-                    asked = asked.take().or(task_row(ui, b, s, &[], true, menu));
+                    let got = task_row(ui, b, s, &[], true, menu, selection.as_deref_mut());
+                    asked = asked.take().or(got);
                 }
             }
         }
@@ -486,7 +532,8 @@ fn done_card(
     if open {
         for e in done {
             if let Entry::Group(g, subs) = e {
-                asked = asked.take().or(group_card(ui, b, g, subs, menu));
+                let got = group_card(ui, b, g, subs, menu, selection.as_deref_mut());
+                asked = asked.take().or(got);
             }
         }
     }
@@ -535,7 +582,7 @@ mod tests {
                 if !crate::app::fonts_ready(ui) {
                     return;
                 }
-                let board = Board {
+                let mut board = Board {
                     page_id: "p",
                     pr: &s.pr,
                     teams: &teams,
@@ -544,9 +591,10 @@ mod tests {
                     versions: true,
                     debates: &[],
                     busy: vec![],
+                    selectable: vec![],
                 };
                 let near = &mut s.near;
-                let got = task_cards(ui, &board, &mut |_, step, ids| {
+                let got = selecting(ui, &mut board, &mut |_, step, ids| {
                     if step.title == "Relire" {
                         *near = ids.to_vec();
                     }

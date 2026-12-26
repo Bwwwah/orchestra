@@ -13,9 +13,8 @@ mod menu;
 pub(in crate::app) use board::as_board;
 pub(super) use menu::{Picked, apply_picked, step_menu};
 
-/// Why task `s` can't change team now: an AI is at work on it, in one of the `sessions` here or
-/// from another computer. None: it can.
-pub(super) fn team_locked(sessions: &[StepSession], s: &Step) -> Option<String> {
+/// The AI at work on task `s`, in one of the `sessions` here or from another computer.
+pub(super) fn at_work(sessions: &[StepSession], s: &Step) -> Option<String> {
     let ai = match sessions.iter().find(|x| x.step == s.id) {
         Some(x) => x.ai.clone(),
         // Whoever holds it, this computer's AIs included.
@@ -29,7 +28,12 @@ pub(super) fn team_locked(sessions: &[StepSession], s: &Step) -> Option<String> 
         }
         None => return None,
     };
-    let ai = if ai.is_empty() { crate::tr!("Une IA", "An AI").to_string() } else { ai };
+    Some(if ai.is_empty() { crate::tr!("Une IA", "An AI").to_string() } else { ai })
+}
+
+/// Why task `s` can't change team now: an AI is `at_work` on it. None: it can.
+pub(super) fn team_locked(sessions: &[StepSession], s: &Step) -> Option<String> {
+    let ai = at_work(sessions, s)?;
     Some(crate::trf!(
         "{ai} s'occupe de cette tâche : elle changera d'équipe quand l'IA aura fini.",
         "{ai} is at work on this task: it can change team once the AI is done."
@@ -453,7 +457,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
             return;
         }
         if !v.checked.is_empty() && !ro {
-            bulk_bar(ui, &mut v, pr, &folder, c.teams, vers, &mut changes, t);
+            bulk_bar(ui, &c, &mut v, pr, &folder, vers, &mut changes);
             ui.add_space(6.0);
         }
         let side = ui.available_width() >= SIDE_PANEL_MIN && v.selected.is_some();
@@ -963,8 +967,8 @@ fn task_list(
                     if child
                         .checkbox(&mut on, "")
                         .on_hover_text(crate::tr!(
-                            "Cocher pour changer plusieurs tâches à la fois",
-                            "Tick to change several tasks at once"
+                            "Sélectionner pour changer plusieurs tâches à la fois",
+                            "Select to change several tasks at once"
                         ))
                         .changed()
                     {
@@ -2081,18 +2085,17 @@ fn due_field(ui: &mut egui::Ui, id: &str, due: &str, t: &Tone) -> Option<String>
     out
 }
 
-/// The tasks ticked: how many, and what can change for all of them at once.
-#[allow(clippy::too_many_arguments)]
+/// The tasks selected: how many, and what can change for all of them at once.
 fn bulk_bar(
     ui: &mut egui::Ui,
+    c: &Ctx,
     v: &mut View,
     pr: &Project,
     folder: &str,
-    teams: &[crate::model::Team],
     vers: &mut super::super::versions::Versions,
     changes: &mut Vec<Change>,
-    t: &Tone,
 ) {
+    let (teams, me, t) = (c.teams, c.me, c.t);
     let ids: Vec<String> = v.checked.iter().cloned().collect();
     egui::Frame::new()
         .fill(BLUE.gamma_multiply(0.06))
@@ -2106,9 +2109,9 @@ fn bulk_bar(
                 let n = ids.len();
                 ui.label(
                     RichText::new(if n == 1 {
-                        crate::tr!("1 tâche cochée", "1 task ticked").to_string()
+                        crate::tr!("1 tâche sélectionnée", "1 task selected").to_string()
                     } else {
-                        crate::trf!("{n} tâches cochées", "{n} tasks ticked")
+                        crate::trf!("{n} tâches sélectionnées", "{n} tasks selected")
                     })
                     .size(12.5)
                     .strong()
@@ -2125,14 +2128,14 @@ fn bulk_bar(
                 if gone.is_some_and(|r| r.inner) {
                     v.checked.clear();
                 }
-                tick_links(ui, v, pr, t);
+                tick_links(ui, v, pr, me, t);
             });
         });
 }
 
-/// « Tout cocher » (every task the list shows) and « Tout décocher ».
-fn tick_links(ui: &mut egui::Ui, v: &mut View, pr: &Project, t: &Tone) {
-    let me = "";
+/// « Tout sélectionner » (every task the list shows, for the person `me`) and « Tout
+/// désélectionner ».
+fn tick_links(ui: &mut egui::Ui, v: &mut View, pr: &Project, me: &str, t: &Tone) {
     let query = v.query.trim().to_string();
     let all: Vec<String> = pr
         .steps
@@ -2141,11 +2144,11 @@ fn tick_links(ui: &mut egui::Ui, v: &mut View, pr: &Project, t: &Tone) {
         .map(|s| s.id.clone())
         .collect();
     if all.iter().any(|id| !v.checked.contains(id))
-        && quiet_link(ui, crate::tr!("Tout cocher", "Tick all"), t).clicked()
+        && quiet_link(ui, crate::tr!("Tout sélectionner", "Select all"), t).clicked()
     {
         v.checked.extend(all);
     }
-    if quiet_link(ui, crate::tr!("Tout décocher", "Untick all"), t).clicked() {
+    if quiet_link(ui, crate::tr!("Tout désélectionner", "Deselect all"), t).clicked() {
         v.checked.clear();
     }
 }

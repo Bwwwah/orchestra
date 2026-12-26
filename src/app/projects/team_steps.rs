@@ -151,7 +151,8 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         new_task::new_task(ui, cx);
         ui.add_space(GAP);
     }
-    views(ui, page_id, mode);
+    let open = cx.pr.steps.iter().any(|s| s.status != StepStatus::Done);
+    views(ui, page_id, mode, !ro && open);
     ui.add_space(GAP);
     if mode == Mode::List {
         steps_section(ui, cx);
@@ -165,7 +166,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         let mut menu = |popup: egui::Popup<'_>, s: &Step, ids: &[String]| {
             tasks::step_menu(popup, cx, s, ids, &mut picked);
         };
-        let board = task_cards::Board {
+        let mut board = task_cards::Board {
             page_id,
             pr: cx.pr,
             teams: &cx.teams,
@@ -174,10 +175,11 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             versions: project_tabs(false, &cx.pr.modules()).contains(&ProjectTab::Versions),
             debates: cx.debates,
             busy: if ro { vec![] } else { cx.ai.preparing(page_id) },
+            selectable: vec![],
         };
         let debated = task_debate::debated_cards(ui, &board);
         let asked = if mode == Mode::Tasks {
-            task_cards::task_cards(ui, &board, &mut menu)
+            task_cards::selecting(ui, &mut board, &mut menu)
         } else {
             team_board::team_board(ui, &board, &mut menu)
         };
@@ -253,8 +255,9 @@ fn kept_proposal(pr: &Project, group: &str) -> Option<Proposal> {
     Proposal::of_group(pr.debated().find(|g| g.id == group)?)
 }
 
-/// The two views, and at the right the full list.
-fn views(ui: &mut egui::Ui, page_id: &str, mode: Mode) {
+/// The two views, « Sélectionner » beside « Par tâche » when there is something to select
+/// (`selectable`), and at the right the full list.
+fn views(ui: &mut egui::Ui, page_id: &str, mode: Mode, selectable: bool) {
     // As high as its buttons from the start: the views, lower, are centred on them.
     let size = egui::vec2(ui.available_width(), kit::BUTTON_H);
     ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -268,14 +271,33 @@ fn views(ui: &mut egui::Ui, page_id: &str, mode: Mode) {
         if kit::segmented(ui, &mut shown, &choices).changed() {
             set_mode(ui.ctx(), page_id, shown);
         }
+        let selecting = task_select::load(ui.ctx(), page_id).is_some();
+        if mode == Mode::Tasks && selectable {
+            let r = if selecting {
+                let close = crate::tr!("Fermer la sélection", "Close the selection");
+                kit::accent_button(ui, close)
+            } else {
+                kit::button(ui, crate::tr!("Sélectionner", "Select"), false)
+            };
+            let help = crate::tr!(
+                "Choisir plusieurs tâches à la fois (Maj+clic pour une suite, Échap pour fermer)",
+                "Pick several tasks at once (Shift+click for a run, Escape to close)"
+            );
+            if r.on_hover_text(help).clicked() {
+                task_select::toggle(ui.ctx(), page_id);
+            }
+        } else if selecting {
+            // Nothing shows the selection elsewhere.
+            task_select::store(ui.ctx(), page_id, None);
+        }
         if mode == Mode::List {
             return;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let list = kit::button(ui, crate::tr!("Liste détaillée", "Detailed list"), false);
             let help = crate::tr!(
-                "Filtrer, cocher plusieurs tâches à la fois, changer l'ordre",
-                "Filter, tick several tasks at once, change the order"
+                "Filtrer, sélectionner plusieurs tâches à la fois, changer l'ordre",
+                "Filter, select several tasks at once, change the order"
             );
             if list.on_hover_text(help).clicked() {
                 set_mode(ui.ctx(), page_id, Mode::List);

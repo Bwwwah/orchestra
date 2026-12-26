@@ -28,6 +28,7 @@ mod suggest;
 mod sync_ui;
 mod task_cards;
 mod task_debate;
+mod task_select;
 mod tasks;
 pub(super) use tasks::set_status;
 mod team_board;
@@ -2384,7 +2385,8 @@ mod new_step_field_tests {
         // Ticked by hovering their row: the boxes show up there.
         tasks::tick(&h.ctx, "p1", &[a.clone(), b.clone()]);
         h.run();
-        h.get_by_label("2 tâches cochées");
+        h.get_by_label("2 tâches sélectionnées");
+        h.get_by_label("Tout désélectionner");
         h.get_by_label("Modifier ▾").click();
         h.run();
         h.get_by_label("Priorité").click();
