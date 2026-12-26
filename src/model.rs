@@ -718,9 +718,13 @@ pub struct CollabSettings {
 pub enum SkillSuggest {
     /// « Je choisis »: nothing is looked for nor suggested.
     Choose,
-    /// « Me proposer ».
+    /// « Me proposer »: a message in the inbox when a project is first opened, then when it
+    /// changed much (`skills::auto`).
     #[default]
     Propose,
+    /// « Activer seul »: those of a known author whose check found nothing are switched on in
+    /// the project (`skills::auto::may_switch_on`), the others proposed.
+    Auto,
 }
 
 impl SkillSuggest {
@@ -1328,6 +1332,14 @@ pub struct InboxMsg {
     /// question (messaging.rs).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bot_msg: String,
+    /// With the kind "skills": those proposed for the project, or switched on in it
+    /// (skills/auto.rs). None: a message in words only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub skills: Option<crate::skills::auto::News>,
 }
 
 pub const TRIAGE_RUNNING: &str = "en_cours";
@@ -4116,9 +4128,11 @@ mod tests {
             read(r#"{"skill_suggest": "later"}"#).skill_suggest,
             SkillSuggest::Propose
         );
-        s.skill_suggest = SkillSuggest::Choose;
-        let back = read(&serde_json::to_string(&s).unwrap());
-        assert_eq!(back.skill_suggest, SkillSuggest::Choose);
+        for choice in [SkillSuggest::Choose, SkillSuggest::Auto] {
+            s.skill_suggest = choice;
+            let back = read(&serde_json::to_string(&s).unwrap());
+            assert_eq!(back.skill_suggest, choice);
+        }
     }
 
     /// Each use of an AI has its own choice, kept apart; automatic stays as before (the model

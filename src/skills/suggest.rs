@@ -11,6 +11,7 @@
 //! useful there, in `<data>/skills-suggested.json`, on this computer only. Nothing is added
 //! nor switched on from here.
 
+use super::auto::Made;
 use super::catalog::{self, Found};
 use super::category::{self, Category};
 use super::github::{self, Added, Fetched};
@@ -347,7 +348,7 @@ fn excluded(name: &str, taken: &HashSet<String>) -> bool {
 }
 
 /// Checked with the current rules, which found nothing.
-fn clean(r: &Fetched) -> bool {
+pub(super) fn clean(r: &Fetched) -> bool {
     let scan = r.scan.as_ref();
     scan.is_some_and(|s| s.rules == RULES && s.verdict() == Verdict::Clean)
 }
@@ -437,6 +438,16 @@ pub struct Project {
     /// The names of the skills that aren't useful there, as the person said.
     #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub refused: Vec<String>,
+    /// What the project was made of when its skills were last looked at for a message
+    /// (`auto`); None: never.
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
+    seen: Option<Made>,
+    /// When the last message was sent, in seconds since 1970; 0: never.
+    #[serde(default)]
+    told_at: u64,
+    /// The names of the skills « Activer seul » switched on there, kept once taken back.
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
+    pub by_itself: Vec<String>,
 }
 
 /// What is kept of every project.
@@ -460,6 +471,20 @@ impl Projects {
         let at = self.projects.get(id).map_or(0, |p| p.searched_at);
         // Later than now: the clock was wrong.
         at == 0 || at > now || now - at >= KEEP_SECS
+    }
+
+    /// Whether the skills for the project `id`, now `made` so, are to be told in a message:
+    /// never looked at, or changed much since, a week at least after the last message.
+    pub fn to_tell(&self, id: &str, made: &Made) -> bool {
+        self.to_tell_at(id, made, github::now_secs())
+    }
+
+    fn to_tell_at(&self, id: &str, made: &Made, now: u64) -> bool {
+        let p = self.of(id);
+        let Some(seen) = &p.seen else { return true };
+        let ago = now.checked_sub(p.told_at).filter(|_| p.told_at > 0);
+        let lately = ago.is_some_and(|ago| ago < KEEP_SECS);
+        made.changed_much(seen) && !lately
     }
 }
 
@@ -504,6 +529,33 @@ pub fn refuse(id: &str, name: &str) -> Result<(), String> {
     })
 }
 
+/// The project `id`, `made` so, was looked at, and a message `sent` about it or not.
+pub fn told(id: &str, made: &Made, sent: bool) -> Result<(), String> {
+    change(&file(), id, |p| tell(p, made, sent, github::now_secs()))
+}
+
+fn tell(p: &mut Project, made: &Made, sent: bool, now: u64) {
+    p.seen = Some(made.clone());
+    if sent {
+        p.told_at = now;
+    }
+}
+
+/// « Activer seul » switched the skills `names` on in the project `id`.
+pub fn switched_on(id: &str, names: &[String]) -> Result<(), String> {
+    change(&file(), id, |p| p.by_itself.extend_from_slice(names))
+}
+
+/// « Activer seul » was just chosen: every project is looked at again when it is opened.
+pub fn look_again() -> Result<(), String> {
+    let file = file();
+    let mut all = load_from(&file);
+    for p in all.projects.values_mut() {
+        p.seen = None;
+    }
+    write(&file, &all)
+}
+
 /// Forgets the skills just `read` again whose check now finds something.
 pub fn forget(id: &str, read: &[Fetched]) -> Result<(), String> {
     change(&file(), id, |p| {
@@ -517,7 +569,11 @@ pub fn forget(id: &str, read: &[Fetched]) -> Result<(), String> {
 fn change(file: &Path, id: &str, change: impl FnOnce(&mut Project)) -> Result<(), String> {
     let mut all = load_from(file);
     change(all.projects.entry(id.to_string()).or_default());
-    let json = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
+    write(file, &all)
+}
+
+fn write(file: &Path, all: &Projects) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(all).map_err(|e| e.to_string())?;
     crate::store::write_atomic(file, json.as_bytes()).map_err(|e| e.to_string())
 }
 
@@ -837,6 +893,38 @@ mod tests {
             refused(&["diagnosing-bugs", "Rust-Best-Practices"]),
             ["ponytail"]
         );
+    }
+
+    /// Told at the first opening, then once it changed much, a week apart at least.
+    #[test]
+    fn a_project_is_told_again_once_changed_and_a_week_later() {
+        let made = |s: &Signals| Made::of(s);
+        let site = Signals {
+            web: true,
+            ..rust()
+        };
+        let mut all = Projects::default();
+        assert!(all.to_tell_at("p", &made(&rust()), 1_000));
+        tell(
+            all.projects.entry("p".into()).or_default(),
+            &made(&rust()),
+            true,
+            1_000,
+        );
+        assert!(!all.to_tell_at("p", &made(&rust()), 1_000 + 9 * KEEP_SECS));
+        assert!(!all.to_tell_at("p", &made(&site), 1_000 + KEEP_SECS - 1));
+        assert!(all.to_tell_at("p", &made(&site), 1_000 + KEEP_SECS));
+        // Nothing was sent: no week to wait.
+        let q = all.projects.entry("q".into()).or_default();
+        tell(q, &made(&rust()), false, 1_000);
+        assert!(!all.to_tell_at("q", &made(&rust()), 1_001));
+        assert!(all.to_tell_at("q", &made(&site), 1_001));
+        // A file written before all this.
+        let old = r#"{"projects": {"p": {"searched_at": 5, "refused": ["tdd"]}}}"#;
+        let old: Projects = serde_json::from_str(old).unwrap();
+        assert_eq!(old.of("p").refused, ["tdd"]);
+        assert!(old.of("p").by_itself.is_empty());
+        assert!(old.to_tell_at("p", &made(&rust()), 6));
     }
 
     #[test]

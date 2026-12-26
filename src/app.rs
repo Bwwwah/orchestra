@@ -1823,6 +1823,7 @@ impl eframe::App for NotesApp {
         self.suggestions_tick();
         self.skill_search_tick(&ctx);
         self.monthly_tick(&ctx);
+        self.skill_auto_tick(&ctx);
         self.sign_in_tick(&ctx);
         self.account_tick(&ctx);
         self.update_tick(&ctx);

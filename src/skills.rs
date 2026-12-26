@@ -18,6 +18,7 @@
 //! GitHub) and `local.rs` (from a folder of this computer); switching one on, for all projects
 //! or one project, in `link.rs`; deleting any of them, through the trash, in `bin.rs`.
 
+pub mod auto;
 pub mod autonomous;
 pub mod bin;
 pub mod catalog;

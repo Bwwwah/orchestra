@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::app::parts::kit;
+use crate::app::skills_ui::{NewsAsked, news};
 use crate::app::style::{palette, typo};
 use crate::debate::start;
 use crate::model::{InboxMsg, RunRecord};
@@ -252,6 +253,8 @@ enum Do {
     Remove(usize),
     Unblock(Unblock),
     Run(String, &'static str),
+    /// « Ajouter » or « Annuler » on a message about skills.
+    Skills(usize, NewsAsked),
     AllRead,
     ClearAll,
 }
@@ -616,6 +619,13 @@ impl NotesApp {
                         if title_and_text(ui, m, fix.as_ref().map(Unblock::label), t) {
                             todo = fix.map(Do::Unblock);
                         }
+                        if let Some(n) = &m.skills {
+                            ui.add_space(4.0);
+                            if let Some(asked) = news(ui, n, self.skills_adding()) {
+                                todo = Some(Do::Skills(i, asked));
+                            }
+                            ui.add_space(4.0);
+                        }
                         let (_, analysis) = split_analysis(&m.text);
                         if m.kind == "question" {
                             if let Some(a) = analysis.filter(|a| !a.is_empty()) {
@@ -654,7 +664,7 @@ impl NotesApp {
                                     _ => None,
                                 };
                                 // The main button: the unblocking one when an AI waits, else opening.
-                                let mut main = !fixable;
+                                let mut main = !fixable && m.skills.is_none();
                                 if let Some(a) = unblock {
                                     let label = a.label();
                                     if kit::button(ui, label, true).clicked() {
@@ -732,8 +742,11 @@ impl NotesApp {
                     super::super::projects::show_steps(&ctx, &m.project);
                     super::super::projects::show_new_task(&ctx, &m.project);
                 }
+                let project = m.project.clone();
                 if let Some(p) = m.page.clone().filter(|p| !p.is_empty()) {
                     actions.push(Action::Open(p));
+                } else if m.kind == crate::skills::monthly::KIND && !project.is_empty() {
+                    self.show_skills_of(&project);
                 } else if !m.project.is_empty() {
                     actions.push(Action::Open(m.project.clone()));
                 } else if m.kind == crate::skills::monthly::KIND {
@@ -774,6 +787,10 @@ impl NotesApp {
             }
             Do::Unblock(Unblock::Fix { run, error }) => self.fix_merge(&ctx, &run, &error),
             Do::Run(id, a) => self.run_action(&ctx, &id, a),
+            Do::Skills(i, asked) => {
+                let id = self.ws.inbox[i].id.clone();
+                self.skills_news_asked(&ctx, &id, asked);
+            }
             Do::AllRead => {
                 for m in self.ws.inbox.iter_mut() {
                     m.read = true;

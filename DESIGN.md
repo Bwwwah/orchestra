@@ -374,7 +374,9 @@ Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en de
   Pour un skill inutile, la raison remplace les utilisations et la ligne passe en orange.
   L'interrupteur n'agit que sur le projet affiché ; il est grisé, avec la raison au survol, pour un
   skill lu dans le dossier d'une IA. Le reste (mode d'emploi, origine, version, sécurité) est dans
-  la fenêtre du skill. Les réglages de l'écran sont en bas.
+  la fenêtre du skill. Les réglages de l'écran sont en bas, dont le choix « Je choisis »,
+  « Me proposer » ou « Activer seul » (`skills_ui/auto.rs`). Les deux derniers écrivent dans la
+  boîte de réception à l'ouverture d'un projet ; le message porte « Ajouter » ou « Annuler ».
 
 ### Inputs / Fields
 - **Style:** coins de 6 px, trait de 1 px de ligne, fond de la page ; 28 px de haut.

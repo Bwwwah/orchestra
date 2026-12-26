@@ -6,6 +6,7 @@
 use super::settings::{Look, button, cancel_button};
 use super::*;
 
+mod auto;
 mod clean;
 mod delete;
 mod explain;
@@ -14,6 +15,8 @@ mod monthly;
 mod screen;
 mod search;
 mod suggestions;
+
+pub(super) use auto::{NewsAsked, news};
 
 /// The screen Skills: how often the skill folders are read again while shown.
 const SKILLS_REFRESH_SECS: u64 = 10;
@@ -190,6 +193,8 @@ pub(super) struct SkillAdd {
     gained: Option<suggestions::Gained>,
     /// « Refaire ce tri chaque mois » (`monthly`).
     monthly: monthly::Monthly,
+    /// The look at the project opened, for its message (`auto`).
+    auto: auto::Auto,
 }
 
 /// A recurring lesson of a project, as the window « Leçons à garder » lists it.
@@ -1881,6 +1886,12 @@ impl NotesApp {
     /// Opens the screen Skills.
     pub(super) fn show_skills(&mut self) {
         self.open_settings(SettingsTab::Skills);
+    }
+
+    /// Opens the screen Skills on the project `id`.
+    pub(super) fn show_skills_of(&mut self, id: &str) {
+        self.skill_add.project = Some(id.to_string());
+        self.show_skills();
     }
 
     /// The projects with a folder set (on this computer or not).

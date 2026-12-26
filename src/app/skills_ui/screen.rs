@@ -8,6 +8,7 @@ use crate::app::nav_column::NavTeam;
 use crate::app::parts::kit;
 use crate::app::parts::kit::menu::{self, Item, Menu};
 use crate::app::style::{palette, typo};
+use crate::model::SkillSuggest;
 use crate::skills::Origin;
 use crate::skills::overlap::Active;
 use std::collections::HashMap;
@@ -86,6 +87,8 @@ struct Page {
     suggestions: Option<suggestions::Card>,
     /// « Refaire ce tri chaque mois »: the day of the next sort (days since 1970); None: off.
     next_sort: Option<i64>,
+    /// What is done with the skills that would suit a project.
+    suggest: SkillSuggest,
     /// What the search found, shown in place of the skills once something is typed.
     search: search::Shown,
     /// What was just added, from there or from the suggestions, to be undone.
@@ -123,6 +126,8 @@ enum Asked {
     Suggestion(suggestions::Asked),
     /// « Refaire ce tri chaque mois », ticked or not.
     Monthly(bool),
+    /// « Je choisis », « Me proposer » or « Activer seul ».
+    Suggest(SkillSuggest),
     /// In the search.
     Search(search::Asked),
 }
@@ -716,12 +721,17 @@ fn list_head(ui: &mut egui::Ui, page: &Page) -> Option<Asked> {
     asked.map(Asked::Clean)
 }
 
-/// « Réglages »: the monthly sort, the lessons and the comparison of the skills by an AI.
+/// « Réglages »: what is done with the skills that would suit a project, the monthly sort, the lessons and the comparison of the skills by an AI.
 fn settings(ui: &mut egui::Ui, page: &Page) -> Option<Asked> {
     let mut asked = None;
     section(ui, crate::tr!("Réglages", "Settings"));
+    if let Some(c) = auto::choice(ui, page.suggest) {
+        asked = Some(Asked::Suggest(c));
+    }
+    ui.add_space(4.0);
     if page.tidy.is_some() {
-        asked = monthly::choice(ui, page.next_sort).map(Asked::Monthly);
+        let monthly = monthly::choice(ui, page.next_sort).map(Asked::Monthly);
+        asked = monthly.or(asked);
         ui.add_space(4.0);
     }
     ui.horizontal_wrapped(|ui| {
@@ -1020,6 +1030,7 @@ impl NotesApp {
             tidy,
             suggestions,
             next_sort: monthly::next_shown(&self.ws.settings.skill_sort_since),
+            suggest: self.ws.settings.skill_suggest,
             search: s.search.shown(&s.added, s.busy || s.bringing.is_some()),
             gained,
             switched_off,
@@ -1129,6 +1140,7 @@ impl NotesApp {
                 }
             }
             Asked::Monthly(on) => self.sort_monthly(on),
+            Asked::Suggest(choice) => self.choose_suggest(choice),
             Asked::Search(asked) => self.search_asked(ctx, asked, project),
         }
     }
@@ -1636,6 +1648,23 @@ mod tests {
         );
         h.run();
         h
+    }
+
+    /// Below the skills, with or without a project.
+    #[test]
+    fn what_is_done_with_the_skills_that_would_suit_is_chosen() {
+        let alone = Page {
+            projects: Vec::new(),
+            chosen: None,
+            ..page()
+        };
+        for page in [page(), alone] {
+            let mut h = harness(page, 1100.0);
+            h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Activer seul")
+                .click();
+            h.run();
+            assert_eq!(h.state().2, Some(Asked::Suggest(SkillSuggest::Auto)));
+        }
     }
 
     #[test]

@@ -29,6 +29,25 @@ const GAP: f32 = 12.0;
 pub(super) struct Bringing {
     project: String,
     shown: Vec<Fetched>,
+    asker: Asker,
+}
+
+/// Who asked for an addition, and is told what it gave.
+pub(super) enum Asker {
+    /// The person, on the screen Skills.
+    Screen,
+    /// The person, on the message of the inbox of this id.
+    Message(String),
+    /// « Activer seul » (`auto`).
+    Alone(super::auto::Alone),
+}
+
+/// A skill just switched on in a project.
+pub(super) struct Brought {
+    pub(super) fetched: Fetched,
+    /// Its folder in Orchestra, and whether its copy was made for this.
+    pub(super) dir: PathBuf,
+    pub(super) fresh: bool,
 }
 
 /// What was last added, until it is undone or done again.
@@ -64,7 +83,7 @@ impl Gained {
 #[derive(Default)]
 pub(super) struct Looking {
     /// The project looked at off the UI thread, by its page id.
-    running: Option<String>,
+    pub(super) running: Option<String>,
     done: std::sync::Arc<std::sync::Mutex<Option<Looked>>>,
     /// The project whose search failed, and why: not tried again before a click.
     failed: Option<(String, String)>,
@@ -114,7 +133,7 @@ pub(super) enum Asked {
 }
 
 /// « 2 skills sont ajoutés et actifs dans ce projet : pdf, tdd. »
-fn done_label(names: &[String]) -> String {
+pub(super) fn done_label(names: &[String]) -> String {
     let all = joined(names, 6);
     match names.len() {
         1 => crate::trf!(
@@ -126,6 +145,12 @@ fn done_label(names: &[String]) -> String {
             "{n} skills are added and active in this project: {all}."
         ),
     }
+}
+
+/// `done_label` for the skills `brought`.
+pub(super) fn said_added(brought: &[Brought]) -> String {
+    let names = brought.iter().map(|k| k.fetched.name.clone());
+    done_label(&names.collect::<Vec<_>>())
 }
 
 fn line_of(s: &Suggestion) -> Line {
@@ -401,6 +426,7 @@ impl NotesApp {
         if self.ws.settings.skill_suggest == SkillSuggest::Choose
             || failed
             || s.looking.running.is_some()
+            || s.auto.busy()
             || !s.suggested.due(id)
         {
             return;
@@ -453,14 +479,26 @@ impl NotesApp {
         if shown.is_empty() {
             return;
         }
-        let wanted: Vec<(String, String)> = shown
-            .iter()
-            .map(|r| (r.repo.clone(), r.path.clone()))
-            .collect();
+        let wanted = shown.iter().map(|r| (r.repo.clone(), r.path.clone()));
+        let wanted = wanted.collect();
+        self.fetch_to_add(ctx, id, wanted, shown, Asker::Screen);
+    }
+
+    /// Fetches the skills `wanted` (repository, folder) off the UI thread, to add them for the
+    /// project `id` only: those whose check finds nothing, or only what is in `shown`.
+    pub(super) fn fetch_to_add(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        wanted: Vec<(String, String)>,
+        shown: Vec<Fetched>,
+        asker: Asker,
+    ) {
         let s = &mut self.skill_add;
         s.bringing = Some(Bringing {
             project: id.to_string(),
             shown,
+            asker,
         });
         let (done, c) = (s.brought.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -480,6 +518,8 @@ impl NotesApp {
         };
         match got {
             Ok(pending) => self.bring(bringing, pending),
+            // Nobody waits for it: tried again later.
+            Err(_) if matches!(bringing.asker, Asker::Alone(_)) => {}
             Err(e) => self.fail(crate::trf!(
                 "Les skills ne sont pas ajoutés : {e}",
                 "The skills aren't added: {e}"
@@ -490,16 +530,30 @@ impl NotesApp {
     /// Installs what was fetched (`pending`), and switches it on for the project: only what is
     /// still as the person saw it.
     fn bring(&mut self, b: Bringing, mut pending: Pending) {
+        let alone = matches!(b.asker, Asker::Alone(_));
+        if alone {
+            // Chosen otherwise since.
+            if self.ws.settings.skill_suggest != SkillSuggest::Auto {
+                return;
+            }
+            // Come into Orchestra since: the person's own copy, to be left alone.
+            let free = |k: &github::Staged| {
+                k.replaces.is_empty() && crate::skills::auto::may_switch_on(&k.fetched)
+            };
+            pending.skills.retain(free);
+        }
         // Read now: the skills or the folders may have changed since the click.
         let projects = self.project_folders();
         self.read_added_skills(projects);
         let s = &mut self.skill_add;
         s.for_project = None;
         let Some(folder) = s.projects.iter().find(|p| p.id == b.project) else {
-            self.fail(crate::tr!(
-                "Le dossier de ce projet n'est plus sur cet ordinateur : aucun skill n'est ajouté.",
-                "This project's folder is no longer on this computer: no skill is added."
-            ));
+            if !alone {
+                self.fail(crate::tr!(
+                    "Le dossier de ce projet n'est plus sur cet ordinateur : aucun skill n'est ajouté.",
+                    "This project's folder is no longer on this computer: no skill is added."
+                ));
+            }
             return;
         };
         let folder = folder.folder.clone();
@@ -537,7 +591,7 @@ impl NotesApp {
         let projects = self.project_folders();
         self.read_added_skills(projects);
         let s = &mut self.skill_add;
-        let (mut skills, mut names) = (Vec::new(), Vec::new());
+        let mut brought: Vec<Brought> = Vec::new();
         for (dir, fresh) in here {
             let Some(a) = s.added.iter().find(|a| a.dir == dir) else {
                 continue;
@@ -549,10 +603,11 @@ impl NotesApp {
             }
             let scan = a.fetched.scan.as_ref();
             match link::switch_on_in_project(&dir, scan, false, &folder) {
-                Ok(_) => {
-                    names.push(name.clone());
-                    skills.push((dir, fresh));
-                }
+                Ok(_) => brought.push(Brought {
+                    fetched: a.fetched.clone(),
+                    dir,
+                    fresh,
+                }),
                 Err(why) => {
                     failed.push(refused_note(name, &why));
                     // Nothing is left of an addition that didn't work.
@@ -571,18 +626,27 @@ impl NotesApp {
         }
         s.known = trust::load();
         s.suggested = suggest::load();
-        if !skills.is_empty() {
-            let said = done_label(&names);
-            s.gained = Some(Gained {
-                project: b.project,
-                said: said.clone(),
-                skills,
-            });
-            if !matches!(self.view, View::Skills) {
-                self.ack(said);
+        if !brought.is_empty() {
+            match b.asker {
+                Asker::Screen => {
+                    let said = said_added(&brought);
+                    s.gained = Some(Gained {
+                        project: b.project,
+                        said: said.clone(),
+                        skills: brought.into_iter().map(|k| (k.dir, k.fresh)).collect(),
+                    });
+                    if !matches!(self.view, View::Skills) {
+                        self.ack(said);
+                    }
+                }
+                Asker::Message(id) => self.added_from_message(&id, &brought),
+                Asker::Alone(a) => self.switched_on_alone(&b.project, a, brought),
             }
         }
         self.relist_skills();
+        if alone {
+            return;
+        }
         for e in failed {
             self.fail(e);
         }
@@ -593,6 +657,15 @@ impl NotesApp {
         let Some(mut gained) = self.skill_add.gained.take() else {
             return;
         };
+        if !self.take_back_skills(&gained.project, &mut gained.skills) {
+            self.skill_add.gained = Some(gained);
+        }
+    }
+
+    /// Takes `skills` (their folders in Orchestra, with whether their copy was made for the
+    /// project `id`) back from it, says what it gave, and leaves there those that couldn't be;
+    /// whether none is left.
+    pub(super) fn take_back_skills(&mut self, id: &str, skills: &mut Vec<(PathBuf, bool)>) -> bool {
         let projects = self.project_folders();
         self.read_added_skills(projects);
         let s = &mut self.skill_add;
@@ -600,7 +673,7 @@ impl NotesApp {
         let mut elsewhere = link::user_roots();
         let mut folder = None;
         for p in &s.projects {
-            if p.id == gained.project {
+            if p.id == id {
                 folder = Some(p.folder.clone());
             } else {
                 elsewhere.extend(link::project_roots(&p.folder));
@@ -611,11 +684,11 @@ impl NotesApp {
                 "Le dossier de ce projet n'est plus sur cet ordinateur : rien n'est changé.",
                 "This project's folder is no longer on this computer: nothing is changed."
             ));
-            return;
+            return false;
         };
         let store = github::store_dir();
         let mut failed = Vec::new();
-        gained.skills.retain(|(dir, fresh)| {
+        skills.retain(|(dir, fresh)| {
             // Removed from Orchestra since: nothing to take back.
             let Some(a) = s.added.iter().find(|a| a.dir == *dir) else {
                 return false;
@@ -631,18 +704,18 @@ impl NotesApp {
             ));
             true
         });
-        if failed.is_empty() {
+        let all = failed.is_empty();
+        if all {
             self.ack(crate::tr!(
                 "Les skills ajoutés sont retirés de ce projet.",
                 "The skills added are taken back from this project."
             ));
-        } else {
-            s.gained = Some(gained);
         }
         self.relist_skills();
         for e in failed {
             self.fail(e);
         }
+        all
     }
 
     /// Lists the skills again at once, after some came or went.
