@@ -151,6 +151,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
         new_task::new_task(ui, cx);
         ui.add_space(GAP);
     }
+    queue_strip::queue_strip(ui, cx);
     let open = cx.pr.steps.iter().any(|s| s.status != StepStatus::Done);
     views(ui, page_id, mode, !ro && open);
     ui.add_space(GAP);

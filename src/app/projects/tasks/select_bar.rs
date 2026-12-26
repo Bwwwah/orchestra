@@ -25,6 +25,8 @@ enum Pick {
     Trash,
     /// A session on this task.
     Launch(String),
+    /// These tasks, one after the other.
+    Queue(Vec<String>),
     Close,
 }
 
@@ -166,10 +168,12 @@ fn change(
     ((n > 0).then_some(batch), n, left)
 }
 
-/// The task the bar can start a session on: the first of `ids` that can go, in the project's
-/// order. Else why none can.
-fn first_ready(c: &Ctx, pr: &Project, folder: &str, ids: &[String]) -> Result<String, String> {
+/// The tasks of `ids` « Lancer » sends off, in the project's order: a task alone when it can
+/// start now; several join the launch queue, where one that waits for another team keeps its
+/// turn. Else why none can.
+fn to_launch(c: &Ctx, pr: &Project, folder: &str, ids: &[String]) -> Result<Vec<String>, String> {
     let mut why = None;
+    let mut ready = vec![];
     for s in pr.steps.iter().filter(|s| ids.contains(&s.id)) {
         if !menu::session_offered(c, s) {
             continue;
@@ -180,13 +184,18 @@ fn first_ready(c: &Ctx, pr: &Project, folder: &str, ids: &[String]) -> Result<St
                 "{} doesn't work alone: open it from the task's « ⋯ » menu.",
                 agent.label()
             ))
+        } else if ids.len() > 1 {
+            menu::session_missing(c, s, folder)
         } else {
             menu::session_block(c, s, folder)
         };
         match block {
-            None => return Ok(s.id.clone()),
+            None => ready.push(s.id.clone()),
             Some(block) => why = why.or(Some(block)),
         }
+    }
+    if !ready.is_empty() {
+        return Ok(ready);
     }
     Err(why.unwrap_or_else(|| {
         crate::tr!(
@@ -209,7 +218,7 @@ pub(in crate::app::projects) fn select_bar(ui: &mut egui::Ui, cx: &mut Cx) -> f3
     selection.keep(cx.pr);
     let ids: Vec<String> = selection.ids.iter().cloned().collect();
     let c = Ctx::of(cx);
-    let ready = c.autonomous.then(|| first_ready(&c, cx.pr, cx.pr.folder.trim(), &ids));
+    let ready = c.autonomous.then(|| to_launch(&c, cx.pr, cx.pr.folder.trim(), &ids));
     let (free, left) = sort(cx.pr, c.sessions, &ids, None);
 
     let (seen, room) = (ui.clip_rect(), ui.max_rect());
@@ -279,6 +288,12 @@ pub(in crate::app::projects) fn select_bar(ui: &mut egui::Ui, cx: &mut Cx) -> f3
             task_select::store(&ctx, page_id, Some(selection));
             cx.actions.push(Action::LaunchStep(page_id.to_string(), id));
         }
+        Some(Pick::Queue(tasks)) => {
+            let left = ids.len() - tasks.len();
+            selection.ids.retain(|id| !tasks.contains(id));
+            task_select::store(&ctx, page_id, Some(selection));
+            cx.actions.push(Action::QueueTasks(page_id.to_string(), tasks, left));
+        }
         Some(Pick::Trash) => {
             let n = free.len();
             let said = match n {
@@ -341,12 +356,12 @@ fn change_all(
             };
             (batch, message(said, n, &left))
         }
-        Pick::Trash | Pick::Launch(_) | Pick::Close => (None, String::new()),
+        Pick::Trash | Pick::Launch(_) | Pick::Queue(_) | Pick::Close => (None, String::new()),
     }
 }
 
 /// The buttons of the bar for `n` tasks: those `free` to change, and why the others are `left`.
-/// `ready`: the task « Lancer » starts on, else why it is greyed out (None: no button, in a
+/// `ready`: the tasks « Lancer » sends off, else why it is greyed out (None: no button, in a
 /// project without autonomous sessions).
 fn bar_buttons(
     ui: &mut egui::Ui,
@@ -354,7 +369,7 @@ fn bar_buttons(
     free: &[String],
     left: &[Left],
     n: usize,
-    ready: Option<&Result<String, String>>,
+    ready: Option<&Result<Vec<String>, String>>,
 ) -> Option<Pick> {
     let mut picked = None;
     if !teams.is_empty() {
@@ -395,12 +410,15 @@ fn bar_buttons(
                 "An AI works on this task alone, with this project's settings."
             )),
             Ok(_) => r.on_hover_text(crate::tr!(
-                "Une seule tâche à la fois : la première part maintenant, les autres restent choisies. Relance quand elle est finie.",
-                "One task at a time: the first one starts now, the others stay chosen. Start again once it is done."
+                "Elles partent l'une après l'autre, dans l'ordre du projet : la suivante démarre quand le travail de la précédente est fusionné.",
+                "They start one after the other, in the project's order: the next one starts once the work of the one before is merged."
             )),
         };
-        if let (true, Ok(id)) = (r.clicked(), ready) {
-            picked = Some(Pick::Launch(id.clone()));
+        if let (true, Ok(tasks)) = (r.clicked(), ready) {
+            picked = Some(match &tasks[..] {
+                [one] if n == 1 => Pick::Launch(one.clone()),
+                _ => Pick::Queue(tasks.clone()),
+            });
         }
     }
     if kit::button(ui, crate::tr!("Fermer", "Close"), false).clicked() {

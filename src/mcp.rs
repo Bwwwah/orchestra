@@ -2133,6 +2133,15 @@ mod tests {
         }
     }
 
+    /// Tasks join the launch queue by the person's click only.
+    #[test]
+    fn no_tool_touches_the_launch_queue() {
+        let code = include_str!("mcp.rs");
+        for name in [concat!("launch", "_queue::"), concat!("launch", "-queue")] {
+            assert!(!code.contains(name), "{name}");
+        }
+    }
+
     /// call_tool reads and writes the workspace file: every test here runs alone, against a
     /// workspace of its own in a temporary folder (never the real one).
     fn fresh_workspace() -> MutexGuard<'static, ()> {

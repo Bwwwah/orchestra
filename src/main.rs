@@ -37,6 +37,7 @@ mod git;
 mod history;
 mod identity;
 mod invite;
+mod launch_queue;
 mod lenient;
 mod live;
 mod maestro;

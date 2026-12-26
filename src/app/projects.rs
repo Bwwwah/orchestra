@@ -23,6 +23,7 @@ mod outside_view;
 mod overview;
 mod pages;
 mod project_menu;
+mod queue_strip;
 mod settings_panel;
 mod suggest;
 mod sync_ui;
@@ -1064,6 +1065,8 @@ pub(super) struct Cx<'a> {
     pub running: bool,
     /// The steps those sessions are on, with where each stands, for their rows.
     pub step_sessions: Vec<StepSession>,
+    /// Its tasks to run one after the other, if any.
+    pub queue: Option<crate::launch_queue::Line>,
     /// The autonomous sessions at work on this project now, step or not, for the overview.
     pub run_sessions: Vec<LiveSession>,
     /// The sessions of this project that are over, newest first, for each task's history.
@@ -2872,6 +2875,7 @@ mod new_step_field_tests {
         ai: super::super::ai_fill::AiJobs,
         actions: Vec<Action>,
         sessions: Vec<StepSession>,
+        queue: Option<crate::launch_queue::Line>,
         run_sessions: Vec<LiveSession>,
         runs: Vec<StepRun>,
         answered: Option<(String, String)>,
@@ -2909,6 +2913,7 @@ mod new_step_field_tests {
                     reviewing: false,
                     running: false,
                     step_sessions: s.sessions.clone(),
+                    queue: s.queue.clone(),
                     run_sessions: s.run_sessions.clone(),
                     step_runs: s.runs.clone(),
                     can_launch: true,
@@ -3553,30 +3558,89 @@ mod new_step_field_tests {
         assert!(h.state().actions.iter().any(|a| matches!(a, Action::PutBackSteps(p, _) if p == "p1")));
     }
 
-    /// « Lancer les 10 » starts the first one that can go and keeps the others selected.
-    #[test]
-    fn the_first_task_selected_that_can_go_is_started() {
-        let (mut h, ids) = ten_selected();
-        let started = |h: &Harness<S>| -> Vec<String> {
-            let of = |a: &Action| match a {
-                Action::LaunchStep(_, s) => Some(s.clone()),
-                _ => None,
-            };
-            h.state().actions.iter().filter_map(of).collect()
+    /// The tasks sent to the launch queue, with how many were left out.
+    fn sent_to_queue(h: &Harness<S>) -> Vec<(Vec<String>, usize)> {
+        let of = |a: &Action| match a {
+            Action::QueueTasks(p, ids, left) if p == "p1" => Some((ids.clone(), *left)),
+            _ => None,
         };
+        h.state().actions.iter().filter_map(of).collect()
+    }
+
+    /// « Lancer les 10 » sends them all to the queue, in the project's order: one that waits for
+    /// another keeps its turn there, one another member's AI does stays selected.
+    #[test]
+    fn the_tasks_selected_join_the_launch_queue() {
+        let (mut h, ids) = ten_selected();
         let pr = &mut h.state_mut().pr;
         let g = pr.add_group("Demande", None);
         assert!(pr.set_step_group(&ids[1], Some(&g), &[]));
         assert!(pr.set_step_group(&ids[0], Some(&g), &ids[1..2]));
+        pr.steps[9].assignee = "bob".into();
         h.run_steps(4);
         click(&mut h, "Lancer les 10");
-        assert_eq!(started(&h), ids[1..2], "the first waits for the second");
-        h.get_by_label("9 tâches choisies");
-        // Without a folder, none can.
+        assert_eq!(sent_to_queue(&h), [(ids[..9].to_vec(), 1)]);
+        h.get_by_label("1 tâche choisie");
+        // Alone, a task starts at once, as from its menu.
+        h.state_mut().pr.steps[9].assignee.clear();
+        h.run_steps(4);
+        click(&mut h, "Lancer");
+        assert!(h.state().actions.iter().any(
+            |a| matches!(a, Action::LaunchStep(p, s) if p == "p1" && *s == ids[9])
+        ));
+        assert_eq!(sent_to_queue(&h).len(), 1);
+    }
+
+    /// Without a folder, none can.
+    #[test]
+    fn nothing_joins_the_queue_without_a_folder() {
+        let (mut h, _) = ten_selected();
         h.state_mut().pr.folder.clear();
         h.run_steps(4);
-        click(&mut h, "Lancer les 9");
-        assert_eq!(started(&h).len(), 1);
+        click(&mut h, "Lancer les 10");
+        assert!(sent_to_queue(&h).is_empty());
+    }
+
+    /// The queue over the tasks: why it is stopped, « Reprendre », « Retirer ».
+    #[test]
+    fn the_launch_queue_is_shown_and_sent_on() {
+        use crate::launch_queue::{Act, Hold, Line, Queued};
+        let mut h = tasks_tab();
+        assert!(h.query_by_label("File de lancement").is_none());
+        let task = h.state_mut().pr.add_step("Refaire le menu", "moi");
+        let queued = Queued {
+            task: task.clone(),
+            agent: Some(crate::auto::Agent::Codex),
+            at: 1,
+        };
+        let mut line = Line::default();
+        line.tasks.push(queued);
+        line.hold = Some(Hold::Paused);
+        h.state_mut().queue = Some(line.clone());
+        h.run_steps(4);
+        h.get_by_label("File de lancement");
+        h.get_by_label_contains("En pause");
+        h.get_by_label("Codex");
+        click(&mut h, "Reprendre");
+        click(&mut h, "Retirer");
+        line.hold = Some(Hold::Stopped("sa session te pose une question".into()));
+        h.state_mut().queue = Some(line.clone());
+        h.run_steps(4);
+        h.get_by_label("Arrêtée : sa session te pose une question.");
+        line.hold = None;
+        h.state_mut().queue = Some(line);
+        h.run_steps(4);
+        click(&mut h, "Mettre en pause");
+        let acts: Vec<Act> = h
+            .state()
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Queue(p, act) if p == "p1" => Some(act.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acts, [Act::Resume, Act::Remove(task), Act::Pause]);
     }
 
     /// In a narrow window, the bar's buttons go on several lines and stay reachable.

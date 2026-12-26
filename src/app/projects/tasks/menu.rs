@@ -171,9 +171,13 @@ pub(super) fn session_offered(c: &Ctx, s: &Step) -> bool {
 
 /// Why that session can't start now (None: it can).
 pub(super) fn session_block(c: &Ctx, s: &Step, folder: &str) -> Option<String> {
+    c.waits(s).or_else(|| session_missing(c, s, folder))
+}
+
+/// What a session on `s` lacks, whether or not its turn has come.
+pub(super) fn session_missing(c: &Ctx, s: &Step, folder: &str) -> Option<String> {
     let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
-    let missing = || step_launch_block(c.can_launch, !folder.is_empty(), held);
-    c.waits(s).or_else(|| missing().map(str::to_string))
+    step_launch_block(c.can_launch, !folder.is_empty(), held).map(str::to_string)
 }
 
 /// « Découper avec l'IA »: sub-tasks are proposed at the top of the tab, nothing changes before

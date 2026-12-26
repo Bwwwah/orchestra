@@ -680,7 +680,7 @@ impl NotesApp {
     }
 
     /// `running_ceiling_beside` on this account (None: the AI's usual one).
-    fn running_ceiling_on(
+    pub(super) fn running_ceiling_on(
         &self,
         agent: Agent,
         account: Option<&crate::accounts::Account>,

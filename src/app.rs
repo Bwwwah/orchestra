@@ -93,6 +93,11 @@ enum Action {
     /// « Lancer » on a step entrusted to an AI, or « Lancer avec mon IA » on one of the
     /// person's (project id, step id): a session on it alone.
     LaunchStep(String, String),
+    /// « Lancer les N » on the tasks selected (project id, those that can go, how many can't):
+    /// they join the project's launch queue.
+    QueueTasks(String, Vec<String>, usize),
+    /// A click on a project's launch queue.
+    Queue(String, crate::launch_queue::Act),
     /// « Découper avec l'IA » on a step (project id, step id): the AI proposes sub-tasks.
     SplitStep(String, String),
     /// « Lancer un débat » on what the AI proposed for a new task (project id): it waits for the
@@ -1143,6 +1148,8 @@ impl NotesApp {
                 | Action::TrashSelected(..)
                 | Action::SplitStep(..)
                 | Action::PrepareTask(..) => {}
+                Action::QueueTasks(id, tasks, left) => self.queue_tasks(&id, &tasks, left),
+                Action::Queue(id, act) => self.queue_act(&id, &act),
                 Action::ShowOrchestra => {
                     self.leave_settings();
                     self.view = View::Orchestra;
@@ -1353,6 +1360,7 @@ impl NotesApp {
                             .and_then(|p| p.project.as_ref())
                             .map(|pr| self.orch.step_sessions(&cur, &pr.steps, &self.ws.runs))
                             .unwrap_or_default();
+                        let queue = self.queue_line(&cur);
                         // And all its sessions at work, for its overview.
                         let run_sessions = self
                             .ws
@@ -1513,6 +1521,7 @@ impl NotesApp {
                                 reviewing,
                                 running,
                                 step_sessions,
+                                queue,
                                 run_sessions,
                                 step_runs,
                                 can_launch,

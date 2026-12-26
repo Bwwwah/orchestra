@@ -289,7 +289,7 @@ fn usable(agent: Agent, plugged: &[crate::setup::Ai]) -> Result<(), String> {
 /// window) and its share from its start. `fig`: the figures of the AI chosen, on the account
 /// it works on: never another AI's (Claude Code's window full doesn't stop a Codex session,
 /// nor the reverse) nor another account's.
-fn room(
+pub(super) fn room(
     agent: Agent,
     fig: Figures,
     o: &crate::model::OrchSettings,
