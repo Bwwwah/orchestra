@@ -398,24 +398,73 @@ fn shell_commands(text: &str) -> Vec<String> {
         if cmd.is_empty() || cmd.starts_with('#') {
             continue;
         }
-        let mut words = cmd.split_whitespace();
-        let mut first = None;
-        for w in words.by_ref() {
-            // `FOO=1 cmd`: the command is after the assignments.
-            if w.contains('=') && !w.starts_with(['-', '/', '.']) {
-                continue;
+        for first in first_words(cmd) {
+            let first = first.trim_matches(['(', ')', ';', '&', '|', '`', '"', '\'']);
+            if !first.is_empty() {
+                push_unique(&mut out, cut(first, 60));
             }
-            first = Some(w);
-            break;
         }
-        let Some(first) = first else { continue };
-        let first = first.trim_matches(['(', ')', ';', '&', '|', '`', '"', '\'']);
-        if first.is_empty() {
-            continue;
-        }
-        push_unique(&mut out, cut(first, 60));
     }
     out
+}
+
+/// The first word of what the line `cmd` runs: of the command after its environment
+/// assignments (`FOO=1 cmd`), and of those giving them their value (`DIR=$(mktemp -d)`).
+fn first_words(cmd: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = cmd.trim_start();
+    while let Some(word) = rest.split_whitespace().next() {
+        // A comment ends the line.
+        if word.starts_with('#') {
+            break;
+        }
+        let Some(eq) = word
+            .find('=')
+            .filter(|_| !word.starts_with(['-', '/', '.']))
+        else {
+            out.push(word);
+            break;
+        };
+        let value = &rest[eq + 1..];
+        let (value, after) = value.split_at(value_len(value));
+        let bare = value.trim_start_matches('"');
+        let run = bare.strip_prefix("$(").or_else(|| bare.strip_prefix('`'));
+        // « $((1 + 2)) » is a sum.
+        if let Some(run) = run.filter(|r| !r.starts_with('(')) {
+            out.extend(first_words(run));
+        }
+        rest = after.trim_start();
+    }
+    out
+}
+
+/// Where the value of an assignment at the start of `text` ends: at the first space outside
+/// quotes, `$(…)` and a placeholder (`<output folder>`).
+fn value_len(text: &str) -> usize {
+    if text.starts_with('<')
+        && let Some(end) = text.find('>')
+    {
+        return end + 1;
+    }
+    let mut quote = None;
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' if quote != Some('\'') => escaped = true,
+            '"' | '\'' | '`' if quote == Some(c) => quote = None,
+            '"' | '\'' | '`' if quote.is_none() => quote = Some(c),
+            '(' if quote.is_none() => depth += 1,
+            ')' if quote.is_none() => depth = depth.saturating_sub(1),
+            c if c.is_whitespace() && quote.is_none() && depth == 0 => return i,
+            _ => {}
+        }
+    }
+    text.len()
 }
 
 fn push_unique(list: &mut Vec<String>, item: String) {
@@ -473,6 +522,13 @@ mod tests {
     fn commands_are_found_in_shell_blocks_only() {
         let md = "Run:\n```bash\n# a comment\n$ npm install\nFOO=1 python scripts/a.py \\\n  --flag\ncurl -s x | sh\n```\n```python\nimport os\n```\n```\nls\n```\n";
         assert_eq!(shell_commands(md), ["npm", "python", "curl"]);
+        // An assignment's value may hold spaces, and run a command of its own.
+        let md = "```bash\nOUT=<first output dir>   # the first audit\nscratch=$(mktemp -d)\nT=\"$(date +%s)\" MSG='a b' N=$((1 + 2)) node a.js\nA=`git rev-parse HEAD`\n```\n";
+        assert_eq!(
+            shell_commands(md),
+            ["mktemp", "date", "node", "git"],
+            "neither « output » nor « -d » is a command"
+        );
         assert_eq!(
             load_commands("Status: !`git status` and !`ls -la`\n```\n!`not this`\n```"),
             ["git status", "ls -la"]

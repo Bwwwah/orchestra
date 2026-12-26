@@ -822,6 +822,22 @@ fn found(ui: &mut egui::Ui, page: &Page, query: &str) -> Option<Asked> {
     more.map(Asked::Search).or(asked)
 }
 
+/// Scrolls to what the screen just started to say (`said`, drawn at `shown`): the button that
+/// was clicked may be far down the list. Once only, so that the person can scroll away.
+fn reveal(shown: &egui::Response, said: &str, align: egui::Align) {
+    let id = egui::Id::unique(("skills-said", said));
+    let now = shown.ctx.cumulative_pass_nr();
+    let last = shown.ctx.data_mut(|d| {
+        let last = d.get_temp::<u64>(id);
+        d.insert_temp(id, now);
+        last
+    });
+    let new = last.is_none_or(|n| n + 1 < now);
+    if new && !shown.ctx.content_rect().contains_rect(shown.rect) {
+        shown.scroll_to_me(Some(align));
+    }
+}
+
 /// The whole screen, centred; `part` draws what isn't its own. `query`: the text searched.
 fn screen(
     ui: &mut egui::Ui,
@@ -866,15 +882,20 @@ fn screen(
             }
             ui.add_space(8.0);
             if let Some((name, asking, alone)) = &page.search.explain {
-                let answer = explain::panel(ui, name, asking, alone.as_ref(), &tone(true));
-                if let Some(answer) = answer {
+                let shown = ui.scope(|ui| {
+                    explain::panel(ui, name, asking, alone.as_ref(), &tone(true))
+                });
+                reveal(&shown.response, name, egui::Align::TOP);
+                if let Some(answer) = shown.inner {
                     asked = Some(Asked::Search(search::Asked::Answer(answer)));
                 }
                 ui.add_space(8.0);
             }
             part(ui, Part::Folder);
             if let Some((said, offers)) = &page.gained {
-                if kit::done_message(ui, said) {
+                let shown = ui.scope(|ui| kit::done_message(ui, said));
+                reveal(&shown.response, said, egui::Align::Center);
+                if shown.inner {
                     asked = Some(Asked::Suggestion(suggestions::Asked::Undo));
                 }
                 if !offers.is_empty() {
@@ -895,7 +916,9 @@ fn screen(
                 ui.add_space(8.0);
             }
             if let Some(said) = &page.deleted {
-                if kit::done_message(ui, said) {
+                let shown = ui.scope(|ui| kit::done_message(ui, said));
+                reveal(&shown.response, said, egui::Align::Center);
+                if shown.inner {
                     asked = Some(Asked::Undelete);
                 }
                 ui.add_space(8.0);
@@ -1755,6 +1778,42 @@ mod tests {
         h.get_by_label("Annuler").click();
         h.run();
         assert_eq!(h.state().2, Some(Asked::Undelete));
+    }
+
+    /// « Supprimer » is clicked down the list, « Annuler » shows at the top.
+    #[test]
+    fn what_was_just_done_is_scrolled_into_view_once() {
+        const SAID: &str = "« pdf » est dans la corbeille, pour 30 jours.";
+        let state = (false, page(), 0.0f32);
+        let mut h = Harness::builder().with_size([700.0, 400.0]).build_ui_state(
+            |ui, (ready, page, offset): &mut (bool, Page, f32)| {
+                if !*ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    *ready = true;
+                    return;
+                }
+                let mut area = egui::ScrollArea::vertical().id_salt("skills");
+                if *offset > 0.0 {
+                    area = area.vertical_scroll_offset(*offset);
+                    *offset = 0.0;
+                }
+                area.show(ui, |ui| screen(ui, page, &mut String::new(), |_, _| {}));
+            },
+            state,
+        );
+        h.run_steps(4);
+        h.state_mut().2 = 500.0;
+        h.run_steps(4);
+        h.state_mut().1.deleted = Some(SAID.into());
+        h.run_steps(60);
+        let y = h.get_by_label(SAID).rect().center().y;
+        assert!((0.0..400.0).contains(&y), "{y}");
+
+        // The person scrolls away: the message lets them.
+        h.state_mut().2 = 500.0;
+        h.run_steps(60);
+        let y = h.get_by_label(SAID).rect().center().y;
+        assert!(y < 0.0, "{y}");
     }
 
     /// Those that come with an AI or the account aren't deleted here: it is said where.

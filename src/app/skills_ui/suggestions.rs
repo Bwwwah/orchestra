@@ -83,6 +83,20 @@ pub(super) struct Looking {
     failed: Option<(String, String)>,
 }
 
+impl Looking {
+    /// Takes what the search gave, kept for its project; false: none just ended.
+    fn take(&mut self) -> bool {
+        let got = self.done.lock_or_recover().take();
+        let Some((id, got)) = got else { return false };
+        self.running = None;
+        self.failed = match got.and_then(|found| suggest::keep(&id, found)) {
+            Ok(()) => None,
+            Err(e) => Some((id, e)),
+        };
+        true
+    }
+}
+
 /// What a search gave, for a project.
 type Looked = (String, Result<Vec<Kept>, String>);
 
@@ -211,11 +225,12 @@ pub(super) fn card(ui: &mut egui::Ui, c: &Card) -> Option<Asked> {
                 ),
             );
         } else if let Some(e) = &c.error {
-            let said = crate::trf!(
-                "La recherche n'a pas abouti : {e}",
-                "The search didn't succeed: {e}"
+            let said = crate::tr!(
+                "La recherche de suggestions n'a pas abouti. Tes skills marchent toujours.",
+                "The search for suggestions didn't succeed. Your skills still work."
             );
-            text(ui, said, 13.0, palette::SENT_BACK);
+            text(ui, said, 13.0, palette::TEXT);
+            text(ui, e, typo::CAPTION, palette::TEXT_FAINT);
             if kit::button(ui, crate::tr!("Réessayer", "Try again"), false).clicked() {
                 asked = Some(Asked::Again);
             }
@@ -396,20 +411,8 @@ impl NotesApp {
         })
     }
 
-    /// Takes what the search gave, and starts one for the project shown when the last is over
-    /// a week old.
+    /// Starts a search for the project shown when the last is over a week old.
     pub(super) fn look_for_suggestions(&mut self, ctx: &egui::Context, shown: Option<&str>) {
-        let got = self.skill_add.looking.done.lock_or_recover().take();
-        if let Some((id, got)) = got {
-            let s = &mut self.skill_add;
-            s.looking.running = None;
-            match got.and_then(|found| suggest::keep(&id, found)) {
-                Ok(()) => s.looking.failed = None,
-                Err(e) => s.looking.failed = Some((id, e)),
-            }
-            s.known = trust::load();
-            s.suggested = suggest::load();
-        }
         let Some(id) = shown else { return };
         let s = &self.skill_add;
         let failed = s.looking.failed.as_ref().is_some_and(|(p, _)| p == id);
@@ -502,9 +505,14 @@ impl NotesApp {
         });
     }
 
-    /// Ends the addition running, once its skills are fetched. Each frame, whatever the screen:
-    /// the person may have left it meanwhile.
+    /// Ends the search and the addition running, once they are done. Each frame, whatever the
+    /// screen: the person may have left it meanwhile, and a search never ended would hold back
+    /// those of `auto`.
     pub(in crate::app) fn suggestions_tick(&mut self) {
+        if self.skill_add.looking.take() {
+            self.skill_add.known = trust::load();
+            self.skill_add.suggested = suggest::load();
+        }
         let got = self.skill_add.brought.lock_or_recover().take();
         let Some(got) = got else { return };
         let Some(bringing) = self.skill_add.bringing.take() else {
@@ -922,8 +930,23 @@ mod tests {
         };
         h.run_steps(4);
         assert!(h.query_by_label(nothing).is_none());
-        h.get_by_label("La recherche n'a pas abouti : hors ligne");
+        h.get_by_label("La recherche de suggestions n'a pas abouti. Tes skills marchent toujours.");
+        h.get_by_label("hors ligne");
         assert_eq!(click(&mut h, "Réessayer"), Some(Asked::Again));
+    }
+
+    #[test]
+    fn a_search_that_ended_no_longer_runs() {
+        let mut l = Looking {
+            running: Some("p".into()),
+            ..Default::default()
+        };
+        assert!(!l.take());
+        assert_eq!(l.running.as_deref(), Some("p"), "still going");
+        *l.done.lock_or_recover() = Some(("p".into(), Err("hors ligne".into())));
+        assert!(l.take());
+        assert_eq!(l.running, None);
+        assert_eq!(l.failed, Some(("p".into(), "hors ligne".into())));
     }
 
     #[test]
