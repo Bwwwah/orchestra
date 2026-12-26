@@ -340,6 +340,8 @@ pub enum Handoff {
     /// Not merged: the Security team sent it back (`send_back`) and the team it went back to
     /// hasn't finished it since. Nothing changed.
     SentBack,
+    /// Its mockups wait for the person's choice (`Step::awaiting_choice`). Nothing changed.
+    Choice,
 }
 
 /// The team that has the veto before the merge (`send_back`), by its id.
@@ -578,6 +580,9 @@ pub fn finish(pr: &mut Project, id: &str) -> Option<Handoff> {
     let s = pr.steps.iter().find(|s| s.id == id)?;
     if s.awaiting_merge() && s.sent_back.is_some() {
         return Some(Handoff::SentBack);
+    }
+    if s.awaiting_choice() {
+        return Some(Handoff::Choice);
     }
     pr.finish_step(id);
     let s = pr.steps.iter().find(|s| s.id == id)?;

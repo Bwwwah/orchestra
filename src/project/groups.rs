@@ -369,7 +369,11 @@ impl Project {
 
     /// Step `id` is finished, by its team, a session or its checks: `finish_subtask`,
     /// `finish_returned`, or simply done.
+    /// Not while its mockups wait for the person's choice (`awaiting_choice`): nothing changes.
     pub fn finish_step(&mut self, id: &str) -> bool {
+        if self.steps.iter().any(|s| s.id == id && s.awaiting_choice()) {
+            return false;
+        }
         self.finish_subtask(id).is_some()
             || self.finish_returned(id)
             || self.set_step_status(id, StepStatus::Done)

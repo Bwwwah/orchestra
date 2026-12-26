@@ -521,6 +521,8 @@ fn step_state(s: &Step) -> (&'static str, Color32) {
             crate::tr!("En attente de fusion", "Awaiting merge"),
             palette::ACCENT_LIGHT,
         )
+    } else if s.awaiting_choice() {
+        (crate::tr!("Maquette à choisir", "Mockup to choose"), palette::BLOCKED)
     } else if s.status == StepStatus::Doing {
         (s.status.label(), palette::ACCENT_LIGHT)
     } else {

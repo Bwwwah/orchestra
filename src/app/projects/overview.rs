@@ -255,6 +255,8 @@ fn step_state(s: &Step) -> (egui::Color32, &'static str) {
             palette::BLOCKED,
             crate::tr!("En attente de fusion", "Waiting for the merge"),
         )
+    } else if s.awaiting_choice() {
+        (palette::BLOCKED, crate::tr!("Maquette à choisir", "Mockup to choose"))
     } else if s.status == StepStatus::Doing {
         (palette::ACCENT, s.status.label())
     } else {
