@@ -253,7 +253,8 @@ pub fn installed() -> Vec<Found> {
 // The newest release of `github.com/storytold/<id>` is read; the archive (or bare program) of
 // the tool for this system is downloaded with the release's `SHA256SUMS` file, and nothing is
 // installed unless the file's SHA-256 is the one listed there. The tool is then put in
-// `own_bin_dir()`, which `detect` looks at.
+// `own_bin_dir()`, which `detect` looks at, and the fonts shipped beside it, if any, in
+// `fonts_dir()`.
 
 /// The GitHub account the Crafting Apps are published under.
 pub const OWNER: &str = "storytold";
@@ -528,7 +529,18 @@ fn install_release(
         } else {
             file
         };
-        place(app, &program, bin)
+        // The fonts first: when they can't be written, the tool in place is left as it was.
+        let fonts = program.with_file_name("fonts");
+        let shipped = fonts.is_dir();
+        if shipped {
+            place_fonts(app, &fonts, bin)?;
+        }
+        let placed = place(app, &program, bin)?;
+        if !shipped {
+            // Those of an older version, which this one no longer ships.
+            let _ = std::fs::remove_dir_all(fonts_dir(app, bin));
+        }
+        Ok(placed)
     })();
     let _ = std::fs::remove_dir_all(&tmp);
     done
@@ -561,6 +573,52 @@ fn place(app: CraftApp, program: &Path, bin: &Path) -> Result<PathBuf, String> {
     std::fs::rename(&part, &dst).map_err(|e| e.to_string())?;
     crate::update::unquarantine(&dst);
     Ok(dst)
+}
+
+/// Where the tool of `app`, put in `bin`, looks for the fonts shipped with it. It also looks in
+/// `bin/fonts`, but that one would be shared by every app: here each has its own.
+fn fonts_dir(app: CraftApp, bin: &Path) -> PathBuf {
+    bin.with_file_name("share").join(app.id).join("fonts")
+}
+
+/// Put the fonts folder `src` of a checked archive where the tool looks for it, in place of the
+/// one of an older version.
+fn place_fonts(app: CraftApp, src: &Path, bin: &Path) -> Result<(), String> {
+    let dst = fonts_dir(app, bin);
+    // Copied beside it first: a copy that stops halfway leaves the older fonts whole.
+    let part = dst.with_file_name("fonts.nouveau");
+    let _ = std::fs::remove_dir_all(&part);
+    let put = copy_dir(src, &part).and_then(|()| {
+        if dst.exists() {
+            std::fs::remove_dir_all(&dst)?;
+        }
+        std::fs::rename(&part, &dst)
+    });
+    put.map_err(|e| {
+        let _ = std::fs::remove_dir_all(&part);
+        crate::trf!(
+            "impossible d'écrire dans {} ({e})",
+            "couldn't write to {} ({e})",
+            dst.display()
+        )
+    })?;
+    crate::update::unquarantine(&dst);
+    Ok(())
+}
+
+/// Copy a folder's files and subfolders. Links are left out: one could point out of the archive.
+fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let (kind, to) = (e.file_type()?, dst.join(e.file_name()));
+        if kind.is_dir() {
+            copy_dir(&e.path(), &to)?;
+        } else if kind.is_file() {
+            std::fs::copy(e.path(), &to)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -839,18 +897,16 @@ mod tests {
         assert!(of(&found, "vectorcraft").cli.is_some() && of(&found, "photocraft").cli.is_some());
     }
 
+    /// Installs `id` in `t/bin` from an archive of the folder `t/pack`, with its SHA256SUMS.
     #[cfg(unix)]
-    #[test]
-    fn installs_from_an_archive() {
-        let t = tmp("archive");
-        let (up, bin) = (t.join("release"), t.join("bin"));
-        tool(&t.join("pack/dist"), "deckcraft-cli");
+    fn install_packed(t: &Path, id: &str) -> Result<PathBuf, String> {
+        let up = t.join("release");
         fs::create_dir_all(&up).unwrap();
         let os = match this_os() {
             Os::Mac => "macos",
             _ => "linux",
         };
-        let name = format!("deckcraft-cli-v1.0.0-{os}.tar.gz");
+        let name = format!("{id}-cli-v1.0.0-{os}.tar.gz");
         let ok = crate::proc::command("tar")
             .arg("-czf")
             .arg(up.join(&name))
@@ -868,14 +924,83 @@ mod tests {
             notes: String::new(),
             assets: vec![(name.clone(), name), ("SHA256SUMS".into(), "SHA256SUMS".into())],
         };
-        let fetch = |name: &str, url: &str, dir: &Path| -> Result<PathBuf, String> {
+        install_release(app(id).unwrap(), &rel, &t.join("bin"), |name, url, dir| {
             let to = dir.join(name);
             fs::copy(up.join(url), &to).map_err(|e| e.to_string())?;
             Ok(to)
-        };
-        let got = install_release(app("deckcraft").unwrap(), &rel, &bin, fetch).unwrap();
-        assert_eq!(got, bin.join("deckcraft-cli"));
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installs_from_an_archive() {
+        let t = tmp("archive");
+        tool(&t.join("pack/dist"), "deckcraft-cli");
+        let got = install_packed(&t, "deckcraft").unwrap();
+        assert_eq!(got, t.join("bin/deckcraft-cli"));
         assert!(runnable(&got));
+        // No fonts in the archive: no folder for them.
+        assert!(!t.join("share").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_the_fonts_shipped_beside_the_tool() {
+        let t = tmp("fonts");
+        let (pack, fonts) = (t.join("pack/dist"), t.join("share/vectorcraft/fonts"));
+        let inter = pack.join("fonts/bundled/Inter-Regular.ttf");
+        tool(&pack, "vectorcraft-cli");
+        fs::create_dir_all(inter.parent().unwrap()).unwrap();
+        fs::write(&inter, "v1").unwrap();
+        fs::write(pack.join("fonts/old.ttf"), "v1").unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", pack.join("fonts/link.ttf")).unwrap();
+        install_packed(&t, "vectorcraft").unwrap();
+        let placed = fonts.join("bundled/Inter-Regular.ttf");
+        assert_eq!(fs::read_to_string(&placed).unwrap(), "v1");
+        assert!(fonts.join("old.ttf").exists());
+        assert!(fonts.join("link.ttf").symlink_metadata().is_err());
+
+        // A newer version replaces them all, and leaves another app's alone.
+        let other = t.join("share/figcraft/fonts");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(&inter, "v2").unwrap();
+        fs::remove_file(pack.join("fonts/old.ttf")).unwrap();
+        install_packed(&t, "vectorcraft").unwrap();
+        assert_eq!(fs::read_to_string(&placed).unwrap(), "v2");
+        assert!(!fonts.join("old.ttf").exists());
+        assert!(!fonts.with_file_name("fonts.nouveau").exists());
+
+        // One that ships none leaves none behind.
+        fs::remove_dir_all(pack.join("fonts")).unwrap();
+        install_packed(&t, "vectorcraft").unwrap();
+        assert!(!fonts.exists() && other.exists());
+    }
+
+    /// The real VectorCraft, installed in a temporary folder: Inter must be one of its fonts.
+    /// `ORCHESTRA_CRAFT_KEEP` names a folder to install it in and keep, to draw with it.
+    #[test]
+    #[ignore = "downloads VectorCraft (175 MB)"]
+    fn the_real_vectorcraft_finds_its_fonts() {
+        let keep = std::env::var_os("ORCHESTRA_CRAFT_KEEP").map(PathBuf::from);
+        let t = keep.clone().unwrap_or_else(|| tmp("real"));
+        let vector = app("vectorcraft").unwrap();
+        let repo = repo(vector);
+        let rel = crate::update::latest(&repo).unwrap();
+        let cli = install_release(vector, &rel, &t.join("bin"), |name, url, dir| {
+            crate::update::fetch(&repo, &rel, name, url, dir)
+        })
+        .unwrap();
+        let out = crate::proc::command(&cli)
+            .args(["run", "--cmd", "text.fontList", "--params", r#"{"family":"Inter"}"#])
+            .env("HOME", &t)
+            .env("VECTORCRAFT_NO_PREFS", "1")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && !err.contains("font folder"), "{err}");
+        if keep.is_none() {
+            let _ = fs::remove_dir_all(&t);
+        }
     }
 
     #[cfg(unix)]

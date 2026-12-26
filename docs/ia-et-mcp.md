@@ -205,7 +205,9 @@ une IA s'en sert pour écrire des documents, des présentations, des tableurs ou
   `Programs`), puis dans l'app installée.
 - **Installation**, dans Réglages → IA, rubrique « Apps Craft » : la dernière version publiée
   sur `github.com/storytold/<app>` est téléchargée. Elle n'est gardée (dans `craft/bin`) que
-  si son empreinte SHA-256 est celle du fichier `SHA256SUMS` de la version.
+  si son empreinte SHA-256 est celle du fichier `SHA256SUMS` de la version. Les polices
+  livrées à côté de l'outil (VectorCraft) sont gardées dans `craft/share/<app>/fonts`, où il
+  les cherche ; une nouvelle installation les remplace.
 - **Activation** : un interrupteur par app, éteint par défaut, commun à toutes les IA.
 - **Depuis l'écran de l'équipe Design** (`src/app/design_team.rs`) : FigCraft et VectorCraft
   sont conseillées, PhotoCraft et DesignCraft au choix. Un clic installe les apps cochées
