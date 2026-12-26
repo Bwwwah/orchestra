@@ -240,7 +240,7 @@ fn key_form(word: &str) -> Option<&'static str> {
 
 /// The kind of secret written on `line`, if any.
 fn line_secret(line: &str) -> Option<&'static str> {
-    if line.contains("-----BEGIN") && line.contains("PRIVATE KEY-----") {
+    if line.contains("-----BEGIN") && line.contains(concat!("PRIVATE", " KEY-----")) {
         return Some("clé privée");
     }
     line.split(|c: char| c.is_whitespace() || "\"'=:,;()<>".contains(c)).find_map(key_form)
@@ -355,9 +355,9 @@ mod tests {
 
     #[test]
     fn known_key_forms() {
-        assert_eq!(line_secret("aws = AKIAABCDEFGHIJKLMNOP"), Some("clé d'accès AWS"));
-        assert_eq!(line_secret("t: \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\""), Some("jeton GitHub"));
-        assert_eq!(line_secret("-----BEGIN RSA PRIVATE KEY-----"), Some("clé privée"));
+        assert_eq!(line_secret(concat!("aws = AKIA", "ABCDEFGHIJKLMNOP")), Some("clé d'accès AWS"));
+        assert_eq!(line_secret(concat!("t: \"ghp_", "abcdefghijklmnopqrstuvwxyz0123456789\"")), Some("jeton GitHub"));
+        assert_eq!(line_secret(concat!("-----BEGIN RSA PRIVATE", " KEY-----")), Some("clé privée"));
         assert_eq!(line_secret("let skip = 3; // sk-learn"), None);
         assert_eq!(line_secret("nothing here"), None);
     }
@@ -373,7 +373,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join(".env"), "A=1\n").unwrap();
-        std::fs::write(dir.join("k.txt"), "ghp_abcdefghijklmnopqrstuvwxyz0123456789\n").unwrap();
+        std::fs::write(dir.join("k.txt"), concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789\n")).unwrap();
         for args in [vec!["init", "-q"], vec!["add", "-A"]] {
             git(&dir, &args).unwrap();
         }
@@ -383,5 +383,14 @@ mod tests {
         assert!(r.iter().any(|i| i.area == Area::Secret && i.file == ".env"));
         assert!(r.iter().any(|i| i.area == Area::Secret && i.file == "k.txt"));
         assert!(r.iter().all(|i| !i.what.contains("ghp_")));
+    }
+
+    /// The made-up keys of Orchestra's own tests are written in two pieces (`concat!`), so
+    /// that a session on this repository doesn't start with a false alarm.
+    #[test]
+    fn this_repository_holds_no_key_form() {
+        let mut out = Vec::new();
+        check_secrets(Path::new(env!("CARGO_MANIFEST_DIR")), &mut out);
+        assert!(out.is_empty(), "{out:#?}");
     }
 }
