@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
 /// Pictures larger than this are given by path only, not inline.
-const INLINE_MAX: u64 = 3_500_000;
+pub const INLINE_MAX: u64 = 3_500_000;
 
 pub struct Shot {
     pub path: PathBuf,

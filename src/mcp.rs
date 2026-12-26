@@ -138,6 +138,9 @@ fn handle(msg: &Value) -> Option<Value> {
                 list.push(resolve_comment_tool());
                 if mockups_wanted(&store::load()) {
                     list.push(propose_mockups_tool());
+                    if crate::capture::browser().is_some() {
+                        list.push(capture_page_tool());
+                    }
                 }
                 if comparison_wanted(&store::load()) {
                     list.push(compare_mockup_tool());
@@ -171,6 +174,10 @@ fn handle(msg: &Value) -> Option<Value> {
             }
             if name == "copy_document" && in_autonomous_session() {
                 return Some(json!({"jsonrpc":"2.0","id":id,"result":copy_document(&args)}));
+            }
+            // Outside `call_tool`, which would keep the workspace locked meanwhile.
+            if name == CAPTURE_PAGE && in_autonomous_session() {
+                return Some(json!({"jsonrpc":"2.0","id":id,"result":capture_page(&args)}));
             }
             if name == USE_SKILL && in_autonomous_session() {
                 return Some(json!({"jsonrpc":"2.0","id":id,"result":use_skill(&args)}));
@@ -429,6 +436,7 @@ pub fn tool_names() -> Vec<String> {
         .chain(std::iter::once(&copy_document_tool()))
         .chain(std::iter::once(&resolve_comment_tool()))
         .chain(std::iter::once(&propose_mockups_tool()))
+        .chain(std::iter::once(&capture_page_tool()))
         .chain(std::iter::once(&compare_mockup_tool()))
         .chain(std::iter::once(&use_skill_tool(&[])))
         .filter_map(|t| t["name"].as_str().map(str::to_string))
@@ -538,6 +546,75 @@ fn propose_mockups_tool() -> Value {
             "mockups":{"type":"array","items":mockup}}),
         &["project", "step", "mockups"],
     )
+}
+
+/// The tool that makes a PNG picture of an HTML page (capture.rs): listed for the Design team's
+/// steps, when a browser that can be used is on this computer.
+const CAPTURE_PAGE: &str = "capture_page";
+
+fn capture_page_tool() -> Value {
+    let text = |d: &str| json!({"type":"string","description":d});
+    tool(
+        CAPTURE_PAGE,
+        &format!(
+            "Turn an HTML page you wrote for a mockup into a PNG picture, with a browser of this computer, in the background. Only when you have neither FigCraft nor VectorCraft. The page is in the session's folder {}; it only gets the files of that folder: no network (no web font, no address), nothing else of the disk. The picture is as wide as asked, takes the whole height of the page, and is written beside it under the same name in .png, in place of the one before. Returns the picture and its path, to give to propose_mockups. Only for a session Orchestra started, on a step of the Design team it has set « doing ».",
+            crate::mockups::WORK_DIR
+        ),
+        json!({"project":text("Project id or title"),
+            "page":text("The .html file, relative to the session's folder or in full; no link"),
+            "width":{"type":"integer","description":"The width of the page, in pixels: enough for the computer version and the narrow one"}}),
+        &["project", "page", "width"],
+    )
+}
+
+/// The folder of this session, if it is doing a step of the Design team of the project named in
+/// `args`, as Orchestra wrote it.
+fn design_folder(args: &Value, ws: &Workspace) -> Result<std::path::PathBuf, String> {
+    let id = project_id(ws, need(args, "project")?)?;
+    let run = session_agent().and_then(|a| running(ws, &id, a));
+    let run = run.ok_or("only a session Orchestra started on this project captures a page")?;
+    let steps = ws.page(&id).and_then(|p| p.project.as_ref()).map_or(&[][..], |pr| &pr.steps);
+    let mine = steps.iter().any(|x| {
+        let doing = x.status == project::StepStatus::Doing && x.held_by == store::holder_id();
+        // As for `propose_mockups`: it corrects what it just proposed.
+        let corrects = || {
+            x.awaiting_choice() && crate::mockups::brought(&crate::mockups::dir(&id, &x.id), &run.id).is_some()
+        };
+        x.team_id.as_deref() == Some(crate::teams::DESIGN)
+            && (run.step.is_empty() || run.step == x.id)
+            && (doing || corrects())
+    });
+    if !mine {
+        return Err("this session isn't doing a step of the Design team: set it « doing » with update_step first".into());
+    }
+    Ok(std::path::PathBuf::from(&run.worktree))
+}
+
+/// The `capture_page` tool's result: the picture inline (when not too large) and its path.
+fn capture_page(args: &Value) -> Value {
+    let done = || -> Result<Value, String> {
+        let ws = store::load();
+        if let Some(why) = unreadable_refusal(&ws) {
+            return Err(why);
+        }
+        let folder = design_folder(args, &ws)?;
+        let browser = crate::capture::browser()
+            .ok_or("no browser that can be used here (Chrome, Edge or Brave): ask the person with ask_human")?;
+        let width = args.get("width").and_then(Value::as_u64).and_then(|w| u32::try_from(w).ok());
+        let width = width.ok_or("missing argument: width")?;
+        let (path, shot) = crate::capture::capture(&browser, &folder, need(args, "page")?, width)?;
+        let mut text = format!("Picture of the page, {}×{} pixels: {path}", shot.width, shot.height);
+        for n in &shot.notes {
+            text += &format!("\n- {n}");
+        }
+        let mut content = vec![json!({"type":"text","text":text})];
+        if shot.png.len() as u64 <= crate::screen::INLINE_MAX {
+            let data = crate::screen::base64(&shot.png);
+            content.push(json!({"type":"image","data":data,"mimeType":"image/png"}));
+        }
+        Ok(json!({"content": content, "isError": false}))
+    };
+    done().unwrap_or_else(|e| json!({"content":[{"type":"text","text":e}],"isError":true}))
 }
 
 /// An open step of the space is the Design team's: its tool is listed, whatever step the
@@ -3384,6 +3461,72 @@ mod tests {
         assert!(done(&ids[0]).is_err());
         give(&ids[0], 3).unwrap();
         assert!(waits() && crate::mockups::kept(&dir).len() == 2);
+        holder(None);
+    }
+
+    /// A page is captured for the Design session only, in its own copy, on the step it is doing or
+    /// just proposed mockups for.
+    #[test]
+    fn only_the_design_session_captures_a_page() {
+        use crate::mockups::tests::{Copy, mockup};
+        let _g = fresh_workspace();
+        let c = Copy::new();
+        let pid = project_with_steps(&[]);
+        let change = |f: &dyn Fn(&mut Workspace)| {
+            let mut ws = store::load();
+            f(&mut ws);
+            save(&ws).unwrap();
+        };
+        change(&|ws| {
+            ws.teams = crate::teams::defaults();
+            ws.teams.iter_mut().find(|t| t.id == crate::teams::DESIGN).unwrap().set_mockups(1);
+        });
+        call("add_steps", json!({"project": pid, "steps": ["Écran : dessiner", "Écran : redessiner"], "team": "design"})).unwrap();
+        call("add_steps", json!({"project": pid, "steps": ["Écran : coder"], "team": "dev"})).unwrap();
+        let ids: Vec<String> = steps(&pid).into_iter().map(|s| s.id).collect();
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        let set = |sid: &str, status: &str| {
+            call("update_step", json!({"project": pid, "step": sid, "status": status})).unwrap()
+        };
+        let run = |step: &str| crate::model::RunRecord {
+            id: "r1".into(),
+            project: pid.clone(),
+            tool: crate::auto::Agent::ClaudeCode.label().into(),
+            worktree: c.root().display().to_string(),
+            step: step.into(),
+            ..Default::default()
+        };
+        let args = json!({"project": pid, "page": format!("{}/a.html", crate::mockups::WORK_DIR), "width": 600});
+        let folder = || design_folder(&args, &store::load());
+        holder(Some(""));
+        assert!(folder().unwrap_err().contains("Orchestra started"));
+        holder(Some("claude-code"));
+        assert!(folder().unwrap_err().contains("Orchestra started"));
+        change(&|ws| ws.runs = vec![run("")]);
+        assert!(folder().unwrap_err().contains("« doing »"));
+        set(&ids[2], "doing");
+        assert!(folder().unwrap_err().contains("Design team"), "another team's step");
+        set(&ids[0], "doing");
+        assert_eq!(folder().unwrap(), c.root());
+        change(&|ws| ws.runs = vec![run(&ids[1])]);
+        assert!(folder().is_err(), "sent on another step");
+        change(&|ws| ws.runs = vec![run(&ids[0])]);
+        // Said to the AI as a failure, never as a picture.
+        let got = capture_page(&json!({"project": pid, "page": "a.html"}));
+        assert_eq!(got["isError"], true, "{got}");
+        assert!(tool_names().iter().any(|n| n == CAPTURE_PAGE), "Vibe allows it by its name");
+        // The whole way, with the browser of this computer (none on the build servers).
+        if crate::capture::browser().is_some() && std::env::var_os("CI").is_none() {
+            c.file("a.html", b"<!doctype html><h1>Liste</h1>");
+            let got = capture_page(&args);
+            assert_eq!(got["isError"], false, "{got}");
+            assert_eq!(got["content"][1]["mimeType"], "image/png");
+            let image = format!("{}/a.png", crate::mockups::WORK_DIR);
+            assert!(got["content"][0]["text"].as_str().unwrap().contains(&image), "{got}");
+            let give = json!({"project": pid, "step": ids[0], "mockups": [mockup(&image, true)]});
+            assert!(call("propose_mockups", give).unwrap().starts_with("1 mockup(s) kept"));
+            assert_eq!(folder().unwrap(), c.root(), "it can still correct itself");
+        }
         holder(None);
     }
 

@@ -27,7 +27,7 @@ const NAME_MAX: usize = 60;
 const TEXT_MAX: usize = 400;
 const LIST_MAX: usize = 60;
 /// The widths a screen can be drawn at, in pixels.
-const WIDTHS: std::ops::RangeInclusive<u32> = 200..=8000;
+pub const WIDTHS: std::ops::RangeInclusive<u32> = 200..=8000;
 
 /// One mockup, as the AI gives it to `propose_mockups` and as it is kept.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,9 +184,9 @@ impl Sheet {
     }
 }
 
-/// The picture at `path`, relative to the session's folder `root` or in full. Err: outside that
-/// folder, reached through a link, or not a whole PNG of the size kept (`previews::fits`).
-pub fn picture(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+/// The file at `path`, relative to the folder `root` or in full. Err: outside that folder,
+/// reached through a link, or not a file.
+pub fn inside(root: &Path, path: &str) -> Result<PathBuf, String> {
     let path = path.trim();
     let real = std::fs::canonicalize(root).map_err(|e| format!("session folder: {e}"))?;
     let given = Path::new(path);
@@ -210,6 +210,14 @@ pub fn picture(root: &Path, path: &str) -> Result<Vec<u8>, String> {
     if !file.is_file() {
         return Err(format!("« {path} » is not a file"));
     }
+    Ok(file)
+}
+
+/// The picture at `path`, `inside` the session's folder `root`. Err: not there, or not a whole
+/// PNG of the size kept (`previews::fits`).
+pub fn picture(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+    let path = path.trim();
+    let file = inside(root, path)?;
     let mut png = Vec::new();
     std::fs::File::open(&file)
         .and_then(|f| f.take(crate::previews::MAX_BYTES as u64 + 1).read_to_end(&mut png))
@@ -406,15 +414,15 @@ pub fn note(team: &Team, agent: Agent) -> String {
         "\nMaquettes : cette étape est à l'équipe Design, qui livre des images et n'écrit pas le code de l'app. Pendant cette étape, ne modifie aucun fichier du projet et ne fais aucun commit.\n\
          - Livre {many}. Pour chacune : une image PNG ({megabytes} Mo et {side} pixels de côté au plus) qui montre la version ordinateur et la version étroite, un nom court, une phrase sur son intérêt, une phrase sur sa limite. Dis laquelle tu conseilles.\n\
          - Chaque maquette a sa fiche : couleurs, tailles et graisses de texte, espacements, largeurs dessinées (ordinateur et étroite), textes exacts, états vide, erreur et chargement. Pars des couleurs et des composants qui existent déjà dans le projet, et nomme-les.\n\
-         - Dessine avec FigCraft ou VectorCraft si tu as leurs outils. Sinon, écris une page HTML autonome et capture-la en image. Range tous tes fichiers dans le dossier {WORK_DIR} de la copie, que Git ignore.\n\
+         - Dessine avec FigCraft ou VectorCraft si tu as leurs outils. Sinon, écris une page HTML autonome (ni réseau, ni police du web) et transforme-la en image avec capture_page (outil d'Orchestra, présent si Chrome, Edge ou Brave est installé), puis regarde l'image. Range tous tes fichiers dans le dossier {WORK_DIR} de la copie, que Git ignore.\n\
          - Quand tout est prêt, donne-les avec propose_mockups (outil d'Orchestra), corrige ce qu'il refuse, puis arrête-toi là pour cette étape : elle attend le choix de la personne, qui la termine. Ne la passe pas « done » et n'y touche plus ; si c'est la seule étape à faire, termine par [[FINI]].\n\
-         - Si tu n'as aucun moyen de produire une image, dis-le avec ask_human, en proposant d'activer FigCraft (écran de l'équipe Design), et laisse l'étape ouverte : ne la passe jamais « done » sans maquette.",
+         - Si tu n'as ni ces apps ni capture_page, ou si aucun ne produit d'image, dis-le avec ask_human, en proposant d'activer FigCraft (écran de l'équipe Design) ou d'installer Chrome, Edge ou Brave, et laisse l'étape ouverte : ne la passe jamais « done » sans maquette.",
         "\nMockups: this step is the Design team's, which delivers pictures and doesn't write the app's code. During this step, change no file of the project and make no commit.\n\
          - Deliver {many}. For each: a PNG picture ({megabytes} MB and {side} pixels a side at most) showing the computer version and the narrow one, a short name, one sentence on its strength, one sentence on its limit. Say which one you advise.\n\
          - Each mockup has its sheet: colours, text sizes and weights, spacing, widths drawn (computer and narrow), exact texts, empty, error and loading states. Start from the colours and components the project already has, and name them.\n\
-         - Draw with FigCraft or VectorCraft if you have their tools. Otherwise, write a standalone HTML page and capture it as a picture. Put all your files in the copy's folder {WORK_DIR}, which Git ignores.\n\
+         - Draw with FigCraft or VectorCraft if you have their tools. Otherwise, write a standalone HTML page (no network, no web font) and turn it into a picture with capture_page (an Orchestra tool, there when Chrome, Edge or Brave is installed), then look at the picture. Put all your files in the copy's folder {WORK_DIR}, which Git ignores.\n\
          - Once everything is ready, hand them over with propose_mockups (an Orchestra tool), fix what it refuses, then stop there for this step: it waits for the person's choice, which finishes it. Don't set it « done » and leave it alone; if it is the only step to do, end with [[FINI]].\n\
-         - If you have no way to make a picture, say so with ask_human, proposing to turn FigCraft on (the Design team's screen), and leave the step open: never set it « done » without a mockup."
+         - If you have neither these apps nor capture_page, or if none makes a picture, say so with ask_human, proposing to turn FigCraft on (the Design team's screen) or to install Chrome, Edge or Brave, and leave the step open: never set it « done » without a mockup."
     )
 }
 
@@ -758,7 +766,7 @@ pub mod tests {
         assert!(teams.iter().skip(1).all(|t| note(t, agent).is_empty()));
         let design = &mut teams[0];
         let said = note(design, agent);
-        for what in ["3 maquettes", "propose_mockups", WORK_DIR, "FigCraft", "8000 pixels"] {
+        for what in ["3 maquettes", "propose_mockups", "capture_page", "ask_human", WORK_DIR, "FigCraft", "8000 pixels"] {
             assert!(said.contains(what), "{what}: {said}");
         }
         design.set_mockups(1);

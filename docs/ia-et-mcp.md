@@ -32,6 +32,7 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 | `take_screenshot` | capture de l'écran entier ou de la fenêtre d'une app (`app` = « Orchestra », « Safari »…), pour vérifier une interface. Sur macOS, l'app qui lance l'IA (Terminal, Orchestra…) doit avoir la permission « Enregistrement de l'écran », et System Events la permission « Accessibilité » pour ne capturer qu'une fenêtre |
 | `copy_document` | sessions autonomes seulement (`ORCHESTRA_HOLDER`) : copie un document existant à côté de l'original (« nom (copie IA).ext », sans jamais écraser un fichier ; ni fichier caché, ni rien hors du dossier de la session). La consigne d'une session qui reçoit des apps Craft demande à l'IA de travailler sur cette copie (`src/doc_copy.rs`) ; c'est une consigne, rien n'empêche techniquement d'écrire sur l'original |
 | `propose_mockups` | sessions autonomes seulement, sur une étape de l'équipe Design qu'elles ont passée « doing » : livre les maquettes demandées, chacune une image PNG et sa fiche (voir « Les maquettes de l'équipe Design ») |
+| `capture_page` | sessions autonomes seulement, sur une étape de l'équipe Design, si Chrome, Edge ou Brave est installé : transforme une page HTML de la session en image PNG (voir « Capturer une page HTML ») |
 | `compare_mockup` | sessions autonomes seulement, sur une étape de l'équipe Tests qu'elles ont passée « doing » et dont le groupe a une maquette : donne les captures de l'écran réalisé et ses écarts avec la maquette (voir « Comparer l'écran réalisé à la maquette ») |
 | `resolve_comment` | sessions autonomes seulement : marque « Traité » un commentaire que la personne a laissé sur une ligne du diff et envoyé à l'IA, avec une réponse courte affichée dessous (`src/changes/comments.rs`) ; les secrets reconnus sont masqués |
 
@@ -130,9 +131,30 @@ Les images ne passent pas d'un ordinateur à l'autre : Orchestra ne synchronise 
 Dans un projet partagé, la fiche choisie part avec l'étape (`Picked::sheet`) ; ailleurs, la session
 la reçoit seule, avec la consigne de le dire, et l'écran dit où est restée l'image.
 
-**Limite.** En mode prudent, une session ne peut ni ouvrir une page HTML ni copier une capture
-dans sa copie : sans FigCraft ni VectorCraft, elle n'a pas de moyen de produire l'image. La
-consigne lui dit alors de poser la question, sans finir l'étape.
+#### Capturer une page HTML
+
+FigCraft et VectorCraft restent le premier choix : la consigne le dit. Sans eux, la session écrit
+une page HTML dans `.orchestra-maquettes` et appelle `capture_page` (`src/capture.rs`) avec la page
+et sa largeur. Orchestra ouvre la page avec un navigateur installé (Chrome, sinon Edge, sinon
+Brave), sans fenêtre, et range l'image à côté, sous le même nom en `.png`. L'image prend toute la
+hauteur de la page, 8 000 pixels au plus. La réponse montre l'image, et dit ce qui est coupé ou n'a
+pas été chargé.
+
+Le navigateur tourne hors des limites de la session. La page ne doit donc rien y gagner :
+
+- **Profil** : neuf et vide, effacé ensuite. Celui de la personne n'est jamais ouvert.
+- **Réseau** : toutes les demandes, même vers cet ordinateur, vont à un petit serveur d'Orchestra
+  qui refuse tout sauf les fichiers de `.orchestra-maquettes`. Les appels directs (WebRTC), qui
+  passeraient à côté, sont coupés. Une police du web n'est donc pas chargée.
+- **Disque** : la page vient de ce serveur, pas d'un fichier. Elle ne peut pas ouvrir le reste du
+  disque, et un lien symbolique dans le dossier est refusé.
+
+Un test ouvre une page piège dans le vrai navigateur et vérifie que rien n'est lu ni envoyé. Il est
+sauté sans navigateur, et sur les serveurs de compilation (variable `CI`).
+
+**Limites.** Essayé avec Brave sur Mac seulement : ni Chrome, ni Edge, ni Windows, ni Linux. Une
+capture est abandonnée après 30 secondes. Sans navigateur compatible ni app Craft, l'outil n'est pas
+proposé, et la consigne dit à la session de poser la question, sans finir l'étape.
 
 ### Comparer l'écran réalisé à la maquette
 

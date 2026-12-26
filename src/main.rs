@@ -17,6 +17,7 @@ mod auto;
 mod awake;
 mod browser;
 mod calib;
+mod capture;
 mod cargo_share;
 mod catalog;
 mod changes;
