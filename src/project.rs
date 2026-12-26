@@ -13,8 +13,12 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 mod choice;
+mod compared;
 mod groups;
 pub use choice::{DETAIL_MAX, MAX_ROUNDS, Picked, StepMockups};
+#[cfg(test)]
+pub use compared::tests as compared_tests;
+pub use compared::{Checked, Comparison, GAP_MAX, GAPS_MAX, Gap, Verdict};
 pub use groups::{AFTER_MAX, GroupPlan, TaskGroup};
 
 /// Longest state of play kept (characters), and longest step title. Step titles are what
@@ -376,6 +380,14 @@ pub struct Step {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub mockups: Option<StepMockups>,
+    /// What a sub-task of the Tests team found when it compared the screen with the mockups of
+    /// its group (project/compared.rs). Shared, without the pictures. Unreadable: none.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub compared: Vec<Comparison>,
 }
 
 /// A step sent back by the Security team before the merge, or a sub-task by Security or
@@ -1270,6 +1282,7 @@ impl Project {
                     s.after = ts.after.clone();
                     s.finished_by = ts.finished_by.clone();
                     s.mockups = ts.mockups.as_ref().map(StepMockups::cleaned);
+                    s.compared = compared::cleaned(&ts.compared);
                     s.clean_links();
                     changed = true;
                 }
@@ -1284,6 +1297,7 @@ impl Project {
                     s.branch = received_branch(&ts.branch);
                     s.sent_back = ts.sent_back.as_ref().map(SentBack::cleaned);
                     s.mockups = ts.mockups.as_ref().map(StepMockups::cleaned);
+                    s.compared = compared::cleaned(&ts.compared);
                     s.clean_links();
                     if !is_day(&s.due) {
                         s.due.clear();
@@ -1449,6 +1463,7 @@ impl Project {
             after: Vec::new(),
             finished_by: None,
             mockups: None,
+            compared: Vec::new(),
         };
         let id = s.id.clone();
         self.steps.push(s);

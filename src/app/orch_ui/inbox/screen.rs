@@ -719,6 +719,15 @@ impl NotesApp {
                                     todo = Some(Do::Unread(i));
                                 }
                             });
+                            // Before « Fusionner »: the screen made, beside its mockup.
+                            let pr = self.ws.page(&m.project).and_then(|p| p.project.as_ref());
+                            if let (Some(r), Some(pr)) = (run.filter(|r| r.closed.is_empty()), pr)
+                                && let Some(s) = pr.steps.iter().find(|s| s.id == r.step)
+                                && let Some(design) = crate::app::mockup_choice::before_merge(ui, pr, s)
+                            {
+                                let open = crate::app::mockup_choice::Asked::Open;
+                                todo = Some(Do::Mockups(m.project.clone(), design, open));
+                            }
                             if let Some(r) = run
                                 && let Some(a) = run_actions(ui, r, asking, t)
                             {

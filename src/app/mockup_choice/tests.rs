@@ -216,6 +216,7 @@ fn page(sizes: &[usize]) -> Page {
         rounds: 0,
         picked: None,
         sheet: None,
+        made: None,
         kept: Arc::new(proposals(sizes)),
     }
 }
@@ -262,6 +263,80 @@ fn the_values_chosen_are_shown_without_the_picture() {
     let h = drawn(chosen, false, 700.0);
     h.get_by_label("L'image est restée sur l'ordinateur où l'IA l'a dessinée.");
     h.get_by_label("fond #0F1115");
+}
+
+/// The screen made, compared by the Tests team: `gaps`, each to fix or accepted.
+fn made(gaps: &[(&str, bool)]) -> Made {
+    use crate::project::compared_tests::{found, project};
+    let (mut pr, [design, _, tests]) = project();
+    let c = crate::project::Comparison {
+        on: crate::store::computer_id(),
+        ..found(&design, gaps)
+    };
+    pr.keep_comparison(&tests, c);
+    let step = pr.steps.iter().find(|s| s.id == design).unwrap();
+    Made::with("p", &pr, step).unwrap()
+}
+
+fn merging(made: Made) -> Page {
+    Page {
+        stage: Stage::Picked("Piste 1.2".into(), false),
+        picked: Some((1, 1)),
+        made: Some(made),
+        ..page(&[3])
+    }
+}
+
+#[test]
+fn the_screen_made_is_shown_beside_its_mockup_with_the_differences() {
+    for width in [1300.0, 500.0] {
+        let m = made(&[("Marge de 14 px", false), ("Bouton gris", true)]);
+        let wide = m.pictures[0].clone().unwrap();
+        let mut h = drawn(merging(m), false, width);
+        h.get_by_label("Avant la fusion");
+        h.get_by_label("Écarts à corriger : 1");
+        h.get_by_label("À corriger : Bouton gris");
+        h.get_by_label("Accepté : Marge de 14 px");
+        let at = |h: &Drawn, name: &str| h.get_by_label(&format!("Ouvrir l'image : {name}")).rect();
+        let (mockup, screen) = (at(&h, "Maquette choisie"), at(&h, "Écran réalisé"));
+        at(&h, "Écran réalisé, en étroit");
+        if width > 1000.0 {
+            assert!(mockup.right() <= screen.left() && mockup.top() == screen.top());
+        } else {
+            assert!(mockup.bottom() <= screen.top() && screen.right() <= width);
+        }
+        let asked = click(&mut h, "Ouvrir l'image : Écran réalisé");
+        assert_eq!(asked, Some(Asked::View(wide)));
+    }
+}
+
+#[test]
+fn a_screen_nobody_saw_is_said_so_before_the_merge() {
+    use crate::project::compared_tests::project;
+    // Never compared, once the group waits for the merge; nothing is said before.
+    let (mut pr, [design, _, tests]) = project();
+    let with = |pr: &Project| {
+        let step = pr.steps.iter().find(|s| s.id == design).unwrap();
+        Made::with("p", pr, step)
+    };
+    assert!(with(&pr).is_none());
+    pr.finish_step(&tests);
+    let h = drawn(merging(with(&pr).unwrap()), false, 1300.0);
+    h.get_by_label("Écran non comparé à la maquette");
+    h.get_by_label_contains("Personne n'a comparé l'écran");
+    // Compared without a picture.
+    let unseen = Made {
+        verdict: crate::project::Verdict::Unseen,
+        pictures: [None, None],
+        missing: "Serveur arrêté".into(),
+        ..made(&[])
+    };
+    let h = drawn(merging(unseen), false, 1300.0);
+    h.get_by_label("Écran non comparé à la maquette");
+    h.get_by_label("Ce que l'IA n'a pas pu voir : Serveur arrêté");
+    assert!(h.query_by_label("Aucun écart trouvé avec la maquette").is_none());
+    // Both seen, without any difference.
+    drawn(merging(made(&[])), false, 1300.0).get_by_label("Aucun écart trouvé avec la maquette");
 }
 
 fn drawn(page: Page, inbox: bool, width: f32) -> Drawn {

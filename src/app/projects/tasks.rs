@@ -1686,7 +1686,12 @@ fn task_panel(
                 .size(12.5)
                 .color(t.tertiary),
         );
-        if let Some(step) = crate::app::mockup_choice::followed(ui, c.page_id, pr, s) {
+        let mut seen = crate::app::mockup_choice::followed(ui, c.page_id, pr, s);
+        if s.awaiting_merge() || !s.compared.is_empty() {
+            ui.add_space(6.0);
+            seen = crate::app::mockup_choice::before_merge(ui, pr, s).or(seen);
+        }
+        if let Some(step) = seen {
             actions.push(Action::ShowMockups(c.page_id.to_string(), step));
         }
     }

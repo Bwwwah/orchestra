@@ -32,6 +32,7 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 | `take_screenshot` | capture de l'écran entier ou de la fenêtre d'une app (`app` = « Orchestra », « Safari »…), pour vérifier une interface. Sur macOS, l'app qui lance l'IA (Terminal, Orchestra…) doit avoir la permission « Enregistrement de l'écran », et System Events la permission « Accessibilité » pour ne capturer qu'une fenêtre |
 | `copy_document` | sessions autonomes seulement (`ORCHESTRA_HOLDER`) : copie un document existant à côté de l'original (« nom (copie IA).ext », sans jamais écraser un fichier ; ni fichier caché, ni rien hors du dossier de la session). La consigne d'une session qui reçoit des apps Craft demande à l'IA de travailler sur cette copie (`src/doc_copy.rs`) ; c'est une consigne, rien n'empêche techniquement d'écrire sur l'original |
 | `propose_mockups` | sessions autonomes seulement, sur une étape de l'équipe Design qu'elles ont passée « doing » : livre les maquettes demandées, chacune une image PNG et sa fiche (voir « Les maquettes de l'équipe Design ») |
+| `compare_mockup` | sessions autonomes seulement, sur une étape de l'équipe Tests qu'elles ont passée « doing » et dont le groupe a une maquette : donne les captures de l'écran réalisé et ses écarts avec la maquette (voir « Comparer l'écran réalisé à la maquette ») |
 | `resolve_comment` | sessions autonomes seulement : marque « Traité » un commentaire que la personne a laissé sur une ligne du diff et envoyé à l'IA, avec une réponse courte affichée dessous (`src/changes/comments.rs`) ; les secrets reconnus sont masqués |
 
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
@@ -132,6 +133,41 @@ la reçoit seule, avec la consigne de le dire, et l'écran dit où est restée l
 **Limite.** En mode prudent, une session ne peut ni ouvrir une page HTML ni copier une capture
 dans sa copie : sans FigCraft ni VectorCraft, elle n'a pas de moyen de produire l'image. La
 consigne lui dit alors de poser la question, sans finir l'étape.
+
+### Comparer l'écran réalisé à la maquette
+
+Une session qui prend la sous-tâche Tests d'un groupe dont la maquette est choisie reçoit une
+consigne de plus (`compare::note`, `src/compare.rs`) : capturer l'écran réalisé aux deux largeurs
+de la fiche, le comparer à l'image et à la fiche, puis appeler `compare_mockup` avec :
+
+- `wide` et `narrow` : les captures, en PNG. Un fichier de la copie, ou celui que
+  `take_screenshot` vient de donner ;
+- `gaps` : les écarts, une phrase chacun, avec `fix` vrai (à corriger) ou faux (acceptable) ;
+- `missing` : pourquoi une capture manque. Obligatoire dans ce cas.
+
+La façon de capturer dépend du projet : `take_screenshot` pour une app, la page servie dans
+l'aperçu ou un navigateur pour un projet web, `ORCHESTRA_SHOT` pour Orchestra lui-même, toujours
+avec `ORCHESTRA_DIR` sur une copie des données. C'est une consigne : rien n'empêche techniquement
+une session de l'oublier.
+
+- **Un écart à corriger** : la session renvoie ensuite le travail avec `send_back`, dans la limite
+  des trois renvois. Orchestra refuse de finir l'étape tant qu'il en reste un.
+- **Pas de comparaison** : l'étape ne se finit pas non plus. Si la session se termine quand même,
+  l'étape est marquée bloquée, avec la raison.
+- **Écran pas vu** (autorisation, serveur arrêté, commande refusée) : l'étape peut se finir, et la
+  personne lit « Écran non comparé à la maquette » avant la fusion. Ce n'est jamais présenté
+  comme conforme.
+
+Le résultat est gardé avec l'étape (`Step::compared`, `src/project/compared.rs`) et part avec un
+projet partagé. Les captures restent sur cet ordinateur, dans `compared/` du dossier de l'espace,
+jamais dans le dépôt. Un travail renvoyé est comparé de nouveau, à partir de rien.
+
+Avant la fusion, « Relire et fusionner », le détail de la tâche et le message de fin de session
+mènent à l'écran qui montre la maquette et la capture côte à côte, avec les écarts.
+
+**Limites.** En mode prudent, une session ne peut pas lancer une app ni un serveur : elle dira
+souvent que la capture est impossible. Antigravity n'a pas les outils d'Orchestra : son étape se
+finit sans comparaison, et l'écran le dit.
 
 ## Les apps Craft
 

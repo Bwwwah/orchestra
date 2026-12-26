@@ -15,6 +15,10 @@ use crate::project::{DETAIL_MAX, MAX_ROUNDS, Picked, StepStatus};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod made;
+pub(super) use made::{before_merge, compare_label, verdict};
+use made::{Made, made_card};
+
 const MAX_W: f32 = 1400.0;
 const GAP: f32 = 16.0;
 /// Below this width, the sheet goes under the large picture.
@@ -56,6 +60,8 @@ struct Page {
     picked: Option<(u32, usize)>,
     /// The values of the one chosen, for a computer without the pictures.
     sheet: Option<Sheet>,
+    /// The screen made, compared with the one chosen.
+    made: Option<Made>,
     /// Those on this computer, oldest first.
     kept: Arc<Vec<Kept>>,
 }
@@ -501,6 +507,7 @@ fn screen(ui: &mut egui::Ui, p: &Page, d: &mut Draft) -> Option<Asked> {
         Some((k, _)) if k.proposal.mockups.len() == 1 && p.stage == Stage::Waiting => {
             crate::tr!("Valider cette maquette ?", "Approve this mockup?")
         }
+        _ if p.made.is_some() => crate::tr!("Avant la fusion", "Before the merge"),
         _ => crate::tr!("Choix d'une maquette", "Choice of a mockup"),
     };
     ui.spacing_mut().item_spacing.y = 8.0;
@@ -508,6 +515,14 @@ fn screen(ui: &mut egui::Ui, p: &Page, d: &mut Draft) -> Option<Asked> {
     caption(ui, &format!("{} · {}", p.task, p.project), palette::TEXT_SECOND);
     let open = stage(ui, p, &mut asked);
     ui.add_space(8.0);
+    if let Some(m) = &p.made {
+        let chosen = p.picked.and_then(|(n, place)| {
+            let k = p.kept.iter().find(|k| k.number == n)?;
+            (place < k.proposal.mockups.len()).then(|| k.picture(place))
+        });
+        asked = made_card(ui, m, chosen.as_deref()).or(asked);
+        ui.add_space(GAP);
+    }
     if p.kept.len() > 1 {
         let mut n = looked(p, d).map_or(0, |(k, _)| k.number);
         let names: Vec<String> = (1..=p.kept.len())
@@ -703,6 +718,7 @@ impl NotesApp {
             rounds: s.mockups.as_ref().map_or(0, |m| m.asked.len()),
             picked: s.picked().map(|p| (p.proposal, p.place)),
             sheet: s.picked().and_then(|p| p.sheet.clone()),
+            made: Made::with(project, pr, s),
             kept: look(ctx, project, step),
         })
     }

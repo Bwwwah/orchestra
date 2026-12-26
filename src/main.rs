@@ -23,6 +23,7 @@ mod changes;
 mod claude_account;
 mod clip;
 mod collab;
+mod compare;
 mod craft;
 mod crdt;
 mod data_folder;

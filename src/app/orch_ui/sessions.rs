@@ -1672,6 +1672,15 @@ impl NotesApp {
             self.inbox_removed.extend(gone);
             self.dirty_since.get_or_insert_with(Instant::now);
         }
+        let issue = match tests_issue(&self.ws, rec) {
+            // What the session wrote is on the disk, maybe not read here yet.
+            Some(here) if issue == StepIssue::Finished => {
+                let disk = crate::store::load();
+                let read = disk.page(&rec.project).is_some();
+                if read { tests_issue(&disk, rec).unwrap_or(issue) } else { here }
+            }
+            _ => issue,
+        };
         let issue = &issue;
         let holder = holder_of(agent_of(rec), &crate::store::computer_id());
         let relays = self.ws.page(&rec.project).map(crate::teams::relays_in);
@@ -2775,6 +2784,32 @@ fn design_issue(
         "the session ended without bringing a mockup"
     );
     (StepIssue::Blocked(why.into()), vec![])
+}
+
+/// What the end of `rec`, which says it finished, makes of its step when it is one of the Tests
+/// team with a mockup to compare the screen with: blocked while that isn't done, or while a
+/// difference is still to fix. None: nothing holds it.
+fn tests_issue(ws: &crate::model::Workspace, rec: &crate::model::RunRecord) -> Option<StepIssue> {
+    // Antigravity's sessions can't compare (`compare::note`): that is said before the merge.
+    if agent_of(rec) == Agent::Antigravity {
+        return None;
+    }
+    let pr = ws.page(&rec.project)?.project.as_ref()?;
+    let doing = |s: &&crate::project::Step| {
+        s.id == rec.step && s.status == crate::project::StepStatus::Doing
+    };
+    let why = match crate::compare::left(pr, pr.steps.iter().find(doing)?)? {
+        crate::compare::Left::ToCompare => crate::tr!(
+            "la session s'est terminée sans comparer l'écran à la maquette",
+            "the session ended without comparing the screen with the mockup"
+        )
+        .to_string(),
+        crate::compare::Left::ToFix(n) => crate::trf!(
+            "la session s'est terminée en laissant {n} écart(s) à corriger avec la maquette",
+            "the session ended leaving {n} difference(s) with the mockup to fix"
+        ),
+    };
+    Some(StepIssue::Blocked(why))
 }
 
 /// What the end of a session on one step makes of that step, from why it stopped (`why`),

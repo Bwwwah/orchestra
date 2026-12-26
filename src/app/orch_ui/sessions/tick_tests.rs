@@ -56,6 +56,37 @@ fn a_design_session_never_finishes_its_step_by_itself() {
     assert!(blocked(design_issue(&mut ws, &rec, &done, Some(at)).0));
 }
 
+/// The Tests team's step isn't finished on the AI's word while the screen isn't compared with
+/// its mockup, or while a difference is to fix.
+#[test]
+fn a_tests_session_doesn_t_finish_without_comparing_the_screen() {
+    use crate::project::compared_tests::{found, project};
+    let (mut ws, id) = workspace();
+    let (mut pr, [design, _, tests]) = project();
+    pr.claim_step(&tests, "ici#claude-code").unwrap();
+    ws.page_mut(&id).unwrap().project = Some(pr);
+    let mut rec = crate::model::RunRecord {
+        project: id.clone(),
+        step: tests.clone(),
+        tool: Agent::ClaudeCode.label().into(),
+        ..Default::default()
+    };
+    let blocked = |i: Option<StepIssue>| matches!(i, Some(StepIssue::Blocked(_)));
+    assert!(blocked(tests_issue(&ws, &rec)));
+    let keep = |ws: &mut crate::model::Workspace, fix: bool| {
+        let pr = ws.page_mut(&id).unwrap().project.as_mut().unwrap();
+        pr.keep_comparison(&tests, found(&design, &[("Bouton gris", fix)]));
+    };
+    keep(&mut ws, true);
+    assert!(blocked(tests_issue(&ws, &rec)));
+    keep(&mut ws, false);
+    assert_eq!(tests_issue(&ws, &rec), None);
+    // This AI can't compare: its word is taken, and the merge says that nobody did.
+    keep(&mut ws, true);
+    rec.tool = Agent::Antigravity.label().into();
+    assert_eq!(tests_issue(&ws, &rec), None);
+}
+
 /// A session on `project` whose turn just ended on the answer `text`.
 pub(super) fn session(project: &str, text: &str) -> LiveRun {
     let mut reader = auto::Reader::on(None);

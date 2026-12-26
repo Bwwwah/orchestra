@@ -90,7 +90,7 @@ pub struct Proposal {
 
 /// `text` on one line, without control characters. Err: empty, or longer than `max` (an exact
 /// text is never cut unseen).
-fn line(what: &str, text: &str, max: usize) -> Result<String, String> {
+pub fn line(what: &str, text: &str, max: usize) -> Result<String, String> {
     let plain = text.replace(|c: char| c.is_control(), " ");
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() {
@@ -186,7 +186,7 @@ impl Sheet {
 
 /// The picture at `path`, relative to the session's folder `root` or in full. Err: outside that
 /// folder, reached through a link, or not a whole PNG of the size kept (`previews::fits`).
-fn picture(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+pub fn picture(root: &Path, path: &str) -> Result<Vec<u8>, String> {
     let path = path.trim();
     let real = std::fs::canonicalize(root).map_err(|e| format!("session folder: {e}"))?;
     let given = Path::new(path);

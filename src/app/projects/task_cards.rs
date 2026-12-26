@@ -348,6 +348,14 @@ fn review_button(ui: &mut egui::Ui, b: &Board, s: &Step) -> Option<Asked> {
         {
             asked = Some(Asked::Changes);
         }
+        for c in b.pr.checked_for(s) {
+            let (said, _) = mockup_choice::verdict(c.verdict());
+            if m.item(menu::Item::new(mockup_choice::compare_label()).icon(Icon::Board)) {
+                asked = Some(Asked::Compare(c.design.id.clone()));
+            }
+            // Whole, under the row: it says whether the merge can be made with eyes closed.
+            m.note(&said);
+        }
         if m.item(menu::Item::new(crate::tr!("Ouvrir le détail", "Open the details")).icon(Icon::Page)) {
             asked = Some(Asked::Open(s.id.clone()));
         }
@@ -741,6 +749,22 @@ mod tests {
         }];
         h.run();
         assert!(!seen(&h, "Relire et fusionner") && seen(&h, "attend la fusion"));
+    }
+
+    #[test]
+    fn the_merge_offers_the_screen_beside_its_mockup() {
+        use crate::project::compared_tests::{found, project};
+        let (mut pr, [design, _, tests]) = project();
+        finish(&mut pr, &tests);
+        let mut h = harness(pr);
+        click(&mut h, "Relire et fusionner");
+        h.get_by_label("Écran non comparé à la maquette");
+        click(&mut h, "Comparer l'écran à la maquette");
+        assert_eq!(h.state().asked, Some(Asked::Compare(design.clone())));
+        h.state_mut().pr.keep_comparison(&tests, found(&design, &[("Marge de 14 px", false)]));
+        h.run();
+        click(&mut h, "Relire et fusionner");
+        h.get_by_label("Écarts acceptés : 1");
     }
 
     #[test]
