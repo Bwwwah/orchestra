@@ -1,37 +1,39 @@
-//! The card « Nettoyer » of the screen Skills: the skills the project shown would do better
-//! without (`skills::cleanup`), ticked, each with its reason; a click switches them off for
-//! this project only, « Annuler » puts everything back.
+//! Switching skills off for the project shown only, on the screen Skills: one by its switch, or
+//! at once those the project would do better without (`skills::cleanup`), whose cards say why.
+//! « Annuler » puts everything back. Then the comparison of the skills by an AI.
 
 use super::screen::names_of;
 use super::*;
 use crate::app::parts::kit;
-use crate::app::projects::check_box;
 use crate::app::style::{palette, typo};
 use crate::skills::cleanup;
 use crate::skills::link::{self, Moved};
 use crate::skills::overlap::{self, Kind};
 use std::path::PathBuf;
 
-/// The square behind the card's icon.
-const ICON: f32 = 32.0;
-
-/// What the card last switched off, until it is undone or done again.
+/// What was last switched off, until it is undone or done again.
 pub(super) struct Cleaned {
     /// The project's page id.
     project: String,
     said: String,
     moved: Vec<Moved>,
+    /// Not drawn yet: the screen scrolls to its message if it is out of sight.
+    pub(super) fresh: bool,
 }
 
-/// A skill proposed.
+impl Cleaned {
+    /// What to say on the screen showing the project `id`, and whether it is `fresh`.
+    pub(super) fn said_for(&self, id: &str) -> Option<(String, bool)> {
+        (self.project == id).then(|| (self.said.clone(), self.fresh))
+    }
+}
+
+/// A skill of no use in the project.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Line {
-    dir: PathBuf,
-    name: String,
-    why: String,
-    ticked: bool,
-    /// Switched on for all projects.
-    global: bool,
+    pub dir: PathBuf,
+    pub name: String,
+    pub why: String,
 }
 
 /// Where the comparison by an AI stands.
@@ -42,28 +44,22 @@ pub(super) enum Compare {
     Useless,
     Ask,
     Running,
-    /// Done: the contradictions found, one sentence each. The duplicates are proposed.
+    /// Done: the contradictions found, one sentence each. The duplicates are of no use.
     Done(Vec<String>),
     Failed(String),
 }
 
-/// What the card shows.
+/// What there is to tidy up in the project shown.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Card {
-    /// The project's folder is still being read.
-    pub reading: bool,
-    pub lines: Vec<Line>,
-    /// How many other projects have their folder on this computer.
-    pub others: usize,
+pub(super) struct Tidy {
+    /// By name; none while the project's folder is still being read.
+    pub useless: Vec<Line>,
     pub compare: Compare,
-    /// What the last click switched off, to be undone.
-    pub done: Option<String>,
 }
 
 /// What the person asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Asked {
-    Tick(PathBuf, bool),
     Off(Vec<PathBuf>),
     Undo,
     Compare,
@@ -74,35 +70,14 @@ pub(super) fn text(ui: &mut egui::Ui, said: impl Into<String>, size: f32, color:
     ui.add(egui::Label::new(said).wrap());
 }
 
-/// The top of a card: its icon (`ink` on `fill`), its title and what it is for.
-pub(super) fn head(
-    ui: &mut egui::Ui,
-    icon: icons::Icon,
-    (ink, fill): (Color32, Color32),
-    title: &str,
-    said: &str,
-) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
-        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(ICON), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 8.0, fill);
-        icons::paint(ui.painter(), rect.shrink(6.0), icon, ink);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let title = RichText::new(title)
-                .font(typo::title(typo::CARD_TITLE))
-                .color(palette::TEXT);
-            ui.label(title);
-            text(ui, said, 13.0, palette::TEXT_SECOND);
-        });
-    });
-}
-
-/// « Éteindre ces 3 skills ».
+/// « Éteindre les 2 inutiles ».
 fn off_label(n: usize) -> String {
     match n {
-        1 => crate::tr!("Éteindre ce skill", "Switch off this skill").into(),
-        n => crate::trf!("Éteindre ces {n} skills", "Switch off these {n} skills"),
+        1 => crate::tr!("Éteindre le skill inutile", "Switch off the useless one").into(),
+        n => crate::trf!(
+            "Éteindre les {n} inutiles",
+            "Switch off the {n} useless ones"
+        ),
     }
 }
 
@@ -121,154 +96,71 @@ fn done_label(names: &[String]) -> String {
     }
 }
 
-/// What switching off here the skills `names`, on for all projects, means for the `others`.
-fn global_note(names: &[String], others: usize) -> String {
-    let all = joined(names, 6);
+/// What switching off here skills that were on for all projects means for the `others`.
+fn global_note(others: usize) -> String {
     match others {
-        0 => crate::trf!(
-            "Jusqu'ici pour tous les projets : {all}. Un nouveau projet démarrera sans.",
-            "For all projects until now: {all}. A new project will start without."
-        ),
-        1 => crate::trf!(
-            "Jusqu'ici pour tous les projets : {all}. Rien ne change dans ton autre projet, mais un nouveau projet démarrera sans.",
-            "For all projects until now: {all}. Nothing changes in your other project, but a new project will start without."
-        ),
+        0 => crate::tr!(
+            "Un nouveau projet démarrera sans.",
+            "A new project will start without."
+        )
+        .into(),
+        1 => crate::tr!(
+            "Rien ne change dans ton autre projet, mais un nouveau projet démarrera sans.",
+            "Nothing changes in your other project, but a new project will start without."
+        )
+        .into(),
         n => crate::trf!(
-            "Jusqu'ici pour tous les projets : {all}. Rien ne change dans tes {n} autres projets, mais un nouveau projet démarrera sans.",
-            "For all projects until now: {all}. Nothing changes in your {n} other projects, but a new project will start without."
+            "Rien ne change dans tes {n} autres projets, mais un nouveau projet démarrera sans.",
+            "Nothing changes in your {n} other projects, but a new project will start without."
         ),
     }
 }
 
-/// The card, as wide as the room.
-pub(super) fn card(ui: &mut egui::Ui, c: &Card) -> Option<Asked> {
-    let mut asked = None;
-    kit::card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 10.0;
-        head(
-            ui,
-            icons::Icon::Broom,
-            (palette::BLOCKED, palette::BLOCKED_FILL),
-            crate::tr!("Nettoyer", "Tidy up"),
-            crate::tr!(
-                "Les skills qui ne servent pas à ce projet.",
-                "The skills this project has no use for."
-            ),
+/// What to say once the skills `names` are off here, `global` being those of them that were on
+/// for all projects.
+fn said(names: &[String], global: &[String], others: usize) -> String {
+    let mut said = done_label(names);
+    if global.is_empty() {
+        return said;
+    }
+    // Named again only when the others were on here alone.
+    if global.len() < names.len() {
+        let some = joined(global, 6);
+        said += &crate::trf!(
+            " Jusqu'ici pour tous les projets : {some}.",
+            " For all projects until now: {some}."
         );
-        ui.add_space(4.0);
-        if let Some(said) = &c.done
-            && kit::done_message(ui, said)
-        {
-            asked = Some(Asked::Undo);
-        }
-        if c.reading {
-            let said = crate::tr!(
-                "Lecture du dossier du projet…",
-                "Reading the project's folder…"
-            );
-            text(ui, said, 13.0, palette::TEXT_FAINT);
-            return;
-        }
-        if c.lines.is_empty() && c.done.is_none() {
-            let said = crate::tr!(
-                "Rien à nettoyer : chaque skill actif a sa place ici.",
-                "Nothing to tidy up: each active skill has its place here."
-            );
-            text(ui, said, 13.0, palette::TEXT_SECOND);
-        }
-        for l in &c.lines {
-            let why = |ui: &mut egui::Ui| text(ui, &l.why, 13.0, palette::TEXT_SECOND);
-            if line(ui, &l.name, "", l.ticked, why) {
-                asked = Some(Asked::Tick(l.dir.clone(), !l.ticked));
-            }
-        }
-        if !c.lines.is_empty()
-            && let Some(off) = actions(ui, c)
-        {
-            asked = Some(off);
-        }
-        if compare(ui, &c.compare) {
-            asked = Some(Asked::Compare);
-        }
-    });
-    asked
+    }
+    format!("{said} {}", global_note(others))
 }
 
-/// A skill proposed: its box, its `name` (`hover` over it, if any), and `why` drawn under it;
-/// whether its box or its name was clicked.
-pub(super) fn line(
-    ui: &mut egui::Ui,
-    name: &str,
-    hover: &str,
-    ticked: bool,
-    why: impl FnOnce(&mut egui::Ui),
-) -> bool {
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let mut clicked = check_box(ui, ticked, true, name).clicked();
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let title = RichText::new(name)
-                .font(typo::semibold(typo::TEXT))
-                .color(palette::TEXT);
-            let title = egui::Label::new(title)
-                .truncate()
-                .sense(egui::Sense::click());
-            let mut resp = ui.add(title);
-            if !hover.is_empty() {
-                resp = resp.on_hover_text(hover);
-            }
-            clicked |= resp.clicked();
-            why(ui);
-        });
-        clicked
-    })
-    .inner
-}
-
-/// « Éteindre ces N skills » for those ticked, and what it does.
-fn actions(ui: &mut egui::Ui, c: &Card) -> Option<Asked> {
-    let ticked = || c.lines.iter().filter(|l| l.ticked);
-    let n = ticked().count();
-    if n == 0 {
-        let said = crate::tr!(
-            "Coche ceux que tu veux éteindre.",
-            "Tick those you want to switch off."
-        );
-        text(ui, said, typo::CAPTION, palette::TEXT_FAINT);
+/// « Éteindre les 2 inutiles », when there are any.
+pub(super) fn button(ui: &mut egui::Ui, t: &Tidy) -> Option<Asked> {
+    if t.useless.is_empty() {
         return None;
     }
-    let global: Vec<String> = ticked()
-        .filter(|l| l.global)
-        .map(|l| l.name.clone())
-        .collect();
-    if !global.is_empty() {
-        let said = global_note(&global, c.others);
-        text(ui, said, typo::CAPTION, palette::TEXT_FAINT);
-    }
-    let mut asked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
-        if kit::button(ui, &off_label(n), true).clicked() {
-            asked = Some(Asked::Off(ticked().map(|l| l.dir.clone()).collect()));
-        }
-        let said = crate::tr!("Rien n'est supprimé.", "Nothing is deleted.");
-        text(ui, said, typo::CAPTION, palette::TEXT_FAINT);
-    });
-    asked
+    let names: Vec<String> = t.useless.iter().map(|l| l.name.clone()).collect();
+    let hover = crate::trf!(
+        "Éteint dans ce projet : {}. Rien n'est supprimé.",
+        "Switches off in this project: {}. Nothing is deleted.",
+        names.join(", ")
+    );
+    let clicked = kit::button(ui, &off_label(names.len()), false)
+        .on_hover_text(hover)
+        .clicked();
+    clicked.then(|| Asked::Off(t.useless.iter().map(|l| l.dir.clone()).collect()))
 }
 
-/// The comparison of the skills by an AI: what it found, or its button; whether it was clicked.
-fn compare(ui: &mut egui::Ui, c: &Compare) -> bool {
+/// What the comparison of the skills by an AI found, or where it stands.
+pub(super) fn compared(ui: &mut egui::Ui, c: &Compare) {
     match c {
-        Compare::Useless => return false,
+        Compare::Useless | Compare::Ask => {}
         Compare::Running => {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(16.0));
                 let said = crate::tr!("Une IA compare les skills…", "An AI compares the skills…");
                 text(ui, said, 13.0, palette::TEXT_FAINT);
             });
-            return false;
         }
         Compare::Done(found) => {
             if found.is_empty() {
@@ -281,13 +173,18 @@ fn compare(ui: &mut egui::Ui, c: &Compare) -> bool {
             for said in found {
                 text(ui, said, 13.0, palette::BLOCKED);
             }
-            return false;
         }
         Compare::Failed(e) => {
             let said = crate::trf!("Comparaison impossible : {e}", "Couldn't compare: {e}");
             text(ui, said, 13.0, palette::SENT_BACK);
         }
-        Compare::Ask => {}
+    }
+}
+
+/// The button that asks an AI to compare the skills, when it can; whether it was clicked.
+pub(super) fn compare_button(ui: &mut egui::Ui, c: &Compare) -> bool {
+    if !matches!(c, Compare::Ask | Compare::Failed(_)) {
+        return false;
     }
     let ask = crate::tr!(
         "Chercher les doublons avec une IA",
@@ -302,7 +199,7 @@ fn compare(ui: &mut egui::Ui, c: &Compare) -> bool {
 }
 
 /// The skills `active` in a project, with what decides whether each is proposed; `uses`: as for
-/// `clean_card`.
+/// `tidy`.
 pub(super) fn candidates<'a>(
     s: &SkillAdd,
     active: &'a [overlap::Active],
@@ -326,7 +223,7 @@ pub(super) fn candidates<'a>(
 }
 
 impl NotesApp {
-    /// Reads what the card needs about the project shown, off the UI thread.
+    /// Reads what tells the useless skills of the project shown, off the UI thread.
     pub(super) fn read_for_clean(&mut self, ctx: &egui::Context, project: Option<&str>) {
         self.take_compared();
         let Some(p) = project.and_then(|id| self.skill_add.projects.iter().find(|p| p.id == id))
@@ -339,28 +236,14 @@ impl NotesApp {
         self.read_signals(ctx, &folder, template);
     }
 
-    /// The card for the project `id`; `uses`: how many times a skill known by these names was
-    /// used in its sessions, None when none of its sessions was read.
-    pub(super) fn clean_card(
-        &self,
-        id: &str,
-        uses: Option<&dyn Fn(&[String]) -> u32>,
-    ) -> Option<Card> {
+    /// What there is to tidy up in the project `id`; `uses`: how many times a skill known by
+    /// these names was used in its sessions, None when none of its sessions was read.
+    pub(super) fn tidy(&self, id: &str, uses: Option<&dyn Fn(&[String]) -> u32>) -> Option<Tidy> {
         let s = &self.skill_add;
         let project = s.projects.iter().find(|p| p.id == id)?;
-        let done = s.cleaned.as_ref().filter(|c| c.project == id);
-        let mut card = Card {
-            others: s
-                .projects
-                .iter()
-                .filter(|p| p.folder != project.folder)
-                .count(),
-            done: done.map(|c| c.said.clone()),
-            ..Default::default()
-        };
+        let mut tidy = Tidy::default();
         let Some(read) = s.signals.as_ref().filter(|r| r.folder == project.folder) else {
-            card.reading = true;
-            return Some(card);
+            return Some(tidy);
         };
         let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, k)| k);
         let active = active_skills(s, installed, id);
@@ -369,18 +252,16 @@ impl NotesApp {
         let clashes = found.and_then(|(_, r)| r.as_ref().ok());
         let clashes = clashes.map_or(&[][..], |c| c);
         let now = now_ms() / 1000;
-        card.lines = cleanup::propose(&candidates, &read.signals, clashes, now)
+        tidy.useless = cleanup::propose(&candidates, &read.signals, clashes, now)
             .into_iter()
             .map(|p| Line {
-                ticked: !s.spared.contains(&(id.to_string(), p.dir.clone())),
-                global: s.spots.get(&p.dir).is_some_and(|sp| any_on(sp)),
                 why: p.why.says(),
                 name: p.name,
                 dir: p.dir,
             })
             .collect();
-        card.lines.sort_by_key(|l| l.name.to_lowercase());
-        card.compare = match found {
+        tidy.useless.sort_by_key(|l| l.name.to_lowercase());
+        tidy.compare = match found {
             _ if !overlap::comparable(&active) => Compare::Useless,
             _ if s.comparing.is_some() => Compare::Running,
             None => Compare::Ask,
@@ -397,20 +278,12 @@ impl NotesApp {
                 Compare::Done(said.collect())
             }
         };
-        Some(card)
+        Some(tidy)
     }
 
-    /// Does what was `asked` on the card, for the project `id`.
+    /// Does what was `asked`, for the project `id`.
     pub(super) fn clean_asked(&mut self, ctx: &egui::Context, id: &str, asked: Asked) {
         match asked {
-            Asked::Tick(dir, on) => {
-                let key = (id.to_string(), dir);
-                if on {
-                    self.skill_add.spared.remove(&key);
-                } else {
-                    self.skill_add.spared.insert(key);
-                }
-            }
             Asked::Off(dirs) => self.clean_skills(id, &dirs),
             Asked::Undo => self.undo_clean(),
             Asked::Compare => {
@@ -428,7 +301,7 @@ impl NotesApp {
 
     /// Switches the skills of Orchestra in `dirs` off for the project `id` only.
     fn clean_skills(&mut self, id: &str, dirs: &[PathBuf]) {
-        // Read now: the skills or the folders may have changed since the card was drawn.
+        // Read now: the skills or the folders may have changed since the screen was drawn.
         let projects = self.project_folders();
         self.read_added_skills(projects);
         let s = &mut self.skill_add;
@@ -440,12 +313,17 @@ impl NotesApp {
         let others: Vec<PathBuf> = s.projects.iter().map(|p| p.folder.clone()).collect();
         let user = link::user_roots();
         let (mut moved, mut names, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        let mut global = Vec::new();
         for a in s.added.iter().filter(|a| dirs.contains(&a.dir)) {
             let (name, scan) = (&a.fetched.name, a.fetched.scan.as_ref());
+            let everywhere = s.spots.get(&a.dir).is_some_and(|sp| any_on(sp));
             match link::switch_off_here(&a.dir, scan, &user, &folder, &others) {
                 Ok(m) => {
                     moved.push(m);
                     names.push(name.clone());
+                    if everywhere {
+                        global.push(name.clone());
+                    }
                 }
                 Err(e) => failed.push(crate::trf!(
                     "« {name} » n'est pas éteint : {e}",
@@ -457,10 +335,12 @@ impl NotesApp {
             s.respot(dir);
         }
         if !moved.is_empty() {
+            let others = others.iter().filter(|f| **f != folder).count();
             s.cleaned = Some(Cleaned {
                 project: id.to_string(),
-                said: done_label(&names),
+                said: said(&names, &global, others),
                 moved,
+                fresh: true,
             });
         }
         for e in failed {
@@ -468,7 +348,7 @@ impl NotesApp {
         }
     }
 
-    /// « Annuler »: every skill the card last switched off is on again where it was.
+    /// « Annuler »: every skill last switched off is on again where it was.
     fn undo_clean(&mut self) {
         let Some(mut cleaned) = self.skill_add.cleaned.take() else {
             return;
@@ -513,19 +393,17 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    fn line(name: &str, ticked: bool, global: bool) -> Line {
+    fn line(name: &str) -> Line {
         Line {
             dir: PathBuf::from("/s").join(name),
             name: name.into(),
             why: "Bloqué par le contrôle de sécurité.".into(),
-            ticked,
-            global,
         }
     }
 
-    type State = (bool, Card, Option<Asked>);
+    type State = (bool, Tidy, Option<Asked>);
 
-    fn harness(card: Card) -> Harness<'static, State> {
+    fn harness(tidy: Tidy) -> Harness<'static, State> {
         let mut h = Harness::builder().with_size([600.0, 600.0]).build_ui_state(
             |ui, (ready, shown, asked): &mut State| {
                 if !*ready {
@@ -533,81 +411,75 @@ mod tests {
                     *ready = true;
                     return;
                 }
-                if let Some(a) = super::card(ui, shown) {
+                if let Some(a) = super::button(ui, shown) {
                     *asked = Some(a);
                 }
+                compared(ui, &shown.compare);
+                if compare_button(ui, &shown.compare) {
+                    *asked = Some(Asked::Compare);
+                }
             },
-            (false, card, None),
+            (false, tidy, None),
         );
         h.run();
         h
     }
 
     #[test]
-    fn the_ticked_skills_are_switched_off_and_a_box_unticks() {
-        let mut h = harness(Card {
-            lines: vec![
-                line("pdf", true, false),
-                line("tdd", true, true),
-                line("wizard", false, true),
-            ],
-            others: 2,
+    fn the_useless_skills_are_switched_off_in_one_click() {
+        let mut h = harness(Tidy {
+            useless: vec![line("pdf"), line("tdd")],
             ..Default::default()
         });
-        h.get_by_label("Rien n'est supprimé.");
-        // Only what is ticked and on everywhere is told about.
-        h.get_by_label(
-            "Jusqu'ici pour tous les projets : tdd. Rien ne change dans tes 2 autres projets, mais un nouveau projet démarrera sans.",
-        );
-        h.get_by_label("Éteindre ces 2 skills").click();
+        h.get_by_label("Éteindre les 2 inutiles").click();
         h.run();
         let off = vec!["/s/pdf".into(), "/s/tdd".into()];
         assert_eq!(h.state().2, Some(Asked::Off(off)));
-        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "pdf")
-            .click();
-        h.run();
-        assert_eq!(h.state().2, Some(Asked::Tick("/s/pdf".into(), false)));
-    }
-
-    #[test]
-    fn nothing_to_tidy_up_is_said_in_one_sentence() {
-        let nothing = "Rien à nettoyer : chaque skill actif a sa place ici.";
-        let mut h = harness(Card::default());
-        h.get_by_label(nothing);
-        assert!(
-            h.query_by_label("Chercher les doublons avec une IA")
-                .is_none()
-        );
-        // Not before the project was read.
-        h.state_mut().1.reading = true;
-        h.run();
-        assert!(h.query_by_label(nothing).is_none());
-        h.get_by_label("Lecture du dossier du projet…");
-    }
-
-    #[test]
-    fn what_was_done_can_be_undone() {
-        let mut h = harness(Card {
-            done: Some(done_label(&["pdf".into(), "tdd".into()])),
-            compare: Compare::Ask,
+        let h = harness(Tidy {
+            useless: vec![line("pdf")],
             ..Default::default()
         });
-        h.get_by_label("2 skills sont éteints dans ce projet : pdf, tdd.");
-        h.get_by_label("Annuler").click();
-        h.run();
-        assert_eq!(h.state().2, Some(Asked::Undo));
-        h.get_by_label("Chercher les doublons avec une IA").click();
+        h.get_by_label("Éteindre le skill inutile");
+        // Nothing to switch off: no button.
+        let h = harness(Tidy::default());
+        assert!(h.query_by_label_contains("Éteindre").is_none());
+    }
+
+    #[test]
+    fn what_was_switched_off_is_said_with_what_it_changes_elsewhere() {
+        let (pdf, tdd) = ("pdf".to_string(), "tdd".to_string());
+        assert_eq!(
+            said(std::slice::from_ref(&pdf), &[], 2),
+            "« pdf » est éteint dans ce projet."
+        );
+        assert_eq!(
+            said(std::slice::from_ref(&tdd), std::slice::from_ref(&tdd), 1),
+            "« tdd » est éteint dans ce projet. Rien ne change dans ton autre projet, mais un nouveau projet démarrera sans."
+        );
+        assert_eq!(
+            said(&[pdf, tdd.clone()], &[tdd], 2),
+            "2 skills sont éteints dans ce projet : pdf, tdd. Jusqu'ici pour tous les projets : tdd. Rien ne change dans tes 2 autres projets, mais un nouveau projet démarrera sans."
+        );
+    }
+
+    #[test]
+    fn the_skills_can_be_compared_by_an_ai() {
+        const ASK: &str = "Chercher les doublons avec une IA";
+        let with = |compare| Tidy {
+            compare,
+            ..Default::default()
+        };
+        let mut h = harness(with(Compare::Ask));
+        h.get_by_label(ASK).click();
         h.run();
         assert_eq!(h.state().2, Some(Asked::Compare));
-    }
-
-    #[test]
-    fn unticked_all_there_is_no_button() {
-        let h = harness(Card {
-            lines: vec![line("pdf", false, false)],
-            ..Default::default()
-        });
-        h.get_by_label("Coche ceux que tu veux éteindre.");
-        assert!(h.query_by_label("Éteindre ce skill").is_none());
+        assert!(harness(Tidy::default()).query_by_label(ASK).is_none());
+        let h = harness(with(Compare::Done(vec!["« a » et « b »".into()])));
+        h.get_by_label("« a » et « b »");
+        assert!(h.query_by_label(ASK).is_none());
+        // It failed: why, and the button again.
+        let h = harness(with(Compare::Failed("hors ligne".into())));
+        h.get_by_label("Comparaison impossible : hors ligne");
+        h.get_by_label(ASK);
     }
 }

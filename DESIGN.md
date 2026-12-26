@@ -366,14 +366,17 @@ Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en de
   ouvre et ferme la conversation : sa pastille est bleue quand l'IA répond, rouge quand une
   réponse attend d'être lue. L'infobulle dit toujours en mots ce que fait le clic. Une page
   garde `BALL_ROOM` sous sa dernière ligne. Sans la place, elle ne s'affiche pas.
-- **Page Skills** (`skills_ui.rs`, `skills_ui/list.rs`) : une phrase dit ce qu'est un skill, puis
-  deux onglets soulignés de bleu (« Vos skills », « Suggestions »). La liste se cherche et se
-  filtre ; un filtre qui ne garde rien n'est pas montré. Une ligne = chevron, nom, ce que fait le
-  skill en français simple (`packs::summary` pour les skills connus, sinon sa description),
-  interrupteur. La ligne ne montre que l'exception : « bloqué », « à vérifier » sur un skill éteint,
-  ou le projet où il est activé. Le reste (mode d'emploi, origine, version, sécurité) est
-  dans le détail, en paires libellé / valeur. Ce qui touche toute la liste se dit une fois au-dessus
-  (« 30 skills ont une nouvelle version »), jamais sur chaque ligne.
+- **Page Skills** (`skills_ui/screen.rs`) : une phrase dit ce qu'est un skill, puis la recherche,
+  un projet à la fois, ses suggestions et ses skills en cartes, les éteints à la fin de la même
+  liste. Une carte = interrupteur (38 × 22), nom, équipes, ce que fait le skill en français simple
+  (`packs::summary` pour les skills connus, sinon sa description), puis une ligne d'état :
+  utilisations, « actif ici », « actif partout » ou « éteint ici », lu ou non quand l'IA est seule.
+  Pour un skill inutile, la raison remplace les utilisations et la ligne passe en orange.
+  L'interrupteur n'agit que sur le projet affiché ; il est grisé, avec la raison au survol, pour un
+  skill lu dans le dossier d'une IA. Le reste (mode d'emploi, origine, version, sécurité) est dans
+  la fenêtre du skill. Les réglages de l'écran sont en bas, dont le choix « Je choisis »,
+  « Me proposer » ou « Activer seul » (`skills_ui/auto.rs`). Les deux derniers écrivent dans la
+  boîte de réception à l'ouverture d'un projet ; le message porte « Ajouter » ou « Annuler ».
 
 ### Inputs / Fields
 - **Style:** coins de 6 px, trait de 1 px de ligne, fond de la page ; 28 px de haut.

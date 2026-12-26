@@ -1020,7 +1020,11 @@ impl NotesApp {
                     }
                 }
                 Action::RestoreTrashed(what) => match self.ws.restore(&what) {
-                    Ok(()) => self.ack(crate::tr!("Restauré.", "Restored.")),
+                    Ok(()) => {
+                        // It may be a skill: the screen Skills reads them again.
+                        self.skills_seen = None;
+                        self.ack(crate::tr!("Restauré.", "Restored."));
+                    }
                     Err(e) => self.fail(e),
                 },
                 Action::DeleteTrashed(what) => {
@@ -1816,8 +1820,10 @@ impl eframe::App for NotesApp {
         self.ais_tick();
         self.orch_tick(&ctx, true);
         self.install_tick(&ctx);
-        self.best_tick();
+        self.suggestions_tick();
+        self.skill_search_tick(&ctx);
         self.monthly_tick(&ctx);
+        self.skill_auto_tick(&ctx);
         self.sign_in_tick(&ctx);
         self.account_tick(&ctx);
         self.update_tick(&ctx);

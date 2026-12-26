@@ -16,9 +16,11 @@
 //! each of its copies.
 //! Nothing here writes. Adding a skill into Orchestra's own folder is in `github.rs` (from
 //! GitHub) and `local.rs` (from a folder of this computer); switching one on, for all projects
-//! or one project, in `link.rs`.
+//! or one project, in `link.rs`; deleting any of them, through the trash, in `bin.rs`.
 
+pub mod auto;
 pub mod autonomous;
+pub mod bin;
 pub mod catalog;
 pub mod category;
 pub mod cleanup;
@@ -33,6 +35,7 @@ pub mod preview;
 pub mod recommend;
 pub mod scan;
 pub mod signals;
+pub mod suggest;
 pub mod trust;
 pub mod update;
 
@@ -158,15 +161,13 @@ const DEPTH: usize = 3;
 /// At most this many skills per folder, so a mistaken folder can't freeze the window.
 const MAX_PER_ROOT: usize = 300;
 
-/// `store`: Orchestra's own skills folder, whose links (its skills switched on) are skipped,
-/// so that a skill of the person's of the same name isn't merged with them.
-pub fn scan(
+/// The folders the AIs read skills from, as they really are (links followed), each once per
+/// scope with the AIs that read it, whether it exists or not.
+fn roots(
     home: &Path,
     env: &dyn Fn(&str) -> Option<String>,
     projects: &[ProjectFolder],
-    store: Option<&Path>,
-) -> Vec<Skill> {
-    // Every (folder, scope) once, with the AIs that read it.
+) -> Vec<(PathBuf, Scope, Vec<Agent>)> {
     let mut roots: Vec<(PathBuf, Scope, Vec<Agent>)> = Vec::new();
     let mut add = |root: PathBuf, scope: Scope, agent: Agent| {
         let key = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
@@ -197,11 +198,21 @@ pub fn scan(
             }
         }
     }
+    roots
+}
 
+/// `store`: Orchestra's own skills folder, whose links (its skills switched on) are skipped,
+/// so that a skill of the person's of the same name isn't merged with them.
+pub fn scan(
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    projects: &[ProjectFolder],
+    store: Option<&Path>,
+) -> Vec<Skill> {
     // Copies of one name from different origins (Codex's own and the account's) stay apart:
     // they may differ, and only one of them is the person's to manage.
     let mut by_name: BTreeMap<(Scope, String, Origin), Skill> = BTreeMap::new();
-    for (root, scope, agents) in roots {
+    for (root, scope, agents) in roots(home, env, projects) {
         if !root.is_dir() {
             continue;
         }

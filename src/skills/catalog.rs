@@ -5,6 +5,9 @@
 //! names a GitHub repository and a skill's name in it; adding it goes through `github.rs`,
 //! which fetches that one skill at the repository's latest commit and pins it, as an address
 //! typed by hand would be. Results the catalog marks as copies of another skill are left out.
+//!
+//! The catalog doesn't say what a skill does: `about` reads it in the skill's `SKILL.md` on
+//! GitHub. Written by a stranger, it is only ever shown, as plain text (`plain`).
 
 use serde_json::Value;
 use std::process::Stdio;
@@ -29,11 +32,6 @@ pub struct Found {
 }
 
 impl Found {
-    /// Its page on skills.sh.
-    pub fn page(&self) -> String {
-        format!("https://skills.sh/{}/{}", self.repo, self.skill)
-    }
-
     /// Whether this skill is already among Orchestra's, fetched from the same repository.
     pub fn is_in(&self, added: &[super::github::Added]) -> bool {
         added.iter().any(|a| {
@@ -50,6 +48,73 @@ impl Found {
                 .any(|n| !n.is_empty() && n.eq_ignore_ascii_case(&self.skill))
         })
     }
+}
+
+/// Where a repository usually keeps the skill named `{}`, tried in turn: the catalog doesn't
+/// give its folder.
+const FOLDERS: [&str; 5] = [
+    "skills/{}/",
+    "{}/",
+    ".claude/skills/{}/",
+    "skills/.curated/{}/",
+    "",
+];
+/// A `SKILL.md` longer than this isn't read.
+const MAX_ABOUT: &str = "262144";
+/// The characters kept of what a skill says it does.
+const ABOUT_CHARS: usize = 400;
+
+/// What the skill `f` says it does, read in its `SKILL.md` at the latest commit of its
+/// repository; None: it isn't where such files usually are, or says nothing.
+pub fn about(f: &Found) -> Result<Option<String>, String> {
+    let p = crate::sync::shell_path();
+    let curl = crate::sync::which("curl", &p)
+        .ok_or_else(|| crate::tr!("« curl » introuvable", "« curl » not found").to_string())?;
+    about_from(f, |path| {
+        let o = crate::proc::command(&curl)
+            .args(["-q", "-sS", "-f", "--proto", "=https", "--max-time", "8"])
+            .args(["--max-filesize", MAX_ABOUT])
+            .arg(format!(
+                "https://raw.githubusercontent.com/{}/HEAD/{path}",
+                f.repo
+            ))
+            .env("PATH", &p)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())?;
+        match o.status.code() {
+            Some(0) => Ok(Some(String::from_utf8_lossy(&o.stdout).into_owned())),
+            // GitHub answered that there is no such file.
+            Some(22) => Ok(None),
+            _ => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        }
+    })
+}
+
+/// `about`, each file of the repository read by `read` (None: there is no such file).
+fn about_from(
+    f: &Found,
+    read: impl Fn(&str) -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
+    for folder in FOLDERS {
+        let path = format!("{}SKILL.md", folder.replace("{}", &f.skill));
+        let Some(text) = read(&path)? else { continue };
+        let (name, description) = super::front_matter(&text);
+        // At the top of the repository it may be another skill's.
+        if folder.is_empty() && !name.is_some_and(|n| n.eq_ignore_ascii_case(&f.skill)) {
+            continue;
+        }
+        return Ok(description.map(|d| plain(&d)).filter(|d| !d.is_empty()));
+    }
+    Ok(None)
+}
+
+/// A text of the Internet, to be shown: on one line, cut, without a character that can't be
+/// seen or that turns the line around.
+pub fn plain(text: &str) -> String {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let seen = |c: &char| !c.is_control() && !super::scan::is_hidden(*c);
+    one.chars().filter(seen).take(ABOUT_CHARS).collect()
 }
 
 /// Searches the catalog for `query`.
@@ -195,7 +260,6 @@ mod tests {
                 installs: 245085,
             }
         );
-        assert_eq!(got[0].page(), "https://skills.sh/anthropics/skills/pdf");
         // No name: the skill's one.
         assert_eq!(got[1].name, "notes");
     }
@@ -207,6 +271,37 @@ mod tests {
         assert!(parse("<html>").is_err());
         assert!(parse(r#"{"skills":[]}"#).unwrap().is_empty());
         assert!(search(" a ").is_err());
+    }
+
+    #[test]
+    fn what_a_skill_does_is_read_where_it_usually_is() {
+        let found = Found {
+            repo: "acme/skills".into(),
+            skill: "pdf".into(),
+            name: "pdf".into(),
+            installs: 0,
+        };
+        let file = |name: &str| {
+            format!("---\nname: {name}\ndescription: Lit\u{202E} les\u{200B} PDF\n---\n")
+        };
+        let at = |path: &'static str, text: String| {
+            about_from(&found, move |p| Ok((p == path).then(|| text.clone())))
+        };
+        let said = Ok(Some("Lit les PDF".to_string()));
+        assert_eq!(at("skills/pdf/SKILL.md", file("pdf")), said);
+        assert_eq!(at(".claude/skills/pdf/SKILL.md", file("pdf")), said);
+        // The repository's own file counts only for the skill it names.
+        assert_eq!(at("SKILL.md", file("PDF")), said);
+        assert_eq!(at("SKILL.md", file("docx")), Ok(None));
+        assert_eq!(at("elsewhere/SKILL.md", file("pdf")), Ok(None));
+        assert_eq!(at("skills/pdf/SKILL.md", "# pdf".into()), Ok(None));
+        assert!(about_from(&found, |_| Err("hors ligne".into())).is_err());
+    }
+
+    #[test]
+    fn a_text_of_the_internet_is_made_plain() {
+        assert_eq!(plain("a\n  b\u{7}\u{2066}c"), "a bc");
+        assert_eq!(plain(&"x".repeat(9_000)).len(), ABOUT_CHARS);
     }
 
     #[test]

@@ -197,11 +197,18 @@ fn skill_rows(m: &mut Menu, skills: Option<&ProjectSkills>, ask: &mut Option<Ask
             for s in list {
                 let mut item = Item::new(&s.name);
                 let mut on = s.on;
-                // A dangerous one is confirmed in the settings, which open: the menu closes.
+                // What its check found is explained on the screen Skills, which opens: the menu
+                // closes.
                 let picked = if s.danger && !s.on {
-                    item = item.icon(Icon::Lock).value(crate::tr!("bloqué", "blocked")).help(crate::tr!(
+                    item = item.icon(Icon::Lock).value(crate::tr!("à confirmer", "to confirm")).help(crate::tr!(
                         "La vérification de sécurité y a trouvé un danger : vous confirmerez dans l'écran Skills.",
                         "The security check found a danger in it: you confirm on the Skills screen."
+                    ));
+                    m.item(item)
+                } else if s.to_check && !s.on {
+                    item = item.value(crate::tr!("à vérifier", "to check")).help(crate::tr!(
+                        "La vérification de sécurité y a relevé un point : il est expliqué dans l'écran Skills avant de l'activer.",
+                        "The security check found something in it: it is explained on the Skills screen before switching it on."
                     ));
                     m.item(item)
                 } else {
@@ -561,14 +568,17 @@ mod tests {
             on: false,
             global: false,
             danger,
+            to_check: false,
         };
-        let mut h = opened(|s| s.x.skills = Some(ProjectSkills::List(vec![skill("tdd", false), skill("louche", true)])));
+        let web = ProjectSkill { to_check: true, ..skill("web", false) };
+        let mut h = opened(|s| s.x.skills = Some(ProjectSkills::List(vec![skill("tdd", false), skill("louche", true), web])));
         click(&mut h, "Skills du projet");
         assert_eq!(h.state().asked.last(), Some(&Ask::ReadSkills));
         click(&mut h, "tdd");
         assert!(h.state().asked.contains(&Ask::SwitchSkill("/store/tdd".into(), true)));
         assert!(seen(&h, "tdd"), "the menu stays open");
-        click(&mut h, "louche : bloqué");
+        assert!(seen(&h, "web : à vérifier"));
+        click(&mut h, "louche : à confirmer");
         assert!(h.state().asked.contains(&Ask::SwitchSkill("/store/louche".into(), true)));
         assert!(!seen(&h, "tdd"), "confirmed elsewhere: the menu closes");
     }

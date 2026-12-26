@@ -216,7 +216,12 @@ fn days_said(left: u64) -> String {
 fn facts(e: &Entry) -> String {
     let mut parts = vec![e.kind.label().to_string()];
     if !e.place.is_empty() {
-        parts.push(crate::trf!("dans {}", "in {}", e.place));
+        // A skill's is a folder.
+        let place = match e.kind {
+            Kind::Skill => projects::tilde(&e.place),
+            _ => e.place.clone(),
+        };
+        parts.push(crate::trf!("dans {}", "in {}", place));
     }
     let when = chrome::relative_time(e.at);
     parts.push(if e.by.trim().is_empty() {

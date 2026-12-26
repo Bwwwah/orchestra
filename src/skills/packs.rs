@@ -1,11 +1,9 @@
 //! Packs of skills: a few public skills to start with, by kind of project (code, design,
-//! student). A pack is only a list of GitHub folders: its skills are fetched at their
-//! repository's latest commit, pinned, shown with their files and scanned like any other
-//! before they are added (`github::preview_folders`), then switched on one by one. Nothing
-//! is fetched until the person asks for it. The catalog's selection (`SELECTION`) is made the
-//! same way, one well-known skill (or set of skills) at a time.
+//! student). A pack is only a list of GitHub folders, each fetched at its repository's latest
+//! commit, pinned, and scanned like any other skill once the person asks for it. A project
+//! template opens its pack in the search of the screen Skills; the skills recommended for a
+//! project come from the packs and from `SELECTION`, a few well-known skills made the same way.
 
-use super::github::Added;
 use crate::templates::Template;
 
 /// A skill of a pack: its GitHub repository and its folder there.
@@ -172,10 +170,7 @@ impl PackSkill {
                 "Transforme la conversation en cahier des charges",
                 "Turns the conversation into a spec"
             ),
-            "to-tickets" => crate::tr!(
-                "Découpe un plan en tâches",
-                "Splits a plan into tasks"
-            ),
+            "to-tickets" => crate::tr!("Découpe un plan en tâches", "Splits a plan into tasks"),
             "triage" => crate::tr!(
                 "Trie les demandes et prépare leur réalisation",
                 "Sorts the requests and gets them ready"
@@ -231,29 +226,6 @@ impl PackSkill {
     /// Whether an organisation answers for it, rather than one person.
     pub fn by_organisation(&self) -> bool {
         matches!(self.author(), "Anthropic" | "Cloudflare")
-    }
-
-    /// Whether it is already among Orchestra's skills, fetched from its repository.
-    pub fn is_in(&self, added: &[Added]) -> bool {
-        super::catalog::Found {
-            repo: self.repo.into(),
-            skill: self.name().into(),
-            name: self.name().into(),
-            installs: 0,
-        }
-        .is_in(added)
-    }
-
-    /// Another skill of its name already in Orchestra, which it can't go next to.
-    pub fn taken_by<'a>(&self, added: &'a [Added]) -> Option<&'a Added> {
-        if self.is_in(added) {
-            return None;
-        }
-        added.iter().find(|a| {
-            a.dir
-                .file_name()
-                .is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(self.name()))
-        })
     }
 }
 
@@ -408,57 +380,9 @@ impl Pack {
         }
     }
 
-    /// Whether it belongs to the catalog's selection (`SELECTION`) rather than to the packs.
-    pub fn in_selection(&self) -> bool {
-        SELECTION.iter().any(|p| p.id == self.id)
-    }
-
-    /// One sentence on what it brings.
-    pub fn description(&self) -> &'static str {
-        match self.id {
-            "security-audit" => crate::tr!(
-                "Un audit de sécurité du code en plusieurs phases, chaque problème trouvé revérifié à part, avec un rapport lisible par une machine.",
-                "A multi-phase security audit of the code, each problem found checked again on its own, with a machine-readable report."
-            ),
-            "mattpocock" => crate::tr!(
-                "Les skills d'ingénierie et de productivité de Matt Pocock : TDD, diagnostic de bugs, spécifications et tickets, revue de code, architecture, passation, questions pour clarifier un besoin.",
-                "Matt Pocock's engineering and productivity skills: TDD, bug diagnosis, specs and tickets, code review, architecture, handoff, questions to clarify a need."
-            ),
-            "ponytail" => crate::tr!(
-                "Pousse l'IA à réutiliser le code existant et ce que la plateforme offre déjà, et à n'écrire que le code nécessaire. Seul le skill : sans sa bande au-dessus de l'invite, ses hooks ni ses autres commandes.",
-                "Pushes the AI to reuse existing code and what the platform already offers, and to write only the code needed. The skill alone: without its band above the prompt, its hooks or its other commands."
-            ),
-            "impeccable" => crate::tr!(
-                "Des interfaces soignées : typographie, couleurs, mise en page, critique et finition, en une vingtaine de commandes. Il lance son propre programme, téléchargé une fois ; sans ses hooks ni ses sous-agents.",
-                "Polished interfaces: typography, colours, layout, critique and finish, in about twenty commands. It runs its own program, downloaded once; without its hooks or subagents."
-            ),
-            "code" => crate::tr!(
-                "Écrire les tests d'abord, chercher la cause d'un bug, planifier, vérifier avant de dire « fini », demander une relecture, tester une app web.",
-                "Write the tests first, find a bug's cause, plan, check before saying « done », ask for a review, test a web app."
-            ),
-            "design" => crate::tr!(
-                "Des interfaces web soignées, des affiches et visuels, des thèmes de couleurs et de polices, une charte graphique, de l'art génératif.",
-                "Polished web interfaces, posters and visuals, colour and font themes, brand guidelines, generative art."
-            ),
-            _ => crate::tr!(
-                "Rédiger un document à deux avec l'IA, lire et remplir des PDF, des documents Word et des présentations, trouver des idées.",
-                "Write a document together with the AI, read and fill in PDFs, Word documents and slides, find ideas."
-            ),
-        }
-    }
-
     /// The pack suggested for projects made from `template`.
     pub fn for_template(template: Template) -> Option<&'static Pack> {
         PACKS.iter().find(|p| p.templates.contains(&template))
-    }
-
-    /// Its skills not yet in Orchestra, nor kept out by another skill of the same name.
-    pub fn to_add(&self, added: &[Added]) -> Vec<PackSkill> {
-        self.skills
-            .iter()
-            .filter(|s| !s.is_in(added) && s.taken_by(added).is_none())
-            .copied()
-            .collect()
     }
 
     /// The (owner/repo, folder) of `skills`, as `github::preview_folders` takes them.
@@ -473,26 +397,7 @@ impl Pack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skills::github::{Fetched, folder_name, parse};
-
-    fn added(repo: &str, path: &str, folder: &str) -> Added {
-        Added {
-            fetched: Fetched {
-                name: folder.into(),
-                repo: repo.into(),
-                path: path.into(),
-                commit: "0".repeat(40),
-                reference: String::new(),
-                added_at: 0,
-                folder: String::new(),
-                scan: None,
-                autonomous: None,
-                facts: Default::default(),
-            },
-            description: String::new(),
-            dir: std::path::PathBuf::from("/store").join(folder),
-        }
-    }
+    use crate::skills::github::{folder_name, parse};
 
     /// Every skill of a pack or of the selection is a GitHub folder the fetch accepts, its name
     /// a folder name of its own, and no two skills of them all share a name.
@@ -503,7 +408,6 @@ mod tests {
         for pack in PACKS.iter().chain(&SELECTION) {
             assert!(ids.insert(pack.id), "{} twice", pack.id);
             assert!(!pack.skills.is_empty() && !pack.label().is_empty());
-            assert!(!pack.description().is_empty());
             for s in pack.skills {
                 assert!(parse(s.repo).is_ok_and(|src| src.path.is_empty()), "{s:?}");
                 assert!(
@@ -535,12 +439,7 @@ mod tests {
             ids,
             ["security-audit", "mattpocock", "ponytail", "impeccable"]
         );
-        assert!(
-            SELECTION
-                .iter()
-                .all(|p| p.templates.is_empty() && p.in_selection())
-        );
-        assert!(!PACKS.iter().any(Pack::in_selection));
+        assert!(SELECTION.iter().all(|p| p.templates.is_empty()));
         let skills = |id: &str| SELECTION.iter().find(|p| p.id == id).unwrap().skills;
         assert_eq!(
             skills("ponytail"),
@@ -569,25 +468,11 @@ mod tests {
         }
     }
 
-    /// What is already in Orchestra from the same repository is not fetched again; a skill of
-    /// the same name from elsewhere keeps the pack's out.
     #[test]
-    fn a_pack_adds_only_what_is_missing() {
-        let pack = &PACKS[2];
-        assert_eq!(pack.to_add(&[]).len(), pack.skills.len());
-        let have = [
-            added(ANTHROPIC, "skills/pdf", "pdf"),
-            added("someone/else", "docx", "docx"),
-        ];
-        let rest: Vec<&str> = pack.to_add(&have).iter().map(|s| s.name()).collect();
-        assert_eq!(rest, ["doc-coauthoring", "pptx", "brainstorming"]);
-        let docx = pack.skills.iter().find(|s| s.name() == "docx").unwrap();
-        assert_eq!(docx.taken_by(&have).unwrap().fetched.repo, "someone/else");
-        let pdf = pack.skills.iter().find(|s| s.name() == "pdf").unwrap();
-        assert!(pdf.is_in(&have) && pdf.taken_by(&have).is_none());
+    fn a_skill_is_fetched_from_its_folder() {
         assert_eq!(
-            Pack::wanted(&pack.to_add(&have))[0],
-            (ANTHROPIC.to_string(), "skills/doc-coauthoring".to_string())
+            Pack::wanted(&[find("pdf").unwrap()]),
+            [(ANTHROPIC.to_string(), "skills/pdf".to_string())]
         );
     }
 }

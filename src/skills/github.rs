@@ -19,8 +19,11 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// Where a skill is fetched from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,7 +259,7 @@ pub fn folder_name(name: &str) -> String {
 
 /// A skill fetched or copied, waiting in a scratch folder of the store until the person has
 /// seen what it holds and installs it (`Pending::install`). Nothing is in the store yet.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Staged {
     /// Where it comes from, its name filled in.
     pub fetched: Fetched,
@@ -300,6 +303,22 @@ impl Pending {
             store: store.to_path_buf(),
             work,
         })
+    }
+
+    /// The one skill called `name`, copied into a scratch folder of its own to be installed
+    /// without the others, which stay staged with it.
+    pub fn only(&self, name: &str) -> Result<Pending, String> {
+        let Some(s) = self.skills.iter().find(|s| s.fetched.name == name) else {
+            return Err(crate::trf!(
+                "« {name} » n'est plus là : colle son adresse de nouveau",
+                "« {name} » is no longer there: paste its address again"
+            ));
+        };
+        let mut one = Pending::new(&self.store)?;
+        let dir = one.work.join("out").join(&s.folder);
+        copy_skill(&s.dir, &dir)?;
+        one.skills.push(Staged { dir, ..s.clone() });
+        Ok(one)
     }
 
     /// Moves the staged skills into the store, each with where it comes from, in place of the
@@ -441,10 +460,9 @@ pub(super) fn stage_folders(
     let mut repos: Vec<(Source, Vec<&str>)> = Vec::new();
     for (repo, path) in wanted {
         let src = parse(repo)?;
-        if path
-            .split('/')
-            .any(|c| c.is_empty() || c == "." || c == "..")
-        {
+        // No path: the skill is the repository itself.
+        let bad = |c: &str| c.is_empty() || c == "." || c == "..";
+        if !path.is_empty() && path.split('/').any(bad) {
             return Err(crate::trf!(
                 "« {path} » : chemin invalide dans {repo}",
                 "« {path} »: invalid path in {repo}"
@@ -466,7 +484,8 @@ pub(super) fn stage_folders(
             for path in paths {
                 let at = got.dir.join(path);
                 if !at.join("SKILL.md").is_file() {
-                    missing.push(path.rsplit('/').next().unwrap_or(path).to_string());
+                    let name = path.rsplit('/').next().filter(|n| !n.is_empty());
+                    missing.push(name.unwrap_or(&src.repo).to_string());
                     continue;
                 }
                 let staged = got.stage(&at, src, store, work, None)?;
@@ -762,14 +781,13 @@ pub(super) fn stage(
     // Everything is checked before anything is written.
     type Planned = (PathBuf, String, Fetched, String, Vec<(String, Fetched)>);
     let mut planned: Vec<Planned> = Vec::new();
-    for dir in found {
+    let named = found.into_iter().map(|dir| {
         let text = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
         let (name, description) = super::front_matter(&text);
-        let name = name.unwrap_or_else(|| {
-            dir.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        });
+        let name = name.unwrap_or_else(|| last_part(&dir));
+        (dir, name, description)
+    });
+    for (dir, name, description) in without_doubles(base, named.collect()) {
         let fetched = Fetched {
             name: name.clone(),
             ..origin(&dir)
@@ -822,6 +840,48 @@ pub(super) fn stage(
         });
     }
     Ok(out)
+}
+
+fn last_part(dir: &Path) -> String {
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+    name.unwrap_or_default()
+}
+
+/// The skills found under `base` (folder, name, description), without the doubles whose
+/// original is certain: of two skills of one name, the one in a folder of that name is the one
+/// published (the other is a variant, kept for tests); of two with the same files, one is
+/// enough, rather not the one in a hidden folder. Any other double is left, to be refused.
+fn without_doubles(
+    base: &Path,
+    found: Vec<(PathBuf, String, Option<String>)>,
+) -> Vec<(PathBuf, String, Option<String>)> {
+    let own = |dir: &Path, name: &str| last_part(dir).eq_ignore_ascii_case(&folder_name(name));
+    let hidden = |dir: &Path| {
+        let inside = dir.strip_prefix(base).unwrap_or(dir);
+        let mut parts = inside.components();
+        parts.any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+    };
+    let double = |i: usize| {
+        let (dir, name, _) = &found[i];
+        found.iter().enumerate().any(|(j, (other, theirs, _))| {
+            if i == j || folder_name(name) != folder_name(theirs) {
+                return false;
+            }
+            match (own(other, theirs), own(dir, name)) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => {
+                    (hidden(other), j) < (hidden(dir), i)
+                        && super::scan::fingerprint(other) == super::scan::fingerprint(dir)
+                }
+            }
+        })
+    };
+    let kept: Vec<bool> = (0..found.len()).map(|i| !double(i)).collect();
+    let mut kept = kept.into_iter();
+    let mut found = found;
+    found.retain(|_| kept.next() == Some(true));
+    found
 }
 
 /// Whether the skill `fetched` may go into `store` as `folder`, and the copies of it already
@@ -1031,11 +1091,26 @@ fn copy_skill(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A git command is stopped after this long: the suggestions (`suggest`) fetch repositories
+/// nobody chose, one of which may be huge.
+const GIT_LIMIT: Duration = Duration::from_secs(300);
+
+/// Reads all a command writes, while it runs.
+fn read_all(from: Option<impl Read + Send + 'static>) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut from) = from {
+            let _ = from.read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
 /// Runs git in `dir`: never asks for a password, never downloads Git LFS files.
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let p = crate::sync::shell_path();
     let exe = crate::sync::which("git", &p).unwrap_or_else(|| PathBuf::from("git"));
-    let o = crate::proc::command(exe)
+    let mut child = crate::proc::command(exe)
         .args([
             "-c",
             "advice.detachedHead=false",
@@ -1048,12 +1123,30 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_LFS_SKIP_SMUDGE", "1")
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("git : {e}"))?;
-    if o.status.success() {
-        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    let (out, err) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| format!("git : {e}"))? {
+            break status;
+        }
+        if start.elapsed() > GIT_LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::tr!("trop long, arrêté", "too long, stopped").into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let (out, err) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
+    if status.success() {
+        return Ok(out);
     }
-    let err = String::from_utf8_lossy(&o.stderr);
     Err(err
         .lines()
         .map(str::trim)
@@ -1288,6 +1381,32 @@ mod tests {
             .is_err()
         );
 
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&store);
+    }
+
+    /// Of two skills of one name, the one in the folder of that name is taken, or one of two
+    /// identical copies; otherwise nothing says which one is meant.
+    #[test]
+    fn a_double_is_left_out_when_the_original_is_certain() {
+        let (repo, store) = (tmp("double"), tmp("double-store"));
+        git(&repo, &["init", "-q"]).unwrap();
+        let remote = format!("file://{}", repo.display());
+        let get = |only| {
+            let got = preview_only(&src("acme", "skills", None, ""), &remote, &store, only)?;
+            let paths = got.skills.iter().map(|s| s.fetched.path.clone());
+            Ok::<Vec<String>, String>(paths.collect())
+        };
+        write_skill(&repo.join("bench/lean"), "audit");
+        fs::write(repo.join("bench/lean/more.md"), "variante\n").unwrap();
+        write_skill(&repo.join("skills/audit"), "audit");
+        write_skill(&repo.join(".claude/skills/audit"), "audit");
+        commit_all(&repo, "v1");
+        assert_eq!(get(None).unwrap(), ["skills/audit"]);
+        assert_eq!(get(Some("audit")).unwrap(), ["skills/audit"]);
+        fs::write(repo.join(".claude/skills/audit/more.md"), "autre\n").unwrap();
+        commit_all(&repo, "v2");
+        assert!(get(None).unwrap_err().contains("audit"));
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&store);
     }
