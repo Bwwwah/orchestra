@@ -579,7 +579,7 @@ impl NotesApp {
             return None;
         }
         // The step sent on: its own AI, and the project as its session sees it when it has
-        // none (only the person's own steps may then be started).
+        // none (its team's AI, else the project's, is then picked from it).
         let mut step_agent = None;
         let mut aim = None;
         if let Some(sid) = step {
@@ -588,7 +588,8 @@ impl NotesApp {
             let me = crate::app::members_ui::my_id(ctx);
             step_agent = s.agent.filter(|_| !s.ai_reserved_from(&me));
             if step_agent.is_none() {
-                if me.is_empty() || s.assignee != me {
+                // Another member's: its AI is theirs to choose.
+                if s.ai_reserved_from(&me) {
                     return None;
                 }
                 // None: it can't be taken, which the start says.

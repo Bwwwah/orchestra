@@ -56,6 +56,11 @@ enum Action {
         row: String,
     },
     TrashSteps(String, Vec<String>),
+    /// The tasks selected in a project's « Tâches » tab go to the trash, said there with
+    /// « Annuler » (project id, their ids, what to say).
+    TrashSelected(String, Vec<String>, String),
+    /// That « Annuler » (project id, what went).
+    PutBackSteps(String, crate::trash::TrashedSteps),
     /// The trash screen: a page, a row or a step brought back or
     /// deleted for good, and the whole trash emptied.
     RestoreTrashed(crate::trash::Ref),
@@ -1025,6 +1030,9 @@ impl NotesApp {
                         ));
                     }
                 }
+                Action::PutBackSteps(page, gone) => {
+                    self.ws.put_back_steps(&page, &gone);
+                }
                 Action::RestoreTrashed(what) => match self.ws.restore(&what) {
                     Ok(()) => {
                         // It may be a skill: the screen Skills reads them again.
@@ -1132,6 +1140,7 @@ impl NotesApp {
                 | Action::LaunchAll(_)
                 | Action::LaunchPlan(_)
                 | Action::LaunchStep(..)
+                | Action::TrashSelected(..)
                 | Action::SplitStep(..)
                 | Action::PrepareTask(..) => {}
                 Action::ShowOrchestra => {
@@ -2022,7 +2031,21 @@ impl eframe::App for NotesApp {
                 _ => None,
             })
             .collect();
+        let trashed: Vec<(String, Vec<String>, String)> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::TrashSelected(id, steps, said) => {
+                    Some((id.clone(), steps.clone(), said.clone()))
+                }
+                _ => None,
+            })
+            .collect();
         self.apply(actions);
+        for (id, steps, said) in trashed {
+            let me = self.my_name();
+            let gone = self.ws.trash_steps(&id, &steps, &me);
+            projects::note_trashed(&ctx, &id, gone, said);
+        }
         for (id, group) in debated {
             self.prepare_debated(&ctx, &id, &group);
         }

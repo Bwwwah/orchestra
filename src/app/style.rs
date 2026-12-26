@@ -168,6 +168,8 @@ pub mod palette {
     /// The border of such a card, and the rows of what it proposes.
     pub const AI_BORDER: Color32 = Color32::from_rgb(0x3A, 0x32, 0x60);
     pub const AI_ROW: Color32 = Color32::from_rgb(0x22, 0x1E, 0x36);
+    /// The border of the bar of the tasks selected, filled with `AI_ROW`.
+    pub const SELECT_BORDER: Color32 = Color32::from_rgb(0x4A, 0x3F, 0x7A);
 
     /// The four teams, in the order of their flow.
     pub const TEAM_DESIGN: Color32 = Color32::from_rgb(0xF4, 0x72, 0xB6);

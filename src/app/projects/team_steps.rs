@@ -190,7 +190,9 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
     // A team changed from the « … » is said, and undone, like a card dropped.
     let asked = asked.or(picked.take_team(cx.pr).map(|(id, team)| Asked::Team(id, team)));
     tasks::apply_picked(cx, picked);
-    said_message(ui, page_id, cx.pr, &cx.step_sessions);
+    let over = if mode == Mode::Tasks { tasks::select_bar(ui, cx) } else { 0.0 };
+    let undone = said_message(ui, page_id, cx.pr, &cx.step_sessions, over);
+    cx.actions.extend(undone);
     match asked {
         Some(Asked::Tick(id)) => {
             let done = cx
@@ -320,6 +322,12 @@ enum Act {
     },
     /// A request added, whole or as sub-tasks.
     Added(Added),
+    /// The tasks selected, changed together.
+    Batch(tasks::Batch),
+    /// The tasks selected, gone to the trash together.
+    Trashed(crate::trash::TrashedSteps),
+    /// None of the tasks selected could change: nothing to undo.
+    Nothing,
 }
 
 /// That action, said with « Annuler ».
@@ -349,6 +357,26 @@ fn say(ctx: &egui::Context, page_id: &str, act: Act, said: String) {
 /// as its cards are on screen.
 pub(in crate::app) fn note_added(ctx: &egui::Context, page_id: &str, added: Added, said: String) {
     say(ctx, page_id, Act::Added(added), said);
+}
+
+/// The tasks selected in project `page_id` have just gone to the trash.
+pub(in crate::app) fn note_trashed(
+    ctx: &egui::Context,
+    page_id: &str,
+    gone: crate::trash::TrashedSteps,
+    said: String,
+) {
+    say(ctx, page_id, Act::Trashed(gone), said);
+}
+
+/// The tasks selected in project `page_id` have just changed; None: none of them could.
+pub(super) fn note_batch(
+    ctx: &egui::Context,
+    page_id: &str,
+    batch: Option<tasks::Batch>,
+    said: String,
+) {
+    say(ctx, page_id, batch.map_or(Act::Nothing, Act::Batch), said);
 }
 
 fn shown_key(page_id: &str) -> egui::Id {
@@ -387,12 +415,17 @@ fn change_team(
 }
 
 /// The last action, over the bottom of the page wherever it is scrolled, until its time is up,
-/// what it did is changed again or an AI starts on it.
-fn said_message(ui: &egui::Ui, page_id: &str, pr: &mut Project, sessions: &[StepSession]) {
+/// what it did is changed again or an AI starts on it. `over`: the room the bar of the tasks
+/// selected takes there. Returns the part of « Annuler » that is the app's to do.
+fn said_message(
+    ui: &egui::Ui,
+    page_id: &str,
+    pr: &mut Project,
+    sessions: &[StepSession],
+    over: f32,
+) -> Option<Action> {
     let key = said_key(page_id);
-    let Some(mut m) = ui.data(|d| d.get_temp::<Said>(key)) else {
-        return;
-    };
+    let mut m = ui.data(|d| d.get_temp::<Said>(key))?;
     let now = ui.input(|i| i.time);
     let until = *m.until.get_or_insert(now + SAID_SECS);
     ui.data_mut(|d| d.insert_temp(key, m.clone()));
@@ -407,32 +440,61 @@ fn said_message(ui: &egui::Ui, page_id: &str, pr: &mut Project, sessions: &[Step
             .steps
             .iter()
             .all(|id| still(id, &|s| s.status == StepStatus::Todo)),
+        // Those that can still be undone are, and the others are said below.
+        Act::Batch(b) => b.changed_since(pr, sessions) < b.len(),
+        Act::Trashed(gone) => !pr.steps.iter().any(|s| gone.steps.contains(&s.id)),
+        Act::Nothing => true,
     };
     if left <= 0.0 || !same {
         ui.data_mut(|d| d.remove::<Said>(key));
-        return;
+        return None;
+    }
+    if let Act::Batch(b) = &m.act {
+        match b.changed_since(pr, sessions) {
+            0 => {}
+            1 => m.said.push_str(crate::tr!(
+                " 1 a changé depuis : « Annuler » n'y touchera pas.",
+                " 1 has changed since: « Undo » will leave it."
+            )),
+            n => m.said.push_str(&crate::trf!(
+                " {n} ont changé depuis : « Annuler » n'y touchera pas.",
+                " {n} have changed since: « Undo » will leave them."
+            )),
+        }
     }
     let seen = ui.clip_rect();
     let undo = egui::Area::new(key.with("message"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_BOTTOM)
-        .fixed_pos(seen.center_bottom() - egui::vec2(0.0, 20.0))
+        .fixed_pos(seen.center_bottom() - egui::vec2(0.0, 20.0 + over))
         .show(ui.ctx(), |ui| {
             ui.set_width((seen.width() - 40.0).clamp(200.0, 520.0));
+            if matches!(m.act, Act::Nothing) {
+                kit::plain_message(ui, &m.said);
+                return false;
+            }
             kit::done_message(ui, &m.said)
         })
         .inner;
+    let mut asked = None;
     if undo {
         match &m.act {
             Act::Team { step, from, .. } => {
                 pr.set_step_team(step, from.as_deref());
             }
             Act::Added(a) => a.undo(pr),
+            Act::Batch(b) => b.undo(pr, sessions),
+            // The trash isn't the project's.
+            Act::Trashed(gone) => {
+                asked = Some(Action::PutBackSteps(page_id.to_string(), gone.clone()));
+            }
+            Act::Nothing => {}
         }
         ui.data_mut(|d| d.remove::<Said>(key));
     }
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_secs_f64(left));
+    asked
 }
 
 /// The teams of `groups`: the space's `teams` (the four of a new space while it has

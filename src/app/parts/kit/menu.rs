@@ -350,7 +350,9 @@ impl Menu<'_> {
             .unwrap_or(false)
     }
 
-    fn ask(&mut self, question: &str, yes: &str, danger: bool) -> bool {
+    /// `question`, over a button that says `yes` and « Annuler », which goes back, or closes
+    /// the menu when the question is all it holds. True once confirmed, and the menu closes.
+    pub fn ask(&mut self, question: &str, yes: &str, danger: bool) -> bool {
         if !self.here() {
             return false;
         }
@@ -385,7 +387,9 @@ impl Menu<'_> {
                 self.ui.painter().rect_stroke(rect, 8.0, ring, inside);
             }
         }
-        if no.clicked() {
+        if no.clicked() && self.depth == 0 {
+            self.ui.close();
+        } else if no.clicked() {
             self.go = Some(Go::Back(no.has_focus()));
         }
         if yes.clicked() {

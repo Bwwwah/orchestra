@@ -55,7 +55,7 @@ pub(super) use settings_panel::SettingsPanel;
 use suggest::{ai_steps, more_tasks_menu};
 pub(super) use tasks::select_task;
 use tasks::steps_card;
-pub(super) use team_steps::{check_box, note_added, show_new_task, tasks_shown};
+pub(super) use team_steps::{check_box, note_added, note_trashed, show_new_task, tasks_shown};
 
 /// The live sessions sorted by project (the deepest project folder holding their `cwd`),
 /// recomputed only when the sessions or the projects' folders change.
@@ -3455,6 +3455,141 @@ mod new_step_field_tests {
         h.get_by_label("L'IA l'a rangée dans Tests");
         click(&mut h, "Annuler");
         assert!(h.state().pr.steps.is_empty());
+    }
+
+    /// Ten tasks, « T0 » to « T9 », all selected in « Par tâche ».
+    fn ten_selected() -> (Harness<'static, S>, Vec<String>) {
+        let mut h = tasks_tab();
+        h.state_mut().pr.folder = "/tmp/projet".into();
+        let ids = (0..10).map(|i| h.state_mut().pr.add_step(&format!("T{i}"), "moi")).collect();
+        h.run_steps(4);
+        click(&mut h, "Sélectionner");
+        assert!(h.query_by_label("Équipe").is_none(), "nothing selected, no bar");
+        click(&mut h, "Tout sélectionner");
+        h.get_by_label("10 tâches choisies");
+        (h, ids)
+    }
+
+    /// Their teams, in the project's order.
+    fn teams_of<'a>(h: &'a Harness<'_, S>) -> Vec<Option<&'a str>> {
+        h.state().pr.steps.iter().map(|s| s.team_id.as_deref()).collect()
+    }
+
+    /// Ten tasks change team at once, and one « Annuler » gives each its own back.
+    #[test]
+    fn the_tasks_selected_change_together_and_are_undone_at_once() {
+        let (mut h, ids) = ten_selected();
+        h.state_mut().pr.set_step_team(&ids[3], Some("design"));
+        click(&mut h, "Équipe");
+        click(&mut h, "Tests");
+        assert_eq!(teams_of(&h), [Some("tests"); 10]);
+        h.get_by_label("10 tâches passent à l'équipe Tests.");
+        h.get_by_label("10 tâches choisies");
+        // The message is over the bar, and the bar leaves its place to the AI bubble.
+        let (said, bar) = ("10 tâches passent à l'équipe Tests.", "10 tâches choisies");
+        assert!(h.get_by_label(said).rect().bottom() < h.get_by_label(bar).rect().top());
+        let close = h.get_by_label("Fermer").rect();
+        assert!(close.right() <= 1100.0 - super::super::parts::BALL_ROOM, "{close:?}");
+        click(&mut h, "Annuler");
+        let mut was = [None; 10];
+        was[3] = Some("design");
+        assert_eq!(teams_of(&h), was);
+        assert!(h.query_by_label("Annuler").is_none());
+        click(&mut h, "Fermer");
+        assert!(h.query_by_label("10 tâches choisies").is_none());
+        h.get_by_label("Sélectionner");
+    }
+
+    /// One an AI takes once selected keeps its team, and the message says so; one taken after
+    /// the change is left out of « Annuler ».
+    #[test]
+    fn a_task_taken_meanwhile_is_left_as_it_is() {
+        let (mut h, ids) = ten_selected();
+        let take = |h: &mut Harness<S>, id: &str| {
+            let on = StepSession { step: id.into(), ai: "Codex".into(), ..Default::default() };
+            h.state_mut().sessions.push(on);
+            h.run_steps(2);
+        };
+        take(&mut h, &ids[0]);
+        click(&mut h, "Équipe");
+        click(&mut h, "Tests");
+        assert_eq!(teams_of(&h)[0], None);
+        h.get_by_label(
+            "9 tâches passent à l'équipe Tests. Laissée telle quelle : 1 prise par une IA.",
+        );
+        take(&mut h, &ids[1]);
+        h.get_by_label_contains("1 a changé depuis");
+        click(&mut h, "Annuler");
+        let mut left = [None; 10];
+        left[1] = Some("tests");
+        assert_eq!(teams_of(&h), left);
+    }
+
+    /// The trash asks first, with how many go; « Annuler » is asked of the app.
+    #[test]
+    fn the_tasks_selected_go_to_the_trash_once_confirmed() {
+        let (mut h, ids) = ten_selected();
+        let trashed = |h: &Harness<S>| {
+            h.state().actions.iter().find_map(|a| match a {
+                Action::TrashSelected(p, ids, said) if p == "p1" => Some((ids.clone(), said.clone())),
+                _ => None,
+            })
+        };
+        click(&mut h, "Corbeille");
+        h.get_by_label_contains("Mettre ces 10 tâches à la corbeille ?");
+        click(&mut h, "Annuler");
+        assert!(h.query_by_label("Mettre à la corbeille").is_none(), "closed");
+        assert!(trashed(&h).is_none());
+        click(&mut h, "Corbeille");
+        click(&mut h, "Mettre à la corbeille");
+        let (gone, said) = trashed(&h).unwrap();
+        assert_eq!((gone, said.as_str()), (ids, "10 tâches sont à la corbeille."));
+        // What the app does then.
+        h.state_mut().pr.steps.clear();
+        note_trashed(&h.ctx, "p1", Default::default(), said);
+        h.run_steps(4);
+        assert!(h.query_by_label("10 tâches choisies").is_none());
+        click(&mut h, "Annuler");
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::PutBackSteps(p, _) if p == "p1")));
+    }
+
+    /// « Lancer les 10 » starts the first one that can go and keeps the others selected.
+    #[test]
+    fn the_first_task_selected_that_can_go_is_started() {
+        let (mut h, ids) = ten_selected();
+        let started = |h: &Harness<S>| -> Vec<String> {
+            let of = |a: &Action| match a {
+                Action::LaunchStep(_, s) => Some(s.clone()),
+                _ => None,
+            };
+            h.state().actions.iter().filter_map(of).collect()
+        };
+        let pr = &mut h.state_mut().pr;
+        let g = pr.add_group("Demande", None);
+        assert!(pr.set_step_group(&ids[1], Some(&g), &[]));
+        assert!(pr.set_step_group(&ids[0], Some(&g), &ids[1..2]));
+        h.run_steps(4);
+        click(&mut h, "Lancer les 10");
+        assert_eq!(started(&h), ids[1..2], "the first waits for the second");
+        h.get_by_label("9 tâches choisies");
+        // Without a folder, none can.
+        h.state_mut().pr.folder.clear();
+        h.run_steps(4);
+        click(&mut h, "Lancer les 9");
+        assert_eq!(started(&h).len(), 1);
+    }
+
+    /// In a narrow window, the bar's buttons go on several lines and stay reachable.
+    #[test]
+    fn the_bar_fits_a_narrow_window() {
+        let (mut h, _) = ten_selected();
+        h.set_size(egui::vec2(560.0, 900.0));
+        h.run_steps(6);
+        let right = 560.0 - super::super::parts::BALL_ROOM;
+        for name in ["Équipe", "IA", "Priorité", "Corbeille", "Lancer les 10", "Fermer"] {
+            let r = h.get_by_label(name).rect();
+            assert!(r.right() <= right && r.bottom() <= 900.0, "{name}: {r:?}");
+        }
     }
 
     /// « Export »: Développement, then Tests, Design left out by the AI.

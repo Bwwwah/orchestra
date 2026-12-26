@@ -123,17 +123,9 @@ fn own_rows(m: &mut Menu, c: &Ctx, s: &Step, folder: &str) {
 /// a session is on it already, when its AI is someone else's to choose, or when only its merge
 /// is left.
 fn launch_row(m: &mut Menu, c: &Ctx, s: &Step, folder: &str, actions: &mut Vec<Action>) {
-    let free = !c.ro
-        && c.autonomous
-        && s.status != StepStatus::Done
-        && !s.awaiting_merge()
-        && !s.ai_reserved_from(c.me)
-        && !(c.running && s.status == StepStatus::Doing)
-        && !c.sessions.iter().any(|x| x.step == s.id);
-    if !free {
+    if !session_offered(c, s) {
         return;
     }
-    let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
     let waits = c.waits(s);
     if let Some((agent, model)) = crate::team_ai::by_hand(s, c.teams) {
         let why = waits.as_deref().or_else(|| folder.is_empty().then(|| LaunchBlock::NoFolder.why()));
@@ -151,9 +143,8 @@ fn launch_row(m: &mut Menu, c: &Ctx, s: &Step, folder: &str, actions: &mut Vec<A
         }
         return;
     }
-    let why = waits
-        .as_deref()
-        .or_else(|| step_launch_block(c.can_launch, !folder.is_empty(), held));
+    let why = session_block(c, s, folder);
+    let why = why.as_deref();
     let row = Item::new(crate::tr!("Lancer une session", "Start a session"))
         .icon(Icon::Sparkle)
         .help(why.unwrap_or(crate::tr!(
@@ -164,6 +155,25 @@ fn launch_row(m: &mut Menu, c: &Ctx, s: &Step, folder: &str, actions: &mut Vec<A
     if m.item(row) {
         actions.push(Action::LaunchStep(c.page_id.to_string(), s.id.clone()));
     }
+}
+
+/// Whether a session on `s` alone makes sense: open, not only waiting for its merge, without a
+/// session already, and its AI isn't someone else's to choose.
+pub(super) fn session_offered(c: &Ctx, s: &Step) -> bool {
+    !c.ro
+        && c.autonomous
+        && s.status != StepStatus::Done
+        && !s.awaiting_merge()
+        && !s.ai_reserved_from(c.me)
+        && !(c.running && s.status == StepStatus::Doing)
+        && !c.sessions.iter().any(|x| x.step == s.id)
+}
+
+/// Why that session can't start now (None: it can).
+pub(super) fn session_block(c: &Ctx, s: &Step, folder: &str) -> Option<String> {
+    let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
+    let missing = || step_launch_block(c.can_launch, !folder.is_empty(), held);
+    c.waits(s).or_else(|| missing().map(str::to_string))
 }
 
 /// « Découper avec l'IA »: sub-tasks are proposed at the top of the tab, nothing changes before
@@ -242,20 +252,26 @@ fn team_rows(
         .value(name)
         .help(locked.unwrap_or_default())
         .enabled(locked.is_none());
-    m.sub(row, |m| {
-        let mut picked = None;
-        if pick(m, Item::new(none), now.map(|n| n.is_none())) {
-            picked = Some(None);
+    m.sub(row, |m| team_choices(m, teams, now)).flatten()
+}
+
+/// None or one of `teams`, `now` ticked (None: several tasks).
+pub(super) fn team_choices(
+    m: &mut Menu,
+    teams: &[crate::model::Team],
+    now: Option<Option<&str>>,
+) -> Option<Option<String>> {
+    let mut picked = None;
+    if pick(m, Item::new(crate::tr!("Aucune", "None")), now.map(|n| n.is_none())) {
+        picked = Some(None);
+    }
+    for t in teams {
+        let row = Item::new(&t.name).dot(NavTeam::of(t).color);
+        if pick(m, row, now.map(|n| n == Some(t.id.as_str()))) {
+            picked = Some(Some(t.id.clone()));
         }
-        for t in teams {
-            let row = Item::new(&t.name).dot(NavTeam::of(t).color);
-            if pick(m, row, now.map(|n| n == Some(t.id.as_str()))) {
-                picked = Some(Some(t.id.clone()));
-            }
-        }
-        picked
-    })
-    .flatten()
+    }
+    picked
 }
 
 /// « Priorité », `now` ticked (None: several tasks).
@@ -263,16 +279,30 @@ fn priority_rows(m: &mut Menu, now: Option<StepPriority>) -> Option<StepPriority
     let row = Item::new(crate::tr!("Priorité", "Priority"))
         .icon(Icon::Sliders)
         .value(now.map_or("", |p| p.label()));
-    m.sub(row, |m| {
-        let mut picked = None;
-        for p in StepPriority::ALL {
-            if pick(m, Item::new(p.label()), now.map(|n| n == p)) {
-                picked = Some(p);
-            }
+    m.sub(row, |m| priority_choices(m, now)).flatten()
+}
+
+/// The priorities, `now` ticked (None: several tasks).
+pub(super) fn priority_choices(m: &mut Menu, now: Option<StepPriority>) -> Option<StepPriority> {
+    let mut picked = None;
+    for p in StepPriority::ALL {
+        if pick(m, Item::new(p.label()), now.map(|n| n == p)) {
+            picked = Some(p);
         }
-        picked
-    })
-    .flatten()
+    }
+    picked
+}
+
+/// Any AI (Some(None)), or one of those that can work alone.
+pub(super) fn ai_choices(m: &mut Menu) -> Option<Option<crate::auto::Agent>> {
+    let any = m.item(Item::new(crate::tr!("N'importe quelle IA", "Any AI")));
+    let mut picked = any.then_some(None);
+    for a in crate::auto::Agent::ALL.into_iter().filter(|a| a.ready()) {
+        if m.item(Item::new(a.label())) {
+            picked = Some(Some(a));
+        }
+    }
+    picked
 }
 
 /// A choice, `on` or not; a plain row when there is no current one (None: several tasks, which
@@ -286,8 +316,17 @@ fn pick(m: &mut Menu, row: Item, on: Option<bool>) -> bool {
 
 /// « Mettre à la corbeille » for `n` tasks, confirmed first.
 fn trash_row(m: &mut Menu, n: usize) -> bool {
-    let label = crate::tr!("Mettre à la corbeille", "Move to trash");
-    let question = if n == 1 {
+    let label = trash_label();
+    m.confirm(Item::new(label).icon(Icon::Trash).danger(), &trash_question(n), label)
+}
+
+pub(super) fn trash_label() -> &'static str {
+    crate::tr!("Mettre à la corbeille", "Move to trash")
+}
+
+/// What is asked before `n` tasks go to the trash.
+pub(super) fn trash_question(n: usize) -> String {
+    if n == 1 {
         crate::tr!(
             "Mettre cette tâche à la corbeille ? Tu pourras la restaurer pendant 30 jours.",
             "Move this task to the trash? You can restore it for 30 days."
@@ -298,8 +337,7 @@ fn trash_row(m: &mut Menu, n: usize) -> bool {
             "Mettre ces {n} tâches à la corbeille ? Tu pourras les restaurer pendant 30 jours.",
             "Move these {n} tasks to the trash? You can restore them for 30 days."
         )
-    };
-    m.confirm(Item::new(label).icon(Icon::Trash).danger(), &question, label)
+    }
 }
 
 /// The rows of the tasks ticked, `ids`; `branches`: the folder's branch, the others here and
@@ -317,17 +355,10 @@ pub(super) fn ticked_rows(
     if let Some(team) = team_rows(m, teams, None, None) {
         changes.extend(ids.iter().map(|id| Change::Team(id.clone(), team.clone())));
     }
-    m.sub(Item::new(crate::tr!("IA", "AI")).icon(Icon::Sparkle), |m| {
-        let mut give = |a| changes.push(Change::Assign(ids.to_vec(), a, String::new()));
-        if m.item(Item::new(crate::tr!("N'importe quelle IA", "Any AI"))) {
-            give(None);
-        }
-        for a in crate::auto::Agent::ALL.into_iter().filter(|a| a.ready()) {
-            if m.item(Item::new(a.label())) {
-                give(Some(a));
-            }
-        }
-    });
+    let ai = m.sub(Item::new(crate::tr!("IA", "AI")).icon(Icon::Sparkle), ai_choices);
+    if let Some(a) = ai.flatten() {
+        changes.push(Change::Assign(ids.to_vec(), a, String::new()));
+    }
     if let Some(p) = priority_rows(m, None) {
         changes.push(Change::Priority(ids.to_vec(), p));
     }
@@ -362,22 +393,7 @@ pub(in crate::app::projects) fn step_menu(
     ids: &[String],
     out: &mut Picked,
 ) {
-    let c = Ctx {
-        page_id: cx.page_id,
-        t: cx.t,
-        ro: cx.pr.read_only,
-        me: &cx.team.me,
-        running: cx.running,
-        can_launch: cx.can_launch,
-        autonomous: cx.pr.has_module(Module::Autonomous),
-        sessions: cx.step_sessions.as_slice(),
-        runs: cx.step_runs.as_slice(),
-        teams: cx.teams.as_slice(),
-        own_ais: cx.own_ais.as_slice(),
-        waiting: waiting(cx.pr, &cx.teams),
-        splitting: cx.ai.splitting(cx.page_id),
-        no_split: cx.ai.no_split.clone(),
-    };
+    let c = Ctx::of(cx);
     let folder = cx.pr.folder.trim();
     let open = menu::show_in(popup, |m| {
         rows(m, &c, s, ids, folder, &mut out.actions, &mut out.changes)

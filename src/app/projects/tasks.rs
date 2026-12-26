@@ -10,8 +10,10 @@ use std::collections::BTreeSet;
 mod board;
 pub(super) mod drag;
 mod menu;
+mod select_bar;
 pub(in crate::app) use board::as_board;
 pub(super) use menu::{Picked, apply_picked, step_menu};
+pub(super) use select_bar::{Batch, select_bar};
 
 /// The AI at work on task `s`, in one of the `sessions` here or from another computer.
 pub(super) fn at_work(sessions: &[StepSession], s: &Step) -> Option<String> {
@@ -333,7 +335,26 @@ fn waiting(pr: &Project, teams: &[crate::model::Team]) -> Vec<(String, String)> 
         .collect()
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
+    fn of(cx: &'a Cx) -> Ctx<'a> {
+        Ctx {
+            page_id: cx.page_id,
+            t: cx.t,
+            ro: cx.pr.read_only,
+            me: &cx.team.me,
+            running: cx.running,
+            can_launch: cx.can_launch,
+            autonomous: cx.pr.has_module(Module::Autonomous),
+            sessions: cx.step_sessions.as_slice(),
+            runs: cx.step_runs.as_slice(),
+            teams: cx.teams.as_slice(),
+            own_ais: cx.own_ais.as_slice(),
+            waiting: waiting(cx.pr, &cx.teams),
+            splitting: cx.ai.splitting(cx.page_id),
+            no_split: cx.ai.no_split.clone(),
+        }
+    }
+
     /// Why `s` can't start before other sub-tasks (None: its turn has come).
     fn waits(&self, s: &Step) -> Option<String> {
         let found = self.waiting.iter().find(|(id, _)| *id == s.id);
