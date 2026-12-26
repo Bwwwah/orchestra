@@ -1,7 +1,7 @@
 //! « Tableau du matin », the home screen (`View::Home`): a
 //! greeting with the day's date and the space it covers, « Nouvel objectif »; the card « À
-//! traiter » (the questions waiting for the person, the plans to validate, the failures, each
-//! with its button) beside « Hier en résumé »; the band « Flux des tâches » (the open steps
+//! traiter » (the questions waiting for the person, the mockups to choose, the plans to
+//! validate, the failures, each with its button) beside « Hier en résumé »; the band « Flux des tâches » (the open steps
 //! of every project, team after team, up to the merge); one column per team (who works in
 //! it, its steps in progress, blocked and finished, its tasks, its skills); and the AIs'
 //! use of their subscriptions. Chosen from the column's team, the dashboard keeps that
@@ -96,6 +96,8 @@ enum Asked {
     Project(String),
     /// A task's card: (project, step), its details.
     Step(String, String),
+    /// The mockups brought for a Design task, to choose from: (project, step).
+    Mockups(String, String),
     /// The teams' settings, when the space has none.
     Teams,
 }
@@ -105,6 +107,8 @@ enum Asked {
 enum PendingKind {
     /// An AI asked something and waits for the answer.
     Question,
+    /// The Design team's mockups: the teams after it wait for the choice.
+    Mockup,
     /// The maestro's plan, or steps proposed by an AI, to validate.
     Plan,
     /// A session that failed, a step sent back.
@@ -115,6 +119,7 @@ impl PendingKind {
     fn label(self) -> &'static str {
         match self {
             PendingKind::Question => crate::tr!("Question", "Question"),
+            PendingKind::Mockup => crate::tr!("Maquette", "Mockup"),
             PendingKind::Plan => crate::tr!("Plan à valider", "Plan to validate"),
             PendingKind::Failure => crate::tr!("Échec", "Failure"),
         }
@@ -123,6 +128,7 @@ impl PendingKind {
     fn color(self) -> Color32 {
         match self {
             PendingKind::Question => palette::ACCENT_LIGHT,
+            PendingKind::Mockup => palette::BLOCKED,
             PendingKind::Plan => palette::TEAM_DEV,
             PendingKind::Failure => palette::SENT_BACK,
         }
@@ -132,6 +138,7 @@ impl PendingKind {
     fn button(self) -> &'static str {
         match self {
             PendingKind::Question => crate::tr!("Répondre", "Answer"),
+            PendingKind::Mockup => crate::tr!("Choisir la maquette", "Choose the mockup"),
             PendingKind::Plan => crate::tr!("Voir le plan", "See the plan"),
             PendingKind::Failure => crate::tr!("Voir", "See"),
         }
@@ -157,14 +164,32 @@ struct PlanWaiting {
     at: u64,
 }
 
-/// What waits for the person: the questions to answer, the plans to validate, then the
-/// failures not read yet (a session's error, a step sent back), each kind newest first.
+/// The mockups of `projects` that `me` may choose from.
+fn mockups_waiting(projects: &[ProjectIn], me: &str) -> Vec<Pending> {
+    let of = |p: &ProjectIn| -> Vec<Pending> {
+        let mine = |s: &&Step| s.awaiting_choice() && p.pr.may_choose(s, me);
+        let row = |s: &Step| Pending {
+            kind: PendingKind::Mockup,
+            title: s.title.clone(),
+            project: p.name.clone(),
+            at: s.mockups.as_ref().map_or(0, |m| m.at),
+            ask: Asked::Mockups(p.id.to_string(), s.id.clone()),
+        };
+        p.pr.steps.iter().filter(mine).map(row).collect()
+    };
+    projects.iter().flat_map(of).collect()
+}
+
+/// What waits for the person: the questions to answer, the `mockups` to choose, the plans to
+/// validate, then the failures not read yet (a session's error, a step sent back), each kind
+/// newest first.
 fn pending(
     inbox: &[InboxMsg],
+    mockups: Vec<Pending>,
     plans: Vec<PlanWaiting>,
     project_name: &dyn Fn(&str) -> String,
 ) -> Vec<Pending> {
-    let mut out: Vec<Pending> = Vec::new();
+    let mut out = mockups;
     for m in inbox {
         let kind = if m.waits_for_person() {
             PendingKind::Question
@@ -495,6 +520,8 @@ enum Digest {
 enum TaskState {
     Blocked,
     SentBack,
+    /// Its mockups are there: the person chooses.
+    Choice,
     Doing,
     /// A sub-task whose turn has come: the teams before have finished.
     Relay,
@@ -509,6 +536,8 @@ impl TaskState {
             TaskState::Blocked
         } else if s.sent_back.is_some() {
             TaskState::SentBack
+        } else if s.awaiting_choice() {
+            TaskState::Choice
         } else if s.status == StepStatus::Doing {
             TaskState::Doing
         } else if !pr.waiting_on(s).is_empty() {
@@ -524,6 +553,7 @@ impl TaskState {
         match self {
             TaskState::Blocked => crate::tr!("Bloquée", "Blocked"),
             TaskState::SentBack => crate::tr!("Renvoyée", "Sent back"),
+            TaskState::Choice => crate::tr!("Maquette à choisir", "Mockup to choose"),
             TaskState::Doing => crate::tr!("En cours", "In progress"),
             TaskState::Relay => crate::tr!("Prend le relais", "Takes over"),
             TaskState::Todo => crate::tr!("À faire", "To do"),
@@ -533,7 +563,7 @@ impl TaskState {
 
     fn color(self) -> Color32 {
         match self {
-            TaskState::Blocked => palette::BLOCKED,
+            TaskState::Blocked | TaskState::Choice => palette::BLOCKED,
             TaskState::SentBack => palette::SENT_BACK,
             TaskState::Doing => palette::ACCENT,
             TaskState::Relay => palette::ACCENT_LIGHT,
@@ -1398,7 +1428,7 @@ impl NotesApp {
             hello: hello(crate::dates::local_hour(now), &my_name),
             date: date_line(local_days(now)),
             scope,
-            pending: pending(&self.ws.inbox, plans, &name_of),
+            pending: pending(&self.ws.inbox, mockups_waiting(&projects, &me), plans, &name_of),
             yesterday: yesterday(
                 projects.iter().map(|p| (p.name.as_str(), p.pr)),
                 &self.ws.runs,
@@ -1581,6 +1611,7 @@ impl NotesApp {
                 crate::app::projects::show_step_details(&ctx, &project, &step);
                 actions.push(Action::Open(project));
             }
+            Some(Asked::Mockups(project, step)) => actions.push(Action::ShowMockups(project, step)),
             Some(Asked::Teams) => self.open_settings(SettingsTab::General),
             None => {}
         }
@@ -1657,12 +1688,20 @@ mod tests {
             steps: 3,
             at: 1,
         }];
-        let list = pending(&inbox, plans, &|id| format!("Projet {id}"));
+        let mut pr = Project::default();
+        let drawn = pr.add_step("Dessiner", "moi");
+        pr.add_step("Coder", "moi");
+        assert!(pr.await_choice(&drawn, "ici"));
+        let projects = [ProjectIn { id: "p3", name: "Site".into(), pr: &pr }];
+        assert_eq!(TaskState::of(&pr, &pr.steps[0]).label(), "Maquette à choisir");
+        let mockups = mockups_waiting(&projects, "");
+        let list = pending(&inbox, mockups, plans, &|id| format!("Projet {id}"));
         let kinds: Vec<(PendingKind, &Asked)> = list.iter().map(|p| (p.kind, &p.ask)).collect();
         assert_eq!(
             kinds,
             vec![
                 (PendingKind::Question, &Asked::Message("q1".into())),
+                (PendingKind::Mockup, &Asked::Mockups("p3".into(), drawn.clone())),
                 (PendingKind::Plan, &Asked::Project("p2".into())),
                 (PendingKind::Failure, &Asked::Message("e1".into())),
                 (PendingKind::Failure, &Asked::Message("r1".into())),
@@ -1671,7 +1710,8 @@ mod tests {
         // A question shows what the AI asked, without the responder's analysis.
         assert_eq!(list[0].title, "Garder l'API ?");
         assert_eq!(list[0].project, "Projet p1");
-        assert_eq!(list[1].title, "3 étapes proposées à valider");
+        assert_eq!((list[1].title.as_str(), list[1].project.as_str()), ("Dessiner", "Site"));
+        assert_eq!(list[2].title, "3 étapes proposées à valider");
     }
 
     #[test]
@@ -1853,7 +1893,7 @@ mod tests {
             hello: "Bonjour Camille".into(),
             date: "lundi 21 décembre 2026".into(),
             scope: "Atelier · Privé · 1 membre · 1 projet".into(),
-            pending: pending(&[q], Vec::new(), &|_| "Atelier".into()),
+            pending: pending(&[q], Vec::new(), Vec::new(), &|_| "Atelier".into()),
             yesterday: Yesterday::default(),
             digest: Digest::None,
             flow,

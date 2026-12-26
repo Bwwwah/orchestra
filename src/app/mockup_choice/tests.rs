@@ -400,6 +400,35 @@ fn the_option_looked_at_is_the_one_chosen_with_its_detail() {
 }
 
 #[test]
+fn the_words_of_an_option_choose_it_too() {
+    let mut h = drawn(page(&[3]), false, 1300.0);
+    h.get_by_role_and_label(egui::Role::Label, "Piste 1.3").click();
+    h.run_steps(24);
+    assert_eq!(click(&mut h, "Choisir cette maquette"), Some(choose(2, "")));
+}
+
+#[test]
+fn a_choice_undone_is_there_to_be_changed() {
+    let picked = Picked {
+        proposal: 1,
+        place: 2,
+        detail: "Bouton plus grand".into(),
+        ..Default::default()
+    };
+    let mut h = drawn(page(&[3, 2]), false, 1300.0);
+    h.state_mut().draft = Draft::after(Some(picked));
+    h.run_steps(4);
+    let again = Asked::Choose {
+        proposal: 1,
+        place: 2,
+        detail: "Bouton plus grand".into(),
+    };
+    assert_eq!(click(&mut h, "Choisir cette maquette"), Some(again));
+    let after = Draft::after(None);
+    assert!(after.top && after.detail.is_empty() && after.place.is_none());
+}
+
+#[test]
 fn the_keyboard_compares_the_options_in_full_screen() {
     let mut h = drawn(page(&[3]), false, 1300.0);
     click(&mut h, "Voir en plein écran");

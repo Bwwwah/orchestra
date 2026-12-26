@@ -92,6 +92,24 @@ struct Draft {
     /// « Continuer sans maquette » was clicked once.
     sure: bool,
     full: bool,
+    /// Something was just decided: the screen goes back to its top, where it is said.
+    top: bool,
+}
+
+impl Draft {
+    /// After a decision; `undone`: the choice taken back, to change it rather than redo it.
+    fn after(undone: Option<Picked>) -> Draft {
+        let draft = Draft { top: true, ..Default::default() };
+        match undone {
+            Some(p) => Draft {
+                proposal: Some(p.proposal),
+                place: Some(p.place),
+                detail: p.detail,
+                ..draft
+            },
+            None => draft,
+        }
+    }
 }
 
 /// The step the screen shows: its project's page, its id.
@@ -482,12 +500,15 @@ fn full_screen(ctx: &egui::Context, k: &Kept, at: usize, d: &mut Draft) {
 fn option_card(ui: &mut egui::Ui, m: &Mockup, shot: &Shot, on: bool) -> bool {
     let line = if on { palette::ACCENT } else { palette::BORDER };
     let frame = egui::Frame::new()
-        .fill(palette::CARD)
+        .fill(if on { palette::AI_CARD } else { palette::CARD })
         .stroke(egui::Stroke::new(if on { 2.0 } else { 1.0 }, line))
         .corner_radius(12.0)
         .inner_margin(egui::Margin::same(12));
-    let shown = frame.show(ui, |ui| {
+    // Its words choose it too, not only its picture.
+    let whole = egui::UiBuilder::new().sense(egui::Sense::click());
+    let shown = ui.scope_builder(whole, |ui| frame.show(ui, |ui| {
         ui.vertical(|ui| {
+            ui.style_mut().interaction.selectable_labels = false;
             ui.set_width(OPTION_W - 24.0);
             ui.spacing_mut().item_spacing.y = 6.0;
             let r = picture(ui, shot, egui::vec2(OPTION_W - 24.0, OPTION_H), &m.name);
@@ -496,8 +517,9 @@ fn option_card(ui: &mut egui::Ui, m: &Mockup, shot: &Shot, on: bool) -> bool {
             r.clicked()
         })
         .inner
-    });
-    shown.inner
+    }));
+    let card = shown.response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    shown.inner.inner || card.clicked()
 }
 
 /// The whole screen.
@@ -755,9 +777,13 @@ impl NotesApp {
         let page = self.mockups_page(ui.ctx(), &project, &step);
         let mut draft = std::mem::take(&mut self.mockups.draft);
         let pad = if full.width() < 560.0 { 16 } else { 32 };
-        let asked = egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .id_salt("mockups")
+            .id_salt("mockups");
+        if std::mem::take(&mut draft.top) {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        let asked = area
             .show(ui, |ui| {
                 let frame = egui::Frame::new().inner_margin(egui::Margin::same(pad));
                 let show = |ui: &mut egui::Ui| {
@@ -802,6 +828,10 @@ impl NotesApp {
         // Read from the disk now: the proposal shown may have been replaced since.
         let kept = mockups::kept(&mockups::dir(project, step));
         let (me, name) = (members_ui::my_id(ctx), self.my_name());
+        let undone = (asked == Asked::Undo).then(|| {
+            let pr = self.ws.page(project)?.project.as_ref()?;
+            pr.steps.iter().find(|s| s.id == step)?.picked().cloned()
+        });
         match settle(&mut self.ws, &self.inbox_removed, (project, step), &me, &asked, &kept, &name) {
             Ok(said) => {
                 self.dirty_since.get_or_insert_with(Instant::now);
@@ -809,7 +839,7 @@ impl NotesApp {
             }
             Err(why) => return self.fail(why),
         }
-        self.mockups.draft = Draft::default();
+        self.mockups.draft = Draft::after(undone.flatten());
         if !matches!(asked, Asked::Others(_)) {
             forget(ctx, project, step);
             return;

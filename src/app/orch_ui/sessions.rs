@@ -1650,6 +1650,9 @@ impl NotesApp {
         let on_dev = rec.branch == auto::DEV && resume_at == 0;
         if on_dev || (to_main && (!commits.is_empty() || dirty > 0)) {
             self.orch.to_main.push(id.clone());
+            if commits.is_empty() && dirty == 0 {
+                self.orch.unchanged.insert(id.clone());
+            }
         }
         self.ws
             .notify("fin", &project, &end_title, &text, Some(page));
@@ -1887,8 +1890,10 @@ impl NotesApp {
             }
             match res {
                 Ok(m) => {
+                    let unchanged = self.orch.unchanged.remove(&id);
                     if let Some(x) = self.ws.runs.iter_mut().find(|x| x.id == id) {
                         x.closed = match merge {
+                            2 if unchanged => crate::tr!("aucun fichier changé", "no file changed").into(),
                             2 => crate::tr!("gardé sur dev", "kept on dev").into(),
                             1 => crate::tr!("fusionné", "merged").into(),
                             _ => crate::tr!("abandonné", "discarded").into(),
@@ -1896,7 +1901,9 @@ impl NotesApp {
                     }
                     self.dirty_since.get_or_insert_with(Instant::now);
                     self.detect_changes();
-                    self.info(format!("{title} : {m}"));
+                    if !(merge == 2 && unchanged) {
+                        self.info(format!("{title} : {m}"));
+                    }
                 }
                 // A merge: about its project and its report, so the inbox offers to sort it
                 // out with the AI. Held by its tests: already told above.
