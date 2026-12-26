@@ -115,7 +115,8 @@ pub struct Seen<'a> {
     pub inbox: &'a [InboxMsg],
     /// A session is live on the project, started by the queue or not.
     pub busy: bool,
-    /// The task's session is paused on something it asks in its terminal.
+    /// The task's session is paused on something it asks in its terminal (its questions in
+    /// the inbox are read there).
     pub asks: bool,
     /// The sessions being merged, or about to be (their ids).
     pub merging: &'a [String],
@@ -181,6 +182,18 @@ fn limit_text(until: u64, wall: u64) -> String {
 }
 
 impl Current {
+    /// Its task is finished, and nothing of its session is left to merge.
+    fn integrated(&self, seen: &Seen) -> bool {
+        let Some(Ended { how: How::Finished, work }) = &self.ended else {
+            return false;
+        };
+        let closed = |r: &RunRecord| {
+            !r.closed.is_empty() && !DISCARDED.contains(&r.closed.as_str())
+        };
+        finished(seen.pr, &self.queued.task)
+            && (!work || latest(seen.project, seen.runs, self).is_some_and(closed))
+    }
+
     fn follow(&mut self, seen: &Seen, go: bool) -> Follow {
         let Some(rec) = latest(seen.project, seen.runs, self) else {
             return if go {
@@ -194,11 +207,21 @@ impl Current {
             self.ended = None;
             self.asked_ok |= go;
             let asks = seen.asks
-                || crate::model::question_pending(seen.inbox, seen.project, rec.started);
+                || crate::model::question_for_person(seen.inbox, seen.project, rec.started);
             if asks && !self.asked_ok {
                 return Follow::Stop(asks_text().into());
             }
-            return Follow::Wait(String::new());
+            // Still with the responder, which may answer it without the person.
+            let sorted = crate::model::question_pending(seen.inbox, seen.project, rec.started);
+            let said = if sorted && !asks {
+                crate::tr!(
+                    "Une autre IA cherche la réponse à la question posée.",
+                    "Another AI looks for the answer to the question asked."
+                )
+            } else {
+                ""
+            };
+            return Follow::Wait(said.into());
         }
         if rec.resume_at > 0 {
             return Follow::Wait(limit_text(rec.resume_at, seen.wall));
@@ -251,8 +274,9 @@ impl Current {
     }
 }
 
+/// Still true once the question is answered: only « Reprendre » sends the line on.
 fn asks_text() -> &'static str {
-    crate::tr!("sa session te pose une question", "its session asks you a question")
+    crate::tr!("l'IA t'a posé une question", "the AI asked you a question")
 }
 
 impl Line {
@@ -297,6 +321,12 @@ impl Line {
     pub fn advance(&mut self, seen: &Seen) -> Option<Next> {
         self.tasks.retain(|q| !finished(seen.pr, &q.task));
         if self.hold.is_some() {
+            // Nothing starts, but what is done and integrated leaves the line, with what
+            // stopped it.
+            if self.current.as_ref().is_some_and(|c| c.integrated(seen)) {
+                self.current = None;
+                self.hold = Some(Hold::Paused);
+            }
             return None;
         }
         self.now.clear();

@@ -157,7 +157,10 @@ fn waiting<'a>(ws: &'a Workspace, me: &str, now: &Now) -> Vec<Waiting<'a>> {
     let mut out = vec![];
     for m in ws.inbox.iter().rev().filter(|m| m.waits_for_person()) {
         if let Some(project) = name(&m.project) {
-            let title = crate::richtext::one_line(&m.title, 200);
+            // The question itself: its title only names the project, already under it.
+            let asked = crate::richtext::one_line(crate::model::split_analysis(&m.text).0, 200);
+            let title = Some(asked).filter(|t| !t.trim().is_empty());
+            let title = title.unwrap_or_else(|| crate::richtext::one_line(&m.title, 200));
             out.push(Waiting { todo: Todo::Answer(m.id.clone()), title, project, team: None, why: String::new() });
         }
     }
@@ -277,7 +280,10 @@ fn running(ws: &Workspace, now: &Now) -> Vec<Running> {
         title: title(&r.project, &r.step),
         project: name(&r.project),
         ai: r.tool.clone(),
-        state: crate::tr!("attend la fin d'une limite", "waits for a limit to end").into(),
+        state: {
+            let left = crate::usage::left_text(r.resume_at.saturating_sub(now.at));
+            crate::trf!("limite, reprend dans {left}", "limit, goes on in {left}")
+        },
     }));
     for page in ws.projects() {
         let (Some(line), Some(pr)) = (now.queue.line(&page.id), page.project.as_ref()) else {

@@ -522,7 +522,8 @@ fn running_card(ui: &mut egui::Ui, list: &[Running]) -> Option<Asked> {
                         true => (palette::BLOCKED, crate::tr!("en attente", "waiting")),
                         false => (palette::DONE, crate::tr!("en session", "in a session")),
                     };
-                    let facts = [ai, state, project].map(|t| (t.as_str(), palette::TEXT_SECOND));
+                    // The project first: the end is what a narrow card cuts.
+                    let facts = [project, ai, state].map(|t| (t.as_str(), palette::TEXT_SECOND));
                     words(ui, title, |ui| {
                         kit::status_dot(ui, ink, says);
                         captions(ui, &facts, true);

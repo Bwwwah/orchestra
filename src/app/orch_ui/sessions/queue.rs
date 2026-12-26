@@ -291,7 +291,8 @@ impl NotesApp {
             };
             let live = self.orch.runs.iter().filter(|r| r.project == id);
             let asks = live.clone().any(|r| {
-                r.asks().is_some() && line.on(sent_on(&self.ws.runs, &r.id))
+                let terminal = r.asks().is_some_and(|w| w != Wait::Question);
+                terminal && line.on(sent_on(&self.ws.runs, &r.id))
             });
             let next = line.advance(&Seen {
                 project: &id,

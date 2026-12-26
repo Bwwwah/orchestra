@@ -789,15 +789,7 @@ impl NotesApp {
                 self.ws.data_format = disk.data_format;
                 self.warn_newer_data();
             }
-            for m in &disk.inbox {
-                match self.ws.inbox.iter_mut().find(|x| x.id == m.id) {
-                    // An AI received the answer (written on disk by the MCP server).
-                    Some(x) => x.seen_at = x.seen_at.max(m.seen_at),
-                    None if !self.inbox_removed.contains(&m.id) => self.ws.inbox.push(m.clone()),
-                    None => {}
-                }
-            }
-            self.ws.inbox.sort_by_key(|m| m.at);
+            self.ws.merge_inbox(&disk.inbox, &self.inbox_removed);
             self.take_snapshot();
         }
         // The teams changed here go into their document before it is written (teams.rs).

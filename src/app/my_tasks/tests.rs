@@ -302,6 +302,29 @@ fn what_is_under_way_is_the_sessions_then_the_queue() {
 }
 
 #[test]
+fn a_session_at_a_limit_says_when_it_goes_on() {
+    let mut w = World::new();
+    let site = w.project("Site", &["Suspendue"]);
+    let step = step_id(&w.ws, &site, "Suspendue");
+    let resume_at = w.now().at + 125 * 60_000 + 30_000;
+    w.ws.runs.push(RunRecord { project: site, step, resume_at, ..Default::default() });
+    match &running(&w.ws, &w.now())[..] {
+        [Running::Session { state, .. }] => assert_eq!(state, "limite, reprend dans 2 h 05"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// « Question sur Site » says nothing that the project, under it, doesn't.
+#[test]
+fn a_question_is_shown_by_its_own_words() {
+    let mut w = World::new();
+    let site = w.project("Site", &[]);
+    w.question("q", &site);
+    w.ws.inbox[0].text = format!("Quel transporteur ?\n\n{}\nLa Poste.", crate::model::ANALYSIS_MARK);
+    assert_eq!(w.waiting(), [(Todo::Answer("q".into()), "Quel transporteur ?".into())]);
+}
+
+#[test]
 fn the_queue_waiting_for_a_merge_waits_for_the_person() {
     let mut w = World::new();
     let site = w.project("Site", &["Menu", "Pied"]);

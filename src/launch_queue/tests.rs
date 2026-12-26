@@ -220,6 +220,50 @@ fn a_question_stops_the_line_but_not_its_session() {
     w.stopped();
 }
 
+/// The session went on once the question was answered.
+#[test]
+fn a_task_done_and_merged_leaves_a_stopped_line() {
+    let mut w = World::new(&["A", "B"]);
+    w.starts(0);
+    w.asks = true;
+    w.stopped();
+    w.ends(How::Finished, true);
+    assert_eq!(w.advance(), None);
+    assert!(w.line().current.is_some(), "still to merge");
+    w.runs[0].closed = "fusionné".into();
+    assert_eq!(w.advance(), None);
+    assert!(w.line().current.is_none());
+    assert_eq!(w.line().hold, Some(Hold::Paused));
+    assert_eq!(w.line().tasks.len(), 1);
+    w.asks = false;
+    w.line().act(&Act::Resume);
+    w.starts(1);
+}
+
+/// It reaches the person only if the responder can't answer it.
+#[test]
+fn a_question_with_the_responder_stops_nothing() {
+    let mut w = World::new(&["A", "B"]);
+    w.starts(0);
+    w.inbox.push(InboxMsg {
+        kind: "question".into(),
+        project: "p".into(),
+        at: crate::model::now_ms(),
+        triage: crate::model::TRIAGE_RUNNING.into(),
+        ..Default::default()
+    });
+    assert_eq!(w.advance(), None);
+    assert_eq!(w.line().hold, None);
+    assert!(w.line().now.contains("Une autre IA"));
+    w.inbox[0].triage = crate::model::TRIAGE_ANSWERED.into();
+    w.inbox[0].answer = "B".into();
+    assert_eq!(w.advance(), None);
+    assert_eq!((w.line().hold.clone(), w.line().now.as_str()), (None, ""));
+    w.inbox[0].triage = crate::model::TRIAGE_CHOICE.into();
+    w.inbox[0].answer.clear();
+    assert!(w.stopped().contains("question"));
+}
+
 #[test]
 fn a_question_in_the_terminal_stops_the_line_too() {
     let mut w = World::new(&["A"]);

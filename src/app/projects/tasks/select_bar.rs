@@ -418,7 +418,14 @@ fn bar_buttons(
     }
 
     if let Some(ready) = ready {
-        let label = launch_label(n);
+        // Those that can't start stay chosen, and the button says it.
+        let label = match ready {
+            Ok(go) if go.len() < n => {
+                let go = go.len();
+                crate::trf!("Lancer {go} sur {n}", "Start {go} of {n}")
+            }
+            _ => launch_label(n),
+        };
         let r = ui.add_enabled_ui(ready.is_ok(), |ui| kit::button(ui, &label, true)).inner;
         let r = match ready {
             Err(why) => r.on_disabled_hover_text(why),
@@ -489,6 +496,27 @@ mod tests {
         assert_eq!(titles(&pr, |s| s.agent == Some(Agent::Codex)), "a");
         assert!(said.starts_with("1 tâche est confiée à Codex."), "{said}");
         assert!(said.ends_with("1 confiée à un autre membre."), "{said}");
+    }
+
+    /// Another member's task, or one an AI has, stays behind.
+    #[test]
+    fn the_button_says_how_many_really_start() {
+        use egui_kittest::kittest::Queryable;
+        let all = vec!["a", "b", "c"];
+        for (goes, label) in [
+            (all.clone(), "Lancer les 3"),
+            (all[..2].to_vec(), "Lancer 2 sur 3"),
+            (all[..1].to_vec(), "Lancer 1 sur 3"),
+        ] {
+            let ready = Ok(goes.into_iter().map(str::to_string).collect());
+            let mut h = egui_kittest::Harness::new_ui(move |ui| {
+                if crate::app::fonts_ready(ui) {
+                    ui.horizontal(|ui| bar_buttons(ui, &[], &[], &[], 3, Some(&ready)));
+                }
+            });
+            h.run_steps(3);
+            h.get_by_label(label);
+        }
     }
 
     #[test]

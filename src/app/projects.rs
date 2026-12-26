@@ -3570,8 +3570,8 @@ mod new_step_field_tests {
         h.state().actions.iter().filter_map(of).collect()
     }
 
-    /// « Lancer les 10 » sends them all to the queue, in the project's order: one that waits for
-    /// another keeps its turn there, one another member's AI does stays selected.
+    /// « Lancer 9 sur 10 » sends to the queue those that can go, in the project's order: one that
+    /// waits for another keeps its turn there, one another member's AI does stays selected.
     #[test]
     fn the_tasks_selected_join_the_launch_queue() {
         let (mut h, ids) = ten_selected();
@@ -3581,7 +3581,7 @@ mod new_step_field_tests {
         assert!(pr.set_step_group(&ids[0], Some(&g), &ids[1..2]));
         pr.steps[9].assignee = "bob".into();
         h.run_steps(4);
-        click(&mut h, "Lancer les 10");
+        click(&mut h, "Lancer 9 sur 10");
         assert_eq!(sent_to_queue(&h), [(ids[..9].to_vec(), 1)]);
         h.get_by_label("1 tâche choisie");
         // Alone, a task starts at once, as from its menu.

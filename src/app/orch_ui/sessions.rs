@@ -343,6 +343,11 @@ impl NotesApp {
     /// Tell the person, in the inbox, which sessions wait for them.
     fn notify_paused(&mut self, paused: Vec<Paused>) {
         for (project, title, why) in paused {
+            // With the responder: the question comes to the inbox by itself if it can't answer.
+            let asked = |m: &crate::model::InboxMsg| m.project == project && m.waits_for_person();
+            if why == Wait::Question && !self.ws.inbox.iter().any(asked) {
+                continue;
+            }
             let silent = self
                 .orch
                 .runs
