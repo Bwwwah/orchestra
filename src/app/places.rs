@@ -77,6 +77,7 @@ fn key(v: View) -> &'static str {
         View::Debates => "debates",
         View::Skills => "skills",
         View::Browser => "browser",
+        View::DesignTeam => "design-team",
     }
 }
 
@@ -107,6 +108,7 @@ pub(super) fn at_start(ws: &Workspace) -> Option<Place> {
         "inbox" => View::Inbox,
         "debates" => View::Debates,
         "skills" => View::Skills,
+        "design-team" => View::DesignTeam,
         // « Aperçu » needs its project's server, stopped since: its project's page. So does a
         // name written by a later version.
         _ => return page(Some(&s.last_page)),
@@ -274,6 +276,7 @@ mod tests {
             View::Inbox,
             View::Debates,
             View::Skills,
+            View::DesignTeam,
         ] {
             ws.settings.last_screen = key(v).into();
             assert_eq!(at_start(&ws), Some(on(v)));

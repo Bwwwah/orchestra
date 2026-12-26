@@ -132,6 +132,13 @@ pub(super) struct NavTeam {
     pub color: Color32,
     /// Who works in it, humans and AIs, the first one first.
     pub who: Vec<String>,
+    /// A click prepares it (`to_prepare`) instead of showing its dashboard.
+    pub prepare: bool,
+}
+
+/// Whether the team `id` of `teams` is still to prepare: the Design team without an AI.
+fn to_prepare(teams: &[crate::model::Team], id: &str) -> bool {
+    id == crate::teams::DESIGN && teams.iter().any(|t| t.id == id && !t.any_ai())
 }
 
 impl NavTeam {
@@ -143,6 +150,7 @@ impl NavTeam {
             color: crate::teams::rgb(&t.color)
                 .map_or(palette::TEXT_FAINT, |[r, g, b]| Color32::from_rgb(r, g, b)),
             who: Vec::new(),
+            prepare: false,
         }
     }
 }
@@ -174,6 +182,7 @@ pub(super) fn default_teams() -> Vec<NavTeam> {
         name: name.into(),
         color,
         who: Vec::new(),
+        prepare: false,
     })
     .collect()
 }
@@ -402,11 +411,15 @@ fn team_row(ui: &mut egui::Ui, t: &NavTeam, selected: bool) -> egui::Response {
         format!("{}, {who}", t.name)
     };
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
-    let hover = crate::trf!(
-        "Tableau de bord de l'équipe {}",
-        "The {} team's dashboard",
-        t.name
-    );
+    let hover = if t.prepare {
+        crate::trf!("Préparer l'équipe {}", "Prepare the {} team", t.name)
+    } else {
+        crate::trf!(
+            "Tableau de bord de l'équipe {}",
+            "The {} team's dashboard",
+            t.name
+        )
+    };
     resp.on_hover_text(hover)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -792,7 +805,7 @@ impl NotesApp {
             View::Skills => Some(Entry::Skills),
             View::Browser if self.browser_from_session() => Some(Entry::Sessions),
             View::Browser => Some(Entry::Projects),
-            View::Trash => None,
+            View::Trash | View::DesignTeam => None,
             View::Page => self.current.as_deref().map(|id| {
                 if super::wiki::in_wiki(&self.ws, id) {
                     Entry::Wiki
@@ -822,7 +835,10 @@ impl NotesApp {
     /// to (« Repli automatique ») or when the window is narrow.
     fn nav_second_level(&self) -> bool {
         self.settings_tab.is_some()
-            || matches!(self.view, View::Page | View::Trash | View::Browser)
+            || matches!(
+                self.view,
+                View::Page | View::Trash | View::Browser | View::DesignTeam
+            )
             || self.follows_session()
             || self.debate_shown().is_some()
     }
@@ -891,12 +907,21 @@ impl NotesApp {
             .dashboard_team
             .clone()
             .filter(|_| current == Some(Entry::Dashboard));
+        let team_on = if self.view == View::DesignTeam && !self.settings_shown() {
+            Some(crate::teams::DESIGN.to_string())
+        } else {
+            team_on
+        };
+        let mut teams = default_teams();
+        for t in &mut teams {
+            t.prepare = to_prepare(&self.ws.teams, &t.id);
+        }
         NavState {
             space: self.listed_name(&space),
             shared,
             members: people.len().max(1),
             current: if team_on.is_some() { None } else { current },
-            teams: default_teams(),
+            teams,
             team_on,
             folded: self.nav_folded(ctx),
             rows,
@@ -933,6 +958,13 @@ impl NotesApp {
             }),
             Entry::Skills => self.view = View::Skills,
         }
+    }
+
+    /// The dashboard filtered on the team `id`.
+    pub(super) fn show_team_dashboard(&mut self, id: String) {
+        self.leave_settings();
+        self.view = View::Home;
+        self.dashboard_team = Some(id);
     }
 
     /// The navigation column, beside the bar of spaces.
@@ -984,9 +1016,11 @@ impl NotesApp {
             }
             Some(NavPick::Team(i)) => {
                 if let Some(t) = state.teams.get(i) {
-                    self.leave_settings();
-                    self.view = View::Home;
-                    self.dashboard_team = Some(t.id.clone());
+                    if t.prepare {
+                        self.show_design_team();
+                    } else {
+                        self.show_team_dashboard(t.id.clone());
+                    }
                 }
             }
             None => {}
@@ -1048,6 +1082,18 @@ mod tests {
         );
         harness.run();
         harness
+    }
+
+    #[test]
+    fn only_a_design_team_without_an_ai_is_to_prepare() {
+        let mut teams = crate::teams::defaults();
+        assert!(to_prepare(&teams, "design"));
+        assert!(!to_prepare(&teams, "dev") && !to_prepare(&[], "design"));
+        // A person alone doesn't draw by themselves in a session.
+        teams[0].add_person("cle-a");
+        assert!(to_prepare(&teams, "design"));
+        teams[0].add_ai("claude-code");
+        assert!(!to_prepare(&teams, "design"));
     }
 
     #[test]

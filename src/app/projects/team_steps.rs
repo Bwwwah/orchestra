@@ -511,6 +511,7 @@ pub(super) fn cards(teams: &[crate::model::Team]) -> Vec<NavTeam> {
         name: crate::tr!("Fusion", "Merge").into(),
         color: palette::ACCENT,
         who: Vec::new(),
+        prepare: false,
     });
     out
 }

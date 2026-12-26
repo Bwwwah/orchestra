@@ -103,6 +103,15 @@ impl NotesApp {
         }
     }
 
+    /// What is on this computer, looked for the first time it is asked; None: not known yet.
+    pub(super) fn craft_seen(&mut self, ctx: &egui::Context) -> Option<&[Found]> {
+        self.craft_collect(ctx);
+        if self.craft.found.is_none() {
+            self.craft_detect(ctx);
+        }
+        self.craft.found.as_deref()
+    }
+
     /// Settings › IA › Apps Craft: a grid of cards, each with the app's name, what it is for,
     /// where it stands (« Installé · actif » or « coupé »), its switch, or « Installer » for a
     /// missing tool.
