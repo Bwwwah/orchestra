@@ -725,7 +725,7 @@ impl NotesApp {
         let mut rec = start.record(&id, kept);
         // Antigravity reads no skill of Orchestra, validated or not.
         if agent != Agent::Antigravity {
-            rec.skills_unread = crate::app::skills_ui::unread_in(Path::new(&folder));
+            rec.skills_unread = crate::app::skills_ui::unread_in(&crate::data_folder::expand(&folder));
         }
         let live = start.live(id, term, first_prompt, &self.ws.settings);
         // A new session replaces any planned restart of this project.
