@@ -4,7 +4,8 @@
 //! `file:` or custom-scheme link, so only https pages and existing folders or files named
 //! in full go through.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn opener() -> &'static str {
@@ -79,11 +80,75 @@ const EDITORS: [&str; 4] = ["Cursor", "Visual Studio Code", "Zed", "Windsurf"];
 /// The first editor of `EDITORS` installed in `/Applications` or `~/Applications`, as
 /// `installed` says of an application's bundle.
 fn pick_editor(home: &Path, installed: impl Fn(&Path) -> bool) -> Option<&'static str> {
-    EDITORS.into_iter().find(|name| {
+    pick_editor_app(home, installed).map(|(name, _)| name)
+}
+
+/// `pick_editor`, with where its bundle is.
+fn pick_editor_app(
+    home: &Path,
+    installed: impl Fn(&Path) -> bool,
+) -> Option<(&'static str, PathBuf)> {
+    EDITORS.into_iter().find_map(|name| {
         let app = format!("{name}.app");
-        installed(&Path::new("/Applications").join(&app))
-            || installed(&home.join("Applications").join(&app))
+        let places = [Path::new("/Applications").join(&app), home.join("Applications").join(&app)];
+        Some((name, places.into_iter().find(|p| installed(p))?))
     })
+}
+
+/// The command that opens `file` at `line` in the editor `name`, whose bundle is `app`, in
+/// the window of `folder`: its own command-line tool, inside the bundle, and its arguments.
+fn at_line(name: &str, app: &Path, folder: &Path, file: &Path, line: usize) -> (PathBuf, Vec<OsString>) {
+    let mut place = file.as_os_str().to_owned();
+    place.push(format!(":{line}"));
+    let folder = folder.as_os_str().to_owned();
+    if name == "Zed" {
+        return (app.join("Contents/MacOS/cli"), vec![folder, place]);
+    }
+    let tool = match name {
+        "Cursor" => "cursor",
+        "Windsurf" => "windsurf",
+        _ => "code",
+    };
+    let tool = app.join("Contents/Resources/app/bin").join(tool);
+    (tool, vec![folder, "--goto".into(), place])
+}
+
+/// A file of the project in `folder` in the code editor, at `line` when it can go there, else
+/// as text. True: it opened at the line. The file may come from anyone: it is never handed to
+/// the system as is, which would run a script or start an application.
+pub fn open_at_line(folder: &Path, file: &Path, line: Option<usize>) -> Result<bool, String> {
+    if !file.is_absolute() || !file.is_file() {
+        return Err(crate::trf!("introuvable : {}", "not found: {}", file.display()));
+    }
+    let editor = dirs::home_dir()
+        .filter(|_| cfg!(target_os = "macos"))
+        .and_then(|home| pick_editor_app(&home, |p| p.is_dir()));
+    if let (Some((name, app)), Some(line)) = (&editor, line) {
+        let (tool, args) = at_line(name, app, folder, file, line);
+        if tool.is_file() && crate::proc::command(tool).args(args).spawn().is_ok() {
+            return Ok(true);
+        }
+    }
+    let mut c = if cfg!(target_os = "macos") {
+        let mut c = crate::proc::command("open");
+        match editor {
+            Some((name, _)) => c.args(["-a", name]),
+            // The person's text editor, whatever the file.
+            None => c.arg("-t"),
+        };
+        c.arg(file);
+        c
+    } else if cfg!(windows) {
+        let mut c = crate::proc::command("notepad");
+        c.arg(file);
+        c
+    } else {
+        // No text editor known for sure: its folder.
+        let mut c = crate::proc::command(opener());
+        c.arg(file.parent().unwrap_or(folder));
+        c
+    };
+    c.spawn().map(|_| false).map_err(|e| e.to_string())
 }
 
 /// The code editor « Ouvrir dans l'éditeur » opens a folder with: on macOS the first of
@@ -326,7 +391,28 @@ mod tests {
     }
 
     #[test]
+    fn an_editor_goes_to_the_line_in_the_projects_window() {
+        use std::path::{Path, PathBuf};
+        let (folder, file) = (Path::new("/code/mon site"), Path::new("/code/mon site/src/a b.rs"));
+        let args = |name: &str| {
+            let app = PathBuf::from(format!("/Applications/{name}.app"));
+            let (tool, args) = super::at_line(name, &app, folder, file, 12);
+            let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            (tool.display().to_string(), args.join("|"))
+        };
+        let goto = "/code/mon site|--goto|/code/mon site/src/a b.rs:12".to_string();
+        for (name, tool) in [("Cursor", "cursor"), ("Visual Studio Code", "code"), ("Windsurf", "windsurf")] {
+            let tool = format!("/Applications/{name}.app/Contents/Resources/app/bin/{tool}");
+            assert_eq!(args(name), (tool, goto.clone()));
+        }
+        let zed = args("Zed");
+        assert_eq!(zed.0, "/Applications/Zed.app/Contents/MacOS/cli");
+        assert_eq!(zed.1, "/code/mon site|/code/mon site/src/a b.rs:12");
+    }
+
+    #[test]
     fn only_existing_full_paths() {
+        assert!(super::open_at_line(std::path::Path::new("/"), std::path::Path::new("/nulle/part/ici-42"), Some(1)).is_err());
         assert!(super::open_path(std::path::Path::new("relatif/dossier")).is_err());
         assert!(super::open_path(std::path::Path::new("/nulle/part/ici-42")).is_err());
     }

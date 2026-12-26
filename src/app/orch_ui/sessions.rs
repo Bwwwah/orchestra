@@ -1880,28 +1880,38 @@ impl NotesApp {
         let Some(rec) = self.ws.runs.iter().find(|r| r.id == id).cloned() else {
             return;
         };
+        let prompt = super::inbox::merge_fix_prompt(&rec, error);
+        let title = crate::trf!("Fusion · {}", "Merge · {}", rec.title);
+        self.open_project_ai(ctx, &rec.project, &title, &rec.root, prompt);
+    }
+
+    /// Open the AI of `project` (the one its sessions start with) in the built-in terminal, in
+    /// `folder`, with `prompt` as its first message: the person sees it work and answers it.
+    /// `title`: the terminal's, before the AI's name.
+    pub(super) fn open_project_ai(
+        &self,
+        ctx: &egui::Context,
+        project: &str,
+        title: &str,
+        folder: &str,
+        prompt: String,
+    ) {
         let agent = self
             .ws
-            .page(&rec.project)
+            .page(project)
             .and_then(|p| p.project.as_ref())
             .and_then(|pr| pr.launch.as_ref())
             .and_then(|l| l.agent)
             .unwrap_or(crate::auto::Agent::ClaudeCode);
-        let prompt = super::inbox::merge_fix_prompt(&rec, error);
-        let title = crate::trf!(
-            "Fusion · {} · {}",
-            "Merge · {} · {}",
-            rec.title,
-            agent.label()
-        );
+        let title = format!("{title} · {}", agent.label());
         // Given as its first message rather than typed in: a question it asks first (is the
         // folder trusted?) would take the keys.
         match agent.with_first_prompt(&prompt) {
-            Some(cmd) => super::super::term_ui::request(ctx, &title, &rec.root, Some(cmd)),
+            Some(cmd) => super::super::term_ui::request(ctx, &title, folder, Some(cmd)),
             None => super::super::term_ui::request_with_input(
                 ctx,
                 &title,
-                &rec.root,
+                folder,
                 agent.ai().launch().map(str::to_string),
                 Some(prompt),
             ),

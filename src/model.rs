@@ -1341,6 +1341,14 @@ pub struct InboxMsg {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub skills: Option<crate::skills::auto::News>,
+    /// With the kind "securite": its points (preflight/points.rs). None: a message in words
+    /// only, written before they were kept.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub security: Option<crate::preflight::points::Points>,
 }
 
 pub const TRIAGE_RUNNING: &str = "en_cours";

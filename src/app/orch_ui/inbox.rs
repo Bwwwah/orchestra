@@ -4,7 +4,9 @@
 use super::*;
 
 mod screen;
+mod security;
 pub(in crate::app) use screen::show_message;
+pub(in crate::app) use security::SecurityLook;
 
 impl NotesApp {
     /// `save_answer` for the inbox message `id` (nothing if it is gone meanwhile).

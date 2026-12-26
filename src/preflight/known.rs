@@ -6,6 +6,7 @@
 //! projects are shared. A point is known by its file, its problem and the SHA-256 of what is
 //! at fault (`Issue::print`), never by the line itself.
 
+use super::points::Points;
 use super::{Issue, Problem, shown};
 use crate::model::{InboxMsg, Workspace, new_id, now_ms};
 use serde::{Deserialize, Serialize};
@@ -33,7 +34,7 @@ pub struct Known {
 }
 
 impl Known {
-    fn of(i: &Issue) -> Self {
+    pub(super) fn of(i: &Issue) -> Self {
         Known {
             problem: i.problem,
             file: shown(&i.file),
@@ -43,13 +44,13 @@ impl Known {
     }
 
     /// The same point, even if other lines moved it.
-    fn is(&self, other: &Known) -> bool {
+    pub(super) fn is(&self, other: &Known) -> bool {
         self.problem == other.problem && self.file == other.file && self.print == other.print
     }
 }
 
 /// Takes `k` out of `list`, once: the same line written twice in a file is two points.
-fn take(list: &mut Vec<Known>, k: &Known) -> bool {
+pub(super) fn take(list: &mut Vec<Known>, k: &Known) -> bool {
     let at = list.iter().position(|x| x.is(k));
     at.map(|i| list.remove(i)).is_some()
 }
@@ -158,8 +159,20 @@ pub fn accept(id: &str, k: &Known) -> Result<(), String> {
 }
 
 fn accept_in(p: &mut Project, k: &Known) {
-    if take(&mut p.told, k) {
-        p.accepted.push(k.clone());
+    // Not told any more when a session went by on a branch without it: a message still
+    // shows it.
+    take(&mut p.told, k);
+    p.accepted.push(k.clone());
+}
+
+/// « Annuler » after « C'est normal »: the point waits again, as if it had not been accepted.
+pub fn undo_accept(id: &str, k: &Known) -> Result<(), String> {
+    change(&file(), id, |p| undo_in(p, k)).1
+}
+
+fn undo_in(p: &mut Project, k: &Known) {
+    if take(&mut p.accepted, k) {
+        p.told.push(k.clone());
     }
 }
 
@@ -169,8 +182,9 @@ pub fn take_back(id: &str, k: &Known) -> Result<(), String> {
 }
 
 /// Writes the message of `news` about the project `id`, in the place of the unread ones, whose
-/// points still there are all in it. The ids of the messages removed.
-pub fn send(ws: &mut Workspace, id: &str, news: &News) -> Vec<String> {
+/// points still there are all in it. `root`: where the project's files are
+/// (`points::root_of`). The ids of the messages removed.
+pub fn send(ws: &mut Workspace, id: &str, news: &News, root: Option<&Path>) -> Vec<String> {
     let Some((title, text)) = super::message(&news.new, &news.pending) else {
         return Vec::new();
     };
@@ -185,6 +199,7 @@ pub fn send(ws: &mut Workspace, id: &str, news: &News) -> Vec<String> {
         project: id.into(),
         title,
         text,
+        security: Some(Points::of(news, root)),
         ..Default::default()
     });
     gone
@@ -245,6 +260,11 @@ mod tests {
         accept_in(&mut p, &k);
         assert!(p.told.is_empty());
         assert_eq!(p.look(scan(&text), NOW + 400 * DAY), None);
+        // « Annuler »: it waits as before, without a new message.
+        undo_in(&mut p, &k);
+        assert!(p.accepted.is_empty() && p.told == [k.clone()]);
+        assert_eq!(p.look(scan(&text), NOW + DAY), None);
+        accept_in(&mut p, &k);
         // On another branch without it, then back.
         assert_eq!(p.look(vec![], NOW + 401 * DAY), None);
         assert_eq!(p.look(scan(&text), NOW + 402 * DAY), None);
@@ -281,15 +301,17 @@ mod tests {
         ws.inbox[3].read = true;
         let former = ws.inbox[0].id.clone();
         let news = News { new: scan(&key("89")), pending: vec![] };
-        assert_eq!(send(&mut ws, "p", &news), [former]);
+        assert_eq!(send(&mut ws, "p", &news, None), [former]);
         let first = ws.inbox.last().unwrap().id.clone();
         let news = News { new: scan(&key("88")), pending: scan(&key("89")) };
-        assert_eq!(send(&mut ws, "p", &news), [first]);
+        assert_eq!(send(&mut ws, "p", &news, None), [first]);
         let titles: Vec<&str> = ws.inbox.iter().map(|m| m.title.as_str()).collect();
         let last = "Sécurité : 1 nouveau point à vérifier, la session n'est pas bloquée";
         assert_eq!(titles, ["Autre chose", "Autre projet", "Déjà lu", last]);
         assert!(ws.inbox[3].text.contains("Déjà signalé"), "{}", ws.inbox[3].text);
-        assert!(send(&mut ws, "p", &News::default()).is_empty());
+        let points = ws.inbox[3].security.as_ref().unwrap();
+        assert_eq!(points.list.iter().map(|p| p.old).collect::<Vec<_>>(), [false, true]);
+        assert!(send(&mut ws, "p", &News::default(), None).is_empty());
         assert_eq!(ws.inbox.len(), 4);
     }
 

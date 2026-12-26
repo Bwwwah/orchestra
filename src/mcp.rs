@@ -2121,6 +2121,16 @@ mod tests {
         pub(super) static HOLDER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     }
 
+    /// Accepting a point of the scan before a session is the person's click: no tool does it,
+    /// nor changes what they accepted.
+    #[test]
+    fn no_tool_touches_the_security_points() {
+        let code = include_str!("mcp.rs");
+        for name in [concat!("pre", "flight::"), concat!("security", "-known"), concat!(".sec", "urity")] {
+            assert!(!code.contains(name), "{name}");
+        }
+    }
+
     /// call_tool reads and writes the workspace file: every test here runs alone, against a
     /// workspace of its own in a temporary folder (never the real one).
     fn fresh_workspace() -> MutexGuard<'static, ()> {

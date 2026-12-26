@@ -19,6 +19,10 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub mod known;
+pub mod points;
+
+/// The settings files looked at, tracked by Git or not.
+const SETTINGS_FILES: [&str; 3] = [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"];
 
 /// Points listed in a warning (the same one on several lines of a file is one point of the
 /// list); the others are counted.
@@ -373,7 +377,7 @@ const FILE_MAX: u64 = 512 * 1024;
 /// Scan `folder`: the issues found, in a stable order.
 pub fn scan(folder: &Path) -> Vec<Issue> {
     let mut out = Vec::new();
-    for rel in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"] {
+    for rel in SETTINGS_FILES {
         let Ok(text) = std::fs::read_to_string(folder.join(rel)) else { continue };
         check_settings(rel, &text, &mut out);
     }
@@ -756,28 +760,33 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 fn check_secrets(folder: &Path, out: &mut Vec<Issue>) {
     let Ok(listing) = git(folder, &["ls-files", "-z"]) else { return };
     for rel in listing.split('\0').filter(|f| !f.is_empty()) {
-        let path = folder.join(rel);
-        let name = Path::new(rel).file_name().and_then(|f| f.to_str()).unwrap_or(rel);
-        if name == ".env" || (name.starts_with(".env.") && !matches!(name, ".env.example" | ".env.sample" | ".env.template")) {
-            out.push(Issue {
-                problem: Problem::EnvTracked,
-                file: rel.into(),
-                line: None,
-                what: crate::tr!(
-                    "ce fichier d'environnement est suivi par Git",
-                    "this environment file is tracked by Git"
-                )
-                .into(),
-                // That it is tracked is at fault, whatever it holds.
-                print: print(&[rel]),
-            });
-        }
-        if std::fs::metadata(&path).map(|m| m.len() > FILE_MAX).unwrap_or(true) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        check_secrets_in(rel, &text, out);
+        check_tracked(folder, rel, out);
     }
+}
+
+/// The secrets of the file `rel`, which Git tracks.
+fn check_tracked(folder: &Path, rel: &str, out: &mut Vec<Issue>) {
+    let path = folder.join(rel);
+    let name = Path::new(rel).file_name().and_then(|f| f.to_str()).unwrap_or(rel);
+    if name == ".env" || (name.starts_with(".env.") && !matches!(name, ".env.example" | ".env.sample" | ".env.template")) {
+        out.push(Issue {
+            problem: Problem::EnvTracked,
+            file: rel.into(),
+            line: None,
+            what: crate::tr!(
+                "ce fichier d'environnement est suivi par Git",
+                "this environment file is tracked by Git"
+            )
+            .into(),
+            // That it is tracked is at fault, whatever it holds.
+            print: print(&[rel]),
+        });
+    }
+    if std::fs::metadata(&path).map(|m| m.len() > FILE_MAX).unwrap_or(true) {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    check_secrets_in(rel, &text, out);
 }
 
 /// The known forms of key in the `text` of the file `rel`.

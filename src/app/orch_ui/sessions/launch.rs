@@ -767,7 +767,8 @@ impl NotesApp {
         use crate::preflight::known;
         let (news, saved) = known::look(project, issues);
         if let Some(news) = news {
-            let gone = known::send(&mut self.ws, project, &news);
+            let root = self.security_root(project);
+            let gone = known::send(&mut self.ws, project, &news, root.as_deref());
             self.inbox_removed.extend(gone);
         }
         if let Err(e) = saved {

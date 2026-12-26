@@ -399,11 +399,13 @@ impl NotesApp {
         self.project_settings.open = Some(id);
     }
 
-    /// The security points of the project `id` changed: read again if the panel shows them.
+    /// The security points of the project `id` changed: read again if the panel shows them, and
+    /// its messages in the inbox.
     pub(in crate::app) fn security_changed(&mut self, id: &str) {
         if self.project_settings.open.as_deref() == Some(id) {
             self.project_settings.security = known::of(id);
         }
+        self.security_messages_changed(id);
     }
 
     fn security_asked(&mut self, id: &str, asked: SecurityAsk) {
