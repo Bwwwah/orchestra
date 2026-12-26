@@ -379,6 +379,7 @@ fn inbox_kind(kind: &str) -> &'static str {
         crate::mentions::KIND => "Mention",
         crate::assignments::KIND => crate::tr!("Tâche", "Task"),
         crate::debate::TASK_KIND => crate::tr!("Débat", "Debate"),
+        crate::preflight::known::KIND => crate::tr!("Sécurité", "Security"),
         _ => crate::tr!("Info", "Info"),
     }
 }

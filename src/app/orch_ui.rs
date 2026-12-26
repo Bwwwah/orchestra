@@ -28,7 +28,7 @@ use overview::*;
 use sessions::*;
 pub(super) use board::Writable;
 pub(super) use launch_section::{AccountPick, forget_auto_warning};
-pub(super) use inbox::{answer_draft, orch_questions, show_message};
+pub(super) use inbox::{AsksLook, SecurityLook, answer_draft, orch_questions, show_message};
 
 enum Phase {
     /// Claude Code is starting.
@@ -396,6 +396,8 @@ pub struct Orch {
     screen: Option<(bool, Instant)>,
     /// The person put the permission card away for this launch.
     screen_dismissed: bool,
+    /// The tasks to run one after the other.
+    queue: crate::launch_queue::Queue,
     /// « Calibrer mes IA » (calibrate.rs).
     calib: calibrate::Calibration,
 }

@@ -6,6 +6,7 @@
 use super::settings::{Look, button, cancel_button};
 use super::*;
 
+mod alone;
 mod auto;
 mod clean;
 mod delete;
@@ -15,8 +16,10 @@ mod monthly;
 mod screen;
 mod search;
 mod suggestions;
+mod unread;
 
 pub(super) use auto::{NewsAsked, news};
+pub(super) use unread::{unread_in, unread_line};
 
 /// The screen Skills: how often the skill folders are read again while shown.
 const SKILLS_REFRESH_SECS: u64 = 10;
@@ -2752,11 +2755,12 @@ impl NotesApp {
                     // Its top at the top: its buttons, at its bottom, show too.
                     ui.scroll_to_cursor(Some(egui::Align::TOP));
                 }
-                match explain::panel(ui, &a.fetched.name, asking, t) {
+                match explain::panel(ui, &a.fetched.name, asking, None, t) {
                     Some(explain::Answer::Files) => see_files = Some(a.dir.clone()),
                     Some(explain::Answer::Yes) => confirmed = true,
                     Some(explain::Answer::No) => cancel = true,
-                    None => {}
+                    // Its box is among the details above, with its own confirmation.
+                    Some(explain::Answer::Alone(_)) | None => {}
                 }
             }
             if let Some((dir, ok, note)) = &self.skill_add.switch_note

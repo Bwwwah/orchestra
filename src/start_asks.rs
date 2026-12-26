@@ -1,0 +1,531 @@
+//! What the start of an autonomous session asks the person, in the inbox: to switch the module
+//! « Apps Craft » on for a project whose tasks need it, and to allow the skills of a team that
+//! its sessions work without. One message as long as nothing changed: a session's start only
+//! writes another for a new task or a new skill, in the place of the unread one.
+//!
+//! What was told and what the person refused is kept in `<data>/start-asks.json`, on this
+//! computer only: skills are allowed by computer, and the workspace's projects are shared.
+//! Only the person's clicks change it (`app/orch_ui/inbox/asks.rs`), never a tool of the MCP
+//! server.
+
+use crate::model::{InboxMsg, Team, Workspace, new_id, now_ms};
+use crate::project::Project;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The titles of these messages, in both languages: those written before they had buttons are
+/// known by them.
+const CRAFT_TITLES: [&str; 2] = [
+    "Apps Craft : activer le module ?",
+    "Crafting Apps: switch the module on?",
+];
+const SKILLS_TITLES: [&str; 2] = ["Skills de l'équipe non utilisés", "Team skills not used"];
+
+/// What a message asks, kept with it for its buttons.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ask {
+    Craft(Craft),
+    Skills(Skills),
+}
+
+/// « Apps Craft : activer le module ? », for the message's project.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Craft {
+    /// The tasks that ask for a file these apps make.
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
+    pub tasks: Vec<Task>,
+    /// « Non merci ».
+    #[serde(default, deserialize_with = "crate::lenient::or_default")]
+    pub declined: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+/// « Skills de l'équipe non utilisés ».
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Skills {
+    /// The team's id, and its name at the time.
+    #[serde(default)]
+    pub team: String,
+    #[serde(default)]
+    pub name: String,
+    /// The names of the skills its sessions work without.
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
+    pub skills: Vec<String>,
+}
+
+/// What is known of the proposal of « Apps Craft » in a project: ids of its tasks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct KnownCraft {
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
+    told: Vec<String>,
+    /// Those of the messages answered « Non merci ».
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
+    declined: Vec<String>,
+}
+
+impl KnownCraft {
+    /// The tasks to tell, none when the last message said it all. `asking`: those that ask for
+    /// a file now; `there`: whether the project still has a task.
+    fn look(&mut self, asking: Vec<Task>, there: impl Fn(&str) -> bool) -> Vec<Task> {
+        self.told.retain(|id| there(id));
+        self.declined.retain(|id| there(id));
+        let mut left = asking;
+        left.retain(|t| !self.declined.contains(&t.id));
+        if left.iter().all(|t| self.told.contains(&t.id)) {
+            return Vec::new();
+        }
+        for t in &left {
+            if !self.told.contains(&t.id) {
+                self.told.push(t.id.clone());
+            }
+        }
+        left
+    }
+
+    fn decline(&mut self, tasks: &[Task], no: bool) {
+        self.declined.retain(|id| !tasks.iter().any(|t| t.id == *id));
+        if no {
+            self.declined.extend(tasks.iter().map(|t| t.id.clone()));
+        }
+    }
+}
+
+/// What is known of the skills a team's sessions work without, by name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct KnownSkills {
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
+    told: Vec<String>,
+    /// « Garder ainsi ».
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
+    kept: Vec<String>,
+}
+
+fn has(list: &[String], name: &str) -> bool {
+    list.iter().any(|x| x.eq_ignore_ascii_case(name))
+}
+
+impl KnownSkills {
+    /// The skills to tell, none when the last message said it all. `left`: those the team's
+    /// sessions work without now.
+    fn look(&mut self, left: Vec<String>) -> Vec<String> {
+        // Allowed since, then no longer (a new version): told again, whatever was chosen.
+        self.told.retain(|n| has(&left, n));
+        self.kept.retain(|n| has(&left, n));
+        let mut waiting: Vec<String> = Vec::new();
+        for n in left {
+            if !has(&self.kept, &n) && !has(&waiting, &n) {
+                waiting.push(n);
+            }
+        }
+        if waiting.iter().all(|n| has(&self.told, n)) {
+            return Vec::new();
+        }
+        for n in &waiting {
+            if !has(&self.told, n) {
+                self.told.push(n.clone());
+            }
+        }
+        waiting
+    }
+
+    fn keep(&mut self, name: &str, yes: bool) {
+        self.kept.retain(|n| !n.eq_ignore_ascii_case(name));
+        if yes {
+            self.kept.push(name.to_string());
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Known {
+    /// By the project's page id.
+    #[serde(default, deserialize_with = "crate::lenient::map")]
+    craft: BTreeMap<String, KnownCraft>,
+    /// By space and team (`team_key`).
+    #[serde(default, deserialize_with = "crate::lenient::map")]
+    skills: BTreeMap<String, KnownSkills>,
+}
+
+/// The teams made with each space have the same ids everywhere.
+fn team_key(team: &str) -> String {
+    format!("{}/{team}", crate::store::space_id())
+}
+
+fn file() -> PathBuf {
+    crate::store::data_dir().join("start-asks.json")
+}
+
+fn load(file: &Path) -> Known {
+    let read = std::fs::read(file).ok();
+    read.and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Changes what is known: what `change` gives, and whether it was saved.
+fn change<R>(file: &Path, change: impl FnOnce(&mut Known) -> R) -> (R, Result<(), String>) {
+    let before = load(file);
+    let mut known = before.clone();
+    let out = change(&mut known);
+    if known == before {
+        return (out, Ok(()));
+    }
+    let saved = serde_json::to_string_pretty(&known)
+        .map_err(|e| e.to_string())
+        .and_then(|json| {
+            crate::store::write_atomic(file, json.as_bytes()).map_err(|e| e.to_string())
+        });
+    (out, saved)
+}
+
+/// What the start of a session has to ask about the project `id` and the team of its step
+/// (with the skills validated for the autonomous sessions, `ready`), if anything is new; and
+/// whether that could be kept.
+pub fn look(
+    id: &str,
+    pr: &Project,
+    team: Option<&Team>,
+    ready: &[String],
+) -> (Vec<Ask>, Result<(), String>) {
+    look_in(&file(), id, pr, team, ready)
+}
+
+fn look_in(
+    file: &Path,
+    id: &str,
+    pr: &Project,
+    team: Option<&Team>,
+    ready: &[String],
+) -> (Vec<Ask>, Result<(), String>) {
+    let asking = crate::catalog::craft_asking(pr);
+    let asking: Vec<Task> = asking
+        .into_iter()
+        .map(|s| Task {
+            id: s.id.clone(),
+            title: s.title.clone(),
+        })
+        .collect();
+    let there = |task: &str| pr.steps.iter().any(|s| s.id == task);
+    change(file, |known| {
+        let mut asks = Vec::new();
+        if !asking.is_empty() {
+            let craft = known.craft.entry(id.to_string()).or_default();
+            let tasks = craft.look(asking, there);
+            if !tasks.is_empty() {
+                asks.push(Ask::Craft(Craft {
+                    tasks,
+                    declined: false,
+                }));
+            }
+        }
+        if let Some(team) = team.filter(|t| !t.skills.is_empty()) {
+            let (_, left) = crate::team_ai::skills(team, ready);
+            let of_team = known.skills.entry(team_key(&team.id)).or_default();
+            let skills = of_team.look(left);
+            if !skills.is_empty() {
+                asks.push(Ask::Skills(Skills {
+                    team: team.id.clone(),
+                    name: team.name.clone(),
+                    skills,
+                }));
+            }
+        }
+        asks
+    })
+}
+
+/// « Non merci » (`no`) on the tasks of a message about the project `id`, or « Annuler » after it.
+pub fn decline(id: &str, tasks: &[Task], no: bool) -> Result<(), String> {
+    change(&file(), |k| {
+        k.craft.entry(id.to_string()).or_default().decline(tasks, no)
+    })
+    .1
+}
+
+/// « Garder ainsi » (`yes`) on the skill `name` of the team `team`, or « Annuler » after it.
+pub fn keep(team: &str, name: &str, yes: bool) -> Result<(), String> {
+    change(&file(), |k| {
+        k.skills.entry(team_key(team)).or_default().keep(name, yes)
+    })
+    .1
+}
+
+/// The skills of the team `team` the person chose to leave as they are.
+pub fn kept(team: &str) -> Vec<String> {
+    let known = load(&file()).skills.remove(&team_key(team));
+    known.unwrap_or_default().kept
+}
+
+/// Whether `name` is among the skills `kept`.
+pub fn is_kept(kept: &[String], name: &str) -> bool {
+    has(kept, name)
+}
+
+impl Ask {
+    /// The message's title and its text (Markdown).
+    fn words(&self) -> (&'static str, String) {
+        match self {
+            Ask::Craft(c) => {
+                let first = c.tasks.first().map_or("", |t| t.title.as_str());
+                let first = crate::richtext::one_line(first, 120);
+                let more = c.tasks.len().saturating_sub(1);
+                let s = crate::i18n::plural(more);
+                let more = match more {
+                    0 => String::new(),
+                    n => crate::trf!(" (et {n} autre{s})", " (and {n} other{s})"),
+                };
+                (
+                    CRAFT_TITLES[usize::from(crate::i18n::en())],
+                    crate::trf!(
+                        "La tâche « {first} »{more} demande un fichier PowerPoint, Word, Excel ou PDF. Seules les apps Craft savent le faire, et leur module est désactivé pour ce projet. Sans lui, l'IA posera une question au lieu de faire le fichier.",
+                        "The task « {first} »{more} asks for a PowerPoint, Word, Excel or PDF file. Only the Crafting Apps can make it, and their module is off for this project. Without it, the AI will ask a question instead of making the file."
+                    ),
+                )
+            }
+            Ask::Skills(k) => {
+                let (name, skills) = (&k.name, k.skills.join(", "));
+                (
+                    SKILLS_TITLES[usize::from(crate::i18n::en())],
+                    crate::trf!(
+                        "L'équipe {name} utilise ces skills, mais tu ne les as pas autorisés sur cet ordinateur quand une IA travaille seule : {skills}. Les sessions de l'équipe travaillent sans eux.",
+                        "The team {name} uses these skills, but you haven't allowed them on this computer when an AI works alone: {skills}. The team's sessions work without them."
+                    ),
+                )
+            }
+        }
+    }
+
+    /// Whether the message `m` asks the same thing, about the same project (`id`) or team.
+    fn same(&self, m: &InboxMsg, id: &str) -> bool {
+        let former = |titles: &[&str]| {
+            m.asks.is_none() && m.kind == "info" && m.project == id && titles.contains(&m.title.as_str())
+        };
+        match (self, &m.asks) {
+            (Ask::Craft(_), Some(Ask::Craft(_))) => m.project == id,
+            // A team's skills are the same in every project.
+            (Ask::Skills(a), Some(Ask::Skills(b))) => a.team == b.team,
+            (Ask::Craft(_), _) => former(&CRAFT_TITLES),
+            (Ask::Skills(_), _) => former(&SKILLS_TITLES),
+        }
+    }
+}
+
+/// Writes the message of `ask` about the project `id`, in the place of the unread one that
+/// asked the same. The ids of the messages removed.
+pub fn send(ws: &mut Workspace, id: &str, ask: Ask) -> Vec<String> {
+    let former = |m: &InboxMsg| !m.read && ask.same(m, id);
+    let gone = ws.inbox.iter().filter(|m| former(m));
+    let gone = gone.map(|m| m.id.clone()).collect();
+    ws.inbox.retain(|m| !former(m));
+    let (title, text) = ask.words();
+    let kind = match ask {
+        Ask::Craft(_) => "info",
+        Ask::Skills(_) => crate::skills::monthly::KIND,
+    };
+    ws.push_inbox(InboxMsg {
+        id: new_id(),
+        at: now_ms(),
+        kind: kind.into(),
+        project: id.into(),
+        title: title.into(),
+        text,
+        asks: Some(ask),
+        ..Default::default()
+    });
+    gone
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{Module, StepStatus};
+
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new() -> Tmp {
+            let dir = std::env::temp_dir().join(format!("orchestra-asks-{}", new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Tmp(dir)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("start-asks.json")
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project(titles: &[&str]) -> Project {
+        let mut pr = Project::default();
+        pr.set_module(Module::Craft, Some(false));
+        for t in titles {
+            pr.add_step(t, "moi");
+        }
+        pr
+    }
+
+    fn team(id: &str, skills: &[&str]) -> Team {
+        Team {
+            id: id.into(),
+            name: id.to_uppercase(),
+            skills: skills.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// What a session's start on `pr`, for `team`, asks: the tasks' titles, or the skills.
+    fn asked(tmp: &Tmp, pr: &Project, team: Option<&Team>, ready: &[&str]) -> Vec<Vec<String>> {
+        let ready: Vec<String> = ready.iter().map(|s| s.to_string()).collect();
+        let (asks, saved) = look_in(&tmp.file(), "p", pr, team, &ready);
+        saved.unwrap();
+        let words = |a: Ask| match a {
+            Ask::Craft(c) => c.tasks.into_iter().map(|t| t.title).collect(),
+            Ask::Skills(k) => k.skills,
+        };
+        asks.into_iter().map(words).collect()
+    }
+
+    fn tasks(pr: &Project, k: usize) -> Vec<Task> {
+        let s = &pr.steps[k];
+        vec![Task { id: s.id.clone(), title: s.title.clone() }]
+    }
+
+    #[test]
+    fn a_second_session_asks_nothing() {
+        let tmp = Tmp::new();
+        let pr = project(&["Livrable : faire un PDF", "Code : écrire le parseur"]);
+        let dev = team("dev", &["tdd", "danger"]);
+        let first = asked(&tmp, &pr, Some(&dev), &["tdd"]);
+        assert_eq!(first, [["Livrable : faire un PDF"], ["danger"]]);
+        assert!(asked(&tmp, &pr, Some(&dev), &["tdd"]).is_empty());
+        // Nothing to ask: nothing is written either.
+        let empty = Tmp::new();
+        assert!(asked(&empty, &project(&["Code"]), None, &[]).is_empty());
+        assert!(!empty.file().exists());
+    }
+
+    #[test]
+    fn craft_is_proposed_again_only_for_a_new_task() {
+        let tmp = Tmp::new();
+        let mut pr = project(&["Faire un PDF"]);
+        assert_eq!(asked(&tmp, &pr, None, &[]).len(), 1);
+        pr.add_step("Écrire le parseur", "moi");
+        assert!(asked(&tmp, &pr, None, &[]).is_empty());
+        // Without an answer to the first one, both are told.
+        let b = pr.add_step("Faire un tableur Excel", "moi");
+        assert_eq!(asked(&tmp, &pr, None, &[]), [["Faire un PDF", "Faire un tableur Excel"]]);
+        // « Non merci » on both, then a third: only this one.
+        let both = [tasks(&pr, 0), tasks(&pr, 2)].concat();
+        change(&tmp.file(), |k| k.craft.get_mut("p").unwrap().decline(&both, true)).1.unwrap();
+        assert!(asked(&tmp, &pr, None, &[]).is_empty());
+        pr.add_step("Faire une présentation", "moi");
+        assert_eq!(asked(&tmp, &pr, None, &[]), [["Faire une présentation"]]);
+        // Finished, then to do again: not a new task.
+        pr.set_step_status(&b, StepStatus::Done);
+        assert!(asked(&tmp, &pr, None, &[]).is_empty());
+        pr.set_step_status(&b, StepStatus::Todo);
+        assert!(asked(&tmp, &pr, None, &[]).is_empty());
+        // « Annuler » after « Non merci »: still told once only.
+        change(&tmp.file(), |k| k.craft.get_mut("p").unwrap().decline(&both, false)).1.unwrap();
+        assert!(asked(&tmp, &pr, None, &[]).is_empty());
+        // The module on: nothing to ask, even for a new task.
+        pr.set_module(Module::Craft, Some(true));
+        pr.add_step("Faire un document Word", "moi");
+        assert!(asked(&tmp, &pr, None, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_skill_left_as_it_is_stays_silent_for_its_team_only() {
+        let tmp = Tmp::new();
+        let pr = project(&[]);
+        let mut dev = team("dev", &["tdd", "pdf"]);
+        assert_eq!(asked(&tmp, &pr, Some(&dev), &[]), [["tdd", "pdf"]]);
+        let key = team_key("dev");
+        change(&tmp.file(), |k| k.skills.get_mut(&key).unwrap().keep("TDD", true)).1.unwrap();
+        dev.skills.push("lint".into());
+        assert_eq!(asked(&tmp, &pr, Some(&dev), &[]), [["pdf", "lint"]]);
+        assert_eq!(asked(&tmp, &pr, Some(&team("tests", &["tdd"])), &[]), [["tdd"]]);
+        // One allowed: the others were told already.
+        assert!(asked(&tmp, &pr, Some(&dev), &["pdf"]).is_empty());
+        // No longer allowed (its new version): it waits again.
+        assert_eq!(asked(&tmp, &pr, Some(&dev), &[]), [["pdf", "lint"]]);
+        // Allowed after « Garder ainsi »: the choice changed.
+        assert!(asked(&tmp, &pr, Some(&dev), &["tdd", "pdf", "lint"]).is_empty());
+        assert_eq!(asked(&tmp, &pr, Some(&dev), &["pdf", "lint"]), [["tdd"]]);
+    }
+
+    #[test]
+    fn a_message_takes_the_place_of_the_unread_one() {
+        let craft = |title: &str| {
+            Ask::Craft(Craft {
+                tasks: vec![Task { id: "t".into(), title: title.into() }],
+                declined: false,
+            })
+        };
+        let skills = |team: &str| {
+            Ask::Skills(Skills { team: team.into(), name: "Dev".into(), skills: vec!["tdd".into()] })
+        };
+        let mut ws = Workspace::default();
+        ws.notify("info", "p", CRAFT_TITLES[0], "sans bouton", None);
+        ws.notify("info", "p", SKILLS_TITLES[1], "sans bouton", None);
+        ws.notify("info", "q", CRAFT_TITLES[0], "autre projet", None);
+        let old: Vec<String> = ws.inbox.iter().map(|m| m.id.clone()).collect();
+        assert_eq!(send(&mut ws, "p", craft("Un PDF")), old[..1]);
+        assert_eq!(send(&mut ws, "p", skills("dev")), old[1..2]);
+        assert_eq!(ws.inbox.len(), 3);
+        // The same team from another project; another team has its own message.
+        assert_eq!(send(&mut ws, "q", skills("dev")).len(), 1);
+        assert!(send(&mut ws, "q", skills("tests")).is_empty());
+        // Read: it stays.
+        ws.inbox.iter_mut().for_each(|m| m.read = true);
+        assert!(send(&mut ws, "p", craft("Un tableur")).is_empty());
+        let last = ws.inbox.last().unwrap();
+        assert!(last.text.contains("Un tableur") && !last.read, "{}", last.text);
+    }
+
+    #[test]
+    fn the_message_says_which_tasks_or_skills() {
+        let task = |t: &str| Task { id: t.into(), title: t.into() };
+        let mut c = Craft { tasks: vec![task("Un PDF")], declined: false };
+        assert!(Ask::Craft(c.clone()).words().1.contains("« Un PDF » demande"));
+        c.tasks.extend([task("B"), task("C")]);
+        assert!(Ask::Craft(c).words().1.contains("« Un PDF » (et 2 autres) demande"));
+        let k = Skills { team: "dev".into(), name: "Dev".into(), skills: vec!["a".into(), "b".into()] };
+        assert!(Ask::Skills(k).words().1.contains("seule : a, b."));
+    }
+
+    /// The file and the messages are read whatever a newer or older version wrote.
+    #[test]
+    fn what_is_kept_is_read_leniently() {
+        let tmp = Tmp::new();
+        let file = tmp.file();
+        std::fs::write(&file, r#"{"craft": {"p": {"told": ["a", 3], "later": 1}, "q": 4}, "new": 1}"#).unwrap();
+        let known = load(&file);
+        assert_eq!(known.craft.len(), 1);
+        assert_eq!(known.craft["p"].told, ["a"]);
+        assert!(known.skills.is_empty());
+        for broken in ["", "{}", "[1]", r#"{"craft": null}"#] {
+            std::fs::write(&file, broken).unwrap();
+            assert_eq!(load(&file), Known::default(), "{broken}");
+        }
+        let msg = |asks: &str| {
+            let json = format!(r#"{{"id": "m", "at": 1, "kind": "info", "title": "t"{asks}}}"#);
+            serde_json::from_str::<InboxMsg>(&json).unwrap().asks
+        };
+        assert_eq!(msg(""), None);
+        assert_eq!(msg(r#", "asks": {"from_the_future": {}}"#), None);
+        assert_eq!(msg(r#", "asks": {"craft": {}}"#), Some(Ask::Craft(Craft::default())));
+    }
+}

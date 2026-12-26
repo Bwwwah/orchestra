@@ -88,6 +88,8 @@ struct Facts {
     /// none.
     steps: Vec<PlanItem>,
     checks: Checks,
+    /// The active skills it doesn't read (`RunRecord::skills_unread`).
+    skills_unread: Vec<String>,
 }
 
 /// What a click on the screen asks for.
@@ -101,6 +103,8 @@ enum Do {
     CopyTerminal,
     /// « Aperçu »: the project's app in a web view.
     Preview,
+    /// One of the skills it doesn't read, by its name.
+    Skill(String),
 }
 
 /// The session file's AI, when Orchestra reads its conversation.
@@ -611,16 +615,12 @@ impl NotesApp {
             )
         });
         let write = r.can_write();
+        let rec = self.ws.runs.iter().find(|x| x.id == r.id);
         Facts {
             file: tool_of(r.agent).zip(r.reader.file().map(Path::to_path_buf)),
             worktree: r.worktree.clone(),
-            branch: self
-                .ws
-                .runs
-                .iter()
-                .find(|x| x.id == r.id)
-                .map(|x| x.branch.clone())
-                .unwrap_or_default(),
+            branch: rec.map(|x| x.branch.clone()).unwrap_or_default(),
+            skills_unread: rec.map(|x| x.skills_unread.clone()).unwrap_or_default(),
             base: r.base.clone(),
             write,
             steps: open,
@@ -863,6 +863,10 @@ impl NotesApp {
             Some(Do::Preview) => {
                 let r = &self.orch.runs[i];
                 actions.push(Action::Preview(r.project.clone(), Some(r.id.clone())));
+            }
+            Some(Do::Skill(name)) => {
+                let project = self.orch.runs[i].project.clone();
+                self.show_skill(&project, &name);
             }
             None => {}
         }
@@ -1228,6 +1232,9 @@ fn follow_head(ui: &mut egui::Ui, c: &SessionCard, f: &Facts, now: u64) -> Optio
             caption(ui, &format!("· {budget}"), palette::TEXT_FAINT);
         }
     });
+    if let Some(name) = crate::app::skills_ui::unread_line(ui, &f.skills_unread) {
+        todo = Some(Do::Skill(name));
+    }
     // What it waits for, when paused or stopping.
     if matches!(c.state, State::Paused(_) | State::Stopping) {
         let line = if c.more.is_empty() {

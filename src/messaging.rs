@@ -1170,8 +1170,8 @@ mod tests {
 
     #[test]
     fn no_secret_leaves_through_the_bot() {
-        let key = "sk-ant-api03-AbCdEf0123456789GhIjKl";
-        let gh = "ghp_0123456789abcdefABCDEF0123456789abcd";
+        let key = concat!("sk-ant-", "api03-AbCdEf0123456789GhIjKl");
+        let gh = concat!("ghp_", "0123456789abcdefABCDEF0123456789abcd");
         for (text, gone) in [
             (format!("La clé {key} marche-t-elle ?"), key),
             (format!("export GITHUB_TOKEN={gh}"), gh),
@@ -1202,7 +1202,11 @@ mod tests {
         // The address itself stays.
         assert!(safe_text("https://bob:pw@git.example.com/x").contains("git.example.com/x"));
         // A private key: nothing of it.
-        let pem = "Voici :\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\nOK ?";
+        let pem = concat!(
+            "Voici :\n-----BEGIN OPENSSH PRIVATE",
+            " KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE",
+            " KEY-----\nOK ?"
+        );
         let safe = safe_text(pem);
         assert!(!safe.contains("b3BlbnNzaC1rZXktdjEAAAAA"), "{safe}");
         assert!(!safe.contains("PRIVATE KEY"), "{safe}");
@@ -1253,7 +1257,11 @@ mod tests {
             without_secrets(text),
             text.replace("hunter2", crate::risk::MASK)
         );
-        let pem = "Clé :\n```\n-----BEGIN PRIVATE KEY-----\nb3BlbnNzaC1\n-----END PRIVATE KEY-----\n```\nOK ?";
+        let pem = concat!(
+            "Clé :\n```\n-----BEGIN PRIVATE",
+            " KEY-----\nb3BlbnNzaC1\n-----END PRIVATE",
+            " KEY-----\n```\nOK ?"
+        );
         let safe = without_secrets(pem);
         assert!(!safe.contains("b3BlbnNzaC1") && safe.ends_with("OK ?"), "{safe}");
     }
@@ -1277,7 +1285,10 @@ mod tests {
         let mut q = msg("q", "question", 1);
         q.title = "Le build casse".into();
         q.text = format!(
-            "Dans /Users/dupont/app/build.rs :\n```\n{}\n```\nAvec la clé sk-ant-api03-AbCdEf0123456789GhIjKl ?",
+            concat!(
+                "Dans /Users/dupont/app/build.rs :\n```\n{}\n```\nAvec la clé sk-ant-",
+                "api03-AbCdEf0123456789GhIjKl ?"
+            ),
             "x".repeat(4000)
         );
         q.options = vec!["Ouvrir ~/app/build.rs".into()];

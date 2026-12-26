@@ -127,6 +127,15 @@ pub fn ready(store: &Path) -> Vec<Ready> {
     out
 }
 
+/// The skills of `added` switched on in one of `roots` that an autonomous session doesn't read,
+/// for want of a validation: their names.
+pub fn unread(added: &[super::github::Added], roots: &[super::link::Root]) -> Vec<String> {
+    let left = added
+        .iter()
+        .filter(|a| !validated_as_listed(&a.fetched) && super::link::is_on(&a.dir, roots));
+    left.map(|a| a.fetched.name.clone()).collect()
+}
+
 /// The allowed tools a prudent Claude Code session gets from the skills `ready` gives: each
 /// rule once, only those fit for its comma-separated list, never Claude Code's own skill loader.
 pub fn session_rules(ready: &[Ready]) -> Vec<String> {
@@ -349,6 +358,26 @@ mod tests {
         let (_tmp2, dir2) = store_with(BODY);
         fs::write(dir2.join("refs/notes.md"), "changed").unwrap();
         assert_eq!(set(&dir2, true), Err(Refused::Changed));
+    }
+
+    /// A skill active in a project is named until it is validated; one switched off never is.
+    #[test]
+    fn active_skills_not_validated_are_named() {
+        use crate::skills::{github, link};
+        let (tmp, dir) = store_with(BODY);
+        let folder = Tmp(tmp.path().with_extension("project"));
+        fs::create_dir_all(folder.path()).unwrap();
+        let roots = link::project_roots(folder.path());
+        let named = || unread(&github::added(tmp.path()), &roots);
+        assert!(named().is_empty());
+        let report = github::added(tmp.path())[0].fetched.scan.clone();
+        link::switch_on_in_project(&dir, report.as_ref(), false, folder.path()).unwrap();
+        assert_eq!(named(), ["demo"]);
+        set(&dir, true).unwrap();
+        assert!(named().is_empty());
+        // A file changed: to validate again.
+        fs::write(dir.join("refs/notes.md"), "Other notes.").unwrap();
+        assert_eq!(named(), ["demo"]);
     }
 
     /// Only its own listed files are given: no way out of its folder.

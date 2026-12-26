@@ -326,7 +326,7 @@ mod tests {
     /// No secret of the page leaves with the element, not even half of one cut at the limit.
     #[test]
     fn the_secrets_of_the_page_are_masked() {
-        let key = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        let key = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
         let p = button(&format!(
             "<a data-token=\"court\" href=\"/x\" title=\"{key}\">Lien</a>"
         ));

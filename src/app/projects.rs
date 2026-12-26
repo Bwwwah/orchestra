@@ -23,13 +23,17 @@ mod outside_view;
 mod overview;
 mod pages;
 mod project_menu;
+mod queue_strip;
 mod settings_panel;
 mod suggest;
 mod sync_ui;
 mod task_cards;
 mod task_debate;
+mod task_select;
 mod tasks;
-pub(super) use tasks::set_status;
+pub(super) use launch::task_block;
+pub(super) use task_select::pick_box;
+pub(super) use tasks::{ai_choices, bar_frame, chosen_count, launch_label, set_ai};
 mod team_board;
 mod team_steps;
 use assign::{
@@ -44,7 +48,8 @@ use goal::{goal_line, plan_card};
 pub(super) use head::crumbs;
 use head::project_head;
 use launch::{
-    LaunchBlock, LaunchSplit, MY_STEP_LAUNCH_W, STEP_LAUNCH_W, launch_block, launch_block_line,
+    LaunchBlock, LaunchSplit, MY_STEP_LAUNCH_W, STEP_LAUNCH_W, by_hand_why, launch_block,
+    launch_block_line,
     launch_split, launch_split_ui, step_launch_block,
 };
 pub use outside_view::ReviewJob;
@@ -54,7 +59,7 @@ pub(super) use settings_panel::SettingsPanel;
 use suggest::{ai_steps, more_tasks_menu};
 pub(super) use tasks::select_task;
 use tasks::steps_card;
-pub(super) use team_steps::{check_box, note_added, show_new_task, tasks_shown};
+pub(super) use team_steps::{check_box, note_added, note_trashed, show_new_task, tasks_shown};
 
 /// The live sessions sorted by project (the deepest project folder holding their `cwd`),
 /// recomputed only when the sessions or the projects' folders change.
@@ -1063,6 +1068,8 @@ pub(super) struct Cx<'a> {
     pub running: bool,
     /// The steps those sessions are on, with where each stands, for their rows.
     pub step_sessions: Vec<StepSession>,
+    /// Its tasks to run one after the other, if any.
+    pub queue: Option<crate::launch_queue::Line>,
     /// The autonomous sessions at work on this project now, step or not, for the overview.
     pub run_sessions: Vec<LiveSession>,
     /// The sessions of this project that are over, newest first, for each task's history.
@@ -2384,7 +2391,8 @@ mod new_step_field_tests {
         // Ticked by hovering their row: the boxes show up there.
         tasks::tick(&h.ctx, "p1", &[a.clone(), b.clone()]);
         h.run();
-        h.get_by_label("2 tâches cochées");
+        h.get_by_label("2 tâches sélectionnées");
+        h.get_by_label("Tout désélectionner");
         h.get_by_label("Modifier ▾").click();
         h.run();
         h.get_by_label("Priorité").click();
@@ -2870,6 +2878,7 @@ mod new_step_field_tests {
         ai: super::super::ai_fill::AiJobs,
         actions: Vec<Action>,
         sessions: Vec<StepSession>,
+        queue: Option<crate::launch_queue::Line>,
         run_sessions: Vec<LiveSession>,
         runs: Vec<StepRun>,
         answered: Option<(String, String)>,
@@ -2907,6 +2916,7 @@ mod new_step_field_tests {
                     reviewing: false,
                     running: false,
                     step_sessions: s.sessions.clone(),
+                    queue: s.queue.clone(),
                     run_sessions: s.run_sessions.clone(),
                     step_runs: s.runs.clone(),
                     can_launch: true,
@@ -3453,6 +3463,200 @@ mod new_step_field_tests {
         h.get_by_label("L'IA l'a rangée dans Tests");
         click(&mut h, "Annuler");
         assert!(h.state().pr.steps.is_empty());
+    }
+
+    /// Ten tasks, « T0 » to « T9 », all selected in « Par tâche ».
+    fn ten_selected() -> (Harness<'static, S>, Vec<String>) {
+        let mut h = tasks_tab();
+        h.state_mut().pr.folder = "/tmp/projet".into();
+        let ids = (0..10).map(|i| h.state_mut().pr.add_step(&format!("T{i}"), "moi")).collect();
+        h.run_steps(4);
+        click(&mut h, "Sélectionner");
+        assert!(h.query_by_label("Équipe").is_none(), "nothing selected, no bar");
+        click(&mut h, "Tout sélectionner");
+        h.get_by_label("10 tâches choisies");
+        (h, ids)
+    }
+
+    /// Their teams, in the project's order.
+    fn teams_of<'a>(h: &'a Harness<'_, S>) -> Vec<Option<&'a str>> {
+        h.state().pr.steps.iter().map(|s| s.team_id.as_deref()).collect()
+    }
+
+    /// Ten tasks change team at once, and one « Annuler » gives each its own back.
+    #[test]
+    fn the_tasks_selected_change_together_and_are_undone_at_once() {
+        let (mut h, ids) = ten_selected();
+        h.state_mut().pr.set_step_team(&ids[3], Some("design"));
+        click(&mut h, "Équipe");
+        click(&mut h, "Tests");
+        assert_eq!(teams_of(&h), [Some("tests"); 10]);
+        h.get_by_label("10 tâches passent à l'équipe Tests.");
+        h.get_by_label("10 tâches choisies");
+        // The message is over the bar, and the bar leaves its place to the AI bubble.
+        let (said, bar) = ("10 tâches passent à l'équipe Tests.", "10 tâches choisies");
+        assert!(h.get_by_label(said).rect().bottom() < h.get_by_label(bar).rect().top());
+        let close = h.get_by_label("Fermer").rect();
+        assert!(close.right() <= 1100.0 - super::super::parts::BALL_ROOM, "{close:?}");
+        click(&mut h, "Annuler");
+        let mut was = [None; 10];
+        was[3] = Some("design");
+        assert_eq!(teams_of(&h), was);
+        assert!(h.query_by_label("Annuler").is_none());
+        click(&mut h, "Fermer");
+        assert!(h.query_by_label("10 tâches choisies").is_none());
+        h.get_by_label("Sélectionner");
+    }
+
+    /// One an AI takes once selected keeps its team, and the message says so; one taken after
+    /// the change is left out of « Annuler ».
+    #[test]
+    fn a_task_taken_meanwhile_is_left_as_it_is() {
+        let (mut h, ids) = ten_selected();
+        let take = |h: &mut Harness<S>, id: &str| {
+            let on = StepSession { step: id.into(), ai: "Codex".into(), ..Default::default() };
+            h.state_mut().sessions.push(on);
+            h.run_steps(2);
+        };
+        take(&mut h, &ids[0]);
+        click(&mut h, "Équipe");
+        click(&mut h, "Tests");
+        assert_eq!(teams_of(&h)[0], None);
+        h.get_by_label(
+            "9 tâches passent à l'équipe Tests. Laissée telle quelle : 1 prise par une IA.",
+        );
+        take(&mut h, &ids[1]);
+        h.get_by_label_contains("1 a changé depuis");
+        click(&mut h, "Annuler");
+        let mut left = [None; 10];
+        left[1] = Some("tests");
+        assert_eq!(teams_of(&h), left);
+    }
+
+    /// The trash asks first, with how many go; « Annuler » is asked of the app.
+    #[test]
+    fn the_tasks_selected_go_to_the_trash_once_confirmed() {
+        let (mut h, ids) = ten_selected();
+        let trashed = |h: &Harness<S>| {
+            h.state().actions.iter().find_map(|a| match a {
+                Action::TrashSelected(p, ids, said) if p == "p1" => Some((ids.clone(), said.clone())),
+                _ => None,
+            })
+        };
+        click(&mut h, "Corbeille");
+        h.get_by_label_contains("Mettre ces 10 tâches à la corbeille ?");
+        click(&mut h, "Annuler");
+        assert!(h.query_by_label("Mettre à la corbeille").is_none(), "closed");
+        assert!(trashed(&h).is_none());
+        click(&mut h, "Corbeille");
+        click(&mut h, "Mettre à la corbeille");
+        let (gone, said) = trashed(&h).unwrap();
+        assert_eq!((gone, said.as_str()), (ids, "10 tâches sont à la corbeille."));
+        // What the app does then.
+        h.state_mut().pr.steps.clear();
+        note_trashed(&h.ctx, "p1", Default::default(), said);
+        h.run_steps(4);
+        assert!(h.query_by_label("10 tâches choisies").is_none());
+        click(&mut h, "Annuler");
+        assert!(h.state().actions.iter().any(|a| matches!(a, Action::PutBackSteps(p, _) if p == "p1")));
+    }
+
+    /// The tasks sent to the launch queue, with how many were left out.
+    fn sent_to_queue(h: &Harness<S>) -> Vec<(Vec<String>, usize)> {
+        let of = |a: &Action| match a {
+            Action::QueueTasks(p, ids, left) if p == "p1" => Some((ids.clone(), *left)),
+            _ => None,
+        };
+        h.state().actions.iter().filter_map(of).collect()
+    }
+
+    /// « Lancer 9 sur 10 » sends to the queue those that can go, in the project's order: one that
+    /// waits for another keeps its turn there, one another member's AI does stays selected.
+    #[test]
+    fn the_tasks_selected_join_the_launch_queue() {
+        let (mut h, ids) = ten_selected();
+        let pr = &mut h.state_mut().pr;
+        let g = pr.add_group("Demande", None);
+        assert!(pr.set_step_group(&ids[1], Some(&g), &[]));
+        assert!(pr.set_step_group(&ids[0], Some(&g), &ids[1..2]));
+        pr.steps[9].assignee = "bob".into();
+        h.run_steps(4);
+        click(&mut h, "Lancer 9 sur 10");
+        assert_eq!(sent_to_queue(&h), [(ids[..9].to_vec(), 1)]);
+        h.get_by_label("1 tâche choisie");
+        // Alone, a task starts at once, as from its menu.
+        h.state_mut().pr.steps[9].assignee.clear();
+        h.run_steps(4);
+        click(&mut h, "Lancer");
+        assert!(h.state().actions.iter().any(
+            |a| matches!(a, Action::LaunchStep(p, s) if p == "p1" && *s == ids[9])
+        ));
+        assert_eq!(sent_to_queue(&h).len(), 1);
+    }
+
+    /// Without a folder, none can.
+    #[test]
+    fn nothing_joins_the_queue_without_a_folder() {
+        let (mut h, _) = ten_selected();
+        h.state_mut().pr.folder.clear();
+        h.run_steps(4);
+        click(&mut h, "Lancer les 10");
+        assert!(sent_to_queue(&h).is_empty());
+    }
+
+    /// The queue over the tasks: why it is stopped, « Reprendre », « Retirer ».
+    #[test]
+    fn the_launch_queue_is_shown_and_sent_on() {
+        use crate::launch_queue::{Act, Hold, Line, Queued};
+        let mut h = tasks_tab();
+        assert!(h.query_by_label("File de lancement").is_none());
+        let task = h.state_mut().pr.add_step("Refaire le menu", "moi");
+        let queued = Queued {
+            task: task.clone(),
+            agent: Some(crate::auto::Agent::Codex),
+            at: 1,
+        };
+        let mut line = Line::default();
+        line.tasks.push(queued);
+        line.hold = Some(Hold::Paused);
+        h.state_mut().queue = Some(line.clone());
+        h.run_steps(4);
+        h.get_by_label("File de lancement");
+        h.get_by_label_contains("En pause");
+        h.get_by_label("Codex");
+        click(&mut h, "Reprendre");
+        click(&mut h, "Retirer");
+        line.hold = Some(Hold::Stopped("sa session te pose une question".into()));
+        h.state_mut().queue = Some(line.clone());
+        h.run_steps(4);
+        h.get_by_label("Arrêtée : sa session te pose une question.");
+        line.hold = None;
+        h.state_mut().queue = Some(line);
+        h.run_steps(4);
+        click(&mut h, "Mettre en pause");
+        let acts: Vec<Act> = h
+            .state()
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Queue(p, act) if p == "p1" => Some(act.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acts, [Act::Resume, Act::Remove(task), Act::Pause]);
+    }
+
+    /// In a narrow window, the bar's buttons go on several lines and stay reachable.
+    #[test]
+    fn the_bar_fits_a_narrow_window() {
+        let (mut h, _) = ten_selected();
+        h.set_size(egui::vec2(560.0, 900.0));
+        h.run_steps(6);
+        let right = 560.0 - super::super::parts::BALL_ROOM;
+        for name in ["Équipe", "IA", "Priorité", "Corbeille", "Lancer les 10", "Fermer"] {
+            let r = h.get_by_label(name).rect();
+            assert!(r.right() <= right && r.bottom() <= 900.0, "{name}: {r:?}");
+        }
     }
 
     /// « Export »: Développement, then Tests, Design left out by the AI.

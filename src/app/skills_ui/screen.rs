@@ -91,8 +91,9 @@ struct Page {
     suggest: SkillSuggest,
     /// What the search found, shown in place of the skills once something is typed.
     search: search::Shown,
-    /// What was just added, from there or from the suggestions, to be undone.
-    gained: Option<String>,
+    /// What was just added, from there or from the suggestions, to be undone, with the boxes of
+    /// those skills for the autonomous sessions.
+    gained: Option<(String, Vec<alone::Offer>)>,
     /// The skills just switched off here, to be undone, and whether it is said for the first
     /// time.
     switched_off: Option<(String, bool)>,
@@ -116,6 +117,8 @@ enum Asked {
     /// On (true) or off for all projects.
     Everywhere(PathBuf, bool),
     Autonomous(PathBuf, bool),
+    /// On the boxes of the skills just added.
+    Alone(alone::Asked),
     Update(PathBuf),
     Delete(PathBuf),
     /// « Annuler » after a deletion.
@@ -819,6 +822,22 @@ fn found(ui: &mut egui::Ui, page: &Page, query: &str) -> Option<Asked> {
     more.map(Asked::Search).or(asked)
 }
 
+/// Scrolls to what the screen just started to say (`said`, drawn at `shown`): the button that
+/// was clicked may be far down the list. Once only, so that the person can scroll away.
+fn reveal(shown: &egui::Response, said: &str, align: egui::Align) {
+    let id = egui::Id::unique(("skills-said", said));
+    let now = shown.ctx.cumulative_pass_nr();
+    let last = shown.ctx.data_mut(|d| {
+        let last = d.get_temp::<u64>(id);
+        d.insert_temp(id, now);
+        last
+    });
+    let new = last.is_none_or(|n| n + 1 < now);
+    if new && !shown.ctx.content_rect().contains_rect(shown.rect) {
+        shown.scroll_to_me(Some(align));
+    }
+}
+
 /// The whole screen, centred; `part` draws what isn't its own. `query`: the text searched.
 fn screen(
     ui: &mut egui::Ui,
@@ -862,16 +881,26 @@ fn screen(
                 });
             }
             ui.add_space(8.0);
-            if let Some((name, asking)) = &page.search.explain {
-                if let Some(answer) = explain::panel(ui, name, asking, &tone(true)) {
+            if let Some((name, asking, alone)) = &page.search.explain {
+                let shown = ui.scope(|ui| {
+                    explain::panel(ui, name, asking, alone.as_ref(), &tone(true))
+                });
+                reveal(&shown.response, name, egui::Align::TOP);
+                if let Some(answer) = shown.inner {
                     asked = Some(Asked::Search(search::Asked::Answer(answer)));
                 }
                 ui.add_space(8.0);
             }
             part(ui, Part::Folder);
-            if let Some(said) = &page.gained {
-                if kit::done_message(ui, said) {
+            if let Some((said, offers)) = &page.gained {
+                let shown = ui.scope(|ui| kit::done_message(ui, said));
+                reveal(&shown.response, said, egui::Align::Center);
+                if shown.inner {
                     asked = Some(Asked::Suggestion(suggestions::Asked::Undo));
+                }
+                if !offers.is_empty() {
+                    let on_boxes = alone::choices(ui, offers).map(Asked::Alone);
+                    asked = on_boxes.or(asked.take());
                 }
                 ui.add_space(8.0);
             }
@@ -887,7 +916,9 @@ fn screen(
                 ui.add_space(8.0);
             }
             if let Some(said) = &page.deleted {
-                if kit::done_message(ui, said) {
+                let shown = ui.scope(|ui| kit::done_message(ui, said));
+                reveal(&shown.response, said, egui::Align::Center);
+                if shown.inner {
                     asked = Some(Asked::Undelete);
                 }
                 ui.add_space(8.0);
@@ -948,7 +979,7 @@ impl NotesApp {
     }
 
     /// Opens the window of the skill in `dir`, its details shown.
-    fn skill_detail(&mut self, dir: PathBuf) {
+    pub(super) fn skill_detail(&mut self, dir: PathBuf) {
         self.skill_add.open.insert(dir.clone());
         self.skill_add.detail = Some(dir);
     }
@@ -1013,7 +1044,7 @@ impl NotesApp {
             })
             .collect();
         let lessons = self.lessons_to_keep(ctx);
-        let gained = s.gained.as_ref().and_then(|g| g.said_for(id));
+        let gained = s.gained.as_ref().and_then(|g| g.said_for(id, &s.added));
         let switched_off = s.cleaned.as_ref().and_then(|c| c.said_for(id));
         let brings = |o: &Origin| {
             let mut all = installed.iter();
@@ -1134,6 +1165,9 @@ impl NotesApp {
                     self.clean_asked(ctx, &id, asked);
                 }
             }
+            Asked::Alone(asked) => self.gained_alone(asked),
+            // Without a project shown too: added for all of them.
+            Asked::Suggestion(suggestions::Asked::Undo) => self.undo_gained(),
             Asked::Suggestion(asked) => {
                 if let Some(id) = project {
                     self.suggestion_asked(ctx, &id, asked);
@@ -1146,7 +1180,7 @@ impl NotesApp {
     }
 
     /// What switching a skill gave, said at the bottom of the window.
-    fn say_skill_switched(&mut self) {
+    pub(super) fn say_skill_switched(&mut self) {
         match self.skill_add.switch_note.take() {
             Some((_, true, said)) => self.ack(said),
             Some((_, false, said)) => self.fail(said),
@@ -1746,6 +1780,42 @@ mod tests {
         assert_eq!(h.state().2, Some(Asked::Undelete));
     }
 
+    /// « Supprimer » is clicked down the list, « Annuler » shows at the top.
+    #[test]
+    fn what_was_just_done_is_scrolled_into_view_once() {
+        const SAID: &str = "« pdf » est dans la corbeille, pour 30 jours.";
+        let state = (false, page(), 0.0f32);
+        let mut h = Harness::builder().with_size([700.0, 400.0]).build_ui_state(
+            |ui, (ready, page, offset): &mut (bool, Page, f32)| {
+                if !*ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    *ready = true;
+                    return;
+                }
+                let mut area = egui::ScrollArea::vertical().id_salt("skills");
+                if *offset > 0.0 {
+                    area = area.vertical_scroll_offset(*offset);
+                    *offset = 0.0;
+                }
+                area.show(ui, |ui| screen(ui, page, &mut String::new(), |_, _| {}));
+            },
+            state,
+        );
+        h.run_steps(4);
+        h.state_mut().2 = 500.0;
+        h.run_steps(4);
+        h.state_mut().1.deleted = Some(SAID.into());
+        h.run_steps(60);
+        let y = h.get_by_label(SAID).rect().center().y;
+        assert!((0.0..400.0).contains(&y), "{y}");
+
+        // The person scrolls away: the message lets them.
+        h.state_mut().2 = 500.0;
+        h.run_steps(60);
+        let y = h.get_by_label(SAID).rect().center().y;
+        assert!(y < 0.0, "{y}");
+    }
+
     /// Those that come with an AI or the account aren't deleted here: it is said where.
     #[test]
     fn the_skills_provided_say_where_they_are_taken_away() {
@@ -1887,7 +1957,7 @@ mod tests {
             search: search::Shown {
                 state: search::State::Found,
                 rows: vec![found_row("autre", search::RowState::Add)],
-                explain: Some(("louche".into(), asking)),
+                explain: Some(("louche".into(), asking, None)),
                 ..Default::default()
             },
             ..page()
@@ -1909,7 +1979,10 @@ mod tests {
     #[test]
     fn a_skill_added_can_be_undone() {
         let with = Page {
-            gained: Some("« pdf » est ajouté et actif dans ce projet.".into()),
+            gained: Some((
+                "« pdf » est ajouté et actif dans ce projet.".into(),
+                Vec::new(),
+            )),
             ..page()
         };
         let mut h = harness(with, 1100.0);

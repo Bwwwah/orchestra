@@ -70,6 +70,26 @@ pub enum Trashed {
     },
 }
 
+/// Steps put in the trash together (`Workspace::trash_steps`), to be put back as they were.
+/// Never saved: it only serves the « Annuler » shown right after.
+#[derive(Clone, Debug, Default)]
+pub struct TrashedSteps {
+    /// Their items in the trash, in the order they went.
+    items: Vec<String>,
+    /// Their ids in the project.
+    pub steps: Vec<String>,
+    waits: Vec<Waited>,
+}
+
+/// What a step waited for (`Step::after`) before others went to the trash, and once they had
+/// (None: it went too).
+#[derive(Clone, Debug)]
+struct Waited {
+    step: String,
+    was: Vec<String>,
+    left: Option<Vec<String>>,
+}
+
 /// The kinds the trash screen filters by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -280,6 +300,73 @@ impl Workspace {
             },
         });
         true
+    }
+
+    /// Put the steps `ids` of project `project` in the trash together, for `put_back_steps`.
+    pub fn trash_steps(&mut self, project: &str, ids: &[String], by: &str) -> TrashedSteps {
+        let waits = |ws: &Workspace| -> Vec<(String, Vec<String>)> {
+            let pr = ws.page(project).and_then(|p| p.project.as_ref());
+            let steps = pr.into_iter().flat_map(|pr| &pr.steps);
+            steps.map(|s| (s.id.clone(), s.after.clone())).collect()
+        };
+        let before = waits(self);
+        let mut out = TrashedSteps::default();
+        for id in ids {
+            if self.trash_step(project, id, by) {
+                out.items.extend(self.trash.last().map(|it| it.id.clone()));
+                out.steps.push(id.clone());
+            }
+        }
+        let after = waits(self);
+        for (step, was) in before {
+            let left = after.iter().find(|(id, _)| *id == step).map(|(_, a)| a.clone());
+            if left.as_ref() != Some(&was) {
+                out.waits.push(Waited { step, was, left });
+            }
+        }
+        out
+    }
+
+    /// Undo `trash_steps`: the steps still in the trash come back where they were, and the
+    /// sub-tasks wait for each other as before, but for those changed since. How many came back.
+    pub fn put_back_steps(&mut self, project: &str, gone: &TrashedSteps) -> usize {
+        // The id each had, and the one it has now (a shared project gives a new one).
+        let mut back: Vec<(String, String)> = Vec::new();
+        // The last one gone comes back first: each index is then the one it had.
+        for item in gone.items.iter().rev() {
+            let Some(at) = self.trash.iter().position(|it| it.id == *item) else {
+                continue;
+            };
+            let Trashed::Step { index, step, .. } = self.trash[at].what.clone() else {
+                continue;
+            };
+            let Some(pr) = self.page_mut(project).and_then(|p| p.project.as_mut()) else {
+                return 0;
+            };
+            let old = step.id.clone();
+            back.push((old, pr.put_back_step(step, index)));
+            self.trash.remove(at);
+            self.trash_gone.insert(item.clone());
+        }
+        let Some(pr) = self.page_mut(project).and_then(|p| p.project.as_mut()) else {
+            return 0;
+        };
+        let now_named = |id: &String| {
+            let new = back.iter().find(|(old, _)| old == id);
+            new.map_or(id, |(_, new)| new).clone()
+        };
+        let there: Vec<String> = pr.steps.iter().map(|s| s.id.clone()).collect();
+        for w in &gone.waits {
+            let id = now_named(&w.step);
+            let Some(s) = pr.steps.iter_mut().find(|s| s.id == id) else {
+                continue;
+            };
+            if w.left.as_ref().is_none_or(|left| *left == s.after) {
+                s.after = w.was.iter().map(now_named).filter(|id| there.contains(id)).collect();
+                s.updated = now_ms();
+            }
+        }
+        back.len()
     }
 
     /// Put the skill `name` in the trash, all its `items` with it: Orchestra's own (`ours`) or
@@ -548,6 +635,47 @@ mod tests {
             let held: Vec<&str> =
                 pr.waiting_on(&pr.steps[1]).iter().map(|s| s.title.as_str()).collect();
             assert_eq!(held, ["Écrire la corbeille"]);
+        }
+    }
+
+    /// A chain of sub-tasks that loses its middle: the order and the waits come back exactly.
+    #[test]
+    fn steps_gone_together_come_back_as_they_were() {
+        for shared in [false, true] {
+            let (mut ws, _, proj) = space();
+            let pr = ws.page_mut(&proj).unwrap().project.as_mut().unwrap();
+            pr.shared = shared;
+            pr.steps.clear();
+            let ids = ["A", "B", "C", "D", "E"].map(|t| pr.add_step(t, ""));
+            let g = pr.add_group("Demande", None);
+            for i in 0..4 {
+                let after = if i == 0 { &[][..] } else { &ids[i - 1..i] };
+                assert!(pr.set_step_group(&ids[i], Some(&g), after));
+            }
+            // By title: in a shared project, what comes back has a new id.
+            let shape = |ws: &Workspace| -> Vec<(String, Vec<String>)> {
+                let pr = ws.page(&proj).unwrap().project.as_ref().unwrap();
+                let title = |id: &String| {
+                    let s = pr.steps.iter().find(|s| s.id == *id);
+                    s.map_or("?".to_string(), |s| s.title.clone())
+                };
+                let of = |s: &Step| (s.title.clone(), s.after.iter().map(title).collect());
+                pr.steps.iter().map(of).collect()
+            };
+            let before = shape(&ws);
+            let picked = [&ids[2], &ids[1], &ids[4]].map(String::clone);
+            let asked = [&picked[..], &["unknown".to_string()]].concat();
+            let gone = ws.trash_steps(&proj, &asked, "Damien");
+            assert_eq!(gone.steps, picked);
+            assert_eq!(steps(&ws, &proj), ["A", "D"]);
+            assert_eq!(shape(&ws)[1].1, ["A"], "D waits for what is left");
+            assert_eq!(ws.trash.len(), 3);
+            assert_eq!(ws.put_back_steps(&proj, &gone), 3);
+            assert_eq!(shape(&ws), before, "shared: {shared}");
+            assert!(ws.trash.is_empty());
+            // Once only.
+            assert_eq!(ws.put_back_steps(&proj, &gone), 0);
+            assert_eq!(shape(&ws), before);
         }
     }
 

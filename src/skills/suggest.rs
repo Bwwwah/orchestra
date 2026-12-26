@@ -304,7 +304,7 @@ pub fn search(
 }
 
 /// Those of `found` worth fetching for `topic`, the best first: those about the project's
-/// language, then the most installed.
+/// language, then the most installed; those for a phone app last.
 fn candidates(
     topic: Topic,
     s: &Signals,
@@ -320,8 +320,11 @@ fn candidates(
             .filter_map(super::cleanup::language)
             .any(|l| !s.languages.contains(&l))
     };
+    // Nothing in the signals tells a phone app: a skill made for one comes after the others.
+    let phone = |name: &str| words(name).any(|w| matches!(w, "expo" | "native" | "mobile"));
     found.sort_by_key(|f| {
         (
+            phone(&f.skill.to_lowercase()),
             !ours(&f.skill.to_lowercase()),
             std::cmp::Reverse(f.installs),
         )
@@ -629,6 +632,29 @@ mod tests {
             autonomous: None,
             facts: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_skill_for_a_phone_app_comes_last() {
+        let web = Signals {
+            languages: vec![Language::JavaScript],
+            web: true,
+            ..Signals::default()
+        };
+        let all = vec![
+            found("a/a", "expo-react-native-javascript-best-practices", 9_000),
+            found("b/b", "javascript-best-practices", 10),
+        ];
+        let topic = Topic::Language(Language::JavaScript);
+        let got = candidates(topic, &web, &none(), &[], all);
+        let names: Vec<&str> = got.iter().map(|f| f.skill.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "javascript-best-practices",
+                "expo-react-native-javascript-best-practices"
+            ]
+        );
     }
 
     const REVIEW: &str = "```sh\nsudo make install\n```";

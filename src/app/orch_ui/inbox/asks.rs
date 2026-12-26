@@ -1,0 +1,459 @@
+//! A message about what a session's start asks (`start_asks`): « Activer Apps Craft » or « Non
+//! merci » for a project, and for each skill a team's sessions work without, « Autoriser »,
+//! which only opens its usual request with what it can run, or « Garder ainsi ».
+
+use super::security::line;
+use super::*;
+use crate::app::parts::kit;
+use crate::app::style::{palette, typo};
+use crate::skills::autonomous;
+use crate::skills::github::{self, Added};
+use crate::skills::scan::Verdict;
+use crate::start_asks::{self, Ask, Craft, Skills};
+
+/// The skills are read again this often while the message is shown.
+const LOOK_EVERY: Duration = Duration::from_secs(3);
+
+/// Where a skill of the message stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SkillNow {
+    Waiting,
+    /// Usable by an AI working alone.
+    Allowed,
+    /// « Garder ainsi ».
+    Kept,
+    /// Its check found a danger: it can't be allowed.
+    Danger,
+    /// It isn't in Orchestra on this computer.
+    Missing,
+}
+
+/// The skills of the message shown, as they were at the last look.
+pub(in crate::app) struct AsksLook {
+    msg: String,
+    at: Instant,
+    now: Vec<SkillNow>,
+}
+
+/// Where the project of a message about « Apps Craft » stands.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CraftNow {
+    /// Its module is on.
+    pub on: bool,
+    /// The person can change its settings.
+    pub may: bool,
+    /// No app is switched on in the settings: the module alone gives nothing.
+    pub no_app: bool,
+}
+
+/// What a click asks for; a skill by its place in the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Asked {
+    CraftOn,
+    /// « Non merci » (true), or « Annuler » after it.
+    CraftNo(bool),
+    /// The settings of the apps.
+    CraftApps,
+    Allow(usize),
+    /// « Garder ainsi » (true), or « Annuler » after it.
+    Keep(usize, bool),
+}
+
+/// Where the skill `name` stands, from those of Orchestra and those `kept` as they are.
+fn skill_now(name: &str, added: &[Added], kept: &[String]) -> SkillNow {
+    let found = added.iter().find(|a| a.fetched.name.eq_ignore_ascii_case(name));
+    if found.is_some_and(|a| autonomous::validated_as_listed(&a.fetched)) {
+        return SkillNow::Allowed;
+    }
+    if start_asks::is_kept(kept, name) {
+        return SkillNow::Kept;
+    }
+    let Some(a) = found else {
+        return SkillNow::Missing;
+    };
+    match a.fetched.scan.as_ref().map(|r| r.verdict()) {
+        Some(Verdict::Danger) => SkillNow::Danger,
+        _ => SkillNow::Waiting,
+    }
+}
+
+/// The buttons of the proposal, or what became of it.
+pub(super) fn craft_card(ui: &mut egui::Ui, c: &Craft, now: CraftNow) -> Option<Asked> {
+    let mut asked = None;
+    if now.on {
+        let said = crate::tr!(
+            "Le module « Apps Craft » est activé : les prochaines sessions de ce projet s'en serviront. Il se coupe dans « Réglages du projet ».",
+            "The module « Crafting Apps » is on: this project's next sessions will use it. It is switched off in « Project settings »."
+        );
+        line(ui, said, typo::text(13.0), palette::DONE);
+        if now.no_app {
+            let said = crate::tr!(
+                "Aucune app Craft n'est encore activée sur cet ordinateur : choisis lesquelles dans les réglages.",
+                "No Crafting App is switched on yet on this computer: pick them in the settings."
+            );
+            line(ui, said, typo::text(13.0), palette::BLOCKED);
+            let open = crate::tr!("Choisir les apps Craft", "Pick the Crafting Apps");
+            if kit::button(ui, open, true).clicked() {
+                asked = Some(Asked::CraftApps);
+            }
+        }
+        return asked;
+    }
+    if c.declined {
+        let said = crate::tr!(
+            "C'est noté : ce sera proposé de nouveau seulement si une nouvelle tâche demande un de ces fichiers.",
+            "Noted: this will only be proposed again if a new task asks for one of these files."
+        );
+        return kit::done_message(ui, said).then_some(Asked::CraftNo(false));
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+        let on = crate::tr!("Activer Apps Craft", "Switch Crafting Apps on");
+        let on = ui.add_enabled_ui(now.may, |ui| kit::button(ui, on, true)).inner;
+        let on = on.on_disabled_hover_text(crate::tr!(
+            "Ce projet est en lecture seule, ou n'est plus là.",
+            "This project is read-only, or no longer there."
+        ));
+        if on.clicked() {
+            asked = Some(Asked::CraftOn);
+        }
+        if kit::button(ui, crate::tr!("Non merci", "No thanks"), false).clicked() {
+            asked = Some(Asked::CraftNo(true));
+        }
+    });
+    asked
+}
+
+/// A card per skill.
+pub(super) fn skills_list(ui: &mut egui::Ui, k: &Skills, now: &[SkillNow]) -> Option<Asked> {
+    let mut asked = None;
+    if !now.is_empty() && now.iter().all(|s| matches!(s, SkillNow::Allowed | SkillNow::Kept)) {
+        let said = crate::tr!(
+            "Tout est réglé : tu n'as plus rien à faire ici.",
+            "All settled: nothing left for you to do here."
+        );
+        line(ui, said, typo::text(14.0), palette::DONE);
+    }
+    for (i, (name, now)) in k.skills.iter().zip(now).enumerate() {
+        let card = |ui: &mut egui::Ui| skill_card(ui, i, name, *now);
+        asked = ui.push_id(("ask-skill", i), card).inner.or(asked);
+    }
+    asked
+}
+
+fn skill_card(ui: &mut egui::Ui, i: usize, name: &str, now: SkillNow) -> Option<Asked> {
+    let mut asked = None;
+    egui::Frame::new()
+        .fill(palette::BG)
+        .stroke(egui::Stroke::new(1.0, palette::BORDER))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            line(ui, name, typo::semibold(13.5), palette::TEXT);
+            let why = match now {
+                SkillNow::Allowed => {
+                    let said = crate::tr!(
+                        "Autorisé : les prochaines sessions de l'équipe s'en serviront.",
+                        "Allowed: the team's next sessions will use it."
+                    );
+                    line(ui, said, typo::text(13.0), palette::DONE);
+                    return;
+                }
+                SkillNow::Kept => {
+                    let said = crate::tr!(
+                        "Gardé ainsi : l'équipe travaille sans lui, et ce n'est plus signalé.",
+                        "Left as it is: the team works without it, and this is no longer told."
+                    );
+                    if kit::done_message(ui, said) {
+                        asked = Some(Asked::Keep(i, false));
+                    }
+                    return;
+                }
+                SkillNow::Waiting => None,
+                SkillNow::Danger => Some(crate::tr!(
+                    "La vérification de sécurité a trouvé un danger dans ce skill : il ne peut pas servir quand une IA travaille seule.",
+                    "The security check found a danger in this skill: it can't be used when an AI works alone."
+                )),
+                SkillNow::Missing => Some(crate::tr!(
+                    "Ce skill n'est pas dans Orchestra sur cet ordinateur : ajoute-le d'abord depuis l'écran Skills.",
+                    "This skill isn't in Orchestra on this computer: add it first from the Skills screen."
+                )),
+            };
+            if let Some(why) = why {
+                line(ui, why, typo::text(13.0), palette::BLOCKED);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                if why.is_none()
+                    && kit::accent_button(ui, crate::tr!("Autoriser", "Allow"))
+                        .on_hover_text(crate::tr!(
+                            "Montre d'abord ce que ce skill peut exécuter. Rien n'est autorisé avant ta confirmation.",
+                            "First shows what this skill can run. Nothing is allowed before you confirm."
+                        ))
+                        .clicked()
+                {
+                    asked = Some(Asked::Allow(i));
+                }
+                if kit::button(ui, crate::tr!("Garder ainsi", "Leave as it is"), false)
+                    .on_hover_text(crate::tr!(
+                        "L'équipe continue sans ce skill, et ce n'est plus signalé.",
+                        "The team goes on without this skill, and this is no longer told."
+                    ))
+                    .clicked()
+                {
+                    asked = Some(Asked::Keep(i, true));
+                }
+            });
+        });
+    asked
+}
+
+impl NotesApp {
+    /// Looks at the skills of message `i`, shown, when it is due.
+    pub(super) fn look_at_asks(&mut self, ctx: &egui::Context, i: usize) {
+        let m = &self.ws.inbox[i];
+        let Some(Ask::Skills(k)) = &m.asks else {
+            self.asks_look = None;
+            return;
+        };
+        ctx.request_repaint_after(LOOK_EVERY);
+        let former = self.asks_look.as_ref().filter(|l| l.msg == m.id);
+        if former.is_some_and(|l| l.at.elapsed() < LOOK_EVERY) {
+            return;
+        }
+        let added = github::added(&github::store_dir());
+        let kept = start_asks::kept(&k.team);
+        let now = k.skills.iter().map(|n| skill_now(n, &added, &kept)).collect();
+        self.asks_look = Some(AsksLook { msg: m.id.clone(), at: Instant::now(), now });
+    }
+
+    /// The buttons of what the message `m` asks.
+    pub(super) fn asks_shown(&self, ui: &mut egui::Ui, m: &InboxMsg) -> Option<Asked> {
+        let ask = m.asks.as_ref()?;
+        // The text above draws its lines closer.
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.add_space(4.0);
+        match ask {
+            Ask::Craft(c) => {
+                let pr = self.ws.page(&m.project).filter(|p| !p.trashed);
+                let pr = pr.and_then(|p| p.project.as_ref());
+                let now = CraftNow {
+                    on: pr.is_some_and(|pr| pr.has_module(crate::project::Module::Craft)),
+                    may: pr.is_some_and(|pr| !pr.read_only),
+                    no_app: self.ws.settings.craft_on.is_empty(),
+                };
+                craft_card(ui, c, now)
+            }
+            Ask::Skills(k) => {
+                let look = self.asks_look.as_ref().filter(|l| l.msg == m.id)?;
+                skills_list(ui, k, &look.now)
+            }
+        }
+    }
+
+    /// Does what was `asked` on message `i`.
+    pub(super) fn ask_answered(&mut self, i: usize, asked: Asked) {
+        let m = &mut self.ws.inbox[i];
+        m.read = true;
+        let project = m.project.clone();
+        self.dirty_since.get_or_insert_with(Instant::now);
+        let saved = match (asked, &mut m.asks) {
+            (Asked::CraftOn, Some(Ask::Craft(_))) => {
+                let pr = self.ws.page_mut(&project).and_then(|p| p.project.as_mut());
+                if let Some(pr) = pr.filter(|pr| !pr.read_only) {
+                    pr.set_module(crate::project::Module::Craft, Some(true));
+                }
+                Ok(())
+            }
+            (Asked::CraftNo(no), Some(Ask::Craft(c))) => {
+                let saved = start_asks::decline(&project, &c.tasks, no);
+                if saved.is_ok() {
+                    c.declined = no;
+                }
+                saved
+            }
+            (Asked::CraftApps, _) => {
+                self.open_settings(crate::app::settings::SettingsTab::Craft);
+                Ok(())
+            }
+            (Asked::Allow(k), Some(Ask::Skills(s))) => {
+                if let Some(name) = s.skills.get(k).cloned() {
+                    self.ask_alone(&project, &name);
+                }
+                Ok(())
+            }
+            (Asked::Keep(k, yes), Some(Ask::Skills(s))) => match s.skills.get(k) {
+                Some(name) => start_asks::keep(&s.team, name, yes),
+                None => Ok(()),
+            },
+            _ => Ok(()),
+        };
+        // Read again at once, and on coming back from the skill's request.
+        self.asks_look = None;
+        if let Err(e) = saved {
+            self.fail(e);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skills::github::Fetched;
+    use crate::skills::scan::{Finding, Level, RULES, Report, Rule};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    type Drawn = Harness<'static, Option<Asked>>;
+
+    fn drawn(width: f32, draw: impl Fn(&mut egui::Ui) -> Option<Asked> + 'static) -> Drawn {
+        let mut h = Harness::builder().with_size([width, 700.0]).build_ui_state(
+            move |ui, out: &mut Option<Asked>| {
+                if crate::app::fonts_ready(ui)
+                    && let Some(a) = draw(ui)
+                {
+                    *out = Some(a);
+                }
+            },
+            None,
+        );
+        h.run_steps(4);
+        h
+    }
+
+    fn click(h: &mut Drawn, label: &str) -> Option<Asked> {
+        *h.state_mut() = None;
+        h.get_by_label(label).click();
+        h.run_steps(24);
+        *h.state()
+    }
+
+    fn craft(declined: bool, now: CraftNow) -> Drawn {
+        let c = Craft { declined, ..Default::default() };
+        drawn(640.0, move |ui| craft_card(ui, &c, now))
+    }
+
+    const OFF: CraftNow = CraftNow { on: false, may: true, no_app: true };
+
+    #[test]
+    fn craft_is_switched_on_or_refused() {
+        let mut h = craft(false, OFF);
+        assert_eq!(click(&mut h, "Activer Apps Craft"), Some(Asked::CraftOn));
+        assert_eq!(click(&mut h, "Non merci"), Some(Asked::CraftNo(true)));
+        // Refused: it can be taken back.
+        let mut h = craft(true, OFF);
+        assert!(h.query_by_label("Activer Apps Craft").is_none());
+        assert_eq!(click(&mut h, "Annuler"), Some(Asked::CraftNo(false)));
+        // A read-only project is left alone.
+        let mut h = craft(false, CraftNow { may: false, ..OFF });
+        assert_eq!(click(&mut h, "Activer Apps Craft"), None);
+    }
+
+    /// Switched on, from here or from the project's settings, even after « Non merci ».
+    #[test]
+    fn craft_on_only_asks_for_apps_when_there_is_none() {
+        for declined in [false, true] {
+            let mut h = craft(declined, CraftNow { on: true, ..OFF });
+            assert!(h.query_by_label("Non merci").is_none());
+            assert_eq!(click(&mut h, "Choisir les apps Craft"), Some(Asked::CraftApps));
+        }
+        let h = craft(false, CraftNow { on: true, may: true, no_app: false });
+        assert!(h.query_by_label("Choisir les apps Craft").is_none());
+    }
+
+    fn skills(now: &[SkillNow], width: f32) -> Drawn {
+        let names = (0..now.len()).map(|i| format!("skill-{i}")).collect();
+        let k = Skills { team: "dev".into(), name: "Dev".into(), skills: names };
+        let now = now.to_vec();
+        drawn(width, move |ui| skills_list(ui, &k, &now))
+    }
+
+    #[test]
+    fn each_skill_is_allowed_or_left_on_its_own() {
+        let mut h = skills(&[SkillNow::Allowed, SkillNow::Waiting], 640.0);
+        h.get_by_label("skill-0");
+        assert_eq!(click(&mut h, "Autoriser"), Some(Asked::Allow(1)));
+        assert_eq!(click(&mut h, "Garder ainsi"), Some(Asked::Keep(1, true)));
+        // One button per skill, none for them all.
+        let h = skills(&[SkillNow::Waiting; 3], 640.0);
+        assert_eq!(h.query_all_by_label("Autoriser").count(), 3);
+        assert!(h.query_by_label_contains("Tout est réglé").is_none());
+    }
+
+    #[test]
+    fn a_skill_left_as_it_is_can_be_taken_back() {
+        let mut h = skills(&[SkillNow::Allowed, SkillNow::Kept], 640.0);
+        h.get_by_label("Tout est réglé : tu n'as plus rien à faire ici.");
+        assert_eq!(click(&mut h, "Annuler"), Some(Asked::Keep(1, false)));
+    }
+
+    #[test]
+    fn a_dangerous_or_missing_skill_cant_be_allowed() {
+        for now in [SkillNow::Danger, SkillNow::Missing] {
+            let mut h = skills(&[now], 640.0);
+            assert!(h.query_by_label("Autoriser").is_none(), "{now:?}");
+            assert_eq!(click(&mut h, "Garder ainsi"), Some(Asked::Keep(0, true)));
+        }
+    }
+
+    #[test]
+    fn the_buttons_stay_within_a_narrow_message() {
+        let h = skills(&[SkillNow::Waiting], 260.0);
+        for name in ["Autoriser", "Garder ainsi"] {
+            let r = h.get_by_label(name).rect();
+            assert!(r.left() >= 0.0 && r.right() <= 260.0, "{name}: {r:?}");
+        }
+    }
+
+    fn added(name: &str, level: Option<Level>, validated: bool) -> Added {
+        let finding = |level| Finding {
+            rule: Rule::Network,
+            level,
+            file: "a.sh".into(),
+            line: 1,
+            excerpt: "x".into(),
+        };
+        let scan = Report {
+            rules: RULES,
+            at: 0,
+            fingerprint: "f".into(),
+            findings: level.map(finding).into_iter().collect(),
+            more: 0,
+        };
+        Added {
+            fetched: Fetched {
+                name: name.into(),
+                repo: "o/r".into(),
+                path: String::new(),
+                commit: String::new(),
+                reference: String::new(),
+                added_at: 0,
+                folder: String::new(),
+                scan: Some(scan),
+                autonomous: validated.then(|| "f".into()),
+                facts: Default::default(),
+            },
+            description: String::new(),
+            dir: format!("/s/{name}").into(),
+        }
+    }
+
+    #[test]
+    fn where_a_skill_stands_follows_its_validation_then_the_choice() {
+        let all = [
+            added("tdd", None, true),
+            added("pdf", Some(Level::Review), false),
+            added("bad", Some(Level::Danger), false),
+        ];
+        let kept = ["TDD".to_string(), "lint".to_string()];
+        let now = |name: &str, kept: &[String]| skill_now(name, &all, kept);
+        // Allowed on the Skills screen after « Garder ainsi »: allowed.
+        assert_eq!(now("TDD", &kept), SkillNow::Allowed);
+        assert_eq!(now("pdf", &kept), SkillNow::Waiting);
+        assert_eq!(now("bad", &kept), SkillNow::Danger);
+        assert_eq!(now("lint", &[]), SkillNow::Missing);
+        assert_eq!(now("lint", &kept), SkillNow::Kept);
+    }
+}

@@ -19,7 +19,7 @@ enum View {
     Home,
     Trash,
     Projects,
-    /// « Mes tâches »: the steps the person is responsible for (my_tasks.rs).
+    /// « Mes tâches »: the open tasks of every project (my_tasks.rs).
     Tasks,
     Orchestra,
     Inbox,
@@ -56,6 +56,11 @@ enum Action {
         row: String,
     },
     TrashSteps(String, Vec<String>),
+    /// The tasks selected in a project's « Tâches » tab go to the trash, said there with
+    /// « Annuler » (project id, their ids, what to say).
+    TrashSelected(String, Vec<String>, String),
+    /// That « Annuler » (project id, what went).
+    PutBackSteps(String, crate::trash::TrashedSteps),
     /// The trash screen: a page, a row or a step brought back or
     /// deleted for good, and the whole trash emptied.
     RestoreTrashed(crate::trash::Ref),
@@ -88,6 +93,13 @@ enum Action {
     /// « Lancer » on a step entrusted to an AI, or « Lancer avec mon IA » on one of the
     /// person's (project id, step id): a session on it alone.
     LaunchStep(String, String),
+    /// « Lancer les N » on the tasks selected (project id, those that can go, how many can't):
+    /// they join the project's launch queue.
+    QueueTasks(String, Vec<String>, usize),
+    /// The same from « Mes tâches »: tasks of one or several projects (project id, step ids).
+    QueueChosen(Vec<(String, Vec<String>)>),
+    /// A click on a project's launch queue.
+    Queue(String, crate::launch_queue::Act),
     /// « Découper avec l'IA » on a step (project id, step id): the AI proposes sub-tasks.
     SplitStep(String, String),
     /// « Lancer un débat » on what the AI proposed for a new task (project id): it waits for the
@@ -213,6 +225,10 @@ pub struct NotesApp {
     launch_settings: Option<String>,
     /// « Réglages du projet », a panel (see projects/settings_panel.rs).
     project_settings: projects::SettingsPanel,
+    /// The points of the security message shown in the inbox.
+    security_look: Option<orch_ui::SecurityLook>,
+    /// The skills of the message shown in the inbox that asks to allow some.
+    asks_look: Option<orch_ui::AsksLook>,
     /// The page whose « Versions » window is open, with its versions (history.rs).
     page_versions: Option<page_versions::Open>,
     /// Text of the "add a step" field on a project page.
@@ -397,6 +413,8 @@ impl NotesApp {
             new_project: None,
             launch_settings: None,
             project_settings: Default::default(),
+            security_look: None,
+            asks_look: None,
             page_versions: None,
             new_step: String::new(),
             watcher: None,
@@ -771,15 +789,7 @@ impl NotesApp {
                 self.ws.data_format = disk.data_format;
                 self.warn_newer_data();
             }
-            for m in &disk.inbox {
-                match self.ws.inbox.iter_mut().find(|x| x.id == m.id) {
-                    // An AI received the answer (written on disk by the MCP server).
-                    Some(x) => x.seen_at = x.seen_at.max(m.seen_at),
-                    None if !self.inbox_removed.contains(&m.id) => self.ws.inbox.push(m.clone()),
-                    None => {}
-                }
-            }
-            self.ws.inbox.sort_by_key(|m| m.at);
+            self.ws.merge_inbox(&disk.inbox, &self.inbox_removed);
             self.take_snapshot();
         }
         // The teams changed here go into their document before it is written (teams.rs).
@@ -1019,6 +1029,9 @@ impl NotesApp {
                         ));
                     }
                 }
+                Action::PutBackSteps(page, gone) => {
+                    self.ws.put_back_steps(&page, &gone);
+                }
                 Action::RestoreTrashed(what) => match self.ws.restore(&what) {
                     Ok(()) => {
                         // It may be a skill: the screen Skills reads them again.
@@ -1126,8 +1139,12 @@ impl NotesApp {
                 | Action::LaunchAll(_)
                 | Action::LaunchPlan(_)
                 | Action::LaunchStep(..)
+                | Action::TrashSelected(..)
                 | Action::SplitStep(..)
                 | Action::PrepareTask(..) => {}
+                Action::QueueTasks(id, tasks, left) => self.queue_tasks(&id, &tasks, left),
+                Action::QueueChosen(tasks) => self.queue_chosen(&tasks),
+                Action::Queue(id, act) => self.queue_act(&id, &act),
                 Action::ShowOrchestra => {
                     self.leave_settings();
                     self.view = View::Orchestra;
@@ -1338,6 +1355,7 @@ impl NotesApp {
                             .and_then(|p| p.project.as_ref())
                             .map(|pr| self.orch.step_sessions(&cur, &pr.steps, &self.ws.runs))
                             .unwrap_or_default();
+                        let queue = self.queue_line(&cur);
                         // And all its sessions at work, for its overview.
                         let run_sessions = self
                             .ws
@@ -1498,6 +1516,7 @@ impl NotesApp {
                                 reviewing,
                                 running,
                                 step_sessions,
+                                queue,
                                 run_sessions,
                                 step_runs,
                                 can_launch,
@@ -2016,7 +2035,21 @@ impl eframe::App for NotesApp {
                 _ => None,
             })
             .collect();
+        let trashed: Vec<(String, Vec<String>, String)> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::TrashSelected(id, steps, said) => {
+                    Some((id.clone(), steps.clone(), said.clone()))
+                }
+                _ => None,
+            })
+            .collect();
         self.apply(actions);
+        for (id, steps, said) in trashed {
+            let me = self.my_name();
+            let gone = self.ws.trash_steps(&id, &steps, &me);
+            projects::note_trashed(&ctx, &id, gone, said);
+        }
         for (id, group) in debated {
             self.prepare_debated(&ctx, &id, &group);
         }

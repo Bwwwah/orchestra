@@ -115,7 +115,7 @@ fn merge_card(
         for s in &open {
             asked = asked
                 .take()
-                .or(task_row(ui, b, s, &ids, b.all_finished(s), menu));
+                .or(task_row(ui, b, s, &ids, b.all_finished(s), menu, None));
             if let Some(said) = part_of(b, s) {
                 ui.horizontal(|ui| {
                     ui.add_space(BOX + 10.0);
@@ -126,7 +126,7 @@ fn merge_card(
         }
         if done_link(ui, b.page_id, crate::teams::MERGE, done.len()) {
             for s in &done {
-                asked = asked.take().or(task_row(ui, b, s, &[], true, menu));
+                asked = asked.take().or(task_row(ui, b, s, &[], true, menu, None));
             }
         }
     });
@@ -500,6 +500,7 @@ mod tests {
                     versions: true,
                     debates: &[],
                     busy: vec![],
+                    selectable: vec![],
                 };
                 let got = team_board(ui, &board, &mut |_, _, _| {});
                 if got.is_some() {

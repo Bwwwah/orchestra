@@ -4,6 +4,7 @@
 use super::*;
 
 mod launch;
+mod queue;
 pub(super) use launch::Launch;
 
 // Unix: their terminal runs `cat`.
@@ -235,6 +236,7 @@ impl NotesApp {
             self.finish_run(i, &why, &summary);
         }
         self.merge_to_main(ctx);
+        self.queue_tick(ctx);
         self.mark_busy_copies();
         if !self.orch.runs.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(500));
@@ -341,6 +343,11 @@ impl NotesApp {
     /// Tell the person, in the inbox, which sessions wait for them.
     fn notify_paused(&mut self, paused: Vec<Paused>) {
         for (project, title, why) in paused {
+            // With the responder: the question comes to the inbox by itself if it can't answer.
+            let asked = |m: &crate::model::InboxMsg| m.project == project && m.waits_for_person();
+            if why == Wait::Question && !self.ws.inbox.iter().any(asked) {
+                continue;
+            }
             let silent = self
                 .orch
                 .runs
@@ -1459,11 +1466,28 @@ impl NotesApp {
             .unwrap_or(0);
         let before = r.steps_at_start.clone();
         let asked = crate::model::question_pending(&self.ws.inbox, &project, r.started_wall);
+        let issue = step_issue(&why, resume_at > 0, asked);
+        // What the launch queue makes of it, when it started this session.
+        let how = {
+            let o = &self.ws.settings.orch;
+            let (global, week) = (o.five_limit(r.agent), o.week_limit_of(r.agent));
+            let limited = queue::stopped_by_limit(&why, (r.ceiling, r.limit), global, week);
+            let (reset, meter) = (r.quota_reset, r.meter());
+            let reset = reset.or_else(|| self.figures_by_meter().get(&meter)?.five_reset);
+            // Unknown: looked at again in an hour.
+            let reset = reset.filter(|&t| t > now).unwrap_or(now + 3_600_000);
+            let said = if asked {
+                crate::tr!("sa session attend ta réponse à une question", "its session waits for your answer to a question")
+            } else {
+                why.as_str()
+            };
+            queue::how_ended(issue.as_ref(), limited, crate::model::resume_time(reset), said)
+        };
         // A session on one step: the step follows how it ended, before the report lists
         // what was finished.
         let mut own_issue = None;
         if let Some(rec) = self.ws.runs.iter().find(|x| x.id == id).cloned()
-            && let Some(issue) = step_issue(&why, resume_at > 0, asked)
+            && let Some(issue) = issue
         {
             self.end_run_step(&rec, &issue);
             if !rec.step.is_empty() {
@@ -1563,6 +1587,7 @@ impl NotesApp {
         }
         let rec = rec.clone();
         let (commits, dirty) = auto::work_done(&rec, &base);
+        self.queue_ended(&rec, how, !commits.is_empty() || dirty > 0);
         // Started from the maestro's plan: sending to GitHub is the person's.
         if !rec.person_ships {
             auto::push_copy_later(rec.worktree.clone());
@@ -1835,6 +1860,10 @@ impl NotesApp {
             }
         }
         for (id, merge, title, res) in finished {
+            if let (1 | 2, Err(e)) = (merge, &res) {
+                let why = crate::trf!("son travail n'a pas pu être fusionné : {e}", "its work couldn't be merged: {e}");
+                self.queue_failed(&id, &why);
+            }
             match res {
                 Ok(m) => {
                     if let Some(x) = self.ws.runs.iter_mut().find(|x| x.id == id) {
@@ -1880,28 +1909,38 @@ impl NotesApp {
         let Some(rec) = self.ws.runs.iter().find(|r| r.id == id).cloned() else {
             return;
         };
+        let prompt = super::inbox::merge_fix_prompt(&rec, error);
+        let title = crate::trf!("Fusion · {}", "Merge · {}", rec.title);
+        self.open_project_ai(ctx, &rec.project, &title, &rec.root, prompt);
+    }
+
+    /// Open the AI of `project` (the one its sessions start with) in the built-in terminal, in
+    /// `folder`, with `prompt` as its first message: the person sees it work and answers it.
+    /// `title`: the terminal's, before the AI's name.
+    pub(super) fn open_project_ai(
+        &self,
+        ctx: &egui::Context,
+        project: &str,
+        title: &str,
+        folder: &str,
+        prompt: String,
+    ) {
         let agent = self
             .ws
-            .page(&rec.project)
+            .page(project)
             .and_then(|p| p.project.as_ref())
             .and_then(|pr| pr.launch.as_ref())
             .and_then(|l| l.agent)
             .unwrap_or(crate::auto::Agent::ClaudeCode);
-        let prompt = super::inbox::merge_fix_prompt(&rec, error);
-        let title = crate::trf!(
-            "Fusion · {} · {}",
-            "Merge · {} · {}",
-            rec.title,
-            agent.label()
-        );
+        let title = format!("{title} · {}", agent.label());
         // Given as its first message rather than typed in: a question it asks first (is the
         // folder trusted?) would take the keys.
         match agent.with_first_prompt(&prompt) {
-            Some(cmd) => super::super::term_ui::request(ctx, &title, &rec.root, Some(cmd)),
+            Some(cmd) => super::super::term_ui::request(ctx, &title, folder, Some(cmd)),
             None => super::super::term_ui::request_with_input(
                 ctx,
                 &title,
-                &rec.root,
+                folder,
                 agent.ai().launch().map(str::to_string),
                 Some(prompt),
             ),

@@ -264,7 +264,7 @@ fn folder_of(pr: &Project) -> Result<String, String> {
 }
 
 /// The AI chosen: wired for working alone, plugged in, and allowed by the space.
-fn usable(agent: Agent, plugged: &[crate::setup::Ai]) -> Result<(), String> {
+pub(super) fn usable(agent: Agent, plugged: &[crate::setup::Ai]) -> Result<(), String> {
     if !agent.ready() {
         return Err(crate::trf!(
             "le travail autonome n'est pas encore possible avec {}",
@@ -289,7 +289,7 @@ fn usable(agent: Agent, plugged: &[crate::setup::Ai]) -> Result<(), String> {
 /// window) and its share from its start. `fig`: the figures of the AI chosen, on the account
 /// it works on: never another AI's (Claude Code's window full doesn't stop a Codex session,
 /// nor the reverse) nor another account's.
-fn room(
+pub(super) fn room(
     agent: Agent,
     fig: Figures,
     o: &crate::model::OrchSettings,
@@ -712,17 +712,17 @@ impl NotesApp {
         };
         let term = start.terminal(ctx, &self.ws.settings, key)?;
         // A problem found in the project is only a warning: the session goes on.
-        let scan_warning =
-            crate::preflight::warning(&crate::preflight::scan(Path::new(&start.copy.worktree)));
-        let craft_proposal = crate::catalog::craft_module_proposal(pr);
-        let skills_left_out = start
-            .team
-            .as_ref()
-            .and_then(|t| crate::team_ai::skills_left_out(t, &crate::team_ai::ready_skills()));
+        let issues = crate::preflight::scan(Path::new(&start.copy.worktree));
+        let ready = crate::team_ai::ready_skills();
+        let (asks, asks_kept) = crate::start_asks::look(project, pr, start.team.as_ref(), &ready);
         let id = crate::model::new_id();
         let (kept, mission) = start.l.missions(pr);
         let first_prompt = start.prompt(&self.ws, &mission);
-        let rec = start.record(&id, kept);
+        let mut rec = start.record(&id, kept);
+        // Antigravity reads no skill of Orchestra, validated or not.
+        if agent != Agent::Antigravity {
+            rec.skills_unread = crate::app::skills_ui::unread_in(&crate::data_folder::expand(&folder));
+        }
         let live = start.live(id, term, first_prompt, &self.ws.settings);
         // A new session replaces any planned restart of this project.
         let replaced = cancel_resumes(&mut self.ws.runs, project);
@@ -730,17 +730,13 @@ impl NotesApp {
         self.ws.settings.screen_granted_version = granted_version;
         self.dirty_since.get_or_insert_with(Instant::now);
         self.orch.runs.push(live);
-        for (title, text) in [
-            ("Sécurité : à vérifier avant la session", scan_warning),
-            ("Apps Craft : activer le module ?", craft_proposal),
-            (
-                crate::tr!("Skills de l'équipe non utilisés", "Team skills not used"),
-                skills_left_out,
-            ),
-        ] {
-            if let Some(text) = text {
-                self.ws.notify("info", project, title, &text, None);
-            }
+        self.tell_security(project, issues);
+        for ask in asks {
+            let gone = crate::start_asks::send(&mut self.ws, project, ask);
+            self.inbox_removed.extend(gone);
+        }
+        if let Err(e) = asks_kept {
+            self.fail(e);
         }
         // The step a replaced restart was waiting on is released.
         for left in replaced {
@@ -756,5 +752,21 @@ impl NotesApp {
             pr.start_step(id, &holder_of(agent, &crate::store::computer_id()));
         }
         Ok(())
+    }
+
+    /// A message about what the scan of `project` found, only for what is new or is to be
+    /// told again.
+    fn tell_security(&mut self, project: &str, issues: Vec<crate::preflight::Issue>) {
+        use crate::preflight::known;
+        let (news, saved) = known::look(project, issues);
+        if let Some(news) = news {
+            let root = self.security_root(project);
+            let gone = known::send(&mut self.ws, project, &news, root.as_deref());
+            self.inbox_removed.extend(gone);
+        }
+        if let Err(e) = saved {
+            self.fail(e);
+        }
+        self.security_changed(project);
     }
 }

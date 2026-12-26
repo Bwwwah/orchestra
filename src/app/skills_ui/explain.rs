@@ -48,6 +48,8 @@ struct Point {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Answer {
     Files,
+    /// The box for the autonomous sessions, ticked or not.
+    Alone(bool),
     Yes,
     No,
 }
@@ -356,8 +358,15 @@ fn extract(dir: &Path, f: &Finding) -> (String, String, String) {
 }
 
 /// The panel under a skill (`name`) the person asked to switch on. Nothing is ticked nor
-/// chosen beforehand: « Annuler » has the keyboard.
-pub(super) fn panel(ui: &mut egui::Ui, name: &str, asking: &Asking, t: &Tone) -> Option<Answer> {
+/// chosen beforehand: « Annuler » has the keyboard. `alone`: the box for the autonomous
+/// sessions, as a skill is added; never shown with a danger.
+pub(super) fn panel(
+    ui: &mut egui::Ui,
+    name: &str,
+    asking: &Asking,
+    alone: Option<&alone::Offer>,
+    t: &Tone,
+) -> Option<Answer> {
     let danger = asking.danger();
     let (fill, border, ink) = if danger {
         (DANGER_FILL, DANGER_BORDER, palette::DANGER)
@@ -417,6 +426,12 @@ pub(super) fn panel(ui: &mut egui::Ui, name: &str, asking: &Asking, t: &Tone) ->
                 palette::TEXT_SECOND,
             );
             ui.add_space(4.0);
+            if let Some(o) = alone.filter(|_| !danger) {
+                if let Some(on) = alone::choice(ui, o, false) {
+                    answer = Some(Answer::Alone(on));
+                }
+                ui.add_space(4.0);
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 if kit::button(ui, crate::tr!("Voir ses fichiers", "See its files"), false).clicked() {
@@ -513,7 +528,7 @@ mod tests {
                     return;
                 }
                 let t = tone(true);
-                if let Some(a) = panel(ui, "louche", asking, &t) {
+                if let Some(a) = panel(ui, "louche", asking, None, &t) {
                     *answer = Some(a);
                 }
             },

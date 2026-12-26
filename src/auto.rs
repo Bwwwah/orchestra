@@ -2610,6 +2610,21 @@ mod tests {
         assert!(p.ends_with("| (aucune sortie)"), "{p}");
     }
 
+    /// The active skills the session didn't read take one line of its report, and none when it
+    /// read them all.
+    #[test]
+    fn the_report_names_the_skills_not_read() {
+        use crate::model::RunRecord;
+        let all_read = session_report(&RunRecord::default(), &[], 0, "");
+        assert!(!all_read.contains("non lus"), "{all_read}");
+        let r = RunRecord {
+            skills_unread: vec!["pdf".into(), "tdd".into()],
+            ..Default::default()
+        };
+        let md = session_report(&r, &[], 0, "");
+        assert!(md.contains("- **Skills actifs non lus** : pdf, tdd ("), "{md}");
+    }
+
     /// The report lists how Orchestra's own checks went, a failed command's output in a
     /// code block it can't get out of; no section when nothing was checked.
     #[test]

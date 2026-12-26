@@ -1555,6 +1555,8 @@ impl NotesApp {
             }
             Click::CancelResume(project) => {
                 for left in cancel_resumes(&mut self.ws.runs, &project) {
+                    let why = crate::tr!("tu as annulé la reprise de sa session", "you cancelled the restart of its session");
+                    self.queue_failed(&left.id, why);
                     self.end_run_step(&left, &StepIssue::Interrupted);
                 }
                 self.dirty_since.get_or_insert_with(Instant::now);

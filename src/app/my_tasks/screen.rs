@@ -1,756 +1,893 @@
-//! « Mes tâches »: the open steps the person is
-//! responsible for, in every project of the space, seen two ways. « Par urgence »: what
-//! blocks an AI, what is for today (late, due today, high priority, in progress), and the
-//! rest for later. « Par projet »: a card per project. Each row: a box to tick the step
-//! done, its title, its project and team, why it is where it is, its due day (red when
-//! late) and a button opening the screen to act on it.
+//! « Mes tâches » on screen: a card for what waits for the person; under it, a card per project
+//! for the tasks ready to start beside what is under way; at the bottom, once a task is chosen,
+//! the bar that starts them. The parts are sorted in `my_tasks.rs`, what the bar does in
+//! `going.rs`.
 
+use super::going::{Chosen, Going, Plan, Plans, going};
 use super::*;
-use crate::app::nav_column::NavTeam;
+use crate::app::icons::{self, Icon};
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
-use crate::project::StepPriority;
+use crate::auto::Agent;
+use crate::launch_queue::Act;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Around the screen (less on a narrow window), and the screen's widest.
 const PAD: f32 = 24.0;
-const MAX_W: f32 = 960.0;
-/// Below this width, the head's switch goes under its title.
-const HEAD_ONE_ROW_W: f32 = 560.0;
+const MAX_W: f32 = 1600.0;
 /// Between two cards.
 const GAP: f32 = 16.0;
+/// Below this width, a single column.
+const TWO_COLUMNS: f32 = 1000.0;
+/// « En cours »: a quarter of the width, at least this.
+const RUNNING_W: f32 = 320.0;
+/// Below this width, a task's team and AI go under its title.
+const ONE_LINE: f32 = 620.0;
+/// The columns of a task's row: its team, its AI, its button.
+const TEAM_W: f32 = 130.0;
+const AI_W: f32 = 150.0;
+const BUTTON_W: f32 = 120.0;
+/// The AIs planned, and what they have used, are read again after this long.
+const PLANS_MS: u64 = 2_000;
 
-/// Where a task goes in « Par urgence », in this order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Urgency {
-    /// An AI said it is blocked on it.
-    Blocking,
-    /// Late, due today, of high priority, or in progress.
-    Today,
-    Later,
-}
-
-impl Urgency {
-    const ALL: [Urgency; 3] = [Urgency::Blocking, Urgency::Today, Urgency::Later];
-
-    fn label(self) -> &'static str {
-        match self {
-            Urgency::Blocking => crate::tr!("Ce qui bloque une IA", "Blocking an AI"),
-            Urgency::Today => crate::tr!("Aujourd'hui", "Today"),
-            Urgency::Later => crate::tr!("Plus tard", "Later"),
-        }
-    }
-
-    fn color(self) -> Color32 {
-        match self {
-            Urgency::Blocking => palette::BLOCKED,
-            Urgency::Today => palette::ACCENT,
-            Urgency::Later => palette::TEXT_FAINT,
-        }
-    }
-}
-
-/// How the screen shows the tasks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Mode {
-    #[default]
-    ByUrgency,
-    ByProject,
-}
-
-/// A task's due day: what is said, and whether it is past.
-#[derive(Clone, Debug, PartialEq)]
-struct Due {
-    text: String,
-    late: bool,
-}
-
-/// One of the person's open steps, sorted.
-struct Task<'a> {
-    project_id: &'a str,
-    project: String,
-    step: &'a Step,
-    urgency: Urgency,
-    /// Why it is where it is: what blocks it, how late it is…
-    reason: String,
-    due: Option<Due>,
-    /// None until the steps have a team.
-    team: Option<NavTeam>,
-    /// The question waiting for the person in its project, while an AI is blocked on it:
-    /// the button answers it.
-    question: Option<&'a str>,
-    /// Its project can't be changed here: its box can't be ticked.
-    read_only: bool,
-}
-
-/// Days from `from` to `to` (« 2026-12-18 »); None if either isn't a day.
-fn days_between(from: &str, to: &str) -> Option<i64> {
-    Some(crate::dates::day_index(to)? - crate::dates::day_index(from)?)
-}
-
-/// The first line of `text`, trimmed.
-fn first_line(text: &str) -> &str {
-    text.lines().next().unwrap_or("").trim()
-}
-
-/// Where step `s` goes on `today`, and why.
-fn urgency(s: &Step, today: &str) -> (Urgency, String) {
-    if !s.blocked.trim().is_empty() {
-        return (Urgency::Blocking, first_line(&s.blocked).to_string());
-    }
-    let ahead = (!s.due.is_empty())
-        .then(|| days_between(today, &s.due))
-        .flatten();
-    match ahead {
-        Some(n) if n < 0 => {
-            let n = -n;
-            let said = if n == 1 {
-                crate::tr!("En retard d'un jour", "One day late").to_string()
-            } else {
-                crate::trf!("En retard de {} jours", "{} days late", n)
-            };
-            return (Urgency::Today, said);
-        }
-        Some(0) => {
-            return (
-                Urgency::Today,
-                crate::tr!("À rendre aujourd'hui", "Due today").into(),
-            );
-        }
-        _ => {}
-    }
-    if s.priority == StepPriority::High {
-        return (
-            Urgency::Today,
-            crate::tr!("Priorité haute", "High priority").into(),
-        );
-    }
-    if s.status == StepStatus::Doing {
-        return (Urgency::Today, crate::tr!("En cours", "In progress").into());
-    }
-    let said = match ahead {
-        Some(1) => crate::tr!("À rendre demain", "Due tomorrow").to_string(),
-        Some(n) => crate::trf!("À rendre dans {} jours", "Due in {} days", n),
-        None if s.priority == StepPriority::Low => {
-            crate::tr!("Priorité basse", "Low priority").into()
-        }
-        None => crate::tr!("Sans échéance", "No due day").into(),
-    };
-    (Urgency::Later, said)
-}
-
-/// `due` as said on a row on `today`: « Aujourd'hui », « Demain », « 24/12 », « 03/01/2027 »
-/// for another year; red when past. None without a day.
-fn due_of(due: &str, today: &str) -> Option<Due> {
-    if due.is_empty() {
-        return None;
-    }
-    let ahead = days_between(today, due);
-    let text = match (ahead, due.get(0..4), due.get(5..7), due.get(8..10)) {
-        (Some(0), ..) => crate::tr!("Aujourd'hui", "Today").to_string(),
-        (Some(1), ..) => crate::tr!("Demain", "Tomorrow").to_string(),
-        (_, Some(y), Some(m), Some(d)) if today.starts_with(y) => format!("{d}/{m}"),
-        (_, Some(y), Some(m), Some(d)) => format!("{d}/{m}/{y}"),
-        _ => due.to_string(),
-    };
-    Some(Due {
-        text,
-        late: ahead.is_some_and(|n| n < 0),
-    })
-}
-
-/// A step's team, None until the steps have one.
-fn team_of(_: &Step) -> Option<NavTeam> {
-    None
-}
-
-/// The person's tasks on `today`, most urgent first: by urgency, then the late and the soon
-/// due ones, then priority; otherwise in the order of `my_tasks` (the most recently active
-/// project first, the steps in progress first).
-fn tasks<'a>(ws: &'a Workspace, me: &str, today: &str) -> Vec<Task<'a>> {
-    let mut out: Vec<Task<'a>> = Vec::new();
-    for p in my_tasks(ws, me) {
-        let read_only = ws
-            .page(p.id)
-            .and_then(|page| page.project.as_ref())
-            .is_some_and(|pr| pr.read_only);
-        // The newest question still waiting for the person in this project.
-        let question = ws
-            .inbox
-            .iter()
-            .rev()
-            .find(|m| m.project == p.id && m.waits_for_person())
-            .map(|m| m.id.as_str());
-        for s in p.steps {
-            let (urgency, reason) = urgency(s, today);
-            out.push(Task {
-                project_id: p.id,
-                project: format!("{} {}", p.icon, p.title).trim().to_string(),
-                step: s,
-                urgency,
-                reason,
-                due: due_of(&s.due, today),
-                team: team_of(s),
-                question: question.filter(|_| urgency == Urgency::Blocking),
-                read_only,
-            });
-        }
-    }
-    out.sort_by(|a, b| {
-        let due = |t: &Task| (t.step.due.is_empty(), t.step.due.clone());
-        (a.urgency, due(a), a.step.priority).cmp(&(b.urgency, due(b), b.step.priority))
-    });
-    out
+/// All the screen shows.
+struct Seen<'a> {
+    waiting: Vec<Waiting<'a>>,
+    ready: Vec<Ready<'a>>,
+    running: Vec<Running>,
+    plans: Arc<Plans>,
+    going: Going,
+    /// Several tasks were never started at once: the bar says what it means.
+    first: bool,
 }
 
 /// What a click on the screen asks, done once it is drawn.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Asked {
-    /// A task's box: (project, step) done.
-    Tick(String, String),
-    /// A task's title or « Ouvrir »: (project, step), its details.
+    /// (project, step): chosen, or no longer.
+    Choose(String, String),
+    /// (project, step): the AI to give it (None: any).
+    Ai(String, String, Option<Agent>),
+    /// (project, step): a session on it.
+    Launch(String, String),
+    /// The tasks chosen.
+    LaunchChosen,
+    /// None is chosen any more.
+    Clear,
+    /// (project, step): its details.
     Open(String, String),
-    /// « Répondre »: the question, in the inbox.
-    Answer(String),
+    /// All the tasks of a project.
+    All(String),
+    /// The projects.
+    Projects,
+    /// A message, in the inbox.
+    Message(String),
+    Debate(String),
+    Watch(String),
+    /// Takes the task out of its project's queue.
+    Remove(String, String),
+    /// Sends the queue of the project on.
+    Resume(String),
 }
 
-fn mode_key() -> egui::Id {
-    egui::Id::unique("my-tasks-mode")
+fn chosen_key() -> egui::Id {
+    egui::Id::unique("my-tasks-chosen")
+}
+
+/// The plans last read, when, and for what.
+#[derive(Clone)]
+struct Kept {
+    at: u64,
+    shown: Vec<going::Key>,
+    chosen: Chosen,
+    plans: Arc<Plans>,
+}
+
+fn plans_key() -> egui::Id {
+    egui::Id::unique("my-tasks-plans")
 }
 
 impl NotesApp {
+    /// What each task shown would start with, read again every `PLANS_MS`.
+    fn my_tasks_plans(&self, ctx: &egui::Context, list: &[Ready], chosen: &Chosen) -> Arc<Plans> {
+        let now = crate::model::now_ms();
+        let of = |p: &Ready| {
+            let turn = |t: &&Next| t.waits.is_none();
+            let key = |t: &Next| (p.id.to_string(), t.step.id.clone());
+            p.tasks.iter().filter(turn).map(key).collect::<Vec<_>>()
+        };
+        let shown: Vec<going::Key> = list.iter().flat_map(of).collect();
+        let kept: Option<Kept> = ctx.data(|d| d.get_temp(plans_key()));
+        let fresh = |k: &Kept| {
+            now.saturating_sub(k.at) < PLANS_MS && k.shown == shown && k.chosen == *chosen
+        };
+        if let Some(k) = kept.filter(fresh) {
+            return k.plans;
+        }
+        let mut figures = HashMap::new();
+        let mut plans = Plans::new();
+        for t in list.iter().flat_map(|p| p.tasks.iter().map(move |t| (p.id, t.step))) {
+            let key = (t.0.to_string(), t.1.id.clone());
+            if shown.contains(&key) {
+                let figures = chosen.contains(&key).then_some(&mut figures);
+                if let Some(plan) = self.task_plan(t.0, t.1, figures) {
+                    plans.insert(key, plan);
+                }
+            }
+        }
+        let plans = Arc::new(plans);
+        let kept = Kept { at: now, shown, chosen: chosen.clone(), plans: plans.clone() };
+        ctx.data_mut(|d| d.insert_temp(plans_key(), kept));
+        plans
+    }
+
     pub(in crate::app) fn my_tasks_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         // Dark only, whatever the theme.
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let ctx = ui.ctx().clone();
         let me = crate::app::members_ui::my_id(&ctx);
-        let today = crate::auto::local_day(crate::model::now_ms());
-        let mut mode: Mode = ctx.data(|d| d.get_temp(mode_key())).unwrap_or_default();
-        let asked = egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .id_salt("my-tasks")
-            .show(ui, |ui| {
-                let list = tasks(&self.ws, &me, &today);
-                screen(ui, &list, &mut mode)
-            })
-            .inner;
-        ctx.data_mut(|d| d.insert_temp(mode_key(), mode));
-        match asked {
-            Some(Asked::Tick(project, step)) => {
-                if let Some(pr) = self.ws.page_mut(&project).and_then(|p| p.project.as_mut()) {
-                    // Only a manager merges.
-                    crate::app::projects::set_status(pr, &step, StepStatus::Done, &me);
+        let mut chosen: Chosen = ctx.data(|d| d.get_temp(chosen_key())).unwrap_or_default();
+        let asked = {
+            let now = self.my_tasks_now();
+            let ready = ready(&self.ws, &me, &now);
+            let plans = self.my_tasks_plans(&ctx, &ready, &chosen);
+            // Only what can still start stays chosen.
+            chosen.retain(|k| plans.get(k).is_some_and(|p| p.block.is_none()));
+            let seen = Seen {
+                waiting: waiting(&self.ws, &me, &now),
+                going: going(&self.ws, &now, &ready, &plans, &chosen),
+                running: running(&self.ws, &now),
+                ready,
+                plans,
+                first: !self.ws.settings.orch.group_started,
+            };
+            let asked = screen(ui, &seen, &chosen);
+            match asked {
+                Some(Asked::LaunchChosen) => {
+                    let tasks = seen.going.tasks;
+                    match &tasks[..] {
+                        [(p, one)] if seen.going.direct && one.len() == 1 => {
+                            actions.push(Action::LaunchStep(p.clone(), one[0].clone()));
+                        }
+                        [] => {}
+                        _ => actions.push(Action::QueueChosen(tasks)),
+                    }
+                    chosen.clear();
+                    None
                 }
+                Some(Asked::Launch(p, s)) => {
+                    // As if it were the only one chosen.
+                    let key = (p.clone(), s.clone());
+                    let one = Chosen::from([key.clone()]);
+                    let g = going(&self.ws, &now, &seen.ready, &seen.plans, &one);
+                    actions.push(if g.direct {
+                        Action::LaunchStep(p, s)
+                    } else {
+                        Action::QueueChosen(vec![(p, vec![s])])
+                    });
+                    chosen.remove(&key);
+                    None
+                }
+                other => other,
+            }
+        };
+        let escape = !egui::Popup::is_any_open(&ctx)
+            && !chosen.is_empty()
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if escape {
+            chosen.clear();
+        }
+        match asked {
+            Some(Asked::Choose(project, step)) => {
+                let key = (project, step);
+                if !chosen.remove(&key) {
+                    chosen.insert(key);
+                }
+            }
+            Some(Asked::Clear) => chosen.clear(),
+            Some(Asked::Ai(project, step, ai)) => {
+                if let Some(pr) = self.ws.page_mut(&project).and_then(|p| p.project.as_mut()) {
+                    crate::app::projects::set_ai(pr, &step, ai, &me);
+                }
+                ctx.data_mut(|d| d.remove::<Kept>(plans_key()));
             }
             Some(Asked::Open(project, step)) => {
                 crate::app::projects::show_step_details(&ctx, &project, &step);
                 actions.push(Action::Open(project));
             }
-            Some(Asked::Answer(id)) => {
+            Some(Asked::All(project)) => {
+                crate::app::projects::show_steps(&ctx, &project);
+                actions.push(Action::Open(project));
+            }
+            Some(Asked::Projects) => actions.push(Action::ShowProjects),
+            Some(Asked::Message(id)) => {
                 crate::app::orch_ui::show_message(&ctx, &id);
                 actions.push(Action::ShowInbox);
             }
-            None => {}
+            Some(Asked::Debate(id)) => actions.push(Action::OpenDebate(id)),
+            Some(Asked::Watch(run)) => actions.push(Action::WatchRun(run)),
+            Some(Asked::Remove(project, step)) => {
+                actions.push(Action::Queue(project, Act::Remove(step)));
+            }
+            Some(Asked::Resume(project)) => actions.push(Action::Queue(project, Act::Resume)),
+            Some(Asked::Launch(..) | Asked::LaunchChosen) | None => {}
         }
+        ctx.data_mut(|d| d.insert_temp(chosen_key(), chosen));
     }
 }
 
-/// The whole screen, centred: its head, then the tasks as `mode` says.
-fn screen(ui: &mut egui::Ui, list: &[Task], mode: &mut Mode) -> Option<Asked> {
+/// The whole screen, centred, and the bar over its bottom.
+fn screen(ui: &mut egui::Ui, seen: &Seen, chosen: &Chosen) -> Option<Asked> {
     let avail = ui.available_width();
     let margin = if avail < 600.0 { 16.0 } else { PAD };
     let width = (avail - 2.0 * margin).clamp(240.0, MAX_W);
-    let mut asked = None;
-    ui.add_space(20.0);
-    ui.horizontal(|ui| {
-        ui.add_space(((avail - width) / 2.0).max(0.0));
-        ui.vertical(|ui| {
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            head(ui, list, mode);
-            ui.add_space(12.0);
-            if list.is_empty() {
-                kit::card(ui, |ui| {
-                    ui.label(
-                        RichText::new(crate::tr!(
-                            "Aucune étape ouverte ne t'est confiée.",
-                            "No open step is yours."
-                        ))
-                        .font(typo::text(typo::TEXT))
-                        .color(palette::TEXT_FAINT),
-                    );
-                });
-            }
-            asked = match mode {
-                Mode::ByUrgency => by_urgency(ui, list),
-                Mode::ByProject => by_project(ui, list),
-            };
-            ui.add_space(PAD);
-        });
-    });
-    asked
-}
-
-/// The title, how many tasks in how many projects, and the switch between the two views.
-fn head(ui: &mut egui::Ui, list: &[Task], mode: &mut Mode) {
-    let title = RichText::new(crate::tr!("Mes tâches", "My tasks"))
-        .font(typo::title(typo::SCREEN_TITLE))
-        .color(palette::TEXT);
-    let choices = [
-        (Mode::ByUrgency, crate::tr!("Par urgence", "By urgency")),
-        (Mode::ByProject, crate::tr!("Par projet", "By project")),
-    ];
-    if ui.available_width() >= HEAD_ONE_ROW_W {
+    let left = ((avail - width) / 2.0).max(0.0);
+    let x = ui.max_rect().left() + left;
+    let (bar_h, mut asked) = bar(ui, egui::Rangef::new(x, x + width), seen, chosen.len());
+    let page = |ui: &mut egui::Ui| {
+        ui.add_space(20.0);
         ui.horizontal(|ui| {
-            ui.label(title);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                kit::segmented(ui, mode, &choices);
+            ui.add_space(left);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let title = RichText::new(crate::tr!("Mes tâches", "My tasks"))
+                    .font(typo::title(typo::SCREEN_TITLE));
+                ui.label(title.color(palette::TEXT));
+                ui.add_space(12.0);
+                asked = asked.take().or(body(ui, seen, chosen, avail));
+                // The last card can be scrolled over the bar and the AI bubble.
+                ui.add_space(crate::app::parts::BALL_ROOM.max(bar_h + 40.0));
             });
         });
-    } else {
-        ui.label(title);
-        kit::segmented(ui, mode, &choices);
-    }
-    let mut projects: Vec<&str> = list.iter().map(|t| t.project_id).collect();
-    projects.sort_unstable();
-    projects.dedup();
-    let said = match (list.len(), projects.len()) {
-        (0, _) => crate::tr!(
-            "Les étapes dont tu es responsable, dans tous les projets de l'espace.",
-            "The steps you are responsible for, in every project of the space."
-        )
-        .to_string(),
-        (1, _) => crate::tr!(
-            "Une étape ouverte, dans un projet.",
-            "One open step, in one project."
-        )
-        .to_string(),
-        (n, 1) => crate::trf!(
-            "{} étapes ouvertes, dans un projet.",
-            "{} open steps, in one project.",
-            n
-        ),
-        (n, p) => crate::trf!(
-            "{} étapes ouvertes, dans {} projets.",
-            "{} open steps, in {} projects.",
-            n,
-            p
-        ),
     };
-    ui.label(
-        RichText::new(said)
-            .font(typo::text(typo::TEXT))
-            .color(palette::TEXT_SECOND),
-    );
-}
-
-/// A card per urgency that holds tasks, the most urgent first.
-fn by_urgency(ui: &mut egui::Ui, list: &[Task]) -> Option<Asked> {
-    let mut asked = None;
-    for u in Urgency::ALL {
-        let of: Vec<&Task> = list.iter().filter(|t| t.urgency == u).collect();
-        if of.is_empty() {
-            continue;
-        }
-        kit::card(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
-            card_head(ui, Some(u.color()), u.label(), of.len());
-            for (i, t) in of.iter().enumerate() {
-                if i > 0 {
-                    ui.separator();
-                }
-                asked = row(ui, t, true).or(asked.take());
-            }
-        });
-        ui.add_space(GAP);
-    }
+    egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("my-tasks").show(ui, page);
     asked
 }
 
-/// A card per project, in the order of the tasks' urgency within it.
-fn by_project(ui: &mut egui::Ui, list: &[Task]) -> Option<Asked> {
-    // The projects in the order `my_tasks` gives them, whatever the tasks' sorting.
-    let mut order: Vec<&str> = Vec::new();
-    for t in list {
-        if !order.contains(&t.project_id) {
-            order.push(t.project_id);
-        }
+fn body(ui: &mut egui::Ui, seen: &Seen, chosen: &Chosen, avail: f32) -> Option<Asked> {
+    if seen.waiting.is_empty() && seen.ready.is_empty() && seen.running.is_empty() {
+        return empty(ui);
     }
-    let mut asked = None;
-    for id in order {
-        let of: Vec<&Task> = list.iter().filter(|t| t.project_id == id).collect();
-        kit::card(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 10.0;
-            card_head(ui, None, &of[0].project, of.len());
-            for (i, t) in of.iter().enumerate() {
-                if i > 0 {
-                    ui.separator();
-                }
-                asked = row(ui, t, false).or(asked.take());
-            }
-        });
-        ui.add_space(GAP);
+    let mut asked = waiting_card(ui, &seen.waiting);
+    if avail < TWO_COLUMNS {
+        asked = ready_cards(ui, seen, chosen).or(asked);
+        return running_card(ui, &seen.running).or(asked);
     }
-    asked
-}
-
-/// A card's head: a dot of `color` if any, its name and how many tasks it holds.
-fn card_head(ui: &mut egui::Ui, color: Option<Color32>, name: &str, n: usize) {
-    ui.horizontal(|ui| {
-        // The name beside it says it: the dot is only paint.
-        if let Some(c) = color {
-            let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(kit::DOT), egui::Sense::hover());
-            ui.painter().circle_filled(r.center(), kit::DOT / 2.0, c);
-        }
-        ui.add(
-            egui::Label::new(
-                RichText::new(name)
-                    .font(typo::semibold(typo::CARD_TITLE))
-                    .color(palette::TEXT),
-            )
-            .truncate(),
-        );
-        ui.label(
-            RichText::new(n.to_string())
-                .font(typo::medium(typo::CAPTION))
-                .color(palette::TEXT_FAINT),
-        );
-    });
-}
-
-/// One task: its box, its title and under it its project (`with_project`), its team and
-/// why; on the right its due day and its button.
-fn row(ui: &mut egui::Ui, t: &Task, with_project: bool) -> Option<Asked> {
-    let s = t.step;
-    let open = || Asked::Open(t.project_id.to_string(), s.id.clone());
-    let mut asked = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        if crate::app::projects::check_box(ui, false, !t.read_only, &s.title).clicked() {
-            asked = Some(Asked::Tick(t.project_id.to_string(), s.id.clone()));
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (label, to) = match t.question {
-                Some(q) => (
-                    crate::tr!("Répondre", "Answer"),
-                    Asked::Answer(q.to_string()),
-                ),
-                None if t.urgency == Urgency::Blocking => {
-                    (crate::tr!("Débloquer", "Unblock"), open())
-                }
-                None => (crate::tr!("Ouvrir", "Open"), open()),
-            };
-            let main = t.urgency == Urgency::Blocking;
-            if kit::button(ui, label, main).clicked() {
-                asked = Some(to);
-            }
-            if let Some(d) = &t.due {
-                let ink = if d.late {
-                    palette::SENT_BACK
-                } else {
-                    palette::TEXT_SECOND
-                };
-                let said = if d.late {
-                    crate::trf!("En retard : prévue pour le {}", "Late: due {}", s.due)
-                } else {
-                    crate::trf!("Prévue pour le {}", "Due {}", s.due)
-                };
-                ui.label(
-                    RichText::new(&d.text)
-                        .font(typo::medium(typo::CAPTION))
-                        .color(ink),
-                )
-                .on_hover_text(said);
-            }
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let title = ui
-                    .add(
-                        egui::Label::new(
-                            RichText::new(&s.title)
-                                .font(typo::text(typo::TEXT))
-                                .color(palette::TEXT),
-                        )
-                        .truncate()
-                        .sense(egui::Sense::click()),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if title.clicked() {
-                    asked = Some(open());
-                }
-                facts(ui, t, with_project);
+    let width = ui.available_width();
+    let side = ((width - GAP) / 4.0).max(RUNNING_W);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        let column = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                add(ui);
             });
+        };
+        column(ui, width - GAP - side, &mut |ui| {
+            asked = ready_cards(ui, seen, chosen).or(asked.take());
+        });
+        column(ui, side, &mut |ui| {
+            asked = running_card(ui, &seen.running).or(asked.take());
         });
     });
     asked
 }
 
-/// Under a task's title: its project, its team, why it is where it is, on one line.
-fn facts(ui: &mut egui::Ui, t: &Task, with_project: bool) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let caption = |ui: &mut egui::Ui, text: &str, ink: Color32| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(text)
-                        .font(typo::text(typo::CAPTION))
-                        .color(ink),
-                )
-                .truncate(),
-            )
-        };
-        let dot = |ui: &mut egui::Ui| caption(ui, "·", palette::TEXT_FAINT);
-        let mut any = false;
-        if with_project {
-            caption(ui, &t.project, palette::TEXT_SECOND);
-            any = true;
+/// No task anywhere: what to do.
+fn empty(ui: &mut egui::Ui) -> Option<Asked> {
+    let mut asked = None;
+    kit::card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 10.0;
+        let title = crate::tr!("Aucune tâche ouverte dans tes projets.", "No open task in your projects.");
+        let title = RichText::new(title).font(typo::semibold(typo::CARD_TITLE));
+        ui.add(egui::Label::new(title.color(palette::TEXT)).wrap());
+        let how = crate::tr!(
+            "Ouvre un projet et décris ce que tu veux : l'IA le découpe en tâches, que tu pourras lancer d'ici.",
+            "Open a project and describe what you want: the AI splits it into tasks, which you can start from here."
+        );
+        let how = RichText::new(how).font(typo::text(typo::TEXT));
+        ui.add(egui::Label::new(how.color(palette::TEXT_SECOND)).wrap());
+        if kit::button(ui, crate::tr!("Voir les projets", "See the projects"), true).clicked() {
+            asked = Some(Asked::Projects);
         }
-        if let Some(team) = &t.team {
-            if any {
-                dot(ui);
+    });
+    asked
+}
+
+fn waiting_card(ui: &mut egui::Ui, list: &[Waiting]) -> Option<Asked> {
+    if list.is_empty() {
+        return None;
+    }
+    let mut asked = None;
+    let frame = kit::card_frame()
+        .fill(palette::AI_CARD)
+        .stroke(egui::Stroke::new(1.0, palette::AI_BORDER));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 10.0;
+        head(ui, crate::tr!("Ce qui t'attend", "Waiting for you"), &list.len().to_string());
+        for w in list {
+            line(ui, palette::AI_BORDER);
+            let open = |project: &String, step: &String| Asked::Open(project.clone(), step.clone());
+            let merge = crate::tr!("Relire et fusionner", "Review and merge");
+            let (label, to) = match &w.todo {
+                Todo::Answer(id) => (crate::tr!("Répondre", "Answer"), Asked::Message(id.clone())),
+                Todo::Merge { project, step } => (merge, open(project, step)),
+                Todo::MergeRun { message: Some(id), .. } => (merge, Asked::Message(id.clone())),
+                Todo::MergeRun { project, step, .. } => (merge, open(project, step)),
+                Todo::Decide(id) => (crate::tr!("Trancher", "Decide"), Asked::Debate(id.clone())),
+                Todo::Unblock { project, step } => {
+                    (crate::tr!("Débloquer", "Unblock"), open(project, step))
+                }
+            };
+            let facts = [(w.project.as_str(), palette::TEXT_SECOND), (&w.why, palette::BLOCKED)];
+            row(ui, |ui| {
+                if kit::button(ui, label, true).clicked() {
+                    asked = Some(to);
+                }
+                words(ui, &w.title, |ui| {
+                    let team = w.team.map(NavTeam::of);
+                    if let Some(team) = &team {
+                        kit::status_dot(ui, team.color, &team.name);
+                        caption(ui, &team.name, palette::TEXT_SECOND);
+                    }
+                    captions(ui, &facts, team.is_none());
+                });
+            });
+        }
+    });
+    ui.add_space(GAP);
+    asked
+}
+
+fn ready_cards(ui: &mut egui::Ui, seen: &Seen, chosen: &Chosen) -> Option<Asked> {
+    let mut asked = None;
+    head(ui, crate::tr!("Prêtes à lancer", "Ready to start"), "");
+    if seen.ready.is_empty() {
+        kit::card(ui, |ui| {
+            caption(ui, crate::tr!("Aucune autre tâche à lancer.", "No other task to start."), palette::TEXT_FAINT);
+        });
+        ui.add_space(GAP);
+    }
+    for p in &seen.ready {
+        kit::card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            row(ui, |ui| {
+                if kit::button(ui, crate::tr!("Voir tout", "See all"), false).clicked() {
+                    asked = Some(Asked::All(p.id.to_string()));
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let open = match p.open {
+                        1 => crate::tr!("1 tâche ouverte", "1 open task").to_string(),
+                        n => crate::trf!("{n} tâches ouvertes", "{n} open tasks"),
+                    };
+                    head(ui, &p.name, &open);
+                });
+            });
+            for t in &p.tasks {
+                line(ui, palette::BORDER);
+                let key = (p.id.to_string(), t.step.id.clone());
+                let on = chosen.contains(&key);
+                let plan = seen.plans.get(&key);
+                let got = ui.push_id(&t.step.id, |ui| task_row(ui, p.id, t, plan, on)).inner;
+                asked = got.or(asked.take());
             }
+        });
+        ui.add_space(GAP);
+    }
+    asked
+}
+
+/// A task of a project: its box, its title, its team, its AI and « Lancer »; one whose turn
+/// hasn't come has why instead, and no box.
+fn task_row(ui: &mut egui::Ui, project: &str, t: &Next, plan: Option<&Plan>, on: bool) -> Option<Asked> {
+    let mut asked = None;
+    let key = || (project.to_string(), t.step.id.clone());
+    let block = plan.and_then(|p| p.block.as_deref());
+    let wide = ui.available_width() >= ONE_LINE;
+    let team = t.team.map(NavTeam::of);
+    let fill = if on { palette::CHOSEN_ROW } else { Color32::TRANSPARENT };
+    let frame = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(8, 6));
+    let show_team = |ui: &mut egui::Ui| {
+        if let Some(team) = &team {
             kit::status_dot(ui, team.color, &team.name);
             caption(ui, &team.name, palette::TEXT_SECOND);
-            any = true;
         }
-        // In progress, said beside a reason that says something else.
-        if t.step.status == StepStatus::Doing && t.reason != crate::tr!("En cours", "In progress") {
-            if any {
-                dot(ui);
+    };
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        row(ui, |ui| {
+            let right = ui.max_rect().right();
+            match &t.waits {
+                Some(_) => {
+                    let why = crate::tr!("Voir pourquoi", "See why");
+                    if kit::button(ui, why, false).clicked() {
+                        asked = Some(match &t.question {
+                            Some(id) => Asked::Message(id.clone()),
+                            None => Asked::Open(key().0, key().1),
+                        });
+                    }
+                }
+                None => {
+                    let start = crate::tr!("Lancer", "Start");
+                    let r = ui.add_enabled_ui(block.is_none() && plan.is_some(), |ui| {
+                        kit::button(ui, start, false)
+                    });
+                    let r = r.inner.on_disabled_hover_text(block.unwrap_or_default());
+                    if r.clicked() {
+                        asked = Some(Asked::Launch(key().0, key().1));
+                    }
+                }
             }
-            caption(
-                ui,
-                crate::tr!("En cours", "In progress"),
-                palette::ACCENT_LIGHT,
-            );
-            any = true;
-        }
-        if !t.reason.is_empty() {
-            if any {
-                dot(ui);
-            }
-            let ink = match t.urgency {
-                Urgency::Blocking => palette::BLOCKED,
-                _ if t.due.as_ref().is_some_and(|d| d.late) => palette::SENT_BACK,
-                _ => palette::TEXT_FAINT,
+            let mut ai = |ui: &mut egui::Ui| {
+                if let Some(ai) = plan.filter(|_| t.waits.is_none()).and_then(|p| ai_menu(ui, p, t.step)) {
+                    asked = Some(Asked::Ai(key().0, key().1, ai));
+                }
             };
-            let r = caption(ui, &t.reason, ink);
-            // What blocks it in full: the reason has its first line only.
-            if t.urgency == Urgency::Blocking {
-                r.on_hover_text(t.step.blocked.trim());
+            if wide {
+                // The columns stay aligned from a row to the next, whatever its button.
+                ui.add_space((BUTTON_W - (right - ui.cursor().right())).max(0.0));
+                column(ui, AI_W, &mut ai);
+                column(ui, TEAM_W, show_team);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if t.waits.is_some() {
+                    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
+                    icons::paint(ui.painter(), rect, Icon::Lock, palette::BLOCKED);
+                } else if crate::app::projects::pick_box(ui, on, block, &t.step.title) {
+                    asked = Some(Asked::Choose(key().0, key().1));
+                }
+                // Alone on its row, the title is centred on it.
+                let alone = t.waits.is_none() && block.is_none() && (wide || team.is_none());
+                let under = |ui: &mut egui::Ui| {
+                    if !wide {
+                        show_team(ui);
+                    }
+                    let waits = t.waits.as_deref().unwrap_or_default();
+                    let facts = [(waits, palette::BLOCKED), (block.unwrap_or_default(), palette::TEXT_FAINT)];
+                    captions(ui, &facts, wide || team.is_none());
+                };
+                let opened = if alone {
+                    title(ui, &t.step.title)
+                } else {
+                    words(ui, &t.step.title, under)
+                };
+                if opened {
+                    asked = Some(Asked::Open(key().0, key().1));
+                }
+            });
+        });
+        // Under the title, on a line of its own: a button is higher than a caption.
+        if !wide && t.waits.is_none() {
+            ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                if let Some(ai) = plan.and_then(|p| ai_menu(ui, p, t.step)) {
+                    asked = Some(Asked::Ai(key().0, key().1, ai));
+                }
+            });
+        }
+    });
+    asked
+}
+
+/// The AI planned for `s`, which a click changes. The one picked (Some(None): any).
+fn ai_menu(ui: &mut egui::Ui, plan: &Plan, s: &Step) -> Option<Option<Agent>> {
+    let name = plan.agent.label();
+    kit::member_chip(ui, &kit::Member { name, ai: Some(palette::ai(plan.agent.ai())) }, 20.0);
+    let text = RichText::new(name).font(typo::medium(13.0)).color(palette::TEXT_SECOND);
+    let button = egui::Button::new(text)
+        .fill(palette::BUTTON)
+        .stroke(egui::Stroke::new(1.0, palette::BUTTON_BORDER))
+        .corner_radius(8.0)
+        .min_size(egui::vec2(0.0, 28.0));
+    let help = if s.agent.is_some() {
+        crate::tr!("L'IA choisie pour cette tâche. Clique pour en changer.", "The AI chosen for this task. Click to change it.")
+    } else {
+        crate::tr!(
+            "L'IA prévue par l'équipe ou les réglages du projet. Clique pour en choisir une autre.",
+            "The AI planned by the team or the project's settings. Click to choose another one."
+        )
+    };
+    let r = ui.add(button).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(help);
+    kit::menu::show(&r, crate::app::projects::ai_choices)?.inner
+}
+
+fn running_card(ui: &mut egui::Ui, list: &[Running]) -> Option<Asked> {
+    let mut asked = None;
+    let count = if list.is_empty() { String::new() } else { list.len().to_string() };
+    head(ui, crate::tr!("En cours", "Under way"), &count);
+    kit::card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 10.0;
+        if list.is_empty() {
+            caption(ui, crate::tr!("Aucune IA ne travaille.", "No AI is at work."), palette::TEXT_FAINT);
+        }
+        for (i, r) in list.iter().enumerate() {
+            if i > 0 {
+                line(ui, palette::BORDER);
+            }
+            row(ui, |ui| match r {
+                Running::Session { run, title, project, ai, state } => {
+                    let watch = crate::tr!("Regarder", "Watch");
+                    if !run.is_empty() && kit::button(ui, watch, false).clicked() {
+                        asked = Some(Asked::Watch(run.clone()));
+                    }
+                    let (ink, says) = match run.is_empty() {
+                        true => (palette::BLOCKED, crate::tr!("en attente", "waiting")),
+                        false => (palette::DONE, crate::tr!("en session", "in a session")),
+                    };
+                    // The project first: the end is what a narrow card cuts.
+                    let facts = [project, ai, state].map(|t| (t.as_str(), palette::TEXT_SECOND));
+                    words(ui, title, |ui| {
+                        kit::status_dot(ui, ink, says);
+                        captions(ui, &facts, true);
+                    });
+                }
+                Running::Queued { project_id, step, title, project, out, .. } => {
+                    let remove = crate::tr!("Retirer", "Remove");
+                    if *out && kit::button(ui, remove, false).clicked() {
+                        asked = Some(Asked::Remove(project_id.clone(), step.clone()));
+                    }
+                    let queued = crate::tr!("dans la file de lancement", "in the launch queue");
+                    words(ui, title, |ui| {
+                        kit::status_dot(ui, palette::TEXT_FAINT, queued);
+                        captions(ui, &[(project, palette::TEXT_SECOND)], true);
+                    });
+                }
+            });
+            // What the whole queue waits for, in full.
+            if let Running::Queued { project_id, said, held, .. } = r {
+                if !said.is_empty() {
+                    let said = RichText::new(said).font(typo::text(typo::CAPTION));
+                    ui.add(egui::Label::new(said.color(palette::BLOCKED)).wrap());
+                }
+                let resume = crate::tr!("Reprendre", "Resume");
+                if *held && kit::accent_button(ui, resume).clicked() {
+                    asked = Some(Asked::Resume(project_id.clone()));
+                }
             }
         }
     });
+    asked
+}
+
+/// The bar of the `n` tasks chosen, over the bottom of the screen: what starts at once, what
+/// waits, and what each AI may still use. Its height, 0 without any.
+fn bar(ui: &egui::Ui, room: egui::Rangef, seen: &Seen, n: usize) -> (f32, Option<Asked>) {
+    if n == 0 {
+        return (0.0, None);
+    }
+    let g = &seen.going;
+    let mut asked = None;
+    let id = egui::Id::unique("my-tasks-bar");
+    let h = crate::app::projects::bar_frame(ui, id, room, |ui, w| {
+        let mut buttons = |ui: &mut egui::Ui| {
+            if kit::button(ui, &crate::app::projects::launch_label(n), true).clicked() {
+                asked = Some(Asked::LaunchChosen);
+            }
+            if kit::button(ui, crate::tr!("Tout décocher", "Clear"), false).clicked() {
+                asked = Some(Asked::Clear);
+            }
+        };
+        let wide = w >= ONE_LINE;
+        if wide {
+            row(ui, |ui| {
+                buttons(ui);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    crate::app::projects::chosen_count(ui, n);
+                    caption(ui, &g.said(), palette::TEXT_SECOND);
+                });
+            });
+        } else {
+            crate::app::projects::chosen_count(ui, n);
+            caption(ui, &g.said(), palette::TEXT_SECOND);
+        }
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let mut said = |text: &str, ink: Color32| {
+            let text = RichText::new(text).font(typo::text(typo::CAPTION)).color(ink);
+            ui.add(egui::Label::new(text).wrap());
+        };
+        for (text, full) in &g.uses {
+            said(text, if *full { palette::BLOCKED } else { palette::TEXT_SECOND });
+        }
+        if let Some(held) = g.held_line() {
+            said(&held, palette::BLOCKED);
+        }
+        if seen.first && n > 1 {
+            let alone = crate::tr!(
+                "Les IA travailleront seules, chacune dans sa copie du projet, sans te demander ton accord à chaque étape.",
+                "The AIs will work alone, each in its own copy of the project, without asking for your approval at each step."
+            );
+            said(alone, palette::ACCENT_LIGHT);
+        }
+        if !wide {
+            ui.horizontal(buttons);
+        }
+    });
+    (h, asked)
+}
+
+/// A name, and how many things it holds.
+fn head(ui: &mut egui::Ui, name: &str, count: &str) {
+    ui.horizontal(|ui| {
+        let name = RichText::new(name).font(typo::semibold(typo::CARD_TITLE));
+        ui.add(egui::Label::new(name.color(palette::TEXT)).truncate());
+        if !count.is_empty() {
+            let count = RichText::new(count).font(typo::medium(typo::CAPTION));
+            ui.label(count.color(palette::TEXT_FAINT));
+        }
+    });
+}
+
+/// Between two rows.
+fn line(ui: &mut egui::Ui, ink: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, egui::Stroke::new(1.0, ink));
+}
+
+/// A row as high as its buttons, drawn from the right.
+fn row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let size = egui::vec2(ui.available_width(), kit::BUTTON_H);
+    ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), add);
+}
+
+/// A column of a row, `w` wide whatever it holds.
+fn column(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let size = egui::vec2(w, kit::BUTTON_H);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_width(w);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        add(ui);
+    });
+}
+
+fn caption(ui: &mut egui::Ui, text: &str, ink: Color32) {
+    let text = RichText::new(text).font(typo::text(typo::CAPTION)).color(ink);
+    ui.add(egui::Label::new(text).truncate());
+}
+
+/// `facts` one after the other, the empty ones left out. `first`: nothing comes before them.
+fn captions(ui: &mut egui::Ui, facts: &[(&str, Color32)], mut first: bool) {
+    for (text, ink) in facts.iter().filter(|(text, _)| !text.is_empty()) {
+        if !std::mem::take(&mut first) {
+            caption(ui, "·", palette::TEXT_FAINT);
+        }
+        caption(ui, text, *ink);
+    }
+}
+
+/// The title of a row. Whether it was clicked.
+fn title(ui: &mut egui::Ui, text: &str) -> bool {
+    let text = RichText::new(text).font(typo::text(14.5)).color(palette::TEXT);
+    let label = egui::Label::new(text).truncate().sense(egui::Sense::click());
+    ui.add(label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// The title of a row and, under it, what `under` draws in a line. Whether the title was
+/// clicked.
+fn words(ui: &mut egui::Ui, title: &str, under: impl FnOnce(&mut egui::Ui)) -> bool {
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let clicked = self::title(ui, title);
+        ui.horizontal(|ui| {
+            // No higher than its words: both lines hold in the height of a button.
+            ui.set_height(14.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            under(ui);
+        });
+        clicked
+    })
+    .inner
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::going::{StopAt, Using};
+    use super::super::tests::{World, step_id};
     use super::*;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
-    const TODAY: &str = "2026-12-18";
-
-    fn step(edit: impl FnOnce(&mut Step)) -> Step {
-        let mut pr = crate::project::Project::default();
-        pr.add_step("Tâche", "moi");
-        let mut s = pr.steps.remove(0);
-        edit(&mut s);
-        s
+    #[derive(Default)]
+    struct State {
+        chosen: Chosen,
+        asked: Option<Asked>,
+        /// « Lancer » is greyed out, with this.
+        block: Option<String>,
+        done_before: bool,
     }
 
-    #[test]
-    fn a_step_goes_where_its_urgency_says_with_why() {
-        let u = |s: Step| urgency(&s, TODAY);
-        assert_eq!(
-            u(step(|s| {
-                s.blocked = "Il manque la clé d'API\nDétails…".into();
-                s.due = "2026-12-01".into();
-            })),
-            (Urgency::Blocking, "Il manque la clé d'API".into())
-        );
-        assert_eq!(
-            u(step(|s| s.due = "2026-12-15".into())),
-            (Urgency::Today, "En retard de 3 jours".into())
-        );
-        assert_eq!(
-            u(step(|s| s.due = "2026-12-17".into())),
-            (Urgency::Today, "En retard d'un jour".into())
-        );
-        assert_eq!(
-            u(step(|s| s.due = TODAY.into())),
-            (Urgency::Today, "À rendre aujourd'hui".into())
-        );
-        assert_eq!(
-            u(step(|s| s.priority = StepPriority::High)),
-            (Urgency::Today, "Priorité haute".into())
-        );
-        assert_eq!(
-            u(step(|s| s.status = StepStatus::Doing)),
-            (Urgency::Today, "En cours".into())
-        );
-        assert_eq!(
-            u(step(|s| s.due = "2026-12-19".into())),
-            (Urgency::Later, "À rendre demain".into())
-        );
-        assert_eq!(
-            u(step(|s| s.due = "2027-01-02".into())),
-            (Urgency::Later, "À rendre dans 15 jours".into())
-        );
-        assert_eq!(
-            u(step(|s| s.priority = StepPriority::Low)),
-            (Urgency::Later, "Priorité basse".into())
-        );
-        assert_eq!(u(step(|_| {})), (Urgency::Later, "Sans échéance".into()));
-    }
-
-    #[test]
-    fn a_due_day_is_said_short_and_red_when_past() {
-        let d = |due: &str| due_of(due, TODAY);
-        assert_eq!(d(""), None);
-        let said = |due: &str| d(due).map(|d| (d.text, d.late)).unwrap();
-        assert_eq!(said(TODAY), ("Aujourd'hui".into(), false));
-        assert_eq!(said("2026-12-19"), ("Demain".into(), false));
-        assert_eq!(said("2026-12-24"), ("24/12".into(), false));
-        assert_eq!(said("2026-12-02"), ("02/12".into(), true));
-        assert_eq!(said("2027-01-03"), ("03/01/2027".into(), false));
-    }
-
-    /// « Site »: a step blocked (with a question waiting in the project), one late, one for
-    /// later (« Relire »), one finished, one of someone else's; « Blog »: one for later.
-    fn workspace() -> Workspace {
-        let mut ws = Workspace::default();
-        let site = ws.create_project("Site", "");
-        let blog = ws.create_project("Blog", "");
-        // The tests' fonts have no emoji, the projects' own icon.
-        for (id, icon) in [(&site, "S"), (&blog, "B")] {
-            ws.page_mut(id).unwrap().icon = icon.into();
-        }
-        let pr = ws.page_mut(&site).unwrap().project.as_mut().unwrap();
-        for (title, who) in [
-            ("Relire", "moi"),
-            ("Bloquée", "moi"),
-            ("En retard", "moi"),
-            ("Finie", "moi"),
-            ("À Ana", "ana"),
-        ] {
-            let id = pr.add_step(title, "moi");
-            let s = pr.steps.iter_mut().find(|s| s.id == id).unwrap();
-            s.assignee = who.into();
-            match title {
-                "Bloquée" => s.blocked = "Quelle base choisir ?".into(),
-                "En retard" => s.due = "2026-12-10".into(),
-                _ => {}
-            }
-            if title == "Finie" {
-                pr.set_step_status(&id, StepStatus::Done);
-            }
-        }
-        let pr = ws.page_mut(&blog).unwrap().project.as_mut().unwrap();
-        pr.add_step("Article", "moi");
-        pr.steps[0].assignee = "moi".into();
-        ws.inbox.push(crate::model::InboxMsg {
-            id: "q1".into(),
-            kind: "question".into(),
-            project: site,
-            title: "Quelle base ?".into(),
-            ..Default::default()
-        });
-        ws
-    }
-
-    #[test]
-    fn the_tasks_are_mine_and_open_the_most_urgent_first() {
-        let ws = workspace();
-        let list = tasks(&ws, "moi", TODAY);
-        let got: Vec<(&str, Urgency)> = list
-            .iter()
-            .map(|t| (t.step.title.as_str(), t.urgency))
-            .collect();
-        assert_eq!(
-            got[..2],
-            [
-                ("Bloquée", Urgency::Blocking),
-                ("En retard", Urgency::Today)
-            ]
-        );
-        // Same urgency: in the order of `my_tasks`, whichever project is the most recent.
-        let mut later: Vec<(&str, Urgency)> = got[2..].to_vec();
-        later.sort();
-        assert_eq!(
-            later,
-            [("Article", Urgency::Later), ("Relire", Urgency::Later)]
-        );
-        // The blocked one answers the question waiting in its project; the others don't.
-        assert_eq!(list[0].question, Some("q1"));
-        assert!(list[1..].iter().all(|t| t.question.is_none()));
-        assert!(list[1].due.as_ref().unwrap().late);
-    }
-
-    fn harness(ws: Workspace, mode: Mode) -> Harness<'static, Option<Asked>> {
-        Harness::builder().with_size([900.0, 900.0]).build_ui_state(
-            move |ui, asked: &mut Option<Asked>| {
-                crate::app::setup_fonts(ui.ctx());
-                let list = tasks(&ws, "moi", TODAY);
-                let mut m = mode;
-                if let Some(a) = screen(ui, &list, &mut m) {
-                    *asked = Some(a);
+    fn harness(world: World, width: f32, state: State) -> Harness<'static, State> {
+        Harness::builder().with_size([width, 900.0]).build_ui_state(
+            move |ui, state: &mut State| {
+                if !crate::app::fonts_ready(ui) {
+                    return;
+                }
+                let now = world.now();
+                let ready = ready(&world.ws, "moi", &now);
+                let stop = StopAt { at: 60.0, full: None };
+                let using = Using {
+                    name: "Codex".into(),
+                    used: Some(12.0),
+                    queued: stop.clone(),
+                    alone: stop,
+                };
+                let plan = Plan { agent: Agent::Codex, block: state.block.clone(), using: Some(using) };
+                let keys = ready.iter().flat_map(|p| {
+                    p.tasks.iter().map(|t| (p.id.to_string(), t.step.id.clone()))
+                });
+                let plans: Plans = keys.map(|k| (k, plan.clone())).collect();
+                let seen = Seen {
+                    waiting: waiting(&world.ws, "moi", &now),
+                    going: going(&world.ws, &now, &ready, &plans, &state.chosen),
+                    running: running(&world.ws, &now),
+                    ready,
+                    plans: Arc::new(plans),
+                    first: !state.done_before,
+                };
+                match screen(ui, &seen, &state.chosen) {
+                    Some(Asked::Choose(p, s)) => {
+                        state.chosen.insert((p, s));
+                    }
+                    None => {}
+                    other => state.asked = other,
                 }
             },
-            None,
+            state,
         )
     }
 
-    #[test]
-    fn by_urgency_a_card_per_urgency_and_a_button_for_each_task() {
-        let ws = workspace();
-        let site = ws
-            .projects()
-            .iter()
-            .find(|p| p.title == "Site")
-            .unwrap()
-            .id
-            .clone();
-        let mut h = harness(ws, Mode::ByUrgency);
-        h.run();
-        h.get_by_label("Ce qui bloque une IA");
-        h.get_by_label("Aujourd'hui");
-        h.get_by_label("Plus tard");
-        h.get_by_label("4 étapes ouvertes, dans 2 projets.");
-        assert!(h.query_by_label("Finie").is_none());
-        assert!(h.query_by_label("À Ana").is_none());
-        h.get_by_label("En retard de 8 jours");
-        h.get_by_label("10/12");
-        // A blocked task with a question waiting: answer it.
-        h.get_by_label("Répondre").click();
-        h.run();
-        assert_eq!(*h.state(), Some(Asked::Answer("q1".into())));
-        // Its box ticks it done.
-        h.get_by_role_and_label(egui::Role::CheckBox, "En retard")
-            .click();
-        h.run();
-        assert!(matches!(h.state(), Some(Asked::Tick(p, _)) if *p == site));
-        // Its title opens it.
-        h.get_by_role_and_label(egui::Role::Label, "En retard")
-            .click();
-        h.run();
-        assert!(matches!(h.state(), Some(Asked::Open(p, _)) if *p == site));
+    fn click(h: &mut Harness<'static, State>, label: &str) -> Option<Asked> {
+        h.get_by_label(label).click();
+        // Two clicks close to each other would be a double one.
+        h.run_steps(24);
+        h.state_mut().asked.take()
     }
 
     #[test]
-    fn by_project_a_card_per_project() {
-        let mut h = harness(workspace(), Mode::ByProject);
-        h.run();
-        h.get_by_label("S Site");
-        h.get_by_label("B Blog");
-        assert!(h.query_by_label("Ce qui bloque une IA").is_none());
-        assert_eq!(h.query_all_by_label("Ouvrir").count(), 3);
+    fn each_part_has_its_buttons() {
+        let mut w = World::new();
+        let site = w.project("Site", &["Menu", "Pied", "Bloquée"]);
+        w.step(&site, "Bloquée").blocked = "Il manque un accès".into();
+        w.step(&site, "Menu").team_id = Some("dev".into());
+        w.session(&site, "Pied");
+        let (menu, stuck) = (step_id(&w.ws, &site, "Menu"), step_id(&w.ws, &site, "Bloquée"));
+        let mut h = harness(w, 1300.0, State::default());
+        h.run_steps(3);
+        for label in ["Ce qui t'attend", "Prêtes à lancer", "En cours", "3 tâches ouvertes", "Il manque un accès"] {
+            h.get_by_label(label);
+        }
+        assert!(h.query_all_by_label("Développement").count() > 0, "the task's real team");
+        assert_eq!(click(&mut h, "Débloquer"), Some(Asked::Open(site.clone(), stuck)));
+        assert_eq!(click(&mut h, "Lancer"), Some(Asked::Launch(site.clone(), menu)));
+        assert_eq!(click(&mut h, "Voir tout"), Some(Asked::All(site)));
+        assert_eq!(click(&mut h, "Regarder"), Some(Asked::Watch("run".into())));
     }
 
     #[test]
-    fn nothing_of_mine_says_so() {
-        let mut h = harness(Workspace::default(), Mode::ByUrgency);
-        h.run();
-        h.get_by_label("Aucune étape ouverte ne t'est confiée.");
+    fn the_columns_become_one_on_a_narrow_screen() {
+        for (width, beside) in [(1300.0, true), (960.0, false), (480.0, false)] {
+            let mut w = World::new();
+            let site = w.project("Site", &["Menu", "Pied"]);
+            w.session(&site, "Pied");
+            let mut h = harness(w, width, State::default());
+            h.run_steps(3);
+            let ready = h.get_by_label("Prêtes à lancer").rect();
+            let running = h.get_by_label("En cours").rect();
+            assert_eq!(running.left() > ready.right(), beside, "{width}");
+            assert_eq!(running.top() > ready.bottom(), !beside, "{width}");
+            // Nothing runs out of the screen.
+            for label in ["Lancer", "Regarder", "Voir tout"] {
+                assert!(h.get_by_label(label).rect().right() <= width, "{label} at {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_tasks_chosen_are_started_from_the_bar() {
+        for width in [1300.0, 480.0] {
+            let mut w = World::new();
+            let site = w.project("Site", &["Menu", "Pied"]);
+            let blog = w.project("Blog", &["Article"]);
+            let key = |p: &str, t: &str| (p.to_string(), step_id(&w.ws, p, t));
+            let chosen = Chosen::from([key(&site, "Menu"), key(&site, "Pied")]);
+            let all = Chosen::from([key(&site, "Menu"), key(&site, "Pied"), key(&blog, "Article")]);
+            let mut h = harness(w, width, State { chosen, ..Default::default() });
+            h.run_steps(3);
+            h.get_by_label("2 tâches choisies");
+            h.get_by_label("1 part tout de suite, 1 attend dans la file");
+            h.get_by_label("Codex : 12 % utilisés, arrêt à 60 %");
+            // Its box, not its title.
+            h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Article").click();
+            h.run_steps(24);
+            assert_eq!(h.state().chosen, all, "{width}");
+            h.get_by_label("2 partent tout de suite, 1 attend dans la file");
+            assert!(h.query_by_label_contains("travailleront seules").is_some());
+            assert_eq!(click(&mut h, "Tout décocher"), Some(Asked::Clear));
+            assert_eq!(click(&mut h, "Lancer les 3"), Some(Asked::LaunchChosen));
+        }
+    }
+
+    #[test]
+    fn the_bar_says_the_ais_work_alone_only_the_first_time() {
+        for (done_before, tasks, said) in [(false, 2, true), (true, 2, false), (false, 1, false)] {
+            let mut w = World::new();
+            let site = w.project("Site", &["Menu", "Pied"]);
+            let ids = ["Menu", "Pied"].map(|t| (site.clone(), step_id(&w.ws, &site, t)));
+            let chosen = ids.into_iter().take(tasks).collect();
+            let mut h = harness(w, 1300.0, State { chosen, done_before, ..Default::default() });
+            h.run_steps(3);
+            assert_eq!(h.query_by_label_contains("travailleront seules").is_some(), said);
+        }
+    }
+
+    #[test]
+    fn a_task_that_can_t_start_says_why_and_can_t_be_chosen() {
+        let mut w = World::new();
+        w.project("Site", &["Menu"]);
+        let block = Some("Indique d'abord le dossier.".to_string());
+        let mut h = harness(w, 1300.0, State { block, ..Default::default() });
+        h.run_steps(3);
+        h.get_by_label("Indique d'abord le dossier.");
+        assert!(h.get_by_label("Lancer").accesskit_node().is_disabled());
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Menu").click();
+        h.run_steps(24);
+        assert!(h.state().chosen.is_empty());
+        assert_eq!(click(&mut h, "Lancer"), None);
+    }
+
+    #[test]
+    fn a_task_that_waits_has_no_box_and_leads_to_why() {
+        let mut w = World::new();
+        let site = w.project("Site", &["Bloquée"]);
+        w.step(&site, "Bloquée").blocked = "Quelle base ?".into();
+        w.question("q", &site);
+        let mut h = harness(w, 1300.0, State::default());
+        h.run_steps(3);
+        h.get_by_label("Attend ta réponse à une question.");
+        assert!(h.query_by_label("Lancer").is_none());
+        assert!(h.query_by_role(egui::accesskit::Role::CheckBox).is_none());
+        assert_eq!(click(&mut h, "Voir pourquoi"), Some(Asked::Message("q".into())));
+    }
+
+    #[test]
+    fn the_ai_of_a_task_is_changed_from_its_row() {
+        let mut w = World::new();
+        let site = w.project("Site", &["Menu"]);
+        let menu = step_id(&w.ws, &site, "Menu");
+        let mut h = harness(w, 1300.0, State::default());
+        h.run_steps(3);
+        assert_eq!(click(&mut h, "Codex"), None);
+        let got = click(&mut h, "Claude Code");
+        assert_eq!(got, Some(Asked::Ai(site, menu, Some(Agent::ClaudeCode))));
+    }
+
+    #[test]
+    fn a_stopped_queue_can_go_on_and_its_tasks_be_taken_out() {
+        let mut w = World::new();
+        let site = w.project("Site", &["Menu"]);
+        w.queue(&site, &["Menu"]);
+        w.act(&site, &Act::Pause);
+        let menu = step_id(&w.ws, &site, "Menu");
+        let mut h = harness(w, 1300.0, State::default());
+        h.run_steps(3);
+        h.get_by_label("dans la file de lancement");
+        h.get_by_label("File en pause.");
+        assert_eq!(click(&mut h, "Reprendre"), Some(Asked::Resume(site.clone())));
+        assert_eq!(click(&mut h, "Retirer"), Some(Asked::Remove(site, menu)));
+    }
+
+    #[test]
+    fn no_task_anywhere_leads_to_the_projects() {
+        let mut h = harness(World::new(), 1300.0, State::default());
+        h.run_steps(3);
+        h.get_by_label("Aucune tâche ouverte dans tes projets.");
+        assert_eq!(click(&mut h, "Voir les projets"), Some(Asked::Projects));
     }
 }

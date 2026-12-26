@@ -52,30 +52,24 @@ pub(super) struct Brought {
 
 /// What was last added, until it is undone or done again.
 pub(super) struct Gained {
-    /// The project's page id.
+    /// The project's page id; empty: added for all projects, without one shown.
     project: String,
     said: String,
     /// By folder in Orchestra, with whether its copy was made for this.
     skills: Vec<(PathBuf, bool)>,
+    /// Their boxes for the autonomous sessions.
+    alone: Vec<alone::Offer>,
 }
 
 impl Gained {
-    /// One skill, `name`, added from the search (`search`).
-    pub(super) fn one(project: String, name: String, dir: PathBuf, fresh: bool) -> Gained {
-        Gained {
-            project,
-            said: done_label(&[name]),
-            skills: vec![(dir, fresh)],
-        }
-    }
-
-    pub(super) fn said(&self) -> String {
-        self.said.clone()
-    }
-
-    /// What to say on the screen showing the project `id`.
-    pub(super) fn said_for(&self, id: &str) -> Option<String> {
-        (self.project == id).then(|| self.said())
+    /// What to say on the screen showing the project `id`, and the boxes of these skills as
+    /// `added` has them now.
+    pub(super) fn said_for(
+        &self,
+        id: &str,
+        added: &[github::Added],
+    ) -> Option<(String, Vec<alone::Offer>)> {
+        (self.project == id).then(|| (self.said.clone(), alone::now(&self.alone, added)))
     }
 }
 
@@ -87,6 +81,20 @@ pub(super) struct Looking {
     done: std::sync::Arc<std::sync::Mutex<Option<Looked>>>,
     /// The project whose search failed, and why: not tried again before a click.
     failed: Option<(String, String)>,
+}
+
+impl Looking {
+    /// Takes what the search gave, kept for its project; false: none just ended.
+    fn take(&mut self) -> bool {
+        let got = self.done.lock_or_recover().take();
+        let Some((id, got)) = got else { return false };
+        self.running = None;
+        self.failed = match got.and_then(|found| suggest::keep(&id, found)) {
+            Ok(()) => None,
+            Err(e) => Some((id, e)),
+        };
+        true
+    }
 }
 
 /// What a search gave, for a project.
@@ -217,11 +225,12 @@ pub(super) fn card(ui: &mut egui::Ui, c: &Card) -> Option<Asked> {
                 ),
             );
         } else if let Some(e) = &c.error {
-            let said = crate::trf!(
-                "La recherche n'a pas abouti : {e}",
-                "The search didn't succeed: {e}"
+            let said = crate::tr!(
+                "La recherche de suggestions n'a pas abouti. Tes skills marchent toujours.",
+                "The search for suggestions didn't succeed. Your skills still work."
             );
-            text(ui, said, 13.0, palette::SENT_BACK);
+            text(ui, said, 13.0, palette::TEXT);
+            text(ui, e, typo::CAPTION, palette::TEXT_FAINT);
             if kit::button(ui, crate::tr!("Réessayer", "Try again"), false).clicked() {
                 asked = Some(Asked::Again);
             }
@@ -402,20 +411,8 @@ impl NotesApp {
         })
     }
 
-    /// Takes what the search gave, and starts one for the project shown when the last is over
-    /// a week old.
+    /// Starts a search for the project shown when the last is over a week old.
     pub(super) fn look_for_suggestions(&mut self, ctx: &egui::Context, shown: Option<&str>) {
-        let got = self.skill_add.looking.done.lock_or_recover().take();
-        if let Some((id, got)) = got {
-            let s = &mut self.skill_add;
-            s.looking.running = None;
-            match got.and_then(|found| suggest::keep(&id, found)) {
-                Ok(()) => s.looking.failed = None,
-                Err(e) => s.looking.failed = Some((id, e)),
-            }
-            s.known = trust::load();
-            s.suggested = suggest::load();
-        }
         let Some(id) = shown else { return };
         let s = &self.skill_add;
         let failed = s.looking.failed.as_ref().is_some_and(|(p, _)| p == id);
@@ -508,9 +505,14 @@ impl NotesApp {
         });
     }
 
-    /// Ends the addition running, once its skills are fetched. Each frame, whatever the screen:
-    /// the person may have left it meanwhile.
+    /// Ends the search and the addition running, once they are done. Each frame, whatever the
+    /// screen: the person may have left it meanwhile, and a search never ended would hold back
+    /// those of `auto`.
     pub(in crate::app) fn suggestions_tick(&mut self) {
+        if self.skill_add.looking.take() {
+            self.skill_add.known = trust::load();
+            self.skill_add.suggested = suggest::load();
+        }
         let got = self.skill_add.brought.lock_or_recover().take();
         let Some(got) = got else { return };
         let Some(bringing) = self.skill_add.bringing.take() else {
@@ -630,14 +632,8 @@ impl NotesApp {
             match b.asker {
                 Asker::Screen => {
                     let said = said_added(&brought);
-                    s.gained = Some(Gained {
-                        project: b.project,
-                        said: said.clone(),
-                        skills: brought.into_iter().map(|k| (k.dir, k.fresh)).collect(),
-                    });
-                    if !matches!(self.view, View::Skills) {
-                        self.ack(said);
-                    }
+                    let skills = brought.into_iter().map(|k| (k.dir, k.fresh)).collect();
+                    self.gained(Some(b.project), said, skills);
                 }
                 Asker::Message(id) => self.added_from_message(&id, &brought),
                 Asker::Alone(a) => self.switched_on_alone(&b.project, a, brought),
@@ -652,34 +648,95 @@ impl NotesApp {
         }
     }
 
+    /// Keeps on the screen what was just added for `project` (None: for all of them), as
+    /// `said`, to be undone, each skill with its box for the autonomous sessions.
+    pub(super) fn gained(
+        &mut self,
+        project: Option<String>,
+        said: String,
+        skills: Vec<(PathBuf, bool)>,
+    ) {
+        if !matches!(self.view, View::Skills) {
+            self.ack(said.clone());
+        }
+        let s = &mut self.skill_add;
+        let offer = |(dir, fresh): &(PathBuf, bool)| {
+            let a = s.added.iter().find(|a| a.dir == *dir)?;
+            alone::Offer::new(a, *fresh)
+        };
+        let alone = skills.iter().filter_map(offer).collect();
+        s.gained = Some(Gained {
+            project: project.unwrap_or_default(),
+            said,
+            skills,
+            alone,
+        });
+    }
+
+    /// What was `asked` on the boxes of the skills last added.
+    pub(super) fn gained_alone(&mut self, asked: alone::Asked) {
+        let Some(gained) = &mut self.skill_add.gained else {
+            return;
+        };
+        match asked {
+            alone::Asked::Tick(dir, on) => {
+                if let Some(o) = gained.alone.iter_mut().find(|o| o.dir == dir) {
+                    o.on = on;
+                }
+            }
+            alone::Asked::Confirm => {
+                let offers = gained.alone.clone();
+                self.confirm_alone(&offers);
+            }
+        }
+    }
+
+    /// Confirms the box of the only skill last added as the person answered it, `shown`; nothing
+    /// when that skill wasn't switched on.
+    pub(super) fn confirm_gained(&mut self, shown: alone::Offer) {
+        let gained = self.skill_add.gained.as_mut();
+        let kept = gained.and_then(|g| g.alone.iter_mut().find(|o| o.dir == shown.dir));
+        if let Some(kept) = kept {
+            *kept = shown;
+            self.gained_alone(alone::Asked::Confirm);
+        }
+    }
+
     /// « Annuler »: the skills last added are taken back from the project.
-    fn undo_gained(&mut self) {
+    pub(super) fn undo_gained(&mut self) {
         let Some(mut gained) = self.skill_add.gained.take() else {
             return;
         };
-        if !self.take_back_skills(&gained.project, &mut gained.skills) {
+        if self.take_back_skills(&gained.project, &mut gained.skills) {
+            self.take_back_alone(&gained.alone);
+        } else {
             self.skill_add.gained = Some(gained);
         }
     }
 
     /// Takes `skills` (their folders in Orchestra, with whether their copy was made for the
-    /// project `id`) back from it, says what it gave, and leaves there those that couldn't be;
-    /// whether none is left.
+    /// project `id`; empty: for all projects) back from it, says what it gave, and leaves there
+    /// those that couldn't be; whether none is left.
     pub(super) fn take_back_skills(&mut self, id: &str, skills: &mut Vec<(PathBuf, bool)>) -> bool {
         let projects = self.project_folders();
         self.read_added_skills(projects);
         let s = &mut self.skill_add;
         s.for_project = None;
-        let mut elsewhere = link::user_roots();
-        let mut folder = None;
+        let everywhere = id.is_empty();
+        let mut here = everywhere.then(link::user_roots);
+        let mut elsewhere = if everywhere {
+            Vec::new()
+        } else {
+            link::user_roots()
+        };
         for p in &s.projects {
             if p.id == id {
-                folder = Some(p.folder.clone());
+                here = Some(link::project_roots(&p.folder));
             } else {
                 elsewhere.extend(link::project_roots(&p.folder));
             }
         }
-        let Some(folder) = folder else {
+        let Some(here) = here else {
             self.fail(crate::tr!(
                 "Le dossier de ce projet n'est plus sur cet ordinateur : rien n'est changé.",
                 "This project's folder is no longer on this computer: nothing is changed."
@@ -694,7 +751,7 @@ impl NotesApp {
                 return false;
             };
             let name = &a.fetched.name;
-            let Err(e) = link::take_back(&store, dir, *fresh, &folder, &elsewhere) else {
+            let Err(e) = link::take_back(&store, dir, *fresh, &here, &elsewhere) else {
                 s.updates.remove(dir);
                 return false;
             };
@@ -706,10 +763,17 @@ impl NotesApp {
         });
         let all = failed.is_empty();
         if all {
-            self.ack(crate::tr!(
-                "Les skills ajoutés sont retirés de ce projet.",
-                "The skills added are taken back from this project."
-            ));
+            self.ack(if everywhere {
+                crate::tr!(
+                    "Le skill ajouté est retiré.",
+                    "The skill added is taken back."
+                )
+            } else {
+                crate::tr!(
+                    "Les skills ajoutés sont retirés de ce projet.",
+                    "The skills added are taken back from this project."
+                )
+            });
         }
         self.relist_skills();
         for e in failed {
@@ -866,8 +930,23 @@ mod tests {
         };
         h.run_steps(4);
         assert!(h.query_by_label(nothing).is_none());
-        h.get_by_label("La recherche n'a pas abouti : hors ligne");
+        h.get_by_label("La recherche de suggestions n'a pas abouti. Tes skills marchent toujours.");
+        h.get_by_label("hors ligne");
         assert_eq!(click(&mut h, "Réessayer"), Some(Asked::Again));
+    }
+
+    #[test]
+    fn a_search_that_ended_no_longer_runs() {
+        let mut l = Looking {
+            running: Some("p".into()),
+            ..Default::default()
+        };
+        assert!(!l.take());
+        assert_eq!(l.running.as_deref(), Some("p"), "still going");
+        *l.done.lock_or_recover() = Some(("p".into(), Err("hors ligne".into())));
+        assert!(l.take());
+        assert_eq!(l.running, None);
+        assert_eq!(l.failed, Some(("p".into(), "hors ligne".into())));
     }
 
     #[test]

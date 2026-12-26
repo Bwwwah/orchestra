@@ -398,21 +398,20 @@ pub fn restore(moved: &Moved, report: Option<&Report>) -> Result<(), String> {
     switch_off(&moved.dir, &moved.made)
 }
 
-/// Takes the skill in `dir` back from the project in `folder`, where it was just switched on:
+/// Takes the skill in `dir` back from the AIs' folders `here`, where it was just switched on:
 /// its links there, and its copy in `store` too when it was added for that (`fresh`) and no
-/// other of the AIs' folders (`elsewhere`) has it on since.
+/// other of those folders (`elsewhere`) has it on since.
 pub fn take_back(
     store: &Path,
     dir: &Path,
     fresh: bool,
-    folder: &Path,
+    here: &[Root],
     elsewhere: &[Root],
 ) -> Result<(), String> {
-    let here = project_roots(folder);
     if fresh && !is_on(dir, elsewhere) {
-        return uninstall(store, dir, &here).map(|_| ());
+        return uninstall(store, dir, here).map(|_| ());
     }
-    switch_off(dir, &here)
+    switch_off(dir, here)
 }
 
 /// Links the skill in `dir` in each of `roots`, where the person already had it on: a danger
@@ -1045,18 +1044,18 @@ mod tests {
         };
         let (dir, report) = stored(&store, "pdf", "Lit des PDF.");
         on(&dir, &report, &here);
-        take_back(&store, &dir, false, &here, &elsewhere).unwrap();
+        take_back(&store, &dir, false, &project_roots(&here), &elsewhere).unwrap();
         assert!(!is_on(&dir, &project_roots(&here)) && dir.is_dir());
 
         on(&dir, &report, &here);
         on(&dir, &report, &other);
-        take_back(&store, &dir, true, &here, &elsewhere).unwrap();
+        take_back(&store, &dir, true, &project_roots(&here), &elsewhere).unwrap();
         assert!(!is_on(&dir, &project_roots(&here)));
         assert!(is_on(&dir, &elsewhere) && dir.is_dir());
 
         switch_off(&dir, &elsewhere).unwrap();
         on(&dir, &report, &here);
-        take_back(&store, &dir, true, &here, &elsewhere).unwrap();
+        take_back(&store, &dir, true, &project_roots(&here), &elsewhere).unwrap();
         assert!(!dir.exists());
         assert!(fs::symlink_metadata(here.join(".claude/skills/pdf")).is_err());
         for d in [store, here, other] {

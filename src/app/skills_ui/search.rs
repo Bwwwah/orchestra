@@ -8,7 +8,7 @@
 //! is shown as plain text, and never given to an AI.
 
 use super::clean::text;
-use super::suggestions::Gained;
+use super::suggestions::done_label;
 use super::*;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
@@ -74,6 +74,8 @@ struct Waiting {
     name: String,
     /// Its copy was made for this: « Annuler » removes it.
     fresh: bool,
+    /// Its box for the autonomous sessions; None for a danger.
+    alone: Option<alone::Offer>,
 }
 
 #[derive(Default)]
@@ -313,7 +315,7 @@ impl Search {
             explain: self
                 .waiting
                 .as_ref()
-                .map(|w| (w.name.clone(), w.asking.clone())),
+                .map(|w| (w.name.clone(), w.asking.clone(), w.alone.clone())),
         }
     }
 }
@@ -358,8 +360,9 @@ pub(super) struct Shown {
     pub more: usize,
     /// A skill can be added: no other one is on its way.
     pub free: bool,
-    /// The skill just added whose check found something, by its name.
-    pub explain: Option<(String, explain::Asking)>,
+    /// The skill just added whose check found something, by its name, with its box for the
+    /// autonomous sessions.
+    pub explain: Option<(String, explain::Asking, Option<alone::Offer>)>,
 }
 
 /// What the person asked for.
@@ -728,10 +731,13 @@ impl NotesApp {
                     "« {name} » waits for your consent on the Skills screen: the check found something."
                 ));
             }
-            self.skill_add.search.waiting = Some(Waiting {
+            let s = &mut self.skill_add;
+            let added = s.added.iter().find(|a| a.dir == dir);
+            s.search.waiting = Some(Waiting {
                 asking,
                 name,
                 fresh,
+                alone: added.and_then(|a| alone::Offer::new(a, fresh)),
             });
             return;
         }
@@ -743,16 +749,13 @@ impl NotesApp {
                     self.drop_found(dir);
                 }
             }
-            Some((_, true, said)) => match project {
-                Some(id) => {
-                    let gained = Gained::one(id, name, dir.to_path_buf(), fresh);
-                    if !matches!(self.view, View::Skills) {
-                        self.ack(gained.said());
-                    }
-                    self.skill_add.gained = Some(gained);
-                }
-                None => self.ack(said),
-            },
+            Some((_, true, said)) => {
+                let said = match &project {
+                    Some(_) => done_label(&[name]),
+                    None => said,
+                };
+                self.gained(project, said, vec![(dir.to_path_buf(), fresh)]);
+            }
             None => {}
         }
         self.relist_skills();
@@ -769,12 +772,24 @@ impl NotesApp {
             }
             return;
         }
+        if let explain::Answer::Alone(on) = answer {
+            let waiting = self.skill_add.search.waiting.as_mut();
+            if let Some(o) = waiting.and_then(|w| w.alone.as_mut()) {
+                o.on = on;
+            }
+            return;
+        }
         let Some(w) = self.skill_add.search.waiting.take() else {
             return;
         };
         self.relist_skills();
         if answer == explain::Answer::Yes {
+            self.skill_add.gained = None;
             self.switch_found(&w.asking.dir, w.fresh, w.asking.project, true);
+            // The box was read with the rest: « Activer » confirms it too.
+            if let Some(o) = w.alone {
+                self.confirm_gained(o);
+            }
             return;
         }
         if w.fresh && self.drop_found(&w.asking.dir) {

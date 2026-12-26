@@ -1293,7 +1293,8 @@ pub struct InboxMsg {
     pub id: String,
     pub at: u64,
     /// "question", "fin", "rapport", "info", "erreur", "mention" (mentions.rs),
-    /// "assignation" (assignments.rs), "skills" (skills/monthly.rs).
+    /// "assignation" (assignments.rs), "skills" (skills/monthly.rs), "securite"
+    /// (preflight/known.rs).
     pub kind: String,
     /// Project page id, when it is about one.
     #[serde(default)]
@@ -1340,6 +1341,22 @@ pub struct InboxMsg {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub skills: Option<crate::skills::auto::News>,
+    /// With the kind "securite": its points (preflight/points.rs). None: a message in words
+    /// only, written before they were kept.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub security: Option<crate::preflight::points::Points>,
+    /// What a session's start asks the person, with its buttons (start_asks.rs). None: a
+    /// message in words only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub asks: Option<crate::start_asks::Ask>,
 }
 
 pub const TRIAGE_RUNNING: &str = "en_cours";
@@ -1423,6 +1440,10 @@ pub struct RunRecord {
     /// (see verify.rs), with the end of a failed command's output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<String>,
+    /// The skills active in the project when it started that it doesn't read, not validated for
+    /// autonomous sessions (`skills::autonomous::unread`): their names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills_unread: Vec<String>,
     #[serde(default)]
     pub commits_allowed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1779,6 +1800,11 @@ pub fn question_pending(inbox: &[InboxMsg], project: &str, since: u64) -> bool {
     })
 }
 
+/// Whether one of those questions waits for the person themselves, not for the responder.
+pub fn question_for_person(inbox: &[InboxMsg], project: &str, since: u64) -> bool {
+    inbox.iter().any(|m| m.project == project && m.at >= since && m.waits_for_person())
+}
+
 /// The open question of `project` (unanswered, sorted or not) that `text` repeats, if any:
 /// most of its words are the same. Sessions often ask again what they already asked.
 pub fn same_open_question<'a>(
@@ -1819,6 +1845,31 @@ impl Workspace {
 
     pub fn unread(&self) -> usize {
         self.inbox.iter().filter(|m| !m.read).count()
+    }
+
+    /// Takes in what others wrote in the inbox on disk (the MCP server, the responder) while
+    /// changes waited to be saved here. `removed`: the messages the person deleted.
+    pub fn merge_inbox(&mut self, disk: &[InboxMsg], removed: &std::collections::HashSet<String>) {
+        for m in disk {
+            match self.inbox.iter_mut().find(|x| x.id == m.id) {
+                Some(x) => {
+                    let seen_at = x.seen_at.max(m.seen_at);
+                    // The responder is done with it; an answer the person gave stands.
+                    if x.being_sorted() && !m.being_sorted() {
+                        if x.answer.trim().is_empty() {
+                            *x = m.clone();
+                        } else {
+                            x.triage.clear();
+                        }
+                    }
+                    // An AI received the answer.
+                    x.seen_at = seen_at;
+                }
+                None if !removed.contains(&m.id) => self.inbox.push(m.clone()),
+                None => {}
+            }
+        }
+        self.inbox.sort_by_key(|m| m.at);
     }
 
     /// The person stayed long enough in the inbox to see its messages: those shown are
@@ -1976,6 +2027,10 @@ pub struct OrchSettings {
     /// so as not to write it again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub morning_digest: Option<MorningDigest>,
+    /// Several tasks were already started at once: « Mes tâches » no longer explains, before
+    /// the first time, that the AIs will work alone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub group_started: bool,
 }
 
 /// « Hier en résumé » in words: at most one sentence per team that moved on `day`.
@@ -2036,6 +2091,7 @@ impl Default for OrchSettings {
             budget_usd: 5.0,
             per_agent: Default::default(),
             morning_digest: None,
+            group_started: false,
         }
     }
 }
@@ -3565,6 +3621,39 @@ mod tests {
         assert_eq!(ws.unread(), 1);
         assert!(!ws.inbox[1].read);
         assert_eq!(ws.mark_inbox_seen(), 0);
+    }
+
+    /// The responder's verdict, written on disk while the app had changes to save, isn't lost:
+    /// its question would never reach the person.
+    #[test]
+    fn a_question_sorted_on_disk_is_taken_in_by_a_save() {
+        let none = std::collections::HashSet::new();
+        let mut ws = super::Workspace::default();
+        ws.notify("question", "p", "Q", "A ou B ?", None);
+        ws.inbox[0].triage = super::TRIAGE_RUNNING.into();
+        let running = ws.inbox.clone();
+        assert!(!super::question_for_person(&ws.inbox, "p", 0));
+        let mut disk = running.clone();
+        disk[0].triage = super::TRIAGE_CHOICE.into();
+        disk[0].options = vec!["A".into(), "B".into()];
+        ws.merge_inbox(&disk, &none);
+        assert_eq!(ws.inbox, disk);
+        assert!(super::question_for_person(&ws.inbox, "p", 0));
+        // A copy from before the verdict takes nothing back.
+        ws.merge_inbox(&running, &none);
+        assert_eq!(ws.inbox, disk);
+        // The person answered meanwhile: theirs stands.
+        ws.inbox = running.clone();
+        ws.inbox[0].answer = "B".into();
+        disk[0].answer = "A".into();
+        ws.merge_inbox(&disk, &none);
+        assert_eq!((ws.inbox[0].answer.as_str(), ws.inbox[0].being_sorted()), ("B", false));
+        // New ones come in, deleted ones don't come back.
+        ws.inbox.clear();
+        ws.merge_inbox(&disk, &[disk[0].id.clone()].into());
+        assert!(ws.inbox.is_empty());
+        ws.merge_inbox(&disk, &none);
+        assert_eq!(ws.inbox, disk);
     }
 
     /// A Crafting App is off until switched on, once; switched off, it isn't saved at all.

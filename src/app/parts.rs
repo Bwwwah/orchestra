@@ -437,18 +437,30 @@ pub(super) mod kit {
 
     /// The green message after an action, `said`, with « Annuler »; whether it was clicked.
     pub fn done_message(ui: &mut Ui, said: &str) -> bool {
+        message(ui, said, true)
+    }
+
+    /// The message of an action that changed nothing: grey, without « Annuler ».
+    pub fn plain_message(ui: &mut Ui, said: &str) {
+        message(ui, said, false);
+    }
+
+    fn message(ui: &mut Ui, said: &str, done: bool) -> bool {
+        let (fill, border, ink) = if done {
+            (palette::DONE_FILL, palette::DONE_BORDER, palette::DONE)
+        } else {
+            (palette::MENU, palette::MENU_BORDER, palette::TEXT)
+        };
         let frame = egui::Frame::new()
-            .fill(palette::DONE_FILL)
-            .stroke(egui::Stroke::new(1.0, palette::DONE_BORDER))
+            .fill(fill)
+            .stroke(egui::Stroke::new(1.0, border))
             .corner_radius(10.0)
             .inner_margin(egui::Margin::symmetric(12, 8));
         let row = |ui: &mut Ui| {
             ui.set_width(ui.available_width());
-            let undo = button(ui, crate::tr!("Annuler", "Undo"), false).clicked();
+            let undo = done && button(ui, crate::tr!("Annuler", "Undo"), false).clicked();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let said = egui::RichText::new(said)
-                    .font(typo::text(13.0))
-                    .color(palette::DONE);
+                let said = egui::RichText::new(said).font(typo::text(13.0)).color(ink);
                 ui.add(egui::Label::new(said).wrap());
             });
             undo

@@ -617,6 +617,15 @@ impl Step {
         !self.branch.is_empty()
     }
 
+    /// The same team, AI, model and priority as `other`.
+    pub fn same_choices(&self, other: &Step) -> bool {
+        self.team_id == other.team_id
+            && self.finished_by == other.finished_by
+            && self.agent == other.agent
+            && self.model == other.model
+            && self.priority == other.priority
+    }
+
     /// Like `held_elsewhere`, but only for another *computer*: an AI of this computer
     /// (`holder_id` = computer id, then `#` and the AI's name) doesn't count.
     pub fn held_by_other_computer(&self, computer: &str, now: u64) -> bool {
@@ -1598,6 +1607,27 @@ impl Project {
             s.updated = now_ms();
             self.last_activity = s.updated;
         }
+        true
+    }
+
+    /// Undo a change of team, AI or priority: step `was.id`, still as the change `left` it,
+    /// gets back what `was` says of them. False: it is gone or was changed again, and stays as
+    /// it is.
+    pub fn put_back_choices(&mut self, was: &Step, left: &Step) -> bool {
+        let same = |s: &&mut Step| s.id == was.id && s.same_choices(left);
+        let Some(s) = self.steps.iter_mut().find(same) else {
+            return false;
+        };
+        // The AI and its model stay on this computer: not an edit for the other copies.
+        if s.team_id != was.team_id || s.priority != was.priority {
+            s.updated = now_ms();
+        }
+        s.team_id = was.team_id.clone();
+        s.finished_by = was.finished_by.clone();
+        s.agent = was.agent;
+        s.model = was.model.clone();
+        s.priority = was.priority;
+        self.touch();
         true
     }
 

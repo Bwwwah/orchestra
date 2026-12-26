@@ -1,6 +1,7 @@
 //! What « Lancer une IA » starts on a project's page, and what keeps it greyed out.
 
 use super::*;
+use crate::project::Step;
 
 /// What « Lancer une IA » starts when some open steps are entrusted to other AIs: the AI
 /// starting (None: the one Orchestra picks at the start) with how many steps it may take,
@@ -175,6 +176,36 @@ pub(super) fn step_launch_block(
     } else {
         None
     }
+}
+
+/// Why no session can be started on `s`: its AI doesn't work alone.
+pub(super) fn by_hand_why(s: &Step, teams: &[crate::model::Team]) -> Option<String> {
+    let (agent, _) = crate::team_ai::by_hand(s, teams)?;
+    Some(crate::trf!(
+        "{} ne travaille pas seule : ouvre-la depuis le menu « ⋯ » de la tâche.",
+        "{} doesn't work alone: open it from the task's « ⋯ » menu.",
+        agent.label()
+    ))
+}
+
+/// What keeps « Lancer » greyed out in « Mes tâches » for `s`, whose turn has come.
+pub(in crate::app) fn task_block(
+    pr: &Project,
+    s: &Step,
+    teams: &[crate::model::Team],
+    can_launch: bool,
+) -> Option<String> {
+    if !pr.has_module(Module::Autonomous) {
+        let why = crate::tr!(
+            "Le travail autonome est coupé dans ce projet : ses réglages le rétablissent.",
+            "Autonomous work is off in this project: its settings turn it back on."
+        );
+        return Some(why.into());
+    }
+    let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
+    by_hand_why(s, teams).or_else(|| {
+        step_launch_block(can_launch, !pr.folder.trim().is_empty(), held).map(str::to_string)
+    })
 }
 
 /// The reason under the greyed button, in the head's « … » menu; when a step is what is
