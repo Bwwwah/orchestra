@@ -134,7 +134,8 @@ fn clean(data: &Path) {
                 let inside = entries(&d);
                 std::iter::once(d).chain(inside)
             })
-            .filter(|d| d.join("deps").is_dir())
+            // Recent versions of Cargo make no `deps`.
+            .filter(|d| d.join("deps").is_dir() || d.join(".cargo-lock").is_file())
             .collect();
         // Only the workspace's own crates are compiled incrementally, never the dependencies.
         let own: HashSet<String> = profiles
@@ -201,6 +202,32 @@ fn clean_profile(profile: &Path, own: &HashSet<String>, cutoff: SystemTime) {
             b.2.push(path);
         }
     }
+    // Recent versions of Cargo: `build/<package>/<fingerprint>/`, each with all of a build.
+    for package in entries(&profile.join("build")) {
+        if crate_and_hash(&file_name(&package)).is_some() {
+            continue;
+        }
+        let units: Vec<PathBuf> = entries(&package)
+            .into_iter()
+            .filter(|u| is_hash(&file_name(u)))
+            .collect();
+        // Its crates may not have the package's name. Every package's build script has the
+        // same one, which says nothing.
+        let ours = own.contains(&file_name(&package).replace('-', "_"))
+            || units
+                .iter()
+                .flat_map(|u| entries(&u.join("out")))
+                .filter_map(|f| crate_of(&file_name(&f)))
+                .any(|name| name != "build_script_build" && own.contains(&name));
+        for unit in units {
+            let last = entries(&unit)
+                .iter()
+                .map(|p| written(p))
+                .fold(written(&unit), SystemTime::max);
+            let key = unit.display().to_string();
+            builds.insert(key, (ours, last, vec![unit]));
+        }
+    }
     let old = builds
         .into_values()
         .filter(|(own, last, _)| *own && *last < cutoff)
@@ -225,7 +252,7 @@ fn clean_profile(profile: &Path, own: &HashSet<String>, cutoff: SystemTime) {
 fn crate_and_hash(file: &str) -> Option<(String, String)> {
     let stem = file.split('.').next()?;
     let (name, hash) = stem.rsplit_once('-')?;
-    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_hash(hash) {
         return None;
     }
     // Only a library's files (`.rlib`, `.rmeta`…) have the prefix.
@@ -234,6 +261,18 @@ fn crate_and_hash(file: &str) -> Option<(String, String)> {
         _ => name,
     };
     Some((name.replace('-', "_"), hash.to_string()))
+}
+
+fn is_hash(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The crate a compiled file is of, its name with a fingerprint or (a program) without.
+fn crate_of(file: &str) -> Option<String> {
+    match crate_and_hash(file) {
+        Some((name, _)) => Some(name),
+        None => Some(file.split('.').next()?.replace('-', "_")),
+    }
 }
 
 /// When a file was last written; for a folder, it or anything right inside. Unreadable: now,
@@ -467,11 +506,14 @@ mod tests {
         let files = |folder: &str| -> HashSet<PathBuf> {
             entries(&debug.join(folder)).into_iter().collect()
         };
-        let folders = ["deps", ".fingerprint", "incremental"];
+        // Before and since Cargo keeps each build in a folder of its own.
+        let folders = ["deps", ".fingerprint", "build/probe", "incremental"];
         let of_a = folders.map(files);
-        assert!(of_a.iter().all(|f| !f.is_empty()));
+        assert!(!of_a[3].is_empty());
+        assert!(!of_a[2].is_empty() || !(of_a[0].is_empty() || of_a[1].is_empty()));
         // A dependency, as old as the first copy.
         let dep = debug.join("deps/libserde-0123456789abcdef.rlib");
+        std::fs::create_dir_all(debug.join("deps")).unwrap();
         std::fs::write(&dep, "").unwrap();
 
         std::thread::sleep(Duration::from_millis(50));
@@ -494,7 +536,45 @@ mod tests {
         std::fs::remove_dir_all(&b).unwrap();
         clean(&data);
         assert_eq!(files("deps"), HashSet::from([dep]));
-        assert!(files("incremental").is_empty());
+        assert!(files("build/probe").is_empty() && files("incremental").is_empty());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// The folders of recent versions of Cargo, whichever is installed: every build of the
+    /// project's packages goes once old, a dependency's never, build script included.
+    #[test]
+    fn builds_in_folders_of_their_own_are_cleaned() {
+        let data = temp();
+        let debug = data.join("targets/app-0/debug");
+        let unit = |package: &str, hash: &str, file: &str| {
+            let dir = debug.join("build").join(package).join(hash);
+            std::fs::create_dir_all(dir.join("out")).unwrap();
+            std::fs::write(dir.join("out").join(file), "").unwrap();
+            dir
+        };
+        for name in ["other_bin", "build_script_build"] {
+            std::fs::create_dir_all(debug.join(format!("incremental/{name}-3hu348mxwc65d"))).unwrap();
+        }
+        std::fs::write(debug.join(".cargo-lock"), "").unwrap();
+        // A package known by its program's name only.
+        let ours = [
+            unit("my-pkg", "0123456789abcde0", "other_bin"),
+            unit("my-pkg", "0123456789abcde1", "build_script_build"),
+        ];
+        let deps = [
+            unit("libc", "0123456789abcde2", "liblibc-0123456789abcde2.rlib"),
+            unit("libc", "0123456789abcde3", "build_script_build"),
+        ];
+        std::thread::sleep(Duration::from_millis(50));
+        // A copy made since: what is older goes. One of its builds stays.
+        let copy = data.join("worktrees/b");
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(copy.join(".git"), "").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let new = unit("my-pkg", "0123456789abcde4", "other_bin-0123456789abcde4");
+        clean(&data);
+        assert!(ours.iter().all(|u| !u.exists()));
+        assert!(new.exists() && deps.iter().all(|u| u.exists()));
         let _ = std::fs::remove_dir_all(data);
     }
 

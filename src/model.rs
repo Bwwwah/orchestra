@@ -10,9 +10,34 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// times a second (each session's row, every frame) it used to run minutes ahead of the
 /// real time after a while, and a session suspended until a quota reset started again
 /// before the reset. Its lead from these steps is now capped (`LEAD_MAX_MS`).
-static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// The latest time seen from another computer.
-static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+struct Clock {
+    now: std::sync::atomic::AtomicU64,
+    /// The latest time seen from another computer.
+    seen: std::sync::atomic::AtomicU64,
+}
+
+impl Clock {
+    const fn new() -> Clock {
+        use std::sync::atomic::AtomicU64;
+        Clock { now: AtomicU64::new(0), seen: AtomicU64::new(0) }
+    }
+}
+
+/// The app's clock. In the tests, one per thread: a test that draws many rows takes its clock
+/// to the cap, and the tests beside it would get equal stamps.
+fn with_clock<T>(f: impl FnOnce(&Clock) -> T) -> T {
+    #[cfg(not(test))]
+    {
+        static CLOCK: Clock = Clock::new();
+        f(&CLOCK)
+    }
+    #[cfg(test)]
+    {
+        thread_local!(static CLOCK: Clock = const { Clock::new() });
+        CLOCK.with(f)
+    }
+}
+
 /// How far ahead of the real (or seen) time the steps of one per call may take the clock;
 /// past it, the clock waits for the real time (equal stamps rather than a drift).
 const LEAD_MAX_MS: u64 = 1000;
@@ -30,15 +55,17 @@ pub fn wall_ms() -> u64 {
 /// computer (a hybrid clock), so "most recent edit wins" holds even if clocks differ a little.
 pub fn now_ms() -> u64 {
     use std::sync::atomic::Ordering;
-    let base = wall_ms().max(SEEN.load(Ordering::SeqCst));
-    let mut cur = CLOCK.load(Ordering::SeqCst);
-    loop {
-        let next = clock_step(cur, base);
-        match CLOCK.compare_exchange(cur, next, Ordering::SeqCst, Ordering::SeqCst) {
-            Ok(_) => return next,
-            Err(v) => cur = v,
+    with_clock(|clock| {
+        let base = wall_ms().max(clock.seen.load(Ordering::SeqCst));
+        let mut cur = clock.now.load(Ordering::SeqCst);
+        loop {
+            let next = clock_step(cur, base);
+            match clock.now.compare_exchange(cur, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return next,
+                Err(v) => cur = v,
+            }
         }
-    }
+    })
 }
 
 /// The clock's next value from `cur`, `base` being the real (or seen) time: one more, up to
@@ -54,8 +81,10 @@ fn clock_step(cur: u64, base: u64) -> u64 {
 /// Note a time received from another computer.
 pub fn observe_clock(t: u64) {
     use std::sync::atomic::Ordering;
-    SEEN.fetch_max(t, Ordering::SeqCst);
-    CLOCK.fetch_max(t, Ordering::SeqCst);
+    with_clock(|clock| {
+        clock.seen.fetch_max(t, Ordering::SeqCst);
+        clock.now.fetch_max(t, Ordering::SeqCst);
+    });
 }
 
 pub fn new_id() -> String {

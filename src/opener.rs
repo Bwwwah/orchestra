@@ -398,15 +398,16 @@ mod tests {
             let app = PathBuf::from(format!("/Applications/{name}.app"));
             let (tool, args) = super::at_line(name, &app, folder, file, 12);
             let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-            (tool.display().to_string(), args.join("|"))
+            // Compared as paths: on Windows, `join` writes `\` between folders.
+            (tool, args.join("|"))
         };
         let goto = "/code/mon site|--goto|/code/mon site/src/a b.rs:12".to_string();
         for (name, tool) in [("Cursor", "cursor"), ("Visual Studio Code", "code"), ("Windsurf", "windsurf")] {
-            let tool = format!("/Applications/{name}.app/Contents/Resources/app/bin/{tool}");
+            let tool = PathBuf::from(format!("/Applications/{name}.app/Contents/Resources/app/bin/{tool}"));
             assert_eq!(args(name), (tool, goto.clone()));
         }
         let zed = args("Zed");
-        assert_eq!(zed.0, "/Applications/Zed.app/Contents/MacOS/cli");
+        assert_eq!(zed.0, Path::new("/Applications/Zed.app/Contents/MacOS/cli"));
         assert_eq!(zed.1, "/code/mon site|/code/mon site/src/a b.rs:12");
     }
 

@@ -2898,7 +2898,8 @@ mod new_step_field_tests {
     /// One card of project « p1 » drawn by `draw`, with the app's fonts.
     fn harness(draw: fn(&mut egui::Ui, &mut Cx)) -> Harness<'static, S> {
         let t = tone(false);
-        let mut h = Harness::builder().with_size([700.0, 700.0]).build_ui_state(
+        // The folder's state, read in the background, may ask for a frame at any time.
+        let mut h = Harness::builder().with_size([700.0, 700.0]).with_max_steps(20).build_ui_state(
             move |ui, s: &mut S| {
                 if !s.draw {
                     return;
