@@ -22,6 +22,10 @@ use crate::sync::split::TEXT_MAX;
 const GAP: f32 = 12.0;
 /// The button of the new task's team: « L'IA choisit l'équipe » fits.
 const CHOICE_W: f32 = 200.0;
+/// The card's width from which the buttons are beside the field, and not under it.
+const SIDE_BY_SIDE: f32 = 600.0;
+/// The lines of the field shown at once.
+const ROWS_MAX: f32 = 8.0;
 /// The cross of a sub-task.
 const CROSS: f32 = 22.0;
 /// The most a sub-task's title is quoted in the row of one that waits for it.
@@ -178,7 +182,7 @@ pub(super) fn new_task(ui: &mut egui::Ui, cx: &mut Cx) {
     // Given up: the text goes back in the field, to be written otherwise, before what is
     // already there.
     if let Some(text) = given_up {
-        draft = format!("{text} {draft}").trim_end().to_string();
+        draft = format!("{text}\n{draft}").trim_end().to_string();
     }
     ui.data_mut(|d| d.insert_temp(draft_key(page_id), draft));
 }
@@ -195,7 +199,8 @@ fn look(teams: &[Team], id: Option<&str>) -> (egui::Color32, String) {
     }
 }
 
-/// What the person wants, who does it, and « Ajouter » (Enter too).
+/// What the person wants, who does it, and « Ajouter » (Enter too). On a narrow card, the
+/// buttons go under the field.
 fn field(ui: &mut egui::Ui, cx: &mut Cx, draft: &mut String) {
     let page_id = cx.page_id;
     let id = field_id(page_id);
@@ -213,45 +218,43 @@ fn field(ui: &mut egui::Ui, cx: &mut Cx, draft: &mut String) {
     // Longer, its end would be lost: it isn't sent.
     let length = draft.trim().chars().count();
     let too_long = length > TEXT_MAX;
+    let ready = length > 0 && !too_long;
+    let hint = if ai && team.is_none() {
+        crate::tr!(
+            "Décris ce que tu veux, l'IA trouve les équipes",
+            "Say what you want, the AI finds the teams"
+        )
+    } else {
+        crate::tr!("Décris la tâche à ajouter", "Describe the task to add")
+    };
+    // « Ajouter », then the team on its left; whether it is clicked.
+    let controls = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let add = |ui: &mut egui::Ui| kit::button(ui, crate::tr!("Ajouter", "Add"), true);
+        let clicked = ui.add_enabled_ui(ready, add).inner.clicked();
+        if !cx.teams.is_empty()
+            && let Some(picked) = team_choice(ui, &cx.teams, team.as_ref(), ai)
+        {
+            ui.data_mut(|d| d.insert_temp(team_key(page_id), picked.unwrap_or_default()));
+        }
+        clicked
+    };
     kit::card(ui, |ui| {
         let size = egui::vec2(ui.available_width(), kit::BUTTON_H);
-        ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            let ready = !draft.trim().is_empty() && !too_long;
-            let add = |ui: &mut egui::Ui| kit::button(ui, crate::tr!("Ajouter", "Add"), true);
-            send = ui.add_enabled_ui(ready, add).inner.clicked();
-            if !cx.teams.is_empty()
-                && let Some(picked) = team_choice(ui, &cx.teams, team.as_ref(), ai)
-            {
-                ui.data_mut(|d| d.insert_temp(team_key(page_id), picked.unwrap_or_default()));
-            }
-            let hint = if ai && team.is_none() {
-                crate::tr!(
-                    "Décris ce que tu veux, l'IA trouve les équipes",
-                    "Say what you want, the AI finds the teams"
-                )
-            } else {
-                crate::tr!("Décris la tâche à ajouter", "Describe the task to add")
+        // The buttons stay at the top while the text grows.
+        let row = egui::Layout::right_to_left(egui::Align::Min);
+        let entered = if size.x < SIDE_BY_SIDE {
+            let entered = text_area(ui, id, draft, hint);
+            send = ui.allocate_ui_with_layout(size, row, controls).inner;
+            entered
+        } else {
+            let both = |ui: &mut egui::Ui| {
+                send = controls(ui);
+                text_area(ui, id, draft, hint)
             };
-            let font = typo::text(16.0);
-            let edit = ui.add(
-                egui::TextEdit::singleline(draft)
-                    .id(id)
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::ZERO)
-                    .font(font.clone())
-                    .text_color(palette::TEXT)
-                    .hint_text(words(hint, font, palette::TEXT_FAINT))
-                    .min_size(egui::vec2(0.0, kit::BUTTON_H))
-                    .align(egui::Align2::LEFT_CENTER)
-                    .desired_width(ui.available_width()),
-            );
-            if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                send |= ready;
-                // The next one can be typed at once.
-                edit.request_focus();
-            }
-        });
+            ui.allocate_ui_with_layout(size, row, both).inner
+        };
+        send |= entered && ready;
         if too_long {
             let said = crate::trf!(
                 "Texte trop long : {length} caractères, {TEXT_MAX} au plus. Ajoute-le en plusieurs fois.",
@@ -277,6 +280,56 @@ fn field(ui: &mut egui::Ui, cx: &mut Cx, draft: &mut String) {
     let step = ai_sort::add_task(cx.pr, &text, team.as_ref().map(|t| t.id.as_str()), &cx.teams);
     let said = ai_sort::added_said(team.as_ref());
     note_added(ui.ctx(), page_id, Added::one(step), said);
+}
+
+/// Where the task is written: one line that grows with the text up to `ROWS_MAX`, then scrolls.
+/// Shift+Enter starts a new line; true when Enter sends the text.
+fn text_area(ui: &mut egui::Ui, id: egui::Id, draft: &mut String, hint: &str) -> bool {
+    let font = typo::text(16.0);
+    let line = ui.fonts_mut(|f| f.row_height(&font));
+    // One line is centred on the buttons.
+    let margin = egui::Margin::symmetric(0, ((kit::BUTTON_H - line) / 2.0) as i8);
+    let most = ROWS_MAX * line + margin.sum().y;
+    // Filled at once while empty (a pasted text), the field still has the size of its hint and
+    // egui doesn't follow the cursor: done on the next frame.
+    let filled = id.with("filled");
+    let was_empty = draft.is_empty();
+    let edit = egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(most)
+        // The row it is in is only as high as a button.
+        .min_scrolled_height(most)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let out = egui::TextEdit::multiline(draft)
+                .id(id)
+                .frame(egui::Frame::NONE.inner_margin(margin))
+                .font(font.clone())
+                .text_color(palette::TEXT)
+                .hint_text(words(hint, font, palette::TEXT_FAINT))
+                .desired_rows(1)
+                .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::Enter))
+                .desired_width(ui.available_width())
+                .show(ui);
+            if ui.data_mut(|d| d.remove_temp::<bool>(filled)).is_some()
+                && let Some(at) = out.cursor_range
+            {
+                let cursor = out.galley.pos_from_cursor(at.primary);
+                ui.scroll_to_rect(cursor.translate(out.galley_pos.to_vec2()), None);
+            }
+            let edit = out.response.response;
+            if was_empty && edit.changed() {
+                ui.data_mut(|d| d.insert_temp(filled, true));
+                ui.ctx().request_repaint();
+            }
+            edit
+        })
+        .inner;
+    // It keeps the focus: the next one can be typed at once.
+    let sends = |e: &egui::Event| {
+        matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if !modifiers.shift)
+    };
+    edit.has_focus() && ui.input(|i| i.events.iter().any(sends))
 }
 
 /// Have the AI sort `text`, the one at work on the project first.

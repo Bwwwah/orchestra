@@ -502,7 +502,7 @@ impl AiJobs {
 }
 
 /// Add the task the person wrote, for `team` when the space (`teams`) still has it. A text too
-/// long for a title is kept whole in the task's details.
+/// long for a title, or on several lines, is kept whole in the task's details.
 pub(super) fn add_task(
     pr: &mut Project,
     text: &str,
@@ -510,8 +510,9 @@ pub(super) fn add_task(
     teams: &[Team],
 ) -> String {
     let id = pr.add_step(text, crate::project::SOURCE_PERSON);
-    if text.trim().chars().count() > STEP_MAX {
-        pr.set_step_description(&id, text);
+    let whole = text.trim();
+    if whole.contains('\n') || whole.chars().count() > STEP_MAX {
+        pr.set_step_description(&id, whole);
     }
     let team = team.filter(|t| teams.iter().any(|x| x.id == *t));
     pr.set_step_team(&id, team);
@@ -1018,6 +1019,10 @@ mod tests {
         let long = "mot ".repeat(STEP_MAX / 4 + 50);
         let s = add(&mut pr, &long, None);
         assert_eq!(s.description.trim(), long.trim());
+        // A title is one line: the lines are kept in the details.
+        let s = add(&mut pr, "Export :\n- le PDF\n- les images\n", None);
+        assert_eq!(s.title, "Export : - le PDF - les images");
+        assert_eq!(s.description, "Export :\n- le PDF\n- les images");
     }
 
     #[test]

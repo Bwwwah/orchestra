@@ -3505,6 +3505,77 @@ mod new_step_field_tests {
         assert!(h.state().ai.sorting_in("p1").is_empty() && sent(&h).is_empty());
     }
 
+    /// Shift+Enter starts a line, a pasted text keeps its own, and Enter sends them all.
+    #[test]
+    fn a_new_task_is_written_on_several_lines() {
+        let mut h = tasks_tab();
+        super::open_new_step(&h.ctx, "p1");
+        h.run_steps(3);
+        h.event(egui::Event::Text("Un export :".into()));
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Enter);
+        h.run_steps(2);
+        assert!(sent(&h).is_empty());
+        h.event(egui::Event::Paste("- le PDF\n- les images".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert_eq!(sent(&h), ["Un export :\n- le PDF\n- les images"]);
+        // The field is empty and still has the focus.
+        h.event(egui::Event::Text("Relire".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert_eq!(sent(&h), ["Relire"]);
+    }
+
+    /// The field grows with the text, up to eight lines, and the team and « Ajouter » stay in
+    /// view, beside it or under it on a narrow window.
+    #[test]
+    fn the_new_task_field_grows_then_scrolls() {
+        for width in [1100.0, 480.0] {
+            let mut h = tasks_tab();
+            h.set_size(egui::vec2(width, 900.0));
+            h.run_steps(4);
+            // What is under the card goes down as much as the field grows.
+            let under = |h: &Harness<S>| h.get_by_label("Aucune tâche pour l'instant.").rect().top();
+            let empty = under(&h);
+            super::open_new_step(&h.ctx, "p1");
+            h.run_steps(3);
+            let mut grown = vec![];
+            for text in ["Un mot", "\ndeux\ntrois", &"\nmot".repeat(20), &"mot ".repeat(750)] {
+                h.event(egui::Event::Paste(text.into()));
+                h.run_steps(6);
+                grown.push(under(&h) - empty);
+                let screen = h.ctx.content_rect();
+                for name in ["Ajouter", "Équipe de la nouvelle tâche : L'IA choisit l'équipe"] {
+                    let r = h.get_by_label(name).rect();
+                    assert!(screen.contains_rect(r), "{name} at {r:?}, {width} wide");
+                }
+            }
+            assert!(grown[0].abs() < 1.0, "one line at first: {grown:?}");
+            assert!(grown[1] > 30.0 && grown[2] > grown[1] + 60.0, "{grown:?}");
+            assert!((grown[3] - grown[2]).abs() < 1.0, "it scrolls: {grown:?}");
+            // The end, where the person writes, is in view.
+            h.run_steps(60);
+            let written = |n: &egui_kittest::Node| n.value().is_some_and(|v| v.starts_with("Un mot"));
+            let field = h.get_all_by_role(egui::accesskit::Role::MultilineTextInput).find(written);
+            let bottom = field.unwrap().rect().bottom();
+            assert!(bottom < under(&h), "{bottom}, {}", under(&h));
+            click(&mut h, "Ajouter");
+            let text = sent(&h).remove(0);
+            assert!(text.starts_with("Un mot\ndeux\ntrois\nmot") && text.chars().count() > 3000);
+            // Pasted at once in the empty field too.
+            super::open_new_step(&h.ctx, "p1");
+            h.run_steps(3);
+            h.event(egui::Event::Paste("Un mot ".repeat(430)));
+            h.run_steps(60);
+            let field = h.get_all_by_role(egui::accesskit::Role::MultilineTextInput).find(written);
+            let bottom = field.unwrap().rect().bottom();
+            assert!(bottom < under(&h), "{bottom}, {}", under(&h));
+        }
+    }
+
     /// Its end would be lost: it is said, and nothing is sent.
     #[test]
     fn a_text_too_long_is_not_sent() {
