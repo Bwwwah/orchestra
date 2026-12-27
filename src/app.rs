@@ -1373,6 +1373,7 @@ impl NotesApp {
                             .map(|pr| self.orch.step_sessions(&cur, &pr.steps, &self.ws.runs))
                             .unwrap_or_default();
                         let queue = self.queue_line(&cur);
+                        let planned = self.team_picks(&cur, None);
                         // And all its sessions at work, for its overview.
                         let run_sessions = self
                             .ws
@@ -1521,6 +1522,7 @@ impl NotesApp {
                             projects::Cx {
                                 team,
                                 teams: teams.clone(),
+                                planned,
                                 own_ais: own_ais.clone(),
                                 page_id: &page_id,
                                 pr,

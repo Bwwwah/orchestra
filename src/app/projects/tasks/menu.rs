@@ -155,9 +155,10 @@ fn launch_row(m: &mut Menu, c: &Ctx, s: &Step, folder: &str, actions: &mut Vec<A
     }
     let why = session_block(c, s, folder);
     let why = why.as_deref();
+    let planned = c.planned_line(s);
     let row = Item::new(crate::tr!("Lancer une session", "Start a session"))
         .icon(Icon::Sparkle)
-        .help(why.unwrap_or(crate::tr!(
+        .help(why.or(planned.as_deref()).unwrap_or(crate::tr!(
             "Une IA travaille sur cette tâche seule, avec les réglages de ce projet.",
             "An AI works on this task alone, with this project's settings."
         )))
@@ -502,6 +503,7 @@ mod tests {
                         sessions: &s.sessions,
                         runs: &[],
                         teams: &s.teams,
+                        planned: &[],
                         own_ais: &s.own_ais,
                         waiting: waiting(&s.pr, &s.teams),
                         splitting: s.splitting.clone(),

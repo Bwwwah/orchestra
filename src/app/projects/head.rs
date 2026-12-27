@@ -344,7 +344,10 @@ fn head_launch(cx: &Cx) -> HeadLaunch {
         let split = blocked
             .is_none()
             .then(|| {
+                let (me, now) = (crate::store::computer_id(), crate::model::now_ms());
+                let first = pr.next_step_as(&me, Some(&cx.team.me), now).map(|s| s.id.as_str());
                 let pr = std::borrow::Cow::Borrowed(pr);
+                let pr = crate::team_ai::pick::spread(pr, &cx.teams, &cx.planned, first);
                 let seen = crate::team_ai::entrusted(pr, &cx.teams, prefer, &[]);
                 launch_split(&seen, &cx.team.me)
             })

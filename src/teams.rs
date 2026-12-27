@@ -227,6 +227,11 @@ impl Team {
         true
     }
 
+    /// The team chooses by itself which of its AIs takes a task, or no longer does.
+    pub fn set_auto_ai(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.auto_ai, on) != on
+    }
+
     /// Adds the person of key `id`, once.
     pub fn add_person(&mut self, id: &str) -> bool {
         if id.is_empty() || self.has_person(id) {

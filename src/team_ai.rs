@@ -12,11 +12,18 @@ use crate::model::{Team, TeamMember};
 use crate::project::{Project, Step, StepStatus};
 use std::borrow::Cow;
 
+pub mod pick;
+
 /// The team of `teams` that step `s` is at; None for a step of no team or waiting for the
 /// merge.
 pub fn team_of<'t>(s: &Step, teams: &'t [Team]) -> Option<&'t Team> {
     let id = s.team_id.as_deref()?;
     teams.iter().find(|t| t.id == id)
+}
+
+/// The AIs of the team among `here`, in the team's order.
+pub fn ais_here(team: &Team, here: &[Agent]) -> Vec<Agent> {
+    ais(team).map(|(a, _)| a).filter(|a| here.contains(a)).collect()
 }
 
 /// The AIs of the team this version knows, in the team's order.
@@ -29,7 +36,9 @@ fn ais(team: &Team) -> impl Iterator<Item = (Agent, &TeamMember)> {
 
 /// The AI of the team that works: `prefer` when it is in the team, else the first that can
 /// work on this computer (`here`), else the first, which the start of the session then
-/// refuses with why. None: a team without AI.
+/// refuses with why. None: a team without AI. A team that chooses by itself (`Team::auto_ai`)
+/// has its choice made before a session starts (`pick`), and `prefer` is then the AI chosen:
+/// once at work, a session keeps the steps of its AI's team.
 fn agent_for(team: &Team, prefer: Agent, here: &[Agent]) -> Option<Agent> {
     let all: Vec<Agent> = ais(team).map(|(a, _)| a).collect();
     all.iter()

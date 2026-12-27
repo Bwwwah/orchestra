@@ -5,6 +5,7 @@ use super::*;
 
 mod launch;
 mod queue;
+pub(super) mod team_pick;
 pub(super) use launch::Launch;
 
 // Unix: their terminal runs `cat`.

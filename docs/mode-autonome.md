@@ -109,6 +109,34 @@ tous les projets et les alertes qui les empêchent de travailler. Sans session, 
 **boîte de réception**. Les limites de chaque IA et les réglages communs des sessions sont dans
 **Paramètres › Sessions autonomes**.
 
+## Quelle IA prend une étape d'une équipe
+
+L'IA choisie à la main pour une étape passe toujours avant. Sinon, c'est une IA de l'équipe :
+
+- **par défaut**, l'IA du projet si elle est dans l'équipe, sinon la première de l'équipe qui
+  peut travailler sur cet ordinateur ;
+- avec **« Choix de l'IA : automatique »** (Paramètres › Espace et membres, dès que l'équipe a
+  deux IA), Orchestra choisit pour chaque étape avec des règles simples, sans interroger d'IA
+  (`src/team_ai/pick.rs`).
+
+Seules les IA de l'équipe, branchées ici et autorisées dans l'espace, sont comparées. Chaque
+règle garde celles qui conviennent ; une règle qui n'en garderait aucune est sautée :
+
+1. l'étape a des images à regarder (jointes, maquette à suivre, équipe Design) : les IA qui les
+   voient, donc pas Mistral Vibe ;
+2. celles qui sont sous leur limite de 5 h et hors de la réserve de la semaine ;
+3. celles qui ont un modèle assez capable pour la difficulté de l'étape (`catalog::estimate`) ;
+4. celles qui ont au moins 10 points de marge avant leur limite ;
+5. le modèle le moins cher qui convient et, à prix égal, la plus grande marge.
+
+Si toutes celles qui conviennent sont à leur limite, l'une d'elles est nommée quand même et la
+session ne part pas : la raison est dite, et une autre IA peut être choisie à la main.
+
+L'IA prévue et sa raison se lisent dans « Mes tâches » et dans le détail de l'étape, où elle se
+change. Le choix est fait au lancement ou à l'ajout dans la file, qui garde ensuite cette IA.
+Une session lancée sur tout le projet garde toutes les étapes de l'équipe de son IA : le choix
+n'est pas refait à chaque étape.
+
 ## Les étapes : la matière première
 
 Le mode autonome ne fait que les étapes du projet : leur qualité décide de celle du travail.

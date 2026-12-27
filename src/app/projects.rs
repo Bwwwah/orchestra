@@ -1093,6 +1093,8 @@ pub(super) struct Cx<'a> {
     pub team: super::members_ui::TeamCx,
     /// The space's teams (`Workspace::teams`), offered for a task.
     pub teams: Vec<crate::model::Team>,
+    /// The AI planned for each task whose team chooses by itself (`NotesApp::team_picks`).
+    pub planned: Vec<(String, crate::team_ai::pick::Pick)>,
     /// The AIs added by hand, offered for a task.
     pub own_ais: Vec<crate::own_ai::OwnAi>,
     /// The « … » button of that head, for the caller to put the menu under
@@ -2835,6 +2837,25 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Renvoyer à Développement…").is_none());
     }
 
+    /// The details of a task whose team chooses by itself say which AI is planned, and why.
+    #[test]
+    fn the_ai_planned_by_the_team_is_said_in_the_details() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        let id = h.state_mut().pr.add_step("Coder", "moi");
+        let why = "tâche courte".to_string();
+        let pick = crate::team_ai::pick::Pick { agent: crate::auto::Agent::Codex, why };
+        h.state_mut().planned = vec![(id, pick)];
+        h.run();
+        h.get_by_label("Coder").click();
+        h.run();
+        h.get_by_label("IA prévue : Codex (tâche courte).");
+        h.state_mut().planned.clear();
+        h.run();
+        assert!(h.query_by_label_contains("IA prévue").is_none());
+    }
+
     /// In a group, a Tests sub-task offers it too, once its turn has come; the one to do
     /// again says why.
     #[test]
@@ -2887,6 +2908,7 @@ mod new_step_field_tests {
         debates: Vec<GroupDebate>,
         /// The space's teams, offered for a task.
         teams: Vec<crate::model::Team>,
+        planned: Vec<(String, crate::team_ai::pick::Pick)>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
     }
@@ -2930,6 +2952,7 @@ mod new_step_field_tests {
                     answered: &mut s.answered,
                     team: Default::default(),
                     teams: s.teams.clone(),
+                    planned: s.planned.clone(),
                     own_ais: vec![],
                     menu_button: None,
                 };

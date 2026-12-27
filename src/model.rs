@@ -1304,6 +1304,15 @@ pub struct Team {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub mockups: Option<u8>,
+    /// Which of its AIs takes a task is chosen from the task, what each can do and what is left
+    /// of its subscription (`team_ai::pick`). Off: the project's AI when it is in the team, else
+    /// the team's first. Not written while off, for the same reason.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub auto_ai: bool,
 }
 
 /// A person or an AI in a team.

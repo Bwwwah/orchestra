@@ -14,6 +14,8 @@ pub(in crate::app) type Plans = HashMap<Key, Plan>;
 #[derive(Clone, Debug)]
 pub(in crate::app) struct Plan {
     pub agent: Agent,
+    /// Why its team chose this AI by itself; None: it didn't.
+    pub why: Option<String>,
     /// Why it can't be started.
     pub block: Option<String>,
     /// Read for the tasks chosen only.
@@ -171,7 +173,7 @@ mod tests {
     fn go(w: &World, tasks: &[(&str, &str)], u: &Using) -> Going {
         let key = |(p, t): &(&str, &str)| (p.to_string(), step_id(&w.ws, p, t));
         let chosen: Chosen = tasks.iter().map(key).collect();
-        let plan = Plan { agent: Agent::Codex, block: None, using: Some(u.clone()) };
+        let plan = Plan { agent: Agent::Codex, why: None, block: None, using: Some(u.clone()) };
         let plans = chosen.iter().map(|k| (k.clone(), plan.clone())).collect();
         let now = w.now();
         going(&w.ws, &now, &ready(&w.ws, "moi", &now), &plans, &chosen)

@@ -394,6 +394,10 @@ fn task_row(ui: &mut egui::Ui, project: &str, t: &Next, plan: Option<&Plan>, on:
     let mut asked = None;
     let key = || (project.to_string(), t.step.id.clone());
     let block = plan.and_then(|p| p.block.as_deref());
+    // Why this AI, when its team chose it.
+    let chosen = plan.filter(|_| t.waits.is_none() && block.is_none());
+    let chosen = chosen.and_then(|p| p.why.as_ref());
+    let chosen = chosen.map(|why| crate::trf!("Choix de l'IA : {why}", "Choice of the AI: {why}"));
     let wide = ui.available_width() >= ONE_LINE;
     let team = t.team.map(NavTeam::of);
     let fill = if on { palette::CHOSEN_ROW } else { Color32::TRANSPARENT };
@@ -452,13 +456,17 @@ fn task_row(ui: &mut egui::Ui, project: &str, t: &Next, plan: Option<&Plan>, on:
                     asked = Some(Asked::Choose(key().0, key().1));
                 }
                 // Alone on its row, the title is centred on it.
-                let alone = t.waits.is_none() && block.is_none() && (wide || team.is_none());
+                let alone = t.waits.is_none()
+                    && block.is_none()
+                    && chosen.is_none()
+                    && (wide || team.is_none());
                 let under = |ui: &mut egui::Ui| {
                     if !wide {
                         show_team(ui);
                     }
                     let waits = t.waits.as_deref().unwrap_or_default();
-                    let facts = [(waits, palette::BLOCKED), (block.unwrap_or_default(), palette::TEXT_FAINT)];
+                    let grey = block.or(chosen.as_deref()).unwrap_or_default();
+                    let facts = [(waits, palette::BLOCKED), (grey, palette::TEXT_FAINT)];
                     captions(ui, &facts, wide || team.is_none());
                 };
                 let opened = if alone {
@@ -714,6 +722,8 @@ mod tests {
         asked: Option<Asked>,
         /// « Lancer » is greyed out, with this.
         block: Option<String>,
+        /// Why the team chose the AI by itself.
+        why: Option<String>,
         done_before: bool,
     }
 
@@ -732,7 +742,8 @@ mod tests {
                     queued: stop.clone(),
                     alone: stop,
                 };
-                let plan = Plan { agent: Agent::Codex, block: state.block.clone(), using: Some(using) };
+                let (block, why) = (state.block.clone(), state.why.clone());
+                let plan = Plan { agent: Agent::Codex, why, block, using: Some(using) };
                 let keys = ready.iter().flat_map(|p| {
                     p.tasks.iter().map(|t| (p.id.to_string(), t.step.id.clone()))
                 });
@@ -782,6 +793,27 @@ mod tests {
         assert_eq!(click(&mut h, "Lancer"), Some(Asked::Launch(site.clone(), menu)));
         assert_eq!(click(&mut h, "Voir tout"), Some(Asked::All(site)));
         assert_eq!(click(&mut h, "Regarder"), Some(Asked::Watch("run".into())));
+    }
+
+    /// A team that chooses by itself: why is under the title, and the AI can still be changed.
+    #[test]
+    fn why_the_team_chose_the_ai_is_said() {
+        const WHY: &str = "Choix de l'IA : tâche courte";
+        for width in [1300.0, 480.0] {
+            let mut w = World::new();
+            let site = w.project("Site", &["Menu"]);
+            let menu = step_id(&w.ws, &site, "Menu");
+            let mut h = harness(w, width, State { why: Some("tâche courte".into()), ..Default::default() });
+            h.run_steps(3);
+            assert!(h.get_by_label(WHY).rect().right() <= width, "{width}");
+            click(&mut h, "Codex");
+            let asked = click(&mut h, "Claude Code");
+            assert_eq!(asked, Some(Asked::Ai(site, menu, Some(Agent::ClaudeCode))));
+            // What keeps it from starting comes first.
+            h.state_mut().block = Some("limite atteinte".into());
+            h.run_steps(3);
+            assert!(h.query_by_label(WHY).is_none());
+        }
     }
 
     #[test]
