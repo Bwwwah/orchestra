@@ -3940,6 +3940,7 @@ dependencies = [
  "sys-locale",
  "toml",
  "tungstenite",
+ "unicode-segmentation",
  "url",
  "uuid",
  "vt100",

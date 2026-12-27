@@ -2734,7 +2734,10 @@ fn block_selection(
                 )
             });
             if copy || cut {
-                let md = crate::store::blocks_to_markdown(&page.blocks[r.clone()], &|id| {
+                // Pasted as text: without the tags a page's export writes for its colours.
+                let taken: Vec<Block> =
+                    page.blocks[r.clone()].iter().map(Block::without_colour).collect();
+                let md = crate::store::blocks_to_markdown(&taken, &|id| {
                     titles.get(id).cloned()
                 });
                 ui.ctx().copy_text(md.trim_end().to_string());
@@ -4220,6 +4223,95 @@ mod tests {
         assert_eq!(texts(&h), ["Alpha", "Beta"]);
         assert_eq!(kinds(&h), [BlockKind::Quote, BlockKind::Paragraph]);
         assert_eq!(h.state().blocks[0].highlight, Some(HighlightColor::Green));
+    }
+
+    /// Opens a block's menu from its handle, then clicks these rows.
+    fn from_the_handle(h: &mut Harness<Page>, block: usize, path: &[&str]) {
+        use egui_kittest::kittest::Queryable;
+        let handle = handle_of(row_rect(h, &h.state().blocks[block].id.clone()));
+        h.hover_at(handle);
+        h.run_steps(2);
+        h.drag_at(handle);
+        h.run_steps(1);
+        h.drop_at(handle);
+        h.run_steps(3);
+        for label in path {
+            h.get_by_label(label).click();
+            h.run_steps(24);
+        }
+    }
+
+    /// The characters each colour covers in a block.
+    fn coloured(h: &Harness<Page>, block: usize) -> Vec<(String, HighlightColor)> {
+        let b = &h.state().blocks[block];
+        let text = |a: usize, z: usize| b.text.chars().skip(a).take(z - a).collect();
+        b.colours().iter().map(|p| (text(p.start, p.end), p.color)).collect()
+    }
+
+    /// Only the selected word is coloured; the colour follows what is typed around it, and
+    /// comes back with the word when its deletion is undone.
+    #[test]
+    fn highlighting_a_selection_colours_these_letters_only() {
+        let mut h = writing(&["un deux trois", "Beta"], 3);
+        for _ in 0..4 {
+            h.key_press_modifiers(egui::Modifiers::SHIFT, Key::ArrowRight);
+            h.run_steps(2);
+        }
+        let green = HighlightColor::Green;
+        from_the_handle(&mut h, 0, &["Surligner la sélection", green.label()]);
+        assert_eq!(coloured(&h, 0), [("deux".to_string(), green)]);
+
+        // Back in the text, at its start: typed before the word.
+        let text = row_rect(&h, &h.state().blocks[0].id.clone());
+        let start = egui::pos2(text.left() + BLOCK_GUTTER + 6.0, text.center().y);
+        h.drag_at(start);
+        h.run_steps(1);
+        h.drop_at(start);
+        h.run_steps(3);
+        press(&mut h, Key::Home);
+        write(&mut h, "Eh, ");
+        assert_eq!(texts(&h)[0], "Eh, un deux trois");
+        assert_eq!(coloured(&h, 0), [("deux".to_string(), green)]);
+
+        // The whole text deleted, then brought back.
+        h.run_steps(120);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.run_steps(2);
+        press(&mut h, Key::Delete);
+        assert_eq!((texts(&h)[0].as_str(), coloured(&h, 0).len()), ("", 0));
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        assert_eq!(texts(&h)[0], "Eh, un deux trois");
+        assert_eq!(coloured(&h, 0), [("deux".to_string(), green)]);
+
+        // Enter in the middle of the word: each half keeps its colour.
+        press(&mut h, Key::Home);
+        for _ in 0..9 {
+            press(&mut h, Key::ArrowRight);
+        }
+        press(&mut h, Key::Enter);
+        assert_eq!(texts(&h)[..2], ["Eh, un de", "ux trois"]);
+        assert_eq!(coloured(&h, 0), [("de".to_string(), green)]);
+        assert_eq!(coloured(&h, 1), [("ux".to_string(), green)]);
+    }
+
+    /// A selection left in a text that is no longer being written doesn't count: the menu
+    /// then colours the whole text.
+    #[test]
+    fn an_old_selection_is_not_what_gets_highlighted() {
+        let mut h = writing(&["un deux", "Beta"], 0);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, Key::ArrowRight);
+        h.run_steps(2);
+        let beta = row_rect(&h, &h.state().blocks[1].id.clone());
+        let p = egui::pos2(beta.left() + BLOCK_GUTTER + 6.0, beta.center().y);
+        h.drag_at(p);
+        h.run_steps(1);
+        h.drop_at(p);
+        h.run_steps(24);
+        let pink = HighlightColor::Pink;
+        from_the_handle(&mut h, 0, &["Surligner", pink.label()]);
+        assert_eq!(coloured(&h, 0), [("un deux".to_string(), pink)]);
+        assert_eq!(h.state().blocks[0].highlight, Some(pink));
     }
 
     #[test]

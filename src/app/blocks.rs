@@ -4,7 +4,9 @@ use super::faces::{self, Faces};
 use super::icons::Icon;
 use super::parts::kit::menu::{self, Item, Menu};
 use super::*;
+use crate::highlight::{self, Passage};
 use egui::text_edit::TextEditOutput;
+use std::ops::Range;
 
 /// Draw the blocks of a page. Returns a block to focus next frame and whether the asked focus was used.
 /// `aside`: the live blocks left out, as a project page shows their cards in its tabs. The
@@ -262,7 +264,8 @@ impl Editor<'_> {
         if handle.drag_stopped() {
             self.drag_stopped = true;
         }
-        menu::show(handle, |m| match block_rows(m, b) {
+        let picked = picked_text(ui, b, handle);
+        menu::show(handle, |m| match block_rows(m, b, picked) {
             Some(BlockAsk::Comment) => comments_ui::start(ui.ctx(), &self.page_id, &b.id),
             Some(BlockAsk::Duplicate) => {
                 let mut c = b.clone();
@@ -383,7 +386,14 @@ impl Editor<'_> {
             }
         }
         let query_bg = ui.painter().add(egui::Shape::Noop);
+        // Only a text with coloured passages needs what it was, for them to follow it.
+        let before = (!b.passages.is_empty() || ui.data(|d| d.get_temp::<Seen>(seen_key(edit_id)).is_some()))
+            .then(|| b.text.clone());
         let out = text_field(ui, b, edit_id, focused, self.dark, self.faces, &self.t);
+        if let Some(before) = before.filter(|t| *t != b.text) {
+            let caret = out.cursor_range.map(|r| r.primary.index.0);
+            follow_typing(ui, b, before, caret, edit_id);
+        }
         note_first_line(ui, out.galley_pos.y + line / 2.0);
         if let Some(menu) = &mut slash {
             menu.anchor = egui::Rect::from_min_size(out.galley_pos, out.galley.size());
@@ -467,7 +477,7 @@ impl Editor<'_> {
             && let Some((k, len)) = markdown_shortcut(&b.text)
         {
             b.kind = k;
-            b.text = b.text[len..].to_string();
+            b.set_text(b.text[len..].to_string());
             if k == BlockKind::Divider {
                 b.text.clear();
                 self.insert_below(at.i, Block::new(BlockKind::Paragraph, ""), 0);
@@ -530,16 +540,9 @@ impl Editor<'_> {
         }
         let len = b.text.chars().count();
         let at = cursor.unwrap_or(len).min(len);
-        let byte = b
-            .text
-            .char_indices()
-            .nth(at)
-            .map(|(x, _)| x)
-            .unwrap_or(b.text.len());
-        let tail = b.text[byte..].to_string();
-        b.text.truncate(byte);
         let kind = if list { b.kind } else { BlockKind::Paragraph };
-        self.insert_below(i, Block::new(kind, tail), 0);
+        let after = b.split_off(at, kind);
+        self.insert_below(i, after, 0);
     }
 
     /// An entry of the "/" menu is chosen.
@@ -701,9 +704,69 @@ fn has_text(kind: BlockKind) -> bool {
     )
 }
 
+/// The characters selected in a block's text when its handle was pressed, for the menu it
+/// opens: the press takes the keyboard from the text, whose selection then shows no more. None
+/// when the text wasn't being written: an old selection, forgotten, must not come back.
+fn picked_text(ui: &egui::Ui, b: &Block, handle: &egui::Response) -> Option<Range<usize>> {
+    let key = edit_id(b).with("picked");
+    let (pressed, released) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.any_released()));
+    // Pressed with the mouse, or opened with the keyboard.
+    if (pressed && handle.is_pointer_button_down_on()) || (handle.clicked() && !released) {
+        let range = Some(edit_id(b))
+            .filter(|id| ui.memory(|m| m.has_focus(*id)))
+            .and_then(|id| egui::TextEdit::load_state(ui.ctx(), id))
+            .and_then(|s| s.cursor.char_range())
+            .map(|r| (r.primary.index.0, r.secondary.index.0))
+            .map(|(a, z)| a.min(z)..a.max(z))
+            .filter(|r| !r.is_empty());
+        ui.data_mut(|d| d.insert_temp(key, range));
+    }
+    let len = b.text.chars().count();
+    ui.data(|d| d.get_temp::<Option<Range<usize>>>(key))
+        .flatten()
+        .filter(|r| r.end <= len)
+}
+
+/// The texts a coloured block went through while typed in, each with its passages: ⌘Z brings
+/// back a deleted word (egui keeps the texts only), and this its colour.
+type Seen = Vec<(String, Vec<Passage>)>;
+const SEEN_MAX: usize = 200;
+
+fn seen_key(edit_id: egui::Id) -> egui::Id {
+    edit_id.with("coloured-texts")
+}
+
+/// The block's text, `before` this frame, was typed in: its coloured passages follow.
+fn follow_typing(
+    ui: &egui::Ui,
+    b: &mut Block,
+    before: String,
+    caret: Option<usize>,
+    edit_id: egui::Id,
+) {
+    let undone = ui.input(|i| {
+        i.modifiers.command && (i.key_pressed(Key::Z) || i.key_pressed(Key::Y))
+    });
+    let mut seen: Seen = ui.data(|d| d.get_temp(seen_key(edit_id))).unwrap_or_default();
+    let was = std::mem::take(&mut b.passages);
+    let known = seen.iter().rev().find(|s| undone && s.0 == b.text);
+    b.passages = match known {
+        Some((_, passages)) => passages.clone(),
+        None => highlight::follow(&before, &was, &b.text, caret),
+    };
+    for state in [(before, was), (b.text.clone(), b.passages.clone())] {
+        seen.retain(|s| s.0 != state.0);
+        seen.push(state);
+    }
+    let extra = seen.len().saturating_sub(SEEN_MAX);
+    seen.drain(..extra);
+    ui.data_mut(|d| d.insert_temp(seen_key(edit_id), seen));
+}
+
 /// The rows of a block's menu. A live block shows Orchestra's content: it
-/// doesn't turn into a text line, and a copy would show it twice.
-fn block_rows(m: &mut Menu, b: &mut Block) -> Option<BlockAsk> {
+/// doesn't turn into a text line, and a copy would show it twice. `picked`: the characters
+/// selected in its text, the only ones « Surligner » then colours.
+fn block_rows(m: &mut Menu, b: &mut Block, picked: Option<Range<usize>>) -> Option<BlockAsk> {
     let mut ask = None;
     let live = b.kind == BlockKind::Live;
     if !live {
@@ -721,19 +784,31 @@ fn block_rows(m: &mut Menu, b: &mut Block) -> Option<BlockAsk> {
     }
     if has_text(b.kind) {
         let none = crate::tr!("Aucune couleur", "No color");
-        let row = Item::new(crate::tr!("Surligner", "Highlight")).icon(Icon::Callout);
-        m.sub(row.value(b.highlight.map_or("", HighlightColor::label)), |m| {
+        let label = if picked.is_some() {
+            crate::tr!("Surligner la sélection", "Highlight the selection")
+        } else {
+            crate::tr!("Surligner", "Highlight")
+        };
+        let now = b.colour_of(picked.as_ref());
+        let mut chosen = None;
+        let row = Item::new(label).icon(Icon::Callout);
+        m.sub(row.value(now.map_or("", HighlightColor::label)), |m| {
             for color in HighlightColor::ALL {
                 let row = Item::new(color.label()).dot(highlight_fill(color, true));
-                if m.choice(row, b.highlight == Some(color)) {
-                    b.highlight = Some(color);
+                if m.choice(row, now == Some(color)) {
+                    chosen = Some(Some(color));
                 }
             }
             m.separator();
-            if m.choice(Item::new(none), b.highlight.is_none()) {
-                b.highlight = None;
+            if m.choice(Item::new(none), !b.is_coloured(picked.as_ref())) {
+                chosen = Some(None);
             }
         });
+        if let Some(color) = chosen {
+            b.colour(picked, color);
+            // What ⌘Z knew of the colours is out of date.
+            m.ctx().data_mut(|d| d.remove::<Seen>(seen_key(edit_id(b))));
+        }
     }
     if !live && m.item(Item::new(crate::tr!("Dupliquer", "Duplicate")).icon(Icon::Plus)) {
         ask = Some(BlockAsk::Duplicate);
@@ -946,6 +1021,49 @@ fn slash_keys(ui: &egui::Ui, text: &str, edit_id: egui::Id) -> Option<SlashMenu>
     })
 }
 
+/// Paints the coloured passages behind their letters.
+fn colour_text(job: &mut egui::text::LayoutJob, passages: &[Passage], dark: bool) {
+    // Where each passage starts and ends in the text, in bytes.
+    let mut starts = job.text.char_indices().map(|(i, _)| i).chain([job.text.len()]);
+    let mut at = 0;
+    let mut byte = |i: usize| {
+        let found = starts.nth(i - at);
+        at = i + 1;
+        found
+    };
+    let mut edges: Vec<(usize, Option<Color32>)> = vec![(0, None)];
+    for p in passages {
+        let fill = Some(highlight_fill(p.color, dark));
+        if edges.last().is_some_and(|e| e.0 == p.start) {
+            edges.pop();
+        }
+        edges.extend([(p.start, fill), (p.end, None)]);
+    }
+    let edges: Vec<(usize, Option<Color32>)> =
+        edges.into_iter().filter_map(|(i, fill)| Some((byte(i)?, fill))).collect();
+    let mut out = Vec::with_capacity(job.sections.len() + edges.len());
+    for section in std::mem::take(&mut job.sections) {
+        let (from, to) = (section.byte_range.start.0, section.byte_range.end.0);
+        for (k, (start, fill)) in edges.iter().enumerate() {
+            let end = edges.get(k + 1).map_or(job.text.len(), |e| e.0);
+            let (a, z) = (from.max(*start), to.min(end));
+            if a >= z {
+                continue;
+            }
+            let mut part = section.clone();
+            part.byte_range = egui::text::ByteIndex(a)..egui::text::ByteIndex(z);
+            if a > from {
+                part.leading_space = 0.0;
+            }
+            if let Some(fill) = fill {
+                part.format.background = *fill;
+            }
+            out.push(part);
+        }
+    }
+    job.sections = out;
+}
+
 /// The text of a block, in its frame for a callout or code.
 fn text_field(
     ui: &mut egui::Ui,
@@ -958,12 +1076,23 @@ fn text_field(
 ) -> TextEditOutput {
     let kind = b.kind;
     let done = kind == BlockKind::Todo && b.checked;
+    let (whole, passages) = (b.highlight, b.passages.clone());
+    let before = (!passages.is_empty()).then(|| b.text.clone());
     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-        let mut job = block_job(buf.as_str(), kind, done, focused, faces, t);
+        let text = buf.as_str();
+        let mut job = block_job(text, kind, done, focused, faces, t);
+        if whole.is_some() || !passages.is_empty() {
+            // Typed in this very frame: the block's passages follow once it is drawn.
+            let moved = match &before {
+                Some(b) if b != text => highlight::follow(b, &passages, text, None),
+                _ => passages.clone(),
+            };
+            let len = text.chars().count();
+            colour_text(&mut job, &highlight::shown(&moved, whole, len), dark);
+        }
         job.wrap.max_width = wrap;
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    let highlight = b.highlight.map(|color| highlight_fill(color, dark));
     let mut te = egui::TextEdit::multiline(&mut b.text)
         .id(edit_id)
         .font(faces.block(kind))
@@ -973,9 +1102,6 @@ fn text_field(
         .lock_focus(true)
         .layouter(&mut layouter)
         .frame(egui::Frame::NONE);
-    if let Some(fill) = highlight {
-        te = te.frame(egui::Frame::NONE.fill(fill));
-    }
     if kind != BlockKind::Code {
         te = te.return_key(egui::KeyboardShortcut::new(
             egui::Modifiers::SHIFT,
@@ -986,11 +1112,11 @@ fn text_field(
         te = te.hint_text(RichText::new(hint(kind)).color(t.tertiary));
     }
     // Callout and code: Notion's soft grey (dark #252525, light #F1F1EF; estimated).
-    let soft = highlight.unwrap_or(if dark {
+    let soft = if dark {
         Color32::from_rgb(37, 37, 37)
     } else {
         Color32::from_rgb(241, 241, 239)
-    });
+    };
     let frame = |left, right, y| {
         egui::Frame::new()
             .fill(soft)
@@ -1086,7 +1212,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     fn rows(m: &mut Menu, (b, asked): &mut (Block, Option<BlockAsk>)) {
-        if let Some(ask) = block_rows(m, b) {
+        if let Some(ask) = block_rows(m, b, None) {
             *asked = Some(ask);
         }
     }
@@ -1112,6 +1238,32 @@ mod tests {
         let color = HighlightColor::ALL[0];
         click(&mut h, color.label());
         assert_eq!(h.state().1.0.highlight, Some(color));
+    }
+
+    /// The colour is behind the letters of the passage only, whatever their style.
+    #[test]
+    fn a_passage_is_painted_behind_its_letters() {
+        let text = "été **gras** 🎉 fin";
+        let t = tone(true);
+        let mut job = block_job(text, BlockKind::Paragraph, false, false, Faces::OURS, &t);
+        let (yellow, green) = (HighlightColor::Yellow, HighlightColor::Green);
+        let passage = |start, end, color| Passage { start, end, color };
+        let passages = [passage(0, 3, yellow), passage(6, 14, green), passage(14, 18, yellow)];
+        colour_text(&mut job, &passages, true);
+        let painted = |color| -> String {
+            let fill = highlight_fill(color, true);
+            let of = job.sections.iter().filter(|s| s.format.background == fill);
+            of.map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0]).collect()
+        };
+        assert_eq!(painted(yellow), "été fin");
+        assert_eq!(painted(green), "gras** 🎉".chars().take(8).collect::<String>());
+        // Nothing lost: the sections still cover the text, in order.
+        let mut at = 0;
+        for s in &job.sections {
+            assert_eq!(s.byte_range.start.0, at);
+            at = s.byte_range.end.0;
+        }
+        assert_eq!((at, job.text.as_str()), (text.len(), text));
     }
 
     /// Its content is Orchestra's: it is only commented or taken off the page.

@@ -1118,7 +1118,17 @@ fn update_block(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         .find(|b| b.id == bid)
         .ok_or_else(|| format!("no block {bid}"))?;
     if let Some(t) = s(args, "text") {
-        b.text = t.to_string();
+        let mut new = Block::new(b.kind, t);
+        if b.kind != BlockKind::Code {
+            new.text = crate::highlight::hide_tags(t);
+            new.take_tags();
+        }
+        b.set_text(new.text);
+        // Colours given with the text (`read_page` shows them): those, and no others.
+        if !new.passages.is_empty() {
+            b.highlight = None;
+            b.passages = new.passages;
+        }
     }
     if let Some(k) = s(args, "type") {
         b.kind = BlockKind::from_name(k).ok_or_else(|| format!("unknown block type {k}"))?;
@@ -4059,6 +4069,27 @@ mod tests {
             "{state}"
         );
         assert!(tools().iter().any(|t| t["name"] == "list_members"));
+    }
+
+    /// An AI reads the colours of a text and changes that text: the passages follow, or are
+    /// those it writes.
+    #[test]
+    fn a_blocks_colours_follow_an_ais_edit() {
+        let _g = fresh_workspace();
+        let md = "un <mark class=\"green\">deux</mark> trois";
+        call("create_page", json!({"title": "Notes", "markdown": md})).unwrap();
+        assert!(call("read_page", json!({"page": "Notes"})).unwrap().contains(md));
+        let block = || store::load().pages.iter().find(|p| p.title == "Notes").unwrap().blocks[0].clone();
+        let edit = |text: &str| {
+            let args = json!({"page": "Notes", "block_id": block().id, "text": text});
+            call("update_block", args).unwrap();
+            block()
+        };
+        let b = edit("Voici un deux trois");
+        assert_eq!((b.text.as_str(), b.passages[0].start, b.passages[0].end), ("Voici un deux trois", 9, 13));
+        let b = edit("<mark class=\"pink\">Voici</mark> un deux");
+        assert_eq!(b.text, "Voici un deux");
+        assert_eq!((b.passages.len(), b.passages[0].end), (1, 5));
     }
 
     #[test]

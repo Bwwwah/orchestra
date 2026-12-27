@@ -817,26 +817,26 @@ fn blocks_with_links(
         } else {
             number = 0
         }
+        let text = b.marked_text();
         let line = match b.kind {
-            BlockKind::Paragraph => b.text.clone(),
-            BlockKind::Heading1 => format!("## {}", b.text),
-            BlockKind::Heading2 => format!("### {}", b.text),
-            BlockKind::Heading3 => format!("#### {}", b.text),
-            BlockKind::Todo => format!("- [{}] {}", if b.checked { "x" } else { " " }, b.text),
-            BlockKind::Bullet => format!("- {}", b.text),
-            BlockKind::Numbered => format!("{}. {}", number, b.text),
+            BlockKind::Paragraph => text,
+            BlockKind::Heading1 => format!("## {}", text),
+            BlockKind::Heading2 => format!("### {}", text),
+            BlockKind::Heading3 => format!("#### {}", text),
+            BlockKind::Todo => format!("- [{}] {}", if b.checked { "x" } else { " " }, text),
+            BlockKind::Bullet => format!("- {}", text),
+            BlockKind::Numbered => format!("{}. {}", number, text),
             BlockKind::Toggle => format!(
                 "<details><summary>{}</summary>\n\n{}\n\n</details>",
-                b.text, b.extra
+                text, b.extra
             ),
-            BlockKind::Quote => b
-                .text
+            BlockKind::Quote => text
                 .lines()
                 .map(|l| format!("> {l}"))
                 .collect::<Vec<_>>()
                 .join("\n"),
-            BlockKind::Callout => format!("> 💡 {}", b.text),
-            BlockKind::Code => format!("```\n{}\n```", b.text),
+            BlockKind::Callout => format!("> 💡 {}", text),
+            BlockKind::Code => format!("```\n{}\n```", text),
             BlockKind::Table => table_to_markdown(&b.table),
             BlockKind::Database => String::new(),
             BlockKind::Divider => "---".to_string(),
@@ -1170,9 +1170,10 @@ pub fn page_from_markdown(md: &str, fallback_title: &str) -> Page {
     let mut page = Page::new(fallback_title, None);
     page.blocks.clear();
     let mut title_taken = false;
-    for rb in parse(&clean(md, 200_000)) {
-        let block = match rb {
-            RBlock::Heading(1, t) if !title_taken => {
+    for rb in parse(&clean(&crate::highlight::hide_tags(md), 200_000)) {
+        let mut block = match rb {
+            RBlock::Heading(1, mut t) if !title_taken => {
+                crate::highlight::drop_tags(&mut t);
                 page.title = t;
                 title_taken = true;
                 continue;
@@ -1201,6 +1202,8 @@ pub fn page_from_markdown(md: &str, fallback_title: &str) -> Page {
             }
             RBlock::Rule => Block::new(BlockKind::Divider, ""),
         };
+        block.take_tags();
+        block.table.iter_mut().flatten().for_each(crate::highlight::drop_tags);
         page.blocks.push(block);
     }
     if page.blocks.is_empty() {

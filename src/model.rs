@@ -324,13 +324,20 @@ pub struct Block {
     /// Nesting level (Tab / Shift+Tab), drawn 26 px further right per level.
     #[serde(default)]
     pub indent: u8,
-    /// Optional background color for this line (a color this version doesn't know: none).
+    /// The colour of its whole text (a color this version doesn't know: none).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::lenient::or_default"
     )]
     pub highlight: Option<HighlightColor>,
+    /// The coloured passages of its text (highlight.rs), over `highlight`.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub passages: Vec<crate::highlight::Passage>,
     /// Editable cells for a classic page table.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table: Vec<Vec<String>>,
@@ -356,6 +363,7 @@ impl Block {
             extra: String::new(),
             indent: 0,
             highlight: None,
+            passages: Vec::new(),
             table: Vec::new(),
             database: None,
             updated: now_ms(),

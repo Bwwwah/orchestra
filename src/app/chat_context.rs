@@ -39,7 +39,7 @@ fn excerpt(ws: &Workspace, p: &Page) -> String {
         .blocks
         .iter()
         .filter(|b| b.kind != BlockKind::Live)
-        .cloned()
+        .map(|b| b.without_colour())
         .collect();
     let md =
         crate::store::blocks_to_markdown(&blocks, &|id| ws.page(id).map(|t| t.display_title()));

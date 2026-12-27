@@ -36,6 +36,7 @@ mod doc_copy;
 mod docs;
 mod drive;
 mod git;
+mod highlight;
 mod history;
 mod identity;
 mod invite;
