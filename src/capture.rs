@@ -318,6 +318,15 @@ fn shoot(browser: &Path, shelf: &Shelf, url: &str, width: u32) -> Result<Shot, S
     tab.shoot(url, width)
 }
 
+/// Said of a page that leaves for another one.
+const MOVED: &str = "the page went to another address: keep a single page, without redirection";
+
+/// Whether the browser failed a script because the page left while it ran.
+fn left(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("target navigated") || error.contains("execution context")
+}
+
 /// The browser's page, driven through its DevTools.
 struct Tab {
     socket: tungstenite::WebSocket<TcpStream>,
@@ -394,11 +403,12 @@ impl Tab {
         }
         // The fonts, then what the page draws once loaded.
         let settled = "document.fonts.ready.then(() => new Promise(r => setTimeout(r, 300)))";
-        self.call("Runtime.evaluate", json!({"expression": settled, "awaitPromise": true}))?;
+        self.call("Runtime.evaluate", json!({"expression": settled, "awaitPromise": true}))
+            .map_err(|e| if left(&e) { MOVED.into() } else { e })?;
         let tree = self.call("Page.getFrameTree", json!({}))?;
         let now = tree["frameTree"]["frame"]["url"].as_str().unwrap_or_default();
         if now != url || !tree["frameTree"]["frame"]["unreachableUrl"].is_null() {
-            return Err("the page went to another address: keep a single page, without redirection".into());
+            return Err(MOVED.into());
         }
         let size = self.call("Page.getLayoutMetrics", json!({}))?;
         let side = |name: &str| size["cssContentSize"][name].as_f64().unwrap_or(0.0).ceil() as u32;

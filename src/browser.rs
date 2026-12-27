@@ -411,7 +411,11 @@ mod tests {
         let port = server.local_addr().unwrap().port();
         let url = Url::parse(&format!("http://127.0.0.1:{port}/a")).unwrap();
         assert_eq!(state(&url), Server::Up);
-        drop(server);
+        // The port of an open connection: nothing listens there, and no other test can take it,
+        // unlike the port of a server just closed.
+        let held = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/a")).unwrap();
         assert_eq!(state(&url), Server::Down);
     }
 
