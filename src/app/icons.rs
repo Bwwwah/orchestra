@@ -48,6 +48,8 @@ pub enum Icon {
     Divider,
     /// Tidying up.
     Broom,
+    /// A picture: hills under a sun.
+    Image,
 }
 
 fn stroke(c: Color32) -> Stroke {
@@ -504,6 +506,13 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             let head = vec![at(9.0, 7.5), at(12.5, 11.0), at(9.0, 16.5), at(3.5, 11.0)];
             poly(p, head, true, s);
             p.line_segment([at(9.2, 11.0), at(6.4, 13.8)], s);
+        }
+        Icon::Image => {
+            let frame = Rect::from_min_max(at(3.0, 4.0), at(17.0, 16.0));
+            p.rect_stroke(frame, 2.5 * k, s, egui::StrokeKind::Middle);
+            p.circle_stroke(at(7.2, 8.0), 1.3 * k, s);
+            let hills = [(3.5, 14.0), (7.5, 11.0), (9.5, 12.5), (13.0, 8.5), (16.8, 12.5)];
+            poly(p, hills.map(|(x, y)| at(x, y)).to_vec(), false, s);
         }
         Icon::Gear => {
             p.circle_stroke(c, 2.5 * k, s);

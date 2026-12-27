@@ -38,6 +38,7 @@ qrcodegen = "1.8"
 mdns-sd = "0.22.0"
 # Reads the addresses of « Aperçu » as browsers do, to refuse the others (src/browser.rs).
 url = "2.5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 # The web view of « Aperçu » (src/app/browser_ui.rs): the system's own (WebKit, WebView2). Not on
 # Linux, where it would bring GTK and WebKitGTK into the package: the browser opens instead.

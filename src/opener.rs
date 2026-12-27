@@ -280,15 +280,37 @@ fn linux_dialog(zenity: &[&str], mode: &str, kdialog: &[&str], start: &str) -> O
     )
 }
 
+/// The files a dialog offers: their name in the list of kinds, and what they end with.
+type Kinds = (&'static str, &'static [&'static str]);
+const MARKDOWN: Kinds = ("Markdown", &["md", "markdown", "txt"]);
+/// Those of `sync::is_image`.
+const IMAGES: Kinds = ("Images", &["png", "jpg", "jpeg", "gif", "webp"]);
+
+/// `*.md` for each of `kinds`, with `between` them.
+#[cfg(not(target_os = "macos"))]
+fn patterns(kinds: Kinds, between: &str) -> String {
+    let all: Vec<String> = kinds.1.iter().map(|k| format!("*.{k}")).collect();
+    all.join(between)
+}
+
 /// The system's "choose a file" dialog for a Markdown file (.md, .markdown or .txt), opened
 /// on the folder `start`. Blocks until the person picks one or cancels (`None`): call it off
 /// the interface thread.
 pub fn pick_markdown_file(prompt: &str, start: Option<&Path>) -> Option<std::path::PathBuf> {
+    pick_file(prompt, start, MARKDOWN)
+}
+
+/// The same for a picture, opened where the system wants.
+pub fn pick_image(prompt: &str) -> Option<std::path::PathBuf> {
+    pick_file(prompt, None, IMAGES)
+}
+
+fn pick_file(prompt: &str, start: Option<&Path>, kinds: Kinds) -> Option<std::path::PathBuf> {
     let start = start
         .filter(|p| p.is_absolute() && p.is_dir())
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let out = pick_file_cmd(prompt, &start)?;
+    let out = pick_file_cmd(prompt, &start, kinds)?;
     let s = String::from_utf8_lossy(&out)
         .trim_end_matches(['\r', '\n'])
         .to_string();
@@ -297,12 +319,12 @@ pub fn pick_markdown_file(prompt: &str, start: Option<&Path>) -> Option<std::pat
 }
 
 #[cfg(target_os = "macos")]
-fn pick_file_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
-    // The prompt and the start folder go in as arguments, never inside the script.
+fn pick_file_cmd(prompt: &str, start: &str, kinds: Kinds) -> Option<Vec<u8>> {
+    // The prompt, the start folder and the kinds go in as arguments, never inside the script.
     let script = "on run argv\n\
         set p to item 1 of argv\n\
         set s to item 2 of argv\n\
-        set k to {\"md\", \"markdown\", \"txt\", \"public.plain-text\"}\n\
+        set k to items 3 thru -1 of argv\n\
         activate\n\
         if s is \"\" then\n\
         return POSIX path of (choose file with prompt p of type k)\n\
@@ -310,36 +332,40 @@ fn pick_file_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
         return POSIX path of (choose file with prompt p of type k default location (POSIX file s))\n\
         end if\n\
         end run";
-    run_out(crate::proc::command("osascript").args(["-e", script, prompt, start]))
+    let mut ask = crate::proc::command("osascript");
+    ask.args(["-e", script, prompt, start]).args(kinds.1);
+    if kinds == MARKDOWN {
+        ask.arg("public.plain-text");
+    }
+    run_out(&mut ask)
 }
 
 #[cfg(windows)]
-fn pick_file_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
+fn pick_file_cmd(prompt: &str, start: &str, kinds: Kinds) -> Option<Vec<u8>> {
     let script = "Add-Type -AssemblyName System.Windows.Forms; \
         $d = New-Object System.Windows.Forms.OpenFileDialog; \
         $d.Title = $env:ORCHESTRA_PICK_PROMPT; \
-        $d.Filter = 'Markdown (*.md;*.markdown;*.txt)|*.md;*.markdown;*.txt'; \
+        $d.Filter = $env:ORCHESTRA_PICK_KINDS; \
         if ($env:ORCHESTRA_PICK_START) { $d.InitialDirectory = $env:ORCHESTRA_PICK_START }; \
         if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output $d.FileName }";
+    let all = patterns(kinds, ";");
     run_out(
         crate::proc::command("powershell")
             .args(["-NoProfile", "-STA", "-Command", script])
+            .env("ORCHESTRA_PICK_KINDS", format!("{} ({all})|{all}", kinds.0))
             .env("ORCHESTRA_PICK_PROMPT", prompt)
             .env("ORCHESTRA_PICK_START", start),
     )
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn pick_file_cmd(prompt: &str, start: &str) -> Option<Vec<u8>> {
+fn pick_file_cmd(prompt: &str, start: &str, kinds: Kinds) -> Option<Vec<u8>> {
+    let all = patterns(kinds, " ");
+    let filter = format!("--file-filter={} | {all}", kinds.0);
     linux_dialog(
-        &[
-            "--file-selection",
-            "--title",
-            prompt,
-            "--file-filter=Markdown | *.md *.markdown *.txt",
-        ],
+        &["--file-selection", "--title", prompt, &filter],
         "--getopenfilename",
-        &["*.md *.markdown *.txt", "--title", prompt],
+        &[&all, "--title", prompt],
         start,
     )
 }

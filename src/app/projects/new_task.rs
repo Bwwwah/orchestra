@@ -9,13 +9,13 @@
 use super::task_cards::{TEAM_H, TEAM_W, no_team, team_button, team_menu, words};
 use super::*;
 use crate::app::ai_fill::{self, AiReq};
-use crate::app::ai_sort::{self, Added, Proposal, Target};
+use crate::app::ai_sort::{self, Added, Proposal, Target, Wish};
 use crate::app::icons::Icon;
 use crate::app::nav_column::NavTeam;
 use crate::app::parts::kit::{self, menu};
 use crate::app::style::{palette, typo};
 use crate::model::Team;
-use crate::project::NewTasks;
+use crate::project::{IMAGES_MAX, NewTasks, StepImages};
 use crate::sync::split::TEXT_MAX;
 
 /// Between the field, what waits and the proposals.
@@ -57,8 +57,9 @@ pub(super) fn new_task(ui: &mut egui::Ui, cx: &mut Cx) {
     ui.spacing_mut().item_spacing.y = GAP;
     let page_id = cx.page_id;
     let mut draft: String = ui.data(|d| d.get_temp(draft_key(page_id))).unwrap_or_default();
-    field(ui, cx, &mut draft);
-    let mut given_up = None;
+    let (mut pictures, coming) = task_pictures::joined(ui, page_id, field_id(page_id));
+    field(ui, cx, &mut draft, &mut pictures, coming);
+    let mut given_up: Option<Wish> = None;
     for (i, w) in cx.ai.sorting_in(page_id).iter().enumerate() {
         let text = &crate::richtext::step_title(&w.text, WAITING_MAX);
         let new = w.of == Target::New;
@@ -85,23 +86,23 @@ pub(super) fn new_task(ui: &mut egui::Ui, cx: &mut Cx) {
             ),
         };
         let choice = match &w.failed {
-            Some(why) => failed_row(ui, text, why),
+            Some(why) => failed_row(ui, text, &w.images, why),
             None => waiting_row(ui, &said, w.secs, new),
         };
         let Some(choice) = choice else {
             continue;
         };
-        let Some(text) = cx.ai.cancel_sort(page_id, i) else {
+        let Some(wish) = cx.ai.cancel_sort(page_id, i) else {
             continue;
         };
         match choice {
             // A task to split, or debated, is still there: its text has no place in the field.
-            Waited::Stop => given_up = Some(text).filter(|_| new),
+            Waited::Stop => given_up = Some(wish).filter(|_| new),
             Waited::Add => {
-                let id = ai_sort::add_task(cx.pr, &text, None, &cx.teams);
+                let id = ai_sort::add_task(cx.pr, &wish, None, &cx.teams);
                 note_added(ui.ctx(), page_id, Added::one(id), ai_sort::added_said(None));
             }
-            Waited::Retry => ask_ai(ui, cx, text),
+            Waited::Retry => ask_ai(ui, cx, wish),
         }
     }
     let mut list = cx.ai.splits.remove(page_id).unwrap_or_default();
@@ -127,7 +128,7 @@ pub(super) fn new_task(ui: &mut egui::Ui, cx: &mut Cx) {
             Some(Choice::Cancel) => {
                 // A task to split, or debated, is still there.
                 if task.is_none() && p.group.is_none() {
-                    given_up = Some(std::mem::take(&mut p.text));
+                    given_up = Some(p.wish());
                 }
                 return false;
             }
@@ -169,7 +170,7 @@ pub(super) fn new_task(ui: &mut egui::Ui, cx: &mut Cx) {
                 (added, said)
             }
             Some(Choice::Single) => {
-                let id = ai_sort::add_task(cx.pr, &p.text, None, &cx.teams);
+                let id = ai_sort::add_task(cx.pr, &p.wish(), None, &cx.teams);
                 (Added::one(id), ai_sort::added_said(None))
             }
         };
@@ -180,11 +181,13 @@ pub(super) fn new_task(ui: &mut egui::Ui, cx: &mut Cx) {
         cx.ai.splits.insert(page_id.to_string(), list);
     }
     // Given up: the text goes back in the field, to be written otherwise, before what is
-    // already there.
-    if let Some(text) = given_up {
-        draft = format!("{text}\n{draft}").trim_end().to_string();
+    // already there; so do its pictures.
+    if let Some(wish) = given_up {
+        draft = format!("{}\n{draft}", wish.text).trim_end().to_string();
+        pictures.splice(0..0, wish.images.files);
     }
     ui.data_mut(|d| d.insert_temp(draft_key(page_id), draft));
+    task_pictures::keep(ui, page_id, pictures);
 }
 
 fn find<'a>(teams: &'a [Team], id: Option<&str>) -> Option<&'a Team> {
@@ -199,9 +202,16 @@ fn look(teams: &[Team], id: Option<&str>) -> (egui::Color32, String) {
     }
 }
 
-/// What the person wants, who does it, and « Ajouter » (Enter too). On a narrow card, the
-/// buttons go under the field.
-fn field(ui: &mut egui::Ui, cx: &mut Cx, draft: &mut String) {
+/// What the person wants, its `pictures`, who does it, and « Ajouter » (Enter too). On a narrow
+/// card, the buttons go under the field. While a picture is `coming`, nothing is sent: it
+/// would be left behind.
+fn field(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    draft: &mut String,
+    pictures: &mut Vec<String>,
+    coming: bool,
+) {
     let page_id = cx.page_id;
     let id = field_id(page_id);
     // Asked for from elsewhere (`open_new_step`, `focus_steps`): ready to type in.
@@ -218,7 +228,9 @@ fn field(ui: &mut egui::Ui, cx: &mut Cx, draft: &mut String) {
     // Longer, its end would be lost: it isn't sent.
     let length = draft.trim().chars().count();
     let too_long = length > TEXT_MAX;
-    let ready = length > 0 && !too_long;
+    let ready = length > 0 && !too_long && !coming && pictures.len() <= IMAGES_MAX;
+    // A picture alone doesn't say what to do.
+    let wordless = length == 0 && !pictures.is_empty();
     let hint = if ai && team.is_none() {
         crate::tr!(
             "Décris ce que tu veux, l'IA trouve les équipes",
@@ -227,16 +239,24 @@ fn field(ui: &mut egui::Ui, cx: &mut Cx, draft: &mut String) {
     } else {
         crate::tr!("Décris la tâche à ajouter", "Describe the task to add")
     };
-    // « Ajouter », then the team on its left; whether it is clicked.
+    // « Ajouter », then on its left the team and the pictures; whether it is clicked.
     let controls = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let add = |ui: &mut egui::Ui| kit::button(ui, crate::tr!("Ajouter", "Add"), true);
-        let clicked = ui.add_enabled_ui(ready, add).inner.clicked();
+        let mut add = ui.add_enabled_ui(ready, add).inner;
+        if wordless {
+            add = add.on_disabled_hover_text(crate::tr!(
+                "Dis en quelques mots quoi faire avec ces images",
+                "Say in a few words what to do with these pictures"
+            ));
+        }
+        let clicked = add.clicked();
         if !cx.teams.is_empty()
             && let Some(picked) = team_choice(ui, &cx.teams, team.as_ref(), ai)
         {
             ui.data_mut(|d| d.insert_temp(team_key(page_id), picked.unwrap_or_default()));
         }
+        task_pictures::button(ui, page_id, kit::BUTTON_H);
         clicked
     };
     kit::card(ui, |ui| {
@@ -255,6 +275,7 @@ fn field(ui: &mut egui::Ui, cx: &mut Cx, draft: &mut String) {
             ui.allocate_ui_with_layout(size, row, both).inner
         };
         send |= entered && ready;
+        task_pictures::strip(ui, page_id, pictures, coming);
         if too_long {
             let said = crate::trf!(
                 "Texte trop long : {length} caractères, {TEXT_MAX} au plus. Ajoute-le en plusieurs fois.",
@@ -273,11 +294,12 @@ fn field(ui: &mut egui::Ui, cx: &mut Cx, draft: &mut String) {
     if !send {
         return;
     }
-    let text = std::mem::take(draft);
+    let images = StepImages::of(std::mem::take(pictures));
+    let wish = Wish { text: std::mem::take(draft), images };
     if ai && team.is_none() {
-        return ask_ai(ui, cx, text);
+        return ask_ai(ui, cx, wish);
     }
-    let step = ai_sort::add_task(cx.pr, &text, team.as_ref().map(|t| t.id.as_str()), &cx.teams);
+    let step = ai_sort::add_task(cx.pr, &wish, team.as_ref().map(|t| t.id.as_str()), &cx.teams);
     let said = ai_sort::added_said(team.as_ref());
     note_added(ui.ctx(), page_id, Added::one(step), said);
 }
@@ -332,11 +354,11 @@ fn text_area(ui: &mut egui::Ui, id: egui::Id, draft: &mut String, hint: &str) ->
     edit.has_focus() && ui.input(|i| i.events.iter().any(sends))
 }
 
-/// Have the AI sort `text`, the one at work on the project first.
-fn ask_ai(ui: &egui::Ui, cx: &Cx, text: String) {
+/// Have the AI sort `wish`, the one at work on the project first.
+fn ask_ai(ui: &egui::Ui, cx: &Cx, wish: Wish) {
     let prefer = cx.live.first().map(|s| s.tool);
     let page_id = cx.page_id.to_string();
-    ai_fill::request(ui.ctx(), AiReq::Sort { page_id, text, prefer });
+    ai_fill::request(ui.ctx(), AiReq::Sort { page_id, wish, prefer });
     ui.ctx().request_repaint();
 }
 
@@ -422,8 +444,9 @@ fn waiting_row(ui: &mut egui::Ui, said: &str, secs: u64, new: bool) -> Option<Wa
         .inner
 }
 
-/// The request `text` the AI didn't sort, and `why`: kept until the person chooses.
-fn failed_row(ui: &mut egui::Ui, text: &str, why: &str) -> Option<Waited> {
+/// The request `text` the AI didn't sort, its pictures, and `why`: kept until the person
+/// chooses.
+fn failed_row(ui: &mut egui::Ui, text: &str, images: &StepImages, why: &str) -> Option<Waited> {
     let mut choice = None;
     ai_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -435,6 +458,9 @@ fn failed_row(ui: &mut egui::Ui, text: &str, why: &str) -> Option<Waited> {
         ui.label(words(said, typo::text(typo::TEXT), palette::TEXT));
         let quoted = words(format!("« {text} »"), typo::text(13.0), palette::TEXT_SECOND);
         ui.add(egui::Label::new(quoted).truncate());
+        if let Some(n) = task_pictures::count(images) {
+            ui.label(words(n, typo::text(13.0), palette::TEXT_FAINT));
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if kit::button(ui, crate::tr!("Réessayer", "Try again"), true).clicked() {
@@ -553,6 +579,14 @@ fn proposal_card(
         let title = task.map_or(&p.title, |t| &t.title);
         let title = words(title, typo::semibold(typo::CARD_TITLE), palette::TEXT);
         ui.add(egui::Label::new(title).truncate()).on_hover_text(p.details());
+        if let Some(n) = task_pictures::count(&p.images) {
+            let said = if p.subtasks.len() > 1 {
+                crate::trf!("{n}, données à chaque tâche", "{n}, given to each task")
+            } else {
+                n
+            };
+            ui.label(words(said, typo::text(13.0), palette::TEXT_FAINT));
+        }
         if p.debatable() {
             if debate_line(ui) {
                 choice = Some(Choice::Debate);

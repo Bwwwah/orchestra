@@ -128,7 +128,7 @@ impl ChoiceUi {
 
 /// A picture, decoded aside: a large one would freeze the window.
 #[derive(Clone)]
-enum Shot {
+pub(super) enum Shot {
     Loading,
     Ready(egui::TextureHandle),
     Broken,
@@ -138,7 +138,7 @@ fn shot_key(path: &Path, max: usize) -> egui::Id {
     egui::Id::unique(("mockup-shot", path, max))
 }
 
-fn shot(ctx: &egui::Context, path: &Path, max: usize) -> Shot {
+pub(super) fn shot(ctx: &egui::Context, path: &Path, max: usize) -> Shot {
     let key = shot_key(path, max);
     if let Some(known) = ctx.data(|d| d.get_temp::<Shot>(key)) {
         return known;
@@ -175,7 +175,12 @@ fn advised(k: &Kept) -> usize {
 }
 
 /// `shot` whole in the middle of a room of `size`.
-fn picture(ui: &mut egui::Ui, shot: &Shot, size: egui::Vec2, name: &str) -> egui::Response {
+pub(super) fn picture(
+    ui: &mut egui::Ui,
+    shot: &Shot,
+    size: egui::Vec2,
+    name: &str,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let paint = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     paint.rect_filled(rect, 8.0, palette::BG);

@@ -15,11 +15,13 @@ use std::time::{Duration, Instant};
 mod choice;
 mod compared;
 mod groups;
+mod images;
 pub use choice::{DETAIL_MAX, MAX_ROUNDS, Picked, StepMockups};
 #[cfg(test)]
 pub use compared::tests as compared_tests;
 pub use compared::{Checked, Comparison, GAP_MAX, GAPS_MAX, Gap, Verdict};
 pub use groups::{AFTER_MAX, GroupPlan, TaskGroup};
+pub use images::{IMAGES_MAX, StepImages, is_image_name};
 
 /// Longest state of play kept (characters), and longest step title. Step titles are what
 /// the AIs work from, so they are kept whole (the window shows one line, a click shows all).
@@ -388,6 +390,14 @@ pub struct Step {
         deserialize_with = "crate::lenient::vec"
     )]
     pub compared: Vec<Comparison>,
+    /// The pictures the person joined to it (project/images.rs). Shared, without the files.
+    /// Unreadable: none.
+    #[serde(
+        default,
+        skip_serializing_if = "StepImages::is_empty",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub images: StepImages,
 }
 
 /// A step sent back by the Security team before the merge, or a sub-task by Security or
@@ -1283,6 +1293,7 @@ impl Project {
                     s.finished_by = ts.finished_by.clone();
                     s.mockups = ts.mockups.as_ref().map(StepMockups::cleaned);
                     s.compared = compared::cleaned(&ts.compared);
+                    s.images = ts.images.cleaned();
                     s.clean_links();
                     changed = true;
                 }
@@ -1298,6 +1309,7 @@ impl Project {
                     s.sent_back = ts.sent_back.as_ref().map(SentBack::cleaned);
                     s.mockups = ts.mockups.as_ref().map(StepMockups::cleaned);
                     s.compared = compared::cleaned(&ts.compared);
+                    s.images = ts.images.cleaned();
                     s.clean_links();
                     if !is_day(&s.due) {
                         s.due.clear();
@@ -1464,6 +1476,7 @@ impl Project {
             finished_by: None,
             mockups: None,
             compared: Vec::new(),
+            images: StepImages::default(),
         };
         let id = s.id.clone();
         self.steps.push(s);
@@ -2760,6 +2773,14 @@ pub fn project_to_markdown_with(
             team.push_str(crate::tr!(
                 " — maquette choisie : passe l'étape « doing », même si elle l'est déjà, pour recevoir l'image et la fiche",
                 " — mockup chosen: set the step « doing », even if it already is, to get the picture and the sheet"
+            ));
+        }
+        // Given like the mockup, to the session that takes the step.
+        if s.status != StepStatus::Done && !s.images.is_empty() {
+            let n = s.images.files.len();
+            team.push_str(&crate::trf!(
+                " — {n} image(s) jointe(s) : passe l'étape « doing », même si elle l'est déjà, pour les recevoir",
+                " — {n} picture(s) joined: set the step « doing », even if it already is, to get them"
             ));
         }
         // The person in charge, by name only: an id nobody here has is received text.

@@ -73,6 +73,7 @@ mod space;
 mod start_asks;
 mod store;
 mod sync;
+mod task_images;
 mod team;
 mod team_ai;
 mod teams;

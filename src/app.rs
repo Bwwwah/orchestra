@@ -702,7 +702,8 @@ impl NotesApp {
         app.screen_at_launch();
         app.take_snapshot();
         // What has been in the trash 30 days goes for good (after the snapshot: it is saved).
-        forget_versions(&app.ws.purge_trash(now_ms()));
+        app.delete_with(|ws| ws.purge_trash(now_ms()));
+        crate::task_images::sweep(&crate::task_images::dir(), &app.ws, std::time::SystemTime::now());
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
         // Apply the chosen theme before the first frame (not the system's).
@@ -710,6 +711,14 @@ impl NotesApp {
         cc.egui_ctx.set_theme(pref);
         app.applied_theme = Some(pref);
         app
+    }
+
+    /// Deletes for good with `delete`, which gives the pages gone: their versions go too, and
+    /// the pictures that no task has any more.
+    fn delete_with(&mut self, delete: impl FnOnce(&mut Workspace) -> Vec<String>) {
+        let images = crate::task_images::in_use(&self.ws);
+        forget_versions(&delete(&mut self.ws));
+        crate::task_images::forget(&crate::task_images::dir(), &images, &self.ws);
     }
 
     /// What, besides the pages, asks for a save when it changes: the settings, the pages
@@ -1053,14 +1062,8 @@ impl NotesApp {
                     }
                     Err(e) => self.fail(e),
                 },
-                Action::DeleteTrashed(what) => {
-                    let gone = self.ws.delete_for_good(&what);
-                    forget_versions(&gone);
-                }
-                Action::EmptyTrash => {
-                    let gone = self.ws.empty_trash();
-                    forget_versions(&gone);
-                }
+                Action::DeleteTrashed(what) => self.delete_with(|ws| ws.delete_for_good(&what)),
+                Action::EmptyTrash => self.delete_with(Workspace::empty_trash),
                 Action::Duplicate(id) => {
                     if let Some(n) = self.ws.duplicate(&id) {
                         self.navigate(n);

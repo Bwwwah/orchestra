@@ -1778,6 +1778,9 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                 }
             }
             pr.claim_step_as(&sid, &me, person.as_deref())?;
+            if let Some(x) = pr.steps.iter().find(|x| x.id == sid) {
+                skills += &crate::task_images::hand_over(x, copy.as_deref());
+            }
             // The mockup chosen in its group, its picture put in the session's copy.
             if let Some(x) = pr.steps.iter().find(|x| x.id == sid).filter(|_| session.is_some()) {
                 skills += &crate::mockups::hand_over(&id, pr, x, copy.as_deref());

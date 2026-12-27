@@ -7,7 +7,7 @@
 //! copy or a newer version: a group this project doesn't have (the step is then an ordinary
 //! one), a sub-task that is gone or of another group, and an order that goes round in circles.
 
-use super::{Project, RECEIVED_STEP_MAX, STEP_MAX, Step, StepStatus};
+use super::{Project, RECEIVED_STEP_MAX, STEP_MAX, Step, StepImages, StepStatus};
 use crate::model::{new_id, now_ms};
 use crate::sync::split::{Skipped, Subtask};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,13 @@ pub struct GroupPlan {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub decided: String,
+    /// The pictures joined to the request: each sub-task gets them.
+    #[serde(
+        default,
+        skip_serializing_if = "StepImages::is_empty",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub images: StepImages,
     /// It comes from another person's copy: so will its sub-tasks (`Step::received`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub received: bool,
@@ -45,6 +52,7 @@ impl GroupPlan {
     fn received(mut self) -> GroupPlan {
         self.text = super::clean_description(&self.text);
         self.decided = super::clean_description(&self.decided);
+        self.images = self.images.cleaned();
         self.subtasks.truncate(AFTER_MAX);
         for s in &mut self.subtasks {
             s.title = crate::richtext::step_title(&s.title, RECEIVED_STEP_MAX);
@@ -708,6 +716,7 @@ mod tests {
                 reason: "rien à l'écran".into(),
             }],
             decided: "Le faire en deux temps.".into(),
+            images: StepImages::of(vec![format!("{:032x}.png", 7)]),
             received: false,
         };
         let mut pr = Project::default();

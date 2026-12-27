@@ -15,6 +15,7 @@
 //! - `scroll DX DY` (at the pointer; DY < 0 shows what is further down)
 //! - `type some text` (the rest of the line, as typed)
 //! - `key Enter`, `key cmd+K`, `key shift+Tab` (modifiers: cmd, ctrl, alt, shift)
+//! - `drop /path/of/a/file` (dropped on the window)
 //! - `wait MS`
 //! - `shot [file.png]` (default `<folder>/shot.png`); one is added at the end when the
 //!   commands don't end with one.
@@ -30,8 +31,21 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     Events(Vec<egui::Event>),
+    Drop(PathBuf),
     Wait(Duration),
     Shot(PathBuf),
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
 }
 
 pub struct Drive {
@@ -107,6 +121,7 @@ impl Drive {
                 }
                 raw.events.extend(ev);
             }
+            Some(Step::Drop(path)) => raw.dropped_files.push(Arc::new(Dropped(path))),
             Some(Step::Wait(d)) => self.until = Some(Instant::now() + d),
             Some(Step::Shot(path)) => {
                 let done = Arc::new(AtomicBool::new(false));
@@ -332,6 +347,10 @@ fn parse(
                 Step::Events(vec![]),
             ]),
             ("key", _) => key_steps(args.trim()),
+            ("drop", _) if !args.trim().is_empty() => Some(vec![
+                Step::Drop(PathBuf::from(args.trim())),
+                Step::Events(vec![]),
+            ]),
             ("wait", Some([ms])) if *ms >= 0.0 => {
                 Some(vec![Step::Wait(Duration::from_millis(*ms as u64))])
             }
@@ -421,6 +440,19 @@ mod tests {
             .filter(|s| matches!(s, Step::Shot(_)))
             .collect();
         assert_eq!(shots, vec![&Step::Shot(PathBuf::from("/y/a.png"))]);
+    }
+
+    #[test]
+    fn a_file_is_dropped_on_the_window() {
+        let shot = std::path::Path::new("/x/s.png");
+        let (steps, refused) = parse("drop /y/my file.png\ndrop", egui::Pos2::ZERO, shot);
+        assert_eq!(refused, vec!["drop"]);
+        let mut d = Drive::new(std::env::temp_dir());
+        d.steps = steps.into();
+        let mut raw = egui::RawInput::default();
+        d.feed(&egui::Context::default(), &mut raw);
+        assert_eq!(raw.dropped_files.len(), 1);
+        assert_eq!(raw.dropped_files[0].path(), std::path::Path::new("/y/my file.png"));
     }
 
     #[test]

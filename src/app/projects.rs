@@ -29,6 +29,7 @@ mod suggest;
 mod sync_ui;
 mod task_cards;
 mod task_debate;
+mod task_pictures;
 mod task_select;
 mod tasks;
 pub(super) use launch::task_block;
@@ -3396,7 +3397,7 @@ mod new_step_field_tests {
     fn sent(h: &Harness<S>) -> Vec<String> {
         use super::super::ai_fill::{AiReq, take_requests};
         let sort = |r| match r {
-            AiReq::Sort { page_id, text, .. } if page_id == "p1" => Some(text),
+            AiReq::Sort { page_id, wish, .. } if page_id == "p1" => Some(wish.text),
             _ => None,
         };
         take_requests(&h.ctx).into_iter().filter_map(sort).collect()
@@ -3503,6 +3504,151 @@ mod new_step_field_tests {
         click(&mut h, "Ajouter sans attendre");
         assert_eq!(h.state().pr.steps[0].title, note);
         assert!(h.state().ai.sorting_in("p1").is_empty() && sent(&h).is_empty());
+    }
+
+    /// The pictures sent to the AI with each request for project « p1 » since the last call.
+    fn sent_pictures(h: &Harness<S>) -> Vec<crate::project::StepImages> {
+        use super::super::ai_fill::{AiReq, take_requests};
+        let sort = |r| match r {
+            AiReq::Sort { page_id, wish, .. } if page_id == "p1" => Some(wish.images),
+            _ => None,
+        };
+        take_requests(&h.ctx).into_iter().filter_map(sort).collect()
+    }
+
+    /// Waits until the pictures being joined are all there.
+    fn pictures_in(h: &mut Harness<S>) {
+        for _ in 0..500 {
+            h.run_steps(1);
+            if h.query_by_label("Une image arrive…").is_none() {
+                return h.run_steps(2);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the pictures never come");
+    }
+
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+
+    /// Drops files with these contents on the window.
+    fn drop_files(h: &mut Harness<S>, c: &crate::mockups::tests::Copy, files: &[(&str, Vec<u8>)]) {
+        let dropped = |(name, bytes): &(&str, Vec<u8>)| -> egui::DroppedFileHandle {
+            std::sync::Arc::new(Dropped(c.root().join(c.file(name, bytes))))
+        };
+        h.input_mut().dropped_files = files.iter().map(dropped).collect();
+        pictures_in(h);
+    }
+
+    /// Dropped on the window or pasted in the field: shown with a cross, then sent with the
+    /// text, or kept with the task when no AI is asked.
+    #[test]
+    fn pictures_are_joined_to_a_new_task() {
+        use crate::mockups::tests::{Copy, png};
+        crate::store::test_data_dir();
+        let c = Copy::new();
+        let mut h = tasks_tab();
+        let there = |name: &String| crate::task_images::dir().join(name).is_file();
+        h.get_by_label("Joindre une image");
+        let files = [("a.png", png(8, 8, 1)), ("notes.txt", b"du texte".to_vec()), ("b.png", png(8, 8, 2))];
+        drop_files(&mut h, &c, &files);
+        // In a row, whatever the crosses over them.
+        let top = |label: &str| h.get_by_label(label).rect().top();
+        assert_eq!(top("Ouvrir l'image 1"), top("Ouvrir l'image 2"));
+        h.get_by_label("« notes.txt » n'est pas jointe : ce n'est pas une image PNG, JPEG, GIF ou WebP");
+        // A picture alone isn't a task.
+        ask_task(&mut h, "");
+        assert!(sent_pictures(&h).is_empty());
+        // Pasted, once the field has the focus.
+        let pasted = egui::ColorImage::filled([5, 3], egui::Color32::RED);
+        h.event(egui::Event::PasteImage(std::sync::Arc::new(pasted)));
+        pictures_in(&mut h);
+        h.get_by_label("Ouvrir l'image 3");
+        click(&mut h, "Retirer l'image 1");
+        assert!(h.query_by_label("Ouvrir l'image 3").is_none());
+
+        ask_task(&mut h, "Corriger ceci");
+        let images = sent_pictures(&h).remove(0);
+        assert!(images.here() && images.files.len() == 2 && images.files.iter().all(there));
+        assert_eq!(std::fs::read(crate::task_images::dir().join(&images.files[0])).unwrap(), png(8, 8, 2));
+        // The field has none left for the next one.
+        assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+        ask_task(&mut h, "Relire");
+        assert!(sent_pictures(&h)[0].is_empty());
+
+        // Given up: they come back in the field with the text, then go with a task added by hand.
+        let wish = super::super::ai_sort::Wish { text: "Corriger ceci".into(), images: images.clone() };
+        h.state_mut().ai.sort_failed("p1", wish, "trop long".into());
+        h.run_steps(3);
+        h.get_by_label("2 images jointes");
+        click(&mut h, "Annuler");
+        h.get_by_label("Ouvrir l'image 2");
+        h.state_mut().pr.new_tasks = crate::project::NewTasks::Manual;
+        ask_task(&mut h, "");
+        let s = &h.state().pr.steps[0];
+        assert_eq!((s.title.as_str(), &s.images), ("Corriger ceci", &images));
+    }
+
+    /// Past the limit, the others are refused and their files don't stay.
+    #[test]
+    fn a_task_has_a_few_pictures_at_most() {
+        use crate::mockups::tests::{Copy, png};
+        crate::store::test_data_dir();
+        let c = Copy::new();
+        let mut h = tasks_tab();
+        let names: Vec<String> = (0..8).map(|i| format!("{i}.png")).collect();
+        let files: Vec<_> = names.iter().zip(1..).map(|(n, i)| (n.as_str(), png(4, 4, i))).collect();
+        drop_files(&mut h, &c, &files);
+        h.get_by_label("Ouvrir l'image 6");
+        assert!(h.query_by_label("Ouvrir l'image 7").is_none());
+        h.get_by_label("6 images au plus par tâche");
+        // Those of a request given up come on top: nothing is sent until some are taken out.
+        let images = crate::project::StepImages::of(vec![format!("{:032x}.png", 9)]);
+        let wish = super::super::ai_sort::Wish { text: "Encore".into(), images };
+        h.state_mut().ai.sort_failed("p1", wish, "trop long".into());
+        h.run_steps(3);
+        click(&mut h, "Annuler");
+        h.get_by_label("6 images au plus par tâche : retires-en 1.");
+        ask_task(&mut h, "");
+        assert!(sent_pictures(&h).is_empty());
+        click(&mut h, "Retirer l'image 1");
+        ask_task(&mut h, "");
+        assert_eq!(sent_pictures(&h)[0].files.len(), 6);
+    }
+
+    /// In the details of a task: its pictures, or where they are.
+    #[test]
+    fn the_details_show_the_pictures_or_say_they_are_missing() {
+        use crate::mockups::tests::png;
+        crate::store::test_data_dir();
+        let dir = crate::task_images::dir();
+        let name = crate::task_images::add(&dir, &png(8, 8, 3)).unwrap();
+        let mut h = tasks_tab();
+        let pr = &mut h.state_mut().pr;
+        pr.add_step("Relire", "moi");
+        pr.steps[0].images = crate::project::StepImages::of(vec![name.clone(), format!("{:032x}.png", 8)]);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Label, "Relire").click();
+        h.run_steps(24);
+        h.get_by_label("Ouvrir l'image 1");
+        h.get_by_label("1 image(s) introuvable(s) : le fichier n'est plus sur cet ordinateur.");
+        // Received from another computer of a shared project.
+        h.state_mut().pr.steps[0].images.on = "un autre".into();
+        h.run_steps(3);
+        assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+        h.get_by_label(
+            "2 image(s) non visible(s) ici : elles sont restées sur l'ordinateur où la tâche a été écrite.",
+        );
+        crate::task_images::remove(&dir, [&name]);
     }
 
     /// Shift+Enter starts a line, a pasted text keeps its own, and Enter sends them all.
@@ -3815,6 +3961,7 @@ mod new_step_field_tests {
         };
         let p = super::super::ai_sort::Proposal {
             text: "Un export PDF".into(),
+            images: Default::default(),
             title: "Export".into(),
             subtasks: vec![
                 subtask("Export : écrire le PDF", "dev", &[]),

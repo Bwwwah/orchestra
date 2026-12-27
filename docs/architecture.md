@@ -52,6 +52,9 @@ vient d'écrire par MCP, une synchronisation est passée).
 - `compare.rs` : la comparaison de l'écran réalisé à la maquette choisie, par l'équipe Tests :
   consigne, contrôle, captures gardées dans le dossier de l'espace ; `project/compared.rs` : ce qui
   en reste avec l'étape
+- `task_images.rs` : les images jointes à une tâche : contrôle, copie dans `task-images/` du dossier
+  de l'espace, remise à la session, effacement ; `project/images.rs` : leurs noms, gardés avec
+  l'étape ; `app/projects/task_pictures.rs` : les joindre et les voir
 - `store.rs` : emplacement des données (`$ORCHESTRA_DIR`), chargement, enregistrement
   atomique, export / import Markdown.
 - `data_folder.rs` : le dossier des données choisi dans les réglages, appliqué au lancement

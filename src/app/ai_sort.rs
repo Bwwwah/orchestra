@@ -16,7 +16,9 @@
 use super::ai_fill::{AiJobs, Slot, spawn};
 use super::*;
 use crate::model::Team;
-use crate::project::{DESCRIPTION_MAX, GroupPlan, NewTasks, Project, STEP_MAX, Step, StepStatus, TaskGroup};
+use crate::project::{
+    DESCRIPTION_MAX, GroupPlan, NewTasks, Project, STEP_MAX, Step, StepImages, StepStatus, TaskGroup,
+};
 use crate::sessions::Tool;
 use crate::setup::Ai;
 use crate::sync::openai::OpenAi;
@@ -33,10 +35,31 @@ pub enum Target {
     Group(String),
 }
 
+/// What the person asks for: a text, and the pictures joined to it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Wish {
+    pub text: String,
+    pub images: StepImages,
+}
+
+/// A text alone.
+impl<T: Into<String>> From<T> for Wish {
+    fn from(text: T) -> Wish {
+        Wish { text: text.into(), images: StepImages::default() }
+    }
+}
+
+impl Wish {
+    /// How long the AI may take on it.
+    fn limit(&self) -> std::time::Duration {
+        split::limit(self.text.chars().count(), self.images.files.len())
+    }
+}
+
 /// A request being sorted. Several can be at once, for the same project too.
 pub struct Sorting {
     page_id: String,
-    text: String,
+    wish: Wish,
     of: Target,
     since: Instant,
     slot: Slot<Result<Split, String>>,
@@ -54,6 +77,7 @@ impl Sorting {
 /// A request shown while it waits (`AiJobs::sorting_in`).
 pub(super) struct Waiting {
     pub text: String,
+    pub images: StepImages,
     pub of: Target,
     /// How long the AI has been at it.
     pub secs: u64,
@@ -67,6 +91,8 @@ pub(super) struct Waiting {
 pub struct Proposal {
     /// What the person wrote.
     pub text: String,
+    /// The pictures they joined: each sub-task gets them.
+    pub images: StepImages,
     /// The feature's short name.
     pub title: String,
     /// Each after those it waits for.
@@ -118,6 +144,11 @@ impl Added {
 }
 
 impl Proposal {
+    /// What the person asked for.
+    pub fn wish(&self) -> Wish {
+        Wish { text: self.text.clone(), images: self.images.clone() }
+    }
+
     /// All it says: what the person wrote, then what the debate decided.
     pub fn details(&self) -> String {
         if self.decided.is_empty() {
@@ -218,7 +249,8 @@ impl Proposal {
         let mut steps: Vec<String> = Vec::with_capacity(self.subtasks.len());
         let whole = self.details();
         for (i, s) in self.subtasks.iter().enumerate() {
-            let id = add_task(pr, &s.title, s.team.as_deref(), teams);
+            let wish = Wish { text: s.title.clone(), images: self.images.clone() };
+            let id = add_task(pr, &wish, s.team.as_deref(), teams);
             pr.set_step_description(&id, self.parts.get(i).unwrap_or(&whole));
             if group.is_some() {
                 let after: Vec<String> =
@@ -256,6 +288,7 @@ impl Proposal {
         }
         Some(Proposal {
             text: plan.text,
+            images: plan.images,
             title: g.title.clone(),
             subtasks,
             skipped: plan.skipped,
@@ -273,8 +306,8 @@ impl Proposal {
     }
 
     /// Put a group of its sub-tasks in the place of the task it splits, under the task's
-    /// title. Each keeps what the person set on the task: its details, priority, day, branch
-    /// and person in charge. None, nothing changed: that task can no longer be split.
+    /// title. Each keeps what the person set on the task: its details, pictures, priority, day,
+    /// branch and person in charge. None, nothing changed: that task can no longer be split.
     pub fn replace(&self, pr: &mut Project, teams: &[Team]) -> Option<Added> {
         let at = pr.steps.iter().position(|s| Some(&s.id) == self.step.as_ref())?;
         let task = pr.steps[at].clone();
@@ -284,6 +317,7 @@ impl Proposal {
         let now = Proposal {
             title: task.title.clone(),
             text: request_text(&task),
+            images: task.images.clone(),
             ..self.clone()
         };
         let mut added = now.add_to(pr, teams);
@@ -335,6 +369,7 @@ pub(super) fn debate_task(ws: &mut Workspace, page_id: &str, p: &Proposal) -> Re
                 subtasks: p.subtasks.clone(),
                 skipped: p.skipped.clone(),
                 decided: String::new(),
+                images: p.images.clone(),
                 received: false,
             };
             pr.set_group_plan(&g, Some(plan));
@@ -377,9 +412,9 @@ fn no_split(installed: Option<&[Ai]>, refusal: impl Fn(Ai) -> Option<String>) ->
     })
 }
 
-/// A request that is done with: its project, its text, what it is about, and what the AI made
-/// of it.
-type Sorted = (String, String, Target, Result<Split, String>);
+/// A request that is done with: its project, what was asked, what it is about, and what the AI
+/// made of it.
+type Sorted = (String, Wish, Target, Result<Split, String>);
 
 impl AiJobs {
     /// The requests answered, and those that waited for `split::limit`: a late answer is
@@ -390,8 +425,7 @@ impl AiJobs {
             if !job.is_asked() {
                 return true;
             }
-            let limit = split::limit(job.text.chars().count());
-            let late = now.saturating_duration_since(job.since) >= limit;
+            let late = now.saturating_duration_since(job.since) >= job.wish.limit();
             let answer = job.slot.lock_or_recover().take().or_else(|| {
                 late.then(|| Err(crate::tr!("l'IA met trop de temps", "the AI takes too long").into()))
             });
@@ -400,7 +434,7 @@ impl AiJobs {
             };
             out.push((
                 std::mem::take(&mut job.page_id),
-                std::mem::take(&mut job.text),
+                std::mem::take(&mut job.wish),
                 std::mem::replace(&mut job.of, Target::New),
                 answer,
             ));
@@ -414,7 +448,8 @@ impl AiJobs {
     pub(super) fn sorting_in(&self, page_id: &str) -> Vec<Waiting> {
         let mine = self.sorting.iter().filter(|j| j.page_id == page_id);
         mine.map(|j| Waiting {
-            text: j.text.clone(),
+            text: j.wish.text.clone(),
+            images: j.wish.images.clone(),
             of: j.of.clone(),
             secs: j.since.elapsed().as_secs(),
             failed: j.failed.clone(),
@@ -422,11 +457,11 @@ impl AiJobs {
         .collect()
     }
 
-    /// The AI didn't sort the new task `text`: it waits for the person's choice, with `why`.
-    pub(super) fn sort_failed(&mut self, page_id: &str, text: String, why: String) {
+    /// The AI didn't sort the new task `wish`: it waits for the person's choice, with `why`.
+    pub(super) fn sort_failed(&mut self, page_id: &str, wish: Wish, why: String) {
         self.sorting.push(Sorting {
             page_id: page_id.into(),
-            text,
+            wish,
             of: Target::New,
             since: Instant::now(),
             slot: Default::default(),
@@ -435,13 +470,13 @@ impl AiJobs {
     }
 
     /// Take out all that isn't in a project yet, sorted or not: each project, and what the
-    /// person wrote. A task to split, or debated, is already there.
-    fn take_unsorted(&mut self) -> Vec<(String, String)> {
+    /// person asked for. A task to split, or debated, is already there.
+    fn take_unsorted(&mut self) -> Vec<(String, Wish)> {
         let asked = self.sorting.extract_if(.., |j| j.of == Target::New);
-        let mut out: Vec<(String, String)> = asked.map(|j| (j.page_id, j.text)).collect();
+        let mut out: Vec<(String, Wish)> = asked.map(|j| (j.page_id, j.wish)).collect();
         for (page_id, list) in self.splits.drain() {
             let new = list.into_iter().filter(|p| p.step.is_none() && p.group.is_none());
-            out.extend(new.map(|p| (page_id.clone(), p.text)));
+            out.extend(new.map(|p| (page_id.clone(), p.wish())));
         }
         out
     }
@@ -479,12 +514,12 @@ impl AiJobs {
             .collect()
     }
 
-    /// Stop waiting for the `nth` of `sorting_in`: its text back. Its answer will be dropped.
-    pub(super) fn cancel_sort(&mut self, page_id: &str, nth: usize) -> Option<String> {
+    /// Stop waiting for the `nth` of `sorting_in`: what was asked. Its answer will be dropped.
+    pub(super) fn cancel_sort(&mut self, page_id: &str, nth: usize) -> Option<Wish> {
         let i = (0..self.sorting.len())
             .filter(|i| self.sorting[*i].page_id == page_id)
             .nth(nth)?;
-        Some(self.sorting.remove(i).text)
+        Some(self.sorting.remove(i).wish)
     }
 
     /// Wait for an answer that never comes.
@@ -492,7 +527,7 @@ impl AiJobs {
     pub(super) fn sort_forever(&mut self, page_id: &str, text: &str, of: Target) {
         self.sorting.push(Sorting {
             page_id: page_id.into(),
-            text: text.into(),
+            wish: text.into(),
             of,
             since: Instant::now(),
             slot: Default::default(),
@@ -505,12 +540,15 @@ impl AiJobs {
 /// long for a title, or on several lines, is kept whole in the task's details.
 pub(super) fn add_task(
     pr: &mut Project,
-    text: &str,
+    wish: &Wish,
     team: Option<&str>,
     teams: &[Team],
 ) -> String {
-    let id = pr.add_step(text, crate::project::SOURCE_PERSON);
-    let whole = text.trim();
+    let id = pr.add_step(&wish.text, crate::project::SOURCE_PERSON);
+    if let Some(s) = pr.steps.iter_mut().find(|s| s.id == id) {
+        s.images = wish.images.clone();
+    }
+    let whole = wish.text.trim();
     if whole.contains('\n') || whole.chars().count() > STEP_MAX {
         pr.set_step_description(&id, whole);
     }
@@ -553,8 +591,9 @@ enum Settled {
 /// Longest name of a note that asks for several things, made of its start.
 const NOTE_NAME_MAX: usize = 80;
 
-/// The unrelated requests of the note `text`, each a task to read over.
-fn separate_tasks(text: String, parts: Vec<split::Part>) -> Proposal {
+/// The unrelated requests of the note `wish`, each a task to read over. The AI doesn't say
+/// which one a picture is about: each has them all.
+fn separate_tasks(Wish { text, images }: Wish, parts: Vec<split::Part>) -> Proposal {
     let task = |p: &split::Part| Subtask {
         title: p.title.clone(),
         team: p.team.clone(),
@@ -564,6 +603,7 @@ fn separate_tasks(text: String, parts: Vec<split::Part>) -> Proposal {
         title: crate::richtext::step_title(&text, NOTE_NAME_MAX),
         subtasks: parts.iter().map(task).collect(),
         text,
+        images,
         skipped: vec![],
         step: None,
         group: None,
@@ -572,13 +612,13 @@ fn separate_tasks(text: String, parts: Vec<split::Part>) -> Proposal {
     }
 }
 
-/// Add the request `text` to the project as the AI sorted it. A feature is only proposed, even
+/// Add the request `wish` to the project as the AI sorted it. A feature is only proposed, even
 /// when the project lets the AI split by itself (`NewTasks::Auto`): the person may want to
 /// debate it first. So are several requests found in a note: the AI may have cut it wrong.
 fn settle(
     pr: &mut Project,
     teams: &[Team],
-    text: String,
+    wish: Wish,
     answer: Result<Split, String>,
 ) -> Settled {
     match answer {
@@ -587,7 +627,8 @@ fn settle(
             subtasks,
             skipped,
         }) => Settled::Proposed(Proposal {
-            text,
+            text: wish.text,
+            images: wish.images,
             title,
             subtasks,
             skipped,
@@ -596,9 +637,9 @@ fn settle(
             decided: String::new(),
             parts: vec![],
         }),
-        Ok(Split::Several(parts)) => Settled::Proposed(separate_tasks(text, parts)),
+        Ok(Split::Several(parts)) => Settled::Proposed(separate_tasks(wish, parts)),
         Ok(Split::Simple { team }) => {
-            let id = add_task(pr, &text, team.as_deref(), teams);
+            let id = add_task(pr, &wish, team.as_deref(), teams);
             let said = match teams.iter().find(|t| Some(&t.id) == team.as_ref()) {
                 Some(t) => crate::trf!("L'IA l'a rangée dans {}", "The AI put it in {}", t.name),
                 None => added_said(None),
@@ -606,7 +647,7 @@ fn settle(
             Settled::Added(Added::one(id), said)
         }
         Err(e) => {
-            let id = add_task(pr, &text, None, teams);
+            let id = add_task(pr, &wish, None, teams);
             let said = crate::trf!(
                 "Tâche ajoutée sans équipe : {e}",
                 "Task added without a team: {e}"
@@ -621,7 +662,7 @@ fn settle(
 fn settle_split(
     pr: &Project,
     step: String,
-    text: String,
+    wish: Wish,
     answer: Result<Split, String>,
 ) -> Result<Proposal, String> {
     let Some(task) = pr.steps.iter().find(|s| s.id == step) else {
@@ -644,7 +685,8 @@ fn settle_split(
             subtasks,
             skipped,
         }) => Ok(Proposal {
-            text,
+            text: wish.text,
+            images: wish.images,
             title,
             subtasks,
             skipped,
@@ -688,16 +730,16 @@ impl NotesApp {
         let Some(pr) = self.ws.page(page_id).and_then(|p| p.project.as_ref()) else {
             return;
         };
-        let task = pr.steps.iter().find(|s| s.id == step && s.can_split());
-        let Some(text) = task.map(request_text) else {
+        let Some(task) = pr.steps.iter().find(|s| s.id == step && s.can_split()) else {
             return;
         };
+        let wish = Wish { text: request_text(task), images: task.images.clone() };
         if pr.read_only || self.ai.splitting(page_id).iter().any(|id| id == step) {
             return;
         }
         let of = Target::Step(step.to_string());
         let prefer = self.working_on(page_id);
-        self.ask_split(ctx, page_id.to_string(), text, of, String::new(), prefer);
+        self.ask_split(ctx, page_id.to_string(), wish, of, String::new(), prefer);
         super::projects::show_new_task(ctx, page_id);
     }
 
@@ -707,33 +749,33 @@ impl NotesApp {
         live.and_then(|l| l.first()).map(|s| s.tool)
     }
 
-    /// Ask the AI for small tasks who should do `text`. With « Je fais tout moi-même », no AI
+    /// Ask the AI for small tasks who should do `wish`. With « Je fais tout moi-même », no AI
     /// is called: the task is added right away.
     pub(super) fn start_sort(
         &mut self,
         ctx: &egui::Context,
         page_id: String,
-        text: String,
+        wish: Wish,
         prefer: Option<Tool>,
     ) {
-        if text.trim().is_empty() {
+        if wish.text.trim().is_empty() {
             return;
         }
         let Some(pr) = self.ws.page(&page_id).and_then(|p| p.project.as_ref()) else {
-            return self.sorted(ctx, page_id, text, Ok(Split::Simple { team: None }));
+            return self.sorted(ctx, page_id, wish, Ok(Split::Simple { team: None }));
         };
         if pr.new_tasks == NewTasks::Manual {
-            return self.sorted(ctx, page_id, text, Ok(Split::Simple { team: None }));
+            return self.sorted(ctx, page_id, wish, Ok(Split::Simple { team: None }));
         }
-        self.ask_split(ctx, page_id, text, Target::New, String::new(), prefer);
+        self.ask_split(ctx, page_id, wish, Target::New, String::new(), prefer);
     }
 
-    /// Send `text` to the AI, about `of`. `debate`: what the debate on it concluded, if any.
+    /// Send `wish` to the AI, about `of`. `debate`: what the debate on it concluded, if any.
     pub(super) fn ask_split(
         &mut self,
         ctx: &egui::Context,
         page_id: String,
-        text: String,
+        wish: Wish,
         of: Target,
         debate: String,
         prefer: Option<Tool>,
@@ -755,10 +797,14 @@ impl NotesApp {
                 .collect(),
             debate,
             several: of == Target::New,
+            images: crate::task_images::paths(&crate::task_images::dir(), &wish.images)
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect(),
         };
         let (prefer, use_model) = self.ws.settings.split_route(prefer);
         let choice = self.ws.settings.text_model.clone();
-        let asked = text.clone();
+        let asked = wish.text.clone();
         let slot = spawn(ctx, move || {
             // Made here: reading its key may take a moment.
             let model = if use_model { OpenAi::chosen(&choice) } else { None };
@@ -766,7 +812,7 @@ impl NotesApp {
         });
         self.ai.sorting.push(Sorting {
             page_id,
-            text,
+            wish,
             of,
             since: Instant::now(),
             slot,
@@ -777,22 +823,22 @@ impl NotesApp {
     /// Orchestra quits, or shows another space: what the person asked for and isn't in its
     /// project yet is added as it was written, « Sans équipe ».
     pub(super) fn keep_unsorted(&mut self) {
-        for (page_id, text) in self.ai.take_unsorted() {
+        for (page_id, wish) in self.ai.take_unsorted() {
             let page = self.ws.page_mut(&page_id);
             let Some(pr) = page.and_then(|p| p.project.as_mut()).filter(|pr| !pr.read_only) else {
                 continue;
             };
-            add_task(pr, &text, None, &[]);
+            add_task(pr, &wish, None, &[]);
             self.dirty_since.get_or_insert_with(Instant::now);
         }
     }
 
     /// Take in the requests that are done with.
     pub(super) fn sort_tick(&mut self, ctx: &egui::Context) {
-        for (page_id, text, of, answer) in self.ai.take_sorted(Instant::now()) {
+        for (page_id, wish, of, answer) in self.ai.take_sorted(Instant::now()) {
             match of {
-                Target::New => self.sorted(ctx, page_id, text, answer),
-                Target::Step(step) => self.split_sorted(ctx, page_id, text, step, answer),
+                Target::New => self.sorted(ctx, page_id, wish, answer),
+                Target::Step(step) => self.split_sorted(ctx, page_id, wish, step, answer),
                 Target::Group(group) => self.debated_sorted(ctx, &page_id, &group, Some(answer)),
             }
         }
@@ -803,7 +849,7 @@ impl NotesApp {
         &mut self,
         ctx: &egui::Context,
         page_id: String,
-        text: String,
+        wish: Wish,
         step: String,
         answer: Result<Split, String>,
     ) {
@@ -811,7 +857,7 @@ impl NotesApp {
             return;
         };
         let failed = answer.is_err();
-        match settle_split(pr, step, text, answer) {
+        match settle_split(pr, step, wish, answer) {
             Ok(p) => {
                 if !super::projects::tasks_shown(ctx, &page_id) {
                     self.ack(proposed_said(&p));
@@ -823,14 +869,14 @@ impl NotesApp {
         }
     }
 
-    /// The request `text` is sorted: added, or proposed to the person when it is a feature or
+    /// The request `wish` is sorted: added, or proposed to the person when it is a feature or
     /// several requests. Said on the project's « Tâches » tab, with « Annuler », and in a popup
     /// while another screen is shown. An AI that didn't sort it can be asked again.
     fn sorted(
         &mut self,
         ctx: &egui::Context,
         page_id: String,
-        text: String,
+        wish: Wish,
         answer: Result<Split, String>,
     ) {
         let shown = super::projects::tasks_shown(ctx, &page_id);
@@ -838,7 +884,7 @@ impl NotesApp {
         let answer = match answer {
             Err(why) if self.no_split().is_none() && self.ws.page(&page_id).is_some() => {
                 if !shown {
-                    let name = crate::richtext::step_title(&text, NOTE_NAME_MAX);
+                    let name = crate::richtext::step_title(&wish.text, NOTE_NAME_MAX);
                     let said = crate::trf!(
                         "« {name} » attend dans les tâches du projet, l'IA ne l'a pas rangée : {why}",
                         "« {name} » waits in the project's tasks, the AI didn't sort it: {why}"
@@ -846,18 +892,19 @@ impl NotesApp {
                     self.info(said.clone());
                     self.ack(said);
                 }
-                return self.ai.sort_failed(&page_id, text, why);
+                return self.ai.sort_failed(&page_id, wish, why);
             }
             answer => answer,
         };
         let Some(pr) = self.ws.page_mut(&page_id).and_then(|p| p.project.as_mut()) else {
             return self.fail(crate::trf!(
-                "Tâche non ajoutée, le projet n'existe plus : « {text} »",
-                "Task not added, the project is gone: « {text} »"
+                "Tâche non ajoutée, le projet n'existe plus : « {} »",
+                "Task not added, the project is gone: « {} »",
+                wish.text
             ));
         };
         let failed = answer.is_err();
-        let (added, said) = match settle(pr, &teams, text, answer) {
+        let (added, said) = match settle(pr, &teams, wish, answer) {
             Settled::Added(added, said) => (added, said),
             Settled::Proposed(p) => {
                 if !shown {
@@ -888,7 +935,7 @@ mod tests {
         let slot: Slot<Result<Split, String>> = Default::default();
         jobs.sorting.push(Sorting {
             page_id: "p".into(),
-            text: text.into(),
+            wish: text.into(),
             of: Target::New,
             since,
             slot: slot.clone(),
@@ -910,15 +957,15 @@ mod tests {
         let simple = Split::Simple { team: Some("tests".into()) };
         *b.lock_or_recover() = Some(Ok(simple.clone()));
         let done = jobs.take_sorted(start + Duration::from_secs(19));
-        assert_eq!(done, [("p".to_string(), "B".to_string(), Target::New, Ok(simple.clone()))]);
+        assert_eq!(done, [("p".to_string(), "B".into(), Target::New, Ok(simple.clone()))]);
 
         // Too long: given back with its text, without an answer, once. A long note has more
         // time.
-        let limit = split::limit(1);
+        let limit = split::limit(1, 0);
         let note = "Corriger le bouton.\n".repeat(400);
         let c = job(&mut jobs, &note, start);
         let done = jobs.take_sorted(start + limit);
-        assert_eq!((done.len(), done[0].1.as_str()), (1, "A"));
+        assert_eq!((done.len(), done[0].1.text.as_str()), (1, "A"));
         assert!(done[0].3.is_err());
         *a.lock_or_recover() = Some(Ok(simple.clone()));
         assert!(jobs.take_sorted(start + limit).is_empty());
@@ -937,7 +984,7 @@ mod tests {
         assert!(jobs.take_sorted(later).is_empty());
         let waiting = jobs.sorting_in("p");
         assert_eq!(waiting[0].failed.as_deref(), Some("l'IA met trop de temps"));
-        assert_eq!(jobs.cancel_sort("p", 0).as_deref(), Some("Une note"));
+        assert_eq!(jobs.cancel_sort("p", 0), Some("Une note".into()));
         assert!(jobs.sorting_in("p").is_empty());
     }
 
@@ -948,13 +995,18 @@ mod tests {
         jobs.sort_failed("p", "Pas rangée".into(), "trop long".into());
         jobs.sort_forever("q", "En cours", Target::New);
         jobs.sort_forever("p", "Déjà là", Target::Step("s".into()));
-        let new = proposal(&[("dev", &[]), ("tests", &[0])]);
+        let new = Proposal { images: pictures(), ..proposal(&[("dev", &[]), ("tests", &[0])]) };
         let split = Proposal { step: Some("s".into()), ..new.clone() };
         let debated = Proposal { group: Some("g".into()), ..new.clone() };
         jobs.splits.insert("p".into(), vec![split, new.clone(), debated]);
         let kept = jobs.take_unsorted();
-        let of = |page: &str, text: &str| (page.to_string(), text.to_string());
-        assert_eq!(kept, [of("p", "Pas rangée"), of("q", "En cours"), of("p", &new.text)]);
+        let of = |page: &str, wish: Wish| (page.to_string(), wish);
+        let all = [
+            of("p", "Pas rangée".into()),
+            of("q", "En cours".into()),
+            of("p", Wish { text: new.text, images: pictures() }),
+        ];
+        assert_eq!(kept, all);
         assert!(jobs.take_unsorted().is_empty());
     }
 
@@ -975,7 +1027,8 @@ mod tests {
         ];
         let note = "- le bouton…\n- la liste…\n- l'aide…".to_string();
         let answer = Ok(Split::Several(parts));
-        let Settled::Proposed(mut p) = settle(&mut pr, &teams, note.clone(), answer) else {
+        let wish = Wish { text: note.clone(), images: pictures() };
+        let Settled::Proposed(mut p) = settle(&mut pr, &teams, wish, answer) else {
             panic!("added without asking");
         };
         assert!(pr.steps.is_empty() && p.separate() && !p.debatable());
@@ -996,7 +1049,8 @@ mod tests {
                 ("Aide : corriger la page", Some("dev"), "- l'aide parle de la version 2"),
             ]
         );
-        assert!(pr.steps.iter().all(|s| s.after.is_empty()));
+        // Which one a picture is about isn't known.
+        assert!(pr.steps.iter().all(|s| s.after.is_empty() && s.images == pictures()));
         added.undo(&mut pr);
         assert!(pr.steps.is_empty());
     }
@@ -1006,7 +1060,7 @@ mod tests {
         let teams = crate::teams::defaults();
         let mut pr = Project::default();
         let add = |pr: &mut Project, text: &str, team: Option<&str>| {
-            let id = add_task(pr, text, team, &teams);
+            let id = add_task(pr, &text.into(), team, &teams);
             pr.steps.iter().find(|s| s.id == id).cloned().unwrap()
         };
         let s = add(&mut pr, "Agrandir le bouton", Some("design"));
@@ -1036,9 +1090,57 @@ mod tests {
         };
         assert_eq!(texts(&jobs, "p"), ["A", "B"]);
         assert_eq!(jobs.cancel_sort("p", 2), None);
-        assert_eq!(jobs.cancel_sort("p", 1).as_deref(), Some("B"));
+        assert_eq!(jobs.cancel_sort("p", 1), Some("B".into()));
         assert_eq!(texts(&jobs, "p"), ["A"]);
         assert_eq!(texts(&jobs, "q"), ["C"]);
+    }
+
+    /// Two pictures joined to a request.
+    fn pictures() -> StepImages {
+        StepImages::of([1, 2].map(|n| format!("{n:032x}.png")).to_vec())
+    }
+
+    /// A simple task, a feature, one that is debated then goes to its teams, one that is split:
+    /// the pictures are never left behind.
+    #[test]
+    fn the_pictures_follow_the_request_to_each_task() {
+        let teams = crate::teams::defaults();
+        let wish = || Wish { text: "Un export PDF".into(), images: pictures() };
+        let mut ws = Workspace::default();
+        let site = ws.create_project("Site", "");
+        let pr = ws.page_mut(&site).unwrap().project.as_mut().unwrap();
+        for answer in [Ok(Split::Simple { team: None }), Err("aucune IA".into())] {
+            assert!(matches!(settle(pr, &teams, wish(), answer), Settled::Added(..)));
+        }
+        let parts = proposal(&[("dev", &[]), ("tests", &[0])]);
+        let feature = || Split::Feature {
+            title: "Export".into(),
+            subtasks: parts.subtasks.clone(),
+            skipped: vec![],
+        };
+        let Settled::Proposed(p) = settle(pr, &teams, wish(), Ok(feature())) else {
+            panic!("added without asking");
+        };
+        p.add_to(pr, &teams);
+        assert_eq!(pr.steps.len(), 4);
+        assert!(pr.steps.iter().all(|s| s.images == pictures()));
+
+        debate_task(&mut ws, &site, &p).unwrap();
+        let pr = ws.page_mut(&site).unwrap().project.as_mut().unwrap();
+        let kept = Proposal::of_group(pr.debated().next().unwrap()).unwrap();
+        assert_eq!(kept.wish(), Wish { text: "Un export PDF".into(), images: pictures() });
+        let added = kept.add_to_group(pr, &teams).unwrap();
+        assert!(pr.steps.iter().filter(|s| added.steps.contains(&s.id)).all(|s| s.images == pictures()));
+
+        // Split later: the sub-tasks have the task's, whatever the proposal says.
+        let id = pr.steps[0].id.clone();
+        let split = settle_split(pr, id, "x".into(), Ok(feature())).unwrap();
+        let added = split.replace(pr, &teams).unwrap();
+        let mine = |pr: &Project| pr.steps.iter().filter(|s| added.steps.contains(&s.id)).count();
+        assert_eq!(mine(pr), 2);
+        assert!(pr.steps.iter().all(|s| s.images == pictures()));
+        added.undo(pr);
+        assert!(mine(pr) == 0 && pr.steps[0].images == pictures());
     }
 
     /// A proposal whose sub-tasks are (team, after), Design left out by the AI.
@@ -1050,6 +1152,7 @@ mod tests {
         };
         Proposal {
             text: "Un export PDF, avec les images".into(),
+            images: StepImages::default(),
             title: "Export".into(),
             subtasks: tasks.iter().map(subtask).collect(),
             skipped: vec![Skipped {
@@ -1239,7 +1342,7 @@ mod tests {
                 skipped: p.skipped,
             })
         };
-        let text = || "Un export PDF, avec les images".to_string();
+        let text = || Wish::from("Un export PDF, avec les images");
         // Even when the AI may split by itself: it can be debated first.
         for choice in [NewTasks::Ask, NewTasks::Auto] {
             pr.new_tasks = choice;

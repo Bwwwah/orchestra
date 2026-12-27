@@ -1678,6 +1678,11 @@ fn task_panel(
     ) {
         changes.push(Change::Description(id.to_string(), text));
     }
+    if !s.images.is_empty() {
+        ui.add_space(8.0);
+        ui.label(RichText::new(crate::tr!("Images", "Pictures")).size(12.5).color(t.tertiary));
+        task_pictures::details(ui, &s.images);
+    }
     // The mockup its team follows.
     if !pr.mockups_for(s).is_empty() {
         ui.add_space(8.0);

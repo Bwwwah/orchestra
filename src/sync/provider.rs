@@ -59,7 +59,7 @@ impl<'a> Request<'a> {
     }
 
     /// Whether reading files is refused (`Read` in `denied_tools`): the AI then gets no tool
-    /// at all, whoever answers.
+    /// at all, whoever answers, but what it takes to look at `images`.
     pub fn no_files(&self) -> bool {
         self.denied_tools.split(',').any(|t| t == "Read")
     }
