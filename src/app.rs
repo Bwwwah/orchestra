@@ -2200,6 +2200,7 @@ impl NotesApp {
     }
 
     fn save_on_exit(&mut self) {
+        self.keep_unsorted();
         self.detect_changes();
         self.history.flush(&crate::history::dir(), &self.ws);
         if self.dirty_since.is_some() {

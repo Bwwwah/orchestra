@@ -226,7 +226,7 @@ impl AiJobs {
             || !self.tasks.is_empty()
             || !self.plannings.is_empty()
             || !self.questions.is_empty()
-            || !self.sorting.is_empty()
+            || self.sorting.iter().any(|j| j.is_asked())
     }
 }
 

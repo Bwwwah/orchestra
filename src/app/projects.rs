@@ -3466,6 +3466,80 @@ mod new_step_field_tests {
         assert!(h.state().pr.steps.is_empty());
     }
 
+    /// Not sorted in time: the text is kept, to be sent again, added as it is or taken back.
+    /// While the AI is at it, the person can add it without waiting.
+    #[test]
+    fn a_request_not_sorted_is_sent_again_or_added() {
+        let mut h = tasks_tab();
+        let note = "Une longue note, avec des détails";
+        let fail = |h: &mut Harness<S>| {
+            h.state_mut().ai.sort_failed("p1", note.into(), "l'IA met trop de temps".into());
+            h.run_steps(3);
+            h.get_by_label(
+                "L'IA n'a pas rangé cette demande : l'IA met trop de temps. Ton texte est gardé.",
+            );
+        };
+        fail(&mut h);
+        click(&mut h, "Réessayer");
+        assert_eq!(sent(&h), [note]);
+        assert!(h.state().ai.sorting_in("p1").is_empty() && h.state().pr.steps.is_empty());
+
+        fail(&mut h);
+        click(&mut h, "Ajouter telle quelle");
+        assert_eq!(h.state().pr.steps[0].title, note);
+        h.get_by_label("Tâche ajoutée sans équipe");
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty());
+
+        fail(&mut h);
+        click(&mut h, "Annuler");
+        assert!(h.state().ai.sorting_in("p1").is_empty());
+        ask_task(&mut h, "");
+        assert_eq!(sent(&h), [note]);
+
+        let new = super::super::ai_sort::Target::New;
+        h.state_mut().ai.sort_forever("p1", note, new);
+        h.run_steps(3);
+        click(&mut h, "Ajouter sans attendre");
+        assert_eq!(h.state().pr.steps[0].title, note);
+        assert!(h.state().ai.sorting_in("p1").is_empty() && sent(&h).is_empty());
+    }
+
+    /// Its end would be lost: it is said, and nothing is sent.
+    #[test]
+    fn a_text_too_long_is_not_sent() {
+        use crate::sync::split::TEXT_MAX;
+        let mut h = tasks_tab();
+        ask_task(&mut h, &"a".repeat(TEXT_MAX + 1));
+        h.get_by_label_contains("Texte trop long : 20001 caractères, 20000 au plus.");
+        assert!(sent(&h).is_empty() && h.state().pr.steps.is_empty());
+    }
+
+    /// A note that asks for several things: a row for each, without order nor teams left out.
+    #[test]
+    fn the_requests_of_a_note_are_read_over_then_added() {
+        let mut h = tasks_tab();
+        h.state_mut().pr.new_tasks = crate::project::NewTasks::Auto;
+        propose(&mut h);
+        let p = &mut h.state_mut().ai.splits.get_mut("p1").unwrap()[0];
+        p.parts = vec!["le PDF".into(), "le document vide".into()];
+        p.subtasks[1].after.clear();
+        h.run_steps(3);
+        h.get_by_label("Ta note contient plusieurs demandes : une tâche pour chacune");
+        assert!(h.query_by_label("commence tout de suite").is_none());
+        assert!(h.query_by_label_contains("Sans Design").is_none());
+        assert!(h.query_by_label("Lancer un débat").is_none());
+        h.get_by_label("Garder une seule tâche");
+        click(&mut h, "Ajouter les 2 tâches");
+        let pr = &h.state().pr;
+        let got: Vec<_> = pr.steps.iter().map(|s| s.description.as_str()).collect();
+        assert_eq!(got, ["le PDF", "le document vide"]);
+        assert!(pr.groups.is_empty());
+        h.get_by_label("2 tâches ajoutées");
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty());
+    }
+
     /// Ten tasks, « T0 » to « T9 », all selected in « Par tâche ».
     fn ten_selected() -> (Harness<'static, S>, Vec<String>) {
         let mut h = tasks_tab();
@@ -3682,6 +3756,7 @@ mod new_step_field_tests {
             step: None,
             group: None,
             decided: String::new(),
+            parts: vec![],
         };
         h.state_mut().ai.splits.insert("p1".into(), vec![p]);
         h.run_steps(3);

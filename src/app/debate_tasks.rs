@@ -81,7 +81,8 @@ fn settle_debated(
                 after: vec![],
             }];
         }
-        None => {}
+        // Several requests aren't asked for here (`About::several`).
+        Some(Split::Several(_)) | None => {}
     }
     let veto = teams.iter().find(|t| t.id == crate::teams::VETO);
     if let Some(team) = veto.filter(|_| security)

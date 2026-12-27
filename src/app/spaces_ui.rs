@@ -176,6 +176,7 @@ impl NotesApp {
         if spaces.get(id).is_none() {
             return;
         }
+        self.keep_unsorted();
         self.detect_changes();
         // While this space is still the one used: its versions stay in its own folder.
         self.history.flush(&crate::history::dir(), &self.ws);

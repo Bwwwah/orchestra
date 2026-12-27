@@ -473,8 +473,8 @@ impl StepPriority {
     }
 }
 
-/// Longest description of a step (characters).
-pub const DESCRIPTION_MAX: usize = 4000;
+/// Longest description of a step (characters): a long note of the person fits whole.
+pub const DESCRIPTION_MAX: usize = 20_000;
 
 /// Longest reason kept in `Step::blocked`.
 const BLOCKED_MAX: usize = 300;
