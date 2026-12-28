@@ -542,7 +542,7 @@ impl Scanner {
 
 /// `*.jsonl` files of one agent: Claude keeps one folder per project (sub-agent files
 /// inside session folders are skipped); Codex sorts by date, a few levels deep.
-fn list_session_files(tool: Tool, root: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+pub(crate) fn list_session_files(tool: Tool, root: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
     let mut out = vec![];
     let depth = match tool {
         Tool::ClaudeCode => 1,

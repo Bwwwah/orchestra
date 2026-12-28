@@ -82,6 +82,8 @@ mod teams;
 mod templates;
 mod terminal;
 mod test_copy;
+#[cfg(test)]
+mod token_weight;
 mod trash;
 mod triage;
 mod update;
