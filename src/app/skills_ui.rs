@@ -1114,6 +1114,24 @@ enum AddFrom {
     UpdateAll,
 }
 
+/// The names of the skills a team can be given: those `installed` for the AIs and those `added`
+/// to Orchestra, which `skills::installed` leaves out; never one its scan found dangerous.
+fn names_for_teams(
+    installed: &[crate::skills::Skill],
+    added: &[crate::skills::github::Added],
+) -> Vec<String> {
+    use crate::skills::scan::Verdict;
+    let safe = |a: &&crate::skills::github::Added| {
+        let scan = a.fetched.scan.as_ref();
+        scan.is_none_or(|r| r.verdict() != Verdict::Danger)
+    };
+    let added = added.iter().filter(safe).map(|a| &a.fetched.name);
+    let mut names: Vec<String> = installed.iter().map(|s| &s.name).chain(added).cloned().collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
 /// The sentence shown once skills are fetched from GitHub.
 fn skills_added_note(added: &[crate::skills::github::Added]) -> String {
     let names = added
@@ -1683,6 +1701,21 @@ impl NotesApp {
         let store = crate::skills::github::store_dir();
         self.skill_add.read(projects, &store);
         self.skill_add.refresh_spots(&store);
+    }
+
+    /// Reads the skills of this computer and of Orchestra, if no screen did yet.
+    pub(super) fn see_skills(&mut self) {
+        if self.skills_seen.is_none() {
+            let projects = self.project_folders();
+            self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
+            self.read_added_skills(projects);
+        }
+    }
+
+    /// The names of the skills a team can be given, as last read (`see_skills`).
+    pub(super) fn skills_for_teams(&self) -> Vec<String> {
+        let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, k)| k);
+        names_for_teams(installed, &self.skill_add.added)
     }
 
     /// The skills of Orchestra for the « … › Skills » menu of the project `page_id`, read again
@@ -3214,6 +3247,54 @@ mod skills_tests {
             paths: Vec::new(),
             origin,
         }
+    }
+
+    /// Settings › Équipes: a team can be given Orchestra's own skills too, never a dangerous one.
+    #[test]
+    fn a_team_can_be_given_the_skills_of_orchestra() {
+        use crate::skills::github::{Added, Fetched};
+        use crate::skills::scan::{Finding, Level, Report, Rule};
+        let added = |name: &str, found: Option<(Rule, Level)>| {
+            let finding = |(rule, level)| Finding {
+                rule,
+                level,
+                file: "SKILL.md".into(),
+                line: 1,
+                excerpt: String::new(),
+            };
+            let scan = Report {
+                rules: crate::skills::scan::RULES,
+                at: 0,
+                fingerprint: String::new(),
+                findings: found.map(finding).into_iter().collect(),
+                more: 0,
+            };
+            Added {
+                fetched: Fetched {
+                    name: name.into(),
+                    repo: "acme/skills".into(),
+                    path: String::new(),
+                    commit: String::new(),
+                    reference: String::new(),
+                    added_at: 0,
+                    folder: String::new(),
+                    scan: Some(scan),
+                    autonomous: None,
+                    facts: Default::default(),
+                },
+                description: String::new(),
+                dir: std::path::PathBuf::new(),
+            }
+        };
+        let installed = [skill("pdf", Scope::Global, Origin::Installed)];
+        let added = [
+            added("tdd", None),
+            added("PDF", None),
+            added("audit", Some((Rule::Network, Level::Review))),
+            added("piege", Some((Rule::RemoteScript, Level::Danger))),
+        ];
+        assert_eq!(super::names_for_teams(&installed, &added), ["audit", "pdf", "tdd"]);
+        assert_eq!(super::names_for_teams(&[], &added[..1]), ["tdd"]);
     }
 
     /// The screen Skills: each skill says how many times it was used in the sessions.

@@ -110,10 +110,7 @@ impl NotesApp {
     /// The four teams with the AI and the skills proposed for each, from the AIs installed
     /// (Claude Code first, as in `Ai::ALL`) and the skills of this computer.
     fn proposed_teams(&mut self, states: &[AiState]) -> Vec<wizard::TeamDraft> {
-        if self.skills_seen.is_none() {
-            let projects = self.project_folders();
-            self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
-        }
+        self.see_skills();
         let skills: Vec<(String, String)> = self
             .skills_seen
             .iter()
