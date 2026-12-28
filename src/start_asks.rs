@@ -33,6 +33,15 @@ pub enum Ask {
     Skills(Skills),
     Design(Design),
     Mockups(Mockups),
+    Picker(Picker),
+}
+
+/// « Skills : chaque projet a son réglage », told once (`skills::picker`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Picker {
+    /// The projects « Passer en Manuel » changed, by page id, for « Annuler ».
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
+    pub changed: Vec<String>,
 }
 
 /// The kind of the messages about mockups to choose.
@@ -385,6 +394,17 @@ impl Ask {
                     ),
                 )
             }
+            Ask::Picker(_) => (
+                crate::tr!(
+                    "Skills : tes projets passent en Automatique",
+                    "Skills: your projects are now on Automatic"
+                ),
+                crate::tr!(
+                    "Un nouveau réglage, propre à chaque projet, remplace « Je choisis », « Me proposer » et « Activer seul ».\n\n- **Automatique**, là où sont tes projets : quand tu en ouvres un, Orchestra peut y ajouter lui-même jusqu'à trois skills, seulement d'auteurs connus et si le contrôle de sécurité n'a rien relevé. Un message te le dit, avec « Annuler ».\n- **Manuel** : rien n'est ajouté sans ton clic.\n\nLe réglage se change projet par projet, en haut de l'écran Skills.",
+                    "A new setting, for each project, takes the place of « I choose », « Suggest » and « Switch on by itself ».\n\n- **Automatic**, where your projects are: when you open one, Orchestra may add up to three skills to it by itself, only from known authors and if the security check found nothing. A message says so, with « Undo ».\n- **Manual**: nothing is added without your click.\n\nThe setting is changed project by project, at the top of the Skills screen."
+                )
+                .to_string(),
+            ),
             Ask::Mockups(k) => {
                 let task = crate::richtext::one_line(&k.title, 120);
                 let title = if k.single {
@@ -427,6 +447,7 @@ impl Ask {
             // A team's skills are the same in every project.
             (Ask::Skills(a), Some(Ask::Skills(b))) => a.team == b.team,
             (Ask::Design(_), other) => matches!(other, Some(Ask::Design(_))),
+            (Ask::Picker(_), other) => matches!(other, Some(Ask::Picker(_))),
             (Ask::Mockups(a), other) => {
                 m.project == id && matches!(other, Some(Ask::Mockups(b)) if a.step == b.step)
             }
@@ -446,7 +467,7 @@ pub fn send(ws: &mut Workspace, id: &str, ask: Ask) -> Vec<String> {
     let (title, text) = ask.words();
     let kind = match ask {
         Ask::Craft(_) | Ask::Design(_) => "info",
-        Ask::Skills(_) => crate::skills::monthly::KIND,
+        Ask::Skills(_) | Ask::Picker(_) => crate::skills::monthly::KIND,
         Ask::Mockups(_) => MOCKUPS_KIND,
     };
     ws.push_inbox(InboxMsg {
@@ -513,7 +534,7 @@ mod tests {
         let words = |a: Ask| match a {
             Ask::Craft(c) => c.tasks.into_iter().map(|t| t.title).collect(),
             Ask::Skills(k) => k.skills,
-            Ask::Design(_) | Ask::Mockups(_) => panic!("never asked by a session's start"),
+            Ask::Design(_) | Ask::Mockups(_) | Ask::Picker(_) => panic!("never asked by a session's start"),
         };
         asks.into_iter().map(words).collect()
     }

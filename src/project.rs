@@ -850,6 +850,14 @@ pub struct Project {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub new_tasks: NewTasks,
+    /// « Qui choisit les skills » (`skills::picker`), shared like the modules. None: nobody
+    /// chose, or a copy that went through an older version; read with `skills_picked_by`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub skill_picker: Option<crate::skills::picker::Picker>,
 }
 
 /// What the AI does with a new task (`Project::new_tasks`).
@@ -1195,6 +1203,7 @@ impl Project {
                 self.new_tasks = o.new_tasks;
                 // Never changes; theirs lacks it when it went through an older version.
                 self.template = o.template.or(self.template);
+                self.skill_picker = self.skill_picker.or(o.skill_picker);
                 // Each copy counts its own sessions: the most either saw.
                 for (id, n) in &o.lesson_repeats {
                     let e = self.lesson_repeats.entry(id.clone()).or_default();
@@ -1348,6 +1357,7 @@ impl Project {
             self.summary_updated = disk.summary_updated;
             self.summary_by = disk.summary_by.clone();
         }
+        self.skill_picker = self.skill_picker.or(disk.skill_picker);
         let open = self.open_subtasks();
         for (id, t) in &disk.deleted_steps {
             let e = self.deleted_steps.entry(id.clone()).or_insert(*t);

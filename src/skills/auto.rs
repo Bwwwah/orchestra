@@ -1,6 +1,5 @@
-//! What Orchestra does by itself with the skills suggested for a project (`suggest`), as the
-//! person chose at the bottom of the screen Skills (`model::SkillSuggest`): propose them in a
-//! message of the inbox (« Me proposer »), or switch some on first (« Activer seul »).
+//! What Orchestra does by itself with the skills suggested for a project (`suggest`) when it is
+//! « Automatique » (`picker`): switch some on, and propose the others in a message of the inbox.
 //!
 //! Only a skill of `AUTHORS` whose check found nothing at all is switched on without a click,
 //! `MAX_ALONE` at most in a project, there only, and never made usable by an AI working alone
@@ -80,9 +79,9 @@ pub enum State {
     Proposed,
     /// Added with « Ajouter ».
     Added,
-    /// Switched on by « Activer seul ».
+    /// Switched on by Orchestra.
     Alone,
-    /// « Activer seul », then « Annuler ».
+    /// Switched on by Orchestra, then « Annuler ».
     Undone,
 }
 

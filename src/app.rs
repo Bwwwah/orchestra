@@ -711,6 +711,10 @@ impl NotesApp {
         app.known_mtime = store::modified(&store::workspace_path());
         // The « Screen Recording » permission, lost with an update: said at once.
         app.screen_at_launch();
+        // Before the snapshot: the pages aren't edited by this.
+        if crate::skills::picker::take_over(&mut app.ws) {
+            app.dirty_since.get_or_insert_with(Instant::now);
+        }
         app.take_snapshot();
         // What has been in the trash 30 days goes for good (after the snapshot: it is saved).
         app.delete_with(|ws| ws.purge_trash(now_ms()));

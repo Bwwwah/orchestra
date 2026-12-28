@@ -1,7 +1,7 @@
 //! « Suggestions pour ce projet » on the screen Skills: at most three skills that suit the
 //! project shown (`skills::suggest`), each with its reason, its author and its repository.
 //! Only skills whose files were read and whose check found nothing show. They are looked for
-//! once a week when the project is shown, never with the setting « Je choisis ».
+//! once a week when the project is shown.
 //!
 //! « Ajouter » fetches the skill again, checks it and switches it on for this project only;
 //! « Annuler » takes it back. « Pas utile » is kept for the project.
@@ -10,9 +10,9 @@ use super::clean::text;
 use super::*;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
-use crate::model::SkillSuggest;
 use crate::skills::github::{self, Fetched, Pending};
 use crate::skills::link;
+use crate::skills::picker::Picker;
 use crate::skills::recommend;
 use crate::skills::signals::Signals;
 use crate::skills::suggest::{self, Kept, Suggestion};
@@ -38,7 +38,7 @@ pub(super) enum Asker {
     Screen,
     /// The person, on the message of the inbox of this id.
     Message(String),
-    /// « Activer seul » (`auto`).
+    /// Orchestra, in a project on « Automatique » (`auto`).
     Alone(super::auto::Alone),
 }
 
@@ -391,12 +391,10 @@ impl NotesApp {
         ))
     }
 
-    /// The block for the project `id`; None: the person chooses alone, or no project is shown.
+    /// The block for the project `id`; None: no project is shown.
     pub(super) fn suggestions_card(&self, id: &str) -> Option<Card> {
         let s = &self.skill_add;
-        if self.ws.settings.skill_suggest == SkillSuggest::Choose
-            || !s.projects.iter().any(|p| p.id == id)
-        {
+        if !s.projects.iter().any(|p| p.id == id) {
             return None;
         }
         let found = self.suggested_for(id);
@@ -420,8 +418,7 @@ impl NotesApp {
         let Some((_, installed)) = &self.skills_seen else {
             return;
         };
-        if self.ws.settings.skill_suggest == SkillSuggest::Choose
-            || failed
+        if failed
             || s.looking.running.is_some()
             || s.auto.busy()
             || !s.suggested.due(id)
@@ -535,7 +532,7 @@ impl NotesApp {
         let alone = matches!(b.asker, Asker::Alone(_));
         if alone {
             // Chosen otherwise since.
-            if self.ws.settings.skill_suggest != SkillSuggest::Auto {
+            if self.skill_picker_of(&b.project) != Picker::Auto {
                 return;
             }
             // Come into Orchestra since: the person's own copy, to be left alone.

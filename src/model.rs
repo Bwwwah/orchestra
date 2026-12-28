@@ -758,18 +758,20 @@ pub struct CollabSettings {
     pub server_space: String,
 }
 
-/// What Orchestra does with the skills that would suit a project (`skills::suggest`).
+/// What Orchestra did with the skills that would suit a project, in all of them. No longer a
+/// setting: each project has its own (`skills::picker`), which this one is turned into when a
+/// space is first opened by this version. Read, never changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillSuggest {
     /// « Je choisis »: nothing is looked for nor suggested.
     Choose,
     /// « Me proposer »: a message in the inbox when a project is first opened, then when it
-    /// changed much (`skills::auto`).
+    /// changed much.
     #[default]
     Propose,
     /// « Activer seul »: those of a known author whose check found nothing are switched on in
-    /// the project (`skills::auto::may_switch_on`), the others proposed.
+    /// the project, the others proposed.
     Auto,
 }
 
@@ -912,13 +914,17 @@ pub struct Settings {
     /// the default: not asked for.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub skill_sort_since: String,
-    /// Skills: whether some are looked for and suggested for each project.
+    /// No longer a setting, see `SkillSuggest`. Read and kept.
     #[serde(
         default,
         skip_serializing_if = "SkillSuggest::is_default",
         deserialize_with = "crate::lenient::or_default"
     )]
     pub skill_suggest: SkillSuggest,
+    /// The person was told, once, that each project now says who chooses its skills
+    /// (`skills::picker`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skill_picker_told: bool,
     /// The team discussion (discussion.rs): for each channel, how many messages of the others
     /// the person has seen here (`discussion::unread`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -1196,6 +1202,10 @@ pub struct Workspace {
     pub settings: Settings,
     #[serde(default)]
     pub order_version: u32,
+    /// The projects were given what the former setting of the skills meant
+    /// (`skills::picker::take_over`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skill_pickers_set: bool,
     /// Team discussion of the shared projects: message id -> message (merged by union).
     #[serde(
         default,

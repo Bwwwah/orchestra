@@ -211,6 +211,7 @@ fn merge_page_from(ours: &mut Page, theirs: &Page, disk: bool) -> bool {
                 p.keep_local(ours.project.as_ref());
                 // The steps are shared: theirs merged into ours, step by step.
                 if let Some(tp) = tp {
+                    p.skill_picker = p.skill_picker.or(tp.skill_picker);
                     p.merge_steps(&tp.steps, &tp.deleted_steps);
                     p.merge_groups(&tp.groups, true);
                 }

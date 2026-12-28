@@ -31,6 +31,7 @@ pub mod local;
 pub mod monthly;
 pub mod overlap;
 pub mod packs;
+pub mod picker;
 pub mod preview;
 pub mod recommend;
 pub mod scan;

@@ -1,16 +1,16 @@
-//! « Skills » (`View::Skills`): the search (`search`), then one project at a time, the skills
-//! as cards, each with its switch and its state, those switched off last, then the settings of
-//! the screen. What a skill asks or says (its details, a danger to confirm, a new version, its
-//! deletion) shows in a window.
+//! « Skills » (`View::Skills`): the search (`search`), then one project at a time, who chooses
+//! its skills (`auto`), the skills as cards, each with its switch and its state, those switched
+//! off last, then the settings of the screen. What a skill asks or says (its details, a danger
+//! to confirm, a new version, its deletion) shows in a window.
 
 use super::*;
 use crate::app::nav_column::NavTeam;
 use crate::app::parts::kit;
 use crate::app::parts::kit::menu::{self, Item, Menu};
 use crate::app::style::{palette, typo};
-use crate::model::SkillSuggest;
 use crate::skills::Origin;
 use crate::skills::overlap::Active;
+use crate::skills::picker::Picker;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -83,12 +83,12 @@ struct Page {
     lessons: usize,
     /// What there is to tidy up; None without a project.
     tidy: Option<clean::Tidy>,
-    /// « Suggestions pour ce projet »; None without a project, or when the person chooses alone.
+    /// « Suggestions pour ce projet »; None without a project.
     suggestions: Option<suggestions::Card>,
     /// « Refaire ce tri chaque mois »: the day of the next sort (days since 1970); None: off.
     next_sort: Option<i64>,
-    /// What is done with the skills that would suit a project.
-    suggest: SkillSuggest,
+    /// Who chooses the skills of the project shown; None without a project.
+    who: Option<auto::Who>,
     /// What the search found, shown in place of the skills once something is typed.
     search: search::Shown,
     /// What was just added, from there or from the suggestions, to be undone, with the boxes of
@@ -129,8 +129,8 @@ enum Asked {
     Suggestion(suggestions::Asked),
     /// « Refaire ce tri chaque mois », ticked or not.
     Monthly(bool),
-    /// « Je choisis », « Me proposer » or « Activer seul ».
-    Suggest(SkillSuggest),
+    /// « Automatique » or « Manuel », for the project shown.
+    Picker(Picker),
     /// In the search.
     Search(search::Asked),
 }
@@ -724,17 +724,21 @@ fn list_head(ui: &mut egui::Ui, page: &Page) -> Option<Asked> {
     asked.map(Asked::Clean)
 }
 
-/// « Réglages »: what is done with the skills that would suit a project, the monthly sort, the lessons and the comparison of the skills by an AI.
+/// « Qui choisit les skills dans … », for the project shown.
+fn who_picks(ui: &mut egui::Ui, page: &Page) -> Option<Asked> {
+    let id = page.chosen.as_ref()?;
+    let project = page.projects.iter().find(|p| p.id == *id)?;
+    let asked = auto::choice(ui, &project.title, page.who?);
+    ui.add_space(8.0);
+    asked.map(Asked::Picker)
+}
+
+/// « Réglages »: the monthly sort, the lessons and the comparison of the skills by an AI.
 fn settings(ui: &mut egui::Ui, page: &Page) -> Option<Asked> {
     let mut asked = None;
     section(ui, crate::tr!("Réglages", "Settings"));
-    if let Some(c) = auto::choice(ui, page.suggest) {
-        asked = Some(Asked::Suggest(c));
-    }
-    ui.add_space(4.0);
     if page.tidy.is_some() {
-        let monthly = monthly::choice(ui, page.next_sort).map(Asked::Monthly);
-        asked = monthly.or(asked);
+        asked = monthly::choice(ui, page.next_sort).map(Asked::Monthly);
         ui.add_space(4.0);
     }
     ui.horizontal_wrapped(|ui| {
@@ -929,6 +933,7 @@ fn screen(
                 ui.add_space(72.0);
                 return;
             }
+            asked = who_picks(ui, page).or(asked.take());
             if let Some(c) = &page.suggestions {
                 let on_card = suggestions::card(ui, c).map(Asked::Suggestion);
                 asked = on_card.or(asked.take());
@@ -1031,6 +1036,7 @@ impl NotesApp {
             }
         }
         let suggestions = self.suggestions_card(id);
+        let who = self.who_picks(id);
         let projects = s
             .projects
             .iter()
@@ -1061,7 +1067,7 @@ impl NotesApp {
             tidy,
             suggestions,
             next_sort: monthly::next_shown(&self.ws.settings.skill_sort_since),
-            suggest: self.ws.settings.skill_suggest,
+            who,
             search: s.search.shown(&s.added, s.busy || s.bringing.is_some()),
             gained,
             switched_off,
@@ -1174,7 +1180,11 @@ impl NotesApp {
                 }
             }
             Asked::Monthly(on) => self.sort_monthly(on),
-            Asked::Suggest(choice) => self.choose_suggest(choice),
+            Asked::Picker(choice) => {
+                if let Some(id) = project {
+                    self.choose_picker(&id, choice);
+                }
+            }
             Asked::Search(asked) => self.search_asked(ctx, asked, project),
         }
     }
@@ -1571,7 +1581,7 @@ mod tests {
         let h = harness(with(Some(Default::default())), 1100.0);
         let top = |label: &str| h.get_by_label(label).rect().top();
         assert!(top(TITLE) < top("Skills de ce projet"));
-        // « Je choisis »: nothing is suggested.
+        // Nothing to suggest without a project.
         let h = harness(with(None), 1100.0);
         assert!(h.query_by_label(TITLE).is_none());
         h.get_by_label("Skills de ce projet");
@@ -1684,21 +1694,34 @@ mod tests {
         h
     }
 
-    /// Below the skills, with or without a project.
+    /// Under the projects, for the one shown.
     #[test]
-    fn what_is_done_with_the_skills_that_would_suit_is_chosen() {
-        let alone = Page {
-            projects: Vec::new(),
-            chosen: None,
+    fn who_chooses_the_skills_is_said_under_the_projects() {
+        const TITLE: &str = "Qui choisit les skills dans « Site »";
+        let with = Page {
+            who: Some(Default::default()),
+            suggestions: Some(Default::default()),
             ..page()
         };
-        for page in [page(), alone] {
-            let mut h = harness(page, 1100.0);
-            h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Activer seul")
+        for width in [1100.0, 420.0] {
+            let mut h = harness(with.clone(), width);
+            let title = h.get_by_label(TITLE).rect();
+            assert!(title.top() > h.get_by_label("Appli, 1 skill actif").rect().bottom());
+            let next = h.get_by_label("Suggestions pour ce projet").rect();
+            assert!(title.bottom() < next.top());
+            h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Manuel")
                 .click();
             h.run();
-            assert_eq!(h.state().2, Some(Asked::Suggest(SkillSuggest::Auto)));
+            assert_eq!(h.state().2, Some(Asked::Picker(Picker::Manual)));
         }
+        // Without a project there is nothing to choose for.
+        let without = Page {
+            projects: Vec::new(),
+            chosen: None,
+            who: None,
+            ..page()
+        };
+        assert!(harness(without, 1100.0).query_by_label("Manuel").is_none());
     }
 
     #[test]

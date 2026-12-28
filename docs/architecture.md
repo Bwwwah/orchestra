@@ -103,7 +103,7 @@ découpé par zone :
 | `app/notices.rs` | messages de l'application : boîte de réception et fenêtres d'erreur |
 | `app/term_ui.rs` | le terminal intégré (dock en bas) |
 | `app/settings.rs`, `app/settings/` | l'écran des réglages, un fichier par onglet |
-| `app/skills_ui.rs`, `app/skills_ui/` | l'écran Skills, un projet à la fois |
+| `app/skills_ui.rs`, `app/skills_ui/` | l'écran Skills, un projet à la fois ; qui choisit les skills d'un projet (`Project::skill_picker`) et la reprise de l'ancien réglage sont dans `skills/picker.rs` |
 | `app/ai_bubble.rs` | la bulle IA, en bas à droite |
 | `app/search.rs`, `app/slash.rs`, `app/database.rs`, `app/rich.rs` | recherche, menu `/`, bases, texte riche |
 | `app/live_ui.rs`, `app/side.rs` | travail en direct, panneau latéral d'une page (discussion du projet, conversation IA) |

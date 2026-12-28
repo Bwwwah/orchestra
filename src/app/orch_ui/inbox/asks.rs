@@ -1,7 +1,8 @@
 //! A message about what a session's start asks (`start_asks`): « Activer Apps Craft » or « Non
 //! merci » for a project, and for each skill a team's sessions work without, « Autoriser »,
 //! which only opens its usual request with what it can run, or « Garder ainsi ». And the drawing
-//! apps of the Design team: « Préparer l'équipe Design », its screen, or « Sans ces apps ».
+//! apps of the Design team: « Préparer l'équipe Design », its screen, or « Sans ces apps ». And
+//! « Passer en Manuel », when each project got its own setting of the skills.
 
 use super::security::line;
 use super::*;
@@ -9,8 +10,9 @@ use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
 use crate::skills::autonomous;
 use crate::skills::github::{self, Added};
+use crate::skills::picker;
 use crate::skills::scan::Verdict;
-use crate::start_asks::{self, Ask, Craft, Design, Skills};
+use crate::start_asks::{self, Ask, Craft, Design, Picker, Skills};
 
 /// The skills are read again this often while the message is shown.
 const LOOK_EVERY: Duration = Duration::from_secs(3);
@@ -62,6 +64,8 @@ pub(in crate::app) enum Asked {
     DesignOpen,
     /// « Sans ces apps » (true), or « Annuler » after it.
     DesignNo(bool),
+    /// « Passer en Manuel » (true), or « Annuler » after it.
+    Manual(bool),
 }
 
 /// Where the skill `name` stands, from those of Orchestra and those `kept` as they are.
@@ -159,6 +163,31 @@ pub(super) fn design_card(ui: &mut egui::Ui, d: &Design, ready: bool) -> Option<
         }
     });
     asked
+}
+
+/// « Passer en Manuel », `left` being how many projects it would change, or what it did.
+fn picker_card(ui: &mut egui::Ui, k: &Picker, left: usize) -> Option<Asked> {
+    if !k.changed.is_empty() {
+        let said = match k.changed.len() {
+            1 => crate::tr!("Un projet est passé en Manuel.", "One project is now on Manual.").into(),
+            n => crate::trf!("{n} projets sont passés en Manuel.", "{n} projects are now on Manual."),
+        };
+        return kit::done_message(ui, &said).then_some(Asked::Manual(false));
+    }
+    if left == 0 {
+        let said = crate::tr!(
+            "Aucun projet modifiable de cet espace n'est en Automatique.",
+            "No project you can change in this space is on Automatic."
+        );
+        line(ui, said, typo::text(13.0), palette::TEXT_SECOND);
+        return None;
+    }
+    let all = crate::tr!("Passer en Manuel", "Switch to Manual");
+    let b = kit::button(ui, all, true).on_hover_text(crate::tr!(
+        "Pour tous les projets de cet espace.",
+        "For all the projects of this space."
+    ));
+    b.clicked().then_some(Asked::Manual(true))
 }
 
 /// A card per skill.
@@ -294,6 +323,7 @@ impl NotesApp {
             Ask::Design(d) => design_card(ui, d, self.design_apps_ready()),
             // Its own buttons (`mockups_in_inbox`).
             Ask::Mockups(_) => None,
+            Ask::Picker(k) => picker_card(ui, k, picker::automatic(&self.ws).len()),
         }
     }
 
@@ -340,6 +370,20 @@ impl NotesApp {
                 d.declined = no;
                 Ok(())
             }
+            (Asked::Manual(on), Some(Ask::Picker(k))) => {
+                let changed = std::mem::take(&mut k.changed);
+                let (to, projects) = match on {
+                    true => (picker::Picker::Manual, picker::automatic(&self.ws)),
+                    false => (picker::Picker::Auto, changed),
+                };
+                for id in &projects {
+                    picker::choose(&mut self.ws, id, to);
+                }
+                if on {
+                    self.ws.inbox[i].asks = Some(Ask::Picker(Picker { changed: projects }));
+                }
+                Ok(())
+            }
             _ => Ok(()),
         };
         // Read again at once, and on coming back from the skill's request.
@@ -380,6 +424,20 @@ mod tests {
         h.get_by_label(label).click();
         h.run_steps(24);
         *h.state()
+    }
+
+    #[test]
+    fn every_project_goes_to_manual_and_back() {
+        let picker = |changed: &[&str], left| {
+            let k = Picker { changed: changed.iter().map(|c| c.to_string()).collect() };
+            drawn(640.0, move |ui| picker_card(ui, &k, left))
+        };
+        assert_eq!(click(&mut picker(&[], 2), "Passer en Manuel"), Some(Asked::Manual(true)));
+        let mut h = picker(&["a", "b"], 0);
+        h.get_by_label("2 projets sont passés en Manuel.");
+        assert_eq!(click(&mut h, "Annuler"), Some(Asked::Manual(false)));
+        // Changed on the screen Skills meanwhile.
+        assert!(picker(&[], 0).query_by_label("Passer en Manuel").is_none());
     }
 
     fn craft(declined: bool, now: CraftNow) -> Drawn {
