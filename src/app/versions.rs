@@ -78,6 +78,8 @@ pub struct Versions {
     /// background every 30 s while needed.
     gh: Slot<((bool, bool), Option<crate::git::Owners>)>,
     gh_last: Option<(bool, bool)>,
+    /// The project they were read for: each may have an account of its own.
+    gh_of: String,
     owners: crate::git::Owners,
     gh_checked: Option<Instant>,
     /// The GitHub repository to create, per project.
@@ -167,6 +169,14 @@ impl Versions {
             return Some(false);
         }
         self.state(folder, ctx).map(|r| r.is_ok())
+    }
+
+    /// Another GitHub account was chosen for the project at `folder`.
+    pub(super) fn account_changed(&mut self, folder: &str) {
+        self.gh_of.clear();
+        // An organisation picked for a repository to create was the other account's.
+        self.new_repo.clear();
+        self.refresh(folder);
     }
 
     /// Read the repository again now; until then the card waits (buttons greyed).
@@ -260,8 +270,10 @@ impl Versions {
         if e.runs_at.is_none_or(|t| t.elapsed().as_secs() >= every) {
             e.runs_at = Some(Instant::now());
             let (slot, r, c) = (e.runs.clone(), root.to_string(), ctx.clone());
+            let dir = crate::project::normalize_folder(folder);
             std::thread::spawn(move || {
-                if let Ok(list) = crate::git::runs(&r) {
+                let who = crate::git::account::of_folder(&dir);
+                if let Ok(list) = who.and_then(|w| crate::git::runs(&w, &r)) {
                     *slot.lock_or_recover() = Some(list);
                     c.request_repaint();
                 }
@@ -342,7 +354,15 @@ impl Versions {
 }
 
 impl Versions {
-    fn gh(&mut self, ctx: &egui::Context) -> Option<(bool, bool)> {
+    fn gh(&mut self, project: &str, ctx: &egui::Context) -> Option<(bool, bool)> {
+        if self.gh_of != project {
+            self.gh_of = project.to_string();
+            // A new slot: what is still being read is about the other project.
+            self.gh = Slot::default();
+            self.gh_last = None;
+            self.gh_checked = None;
+            self.owners = Default::default();
+        }
         if let Some((gh, owners)) = self.gh.lock_or_recover().take() {
             self.gh_last = Some(gh);
             // Not read this time: those known stay.
@@ -353,9 +373,12 @@ impl Versions {
         if self.gh_checked.is_none_or(|t| t.elapsed().as_secs() >= 30) {
             self.gh_checked = Some(Instant::now());
             let (slot, c) = (self.gh.clone(), ctx.clone());
+            let who = who_of(project, "");
             std::thread::spawn(move || {
-                let gh = crate::git::gh_info();
-                let owners = if gh.1 { crate::git::owners().ok() } else { None };
+                let who = who();
+                let gh = who.as_ref().map_or((true, false), crate::git::gh_info);
+                let owners = who.ok().filter(|_| gh.1);
+                let owners = owners.and_then(|w| crate::git::owners(&w).ok());
                 *slot.lock_or_recover() = Some((gh, owners));
                 c.request_repaint();
             });
@@ -375,7 +398,7 @@ fn github_panel(ui: &mut egui::Ui, v: &mut Versions, c: &Card) {
         ..
     } = c;
     let (idle, ctx) = (c.idle(), ui.ctx().clone());
-    let gh = v.gh(&ctx);
+    let gh = v.gh(page_id, &ctx);
     egui::Frame::new()
         .fill(BLUE.gamma_multiply(0.06))
         .stroke(egui::Stroke::new(1.0, BLUE.gamma_multiply(0.25)))
@@ -443,9 +466,9 @@ fn github_panel(ui: &mut egui::Ui, v: &mut Versions, c: &Card) {
                         crate::trf!("Crée le dépôt dans l'organisation « {org} », le relie à ce dossier et y envoie tout (gh repo create)", "Creates the repository in the « {org} » organisation, links it to this folder and pushes everything (gh repo create)")
                     };
                     if r.on_hover_text(tip).clicked() {
-                        let f = folder.to_string();
+                        let (f, who) = (folder.to_string(), c.who());
                         v.start(page_id, folder, crate::tr!("Création sur GitHub", "Creating on GitHub"), &ctx, move || {
-                            crate::git::create_github(&f, &owner, &name, private).map(Outcome::Done)
+                            crate::git::create_github(&who()?, &f, &owner, &name, private).map(Outcome::Done)
                         });
                     }
                 }
@@ -516,6 +539,23 @@ fn sub_heading(ui: &mut egui::Ui, text: &str, t: &Tone) {
     ui.add_space(4.0);
 }
 
+/// The GitHub account `project` works with, in `folder`: read when the job runs, not on the
+/// UI thread.
+fn who_of(
+    project: &str,
+    folder: &str,
+) -> impl FnOnce() -> Result<crate::git::Who, String> + Send + 'static {
+    let (p, f) = (project.to_string(), folder.to_string());
+    move || {
+        let dir = if f.is_empty() {
+            std::env::temp_dir()
+        } else {
+            crate::project::normalize_folder(&f)
+        };
+        crate::git::account::of_project(&p, &dir)
+    }
+}
+
 /// What the parts of the card share while it is drawn.
 struct Card<'a> {
     page_id: &'a str,
@@ -530,6 +570,10 @@ struct Card<'a> {
 impl Card<'_> {
     fn idle(&self) -> bool {
         self.busy.is_none()
+    }
+
+    fn who(&self) -> impl FnOnce() -> Result<crate::git::Who, String> + Send + 'static {
+        who_of(self.page_id, self.folder)
     }
 }
 
@@ -754,13 +798,13 @@ fn no_repository(ui: &mut egui::Ui, v: &mut Versions, c: &Card, e: &str) {
         "git init, then a first commit of all the files"
     );
     if r.on_hover_text(tip).clicked() {
-        let f = c.folder.to_string();
+        let (f, who) = (c.folder.to_string(), c.who());
         v.start(
             c.page_id,
             c.folder,
             crate::tr!("Création du dépôt", "Creating the repository"),
             ui.ctx(),
-            move || crate::git::init(&f).map(Outcome::Done),
+            move || crate::git::init(&who()?, &f).map(Outcome::Done),
         );
     }
     ui.add_space(8.0);
@@ -776,13 +820,13 @@ fn check_once(v: &mut Versions, c: &Card, s: &GitState, ctx: &egui::Context) {
         return;
     };
     e.checked = true;
-    let root = s.root.clone();
+    let (root, who) = (s.root.clone(), c.who());
     v.start(
         c.page_id,
         c.folder,
         crate::tr!("Vérification auprès de GitHub", "Checking with GitHub"),
         ctx,
-        move || crate::git::check(&root).map(|_| Outcome::Quiet),
+        move || crate::git::check(&who()?, &root).map(|_| Outcome::Quiet),
     );
 }
 
@@ -902,15 +946,22 @@ fn state_row(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
             );
             let r = check_link(ui, c.idle()).on_hover_text(tip);
             if r.clicked() && c.idle() {
-                let root = s.root.clone();
+                let (root, who) = (s.root.clone(), c.who());
                 v.start(
                     c.page_id,
                     c.folder,
                     crate::tr!("Vérification auprès de GitHub", "Checking with GitHub"),
                     ui.ctx(),
-                    move || crate::git::check(&root).map(Outcome::Done),
+                    move || crate::git::check(&who()?, &root).map(Outcome::Done),
                 );
             }
+        }
+        if !s.account.is_empty() {
+            let text = crate::trf!("Compte GitHub : {}", "GitHub account: {}", s.account);
+            ui.label(small(text, t.tertiary)).on_hover_text(crate::tr!(
+                "Celui de ce projet, choisi dans ses réglages : il envoie, récupère, publie et signe les commits",
+                "This project's own, chosen in its settings: it pushes, pulls, publishes and signs the commits"
+            ));
         }
         // Grey: « Vérifier » is the row's one blue action.
         let open = crate::tr!("Ouvrir sur GitHub", "Open on GitHub");
@@ -1051,7 +1102,7 @@ fn commit_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
 }
 
 fn pull_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
-    let diverged = s.ahead > 0;
+    let (diverged, who) = (s.ahead > 0, c.who());
     let label = RichText::new(crate::trf!("↓ Récupérer ({})", "↓ Pull ({})", s.behind))
         .size(13.0)
         .color(if c.idle() { BLUE } else { c.t.tertiary });
@@ -1074,7 +1125,7 @@ fn pull_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
             c.folder,
             crate::tr!("Récupération", "Pulling"),
             ui.ctx(),
-            move || crate::git::pull(&root, diverged).map(Outcome::Done),
+            move || crate::git::pull(&who()?, &root, diverged).map(Outcome::Done),
         );
     }
 }
@@ -1103,13 +1154,13 @@ fn push_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState) {
         crate::tr!("Rien à envoyer", "Nothing to push")
     };
     if r.on_hover_text(tip).on_disabled_hover_text(why).clicked() {
-        let (root, up) = (s.root.clone(), s.upstream.is_some());
+        let (root, up, who) = (s.root.clone(), s.upstream.is_some(), c.who());
         v.start(
             c.page_id,
             c.folder,
             crate::tr!("Envoi", "Pushing"),
             ui.ctx(),
-            move || crate::git::push(&root, up).map(Outcome::Done),
+            move || crate::git::push(&who()?, &root, up).map(Outcome::Done),
         );
     }
 }
@@ -1150,7 +1201,7 @@ fn merge_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState, bas
         )
     };
     if r.on_hover_text(tip).on_disabled_hover_text(why).clicked() {
-        let (s, up) = (s.clone(), s.upstream.is_some());
+        let (s, up, who) = (s.clone(), s.upstream.is_some(), c.who());
         v.start(
             c.page_id,
             c.folder,
@@ -1158,8 +1209,9 @@ fn merge_button(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState, bas
             ui.ctx(),
             move || {
                 let github = s.github.as_deref();
+                let who = who()?;
                 let (m, url) =
-                    crate::git::request_merge(&s.root, &s.branch, base, up, s.gh, github)?;
+                    crate::git::request_merge(&who, &s.root, &s.branch, base, up, s.gh, github)?;
                 if let Some(u) = url {
                     open_url(&u);
                 }
@@ -1258,13 +1310,13 @@ fn commit_form(
             )
             .clicked()
         {
-            let (root, m) = (s.root.clone(), msg.clone());
+            let (root, m, who) = (s.root.clone(), msg.clone(), who_of(page_id, folder));
             v.start(
                 page_id,
                 folder,
                 crate::tr!("Enregistrement", "Saving"),
                 &ctx,
-                move || crate::git::commit(&root, &m).map(Outcome::Done),
+                move || crate::git::commit(&who()?, &root, &m).map(Outcome::Done),
             );
         }
         // Grey, beside « Enregistrer », the form's action.
@@ -1408,12 +1460,13 @@ fn release_form(
                 notes.clone(),
                 s.gh,
             );
+            let who = who_of(page_id, folder);
             v.start(
                 page_id,
                 folder,
                 crate::tr!("Publication", "Publishing"),
                 &ctx,
-                move || crate::git::release(&root, &ver, &n, gh).map(Outcome::Done),
+                move || crate::git::release(&who()?, &root, &ver, &n, gh).map(Outcome::Done),
             );
         }
         // Grey, beside « Publier », the form's action.
@@ -1701,14 +1754,14 @@ fn branches_part(ui: &mut egui::Ui, v: &mut Versions, c: &Card, s: &GitState, co
         None => d.remove::<(String, bool, bool)>(confirm_key),
     });
     if let Some((b, here, there)) = delete {
-        let root = s.root.clone();
+        let (root, who) = (s.root.clone(), who_of(page_id, folder));
         v.verdicts.remove(&(root.clone(), b.name.clone()));
         v.start(
             page_id,
             folder,
             crate::tr!("Suppression de la branche", "Deleting the branch"),
             &ctx,
-            move || crate::git::delete_branch(&root, &b, here, there).map(Outcome::Done),
+            move || crate::git::delete_branch(&who()?, &root, &b, here, there).map(Outcome::Done),
         );
     }
     if v.verdicts

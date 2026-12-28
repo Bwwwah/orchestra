@@ -250,7 +250,11 @@ pub fn idle_copy(copy: &Path) -> bool {
 
 /// Commit what a copy holds that isn't committed yet, on its branch. Nothing to do when
 /// the copy is gone or clean.
-fn commit_leftovers(copy: &Path, message: &str) -> Result<(), String> {
+fn commit_leftovers(
+    copy: &Path,
+    message: &str,
+    who: impl FnOnce() -> Result<crate::git::Who, String>,
+) -> Result<(), String> {
     if copy.is_dir()
         && !git(copy, &["status", "--porcelain"])
             .unwrap_or_default()
@@ -258,9 +262,14 @@ fn commit_leftovers(copy: &Path, message: &str) -> Result<(), String> {
             .is_empty()
     {
         git(copy, &["add", "-A"])?;
-        git(copy, &["commit", "-m", message])?;
+        who()?.git(copy, &["commit", "-m", message])?;
     }
     Ok(())
+}
+
+/// The GitHub account of the session's project, which also signs its commits.
+fn who_of(r: &crate::model::RunRecord) -> Result<crate::git::Who, String> {
+    crate::git::account::of_project(&r.project, Path::new(&r.root))
 }
 
 /// The same for a session's copy, under the session's title.
@@ -272,6 +281,7 @@ fn commit_session_work(r: &crate::model::RunRecord) -> Result<(), String> {
             "Orchestra autonomous work · {}",
             r.title
         ),
+        || who_of(r),
     )
 }
 
@@ -284,6 +294,7 @@ pub fn free_copy(rd: &Path, copy: &Path) -> Result<(), String> {
             "Travail autonome Orchestra (laissé non enregistré)",
             "Orchestra autonomous work (left unsaved)"
         ),
+        || crate::git::account::of_folder(copy),
     )?;
     drop_copy(rd, &copy.display().to_string(), false)?;
     let _ = git(rd, &["worktree", "prune"]);
@@ -359,7 +370,9 @@ pub(super) fn dev_copy_in(copies: &Path, folder: &str, title: &str) -> Result<Co
     // main moved on since dev left it: bring it in, unless it conflicts (then dev stays as it was).
     if (current == "main" || current == "master")
         && git(&wt, &["merge-base", "--is-ancestor", &head, "HEAD"]).is_err()
-        && git(&wt, &["merge", "--no-edit", &head]).is_err()
+        && crate::git::account::of_folder(&dir)
+            .and_then(|who| who.git(&wt, &["merge", "--no-edit", &head]))
+            .is_err()
     {
         let _ = git(&wt, &["merge", "--abort"]);
     }
@@ -381,7 +394,7 @@ pub fn park(r: &crate::model::RunRecord) -> Result<String, String> {
     commit_session_work(r)?;
     // Started from the maestro's plan: sending to GitHub is the person's.
     if !r.person_ships
-        && let Err(e) = push_copy(&r.worktree)
+        && let Err(e) = push_copy(&r.project, &r.worktree)
     {
         eprintln!("orchestra: push of {} failed: {e}", r.worktree);
     }
@@ -516,7 +529,7 @@ fn merge_target(r: &crate::model::RunRecord) -> String {
 /// Send the session's branch to the remote (`origin`), so its work shows on GitHub as it
 /// goes. Nothing to do without a remote or without new commits. Network: call it off the
 /// interface's thread.
-pub fn push_copy(worktree: &str) -> Result<bool, String> {
+pub fn push_copy(project: &str, worktree: &str) -> Result<bool, String> {
     let wt = PathBuf::from(worktree);
     if !wt.is_dir() || git(&wt, &["remote", "get-url", "origin"]).is_err() {
         return Ok(false);
@@ -543,7 +556,9 @@ pub fn push_copy(worktree: &str) -> Result<bool, String> {
     if local == remote {
         return Ok(false);
     }
-    git(
+    let who = crate::git::account::of_project(project, &wt)?;
+    who.may_push(&wt)?;
+    who.git(
         &wt,
         &["push", "-u", "origin", &format!("HEAD:refs/heads/{branch}")],
     )?;
@@ -551,16 +566,16 @@ pub fn push_copy(worktree: &str) -> Result<bool, String> {
 }
 
 /// The same, in the background.
-pub fn push_copy_later(worktree: String) {
+pub fn push_copy_later(project: String, worktree: String) {
     std::thread::spawn(move || {
-        if let Err(e) = push_copy(&worktree) {
+        if let Err(e) = push_copy(&project, &worktree) {
             eprintln!("orchestra: push of {worktree} failed: {e}");
         }
     });
 }
 
 /// The branch on the remote too, once merged or thrown away (in the background).
-fn delete_remote_later(root: String, branch: String) {
+fn delete_remote_later(project: String, root: String, branch: String) {
     std::thread::spawn(move || {
         let rd = PathBuf::from(&root);
         if git(
@@ -574,7 +589,13 @@ fn delete_remote_later(root: String, branch: String) {
         )
         .is_ok()
         {
-            let _ = git(&rd, &["push", "origin", "--delete", &branch]);
+            let done = crate::git::account::of_project(&project, &rd).and_then(|who| {
+                who.may_push(&rd)?;
+                who.git(&rd, &["push", "origin", "--delete", &branch])
+            });
+            if let Err(e) = done {
+                eprintln!("orchestra: {branch} left on the remote: {e}");
+            }
         }
     });
 }
@@ -705,6 +726,7 @@ pub fn merge_ready(r: &crate::model::RunRecord, only_main: bool) -> Result<Strin
     let rd = PathBuf::from(&r.root);
     let into = merge_target(r);
     no_conflicts(&rd, &into, &r.branch)?;
+    let who = who_of(r)?;
     // Where `into` is checked out: the project's folder, another worktree, or else a
     // worktree made for the merge alone and removed after it.
     let (at, temporary) = match checked_out_at(&rd, &into) {
@@ -727,7 +749,7 @@ pub fn merge_ready(r: &crate::model::RunRecord, only_main: bool) -> Result<Strin
             (tmp, true)
         }
     };
-    let merged = git(
+    let merged = who.git(
         &at,
         &[
             "merge",
@@ -758,7 +780,7 @@ pub fn merge_ready(r: &crate::model::RunRecord, only_main: bool) -> Result<Strin
     let _ = drop_copy(&rd, &r.worktree, true);
     if r.branch != DEV {
         let _ = git(&rd, &["branch", "-D", &r.branch]);
-        delete_remote_later(r.root.clone(), r.branch.clone());
+        delete_remote_later(r.project.clone(), r.root.clone(), r.branch.clone());
     }
     Ok(crate::trf!(
         "Travail fusionné dans « {into} ».",
@@ -788,7 +810,7 @@ pub fn discard(r: &crate::model::RunRecord) -> Result<String, String> {
         .into());
     }
     git(&rd, &["branch", "-D", &r.branch])?;
-    delete_remote_later(r.root.clone(), r.branch.clone());
+    delete_remote_later(r.project.clone(), r.root.clone(), r.branch.clone());
     Ok(crate::tr!("Copie et branche supprimées.", "Copy and branch deleted.").into())
 }
 
@@ -831,7 +853,7 @@ pub fn tidy(r: &crate::model::RunRecord) -> Result<String, String> {
     let _ = git(&rd, &["worktree", "prune"]);
     // -D: -d would compare with the branch on the remote, which may be behind.
     git(&rd, &["branch", "-D", &r.branch])?;
-    delete_remote_later(r.root.clone(), r.branch.clone());
+    delete_remote_later(r.project.clone(), r.root.clone(), r.branch.clone());
     Ok(crate::tr!("Copie et branche supprimées.", "Copy and branch deleted.").into())
 }
 

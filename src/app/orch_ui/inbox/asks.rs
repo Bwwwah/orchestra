@@ -1,16 +1,21 @@
 //! A message about what a session's start asks (`start_asks`): « Activer Apps Craft » or « Non
-//! merci » for a project, and for each skill a team's sessions work without, « Autoriser »,
-//! which only opens its usual request with what it can run, or « Garder ainsi ». And the drawing
-//! apps of the Design team: « Préparer l'équipe Design », its screen, or « Sans ces apps ».
+//! merci » for a project, and for each skill a team's sessions work without, « Voir ce skill »,
+//! its window, where it is switched on or allowed, or « Garder ainsi ». And the drawing
+//! apps of the Design team: « Préparer l'équipe Design », its screen, or « Sans ces apps ». And
+//! « Passer en Manuel », when each project got its own setting of the skills. And « Autoriser »
+//! or « Non » for a skill that needs a consent in a project (`skills::consent`).
 
 use super::security::line;
 use super::*;
 use crate::app::parts::kit;
+use crate::app::skills_ui::consent_row;
 use crate::app::style::{palette, typo};
-use crate::skills::autonomous;
+use crate::skills::autonomous::{self, Open};
+use crate::skills::consent::Card;
 use crate::skills::github::{self, Added};
+use crate::skills::picker;
 use crate::skills::scan::Verdict;
-use crate::start_asks::{self, Ask, Craft, Design, Skills};
+use crate::start_asks::{self, Ask, Craft, Design, Picker, Skills};
 
 /// The skills are read again this often while the message is shown.
 const LOOK_EVERY: Duration = Duration::from_secs(3);
@@ -18,12 +23,13 @@ const LOOK_EVERY: Duration = Duration::from_secs(3);
 /// Where a skill of the message stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SkillNow {
+    /// Switched off in the project, or waiting for the person's consent there.
     Waiting,
-    /// Usable by an AI working alone.
+    /// The project's sessions can read it.
     Allowed,
     /// « Garder ainsi ».
     Kept,
-    /// Its check found a danger: it can't be allowed.
+    /// Its check found a danger: an AI working alone never reads it.
     Danger,
     /// It isn't in Orchestra on this computer.
     Missing,
@@ -34,6 +40,8 @@ pub(in crate::app) struct AsksLook {
     msg: String,
     at: Instant,
     now: Vec<SkillNow>,
+    /// Those of « Autoriser le skill … ? ».
+    consents: Vec<Card>,
 }
 
 /// Where the project of a message about « Apps Craft » stands.
@@ -55,19 +63,28 @@ pub(in crate::app) enum Asked {
     CraftNo(bool),
     /// The settings of the apps.
     CraftApps,
-    Allow(usize),
+    /// « Voir ce skill ».
+    See(usize),
     /// « Garder ainsi » (true), or « Annuler » after it.
     Keep(usize, bool),
     /// The screen of the Design team.
     DesignOpen,
     /// « Sans ces apps » (true), or « Annuler » after it.
     DesignNo(bool),
+    /// « Passer en Manuel » (true), or « Annuler » after it.
+    Manual(bool),
+    /// « Autoriser » (true) or « Non » on a skill that needs a consent.
+    Consent(usize, bool),
 }
 
-/// Where the skill `name` stands, from those of Orchestra and those `kept` as they are.
-fn skill_now(name: &str, added: &[Added], kept: &[String]) -> SkillNow {
+/// Where the skill `name` stands in the project of `open`, from those of Orchestra and those
+/// `kept` as they are.
+fn skill_now(name: &str, added: &[Added], open: &Open, kept: &[String]) -> SkillNow {
     let found = added.iter().find(|a| a.fetched.name.eq_ignore_ascii_case(name));
-    if found.is_some_and(|a| autonomous::validated_as_listed(&a.fetched)) {
+    let read = |a: &Added| {
+        autonomous::validated_as_listed(&a.fetched) || open.lets_as_listed(&a.fetched, &a.dir)
+    };
+    if found.is_some_and(read) {
         return SkillNow::Allowed;
     }
     if start_asks::is_kept(kept, name) {
@@ -161,6 +178,31 @@ pub(super) fn design_card(ui: &mut egui::Ui, d: &Design, ready: bool) -> Option<
     asked
 }
 
+/// « Passer en Manuel », `left` being how many projects it would change, or what it did.
+fn picker_card(ui: &mut egui::Ui, k: &Picker, left: usize) -> Option<Asked> {
+    if !k.changed.is_empty() {
+        let said = match k.changed.len() {
+            1 => crate::tr!("Un projet est passé en Manuel.", "One project is now on Manual.").into(),
+            n => crate::trf!("{n} projets sont passés en Manuel.", "{n} projects are now on Manual."),
+        };
+        return kit::done_message(ui, &said).then_some(Asked::Manual(false));
+    }
+    if left == 0 {
+        let said = crate::tr!(
+            "Aucun projet modifiable de cet espace n'est en Automatique.",
+            "No project you can change in this space is on Automatic."
+        );
+        line(ui, said, typo::text(13.0), palette::TEXT_SECOND);
+        return None;
+    }
+    let all = crate::tr!("Passer en Manuel", "Switch to Manual");
+    let b = kit::button(ui, all, true).on_hover_text(crate::tr!(
+        "Pour tous les projets de cet espace.",
+        "For all the projects of this space."
+    ));
+    b.clicked().then_some(Asked::Manual(true))
+}
+
 /// A card per skill.
 pub(super) fn skills_list(ui: &mut egui::Ui, k: &Skills, now: &[SkillNow]) -> Option<Asked> {
     let mut asked = None;
@@ -218,20 +260,22 @@ fn skill_card(ui: &mut egui::Ui, i: usize, name: &str, now: SkillNow) -> Option<
                     "This skill isn't in Orchestra on this computer: add it first from the Skills screen."
                 )),
             };
-            if let Some(why) = why {
-                line(ui, why, typo::text(13.0), palette::BLOCKED);
-            }
+            let off = crate::tr!(
+                "Éteint dans ce projet, ou en attente de ton accord.",
+                "Switched off in this project, or waiting for your consent."
+            );
+            line(ui, why.unwrap_or(off), typo::text(13.0), palette::BLOCKED);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 if why.is_none()
-                    && kit::accent_button(ui, crate::tr!("Autoriser", "Allow"))
+                    && kit::accent_button(ui, crate::tr!("Voir ce skill", "See this skill"))
                         .on_hover_text(crate::tr!(
-                            "Montre d'abord ce que ce skill peut exécuter. Rien n'est autorisé avant ta confirmation.",
-                            "First shows what this skill can run. Nothing is allowed before you confirm."
+                            "Montre ce qu'il peut exécuter, et de quoi l'activer dans ce projet ou l'autoriser.",
+                            "Shows what it can run, and how to switch it on in this project or allow it."
                         ))
                         .clicked()
                 {
-                    asked = Some(Asked::Allow(i));
+                    asked = Some(Asked::See(i));
                 }
                 if kit::button(ui, crate::tr!("Garder ainsi", "Leave as it is"), false)
                     .on_hover_text(crate::tr!(
@@ -247,6 +291,16 @@ fn skill_card(ui: &mut egui::Ui, i: usize, name: &str, now: SkillNow) -> Option<
     asked
 }
 
+/// The skills that needed the person's consent when the message was written, as they stand now.
+fn consent_list(ui: &mut egui::Ui, all: &[Card]) -> Option<Asked> {
+    let mut asked = None;
+    for (i, c) in all.iter().enumerate() {
+        let said = ui.push_id(("ask-consent", i), |ui| consent_row(ui, c, false)).inner;
+        asked = said.map(|yes| Asked::Consent(i, yes)).or(asked);
+    }
+    asked
+}
+
 impl NotesApp {
     /// Looks at the skills of message `i`, shown, when it is due.
     pub(super) fn look_at_asks(&mut self, ctx: &egui::Context, i: usize) {
@@ -255,19 +309,27 @@ impl NotesApp {
             self.craft_seen(ctx);
         }
         let m = &self.ws.inbox[i];
-        let Some(Ask::Skills(k)) = &m.asks else {
+        if !matches!(m.asks, Some(Ask::Skills(_) | Ask::Consent(_))) {
             self.asks_look = None;
             return;
-        };
+        }
         ctx.request_repaint_after(LOOK_EVERY);
         let former = self.asks_look.as_ref().filter(|l| l.msg == m.id);
         if former.is_some_and(|l| l.at.elapsed() < LOOK_EVERY) {
             return;
         }
-        let added = github::added(&github::store_dir());
-        let kept = start_asks::kept(&k.team);
-        let now = k.skills.iter().map(|n| skill_now(n, &added, &kept)).collect();
-        self.asks_look = Some(AsksLook { msg: m.id.clone(), at: Instant::now(), now });
+        let (mut now, mut consents) = (Vec::new(), Vec::new());
+        match &m.asks {
+            Some(Ask::Skills(k)) => {
+                let added = github::added(&github::store_dir());
+                let kept = start_asks::kept(&k.team);
+                let open = self.open_of(&m.project).unwrap_or_default();
+                now = k.skills.iter().map(|n| skill_now(n, &added, &open, &kept)).collect();
+            }
+            Some(Ask::Consent(c)) => consents = self.consent_cards(&m.project, &c.skills, &c.team),
+            _ => {}
+        }
+        self.asks_look = Some(AsksLook { msg: m.id.clone(), at: Instant::now(), now, consents });
     }
 
     /// The buttons of what the message `m` asks.
@@ -294,6 +356,11 @@ impl NotesApp {
             Ask::Design(d) => design_card(ui, d, self.design_apps_ready()),
             // Its own buttons (`mockups_in_inbox`).
             Ask::Mockups(_) => None,
+            Ask::Picker(k) => picker_card(ui, k, picker::automatic(&self.ws).len()),
+            Ask::Consent(_) => {
+                let look = self.asks_look.as_ref().filter(|l| l.msg == m.id)?;
+                consent_list(ui, &look.consents)
+            }
         }
     }
 
@@ -322,9 +389,9 @@ impl NotesApp {
                 self.open_settings(crate::app::settings::SettingsTab::Craft);
                 Ok(())
             }
-            (Asked::Allow(k), Some(Ask::Skills(s))) => {
+            (Asked::See(k), Some(Ask::Skills(s))) => {
                 if let Some(name) = s.skills.get(k).cloned() {
-                    self.ask_alone(&project, &name);
+                    self.show_skill(&project, &name);
                 }
                 Ok(())
             }
@@ -338,6 +405,28 @@ impl NotesApp {
             }
             (Asked::DesignNo(no), Some(Ask::Design(d))) => {
                 d.declined = no;
+                Ok(())
+            }
+            (Asked::Manual(on), Some(Ask::Picker(k))) => {
+                let changed = std::mem::take(&mut k.changed);
+                let (to, projects) = match on {
+                    true => (picker::Picker::Manual, picker::automatic(&self.ws)),
+                    false => (picker::Picker::Auto, changed),
+                };
+                for id in &projects {
+                    picker::choose(&mut self.ws, id, to);
+                }
+                if on {
+                    self.ws.inbox[i].asks = Some(Ask::Picker(Picker { changed: projects }));
+                }
+                Ok(())
+            }
+            (Asked::Consent(k, yes), Some(Ask::Consent(_))) => {
+                // As it was shown: other files are to be read first.
+                let look = self.asks_look.take().filter(|l| l.msg == self.ws.inbox[i].id);
+                if let Some(c) = look.and_then(|l| l.consents.into_iter().nth(k)) {
+                    self.consent_said(&project, &c, yes);
+                }
                 Ok(())
             }
             _ => Ok(()),
@@ -380,6 +469,51 @@ mod tests {
         h.get_by_label(label).click();
         h.run_steps(24);
         *h.state()
+    }
+
+    #[test]
+    fn every_project_goes_to_manual_and_back() {
+        let picker = |changed: &[&str], left| {
+            let k = Picker { changed: changed.iter().map(|c| c.to_string()).collect() };
+            drawn(640.0, move |ui| picker_card(ui, &k, left))
+        };
+        assert_eq!(click(&mut picker(&[], 2), "Passer en Manuel"), Some(Asked::Manual(true)));
+        let mut h = picker(&["a", "b"], 0);
+        h.get_by_label("2 projets sont passés en Manuel.");
+        assert_eq!(click(&mut h, "Annuler"), Some(Asked::Manual(false)));
+        // Changed on the screen Skills meanwhile.
+        assert!(picker(&[], 0).query_by_label("Passer en Manuel").is_none());
+    }
+
+    /// Each skill has its answers; one answered says what became of it, and is changed on the
+    /// screen Skills.
+    #[test]
+    fn a_consent_is_given_or_refused_for_each_skill() {
+        use crate::skills::consent::{Key, Now};
+        let card = |name: &str, now| Card {
+            skill: Key { name: name.into(), repo: "o/r".into(), ..Default::default() },
+            team: "Tests".into(),
+            now,
+            says: "Écrit des tests.".into(),
+            found: vec![Rule::Network],
+            stranger: true,
+            altered: false,
+            fingerprint: "f".into(),
+        };
+        for width in [640.0, 260.0] {
+            let all = vec![card("a", Now::Refused), card("b", Now::Allowed), card("c", Now::Waiting)];
+            let mut h = drawn(width, move |ui| consent_list(ui, &all));
+            h.get_by_label_contains("Refusé pour ce projet");
+            h.get_by_label_contains("Autorisé pour ce projet");
+            assert!(h.get_by_label("Non").rect().right() <= width);
+            assert_eq!(click(&mut h, "Autoriser"), Some(Asked::Consent(2, true)));
+            assert_eq!(click(&mut h, "Non"), Some(Asked::Consent(2, false)));
+        }
+        for now in [Now::Danger, Now::Off, Now::Gone, Now::RefusedEverywhere] {
+            let all = vec![card("a", now)];
+            let h = drawn(640.0, move |ui| consent_list(ui, &all));
+            assert!(h.query_by_label("Autoriser").is_none(), "{now:?}");
+        }
     }
 
     fn craft(declined: bool, now: CraftNow) -> Drawn {
@@ -443,14 +577,14 @@ mod tests {
     }
 
     #[test]
-    fn each_skill_is_allowed_or_left_on_its_own() {
+    fn each_skill_is_seen_or_left_on_its_own() {
         let mut h = skills(&[SkillNow::Allowed, SkillNow::Waiting], 640.0);
         h.get_by_label("skill-0");
-        assert_eq!(click(&mut h, "Autoriser"), Some(Asked::Allow(1)));
+        assert_eq!(click(&mut h, "Voir ce skill"), Some(Asked::See(1)));
         assert_eq!(click(&mut h, "Garder ainsi"), Some(Asked::Keep(1, true)));
         // One button per skill, none for them all.
         let h = skills(&[SkillNow::Waiting; 3], 640.0);
-        assert_eq!(h.query_all_by_label("Autoriser").count(), 3);
+        assert_eq!(h.query_all_by_label("Voir ce skill").count(), 3);
         assert!(h.query_by_label_contains("Tout est réglé").is_none());
     }
 
@@ -462,10 +596,10 @@ mod tests {
     }
 
     #[test]
-    fn a_dangerous_or_missing_skill_cant_be_allowed() {
+    fn a_dangerous_or_missing_skill_can_only_be_left() {
         for now in [SkillNow::Danger, SkillNow::Missing] {
             let mut h = skills(&[now], 640.0);
-            assert!(h.query_by_label("Autoriser").is_none(), "{now:?}");
+            assert!(h.query_by_label("Voir ce skill").is_none(), "{now:?}");
             assert_eq!(click(&mut h, "Garder ainsi"), Some(Asked::Keep(0, true)));
         }
     }
@@ -473,7 +607,7 @@ mod tests {
     #[test]
     fn the_buttons_stay_within_a_narrow_message() {
         let h = skills(&[SkillNow::Waiting], 260.0);
-        for name in ["Autoriser", "Garder ainsi"] {
+        for name in ["Voir ce skill", "Garder ainsi"] {
             let r = h.get_by_label(name).rect();
             assert!(r.left() >= 0.0 && r.right() <= 260.0, "{name}: {r:?}");
         }
@@ -520,8 +654,9 @@ mod tests {
             added("bad", Some(Level::Danger), false),
         ];
         let kept = ["TDD".to_string(), "lint".to_string()];
-        let now = |name: &str, kept: &[String]| skill_now(name, &all, kept);
-        // Allowed on the Skills screen after « Garder ainsi »: allowed.
+        let open = Open::default();
+        let now = |name: &str, kept: &[String]| skill_now(name, &all, &open, kept);
+        // Allowed before « Garder ainsi »: allowed.
         assert_eq!(now("TDD", &kept), SkillNow::Allowed);
         assert_eq!(now("pdf", &kept), SkillNow::Waiting);
         assert_eq!(now("bad", &kept), SkillNow::Danger);

@@ -1,10 +1,10 @@
-//! What Orchestra does by itself with the skills suggested for a project (`suggest`), as the
-//! person chose at the bottom of the screen Skills (`model::SkillSuggest`): propose them in a
-//! message of the inbox (« Me proposer »), or switch some on first (« Activer seul »).
+//! What Orchestra does by itself with the skills suggested for a project (`suggest`) when it is
+//! « Automatique » (`picker`): switch some on, and propose the others in a message of the inbox.
 //!
 //! Only a skill of `AUTHORS` whose check found nothing at all is switched on without a click,
-//! `MAX_ALONE` at most in a project, there only, and never made usable by an AI working alone
-//! (`autonomous`). Everything here is a rule or words: `app/skills_ui/auto.rs` does the work.
+//! `MAX_ALONE` at most in a project, there only; an AI working alone may then read it, without
+//! its tools (`autonomous::free_as_listed`). Everything here is a rule or words:
+//! `app/skills_ui/auto.rs` does the work.
 
 use super::github::Fetched;
 use super::signals::{Language, Signals};
@@ -24,9 +24,13 @@ pub const MAX_ALONE: usize = 3;
 /// Whether the skill read as `r` may be switched on without a click: its author is known, it
 /// comes from GitHub at a given commit, and its check found nothing, not even a point to read.
 pub fn may_switch_on(r: &Fetched) -> bool {
+    known_author(r) && !r.commit.is_empty() && suggest::clean(r)
+}
+
+/// Whether the skill read as `r` comes from the GitHub account of one of `AUTHORS`.
+pub fn known_author(r: &Fetched) -> bool {
     let owner = r.repo.split('/').next().unwrap_or_default();
-    let known = AUTHORS.iter().any(|a| a.eq_ignore_ascii_case(owner));
-    known && !r.is_local() && !r.commit.is_empty() && suggest::clean(r)
+    !r.is_local() && AUTHORS.iter().any(|a| a.eq_ignore_ascii_case(owner))
 }
 
 /// Those of `picked` to switch on in a project where `already` were, at most `MAX_ALONE` in all.
@@ -80,9 +84,9 @@ pub enum State {
     Proposed,
     /// Added with « Ajouter ».
     Added,
-    /// Switched on by « Activer seul ».
+    /// Switched on by Orchestra.
     Alone,
-    /// « Activer seul », then « Annuler ».
+    /// Switched on by Orchestra, then « Annuler ».
     Undone,
 }
 
@@ -164,8 +168,8 @@ pub fn switched_on(project: &str, skills: &[(Suggestion, String)], more: bool) -
     }
     text.push('\n');
     text.push_str(crate::tr!(
-        "Auteur connu, et le contrôle de sécurité n'a rien relevé. Actif dans ce projet seulement, dans cette version. Une IA qui travaille seule ne lit pas un skill tant que tu ne l'as pas permis.",
-        "Known author, and the security check found nothing. Active in this project only, in this version. An AI working alone doesn't read a skill until you allow it."
+        "Auteur connu, et le contrôle de sécurité n'a rien relevé. Actif dans ce projet seulement, dans cette version. Une IA qui travaille seule peut aussi le lire, sans outil de plus.",
+        "Known author, and the security check found nothing. Active in this project only, in this version. An AI working alone may read it too, with no extra tool."
     ));
     if more {
         text.push_str(crate::tr!(

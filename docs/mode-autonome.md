@@ -137,6 +137,38 @@ change. Le choix est fait au lancement ou à l'ajout dans la file, qui garde ens
 Une session lancée sur tout le projet garde toutes les étapes de l'équipe de son IA : le choix
 n'est pas refait à chaque étape.
 
+## Les skills d'une étape
+
+Chaque étape a au plus 3 skills, choisis par l'IA qui trie la demande ou, à défaut, par des
+règles simples quand une session prend l'étape (`src/skills/assign.rs`). La session n'a que
+ceux-là : la consigne ou la réponse de `update_step` les nomme avec leur raison, et `use_skill`
+refuse les autres. La liste change quand la session passe à une autre étape, et un skill retiré
+ou éteint entre-temps est refusé aussitôt. Une session lancée sur tout le projet a tous les
+skills utilisables du projet tant qu'elle n'a pris aucune étape.
+
+L'interrupteur d'un skill a un seul sens : utilisable ou non dans ce projet, avec la personne comme
+en session autonome. Une session lit un skill allumé dans son projet si l'un de ces cas est vrai :
+
+- la personne l'a allumé elle-même dans ce projet : ce que le contrôle a relevé et un auteur
+  inconnu lui sont montrés avant, et son clic vaut accord (`consent::switched_on`) ;
+- elle a cliqué « Autoriser », dans la boîte de réception ou l'écran Skills ;
+- le projet est en Automatique, l'auteur est connu et le contrôle n'a rien relevé.
+
+Un « Non » l'emporte toujours, un danger n'est jamais lu par une IA seule, et l'accord ne donne que
+les consignes du skill, jamais ses outils. Un skill allumé avant cette règle, ou allumé pour tous
+les projets, attend encore « Autoriser » s'il en a besoin ; sa carte le dit. Les accords donnés avec
+l'ancienne case (« quand une IA travaille seule », pour tous les projets et avec les outils) restent
+valables : le menu « ⋯ » du skill permet de les retirer.
+
+Dans le détail d'une tâche, la carte « Skills » permet d'en retirer ou d'en ajouter, parmi ceux du
+projet. Le choix de la personne n'est alors plus jamais refait, même si la tâche change d'équipe ou
+si le projet est en Manuel, jusqu'à « Laisser l'IA choisir ». Il ne donne aucun droit : un skill
+qui attend un accord reste refusé tant que la personne ne l'a pas donné.
+
+Les skills vraiment chargés sont comptés, une fois par session et par étape : l'écran Skills
+les ajoute à ses « fois ce mois-ci », et « Session en direct » dit lesquels sont chargés. Une IA
+ouverte à la main (Antigravity…) ne reçoit pas `use_skill` : le détail de l'étape le dit.
+
 ## Les étapes : la matière première
 
 Le mode autonome ne fait que les étapes du projet : leur qualité décide de celle du travail.

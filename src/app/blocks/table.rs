@@ -38,8 +38,13 @@ enum Axis {
     Column,
 }
 
-fn cell_id(b: &Block, (row, column): Cell) -> egui::Id {
+pub(super) fn cell_id(b: &Block, (row, column): Cell) -> egui::Id {
     edit_id(b).with(("cell", row, column))
+}
+
+/// Brings a cell into view, once the table is drawn.
+pub(super) fn show(ctx: &egui::Context, b: &Block, cell: Cell) {
+    ctx.data_mut(|d| d.insert_temp(edit_id(b).with("show-cell"), cell));
 }
 
 fn cells(b: &Block) -> impl Iterator<Item = Cell> + '_ {
@@ -179,7 +184,7 @@ impl Editor<'_> {
             let end = b.table[cell.0][cell.1].chars().count();
             set_cursor(ui.ctx(), cell_id(b, cell), end);
             ui.memory_mut(|m| m.request_focus(cell_id(b, cell)));
-            ui.data_mut(|d| d.insert_temp(edit_id(b).with("show-cell"), cell));
+            show(ui.ctx(), b, cell);
         }
         let room = (ui.available_width() - STRIP).max(1.0);
         let mut widths = look::columns(room, &b.table_widths, columns);
@@ -212,7 +217,7 @@ impl Editor<'_> {
             })
             .inner;
         if let Some(edit) = edit {
-            // What each field knew (its caret, what ⌘Z brings back) is another cell's now.
+            // What each field knew (its caret, its own undo) is another cell's now.
             for cell in cells(b) {
                 let id = cell_id(b, cell);
                 ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));

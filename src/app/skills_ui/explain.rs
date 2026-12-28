@@ -2,6 +2,9 @@
 //! sentence for each point (what was seen, why it matters), where it is, the line with the
 //! words at fault in orange, then « Voir ses fichiers », « Activer… » and « Annuler ».
 //!
+//! In a project, an unknown author is said too: switching it on there is the person's consent for
+//! the AIs working alone (`skills::consent::switched_on`).
+//!
 //! A danger is in red, something to check in orange. Neither says that a skill is safe.
 
 use super::*;
@@ -28,9 +31,13 @@ pub(super) struct Asking {
     pub dir: PathBuf,
     /// For the project of this id only; None: for all projects.
     pub project: Option<String>,
+    /// Its files as they are shown (`scan::Report::fingerprint`).
+    pub fingerprint: String,
     points: Vec<Point>,
     /// The points found that aren't in `points`.
     more: usize,
+    /// What isn't known of it (`consent::unknown_of`).
+    unknown: Vec<String>,
 }
 
 /// One thing found, ready to be shown.
@@ -48,20 +55,23 @@ struct Point {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Answer {
     Files,
-    /// The box for the autonomous sessions, ticked or not.
-    Alone(bool),
     Yes,
     No,
 }
 
 impl Asking {
-    /// What to explain before switching on the skill in `dir`, whose check gave `r`; None: it
-    /// found nothing.
-    pub fn new(dir: &Path, project: Option<String>, r: &Report) -> Option<Asking> {
+    /// What to explain before switching on the skill in `dir`, whose check gave `r`; `unknown`:
+    /// what isn't known of it. None: there is nothing to say.
+    pub fn new(
+        dir: &Path,
+        project: Option<String>,
+        r: &Report,
+        unknown: Vec<String>,
+    ) -> Option<Asking> {
         let mut found: Vec<&Finding> = r.findings.iter().collect();
         found.sort_by_key(|f| std::cmp::Reverse(f.level));
         let more = found.len().saturating_sub(SHOWN) + r.more as usize;
-        if found.is_empty() && more == 0 {
+        if found.is_empty() && more == 0 && unknown.is_empty() {
             return None;
         }
         let point = |f: &Finding| Point {
@@ -73,8 +83,10 @@ impl Asking {
         Some(Asking {
             dir: dir.to_path_buf(),
             project,
+            fingerprint: r.fingerprint.clone(),
             points: found.into_iter().take(SHOWN).map(point).collect(),
             more,
+            unknown,
         })
     }
 
@@ -358,13 +370,11 @@ fn extract(dir: &Path, f: &Finding) -> (String, String, String) {
 }
 
 /// The panel under a skill (`name`) the person asked to switch on. Nothing is ticked nor
-/// chosen beforehand: « Annuler » has the keyboard. `alone`: the box for the autonomous
-/// sessions, as a skill is added; never shown with a danger.
+/// chosen beforehand: « Annuler » has the keyboard.
 pub(super) fn panel(
     ui: &mut egui::Ui,
     name: &str,
     asking: &Asking,
-    alone: Option<&alone::Offer>,
     t: &Tone,
 ) -> Option<Answer> {
     let danger = asking.danger();
@@ -415,6 +425,25 @@ pub(super) fn panel(
                 };
                 text(ui, &said, typo::text(typo::CAPTION), palette::TEXT_SECOND);
             }
+            for said in &asking.unknown {
+                ui.add_space(4.0);
+                text(ui, said, typo::text(typo::TEXT), palette::TEXT);
+            }
+            if asking.project.is_some() {
+                let said = if danger {
+                    crate::tr!(
+                        "Il ne servira qu'avec toi : une IA qui travaille seule ne lit jamais un skill où le contrôle a trouvé un danger.",
+                        "It will only serve with you: an AI working alone never reads a skill in which the check found a danger."
+                    )
+                } else {
+                    crate::tr!(
+                        "L'activer vaut aussi ton accord pour les IA qui travaillent seules dans ce projet : elles liront ses consignes, sans aucun outil de plus. Un « Non » déjà donné reste valable.",
+                        "Switching it on is also your consent for the AIs working alone in this project: they will read its instructions, with no extra tool. A « No » already given still holds."
+                    )
+                };
+                ui.add_space(4.0);
+                text(ui, said, typo::text(typo::TEXT), palette::TEXT);
+            }
             ui.add_space(4.0);
             text(
                 ui,
@@ -426,12 +455,6 @@ pub(super) fn panel(
                 palette::TEXT_SECOND,
             );
             ui.add_space(4.0);
-            if let Some(o) = alone.filter(|_| !danger) {
-                if let Some(on) = alone::choice(ui, o, false) {
-                    answer = Some(Answer::Alone(on));
-                }
-                ui.add_space(4.0);
-            }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 if kit::button(ui, crate::tr!("Voir ses fichiers", "See its files"), false).clicked() {
@@ -516,7 +539,7 @@ mod tests {
     }
 
     fn asking(findings: Vec<Finding>, more: u32) -> Asking {
-        Asking::new(Path::new("/s/x"), Some("p".into()), &report(findings, more)).unwrap()
+        Asking::new(Path::new("/s/x"), Some("p".into()), &report(findings, more), vec![]).unwrap()
     }
 
     type State = (Asking, Option<Answer>);
@@ -528,7 +551,7 @@ mod tests {
                     return;
                 }
                 let t = tone(true);
-                if let Some(a) = panel(ui, "louche", asking, None, &t) {
+                if let Some(a) = panel(ui, "louche", asking, &t) {
                     *answer = Some(a);
                 }
             },
@@ -617,12 +640,27 @@ mod tests {
 
     #[test]
     fn a_skill_without_a_point_asks_nothing() {
-        assert_eq!(
-            Asking::new(Path::new("/s/x"), None, &report(vec![], 0)),
-            None
-        );
+        let new = |more, unknown| {
+            Asking::new(Path::new("/s/x"), Some("p".into()), &report(vec![], more), unknown)
+        };
+        assert_eq!(new(0, vec![]), None);
         // Points only counted are still said.
-        assert!(Asking::new(Path::new("/s/x"), None, &report(vec![], 1)).is_some());
+        assert!(new(1, vec![]).is_some());
+        // So is an unknown author, with what switching it on allows.
+        const WHO: &str = "Orchestra ne connaît pas son auteur (someone/skills).";
+        let h = shown(new(0, vec![WHO.into()]).unwrap());
+        h.get_by_label(WHO);
+        h.get_by_label_contains("L'activer vaut aussi ton accord");
+        h.get_by_label("Activer dans ce projet");
+    }
+
+    /// A danger is never for an AI working alone, and says so.
+    #[test]
+    fn a_danger_is_only_for_the_person() {
+        let danger = finding(Rule::Destructive, Level::Danger, 1, "rm -rf ~/");
+        let h = shown(asking(vec![danger], 0));
+        h.get_by_label_contains("Il ne servira qu'avec toi");
+        assert!(h.query_by_label_contains("vaut aussi ton accord").is_none());
     }
 
     #[test]

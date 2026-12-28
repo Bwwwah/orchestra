@@ -1,16 +1,17 @@
-//! « Skills » (`View::Skills`): the search (`search`), then one project at a time, the skills
-//! as cards, each with its switch and its state, those switched off last, then the settings of
-//! the screen. What a skill asks or says (its details, a danger to confirm, a new version, its
-//! deletion) shows in a window.
+//! « Skills » (`View::Skills`): the search (`search`), then one project at a time, who chooses
+//! its skills (`auto`), the skills as cards, each with its switch and its state, those switched
+//! off last, then the settings of the screen. What a skill asks or says (its details, a danger
+//! to confirm, a new version, its deletion) shows in a window.
 
 use super::*;
 use crate::app::nav_column::NavTeam;
 use crate::app::parts::kit;
 use crate::app::parts::kit::menu::{self, Item, Menu};
 use crate::app::style::{palette, typo};
-use crate::model::SkillSuggest;
 use crate::skills::Origin;
+use crate::skills::loads::Load;
 use crate::skills::overlap::Active;
+use crate::skills::picker::Picker;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -32,8 +33,13 @@ const STATE: f32 = 12.5;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Ours {
     new_version: bool,
-    /// Usable in autonomous sessions.
+    /// Read by an AI working alone: by a former consent, or in the project shown (`mark_alone`).
     autonomous: bool,
+    /// The person said no to that, in the project shown or by a former refusal.
+    refused: bool,
+    /// What the person answered for all projects at once, with the box there was before each
+    /// project had its own answers: a consent, which gives its tools too, or a refusal.
+    former: Option<bool>,
     /// Its security check found a danger.
     danger: bool,
 }
@@ -83,17 +89,18 @@ struct Page {
     lessons: usize,
     /// What there is to tidy up; None without a project.
     tidy: Option<clean::Tidy>,
-    /// « Suggestions pour ce projet »; None without a project, or when the person chooses alone.
+    /// « Suggestions pour ce projet »; None without a project.
     suggestions: Option<suggestions::Card>,
+    /// « 1 skill attend ton accord », and those refused, in the project shown.
+    consents: Vec<crate::skills::consent::Card>,
     /// « Refaire ce tri chaque mois »: the day of the next sort (days since 1970); None: off.
     next_sort: Option<i64>,
-    /// What is done with the skills that would suit a project.
-    suggest: SkillSuggest,
+    /// Who chooses the skills of the project shown; None without a project.
+    who: Option<auto::Who>,
     /// What the search found, shown in place of the skills once something is typed.
     search: search::Shown,
-    /// What was just added, from there or from the suggestions, to be undone, with the boxes of
-    /// those skills for the autonomous sessions.
-    gained: Option<(String, Vec<alone::Offer>)>,
+    /// What was just added, from there or from the suggestions, to be undone.
+    gained: Option<String>,
     /// The skills just switched off here, to be undone, and whether it is said for the first
     /// time.
     switched_off: Option<(String, bool)>,
@@ -116,9 +123,8 @@ enum Asked {
     Here(PathBuf),
     /// On (true) or off for all projects.
     Everywhere(PathBuf, bool),
-    Autonomous(PathBuf, bool),
-    /// On the boxes of the skills just added.
-    Alone(alone::Asked),
+    /// Takes back the former answer for all projects (`Ours::former`).
+    Forget(PathBuf),
     Update(PathBuf),
     Delete(PathBuf),
     /// « Annuler » after a deletion.
@@ -127,10 +133,12 @@ enum Asked {
     Clean(clean::Asked),
     /// On « Suggestions pour ce projet », or « Annuler » after an addition.
     Suggestion(suggestions::Asked),
+    /// « Autoriser » (true) or « Non » on one of `Page::consents`.
+    Consent(usize, bool),
     /// « Refaire ce tri chaque mois », ticked or not.
     Monthly(bool),
-    /// « Je choisis », « Me proposer » or « Activer seul ».
-    Suggest(SkillSuggest),
+    /// « Automatique » or « Manuel », for the project shown.
+    Picker(Picker),
     /// In the search.
     Search(search::Asked),
 }
@@ -156,26 +164,36 @@ fn first_sentence(text: &str) -> String {
 /// How many times each skill (by its name in lower case) was used in the sessions of a project:
 /// (in `month`, « 2026-12 », in all of them). A project's sessions work in one of its
 /// `folders`, its own and Orchestra's copies of it; no folder: every session. A session counts
-/// for the month of its last activity.
+/// for the month of its last activity. `loads`: those read through Orchestra, by the
+/// autonomous sessions, which `sessions` doesn't count.
 fn tally(
     sessions: &[crate::sessions::SessionInfo],
+    loads: &[Load],
     folders: &[PathBuf],
     month: &str,
 ) -> HashMap<String, (u32, u32)> {
     let mut out: HashMap<String, (u32, u32)> = HashMap::new();
-    for s in sessions.iter().filter(|s| !s.skills.is_empty()) {
-        let cwd = std::path::Path::new(&s.cwd);
-        if !folders.is_empty() && !folders.iter().any(|f| cwd.starts_with(f)) {
-            continue;
-        }
-        let now = crate::dates::local_day(s.last_activity).starts_with(month);
+    let mut add = |name: &str, n: u32, at: u64| {
+        let e = out.entry(name.to_lowercase()).or_default();
+        e.0 += if crate::dates::local_day(at).starts_with(month) { n } else { 0 };
+        e.1 += n;
+    };
+    let here = |cwd: &str| folders.is_empty() || within(cwd, folders);
+    for s in sessions.iter().filter(|s| !s.skills.is_empty() && here(&s.cwd)) {
         for (name, n) in &s.skills {
-            let e = out.entry(name.clone()).or_default();
-            e.0 += if now { *n } else { 0 };
-            e.1 += n;
+            add(name, *n, s.last_activity);
         }
     }
+    for l in loads.iter().filter(|l| here(&l.copy)) {
+        add(&l.skill, 1, l.at_ms);
+    }
     out
+}
+
+/// Whether a session working in `cwd` works in one of `folders`.
+fn within(cwd: &str, folders: &[PathBuf]) -> bool {
+    let cwd = std::path::Path::new(cwd);
+    folders.iter().any(|f| cwd.starts_with(f))
 }
 
 /// The uses of the skill known by `names` in a `tally`.
@@ -207,14 +225,11 @@ pub(super) fn work_folders(
 /// None: no such session was read, so nothing can be said to be unused there.
 pub(super) fn uses_in(
     sessions: &[crate::sessions::SessionInfo],
+    loads: &[Load],
     folders: &[PathBuf],
 ) -> Option<impl Fn(&[String]) -> u32 + use<>> {
-    let here = |cwd: &str| {
-        let cwd = std::path::Path::new(cwd);
-        folders.iter().any(|f| cwd.starts_with(f))
-    };
-    let some = sessions.iter().any(|s| here(&s.cwd));
-    let tally = some.then(|| tally(sessions, folders, ""))?;
+    let some = sessions.iter().any(|s| within(&s.cwd, folders));
+    let tally = some.then(|| tally(sessions, loads, folders, ""))?;
     Some(move |names: &[String]| uses_of(&tally, names).1)
 }
 
@@ -228,8 +243,9 @@ fn uses_label((month, ever): (u32, u32)) -> String {
     }
 }
 
-/// « 14 fois ce mois-ci · actif ici · même quand l'IA est seule », or in orange why the skill is
-/// of no use in place of its uses. `project`: one is shown.
+/// « 14 fois ce mois-ci · actif ici », or in orange why the skill is of no use in place of its
+/// uses. On, it serves with the person as when the AI works alone: only what differs is said.
+/// `project`: one is shown.
 fn state_line(c: &Card, project: bool) -> (String, Color32) {
     let mut said = Vec::new();
     match (&c.useless, c.uses) {
@@ -245,16 +261,25 @@ fn state_line(c: &Card, project: bool) -> (String, Color32) {
         (false, _) => crate::tr!("éteint", "switched off"),
     };
     said.push(place.into());
-    // An AI working alone is given the skills validated for it, switched on here or not.
-    let alone = c.ours.is_some_and(|o| o.autonomous);
-    let alone = match (c.on, alone) {
-        (true, true) => crate::tr!("même quand l'IA est seule", "even when the AI is alone"),
-        (true, false) => crate::tr!("seulement avec toi", "only with you"),
-        (false, true) => crate::tr!(
+    let alone = match (c.on, c.ours) {
+        // A former consent holds in every project, switched on there or not.
+        (false, Some(o)) if o.autonomous => crate::tr!(
             "encore lu quand l'IA est seule",
             "still read when the AI is alone"
         ),
-        (false, false) => "",
+        // An AI's own skill: Orchestra doesn't give it to its sessions.
+        (true, None) => crate::tr!("seulement avec toi", "only with you"),
+        (true, Some(o)) if o.danger => {
+            crate::tr!("jamais quand l'IA est seule", "never when the AI is alone")
+        }
+        (true, Some(o)) if o.refused => {
+            crate::tr!("refusé quand l'IA est seule", "refused when the AI is alone")
+        }
+        (true, Some(o)) if !o.autonomous && project => crate::tr!(
+            "attend ton accord quand l'IA est seule",
+            "waits for your consent when the AI is alone"
+        ),
+        _ => "",
     };
     if !alone.is_empty() {
         said.push(alone.into());
@@ -292,8 +317,11 @@ fn our_card(
     teams: &[crate::model::Team],
     tally: Option<&HashMap<String, (u32, u32)>>,
 ) -> Card {
+    use crate::skills::autonomous;
     let names = names_of(&a.fetched.name, std::slice::from_ref(&a.dir));
     let scan = a.fetched.scan.as_ref();
+    let validated = autonomous::validated_as_listed(&a.fetched);
+    let declined = autonomous::declined(&a.fetched);
     Card {
         dir: a.dir.clone(),
         name: a.fetched.name.clone(),
@@ -308,9 +336,30 @@ fn our_card(
         useless: None,
         ours: Some(Ours {
             new_version: has_new_version(s, &a.dir),
-            autonomous: crate::skills::autonomous::validated_as_listed(&a.fetched),
+            autonomous: validated,
+            refused: declined,
+            former: (validated || declined).then_some(validated),
             danger: scan.is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger),
         }),
+    }
+}
+
+/// Marks the skills on in the project of `open` that its autonomous sessions use without a former
+/// consent (those safe enough on « Automatique », those the person allowed there), and those the
+/// person refused there.
+fn mark_alone(
+    cards: &mut [Card],
+    added: &[crate::skills::github::Added],
+    open: &crate::skills::autonomous::Open,
+) {
+    for c in cards.iter_mut().filter(|c| c.on) {
+        let Some(a) = added.iter().find(|a| a.dir == c.dir) else {
+            continue;
+        };
+        if let Some(o) = &mut c.ours {
+            o.autonomous |= open.accepts(&a.fetched);
+            o.refused |= !o.autonomous && open.said().refuses(&a.fetched);
+        }
     }
 }
 
@@ -490,19 +539,34 @@ fn menu_rows(m: &mut Menu, c: &Card) -> Option<Asked> {
         asked = Some(Asked::Update(dir()));
     }
     m.separator();
-    // Switched, the skill may change place on the screen, or ask to confirm: the menu closes.
-    let mut switch = |label: &str, on: bool, then: fn(PathBuf, bool) -> Asked| {
-        let mut now = on;
-        if m.check(Item::new(label), &mut now) {
-            asked = Some(then(dir(), now));
-            m.close();
-        }
-    };
     let all = crate::tr!("Actif dans tous les projets", "Active in all projects");
-    switch(all, c.everywhere, Asked::Everywhere);
-    if o.autonomous || !o.danger {
-        let alone = crate::tr!("Même quand l'IA est seule", "Even when the AI is alone");
-        switch(alone, o.autonomous, Asked::Autonomous);
+    let mut now = c.everywhere;
+    // Switched, the skill may change place on the screen, or ask to confirm: the menu closes.
+    if m.check(Item::new(all), &mut now) {
+        asked = Some(Asked::Everywhere(dir(), now));
+        m.close();
+    }
+    if let Some(yes) = o.former {
+        let (label, help) = if yes {
+            (
+                crate::tr!("Retirer l'accord d'avant", "Take back the former consent"),
+                crate::tr!(
+                    "Tu l'avais autorisé dans tous tes projets, avec ses outils, quand une IA travaille seule. Ensuite, chaque projet suivra son réglage.",
+                    "You had allowed it in all your projects, with its tools, when an AI works alone. After that, each project will follow its setting."
+                ),
+            )
+        } else {
+            (
+                crate::tr!("Lever le refus d'avant", "Lift the former refusal"),
+                crate::tr!(
+                    "Tu l'avais refusé dans tous tes projets quand une IA travaille seule. Ensuite, chaque projet suivra son réglage.",
+                    "You had refused it in all your projects when an AI works alone. After that, each project will follow its setting."
+                ),
+            )
+        };
+        if m.item(Item::new(label).help(help)) {
+            asked = Some(Asked::Forget(dir()));
+        }
     }
     m.separator();
     if m.item(delete) {
@@ -724,17 +788,21 @@ fn list_head(ui: &mut egui::Ui, page: &Page) -> Option<Asked> {
     asked.map(Asked::Clean)
 }
 
-/// « Réglages »: what is done with the skills that would suit a project, the monthly sort, the lessons and the comparison of the skills by an AI.
+/// « Qui choisit les skills dans … », for the project shown.
+fn who_picks(ui: &mut egui::Ui, page: &Page) -> Option<Asked> {
+    let id = page.chosen.as_ref()?;
+    let project = page.projects.iter().find(|p| p.id == *id)?;
+    let asked = auto::choice(ui, &project.title, page.who?);
+    ui.add_space(8.0);
+    asked.map(Asked::Picker)
+}
+
+/// « Réglages »: the monthly sort, the lessons and the comparison of the skills by an AI.
 fn settings(ui: &mut egui::Ui, page: &Page) -> Option<Asked> {
     let mut asked = None;
     section(ui, crate::tr!("Réglages", "Settings"));
-    if let Some(c) = auto::choice(ui, page.suggest) {
-        asked = Some(Asked::Suggest(c));
-    }
-    ui.add_space(4.0);
     if page.tidy.is_some() {
-        let monthly = monthly::choice(ui, page.next_sort).map(Asked::Monthly);
-        asked = monthly.or(asked);
+        asked = monthly::choice(ui, page.next_sort).map(Asked::Monthly);
         ui.add_space(4.0);
     }
     ui.horizontal_wrapped(|ui| {
@@ -881,10 +949,8 @@ fn screen(
                 });
             }
             ui.add_space(8.0);
-            if let Some((name, asking, alone)) = &page.search.explain {
-                let shown = ui.scope(|ui| {
-                    explain::panel(ui, name, asking, alone.as_ref(), &tone(true))
-                });
+            if let Some((name, asking)) = &page.search.explain {
+                let shown = ui.scope(|ui| explain::panel(ui, name, asking, &tone(true)));
                 reveal(&shown.response, name, egui::Align::TOP);
                 if let Some(answer) = shown.inner {
                     asked = Some(Asked::Search(search::Asked::Answer(answer)));
@@ -892,15 +958,11 @@ fn screen(
                 ui.add_space(8.0);
             }
             part(ui, Part::Folder);
-            if let Some((said, offers)) = &page.gained {
+            if let Some(said) = &page.gained {
                 let shown = ui.scope(|ui| kit::done_message(ui, said));
                 reveal(&shown.response, said, egui::Align::Center);
                 if shown.inner {
                     asked = Some(Asked::Suggestion(suggestions::Asked::Undo));
-                }
-                if !offers.is_empty() {
-                    let on_boxes = alone::choices(ui, offers).map(Asked::Alone);
-                    asked = on_boxes.or(asked.take());
                 }
                 ui.add_space(8.0);
             }
@@ -929,6 +991,9 @@ fn screen(
                 ui.add_space(72.0);
                 return;
             }
+            asked = who_picks(ui, page).or(asked.take());
+            let answered = consent::cards(ui, &page.consents);
+            asked = answered.map(|(i, yes)| Asked::Consent(i, yes)).or(asked.take());
             if let Some(c) = &page.suggestions {
                 let on_card = suggestions::card(ui, c).map(Asked::Suggestion);
                 asked = on_card.or(asked.take());
@@ -990,7 +1055,6 @@ impl NotesApp {
         let Some(dir) = s.detail.take() else { return };
         s.open.remove(&dir);
         s.confirm = None;
-        s.autonomous_ask = None;
         s.switch_note = None;
         if s.from == AddFrom::Update(dir) && !s.busy {
             s.pending = None;
@@ -998,8 +1062,25 @@ impl NotesApp {
         }
     }
 
+    /// Opens the window of the skill `name` on the screen Skills, for the project `id`: what it
+    /// can run, and « Autoriser » when it waits for that there.
+    pub(in crate::app) fn show_skill(&mut self, id: &str, name: &str) {
+        self.show_skills_of(id);
+        let projects = self.project_folders();
+        self.read_added_skills(projects);
+        let mut added = self.skill_add.added.iter();
+        let found = added.find(|a| a.fetched.name.eq_ignore_ascii_case(name));
+        match found.map(|a| a.dir.clone()) {
+            Some(dir) => self.skill_detail(dir),
+            None => self.fail(crate::tr!(
+                "Ce skill n'est plus dans Orchestra.",
+                "This skill is no longer in Orchestra."
+            )),
+        }
+    }
+
     /// The project shown: the one chosen, else the one open behind, else the last active.
-    fn skills_project(&self) -> Option<String> {
+    pub(super) fn skills_project(&self) -> Option<String> {
         let projects = &self.skill_add.projects;
         let there = |id: &String| projects.iter().any(|p| p.id == *id);
         let open = self.current.as_deref();
@@ -1020,8 +1101,9 @@ impl NotesApp {
         let folders = folders.unwrap_or_default();
         let today = crate::dates::local_day(crate::model::now_ms());
         let sessions = self.watcher.as_ref().map(|w| w.sessions());
-        let uses = sessions.as_ref().and_then(|all| uses_in(all, &folders));
-        let tally = sessions.map(|all| tally(&all, &folders, &today[..7]));
+        let loads = crate::skills::loads::all();
+        let uses = sessions.as_ref().and_then(|all| uses_in(all, &loads, &folders));
+        let tally = sessions.map(|all| tally(&all, &loads, &folders, &today[..7]));
         let (mut skills, provided) = cards(s, installed, id, &self.ws.teams, tally.as_ref());
         let uses = uses.as_ref().map(|f| f as &dyn Fn(&[String]) -> u32);
         let tidy = self.tidy(id, uses);
@@ -1030,7 +1112,12 @@ impl NotesApp {
                 c.useless = Some(l.why.clone());
             }
         }
-        let suggestions = self.suggestions_card(id);
+        let who = self.who_picks(id);
+        let auto = who.is_some_and(|w| w.now == crate::skills::picker::Picker::Auto);
+        let (consents, open) = self.consents_shown(id);
+        mark_alone(&mut skills, &s.added, &open);
+        // On « Automatique », Orchestra adds what suits the project itself.
+        let suggestions = self.suggestions_card(id).filter(|_| !auto);
         let projects = s
             .projects
             .iter()
@@ -1044,7 +1131,7 @@ impl NotesApp {
             })
             .collect();
         let lessons = self.lessons_to_keep(ctx);
-        let gained = s.gained.as_ref().and_then(|g| g.said_for(id, &s.added));
+        let gained = s.gained.as_ref().and_then(|g| g.said_for(id));
         let switched_off = s.cleaned.as_ref().and_then(|c| c.said_for(id));
         let brings = |o: &Origin| {
             let mut all = installed.iter();
@@ -1060,8 +1147,9 @@ impl NotesApp {
             lessons: lessons.iter().filter(|k| k.answer.is_none()).count(),
             tidy,
             suggestions,
+            consents,
             next_sort: monthly::next_shown(&self.ws.settings.skill_sort_since),
-            suggest: self.ws.settings.skill_suggest,
+            who,
             search: s.search.shown(&s.added, s.busy || s.bringing.is_some()),
             gained,
             switched_off,
@@ -1086,6 +1174,7 @@ impl NotesApp {
         let shown = self.skills_project();
         self.read_for_clean(&ctx, shown.as_deref());
         self.look_for_suggestions(&ctx, shown.as_deref());
+        self.look_at_consents(&ctx, shown.as_deref());
         let page = self.skills_page(&ctx);
         let asked = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1133,7 +1222,7 @@ impl NotesApp {
             Asked::Everywhere(dir, on) => {
                 let at = self.skill_add.added.iter().position(|a| a.dir == dir);
                 if let Some(i) = at {
-                    self.switch_skill(i, None, on, false);
+                    self.switch_skill(i, None, on, None);
                 }
                 if self.skill_add.confirm.is_some() {
                     self.skill_detail(dir);
@@ -1141,16 +1230,7 @@ impl NotesApp {
                     self.say_skill_switched();
                 }
             }
-            Asked::Autonomous(dir, true) => {
-                // Its tools and what it runs, read now, shown before it is validated.
-                let holds = crate::skills::preview::read(&dir);
-                self.skill_add.autonomous_ask = Some((dir.clone(), holds));
-                self.skill_detail(dir);
-            }
-            Asked::Autonomous(dir, false) => {
-                self.set_autonomous(&dir, false);
-                self.say_skill_switched();
-            }
+            Asked::Forget(dir) => self.forget_former_answer(&dir),
             Asked::Update(dir) => {
                 let at = self.skill_add.added.iter().position(|a| a.dir == dir);
                 if let Some(i) = at.filter(|_| !self.skill_add.busy) {
@@ -1165,7 +1245,6 @@ impl NotesApp {
                     self.clean_asked(ctx, &id, asked);
                 }
             }
-            Asked::Alone(asked) => self.gained_alone(asked),
             // Without a project shown too: added for all of them.
             Asked::Suggestion(suggestions::Asked::Undo) => self.undo_gained(),
             Asked::Suggestion(asked) => {
@@ -1173,8 +1252,18 @@ impl NotesApp {
                     self.suggestion_asked(ctx, &id, asked);
                 }
             }
+            Asked::Consent(i, yes) => {
+                let id = project.unwrap_or_default();
+                if let Some(c) = self.consents_shown(&id).0.get(i) {
+                    self.consent_said(&id, c, yes);
+                }
+            }
             Asked::Monthly(on) => self.sort_monthly(on),
-            Asked::Suggest(choice) => self.choose_suggest(choice),
+            Asked::Picker(choice) => {
+                if let Some(id) = project {
+                    self.choose_picker(&id, choice);
+                }
+            }
             Asked::Search(asked) => self.search_asked(ctx, asked, project),
         }
     }
@@ -1238,7 +1327,10 @@ impl NotesApp {
         let sessions = self.watcher.as_ref().map(|w| w.sessions());
         let used = sessions.map(|all| {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            crate::sessions::skill_uses(&all, &names, None)
+            let loads = crate::skills::loads::all();
+            let read = |l: &&Load| names.iter().any(|n| n.eq_ignore_ascii_case(&l.skill));
+            let read = loads.iter().filter(read).count() as u32;
+            crate::sessions::skill_uses(&all, &names, None) + read
         });
         let mut close = false;
         let resp = crate::app::style::modal("skill-detail-window", l).show(ctx, |ui| {
@@ -1337,12 +1429,29 @@ mod tests {
             session("/w/other", now, &[("tdd", 9)]),
         ];
         let folders = [PathBuf::from("/w/site"), PathBuf::from("/copies/site-1")];
-        let got = tally(&all, &folders, month);
+        let got = tally(&all, &[], &folders, month);
         assert_eq!(uses_of(&got, &["TDD".into(), "tdd".into()]), (3, 8));
         assert_eq!(uses_of(&got, &["pdf".into()]), (1, 1));
         assert_eq!(uses_of(&got, &["review".into()]), (0, 0));
         // No project: every session.
-        assert_eq!(uses_of(&tally(&all, &[], month), &["tdd".into()]).1, 17);
+        assert_eq!(uses_of(&tally(&all, &[], &[], month), &["tdd".into()]).1, 17);
+        // Those autonomous sessions read through Orchestra count too, each in its own month.
+        let load = |copy: &str, at_ms: u64, skill: &str| Load {
+            copy: copy.into(),
+            at_ms,
+            skill: skill.into(),
+            ..Default::default()
+        };
+        let loads = [
+            load("/copies/site-1", now, "TDD"),
+            load("/copies/site-1", now - 40 * DAY, "tdd"),
+            load("/copies/other", now, "tdd"),
+            load("/copies/site-1", now, "review"),
+        ];
+        let got = tally(&all, &loads, &folders, month);
+        assert_eq!(uses_of(&got, &["tdd".into()]), (4, 10));
+        let uses = uses_in(&all, &loads, &folders).unwrap();
+        assert_eq!(uses(&["review".into()]), 1, "not proposed as unused");
     }
 
     #[test]
@@ -1359,8 +1468,19 @@ mod tests {
         let said = |c: &Card, project| state_line(c, project).0;
         assert_eq!(
             said(&c, true),
-            "14 fois ce mois-ci · actif ici · seulement avec toi"
+            "14 fois ce mois-ci · actif ici · attend ton accord quand l'IA est seule"
         );
+        for (danger, end) in [
+            (false, "refusé quand l'IA est seule"),
+            (true, "jamais quand l'IA est seule"),
+        ] {
+            c.ours = Some(Ours { refused: true, danger, ..Default::default() });
+            assert!(said(&c, true).ends_with(end), "{}", said(&c, true));
+        }
+        // An AI's own skill.
+        let theirs = card("maison", None);
+        assert!(said(&theirs, true).ends_with("actif ici · seulement avec toi"));
+        // On, it serves when the AI is alone too: nothing to add.
         c.everywhere = true;
         c.ours = Some(Ours {
             autonomous: true,
@@ -1368,17 +1488,14 @@ mod tests {
         });
         assert_eq!(
             state_line(&c, true),
-            (
-                "14 fois ce mois-ci · actif partout · même quand l'IA est seule".into(),
-                palette::TEXT_FAINT
-            )
+            ("14 fois ce mois-ci · actif partout".into(), palette::TEXT_FAINT)
         );
         // Of no use: why, in orange, in place of its uses.
         c.useless = Some("Fait pour Python, que ce projet n'utilise pas.".into());
         assert_eq!(
             state_line(&c, true),
             (
-                "Fait pour Python, que ce projet n'utilise pas · actif partout · même quand l'IA est seule".into(),
+                "Fait pour Python, que ce projet n'utilise pas · actif partout".into(),
                 palette::BLOCKED
             )
         );
@@ -1496,6 +1613,77 @@ mod tests {
         assert_eq!(states(&all), wanted.map(|(n, on, e)| (n.into(), on, e)));
     }
 
+    /// In a project on « Automatique », a safe skill on there needs no consent; one switched off,
+    /// of another author, or refused does.
+    #[test]
+    fn a_safe_skill_waits_for_nothing_when_the_ai_is_alone() {
+        use crate::skills::{github, scan};
+        let report = scan::Report {
+            rules: scan::RULES,
+            at: 0,
+            fingerprint: "f".into(),
+            findings: vec![],
+            more: 0,
+        };
+        let added = |name: &str, repo: &str, autonomous: Option<String>| github::Added {
+            fetched: github::Fetched {
+                name: name.into(),
+                repo: repo.into(),
+                path: String::new(),
+                commit: "0123456789".into(),
+                reference: String::new(),
+                added_at: 0,
+                folder: String::new(),
+                scan: Some(report.clone()),
+                autonomous,
+                facts: crate::skills::trust::Facts {
+                    files: Some("f".into()),
+                    ..Default::default()
+                },
+            },
+            description: String::new(),
+            dir: PathBuf::from("/s").join(name),
+        };
+        let known = "anthropics/skills";
+        let all = [
+            added("pdf", known, None),
+            added("off", known, None),
+            added("other", "someone/skills", None),
+            added("no", known, Some(String::new())),
+        ];
+        let mut cards = ["pdf", "off", "other", "no"].map(|n| card(n, Some(Ours::default())));
+        cards[1].on = false;
+        let open = |auto| crate::skills::autonomous::Open::new(vec![], auto, Default::default());
+        mark_alone(&mut cards, &all, &open(false));
+        assert!(cards.iter().all(|c| c.ours.is_some_and(|o| !o.autonomous)), "« Manuel »");
+        mark_alone(&mut cards, &all, &open(true));
+        let read = cards.each_ref().map(|c| c.ours.is_some_and(|o| o.autonomous));
+        assert_eq!(read, [true, false, false, false]);
+        assert!(state_line(&cards[0], true).0.ends_with("actif ici"));
+        assert!(state_line(&cards[2], true).0.ends_with("attend ton accord quand l'IA est seule"));
+    }
+
+    /// What was answered with the former box can be taken back; without it, nothing is proposed.
+    #[test]
+    fn a_former_answer_is_taken_back_from_the_menu() {
+        const LABELS: [(bool, &str); 2] =
+            [(true, "Retirer l'accord d'avant"), (false, "Lever le refus d'avant")];
+        for (former, label) in LABELS {
+            let mut with = page();
+            with.skills[0].ours = Some(Ours { former: Some(former), ..Default::default() });
+            let mut h = harness(with, 1100.0);
+            h.get_by_label("Actions sur « review »").click();
+            h.run();
+            h.get_by_label(label).click();
+            h.run();
+            assert_eq!(h.state().2, Some(Asked::Forget("/s/review".into())));
+        }
+        let mut h = harness(page(), 1100.0);
+        h.get_by_label("Actions sur « review »").click();
+        h.run();
+        assert!(LABELS.iter().all(|(_, l)| h.query_by_label(l).is_none()));
+    }
+
     fn card(name: &str, ours: Option<Ours>) -> Card {
         Card {
             dir: PathBuf::from("/s").join(name),
@@ -1571,7 +1759,7 @@ mod tests {
         let h = harness(with(Some(Default::default())), 1100.0);
         let top = |label: &str| h.get_by_label(label).rect().top();
         assert!(top(TITLE) < top("Skills de ce projet"));
-        // « Je choisis »: nothing is suggested.
+        // Nothing to suggest without a project.
         let h = harness(with(None), 1100.0);
         assert!(h.query_by_label(TITLE).is_none());
         h.get_by_label("Skills de ce projet");
@@ -1594,7 +1782,7 @@ mod tests {
             });
             let mut h = harness(with, width);
             h.get_by_label(
-                "Fait pour Python, que ce projet n'utilise pas · actif ici · seulement avec toi",
+                "Fait pour Python, que ce projet n'utilise pas · actif ici · attend ton accord quand l'IA est seule",
             );
             let title = h.get_by_label("Skills de ce projet").rect();
             let off = h.get_by_label("Éteindre le skill inutile");
@@ -1684,21 +1872,34 @@ mod tests {
         h
     }
 
-    /// Below the skills, with or without a project.
+    /// Under the projects, for the one shown.
     #[test]
-    fn what_is_done_with_the_skills_that_would_suit_is_chosen() {
-        let alone = Page {
-            projects: Vec::new(),
-            chosen: None,
+    fn who_chooses_the_skills_is_said_under_the_projects() {
+        const TITLE: &str = "Qui choisit les skills dans « Site »";
+        let with = Page {
+            who: Some(Default::default()),
+            suggestions: Some(Default::default()),
             ..page()
         };
-        for page in [page(), alone] {
-            let mut h = harness(page, 1100.0);
-            h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Activer seul")
+        for width in [1100.0, 420.0] {
+            let mut h = harness(with.clone(), width);
+            let title = h.get_by_label(TITLE).rect();
+            assert!(title.top() > h.get_by_label("Appli, 1 skill actif").rect().bottom());
+            let next = h.get_by_label("Suggestions pour ce projet").rect();
+            assert!(title.bottom() < next.top());
+            h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Manuel")
                 .click();
             h.run();
-            assert_eq!(h.state().2, Some(Asked::Suggest(SkillSuggest::Auto)));
+            assert_eq!(h.state().2, Some(Asked::Picker(Picker::Manual)));
         }
+        // Without a project there is nothing to choose for.
+        let without = Page {
+            projects: Vec::new(),
+            chosen: None,
+            who: None,
+            ..page()
+        };
+        assert!(harness(without, 1100.0).query_by_label("Manuel").is_none());
     }
 
     #[test]
@@ -1952,12 +2153,12 @@ mod tests {
             more: 0,
         };
         let dir = std::path::Path::new("/s/louche");
-        let asking = explain::Asking::new(dir, Some("p".into()), &report).unwrap();
+        let asking = explain::Asking::new(dir, Some("p".into()), &report, vec![]).unwrap();
         let with = Page {
             search: search::Shown {
                 state: search::State::Found,
                 rows: vec![found_row("autre", search::RowState::Add)],
-                explain: Some(("louche".into(), asking, None)),
+                explain: Some(("louche".into(), asking)),
                 ..Default::default()
             },
             ..page()
@@ -1979,10 +2180,7 @@ mod tests {
     #[test]
     fn a_skill_added_can_be_undone() {
         let with = Page {
-            gained: Some((
-                "« pdf » est ajouté et actif dans ce projet.".into(),
-                Vec::new(),
-            )),
+            gained: Some("« pdf » est ajouté et actif dans ce projet.".into()),
             ..page()
         };
         let mut h = harness(with, 1100.0);

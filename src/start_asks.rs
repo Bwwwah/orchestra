@@ -13,7 +13,9 @@
 
 use crate::model::{InboxMsg, Team, Workspace, new_id, now_ms};
 use crate::project::{Project, Step, StepStatus};
+use crate::skills::consent::Consent;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -33,6 +35,18 @@ pub enum Ask {
     Skills(Skills),
     Design(Design),
     Mockups(Mockups),
+    Picker(Picker),
+    /// « Autoriser le skill … ? », for the message's project. What was asked and answered is
+    /// kept apart (`skills::consent`).
+    Consent(Consent),
+}
+
+/// « Skills : chaque projet a son réglage », told once (`skills::picker`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Picker {
+    /// The projects « Passer en Manuel » changed, by page id, for « Annuler ».
+    #[serde(default, deserialize_with = "crate::lenient::vec")]
+    pub changed: Vec<String>,
 }
 
 /// The kind of the messages about mockups to choose.
@@ -341,6 +355,12 @@ impl Workspace {
         let ask = Mockups { step: step.into(), title: title.unwrap_or_default(), single };
         send(self, id, Ask::Mockups(ask))
     }
+
+    /// An AI would have used skills that need a consent in the project `id`: the inbox asks the
+    /// person, who alone answers.
+    pub fn consent_wanted(&mut self, id: &str, consent: Consent) {
+        send(self, id, Ask::Consent(consent));
+    }
 }
 
 /// The skills of the team `team` the person chose to leave as they are.
@@ -354,10 +374,47 @@ pub fn is_kept(kept: &[String], name: &str) -> bool {
     has(kept, name)
 }
 
+/// The title and the text of « Autoriser le skill … ? ».
+fn consent_words(c: &Consent) -> (Cow<'static, str>, String) {
+    // Names come from the skills' files: on one line, without Markdown's marks.
+    let plain = |t: &str| crate::richtext::one_line(&t.replace(['*', '`', '[', ']', '<', '>'], ""), 80);
+    let title = match &c.skills[..] {
+        [one] => {
+            let name = plain(&one.name);
+            crate::trf!("Autoriser le skill « {name} » ?", "Allow the skill « {name} »?")
+        }
+        all => {
+            let n = all.len();
+            crate::trf!("Autoriser {n} skills ?", "Allow {n} skills?")
+        }
+    };
+    let task = crate::richtext::one_line(&c.task, 120);
+    let who = match plain(&c.team) {
+        team if team.is_empty() => crate::tr!("L'IA", "The AI").to_string(),
+        team => crate::trf!("L'équipe {team}", "The team {team}"),
+    };
+    let text = if c.skills.len() == 1 {
+        crate::trf!(
+            "{who} voulait s'en servir pour la tâche « {task} ». Ce skill a besoin de ton accord. La tâche n'attend pas ta réponse : elle se fait sans lui.",
+            "{who} wanted to use it for the task « {task} ». This skill needs your consent. The task doesn't wait for your answer: it is done without it."
+        )
+    } else {
+        let names: Vec<String> = c.skills.iter().map(|k| plain(&k.name)).collect();
+        let names = names.join(", ");
+        crate::trf!(
+            "{who} voulait s'en servir pour la tâche « {task} » : {names}. Ces skills ont besoin de ton accord. La tâche n'attend pas ta réponse : elle se fait sans eux.",
+            "{who} wanted to use them for the task « {task} »: {names}. These skills need your consent. The task doesn't wait for your answer: it is done without them."
+        )
+    };
+    (title.into(), text)
+}
+
 impl Ask {
     /// The message's title and its text (Markdown).
-    fn words(&self) -> (&'static str, String) {
-        match self {
+    fn words(&self) -> (Cow<'static, str>, String) {
+        let (title, text) = match self {
+            // The description of a skill is a stranger's: it is only on its card, as plain text.
+            Ask::Consent(c) => return consent_words(c),
             Ask::Craft(c) => {
                 let first = c.tasks.first().map_or("", |t| t.title.as_str());
                 let first = crate::richtext::one_line(first, 120);
@@ -380,11 +437,22 @@ impl Ask {
                 (
                     SKILLS_TITLES[usize::from(crate::i18n::en())],
                     crate::trf!(
-                        "L'équipe {name} utilise ces skills, mais tu ne les as pas autorisés sur cet ordinateur quand une IA travaille seule : {skills}. Les sessions de l'équipe travaillent sans eux.",
-                        "The team {name} uses these skills, but you haven't allowed them on this computer when an AI works alone: {skills}. The team's sessions work without them."
+                        "L'équipe {name} utilise ces skills, mais ses sessions ne peuvent pas les lire dans ce projet : {skills}. Ils y sont éteints, attendent ton accord, ou le contrôle y a trouvé un danger. Les sessions de l'équipe travaillent sans eux.",
+                        "The team {name} uses these skills, but its sessions can't read them in this project: {skills}. They are switched off there, wait for your consent, or the check found a danger in them. The team's sessions work without them."
                     ),
                 )
             }
+            Ask::Picker(_) => (
+                crate::tr!(
+                    "Skills : tes projets passent en Automatique",
+                    "Skills: your projects are now on Automatic"
+                ),
+                crate::tr!(
+                    "Un nouveau réglage, propre à chaque projet, remplace « Je choisis », « Me proposer » et « Activer seul ».\n\n- **Automatique**, là où sont tes projets : quand tu en ouvres un, Orchestra peut y ajouter lui-même jusqu'à trois skills, seulement d'auteurs connus et si le contrôle de sécurité n'a rien relevé. Un message te le dit, avec « Annuler ».\n- **Manuel** : rien n'est ajouté sans ton clic.\n\nLe réglage se change projet par projet, en haut de l'écran Skills.",
+                    "A new setting, for each project, takes the place of « I choose », « Suggest » and « Switch on by itself ».\n\n- **Automatic**, where your projects are: when you open one, Orchestra may add up to three skills to it by itself, only from known authors and if the security check found nothing. A message says so, with « Undo ».\n- **Manual**: nothing is added without your click.\n\nThe setting is changed project by project, at the top of the Skills screen."
+                )
+                .to_string(),
+            ),
             Ask::Mockups(k) => {
                 let task = crate::richtext::one_line(&k.title, 120);
                 let title = if k.single {
@@ -414,7 +482,8 @@ impl Ask {
                     ),
                 )
             }
-        }
+        };
+        (title.into(), text)
     }
 
     /// Whether the message `m` asks the same thing, about the same project (`id`) or team.
@@ -427,11 +496,14 @@ impl Ask {
             // A team's skills are the same in every project.
             (Ask::Skills(a), Some(Ask::Skills(b))) => a.team == b.team,
             (Ask::Design(_), other) => matches!(other, Some(Ask::Design(_))),
+            (Ask::Picker(_), other) => matches!(other, Some(Ask::Picker(_))),
             (Ask::Mockups(a), other) => {
                 m.project == id && matches!(other, Some(Ask::Mockups(b)) if a.step == b.step)
             }
             (Ask::Craft(_), _) => former(&CRAFT_TITLES),
             (Ask::Skills(_), _) => former(&SKILLS_TITLES),
+            // Each is about other skills: none takes the place of another.
+            (Ask::Consent(_), _) => false,
         }
     }
 }
@@ -446,7 +518,7 @@ pub fn send(ws: &mut Workspace, id: &str, ask: Ask) -> Vec<String> {
     let (title, text) = ask.words();
     let kind = match ask {
         Ask::Craft(_) | Ask::Design(_) => "info",
-        Ask::Skills(_) => crate::skills::monthly::KIND,
+        Ask::Skills(_) | Ask::Picker(_) | Ask::Consent(_) => crate::skills::monthly::KIND,
         Ask::Mockups(_) => MOCKUPS_KIND,
     };
     ws.push_inbox(InboxMsg {
@@ -513,7 +585,9 @@ mod tests {
         let words = |a: Ask| match a {
             Ask::Craft(c) => c.tasks.into_iter().map(|t| t.title).collect(),
             Ask::Skills(k) => k.skills,
-            Ask::Design(_) | Ask::Mockups(_) => panic!("never asked by a session's start"),
+            Ask::Design(_) | Ask::Mockups(_) | Ask::Picker(_) | Ask::Consent(_) => {
+                panic!("never asked by a session's start")
+            }
         };
         asks.into_iter().map(words).collect()
     }
@@ -678,7 +752,29 @@ mod tests {
         c.tasks.extend([task("B"), task("C")]);
         assert!(Ask::Craft(c).words().1.contains("« Un PDF » (et 2 autres) demande"));
         let k = Skills { team: "dev".into(), name: "Dev".into(), skills: vec!["a".into(), "b".into()] };
-        assert!(Ask::Skills(k).words().1.contains("seule : a, b."));
+        assert!(Ask::Skills(k).words().1.contains("dans ce projet : a, b."));
+    }
+
+    #[test]
+    fn a_consent_is_asked_for_without_making_the_task_wait() {
+        use crate::skills::consent::Key;
+        let key = |name: &str| Key { name: name.into(), ..Default::default() };
+        let ask = |names: &[&str]| {
+            let skills = names.iter().map(|n| key(n)).collect();
+            Ask::Consent(Consent { task: "Écrire les tests".into(), team: "Tests".into(), skills })
+        };
+        let mut ws = Workspace::default();
+        send(&mut ws, "p", ask(&["vitest"]));
+        assert!(send(&mut ws, "p", ask(&["pdf", "[tdd](x)"])).is_empty());
+        let (one, two) = (&ws.inbox[0], &ws.inbox[1]);
+        assert_eq!(one.title, "Autoriser le skill « vitest » ?");
+        assert!(one.text.starts_with("L'équipe Tests voulait"), "{}", one.text);
+        assert_eq!(two.title, "Autoriser 2 skills ?");
+        assert!(two.text.contains(": pdf, tdd(x)."), "{}", two.text);
+        // Neither the responder nor a messaging app answers it.
+        assert!(!one.waits_for_person() && !one.being_sorted());
+        let read = serde_json::from_str::<InboxMsg>(&serde_json::to_string(one).unwrap());
+        assert_eq!(read.unwrap().asks, one.asks);
     }
 
     /// The file and the messages are read whatever a newer or older version wrote.

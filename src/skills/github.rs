@@ -72,8 +72,8 @@ pub struct Fetched {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan: Option<super::scan::Report>,
     /// Usable in Orchestra's autonomous sessions (`autonomous.rs`): the fingerprint of the
-    /// files the person validated, their tools shown. None: not usable there (the default). A
-    /// new version, or files changed since, no longer match it: validated again first.
+    /// files the person validated, their tools shown; empty: they said no. None: they never
+    /// answered (the default). A new version, or files changed since, no longer match it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomous: Option<String>,
     /// Its licence and its repository's date, read when it was fetched (`trust.rs`).
@@ -621,6 +621,7 @@ impl Checkout {
                     licence: super::trust::licence(dir, &self.dir),
                     updated_at: self.date,
                     runs: None,
+                    files: None,
                 },
             }
         })
@@ -822,7 +823,9 @@ pub(super) fn stage(
         let staged = work.join("out").join(&folder);
         copy_skill(&dir, &staged)?;
         // Scanned as copied: the copy is what gets installed, then switched on.
-        fetched.scan = Some(super::scan::scan(&staged));
+        let report = super::scan::scan(&staged);
+        fetched.facts.files = Some(report.fingerprint.clone());
+        fetched.scan = Some(report);
         let changes = replaces
             .first()
             .map(|(old, _)| super::update::changes(&store.join(old), &staged))
@@ -1339,10 +1342,10 @@ mod tests {
         .unwrap();
         let again = added(&store)[1].fetched.scan.clone().unwrap();
         assert_eq!(again.verdict(), super::super::scan::Verdict::Danger);
-        assert_eq!(
-            read_fetched(&store.join("pdf.json")).unwrap().scan,
-            Some(again)
-        );
+        let kept = read_fetched(&store.join("pdf.json")).unwrap();
+        assert_eq!(kept.scan, Some(again));
+        // The files as they were fetched stay known.
+        assert_eq!(kept.facts.files, Some(report.fingerprint));
         fs::write(store.join("pdf/scripts/run.sh"), "echo v1\n").unwrap();
 
         // No work folder left behind.

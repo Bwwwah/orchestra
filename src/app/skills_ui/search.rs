@@ -74,8 +74,6 @@ struct Waiting {
     name: String,
     /// Its copy was made for this: « Annuler » removes it.
     fresh: bool,
-    /// Its box for the autonomous sessions; None for a danger.
-    alone: Option<alone::Offer>,
 }
 
 #[derive(Default)]
@@ -315,7 +313,7 @@ impl Search {
             explain: self
                 .waiting
                 .as_ref()
-                .map(|w| (w.name.clone(), w.asking.clone(), w.alone.clone())),
+                .map(|w| (w.name.clone(), w.asking.clone())),
         }
     }
 }
@@ -360,9 +358,8 @@ pub(super) struct Shown {
     pub more: usize,
     /// A skill can be added: no other one is on its way.
     pub free: bool,
-    /// The skill just added whose check found something, by its name, with its box for the
-    /// autonomous sessions.
-    pub explain: Option<(String, explain::Asking, Option<alone::Offer>)>,
+    /// The skill just added whose check found something, by its name.
+    pub explain: Option<(String, explain::Asking)>,
 }
 
 /// What the person asked for.
@@ -705,12 +702,17 @@ impl NotesApp {
             Err(e) => return self.fail(not_added(e)),
         };
         self.relist_skills();
-        self.switch_found(&dir, fresh, project, false);
+        self.switch_found(&dir, fresh, project, None);
     }
 
-    /// Switches on the skill in `dir`, just added; `confirmed`: what its check found was read.
-    /// Otherwise it is explained first.
-    fn switch_found(&mut self, dir: &Path, fresh: bool, project: Option<String>, confirmed: bool) {
+    /// Switches on the skill in `dir`, just added; `accepted`: as for `switch_skill`.
+    fn switch_found(
+        &mut self,
+        dir: &Path,
+        fresh: bool,
+        project: Option<String>,
+        accepted: Option<&str>,
+    ) {
         let at = self.skill_add.added.iter().position(|a| a.dir == dir);
         let Some(i) = at else {
             self.fail(crate::tr!(
@@ -720,25 +722,18 @@ impl NotesApp {
             return;
         };
         let name = self.skill_add.added[i].fetched.name.clone();
-        self.switch_skill(i, project.clone(), true, confirmed);
+        self.switch_skill(i, project.clone(), true, accepted);
         let s = &mut self.skill_add;
         s.for_project = None;
         if let Some(asking) = s.confirm.take() {
             s.reveal_confirm = false;
             if !matches!(self.view, View::Skills) {
                 self.ack(crate::trf!(
-                    "« {name} » attend ton accord dans l'écran Skills : le contrôle a relevé quelque chose.",
-                    "« {name} » waits for your consent on the Skills screen: the check found something."
+                    "« {name} » attend ton accord dans l'écran Skills : il y a quelque chose à vérifier.",
+                    "« {name} » waits for your consent on the Skills screen: there is something to check."
                 ));
             }
-            let s = &mut self.skill_add;
-            let added = s.added.iter().find(|a| a.dir == dir);
-            s.search.waiting = Some(Waiting {
-                asking,
-                name,
-                fresh,
-                alone: added.and_then(|a| alone::Offer::new(a, fresh)),
-            });
+            self.skill_add.search.waiting = Some(Waiting { asking, name, fresh });
             return;
         }
         match s.switch_note.take() {
@@ -772,24 +767,14 @@ impl NotesApp {
             }
             return;
         }
-        if let explain::Answer::Alone(on) = answer {
-            let waiting = self.skill_add.search.waiting.as_mut();
-            if let Some(o) = waiting.and_then(|w| w.alone.as_mut()) {
-                o.on = on;
-            }
-            return;
-        }
         let Some(w) = self.skill_add.search.waiting.take() else {
             return;
         };
         self.relist_skills();
         if answer == explain::Answer::Yes {
             self.skill_add.gained = None;
-            self.switch_found(&w.asking.dir, w.fresh, w.asking.project, true);
-            // The box was read with the rest: « Activer » confirms it too.
-            if let Some(o) = w.alone {
-                self.confirm_gained(o);
-            }
+            let Waiting { asking, fresh, .. } = w;
+            self.switch_found(&asking.dir, fresh, asking.project, Some(&asking.fingerprint));
             return;
         }
         if w.fresh && self.drop_found(&w.asking.dir) {
@@ -1024,7 +1009,7 @@ mod tests {
             let added = github::added(&store);
             let a = added.iter().find(|a| a.dir == dir).unwrap();
             let r = a.fetched.scan.as_ref().unwrap();
-            let asking = explain::Asking::new(&dir, Some("p".into()), r);
+            let asking = explain::Asking::new(&dir, Some("p".into()), r, vec![]);
             assert_eq!(asking.is_some(), asks, "{name}");
             let folder = tmp("gate-project");
             if !asks {

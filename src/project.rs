@@ -398,6 +398,14 @@ pub struct Step {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub images: StepImages,
+    /// The skills chosen for it (`skills::assign`; None: not chosen yet). On this computer only,
+    /// like the AI: each has its own skills. Unreadable: none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub skills: Option<crate::skills::assign::TaskSkills>,
 }
 
 /// A step sent back by the Security team before the merge, or a sub-task by Security or
@@ -850,6 +858,14 @@ pub struct Project {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub new_tasks: NewTasks,
+    /// « Qui choisit les skills » (`skills::picker`), shared like the modules. None: nobody
+    /// chose, or a copy that went through an older version; read with `skills_picked_by`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub skill_picker: Option<crate::skills::picker::Picker>,
 }
 
 /// What the AI does with a new task (`Project::new_tasks`).
@@ -1155,6 +1171,10 @@ impl Project {
         for s in &mut self.steps {
             s.model.clear();
             s.agent = None;
+            s.skills = None;
+        }
+        for plan in self.groups.iter_mut().filter_map(|g| g.plan.as_mut()) {
+            plan.subtasks.iter_mut().for_each(|s| s.skills = None);
         }
         self.sessions.clear();
         self.sessions_cleared = 0;
@@ -1195,6 +1215,7 @@ impl Project {
                 self.new_tasks = o.new_tasks;
                 // Never changes; theirs lacks it when it went through an older version.
                 self.template = o.template.or(self.template);
+                self.skill_picker = self.skill_picker.or(o.skill_picker);
                 // Each copy counts its own sessions: the most either saw.
                 for (id, n) in &o.lesson_repeats {
                     let e = self.lesson_repeats.entry(id.clone()).or_default();
@@ -1314,9 +1335,10 @@ impl Project {
                     if !is_day(&s.due) {
                         s.due.clear();
                     }
-                    // Decided on each computer: another's AIs and models aren't ours.
+                    // Decided on each computer: another's AIs, models and skills aren't ours.
                     s.model.clear();
                     s.agent = None;
+                    s.skills = None;
                     self.steps.push(s);
                     changed = true;
                 }
@@ -1348,6 +1370,7 @@ impl Project {
             self.summary_updated = disk.summary_updated;
             self.summary_by = disk.summary_by.clone();
         }
+        self.skill_picker = self.skill_picker.or(disk.skill_picker);
         let open = self.open_subtasks();
         for (id, t) in &disk.deleted_steps {
             let e = self.deleted_steps.entry(id.clone()).or_insert(*t);
@@ -1360,7 +1383,13 @@ impl Project {
             match self.steps.iter_mut().find(|s| s.id == ds.id) {
                 Some(s) => {
                     if takes_theirs(s, ds) {
-                        *s = ds.clone();
+                        let ours = std::mem::replace(s, ds.clone()).skills;
+                        // Only the person, in the window, chooses skills by hand or leaves them
+                        // to the AI again: a session taking the step meanwhile doesn't undo it.
+                        let by_hand = |k: &crate::skills::assign::TaskSkills| k.by_person();
+                        if ours.as_ref().is_some_and(by_hand) || s.skills.as_ref().is_some_and(by_hand) {
+                            s.skills = ours;
+                        }
                     }
                 }
                 None => self.steps.push(ds.clone()),
@@ -1477,6 +1506,7 @@ impl Project {
             mockups: None,
             compared: Vec::new(),
             images: StepImages::default(),
+            skills: None,
         };
         let id = s.id.clone();
         self.steps.push(s);
@@ -1523,6 +1553,20 @@ impl Project {
             s.agent = agent;
             self.touch();
         }
+        true
+    }
+
+    /// Keep `skills` as those of step `id` (None: not chosen). On this computer only: not an
+    /// edit for the other copies. False: no such step.
+    pub fn set_step_skills(
+        &mut self,
+        id: &str,
+        skills: Option<crate::skills::assign::TaskSkills>,
+    ) -> bool {
+        let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        s.skills = skills;
         true
     }
 
@@ -2546,17 +2590,18 @@ impl Workspace {
 /// The project as Markdown, for the AIs: status, folder, summary, steps, sessions.
 #[cfg(test)]
 pub fn project_to_markdown(page: &Page) -> String {
-    project_to_markdown_with(page, &[], false)
+    project_to_markdown_with(page, &[], false, &mut Default::default())
 }
 
 /// The project's state of play. `compact` (what an autonomous session reads before each
 /// step): the finished steps are only counted and the AI sessions are left out, since a
 /// session that starts a new conversation at each step reads this again and again. `teams`:
-/// the space's, to name the team of each step.
+/// the space's, to name the team of each step. `cuts`: what is shortened in the steps' details.
 pub fn project_to_markdown_with(
     page: &Page,
     teams: &[crate::model::Team],
     compact: bool,
+    cuts: &mut crate::state_cut::Cuts,
 ) -> String {
     let Some(pr) = &page.project else {
         return String::new();
@@ -2841,7 +2886,8 @@ pub fn project_to_markdown_with(
         ));
         // Its details, quoted under it, for the open steps (a done one needs only its title).
         if s.status != StepStatus::Done && !s.description.is_empty() {
-            for line in s.description.lines().filter(|l| !l.trim().is_empty()) {
+            let details = cuts.step(&s.id, &s.description);
+            for line in details.lines().filter(|l| !l.trim().is_empty()) {
                 out.push_str(&format!("{indent}    > {}\n", line.trim_end()));
             }
         }

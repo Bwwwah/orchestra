@@ -49,6 +49,14 @@ pub fn comparable(skills: &[Active]) -> bool {
         .any(|(i, s)| skills[i + 1..].iter().any(|o| s.meets(o)))
 }
 
+/// Whether one of two skills (name, description) is enough, without asking an AI: the same one,
+/// a copy of it under another name, or two well-known ones that bring the same thing.
+pub(super) fn one_is_enough(a: (&str, &str), b: (&str, &str)) -> bool {
+    let (x, y) = (a.0.to_lowercase(), b.0.to_lowercase());
+    let copy = !a.1.trim().is_empty() && a.1.trim() == b.1.trim();
+    x == y || copy || super::recommend::same_work(&x, &y)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Duplicate,

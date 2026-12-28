@@ -360,7 +360,7 @@ fn add_in(list: &Path, root: &Path, agent: Agent, name: &str) -> Result<Account,
 }
 
 /// A folder only this user may open: the AI keeps its sign-in there.
-fn private_dir(dir: &Path) -> std::io::Result<()> {
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
     #[cfg(unix)]

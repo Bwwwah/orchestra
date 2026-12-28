@@ -1,10 +1,10 @@
 //! What a team (`model::Team`) gives the autonomous session that takes one of its steps: the
-//! AI that works, the account it works on and the skills it uses.
+//! AI that works and the account it works on. Its skills weigh in the choice of those of the
+//! step (`skills::assign`).
 //!
-//! The AI the person chose for a step (`Step::agent`) always wins over its team's. A team
-//! widens nothing: only skills the person validated for autonomous sessions are named, and an
-//! account of the team that isn't on this computer is never replaced silently on the
-//! person's own space (`account`).
+//! The AI the person chose for a step (`Step::agent`) always wins over its team's. An account
+//! of the team that isn't on this computer is never replaced silently on the person's own
+//! space (`account`).
 
 use crate::accounts::Account;
 use crate::auto::Agent;
@@ -166,7 +166,7 @@ pub fn refusal(
     }
 }
 
-/// The team's skills among those the person validated for autonomous sessions (`ready`, by
+/// The team's skills among those usable in the project's autonomous sessions (`ready`, by
 /// name), then those it lists that aren't: these are never used.
 pub fn skills(team: &Team, ready: &[String]) -> (Vec<String>, Vec<String>) {
     let mut usable = Vec::new();
@@ -180,24 +180,10 @@ pub fn skills(team: &Team, ready: &[String]) -> (Vec<String>, Vec<String>) {
     (usable, left)
 }
 
-/// Said to the AI that takes a step of the team: the skills to use. Empty without any, and
-/// for Antigravity, whose sessions don't get Orchestra's server (`use_skill`).
-pub fn skills_note(team: &Team, agent: Agent, ready: &[String]) -> String {
-    let (usable, _) = skills(team, ready);
-    if usable.is_empty() || agent == Agent::Antigravity {
-        return String::new();
-    }
-    let names = usable.join(", ");
-    crate::trf!(
-        "\nÉquipe : cette étape est à l'équipe {}, qui travaille avec ces skills : {names}. Charge-les avec use_skill (outil d'Orchestra) avant de la faire, et suis-les.",
-        "\nTeam: this step is the team {}'s, which works with these skills: {names}. Load them with use_skill (an Orchestra tool) before doing it, and follow them.",
-        crate::richtext::one_line(&team.name, 60)
-    )
-}
-
-/// The names of the skills validated for autonomous sessions on this computer.
-pub fn ready_skills() -> Vec<String> {
-    crate::skills::autonomous::ready(&crate::skills::github::store_dir())
+/// The names of the skills usable in the autonomous sessions of a project on this computer;
+/// `open`: what it lets in.
+pub fn ready_skills(open: &crate::skills::autonomous::Open) -> Vec<String> {
+    crate::skills::autonomous::ready(&crate::skills::github::store_dir(), open)
         .into_iter()
         .map(|r| r.name)
         .collect()
@@ -331,11 +317,6 @@ mod tests {
             skills(&t, &ready),
             (vec!["tdd".into()], vec!["danger".into()])
         );
-        let note = skills_note(&t, Agent::ClaudeCode, &ready);
-        assert!(note.contains("tdd") && note.contains("use_skill"), "{note}");
-        assert!(!note.contains("danger") && !note.contains("pdf"), "{note}");
-        assert!(skills_note(&t, Agent::Antigravity, &ready).is_empty());
-        assert!(skills_note(&t, Agent::ClaudeCode, &[]).is_empty());
     }
 
     #[test]

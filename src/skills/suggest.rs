@@ -448,7 +448,7 @@ pub struct Project {
     /// When the last message was sent, in seconds since 1970; 0: never.
     #[serde(default)]
     told_at: u64,
-    /// The names of the skills « Activer seul » switched on there, kept once taken back.
+    /// The names of the skills Orchestra switched on there by itself, kept once taken back.
     #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub by_itself: Vec<String>,
 }
@@ -544,20 +544,14 @@ fn tell(p: &mut Project, made: &Made, sent: bool, now: u64) {
     }
 }
 
-/// « Activer seul » switched the skills `names` on in the project `id`.
+/// Orchestra switched the skills `names` on by itself in the project `id`.
 pub fn switched_on(id: &str, names: &[String]) -> Result<(), String> {
     change(&file(), id, |p| p.by_itself.extend_from_slice(names))
 }
 
-/// « Activer seul » was just chosen: every project is looked at again when it is opened.
-pub fn look_again() -> Result<(), String> {
-    let file = file();
-    let _lock = crate::store::lock_file(&file);
-    let mut all = load_from(&file);
-    for p in all.projects.values_mut() {
-        p.seen = None;
-    }
-    write(&file, &all)
+/// « Automatique » was just chosen for the project `id`: it is looked at again when opened.
+pub fn look_again(id: &str) -> Result<(), String> {
+    change(&file(), id, |p| p.seen = None)
 }
 
 /// Forgets the skills just `read` again whose check now finds something.

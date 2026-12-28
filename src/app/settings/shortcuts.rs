@@ -47,6 +47,20 @@ impl NotesApp {
                     ),
                     ("Cmd/Ctrl + N", crate::tr!("Nouvelle page", "New page")),
                     (
+                        "Cmd/Ctrl + Z",
+                        crate::tr!(
+                            "Annuler le dernier changement de la page",
+                            "Undo the page's last change"
+                        ),
+                    ),
+                    (
+                        crate::tr!(
+                            "Cmd/Ctrl + Maj + Z | Cmd/Ctrl + Y",
+                            "Cmd/Ctrl + Shift + Z | Cmd/Ctrl + Y"
+                        ),
+                        crate::tr!("Rétablir", "Redo"),
+                    ),
+                    (
                         "Cmd/Ctrl + L",
                         crate::tr!("Copier le lien de la page", "Copy the page's link"),
                     ),

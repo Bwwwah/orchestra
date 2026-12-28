@@ -504,6 +504,7 @@ mod tests {
                         runs: &[],
                         teams: &s.teams,
                         planned: &[],
+                        skills: None,
                         own_ais: &s.own_ais,
                         waiting: waiting(&s.pr, &s.teams),
                         splitting: s.splitting.clone(),

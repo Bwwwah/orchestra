@@ -45,6 +45,11 @@ pub struct Facts {
     /// What it can run (`Contents::runs`); None: read before this was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs: Option<super::preview::Contents>,
+    /// The fingerprint of its files as they were fetched (`scan::fingerprint`), never made
+    /// again: files changed since are no longer their author's. None: fetched before this was
+    /// kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<String>,
 }
 
 /// How a skill ranks, the smallest first. Each part is a few steps wide, so that the next one
@@ -305,6 +310,7 @@ mod tests {
                 licence,
                 updated_at,
                 runs: None,
+                files: None,
             },
         }
     }

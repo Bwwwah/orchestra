@@ -32,6 +32,7 @@ mod task_cards;
 mod task_debate;
 mod task_pictures;
 mod task_select;
+mod task_skills;
 mod tasks;
 pub(super) use launch::task_block;
 pub(super) use task_select::pick_box;
@@ -59,7 +60,7 @@ pub use pages::PageRow;
 pub(super) use pages::{folder_view, page_tree, source_banner};
 pub(super) use settings_panel::SettingsPanel;
 use suggest::{ai_steps, more_tasks_menu};
-pub(super) use tasks::select_task;
+pub(super) use tasks::{select_task, task_open};
 use tasks::steps_card;
 pub(super) use team_steps::{check_box, note_added, note_trashed, show_new_task, tasks_shown};
 
@@ -1096,6 +1097,9 @@ pub(super) struct Cx<'a> {
     pub teams: Vec<crate::model::Team>,
     /// The AI planned for each task whose team chooses by itself (`NotesApp::team_picks`).
     pub planned: Vec<(String, crate::team_ai::pick::Pick)>,
+    /// Where the project's skills stand, for a task's details (`NotesApp::task_shelf`; None: not
+    /// read yet, or no task open).
+    pub skills: Option<Arc<crate::skills::shelf::Shelf>>,
     /// The AIs added by hand, offered for a task.
     pub own_ais: Vec<crate::own_ai::OwnAi>,
     /// The « … » button of that head, for the caller to put the menu under
@@ -2961,6 +2965,7 @@ mod new_step_field_tests {
                     team: Default::default(),
                     teams: s.teams.clone(),
                     planned: s.planned.clone(),
+                    skills: None,
                     own_ais: vec![],
                     menu_button: None,
                 };
@@ -3989,6 +3994,7 @@ mod new_step_field_tests {
             title: title.into(),
             team: Some(team.into()),
             after: after.to_vec(),
+            skills: None,
         };
         let p = super::super::ai_sort::Proposal {
             text: "Un export PDF".into(),

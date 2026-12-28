@@ -1,7 +1,7 @@
-//! What Orchestra does with the skills suggested for a project without being asked on the
-//! screen Skills (`skills::auto`): the three choices of its settings, the look at a project
-//! when the person opens it, off the UI thread, and its message in the inbox, with « Ajouter »
-//! or « Annuler ».
+//! « Qui choisit les skills dans … », on the screen Skills (`skills::picker`), and what
+//! Orchestra does without being asked in a project on « Automatique » (`skills::auto`): the look
+//! at it when the person opens it, off the UI thread, and its message in the inbox, with
+//! « Ajouter » or « Annuler ».
 //!
 //! Only opening a project's page starts it: one received from another member is left alone
 //! until then.
@@ -11,9 +11,10 @@ use super::suggestions::{Asker, Brought, said_added, taken};
 use super::*;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
-use crate::model::{InboxMsg, SkillSuggest};
+use crate::model::InboxMsg;
 use crate::skills::ProjectFolder;
 use crate::skills::auto::{self, Item, Made, News, State};
+use crate::skills::picker::{self, Picker};
 use crate::skills::suggest::{self, Kept, Suggestion};
 use crate::skills::{github, signals};
 use std::collections::HashMap;
@@ -75,7 +76,7 @@ struct Found {
     picked: Vec<Suggestion>,
 }
 
-/// Skills being switched on by « Activer seul ».
+/// Skills being switched on by Orchestra.
 pub(super) struct Alone {
     made: Made,
     picked: Vec<Suggestion>,
@@ -122,40 +123,56 @@ fn look(
     })
 }
 
-/// The three choices and what the one made does; the new one when clicked.
-pub(super) fn choice(ui: &mut egui::Ui, now: SkillSuggest) -> Option<SkillSuggest> {
-    let title = RichText::new(crate::tr!(
-        "Quand un skill irait bien à un projet",
-        "When a skill would suit a project"
-    ))
-    .font(typo::semibold(typo::TEXT))
-    .color(palette::TEXT);
-    ui.label(title);
-    let mut chosen = now;
-    let items = [
-        (SkillSuggest::Choose, crate::tr!("Je choisis", "I choose")),
-        (SkillSuggest::Propose, crate::tr!("Me proposer", "Suggest")),
-        (
-            SkillSuggest::Auto,
-            crate::tr!("Activer seul", "Switch on by itself"),
-        ),
-    ];
-    let changed = kit::segmented(ui, &mut chosen, &items).changed();
-    let said = match now {
-        SkillSuggest::Choose => crate::tr!(
-            "Rien n'est cherché ni proposé : tu ajoutes tes skills toi-même.",
-            "Nothing is looked for nor suggested: you add your skills yourself."
-        ),
-        SkillSuggest::Propose => crate::tr!(
-            "Un message dans la boîte de réception quand tu ouvres un projet pour la première fois, puis quand il change nettement, une fois par semaine au plus. Rien n'est ajouté sans ton clic.",
-            "A message in the inbox when you first open a project, then when it changes a lot, once a week at most. Nothing is added without your click."
-        ),
-        SkillSuggest::Auto => crate::tr!(
-            "Quand tu ouvres un projet, Orchestra y active au plus trois skills, seulement d'auteurs connus et si le contrôle ne relève rien. Tu reçois un message avec Annuler. Une IA qui travaille seule ne les lit pas sans ton accord.",
-            "When you open a project, Orchestra switches on at most three skills there, only from known authors and if the check finds nothing. You get a message with Undo. An AI working alone doesn't read them without your consent."
-        ),
+/// Who chooses the skills of the project shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Who {
+    pub(super) now: Picker,
+    /// The project is read-only: its settings can't be changed.
+    pub(super) locked: bool,
+}
+
+/// The card « Qui choisit les skills dans … » of the project `title`, and what the choice made
+/// does; the new one when clicked.
+pub(super) fn choice(ui: &mut egui::Ui, title: &str, who: Who) -> Option<Picker> {
+    let mut chosen = who.now;
+    let card = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.y = 10.0;
+        let name = cut_chars(title, 60);
+        let head = crate::trf!(
+            "Qui choisit les skills dans « {name} »",
+            "Who chooses the skills in « {name} »"
+        );
+        let head = RichText::new(head)
+            .font(typo::title(typo::CARD_TITLE))
+            .color(palette::TEXT);
+        ui.add(egui::Label::new(head).wrap());
+        let items = [
+            (Picker::Auto, crate::tr!("Automatique", "Automatic")),
+            (Picker::Manual, crate::tr!("Manuel", "Manual")),
+        ];
+        let pick = |ui: &mut egui::Ui| kit::segmented(ui, &mut chosen, &items).changed();
+        let changed = ui.add_enabled_ui(!who.locked, pick).inner;
+        let said = match who.now {
+            Picker::Auto => crate::tr!(
+                "Pour chaque tâche, l'IA prend ceux qui servent parmi les skills allumés ici. Quand tu ouvres ce projet, Orchestra peut en ajouter jusqu'à trois, seulement d'auteurs connus et si le contrôle ne relève rien : un message te le dit, avec « Annuler ». Allumer un skill toi-même vaut accord pour les IA qui travaillent seules, sans outil de plus.",
+                "For each task, the AI takes those that help among the skills switched on here. When you open this project, Orchestra may add up to three, only from known authors and if the check finds nothing: a message says so, with « Undo ». Switching a skill on yourself is your consent for the AIs working alone, with no extra tool."
+            ),
+            Picker::Manual => crate::tr!(
+                "Chaque équipe utilise les skills que tu lui donnes. Rien n'est ajouté sans ton clic. Allumer un skill toi-même vaut accord pour les IA qui travaillent seules, sans outil de plus.",
+                "Each team uses the skills you give it. Nothing is added without your click. Switching a skill on yourself is your consent for the AIs working alone, with no extra tool."
+            ),
+        };
+        text(ui, said, typo::CAPTION, palette::TEXT_FAINT);
+        if who.locked {
+            let said = crate::tr!(
+                "Ce projet est en lecture seule : décoche-la dans le menu du projet, sous Visibilité, pour changer ce réglage.",
+                "This project is read-only: untick it in the project's menu, under Visibility, to change this setting."
+            );
+            text(ui, said, typo::CAPTION, palette::BLOCKED);
+        }
+        changed
     };
-    text(ui, said, typo::CAPTION, palette::TEXT_FAINT);
+    let changed = kit::card(ui, card).inner;
     changed.then_some(chosen)
 }
 
@@ -222,18 +239,36 @@ fn drop_former(inbox: &mut Vec<InboxMsg>, id: &str) -> Vec<String> {
 }
 
 impl NotesApp {
-    /// The choice at the bottom of the screen Skills: every project is looked at again, as it
-    /// says, the next time it is opened.
-    pub(super) fn choose_suggest(&mut self, choice: SkillSuggest) {
-        self.ws.settings.skill_suggest = choice;
-        self.dirty_since.get_or_insert_with(Instant::now);
-        self.skill_add.auto.looked.clear();
-        if choice == SkillSuggest::Auto
-            && let Err(e) = suggest::look_again()
-        {
-            self.fail(e);
+    /// The choice on the screen Skills, for the project `id`: on « Automatique », it is looked
+    /// at again the next time it is opened.
+    pub(super) fn choose_picker(&mut self, id: &str, choice: Picker) {
+        if !picker::choose(&mut self.ws, id, choice) {
+            return;
         }
-        self.skill_add.suggested = suggest::load();
+        self.dirty_since.get_or_insert_with(Instant::now);
+        if choice == Picker::Auto {
+            self.skill_add.auto.looked.remove(id);
+            if let Err(e) = suggest::look_again(id) {
+                self.fail(e);
+            }
+            self.skill_add.suggested = suggest::load();
+        }
+    }
+
+    /// Who chooses the skills of the project `id`; « Manuel » when it is gone: nothing is to
+    /// be added there.
+    pub(super) fn skill_picker_of(&self, id: &str) -> Picker {
+        let page = self.ws.page(id).and_then(|p| p.project.as_ref());
+        page.map_or(Picker::Manual, |pr| pr.skills_picked_by())
+    }
+
+    /// What the card « Qui choisit les skills dans … » shows for the project `id`.
+    pub(super) fn who_picks(&self, id: &str) -> Option<Who> {
+        let pr = self.ws.page(id)?.project.as_ref()?;
+        Some(Who {
+            now: pr.skills_picked_by(),
+            locked: pr.read_only,
+        })
     }
 
     /// Whether skills are being added: nothing else can be meanwhile.
@@ -261,12 +296,11 @@ impl NotesApp {
                 self.skills_looked(ctx, got);
             }
         }
-        if self.ws.settings.skill_suggest == SkillSuggest::Choose
-            || self.skill_add.looking.running.is_some()
-        {
+        if self.skill_add.looking.running.is_some() {
             return;
         }
-        let open = self.project_open().map(str::to_string);
+        let automatic = |id: &&str| self.skill_picker_of(id) == Picker::Auto;
+        let open = self.project_open().filter(automatic).map(str::to_string);
         let now = Instant::now();
         if self.skill_add.auto.due(open.as_deref(), now) {
             if let Some(id) = open {
@@ -306,9 +340,9 @@ impl NotesApp {
     /// Keeps what a look gave, then switches on what may be, or proposes it all.
     fn skills_looked(&mut self, ctx: &egui::Context, got: Looked) {
         let Some(found) = got.found else { return };
-        let choice = self.ws.settings.skill_suggest;
         // Another space was opened, or the person chose otherwise meanwhile.
-        if got.space != crate::store::space_id() || choice == SkillSuggest::Choose {
+        if got.space != crate::store::space_id() || self.skill_picker_of(&got.id) == Picker::Manual
+        {
             return;
         }
         let Found {
@@ -329,7 +363,7 @@ impl NotesApp {
         }
         let page = self.ws.page(&id).and_then(|p| p.project.as_ref());
         // In a project only to be read, nothing changes without a click.
-        let may = choice == SkillSuggest::Auto && page.is_some_and(|pr| !pr.read_only);
+        let may = page.is_some_and(|pr| !pr.read_only);
         let already = self.skill_add.suggested.of(&id).by_itself.len();
         let chosen = if may {
             auto::to_switch_on(&picked, already)
@@ -379,7 +413,7 @@ impl NotesApp {
         self.dirty_since.get_or_insert_with(Instant::now);
     }
 
-    /// « Activer seul » just switched `brought` on in the project `id`: a message says so.
+    /// Orchestra just switched `brought` on in the project `id`: a message says so.
     pub(super) fn switched_on_alone(&mut self, id: &str, a: Alone, brought: Vec<Brought>) {
         let of = |b: &Brought| {
             let same = |k: &&Suggestion| Item::of(&k.record).is(&b.fetched);
@@ -598,30 +632,37 @@ mod tests {
 
     #[test]
     fn the_choice_is_made_and_explained() {
-        type S = (bool, SkillSuggest);
-        let mut h = Harness::builder().with_size([700.0, 200.0]).build_ui_state(
-            |ui, (ready, now): &mut S| {
-                if !*ready {
-                    crate::app::setup_fonts(ui.ctx());
-                    *ready = true;
-                    return;
-                }
-                if let Some(c) = choice(ui, *now) {
-                    *now = c;
-                }
-            },
-            (false, SkillSuggest::default()),
-        );
-        h.run_steps(4);
-        for (label, wanted) in [
-            ("Activer seul", SkillSuggest::Auto),
-            ("Je choisis", SkillSuggest::Choose),
-            ("Me proposer", SkillSuggest::Propose),
-        ] {
-            h.get_by_role_and_label(egui::accesskit::Role::RadioButton, label)
-                .click();
+        const MANUAL: &str =
+            "Chaque équipe utilise les skills que tu lui donnes. Rien n'est ajouté sans ton clic. Allumer un skill toi-même vaut accord pour les IA qui travaillent seules, sans outil de plus.";
+        const RADIO: egui::accesskit::Role = egui::accesskit::Role::RadioButton;
+        // Wide, then narrow.
+        for width in [700.0, 320.0] {
+            let mut h = Harness::builder().with_size([width, 400.0]).build_ui_state(
+                |ui, who: &mut Who| {
+                    if crate::app::fonts_ready(ui)
+                        && let Some(c) = choice(ui, "Site", *who)
+                    {
+                        who.now = c;
+                    }
+                },
+                Who::default(),
+            );
+            h.run_steps(4);
+            h.get_by_label("Qui choisit les skills dans « Site »");
+            assert!(h.query_by_label(MANUAL).is_none());
+            for (label, wanted) in [("Manuel", Picker::Manual), ("Automatique", Picker::Auto)] {
+                h.get_by_role_and_label(RADIO, label).click();
+                h.run_steps(24);
+                assert_eq!(h.state().now, wanted);
+                assert_eq!(h.query_by_label(MANUAL).is_some(), wanted == Picker::Manual);
+            }
+            // A read-only project.
+            h.state_mut().locked = true;
             h.run_steps(24);
-            assert_eq!(h.state().1, wanted);
+            h.get_by_role_and_label(RADIO, "Manuel").click();
+            h.run_steps(24);
+            assert_eq!(h.state().now, Picker::Auto);
+            h.get_by_label_contains("Ce projet est en lecture seule");
         }
     }
 }

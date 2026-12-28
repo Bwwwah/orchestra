@@ -127,6 +127,12 @@ fn view_id(page_id: &str) -> egui::Id {
     egui::Id::unique(("tasks-view", page_id))
 }
 
+/// Whether the details of a task of project `page_id` are open.
+pub(in crate::app) fn task_open(ctx: &egui::Context, page_id: &str) -> bool {
+    let v: Option<View> = ctx.data(|d| d.get_temp(view_id(page_id)));
+    v.is_some_and(|v| v.selected.is_some())
+}
+
 /// Show `step` in the details panel of project `page_id` (« Mes tâches », a search…).
 pub(in crate::app) fn select_task(ctx: &egui::Context, page_id: &str, step: &str) {
     let id = view_id(page_id);
@@ -161,6 +167,8 @@ enum Change {
     Priority(Vec<String>, StepPriority),
     Due(String, String),
     Team(String, Option<String>),
+    /// Its skills, chosen by the person; None: the AI chooses them.
+    Skills(String, Option<crate::skills::assign::TaskSkills>),
     /// The Security team's veto, with why (`teams::send_back`).
     SendBack(String, String),
     Reorder(Vec<String>),
@@ -258,6 +266,9 @@ fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team
         Change::Team(id, team) => {
             pr.set_step_team(&id, team.as_deref());
         }
+        Change::Skills(id, skills) => {
+            pr.set_step_skills(&id, skills);
+        }
         Change::SendBack(_, _) if !pr.role_of(me).may_veto() => {}
         Change::SendBack(id, why) => {
             // Signed with the person's name in the project, when they have one.
@@ -319,6 +330,8 @@ struct Ctx<'a> {
     teams: &'a [crate::model::Team],
     /// The AI planned for each task whose team chooses by itself.
     planned: &'a [(String, crate::team_ai::pick::Pick)],
+    /// Where the project's skills stand (None: not read yet).
+    skills: Option<&'a crate::skills::shelf::Shelf>,
     own_ais: &'a [crate::own_ai::OwnAi],
     /// The sub-tasks no session can start yet, and why (`waiting`).
     waiting: Vec<(String, String)>,
@@ -358,6 +371,7 @@ impl<'a> Ctx<'a> {
             runs: cx.step_runs.as_slice(),
             teams: cx.teams.as_slice(),
             planned: cx.planned.as_slice(),
+            skills: cx.skills.as_deref(),
             own_ais: cx.own_ais.as_slice(),
             waiting: waiting(cx.pr, &cx.teams),
             splitting: cx.ai.splitting(cx.page_id),
@@ -418,6 +432,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         runs: cx.step_runs.as_slice(),
         teams: cx.teams.as_slice(),
         planned: cx.planned.as_slice(),
+        skills: cx.skills.as_deref(),
         own_ais: cx.own_ais.as_slice(),
         waiting: waiting(cx.pr, &cx.teams),
         splitting: cx.ai.splitting(page_id),
@@ -1713,6 +1728,15 @@ fn task_panel(
         if let Some(step) = seen {
             actions.push(Action::ShowMockups(c.page_id.to_string(), step));
         }
+    }
+    ui.add_space(10.0);
+    let theirs = s.ai_reserved_from(c.me);
+    match task_skills::card(ui, s, c.teams, c.skills, theirs, ro, t) {
+        Some(task_skills::Clicked::See(name)) => {
+            actions.push(Action::ShowSkill(c.page_id.into(), name));
+        }
+        Some(task_skills::Clicked::Keep(k)) => changes.push(Change::Skills(id.to_string(), k)),
+        None => {}
     }
     // Where it comes from.
     let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());

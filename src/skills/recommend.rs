@@ -462,7 +462,7 @@ mod tests {
         let facts = |days: u64| trust::Facts {
             licence: trust::Licence::Open("MIT".into()),
             updated_at: now - days * 24 * 3600,
-            runs: None,
+            ..Default::default()
         };
         let mut known = vec![
             checked("systematic-debugging", "Hello.", facts(800)),

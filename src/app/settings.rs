@@ -164,6 +164,7 @@ impl SettingsTab {
                     "clé api facturation dollars",
                 ),
                 (tr!("Abonnement Claude", "Claude subscription"), "utilisation consommation quota"),
+                (tr!("Économies de jetons", "Token savings"), "rtk raccourcir état du projet sessions autonomes"),
                 (tr!("Autre client MCP", "Other MCP client"), "json configuration cursor claude desktop"),
             ],
             SettingsTab::Craft => vec![(

@@ -473,14 +473,16 @@ fn run_agent(
     // its own. A conversation is carried on where it is, whatever was chosen since.
     let name = agent.tool.name();
     let who = crate::auto::Agent::ALL.into_iter().find(|a| a.ai().key() == name);
+    let of = account_of.map(crate::project::normalize_folder);
+    let of = of.as_ref().unwrap_or(&dir);
     let account = match (&space_ai, who, resume) {
         (None, Some(a), Some(id)) => crate::accounts::of_session(a, id),
-        (None, Some(a), None) => {
-            let of = account_of.map(crate::project::normalize_folder);
-            crate::accounts::chosen_for_folder(a, of.as_ref().unwrap_or(&dir))?
-        }
+        (None, Some(a), None) => crate::accounts::chosen_for_folder(a, of)?,
         _ => None,
     };
+    // The project's GitHub account, for what the AI does with git and gh.
+    let github = crate::git::account::of_folder(of)?;
+    cmd.envs(crate::git::account::session_vars(&github)?);
     if let Some(a) = &account {
         if let Some(var) = crate::accounts::home_var(a.agent) {
             cmd.env(var, &a.home);

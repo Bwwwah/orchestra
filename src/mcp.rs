@@ -145,9 +145,12 @@ fn handle(msg: &Value) -> Option<Value> {
                 if comparison_wanted(&store::load()) {
                     list.push(compare_mockup_tool());
                 }
-                let ready = crate::skills::autonomous::ready(&crate::skills::github::store_dir());
+                let open = open_skills(&store::load());
+                let ready =
+                    crate::skills::autonomous::ready(&crate::skills::github::store_dir(), &open);
+                // Whatever the step: the next one may have some.
                 if !ready.is_empty() {
-                    list.push(use_skill_tool(&ready));
+                    list.push(use_skill_tool());
                 }
             }
             Ok(json!({"tools": list}))
@@ -338,9 +341,10 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "get_project_state",
-            "Read a project's state of play as Markdown: status, folder, summary, steps (with step ids, their team and, in a team space, the person responsible), AI sessions, and its page notes. The sub-tasks of a group are listed under its title, numbered in their order, with those each comes after and the teams it still waits for: don't take one that waits. Name it by id or title, or give `folder` (the current working directory) to find the project that holds it. In an autonomous session it is compact by default (open steps only, latest decisions, no session list): `detail` = « full » gives everything.",
+            "Read a project's state of play as Markdown: status, folder, summary, steps (with step ids, their team and, in a team space, the person responsible), AI sessions, and its page notes. The sub-tasks of a group are listed under its title, numbered in their order, with those each comes after and the teams it still waits for: don't take one that waits. Name it by id or title, or give `folder` (the current working directory) to find the project that holds it. In an autonomous session it is compact by default (open steps only, latest decisions, no session list) and its long texts may be cut, « […+N] » meaning that N characters are missing: `item` gives one of them whole, `detail` = « full » gives everything.",
             json!({"project": project, "folder":{"type":"string","description":"A path inside the project's folder"},
-                   "detail":{"type":"string","enum":["compact","full"],"description":"compact: open steps, the latest decisions, no session list; full: everything. Default: compact in an autonomous session, full otherwise"}}),
+                   "detail":{"type":"string","enum":["compact","full"],"description":"compact: open steps, the latest decisions, no session list; full: everything. Default: compact in an autonomous session, full otherwise"},
+                   "item":{"type":"string","description":"Only the whole text of this step (step_id) or decision (its id in brackets)"}}),
             &[],
         ),
         tool(
@@ -438,50 +442,122 @@ pub fn tool_names() -> Vec<String> {
         .chain(std::iter::once(&propose_mockups_tool()))
         .chain(std::iter::once(&capture_page_tool()))
         .chain(std::iter::once(&compare_mockup_tool()))
-        .chain(std::iter::once(&use_skill_tool(&[])))
+        .chain(std::iter::once(&use_skill_tool()))
         .filter_map(|t| t["name"].as_str().map(str::to_string))
         .collect()
 }
 
-/// The tool reading a skill the person validated for autonomous sessions
-/// (`skills::autonomous`): listed in an autonomous session only, when there is one.
+/// The tool reading a skill usable in the session (`skills::autonomous`): listed in an
+/// autonomous session only, when there is one.
 const USE_SKILL: &str = "use_skill";
 
-/// `use_skill`, its description naming the skills `ready` gives (name and description).
-fn use_skill_tool(ready: &[crate::skills::autonomous::Ready]) -> Value {
-    let list: Vec<String> = ready
-        .iter()
-        .map(|r| {
-            let d: String = r
-                .description
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let d: String = d.chars().take(300).collect();
-            format!("- {}: {d}", r.name)
-        })
-        .collect();
+/// The project (its page's id) the session this server works for was started on, read again at
+/// each call; None when it isn't known.
+fn session_project(ws: &Workspace) -> Option<(&str, &project::Project)> {
+    let id = session_agent()?.kept_project(&std::env::current_dir().ok()?)?;
+    let page = ws.page(&id).filter(|p| !p.trashed)?;
+    Some((page.id.as_str(), page.project.as_ref()?))
+}
+
+/// What `session_project` lets its sessions read; nothing when it isn't known.
+fn open_skills(ws: &Workspace) -> crate::skills::autonomous::Open {
+    let project = session_project(ws);
+    project.map(|(id, pr)| crate::skills::autonomous::Open::of(id, pr)).unwrap_or_default()
+}
+
+/// What `use_skill` can give now.
+struct SkillsNow {
+    ready: Vec<crate::skills::autonomous::Ready>,
+    /// Those chosen for the step the session is on, with why; None: it took none yet, and every
+    /// skill usable in the project is there.
+    chosen: Option<Vec<crate::skills::assign::Chosen>>,
+    step: String,
+}
+
+/// The skills of the step the session last took (`Agent::kept_task`). Everything is read again
+/// at each call: another step, a skill taken off or switched off change it at once.
+fn skills_now(ws: &Workspace) -> SkillsNow {
+    use crate::skills::assign::{self, Offer};
+    let store = crate::skills::github::store_dir();
+    let mut ready = crate::skills::autonomous::ready(&store, &open_skills(ws));
+    let task = || session_agent()?.kept_task(&std::env::current_dir().ok()?);
+    let on = session_project(ws).zip(task()).and_then(|((_, pr), id)| {
+        Some((pr, pr.steps.iter().find(|x| x.id == id)?))
+    });
+    let Some((pr, step)) = on else {
+        return SkillsNow { ready, chosen: None, step: String::new() };
+    };
+    let names = ready.iter().map(|r| (r.name.clone(), r.description.clone()));
+    let offer = Offer::new(names, pr.skills_picked_by(), &ws.teams);
+    let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
+    let chosen = assign::current(step, &ws.teams, &offer, signals);
+    ready.retain(|r| chosen.iter().any(|c| c.name.eq_ignore_ascii_case(&r.name)));
+    SkillsNow { ready, chosen: Some(chosen), step: step.id.clone() }
+}
+
+impl SkillsNow {
+    /// One line per skill: its name, why it was chosen, what it says of itself.
+    fn list(&self) -> String {
+        let of_step = self.chosen.is_some();
+        if self.ready.is_empty() {
+            let none = "No skill is usable now";
+            return format!("{none}{}.", if of_step { ": none is chosen for the step you are on" } else { "" });
+        }
+        let why = |name: &str| {
+            let chosen = self.chosen.iter().flatten().find(|c| c.name.eq_ignore_ascii_case(name));
+            chosen.map_or("", |c| c.why.as_str())
+        };
+        let line = |r: &crate::skills::autonomous::Ready| {
+            let said = [why(&r.name), &r.description].map(|t| crate::richtext::one_line(t, 300));
+            let said: Vec<String> = said.into_iter().filter(|t| !t.is_empty()).collect();
+            format!("- {}: {}", r.name, said.join(" "))
+        };
+        let lines: Vec<String> = self.ready.iter().map(line).collect();
+        let head = if of_step { "Skills chosen for the step you are on" } else { "Skills usable now" };
+        format!("{head}:\n{}", lines.join("\n"))
+    }
+}
+
+/// `use_skill`. Its description names no skill: they change with the step, and an AI reads the
+/// tools once, at its start.
+fn use_skill_tool() -> Value {
     tool(
         USE_SKILL,
-        &format!(
-            "Load a skill the person validated for autonomous sessions: its instructions (SKILL.md) and the list of its other files, or one of those files with `file`. Use one when the step matches its description, then follow it. These are the only skills available here:\n{}",
-            list.join("\n")
-        ),
+        "Load a skill chosen for the step you are on: its instructions (SKILL.md) and the list of its other files, or one of those files with `file`; then follow it. Without `name`: the list of the skills usable now, with why each was chosen. The list changes when you take another step; no other skill is available here.",
         json!({
-            "name":{"type":"string","description":"The skill's name"},
+            "name":{"type":"string","description":"The skill's name (empty: list those usable now)"},
             "file":{"type":"string","description":"One of its other files, as listed by the first call (empty: its SKILL.md)"}
         }),
-        &["name"],
+        &[],
     )
 }
 
-/// The `use_skill` tool's result: checked again at each call (validated, files unchanged).
+/// The `use_skill` tool's result. A skill given is noted, for the counts of its uses.
 fn use_skill(args: &Value) -> Value {
-    let got = crate::skills::autonomous::load(
-        &crate::skills::github::store_dir(),
-        s(args, "name").unwrap_or(""),
-        s(args, "file").unwrap_or(""),
-    );
+    use crate::skills::{autonomous, loads};
+    let ws = store::load();
+    let now = skills_now(&ws);
+    let name = s(args, "name").unwrap_or("").trim();
+    let file = s(args, "file").unwrap_or("");
+    let got = if name.is_empty() {
+        Ok(now.list())
+    } else {
+        autonomous::load(&now.ready, name, file)
+    };
+    if let (Ok(_), Some(skill)) = (&got, autonomous::find(&now.ready, name))
+        && !name.is_empty()
+        && autonomous::is_whole(file)
+    {
+        let run = session_project(&ws).and_then(|(id, _)| running(&ws, id, session_agent()?));
+        let copy = std::env::current_dir().unwrap_or_default();
+        loads::record(&loads::Load {
+            at_ms: crate::model::now_ms(),
+            run: run.map(|r| r.id.clone()).unwrap_or_default(),
+            step: now.step,
+            copy: run.map_or_else(|| copy.display().to_string(), |r| r.worktree.clone()),
+            skill: skill.name.clone(),
+        });
+    }
     let (text, failed) = match got {
         Ok(t) => (t, false),
         Err(e) => (e, true),
@@ -1340,6 +1416,23 @@ fn list_projects(ws: &Workspace) -> Result<String, ToolError> {
     Ok(serde_json::to_string_pretty(&list).unwrap_or_default())
 }
 
+/// The exact text of a step's details or of a decision (`key`: its id, or a step's title),
+/// which a shortened state of play cut.
+fn state_item(p: &crate::model::Page, key: &str) -> Result<String, ToolError> {
+    let pr = p.project.as_ref().ok_or_else(|| "not a project".to_string())?;
+    let text = match pr.decisions.iter().find(|d| d.id == key) {
+        Some(d) => d.text.clone(),
+        None => {
+            let id = find_step(pr, key)
+                .map_err(|e| format!("{e}; `item` is a step_id or the id of a decision"))?;
+            let x = pr.steps.iter().find(|x| x.id == id).unwrap();
+            format!("{} (step_id: {id})\n\n{}", x.title, x.description)
+        }
+    };
+    let notice = if pr.shared { SHARED_NOTICE } else { "" };
+    Ok(format!("{notice}{text}"))
+}
+
 fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let p = match (s(args, "project"), s(args, "folder")) {
         (Some(k), _) if !k.is_empty() => ws
@@ -1353,6 +1446,9 @@ fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolErr
         }
         _ => return Err(ToolError::Failed("give `project` or `folder`".into())),
     };
+    if let Some(key) = s(args, "item").map(str::trim).filter(|k| !k.is_empty()) {
+        return state_item(p, key);
+    }
     // The answers this state of play hands the AI: noted as received, and the
     // person told so in the inbox (once per answer, or per edit of it).
     let pid = p.id.clone();
@@ -1363,10 +1459,7 @@ fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolErr
         save(&ws)?;
     }
     let p = ws.page(&pid).unwrap();
-    let compact = compact_state(
-        s(args, "detail"),
-        &std::env::var("ORCHESTRA_HOLDER").unwrap_or_default(),
-    );
+    let compact = compact_state(s(args, "detail"), &session_holder());
     let shared = p.project.as_ref().is_some_and(|x| x.shared);
     let mut out = String::new();
     if shared {
@@ -1385,7 +1478,17 @@ fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolErr
         }
     });
     let shown = seen.as_ref().unwrap_or(p);
-    out.push_str(&project::project_to_markdown_with(shown, &ws.teams, compact));
+    // The session Orchestra started, which reads this again before each step.
+    let run = session_agent().and_then(|a| running(ws, &pid, a));
+    let mut cuts = match &shown.project {
+        Some(pr) if compact && !ws.settings.full_state => {
+            let sent_on = run.map_or("", |r| r.step.as_str());
+            crate::state_cut::Cuts::new(crate::state_cut::whole_steps(pr, sent_on))
+        }
+        _ => Default::default(),
+    };
+    let top = out.len();
+    out.push_str(&project::project_to_markdown_with(shown, &ws.teams, compact, &mut cuts));
     // Questions asked with ask_human, and the answers typed in the inbox.
     if let Some(q) = ws.questions_markdown(&p.id) {
         out.push_str("\n## Questions posées à la personne (ask_human) et réponses\n\n");
@@ -1395,11 +1498,20 @@ fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolErr
     if let Some(d) = p
         .project
         .as_ref()
-        .and_then(|x| decisions_markdown(&x.decisions, compact))
+        .and_then(|x| decisions_markdown(&x.decisions, compact, &mut cuts))
     {
         out.push_str("\n## Décisions\n\n");
         out.push_str(&d);
     }
+    out.insert_str(top, cuts.note());
+    if let (Some(agent), Some(run)) = (session_agent(), run)
+        && cuts.left_out > 0
+        && !run.worktree.is_empty()
+    {
+        let copy = std::path::Path::new(&run.worktree);
+        crate::state_cut::record(agent, copy, crate::model::now_ms(), cuts.left_out);
+    }
+    cuts.remember();
     // Claude Code / Codex sessions found on this machine in the project's folder.
     let folder = p
         .project
@@ -1661,6 +1773,9 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             .map(|r| r.account.clone())
     });
     let copy = session.and_then(|a| running(ws, &id, a)).map(|r| std::path::PathBuf::from(&r.worktree));
+    // As `use_skill` finds them: a skill named to the AI is one it can load.
+    let open = open_skills(ws);
+    let here = session_project(ws).is_some_and(|(p, _)| p == id);
     // Why this session leaves a team's step to another one.
     let not_its_own = |x: &project::Step| {
         let agent = session?;
@@ -1685,10 +1800,11 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let who = assignee(args, pr)?;
     let mut handoff = None;
     let mut sent_back = None;
-    // What the AI that takes a team's step is told of the team's skills, and of the mockups to
-    // deliver when it is Design's.
+    // What the AI that takes a step is told of its skills, and of the mockups to deliver when it
+    // is Design's.
     let mut skills = String::new();
     let mut designs = false;
+    let mut taken = false;
     // Before the status: a step taken in the same call is taken for its new team.
     if let Some(team) = to_team {
         if s(args, "send_back").is_some() {
@@ -1780,8 +1896,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                     return Err(ToolError::Failed(why));
                 }
                 if let Some(t) = crate::team_ai::team_of(x, &teams) {
-                    skills = crate::team_ai::skills_note(t, agent, &crate::team_ai::ready_skills());
-                    skills += &crate::mockups::note(t, agent);
+                    skills = crate::mockups::note(t, agent);
                     if t.id == crate::teams::DESIGN {
                         skills += &crate::mockups::again_note(&id, x);
                     }
@@ -1789,6 +1904,32 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                 }
             }
             pr.claim_step_as(&sid, &me, person.as_deref())?;
+            // Its skills, unless the AI that sorted it chose them; told to the AI, first.
+            if let Some(agent) = session {
+                use crate::skills::assign::{self, Offer};
+                let offer = Offer::read(&open, pr.skills_picked_by(), &teams);
+                let signals = |pr: &project::Project| crate::skills::signals::detect(&pr.folder, pr.template);
+                let step = pr.steps.iter().find(|x| x.id == sid);
+                let chosen = step.and_then(|x| assign::choose(x, &teams, &offer, || signals(pr)));
+                if chosen.is_some() {
+                    pr.set_step_skills(&sid, chosen);
+                }
+                if let Some(x) = pr.steps.iter().find(|x| x.id == sid) {
+                    let list = assign::current(x, &teams, &offer, || signals(pr));
+                    skills.insert_str(0, &assign::note(agent, &offer, &list));
+                }
+                taken = true;
+            }
+            // Its details, if the state of play this session read had cut them.
+            if let Some(x) = pr.steps.iter().find(|x| x.id == sid)
+                && crate::state_cut::was_cut(&sid)
+            {
+                skills += &crate::trf!(
+                    "\n\nDétails de l'étape, en entier :\n{}",
+                    "\n\nThe step's details, in full:\n{}",
+                    x.description
+                );
+            }
             if let Some(x) = pr.steps.iter().find(|x| x.id == sid) {
                 skills += &crate::task_images::hand_over(x, copy.as_deref());
             }
@@ -1881,6 +2022,19 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         }
     }
     p.touch();
+    // The skills it would have had with the person's consent: asked in the inbox, once. The step
+    // is done without them meanwhile.
+    let reads = taken && here && session.is_some_and(|a| a.reads_skills());
+    let consent = p.project.as_ref().filter(|_| reads).and_then(|pr| {
+        let step = pr.steps.iter().find(|x| x.id == sid)?;
+        let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
+        let picker = pr.skills_picked_by();
+        crate::skills::consent::ask(&id, step, &open, picker, &teams, signals)
+            .unwrap_or_else(|e| {
+                eprintln!("orchestra: skills not asked about ({e})");
+                None
+            })
+    });
     // The veto is told to the manager, in the inbox.
     let again = sent_back.as_ref().and_then(|b| {
         let steps = &p.project.as_ref()?.steps;
@@ -1891,6 +2045,9 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         .and_then(|st| crate::teams::sent_back_msg(&id, &project_title, st, &teams));
     if let Some(m) = told {
         ws.push_inbox(m);
+    }
+    if let Some(c) = consent {
+        ws.consent_wanted(&id, c);
     }
     // So is the team that takes over, once the sub-tasks before its own are finished.
     ws.notify_relays(&id, &relays, &Default::default());
@@ -1914,6 +2071,16 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         crate::discussion::post(ws, msg)?;
     }
     save(&ws)?;
+    // From now on, `use_skill` gives the skills of this step. A failure to write leaves those of
+    // the one before: said, not hidden.
+    if taken
+        && let Some(agent) = session
+        && let Ok(cwd) = std::env::current_dir()
+        && agent.kept_project(&cwd).as_deref() == Some(id.as_str())
+        && let Err(e) = agent.keep_task(&cwd, Some(&sid))
+    {
+        skills += &format!("\n\nuse_skill still gives the skills of the step before ({e}).");
+    }
     let name = |id: &str| {
         teams
             .iter()
@@ -2249,8 +2416,13 @@ fn compact_state(detail: Option<&str>, holder: &str) -> bool {
 }
 
 /// The most recent decisions (date, member, AI, text), newest first, and how many older ones
-/// are left out. `None` when there is none.
-fn decisions_markdown(all: &[project::Decision], compact: bool) -> Option<String> {
+/// are left out. `None` when there is none. One that `cuts` shortens is given its id, to ask
+/// for it whole.
+fn decisions_markdown(
+    all: &[project::Decision],
+    compact: bool,
+    cuts: &mut crate::state_cut::Cuts,
+) -> Option<String> {
     if all.is_empty() {
         return None;
     }
@@ -2263,12 +2435,16 @@ fn decisions_markdown(all: &[project::Decision], compact: bool) -> Option<String
     sorted.sort_by(|a, b| b.at.cmp(&a.at));
     let mut out = String::new();
     for d in sorted.iter().take(shown) {
+        let text = cuts.text(d.text.trim(), crate::state_cut::DECISION);
+        let id = match &text {
+            std::borrow::Cow::Owned(_) => format!(" [{}]", d.id),
+            std::borrow::Cow::Borrowed(_) => String::new(),
+        };
         out.push_str(&format!(
-            "- {} · {} · {} : {}\n",
+            "- {} · {} · {}{id} : {text}\n",
             crate::auto::local_day(d.at),
             d.author,
             d.ai,
-            d.text.trim()
         ));
     }
     if sorted.len() > shown {
@@ -2919,7 +3095,7 @@ mod tests {
         .unwrap();
         let ws = store::load();
         let page = ws.page(&pid).unwrap();
-        let compact = project::project_to_markdown_with(page, &ws.teams, true);
+        let compact = project::project_to_markdown_with(page, &ws.teams, true, &mut Default::default());
         assert!(
             compact.contains("Ouvert") && !compact.contains("Fini un"),
             "{compact}"
@@ -2929,7 +3105,7 @@ mod tests {
             "{compact}"
         );
         assert!(!compact.contains("Sessions IA"), "{compact}");
-        let full = project::project_to_markdown_with(page, &ws.teams, false);
+        let full = project::project_to_markdown_with(page, &ws.teams, false, &mut Default::default());
         assert!(
             full.contains("Fini un") && full.contains("Sessions IA"),
             "{full}"
@@ -2941,7 +3117,7 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        let out = decisions_markdown(&many, true).unwrap();
+        let out = decisions_markdown(&many, true, &mut Default::default()).unwrap();
         assert_eq!(out.matches("\n- ").count() + 1, 10, "{out}");
         assert!(out.contains("2 décision(s) plus ancienne(s)"), "{out}");
     }
@@ -3978,6 +4154,300 @@ mod tests {
             "{full}"
         );
         assert!(full.contains("Choix numéro 1\n"), "{full}");
+    }
+
+    /// An autonomous session reads the step to do whole, the later ones and the decisions cut;
+    /// the exact text of each stays within reach, and what was spared is counted.
+    #[test]
+    fn a_session_reads_long_texts_cut_and_can_get_them_whole() {
+        let _g = fresh_workspace();
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        let pid = project_with_steps(&["Lire : la première", "Lire : la deuxième", "Lire : la courte"]);
+        let ids: Vec<String> = steps(&pid).into_iter().map(|s| s.id).collect();
+        let long = |what: &str| format!("Début {what}. {}\nFin « exacte » : é, 👍, `a  b`.", "Détail à garder. ".repeat(60));
+        let (first, second) = (long("un"), long("deux"));
+        for (id, text) in [(&ids[0], first.as_str()), (&ids[1], &second), (&ids[2], "Juste ça.")] {
+            call("update_step", json!({"project": pid, "step": id, "description": text})).unwrap();
+        }
+        // As kept: `update_step` tidies what it is given.
+        let kept: Vec<String> = steps(&pid).into_iter().map(|s| s.description).collect();
+        let choice = long("choix");
+        call("add_decision", json!({"project": pid, "text": choice})).unwrap();
+        let copy = std::env::temp_dir().join(format!("orchestra-state-{}", std::process::id()));
+        let agent = crate::auto::Agent::ClaudeCode;
+        let mut ws = store::load();
+        let did = ws.page(&pid).unwrap().project.as_ref().unwrap().decisions[0].id.clone();
+        ws.runs = vec![crate::model::RunRecord {
+            id: "r1".into(),
+            project: pid.clone(),
+            tool: agent.label().into(),
+            worktree: copy.display().to_string(),
+            ..Default::default()
+        }];
+        save(&ws).unwrap();
+
+        // Not a session Orchestra started: whole.
+        holder(Some(""));
+        let whole = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(!whole.contains("[…+") && whole.contains(&choice), "{whole}");
+        assert!(crate::state_cut::savings(agent, &copy).is_empty());
+
+        holder(Some(agent.holder()));
+        let state = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(state.starts_with("_Textes longs coupés"), "{state}");
+        for line in kept[0].lines() {
+            assert!(state.contains(line.trim_end()), "the next step is whole: {line}");
+        }
+        assert!(state.contains("Début deux.") && state.contains("Juste ça."), "{state}");
+        assert!(state.contains(&format!("[{did}] : Début choix.")), "{state}");
+        assert_eq!(state.matches("Fin « exacte »").count(), 1, "{state}");
+        assert_eq!(state.matches(". […+").count(), 2, "{state}");
+        assert_eq!(crate::state_cut::savings(agent, &copy).len(), 1);
+
+        // Each text, exact.
+        let item = |key: &str| call("get_project_state", json!({"project": pid, "item": key}));
+        assert_eq!(item(&did).unwrap(), choice);
+        assert!(item(&ids[1]).unwrap().ends_with(&kept[1]));
+        assert!(item("inconnu").unwrap_err().contains("step_id"));
+        let all = call("get_project_state", json!({"project": pid, "detail": "full"})).unwrap();
+        assert!(!all.contains("[…+") && all.contains(&choice), "{all}");
+
+        // The step taken: its details if they had been cut, not again if already read.
+        call("get_project_state", json!({"project": pid})).unwrap();
+        let take = |id: &str| call("update_step", json!({"project": pid, "step": id, "status": "doing"})).unwrap();
+        assert!(!take(&ids[0]).contains("Début un"));
+        assert!(take(&ids[1]).contains(&kept[1]));
+        assert!(!take(&ids[1]).contains("Début deux"));
+
+        // Switched off in the settings.
+        let mut ws = store::load();
+        ws.settings.full_state = true;
+        save(&ws).unwrap();
+        let state = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(!state.contains("[…+") && state.contains(&choice), "{state}");
+        holder(None);
+        let _ = std::fs::remove_dir_all(agent.config_dir(&copy));
+    }
+
+    /// Skills are usable without a click only in a session Orchestra started, on the project it
+    /// was started on, while that one is on « Automatique ».
+    #[test]
+    fn the_sessions_project_opens_its_skills() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&["Une"]);
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        let here = std::env::current_dir().unwrap();
+        let agent = crate::auto::Agent::Vibe;
+        let open = || open_skills(&store::load()).is_auto();
+        holder(Some(agent.holder()));
+        assert!(!open(), "no project known");
+        agent.keep_project(&here, &pid).unwrap();
+        assert!(open());
+        holder(Some(""));
+        assert!(!open(), "not a session of Orchestra");
+        holder(Some(agent.holder()));
+        let pick = |p| {
+            let mut ws = store::load();
+            assert!(crate::skills::picker::choose(&mut ws, &pid, p));
+            save(&ws).unwrap();
+        };
+        pick(crate::skills::picker::Picker::Manual);
+        assert!(!open());
+        pick(crate::skills::picker::Picker::Auto);
+        assert!(open());
+        agent.keep_project(&here, "gone").unwrap();
+        assert!(!open());
+        holder(None);
+        let _ = std::fs::remove_dir_all(agent.config_dir(&here));
+    }
+
+    /// A skill the person validated, in the tests' own data folder; its folder.
+    fn validated_skill(name: &str) -> std::path::PathBuf {
+        let dir = crate::skills::github::store_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: d\n---\nDo.\n")).unwrap();
+        let f = crate::skills::github::Fetched {
+            name: name.into(),
+            repo: "o/r".into(),
+            path: String::new(),
+            commit: "0".repeat(40),
+            reference: String::new(),
+            added_at: 0,
+            folder: String::new(),
+            scan: Some(crate::skills::scan::scan(&dir)),
+            autonomous: None,
+            facts: Default::default(),
+        };
+        std::fs::write(dir.with_extension("json"), serde_json::to_string(&f).unwrap()).unwrap();
+        crate::skills::autonomous::set(&dir, true).unwrap();
+        dir
+    }
+
+    fn remove_skill(dir: &std::path::Path) {
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_file(dir.with_extension("json")).unwrap();
+    }
+
+    /// `use_skill` gives the skills of the session's step alone, in its project: they change
+    /// with the step, and one taken off meanwhile is refused at once. Only a skill really
+    /// given is counted, once per step.
+    #[test]
+    fn a_session_only_reads_the_skills_of_its_step() {
+        let _g = fresh_workspace();
+        let titles = ["Export : écrire les tests", "Accès : relire la sécurité", "Café : en racheter"];
+        let (one, two) = (project_with_steps(&titles), project_with_steps(&titles));
+        let mut ws = store::load();
+        assert!(crate::skills::picker::choose(&mut ws, &two, crate::skills::picker::Picker::Manual));
+        save(&ws).unwrap();
+        let (tdd, audit) = ("tdd-of-the-step", "security-audit-of-the-step");
+        let dirs = [validated_skill(tdd), validated_skill(audit)];
+        let agent = crate::auto::Agent::Vibe;
+        let here = std::env::current_dir().unwrap();
+        HOLDER.with(|x| *x.borrow_mut() = Some(agent.holder().to_string()));
+        agent.keep_project(&here, &one).unwrap();
+        agent.keep_task(&here, None).unwrap();
+
+        let ask = |name: &str| {
+            let got = use_skill(&json!({"name": name}));
+            let text = got["content"][0]["text"].as_str().unwrap().to_string();
+            (got["isError"] == json!(false), text)
+        };
+        let gives = |name: &str| ask(name).0;
+        let take = |pid: &str, i: usize| {
+            let id = steps(pid)[i].id.clone();
+            call("update_step", json!({"project": pid, "step": id, "status": "doing"})).unwrap()
+        };
+        // On no step yet: those of the project.
+        assert!(gives(tdd) && gives(audit));
+        // Each step its own, named with why when it is taken.
+        let said = take(&one, 0);
+        assert!(said.contains(tdd) && said.contains("La tâche parle de tests."), "{said}");
+        assert!(!said.contains(audit), "{said}");
+        assert!(gives(tdd) && gives(tdd) && !gives(audit));
+        let list = ask("").1;
+        assert!(list.contains(tdd) && list.contains("tests") && !list.contains(audit), "{list}");
+        let said = take(&one, 1);
+        assert!(said.contains(audit) && !said.contains(tdd), "{said}");
+        assert!(gives(audit) && !gives(tdd));
+        assert!(take(&one, 2).contains("aucun n'est retenu"));
+        assert!(!gives(audit) && !gives(tdd));
+
+        // Taken off the step by hand, then no longer allowed, while the session works.
+        take(&one, 0);
+        let first = steps(&one)[0].id.clone();
+        let mut ws = store::load();
+        let pr = ws.page_mut(&one).unwrap().project.as_mut().unwrap();
+        let kept = pr.steps[0].skills.clone();
+        pr.set_step_skills(&first, Some(Default::default()));
+        save(&ws).unwrap();
+        assert!(!gives(tdd));
+        let pr = ws.page_mut(&one).unwrap().project.as_mut().unwrap();
+        pr.set_step_skills(&first, kept);
+        save(&ws).unwrap();
+        assert!(gives(tdd));
+        crate::skills::autonomous::set(&dirs[0], false).unwrap();
+        assert!(!gives(tdd));
+        crate::skills::autonomous::set(&dirs[0], true).unwrap();
+
+        // The other project, on « Manuel », gave them to no team: same step, no skill.
+        agent.keep_project(&here, &two).unwrap();
+        take(&two, 0);
+        assert!(!gives(tdd) && !gives(audit));
+
+        let loads = crate::skills::loads::all();
+        let ids: Vec<String> = steps(&one).iter().map(|s| s.id.clone()).collect();
+        let of = |step: &str| {
+            let loads = loads.iter().filter(|l| l.step == step);
+            loads.map(|l| l.skill.clone()).collect::<Vec<_>>()
+        };
+        let counted = (of(&ids[0]), of(&ids[1]), of(&ids[2]));
+        HOLDER.with(|x| *x.borrow_mut() = None);
+        dirs.iter().for_each(|d| remove_skill(d));
+        let _ = std::fs::remove_dir_all(agent.config_dir(&here));
+        assert_eq!(counted, (vec![tdd.to_string()], vec![audit.to_string()], vec![]));
+    }
+
+    /// A skill that needs a consent is asked about in the inbox, once, and the step goes on
+    /// without it. The server only asks: nothing it offers answers for the person.
+    #[test]
+    fn a_session_asks_once_for_a_skill_it_may_not_read() {
+        use crate::skills::{autonomous, consent, github, link};
+        let _g = fresh_workspace();
+        let name = "tdd-that-waits";
+        let folder = std::env::temp_dir().join(format!("orchestra-waits-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let pid = project_with_steps(&["Export : écrire les tests", "Accès : tester la page"]);
+        let mut ws = store::load();
+        ws.page_mut(&pid).unwrap().project.as_mut().unwrap().folder = folder.display().to_string();
+        save(&ws).unwrap();
+        // Of an unknown author, on in the project, without an answer of the person.
+        let dir = validated_skill(name);
+        autonomous::forget(&dir).unwrap();
+        let scan = crate::skills::scan::scan(&dir);
+        link::switch_on_in_project(&dir, Some(&scan), false, &folder).unwrap();
+        let agent = crate::auto::Agent::Vibe;
+        let here = std::env::current_dir().unwrap();
+        HOLDER.with(|x| *x.borrow_mut() = Some(agent.holder().to_string()));
+        agent.keep_project(&here, &pid).unwrap();
+        agent.keep_task(&here, None).unwrap();
+        let take = |i: usize| {
+            let id = steps(&pid)[i].id.clone();
+            call("update_step", json!({"project": pid, "step": id, "status": "doing"})).unwrap()
+        };
+        let said = take(0) + &take(1);
+        let gives = || use_skill(&json!({"name": name}))["isError"] == json!(false);
+        let before = gives();
+        let asked: Vec<_> =
+            store::load().inbox.into_iter().filter(|m| m.title.starts_with("Autoriser")).collect();
+        // The person's click, as the app does it.
+        let added = github::added(&github::store_dir());
+        let a = added.iter().find(|a| a.fetched.name == name).unwrap();
+        let shown = a.fetched.scan.as_ref().unwrap().fingerprint.clone();
+        consent::answer(&pid, a, &shown, true).unwrap();
+        let after = gives();
+
+        HOLDER.with(|x| *x.borrow_mut() = None);
+        remove_skill(&dir);
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(agent.config_dir(&here));
+        assert!(!said.contains(name) && !before && after, "{said}");
+        assert_eq!(asked.len(), 1);
+        let m = &asked[0];
+        assert_eq!(m.title, format!("Autoriser le skill « {name} » ?"));
+        // Not a question: neither the responder nor a messaging app deals with it.
+        assert!(!m.waits_for_person() && !m.being_sorted() && m.kind != "question");
+    }
+
+    /// A skill is allowed or refused by the person's click only.
+    #[test]
+    fn no_tool_answers_for_a_skill() {
+        let code = include_str!("mcp.rs");
+        let tools = code.split_once("\nmod tests {").unwrap().0;
+        for name in ["consent::answer", "autonomous::set", "autonomous::forget"] {
+            assert!(!tools.contains(name), "{name}");
+        }
+    }
+
+    /// A task nobody chose skills for gets them when a session takes it, and only then.
+    #[test]
+    fn a_task_taken_by_a_session_gets_its_skills() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&["Export : écrire les tests", "Café : en racheter"]);
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        let name = "tdd-taken-by-a-session";
+        let dir = validated_skill(name);
+        let take = |i: usize| {
+            let id = steps(&pid)[i].id.clone();
+            call("update_step", json!({"project": pid, "step": id, "status": "doing"})).unwrap();
+            let skills = steps(&pid)[i].skills.clone();
+            skills.map(|k| k.list.into_iter().map(|c| c.name).collect::<Vec<_>>())
+        };
+        assert_eq!(take(0), None, "not a session of Orchestra");
+        holder(Some(crate::auto::Agent::Vibe.holder()));
+        let taken = (take(0), take(1));
+        holder(None);
+        remove_skill(&dir);
+        assert_eq!(taken, (Some(vec![name.to_string()]), Some(vec![])));
     }
 
     #[test]

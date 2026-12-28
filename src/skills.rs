@@ -18,22 +18,27 @@
 //! GitHub) and `local.rs` (from a folder of this computer); switching one on, for all projects
 //! or one project, in `link.rs`; deleting any of them, through the trash, in `bin.rs`.
 
+pub mod assign;
 pub mod auto;
 pub mod autonomous;
 pub mod bin;
 pub mod catalog;
 pub mod category;
 pub mod cleanup;
+pub mod consent;
 pub mod github;
 pub mod lesson;
 pub mod link;
+pub mod loads;
 pub mod local;
 pub mod monthly;
 pub mod overlap;
 pub mod packs;
+pub mod picker;
 pub mod preview;
 pub mod recommend;
 pub mod scan;
+pub mod shelf;
 pub mod signals;
 pub mod suggest;
 pub mod trust;

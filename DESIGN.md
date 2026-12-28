@@ -367,16 +367,17 @@ Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en de
   réponse attend d'être lue. L'infobulle dit toujours en mots ce que fait le clic. Une page
   garde `BALL_ROOM` sous sa dernière ligne. Sans la place, elle ne s'affiche pas.
 - **Page Skills** (`skills_ui/screen.rs`) : une phrase dit ce qu'est un skill, puis la recherche,
-  un projet à la fois, ses suggestions et ses skills en cartes, les éteints à la fin de la même
-  liste. Une carte = interrupteur (38 × 22), nom, équipes, ce que fait le skill en français simple
+  un projet à la fois : la carte « Qui choisit les skills dans … », ses suggestions et ses skills
+  en cartes, les éteints à la fin de la même liste. Une carte = interrupteur (38 × 22), nom, équipes, ce que fait le skill en français simple
   (`packs::summary` pour les skills connus, sinon sa description), puis une ligne d'état :
   utilisations, « actif ici », « actif partout » ou « éteint ici », lu ou non quand l'IA est seule.
   Pour un skill inutile, la raison remplace les utilisations et la ligne passe en orange.
   L'interrupteur n'agit que sur le projet affiché ; il est grisé, avec la raison au survol, pour un
   skill lu dans le dossier d'une IA. Le reste (mode d'emploi, origine, version, sécurité) est dans
-  la fenêtre du skill. Les réglages de l'écran sont en bas, dont le choix « Je choisis »,
-  « Me proposer » ou « Activer seul » (`skills_ui/auto.rs`). Les deux derniers écrivent dans la
-  boîte de réception à l'ouverture d'un projet ; le message porte « Ajouter » ou « Annuler ».
+  la fenêtre du skill. « Automatique » ou « Manuel » (`skills_ui/auto.rs`) vaut pour le projet
+  affiché, et se grise s'il est en lecture seule. En « Automatique », l'ouverture du projet peut
+  écrire dans la boîte de réception ; le message porte « Ajouter » ou « Annuler ». Les réglages
+  de l'écran sont en bas.
 
 ### Inputs / Fields
 - **Style:** coins de 6 px, trait de 1 px de ligne, fond de la page ; 28 px de haut.

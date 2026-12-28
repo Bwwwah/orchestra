@@ -128,6 +128,8 @@ enum Action {
     Preview(String, Option<String>),
     /// « Gérer les skills… »: the screen Skills.
     ShowSkills,
+    /// « Voir ce skill » in a task's details (project id, its name).
+    ShowSkill(String, String),
     /// « Brancher une IA » on a project's page, while none can work alone: Settings › AI.
     ShowAiSettings,
     /// « Versions de la page… » in the page's « … » menu.
@@ -179,6 +181,8 @@ pub struct NotesApp {
     known_mtime: Option<SystemTime>,
     /// Pages edited here, waiting for their next version (history.rs).
     history: crate::history::Pending,
+    /// What ⌘Z undoes on each page (undo.rs).
+    undo: crate::undo::Histories,
     /// Inbox messages deleted here: a merge with the file on disk must not bring them back.
     inbox_removed: HashSet<String>,
     /// When the person entered the inbox, so its unread badges can fade after a short while.
@@ -401,6 +405,7 @@ impl NotesApp {
             dirty_since: None,
             known_mtime: None,
             history: Default::default(),
+            undo: Default::default(),
             inbox_removed: HashSet::new(),
             inbox_entered_at: None,
             last_poll: Instant::now(),
@@ -502,6 +507,7 @@ impl NotesApp {
         if std::env::var_os("ORCHESTRA_NO_SESSIONS").is_none() {
             let plug = !app.ws.settings.no_auto_mcp && app.windows.main();
             app.refresh_ais(&cc.egui_ctx, plug);
+            app.look_for_rust_analyzer(&cc.egui_ctx);
         }
         if std::env::var_os("ORCHESTRA_NO_SESSIONS").is_none() {
             let ctx = cc.egui_ctx.clone();
@@ -710,6 +716,10 @@ impl NotesApp {
         app.known_mtime = store::modified(&store::workspace_path());
         // The « Screen Recording » permission, lost with an update: said at once.
         app.screen_at_launch();
+        // Before the snapshot: the pages aren't edited by this.
+        if crate::skills::picker::take_over(&mut app.ws) {
+            app.dirty_since.get_or_insert_with(Instant::now);
+        }
         app.take_snapshot();
         // What has been in the trash 30 days goes for good (after the snapshot: it is saved).
         app.delete_with(|ws| ws.purge_trash(now_ms()));
@@ -970,6 +980,35 @@ impl NotesApp {
         }
     }
 
+    /// ⌘Z, ⇧⌘Z and ⌘Y on the page shown, before its fields see them (blocks/undo.rs).
+    fn undo_keys(&mut self, ctx: &egui::Context) {
+        use crate::undo::Outcome;
+        if self.view != View::Page || self.settings_shown() || self.search_open {
+            return;
+        }
+        let shown = self.undo.shown().filter(|id| self.current.as_deref() == Some(*id));
+        let Some(page) = shown.and_then(|id| self.ws.page(id)) else {
+            return;
+        };
+        let id = page.id.clone();
+        let Some(back) = blocks::undo::asked(ctx, page) else {
+            return;
+        };
+        // What was just written is dated before it is undone.
+        self.detect_changes();
+        let Some(page) = self.ws.page_mut(&id) else {
+            return;
+        };
+        match blocks::undo::go(ctx, page, &mut self.undo, back, &mut self.focus) {
+            Outcome::Nothing => {}
+            Outcome::Blocked => self.ack(crate::tr!(
+                "Ce passage a changé depuis, sans toi : il reste tel quel.",
+                "This passage was changed since, not by you: it stays as it is."
+            )),
+            Outcome::Done(_) => self.detect_changes(),
+        }
+    }
+
     /// "Rapports des IA" holds a page per day, each with a report per session: they would
     /// soon push the person's own pages out of the sidebar. So its days open one at a time:
     /// unfolding `day` (or opening a report in it) folds the other days.
@@ -1205,6 +1244,7 @@ impl NotesApp {
                     self.open_browser(id, session);
                 }
                 Action::ShowSkills => self.show_skills(),
+                Action::ShowSkill(project, name) => self.show_skill(&project, &name),
                 Action::ShowAiSettings => self.open_settings(SettingsTab::Ai),
                 Action::PageVersions(id) => self.page_versions = Some(page_versions::Open::of(&self.ws, &id)),
                 Action::ManageMembers => {
@@ -1318,6 +1358,9 @@ impl NotesApp {
         // A project's cards are in tabs under its head, not in live blocks of its text.
         let project_page = self.ws.page(&cur).is_some_and(|p| p.project.is_some());
         let locked = self.page_locked(&cur);
+        if let Some(page) = self.ws.page(&cur).filter(|_| !locked) {
+            self.undo.begin(page);
+        }
         // A README mirrored in the Wiki says so in its own strip.
         let readme = wiki::repo_readme(&self.ws, &cur);
         let tree = if project_page {
@@ -1401,6 +1444,10 @@ impl NotesApp {
                             .unwrap_or_default();
                         let queue = self.queue_line(&cur);
                         let planned = self.team_picks(&cur, None);
+                        // Its skills, only for the details of a task.
+                        let skills = projects::task_open(ui.ctx(), &cur)
+                            .then(|| self.task_shelf(ui.ctx(), &cur))
+                            .flatten();
                         // And all its sessions at work, for its overview.
                         let run_sessions = self
                             .ws
@@ -1464,8 +1511,8 @@ impl NotesApp {
                             }
                         }
                         // Title, in bold.
-                        let title_key = format!("title-{}", page.id);
-                        let title_id = egui::Id::unique(&title_key);
+                        let title_key = blocks::undo::title_key(&page.id);
+                        let title_id = blocks::undo::title_id(&page.id);
                         let tr = ui
                             .horizontal(|ui| {
                                 ui.add_space(gutter);
@@ -1494,6 +1541,7 @@ impl NotesApp {
                         ui.data_mut(|d| d.insert_temp(header_key, header));
                         if focus.as_ref().map(|f| f.0 == title_key).unwrap_or(false) {
                             tr.request_focus();
+                            tr.scroll_to_me(None);
                             focus_used = true;
                         }
                         if tr.lost_focus()
@@ -1550,6 +1598,7 @@ impl NotesApp {
                                 team,
                                 teams: teams.clone(),
                                 planned,
+                                skills,
                                 own_ais: own_ais.clone(),
                                 page_id: &page_id,
                                 pr,
@@ -1933,6 +1982,7 @@ impl eframe::App for NotesApp {
                 }
             }
         }
+        self.tell_rust_analyzer();
         // Once, after the first check (which follows the start-up plugging, if any): the AIs
         // whose entry still starts another Orchestra program would read and write the pages
         // with another version.
@@ -1946,6 +1996,7 @@ impl eframe::App for NotesApp {
             }
         }
         self.shortcuts(&ctx, &mut actions);
+        self.undo_keys(&ctx);
         let unplugged = self.uninstall_report.lock_or_recover().take();
         if let Some(lines) = unplugged {
             self.info(crate::trf!(
@@ -2097,6 +2148,9 @@ impl eframe::App for NotesApp {
             })
             .collect();
         self.apply(actions);
+        let drawn = self.undo.drawn().map(str::to_string);
+        let drawn = drawn.and_then(|id| self.ws.page(&id));
+        self.undo.end(drawn, Instant::now());
         for (id, steps, said) in trashed {
             let me = self.my_name();
             let gone = self.ws.trash_steps(&id, &steps, &me);
@@ -4005,11 +4059,16 @@ mod tests {
             .collect();
         let mut focus = Some((page.blocks[0].id.clone(), Some(at)));
         let mut new_col = (String::new(), ColumnKind::Text);
+        let mut histories = crate::undo::Histories::default();
         let mut h = Harness::builder().with_size([900.0, 600.0]).build_ui_state(
             move |ui, page: &mut Page| {
                 if !fonts_ready(ui) {
                     return;
                 }
+                if let Some(back) = blocks::undo::asked(ui.ctx(), page) {
+                    blocks::undo::go(ui.ctx(), page, &mut histories, back, &mut focus);
+                }
+                histories.begin(page);
                 let (asked, used) = blocks_view(
                     ui,
                     page,
@@ -4027,6 +4086,7 @@ mod tests {
                 if asked.is_some() {
                     focus = asked;
                 }
+                histories.end(Some(page), Instant::now());
             },
             page,
         );

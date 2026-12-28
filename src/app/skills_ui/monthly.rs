@@ -13,6 +13,7 @@ use crate::sessions::SessionInfo;
 use crate::skills::ProjectFolder;
 use crate::skills::cleanup;
 use crate::skills::monthly::{self, Found};
+use crate::skills::picker::Picker;
 use crate::skills::recommend::recommend;
 use crate::skills::signals::{self, Signals};
 use std::path::PathBuf;
@@ -37,6 +38,10 @@ struct Job {
     template: Option<crate::templates::Template>,
     /// Where its sessions work (`work_folders`).
     folders: Vec<PathBuf>,
+    /// « Manuel »: only what is to be switched off is told.
+    picker: Picker,
+    /// The skills read through Orchestra, in every project (`skills::loads`).
+    loads: Arc<Vec<crate::skills::loads::Load>>,
 }
 
 /// Today's local day, in days since 1970.
@@ -100,10 +105,13 @@ fn look(
     now: u64,
 ) -> Found {
     let active = active_skills(s, installed, &job.project.id);
-    let uses = uses_in(sessions, &job.folders);
+    let uses = uses_in(sessions, &job.loads, &job.folders);
     let uses = uses.as_ref().map(|f| f as &dyn Fn(&[String]) -> u32);
     let off = cleanup::propose(&candidates(s, &active, uses, teams), signals, &[], now);
-    let add = recommend(signals, &taken(s, installed, &job.project.id), &s.known);
+    let add = match job.picker {
+        Picker::Auto => recommend(signals, &taken(s, installed, &job.project.id), &s.known),
+        Picker::Manual => Vec::new(),
+    };
     Found {
         title: job.project.title.clone(),
         off,
@@ -151,14 +159,14 @@ impl NotesApp {
                 (pr.status != crate::project::ProjectStatus::Done).then(|| Job {
                     template: pr.template,
                     folders: work_folders(&project.folder, &self.ws.runs, &project.id),
+                    picker: pr.skills_picked_by(),
+                    loads: crate::skills::loads::all(),
                     project,
                 })
             })
             .collect();
         let sessions = self.watcher.as_ref().map(|w| w.sessions());
         let teams = self.ws.teams.clone();
-        // « Je choisis »: only what is to be switched off is told.
-        let suggest = self.ws.settings.skill_suggest != crate::model::SkillSuggest::Choose;
         let space = crate::store::space_id();
         let m = &mut self.skill_add.monthly;
         m.running = true;
@@ -178,11 +186,7 @@ impl NotesApp {
             let found = here.map(|j| {
                 let signals = signals::detect(&j.project.folder.to_string_lossy(), j.template);
                 let now = now_ms() / 1000;
-                let mut found = look(&s, &installed, j, &signals, sessions, &teams, now);
-                if !suggest {
-                    found.add.clear();
-                }
-                found
+                look(&s, &installed, j, &signals, sessions, &teams, now)
             });
             let found = found.collect();
             *done.lock_or_recover() = Some((space, found));
@@ -221,6 +225,8 @@ mod tests {
             },
             template: None,
             folders: vec!["/w/site".into()],
+            picker: Picker::Auto,
+            loads: Default::default(),
         }
     }
 
@@ -266,6 +272,13 @@ mod tests {
         assert_eq!(off, ["python-testing"]);
         assert!(!got.add.is_empty());
         assert!(got.add.iter().all(|r| r.record.is_none()));
+        // « Manuel »: only what is to be switched off.
+        let manual = Job {
+            picker: Picker::Manual,
+            ..job()
+        };
+        let got = look(&state(), &[], &manual, &rust, &[], &[], 1_800_000_000);
+        assert_eq!((got.off.len(), got.add.len()), (1, 0));
         // The same skill suits a project in Python.
         let python = Signals {
             languages: vec![Language::Python],

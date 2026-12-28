@@ -265,8 +265,6 @@ enum Do {
     Ask(usize, asks::Asked),
     /// A button of a message about mockups: its project, their step.
     Mockups(String, String, crate::app::mockup_choice::Asked),
-    /// A skill the session didn't read: its project, the skill's name.
-    Skill(String, String),
     AllRead,
     ClearAll,
 }
@@ -670,10 +668,6 @@ impl NotesApp {
                             facts_card(ui, &key_facts(m, project.as_deref(), run.or(failed)));
                             if let Some(r) = run.or(failed) {
                                 run_lists(ui, r, t);
-                                let unread = &r.skills_unread;
-                                if let Some(name) = crate::app::skills_ui::unread_line(ui, unread) {
-                                    todo = Some(Do::Skill(r.project.clone(), name));
-                                }
                             }
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
@@ -837,7 +831,6 @@ impl NotesApp {
             Do::Mockups(project, step, asked) => {
                 self.mockup_asked(&ctx, &project, &step, asked, actions);
             }
-            Do::Skill(project, name) => self.show_skill(&project, &name),
             Do::AllRead => {
                 for m in self.ws.inbox.iter_mut() {
                     m.read = true;
@@ -1677,6 +1670,38 @@ mod tests {
         h.get_by_label(label).click();
         h.run_steps(2);
         assert!(h.state().1);
+    }
+
+    #[test]
+    fn the_command_adding_rust_analyzer_is_copied() {
+        let missing = crate::rust_analyzer::Missing { rustup: true };
+        let mut m = msg("i1", "info", 1);
+        m.title = missing.title().into();
+        m.text = missing.text();
+        let t = tone(true);
+        let mut h = Harness::builder().with_size([640.0, 500.0]).build_ui_state(
+            move |ui, (ready, copied): &mut (bool, Option<String>)| {
+                if !*ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    *ready = true;
+                    return;
+                }
+                title_and_text(ui, &m, None, &t);
+                ui.ctx().output(|o| {
+                    for c in &o.commands {
+                        if let egui::OutputCommand::CopyText(text) = c {
+                            *copied = Some(text.clone());
+                        }
+                    }
+                });
+            },
+            (false, None),
+        );
+        h.run_steps(3);
+        h.get_by_label("Copier").click();
+        h.run_steps(2);
+        let copied = h.state().1.as_deref().map(str::trim);
+        assert_eq!(copied, Some("rustup component add rust-analyzer"));
     }
 
     #[test]

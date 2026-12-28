@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::project::{Project, StepStatus};
+use crate::skills::assign::Offer;
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -424,6 +425,8 @@ impl Start<'_> {
             &self.craft,
             &home,
         )?;
+        self.agent.keep_project(cwd, self.l.project)?;
+        self.agent.keep_task(cwd, self.l.step)?;
         let off = self.agent.other_servers_off(cwd, &self.craft, &home)?;
         let cmd = self.agent.command_mode(
             cwd,
@@ -471,6 +474,9 @@ impl Start<'_> {
             &self.copy.root,
             &self.copy.worktree,
         ));
+        // The project's GitHub account, for what the session does with git and gh.
+        let github = crate::git::account::of_project(self.l.project, cwd)?;
+        session_env.vars.extend(crate::git::account::session_vars(&github)?);
         let title = &self.title;
         let ctx = ctx.clone();
         let mut term = Term::spawn_once_env(
@@ -485,8 +491,9 @@ impl Start<'_> {
         Ok(term)
     }
 
-    /// The first prompt: the mission, then the rules of this session.
-    fn prompt(&self, ws: &crate::model::Workspace, mission: &str) -> String {
+    /// The first prompt: the mission, then the rules of this session. `skills`: what is said of
+    /// them.
+    fn prompt(&self, ws: &crate::model::Workspace, mission: &str, skills: &str) -> String {
         let (project, endless) = (self.l.project, self.l.endless.as_ref());
         let mut out = auto::mission_prompt(
             &self.title,
@@ -497,13 +504,11 @@ impl Start<'_> {
         );
         out += &auto::craft_copy_rule(self.agent, &self.craft);
         out += auto::craft_off_rule(self.pr.has_module(crate::project::Module::Craft));
-        let skills = crate::team_ai::ready_skills();
-        out += &auto::skills_rule(self.agent, &skills);
+        out += skills;
         // On the whole project, each step's team is said when the AI takes it (`update_step`).
         if self.l.step.is_some()
             && let Some(team) = &self.team
         {
-            out += &crate::team_ai::skills_note(team, self.agent, &skills);
             out += &crate::mockups::note(team, self.agent);
             let step = self.pr.steps.iter().find(|s| Some(s.id.as_str()) == self.l.step);
             if let Some(s) = step.filter(|_| team.id == crate::teams::DESIGN) {
@@ -725,20 +730,59 @@ impl NotesApp {
         let term = start.terminal(ctx, &self.ws.settings, key)?;
         // A problem found in the project is only a warning: the session goes on.
         let issues = crate::preflight::scan(Path::new(&start.copy.worktree));
-        let ready = crate::team_ai::ready_skills();
-        let (asks, asks_kept) = crate::start_asks::look(project, pr, start.team.as_ref(), &ready);
+        let open = crate::skills::autonomous::Open::of(project, pr);
+        let ready = crate::team_ai::ready_skills(&open);
+        // The skills of the task, unless the AI that sorted it chose them.
+        let task = step.and_then(|id| pr.steps.iter().find(|s| s.id == id));
+        // Those it would have had with the person's consent are asked about, once.
+        let consent = match task.filter(|_| agent.reads_skills()) {
+            Some(s) => {
+                let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
+                let picker = pr.skills_picked_by();
+                Some(crate::skills::consent::ask(project, s, &open, picker, &self.ws.teams, signals))
+            }
+            None => None,
+        };
+        // The team's skills that wait for it, or were refused, aren't told again.
+        let theirs = match (&consent, &start.team) {
+            (Some(_), Some(t)) => {
+                let kept = crate::start_asks::kept(&t.id);
+                let store = crate::skills::github::store_dir();
+                let mut names = crate::skills::shelf::up_to_the_person(&store, &open);
+                names.retain(|n| !crate::start_asks::is_kept(&kept, n));
+                names
+            }
+            _ => Vec::new(),
+        };
+        let told: Vec<String> = ready.iter().cloned().chain(theirs).collect();
+        let (mut asks, mut asks_kept) =
+            crate::start_asks::look(project, pr, start.team.as_ref(), &told);
+        match consent {
+            Some(Ok(Some(c))) => asks.push(crate::start_asks::Ask::Consent(c)),
+            Some(Err(e)) => asks_kept = Err(e),
+            _ => {}
+        }
+        let (skills, said) = match task {
+            Some(s) => {
+                use crate::skills::assign;
+                let offer = Offer::read(&open, pr.skills_picked_by(), &self.ws.teams);
+                let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
+                let chosen = assign::choose(s, &self.ws.teams, &offer, signals);
+                let of = crate::team_ai::team_of(s, &self.ws.teams).map(|t| t.id.as_str());
+                let kept = chosen.as_ref().or(s.skills.as_ref());
+                let list = kept.map(|k| offer.usable(k, of)).unwrap_or_default();
+                (chosen, assign::note(agent, &offer, &list))
+            }
+            None => (None, auto::skills_rule(agent, !ready.is_empty()).to_string()),
+        };
         let id = crate::model::new_id();
         let (kept, mission) = start.l.missions(pr);
-        let first_prompt = start.prompt(&self.ws, &mission);
+        let first_prompt = start.prompt(&self.ws, &mission, &said);
         // The AI is told to draw there; without it, it makes the folder itself.
         if step.is_some() && start.team.as_ref().is_some_and(|t| t.id == crate::teams::DESIGN) {
             let _ = crate::mockups::work_folder(Path::new(&start.copy.worktree));
         }
-        let mut rec = start.record(&id, kept);
-        // Antigravity reads no skill of Orchestra, validated or not.
-        if agent != Agent::Antigravity {
-            rec.skills_unread = crate::app::skills_ui::unread_in(&crate::data_folder::expand(&folder));
-        }
+        let rec = start.record(&id, kept);
         let live = start.live(id, term, first_prompt, &self.ws.settings);
         // A new session replaces any planned restart of this project.
         let replaced = cancel_resumes(&mut self.ws.runs, project);
@@ -765,6 +809,9 @@ impl NotesApp {
         if let Some(id) = step
             && let Some(pr) = self.ws.page_mut(project).and_then(|p| p.project.as_mut())
         {
+            if skills.is_some() {
+                pr.set_step_skills(id, skills);
+            }
             pr.start_step(id, &holder_of(agent, &crate::store::computer_id()));
         }
         Ok(())

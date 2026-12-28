@@ -1,155 +1,251 @@
 # Orchestra
 
-**Un tableau de bord de bureau pour suivre vos projets et les IA qui travaillent dessus**
-(Claude Code, Codex, GitHub Copilot CLI, Antigravity CLI, l'app Claude…). Tout reste sur votre ordinateur : pas de
-compte, pas d'abonnement, pas de serveur d'entreprise.
+**A desktop dashboard for your projects and the AIs that work on them**: Claude Code, Codex,
+GitHub Copilot CLI, Mistral Vibe and others. It runs on macOS, Windows and Linux, in English and
+in French.
 
-![L'accueil d'Orchestra : les premiers pas, les projets et leur avancement](docs/captures/accueil.png)
+Your data stays on your computer: no Orchestra account, no Orchestra subscription, no company
+server. The AIs are your own, on the subscriptions you already have.
 
-Les IA lisent et écrivent dans Orchestra par **MCP** : au démarrage, l'application se branche
-d'elle-même à celles qu'elle trouve sur la machine.
+![The dashboard: a question to answer, the task flow and the four teams](docs/captures/accueil.png)
 
-## Ce qu'on y trouve
+The AIs read and write in Orchestra through **MCP**. When it starts, the app plugs itself into the
+ones it finds on the computer.
 
-### Des projets suivis par les IA
+## What it does
 
-Chaque projet a son dossier de code, son statut, un **état des lieux** (fait, en cours,
-bloquants) et des **étapes** que les IA cochent au fil du travail. Leurs questions s'affichent
-en haut de la page ; on y répond directement. On y voit aussi les sessions Claude Code / Codex
-en direct, un terminal intégré et les docs du projet (README, `docs/`, `CLAUDE.md`…) reprises
-en pages.
+### Projects the AIs keep up to date
 
-![La page d'un projet : questions des IA, état des lieux et étapes](docs/captures/projet.png)
+A project has its code folder, its status, a **state of play** (done, in progress, blockers) and
+**steps** that the AIs tick off as they work. Their questions show at the top of the page, and you
+answer them there. The project's docs (README, `docs/`, `CLAUDE.md`…) are brought in as pages, and
+a terminal is built in.
 
-### L'orchestration
+![A project page: an AI's question, the task flow and the next steps of each team](docs/captures/projet.png)
 
-Une IA avance seule sur un projet, étape par étape, dans une **copie à part du dépôt**. Elle
-s'arrête avant d'entamer la part de l'abonnement que vous gardez pour vous, et reprend quand
-elle repart à zéro. Voir [docs/mode-autonome.md](docs/mode-autonome.md).
+### Teams, and tasks that go from one to the next
 
-![La page Orchestration : IA au travail, projets prêts à lancer, réserve de l'abonnement](docs/captures/orchestration.png)
+A space starts with four teams: **Design, Development, Tests and Security**. You choose which
+people and which AIs are in each one.
 
-### Une boîte de réception
+- **Sorting.** When you write a request, an AI can sort it: a simple task for one team, or a new
+  feature split into sub-tasks, one per useful team.
+- **Order.** A sub-task starts only when the ones it depends on are finished. The last one then
+  waits to be merged into the main branch.
+- **Sending back.** Tests and Security can refuse a piece of work, with a reason. It returns to
+  Development. After three returns in a row, you are asked instead.
+- **Choice of AI.** A team with several AIs can let Orchestra pick one for each task, from fixed
+  rules: what the task needs, what is left of each subscription, and the price of the model. This
+  is off by default.
 
-Questions des IA, fins de session, rapports et messages de l'application (les erreurs
-s'affichent aussi dans une petite fenêtre). Sous chaque question, une **analyse du répondeur**
-résume les options et en recommande une avant que vous répondiez.
+### Mockups to choose from
 
-![La boîte de réception : une question d'IA, son analyse et le champ de réponse](docs/captures/boite-de-reception.png)
+For a Design task, the AI prepares one to three mockups, each with a sheet of its colours, sizes
+and texts. You compare them, then choose one, ask for others, or go on without. The AIs that build
+the feature receive the mockup you chose, and the Tests team compares the finished screen with it.
 
-### Des pages et des bases de données
+### Debates before a decision
 
-Des pages faites de blocs (`/` pour choisir un type, glisser-déposer pour les déplacer) et des
-bases de données affichées en tableau, en Kanban ou en liste.
+Two AIs with opposite roles discuss a feature idea or a question for a few rounds. A neutral
+arbiter then sums up where they agree, where they don't, the risks and its recommendation. You
+decide.
 
-| Une page | Une base de données |
+### AIs that work on their own
+
+An AI goes through the open steps of a project one by one, in a **separate copy of the
+repository**, on its own branch. In a code project, Orchestra runs the build and the tests itself
+after each step, and again before a merge (not after Codex, which works in a sandbox). You merge
+the branch or discard it; a project can also be set to merge by itself when everything passes.
+
+A session stops before it uses the part of the subscription you keep for yourself, and can start
+again when the quota resets. See [docs/mode-autonome.md](docs/mode-autonome.md).
+
+![The AI sessions page: a session at work, the reserve of the subscription and the common rules](docs/captures/orchestration.png)
+
+### An inbox
+
+The AIs' questions, the ends of sessions, the reports and the app's messages arrive in one place.
+Another AI, the **responder**, reads the project first: it answers what it can find there, and
+passes on to you what only you can decide, with the options and its recommendation. A Telegram or
+Discord bot can bring the questions to your phone (off by default).
+
+![The inbox: an AI's question, the responder's analysis and the options](docs/captures/boite-de-reception.png)
+
+### Skills
+
+Skills are folders of instructions that AIs can load. Orchestra lists those on your computer, adds
+new ones from GitHub or from a folder, and suggests some that suit a project. Each skill added is
+**scanned** for known signs of danger before you can switch it on. The scan can't prove that a
+skill is safe. A skill you switch on in a project also serves the AIs working on their own there:
+they get its instructions, never extra tools, and never a skill in which the scan found a danger.
+
+### Crafting Apps
+
+Orchestra can install and plug in the 14 [Crafting Apps](docs/ia-et-mcp.md#les-apps-craft), such as
+WordCraft, DeckCraft, GridCraft, PdfCraft and FigCraft. The AIs use them to write documents,
+slides, spreadsheets and PDFs, or to draw. Each one is off until you switch it on. Not every app
+publishes its tool for every system.
+
+### Pages and databases
+
+Pages are made of blocks: type `/` to choose a kind, drag to move them. Databases show as a table,
+a Kanban board or a list.
+
+| A page | A database |
 |---|---|
-| ![Une page de notes : titres, liste, cases à cocher, citation](docs/captures/page.png) | ![Une base de contacts en tableau : sélection, case à cocher, date](docs/captures/base-de-donnees.png) |
+| ![A page of notes: headings, list, checkboxes and quote](docs/captures/page.png) | ![A database of contacts as a table: select, text and checkbox columns](docs/captures/base-de-donnees.png) |
 
-### Et aussi
+### And also
 
-- **les versions** : enregistrer (commit), envoyer (push), publier une version GitHub ;
-- **le travail à plusieurs** : « Inviter », en haut d'une page, copie un lien que
-  l'autre personne colle dans « Rejoindre » (menu des espaces). En direct, chiffré, en
-  choisissant « Sur le même réseau » ou « À distance » (avec une adresse qui mène à votre
-  ordinateur : Tailscale, port redirigé, tunnel TCP…), ou par le serveur d'un espace d'équipe,
-  démarré depuis « Paramètres › Collaboration » ou par `orchestra equipe` sur une machine à
-  vous (voir [docs/collaboration-serveur.md](docs/collaboration-serveur.md)).
+- **Versions**: commit, push and publish a GitHub release, with a GitHub account chosen for each
+  project.
+- **Known vulnerabilities**: a daily check of the dependencies of Rust and npm projects, to switch
+  on for each project.
+- **Working together**: « Invite », at the top of a page, copies a link that the other person pastes
+  in « Join ». Work live on the same network or remotely, encrypted, or through the server of a team
+  space that you host yourself. See
+  [docs/collaboration-serveur.md](docs/collaboration-serveur.md).
 
 ---
 
-## Installer
+## Supported AIs
 
-Téléchargez le fichier de votre système dans les
-[publications GitHub](../../releases) : `.dmg` (macOS), `.exe` (Windows), `.deb` (Linux).
+| AI | Plugged in through MCP | Can work on its own |
+|---|---|---|
+| Claude Code | yes | yes |
+| Codex | yes | yes |
+| GitHub Copilot CLI | yes | macOS and Linux |
+| Mistral Vibe | yes | macOS and Linux |
+| OpenCode, Kimi Code, Qwen Code, Kiro CLI | yes | no |
+| Claude desktop app, Cursor | yes | no |
+| Antigravity CLI | no: only installed and opened from Orchestra | no |
 
-L'application n'est pas signée : la première fois, macOS la bloque. Ouvrez Réglages Système →
-Confidentialité et sécurité → « Ouvrir quand même », ou dans le Terminal :
+Orchestra starts an AI on its own only if it can read how much of the subscription is used.
+Another terminal AI can be added by hand, with its name and its command.
+
+## Using fewer tokens
+
+What Orchestra does today to spend less of your subscriptions:
+
+- **Shorter command outputs.** In autonomous sessions, [RTK](https://github.com/rtk-ai/rtk) shortens
+  the output of shell commands before the AI reads it. It is wired for **Claude Code only**, and
+  comes with the macOS and Linux versions. Your own Claude Code sessions are not changed.
+- **A compact project state.** Autonomous sessions read the project's state before each step. They
+  get the current steps in full, and only the beginning of later steps and of decisions. The full
+  text is one call away. Measured once, on a copy of Orchestra's own project: 33,180 characters
+  before, 14,651 after (−56%).
+- **Light models for small requests.** Commit messages, release notes and sorting text into tasks
+  go to the cheapest light model available, such as Haiku with Claude Code. When a session starts,
+  Orchestra can also match the model to the difficulty of the step.
+- **A reserve you keep.** Sessions stop before the last 5% of the week, and at 60% of the 5-hour
+  window. These are the defaults: you can change them, for each AI.
+
+Settings › AIs and accounts › Token savings shows an estimate for the last 7 days. Files read by the
+AIs are never shortened: they need the exact text to edit them.
+
+## Install
+
+Download the file for your system from the [GitHub releases](../../releases):
+
+| System | File |
+|---|---|
+| macOS (Apple silicon and Intel) | `.dmg` |
+| Windows | `.exe` installer, portable `.exe`, or `.zip` |
+| Linux (x86-64) | `.deb` or `.tar.gz` |
+
+The macOS app is signed and notarized by Apple. The Windows files are not signed, so Windows may
+show a warning the first time.
+
+Once installed, Orchestra looks for new versions in the releases of this repository and can update
+itself.
+
+## Plug in an AI
+
+There is usually nothing to do: Orchestra adds itself as an MCP server to the supported AIs it
+finds. **Settings › AIs and accounts** lets you plug each one in or out.
+
+If you don't have the AI yet, « Install » in the same place installs it in the built-in terminal,
+where you then sign in to your account. Orchestra sees neither your password nor your token.
+
+By hand, for Claude Code:
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/Orchestra.app"
+claude mcp add orchestra -- /path/to/orchestra mcp
 ```
 
-Une fois installée, Orchestra se met à jour seule depuis les publications du dépôt.
+Once plugged in, an AI can read a project's state, update it, tick off steps, or put a question in
+your inbox. The tools, and what the AIs are allowed to do, are in
+[docs/ia-et-mcp.md](docs/ia-et-mcp.md).
 
-## Compiler depuis les sources
+## Command line
 
-Il faut [Rust](https://rustup.rs) (édition 2024, donc Rust 1.85 ou plus récent).
-
-```sh
-cargo run --release -- ouvrir  # lance la fenêtre (sans argument, depuis un terminal, elle sort aussitôt)
-cargo test                   # les tests
-packaging/build-macos.sh     # construit Orchestra.app (macOS)
-```
-
-Sous Linux, installez d'abord les bibliothèques de fenêtrage :
-`libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev`.
-
-## Ligne de commande
+The commands have French names, and so do their messages.
 
 ```text
-orchestra ouvrir                    ouvre la fenêtre (sur le dernier écran)
-orchestra orchestra://page/<id>     ouvre la fenêtre sur cette page
-orchestra mcp                       serveur MCP (stdio) pour brancher une IA
-orchestra statusline                ligne d'état de Claude Code (relève l'utilisation de l'abonnement)
-orchestra export <dossier>          exporte toutes les pages en Markdown, rangées comme dans l'app
-orchestra import <fichier.md>       importe un fichier Markdown comme page
-orchestra serveur [port] [code]     point de rencontre en direct, sans fenêtre (port 7878)
-orchestra equipe [port]             serveur d'équipe : un espace partagé par ses membres (port 7879)
-orchestra equipe inviter [wss://…] [manager|membre|veto|lecteur]  une invitation à usage unique, valable 24 h
-orchestra equipe membres | retirer | reintegrer | role   les membres et leurs droits
-orchestra equipe ia-espace ajouter | cle | retirer | liste   les IA fournies par l'espace
-orchestra aide | version
+orchestra ouvrir                    open the window, or bring it to the front
+orchestra ouvrir --espace <id>      open one more window, on this space
+orchestra orchestra://page/<id>     open the window on this page
+orchestra mcp                       MCP server (stdio), for an AI
+orchestra statusline                status line for Claude Code (reads the use of the subscription)
+orchestra nettoyer                  before uninstalling: unplug the AIs, put back their settings
+orchestra export <folder>           export every page as Markdown
+orchestra import <file.md>          import a Markdown file as a page
+orchestra serveur [port] [code]     live meeting point, without a window (port 7878)
+orchestra equipe [port]             team server: a space shared by its members (port 7879)
+orchestra equipe inviter …          a single-use invitation, valid for 24 hours
+orchestra equipe membres            the members, their roles and keys
+orchestra aide                      every command, including the other team server ones
+orchestra version                   the version
 ```
 
-Les données sont dans `$ORCHESTRA_DIR`, sinon dans le dossier choisi dans Réglages → Général
-(« Changer de dossier », pris en compte au prochain lancement), sinon dans le dossier de données de
-l'utilisateur (`~/Library/Application Support/orchestra` sur macOS), fichier `workspace.json`.
+Without an argument, from a terminal, `orchestra` exits at once and shows nothing.
 
-## Brancher une IA
+Your data is in `workspace.json` and the files next to it, in the first of these folders that is
+set:
 
-Rien à faire en général : au démarrage, Orchestra s'ajoute comme serveur MCP à Claude Code,
-Codex, GitHub Copilot CLI, Antigravity CLI et l'app Claude quand ils sont installés (une copie `.bak` des fichiers de
-réglages est gardée). Paramètres › IA permet de brancher ou débrancher chacune.
+1. `$ORCHESTRA_DIR`;
+2. the folder chosen in the settings (« Change folder », applied at the next start);
+3. your user data folder (`~/Library/Application Support/orchestra` on macOS).
 
-Pas encore de Claude Code ? Au même endroit, « Installer » lance son installation dans le terminal
-intégré, puis ouvre la connexion à votre compte dans le navigateur (`claude auth login`). La ligne
-de Claude Code indique ensuite le compte connecté. Orchestra ne voit ni mot de passe ni jeton.
+## Build from source
 
-À la main, pour Claude Code :
+You need [Rust](https://rustup.rs) 1.95 or later.
 
 ```sh
-claude mcp add orchestra -- /chemin/vers/orchestra mcp
+cargo run --release -- ouvrir   # open the window
+cargo test                      # run the tests
+packaging/build-macos.sh        # build Orchestra.app (macOS)
 ```
 
-Une fois branchée, une IA peut appeler `get_project_state`, mettre à jour l'état des lieux,
-cocher les étapes, poser une question dans la boîte de réception… Voir
-[docs/ia-et-mcp.md](docs/ia-et-mcp.md).
+On Linux, install the windowing libraries first:
+`libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev`.
 
 ## Documentation
 
-| Page | Contenu |
+These pages are in French.
+
+| Page | Content |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | Les modules du code et comment ils s'articulent |
-| [docs/ia-et-mcp.md](docs/ia-et-mcp.md) | Les outils MCP, le branchement automatique, ce que les IA ont le droit de faire |
-| [docs/mode-autonome.md](docs/mode-autonome.md) | L'orchestration : étapes, limites, copies du dépôt, rapports, veille des failles (CVE) |
-| [docs/notifications.md](docs/notifications.md) | Boîte de réception, fenêtres d'erreur, confirmations |
-| [MECHANICS.md](MECHANICS.md) | La fiche des règles : tailles, raccourcis, couleurs, données |
-| [docs/collaboration-serveur.md](docs/collaboration-serveur.md) | Plan de la collaboration : espaces, serveur, IA d'espace |
-| [docs/processus.md](docs/processus.md) | Les processus qu'Orchestra lance |
-| [docs/permissions-macos.md](docs/permissions-macos.md) | La permission « Enregistrement de l'écran » sur macOS |
-| [docs/demarrage-leger.md](docs/demarrage-leger.md) | Ce qui est chargé au démarrage d'une session autonome |
-| [docs/audit-pages.md](docs/audit-pages.md) | Audit des écrans de l'application |
-| [docs/captures](docs/captures) | Les captures d'écran de ce document |
+| [docs/architecture.md](docs/architecture.md) | The modules of the code and how they fit together |
+| [docs/ia-et-mcp.md](docs/ia-et-mcp.md) | The MCP tools, plugging in, accounts, what the AIs may do |
+| [docs/mode-autonome.md](docs/mode-autonome.md) | Autonomous sessions: steps, checks, limits, reports, vulnerability watch |
+| [docs/notifications.md](docs/notifications.md) | Inbox, error windows, confirmations |
+| [MECHANICS.md](MECHANICS.md) | The rules sheet: sizes, shortcuts, colours, data |
+| [docs/collaboration-serveur.md](docs/collaboration-serveur.md) | Working together: spaces, server, the space's AIs |
+| [docs/processus.md](docs/processus.md) | The processes Orchestra starts |
+| [docs/permissions-macos.md](docs/permissions-macos.md) | Signing and the Screen Recording permission on macOS |
+| [docs/demarrage-leger.md](docs/demarrage-leger.md) | What an autonomous session loads when it starts |
+| [docs/audit-pages.md](docs/audit-pages.md) | An audit of the app's screens |
+| [docs/captures](docs/captures) | The screenshots of this page, made with sample data |
 
-## Publier une version
+## Publish a version
 
-Le bouton « Publier une version » d'un projet (ou un tag `vX.Y.Z` poussé à la main) déclenche
-le workflow [`.github/workflows/release.yml`](.github/workflows/release.yml), qui construit
-les apps macOS, Windows et Linux et les joint à la publication GitHub. Les tests tournent à
-chaque push sur `main`.
+The « Publish a version » button of a project, or a `vX.Y.Z` tag pushed by hand, starts the
+[`.github/workflows/release.yml`](.github/workflows/release.yml) workflow. It builds the macOS,
+Windows and Linux apps and attaches them to the GitHub release. The tests run on every push to
+`main`.
 
 ## Licence
 
-GNU Affero General Public License, version 3 ou toute version ultérieure
-(AGPL-3.0-or-later) : voir [LICENSE](LICENSE).
+GNU Affero General Public License, version 3 or any later version (AGPL-3.0-or-later): see
+[LICENSE](LICENSE).

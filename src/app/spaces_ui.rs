@@ -254,8 +254,10 @@ impl NotesApp {
         self.ai.forget_answers();
         // The new space's conversations are read at the next tick.
         self.ai.chats = None;
+        // Before the snapshot: the pages aren't edited by this.
+        let taken = crate::skills::picker::take_over(&mut self.ws);
         self.take_snapshot();
-        self.dirty_since = None;
+        self.dirty_since = taken.then(Instant::now);
         if !existed {
             self.save_now();
         }

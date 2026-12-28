@@ -194,6 +194,11 @@ impl Agent {
         wired && crate::usage::reports_usage(self)
     }
 
+    /// Its sessions get Orchestra's server, thus the skills of their task (`use_skill`).
+    pub fn reads_skills(self) -> bool {
+        self != Agent::Antigravity
+    }
+
     /// Its turns are separate runs of its headless mode rather than prompts typed into one
     /// interactive program: Mistral Vibe (`vibe -p`), which refuses by itself every tool call
     /// needing an approval (« needs approval, which a headless run cannot give »), where its
@@ -428,6 +433,49 @@ impl Agent {
         crate::store::data_dir()
             .join("agents")
             .join(format!("{}-{hex}", self.bin()))
+    }
+
+    /// Keeps that the session in `cwd` works on the project `id` (its page), where Orchestra's
+    /// MCP server started by that session reads it (`kept_project`): the session itself is
+    /// written in the workspace only once started.
+    pub fn keep_project(self, cwd: &Path, id: &str) -> Result<(), String> {
+        let file = self.project_file(cwd);
+        if let Some(d) = file.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(file, id).map_err(|e| e.to_string())
+    }
+
+    /// The project the session in `cwd` works on (`keep_project`).
+    pub fn kept_project(self, cwd: &Path) -> Option<String> {
+        let id = std::fs::read_to_string(self.project_file(cwd)).ok()?;
+        Some(id.trim().to_string()).filter(|id| !id.is_empty())
+    }
+
+    /// Keeps that the session in `cwd` is on the step `id` (None: on none yet), next to its
+    /// project: the skills it can use are that step's (`kept_task`).
+    pub fn keep_task(self, cwd: &Path, id: Option<&str>) -> Result<(), String> {
+        let file = self.session_file(cwd, "orchestra-task");
+        if let Some(d) = file.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(file, id.unwrap_or_default()).map_err(|e| e.to_string())
+    }
+
+    /// The step the session in `cwd` is on (`keep_task`).
+    pub fn kept_task(self, cwd: &Path) -> Option<String> {
+        let id = std::fs::read_to_string(self.session_file(cwd, "orchestra-task")).ok()?;
+        Some(id.trim().to_string()).filter(|id| !id.is_empty())
+    }
+
+    fn project_file(self, cwd: &Path) -> PathBuf {
+        self.session_file(cwd, "orchestra-project")
+    }
+
+    /// Links resolved: a program is told its folder that way.
+    fn session_file(self, cwd: &Path, name: &str) -> PathBuf {
+        let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        self.config_dir(&real).join(name)
     }
 
     /// RTK's database for the session in `cwd`: its savings are counted per session, apart from
@@ -1188,9 +1236,10 @@ pub const SKILL_TOOL: &str = "Skill";
 
 /// The `allowed-tools` of the skills the person validated for autonomous sessions, as they
 /// are now (`skills::autonomous::session_rules`): added to a prudent Claude Code session's
-/// allowed tools. None validated: nothing.
+/// allowed tools. None validated: nothing. Those usable without a click never count here.
 fn validated_skill_rules() -> Vec<String> {
-    let ready = crate::skills::autonomous::ready(&crate::skills::github::store_dir());
+    let store = crate::skills::github::store_dir();
+    let ready = crate::skills::autonomous::ready(&store, &Default::default());
     crate::skills::autonomous::session_rules(&ready)
 }
 
@@ -1525,15 +1574,36 @@ mod tests {
         assert_eq!(craft_off_rule(true), "");
     }
 
-    /// Skills validated for autonomous sessions are named in the mission, with `use_skill`;
-    /// none, or Antigravity (no Orchestra server), adds nothing.
+    /// Orchestra's server finds the project of the session it works for by its folder, however
+    /// that one is written; each AI its own.
     #[test]
-    fn validated_skills_are_named_in_the_mission() {
-        let names = vec!["pdf".to_string(), "tdd".to_string()];
-        let rule = skills_rule(Agent::ClaudeCode, &names);
-        assert!(rule.contains("use_skill") && rule.contains("pdf, tdd"), "{rule}");
-        assert!(skills_rule(Agent::Codex, &[]).is_empty());
-        assert!(skills_rule(Agent::Antigravity, &names).is_empty());
+    fn a_sessions_project_is_kept_by_its_folder() {
+        let copy = crate::store::test_data_dir().join(crate::model::new_id());
+        std::fs::create_dir_all(copy.join("sub")).unwrap();
+        assert_eq!(Agent::Codex.kept_project(&copy), None);
+        Agent::Codex.keep_project(&copy, "p1").unwrap();
+        assert_eq!(Agent::Codex.kept_project(&copy).as_deref(), Some("p1"));
+        assert_eq!(Agent::Codex.kept_project(&copy.join("sub/..")).as_deref(), Some("p1"));
+        assert_eq!(Agent::Codex.kept_project(&copy.join("sub")), None);
+        assert_eq!(Agent::ClaudeCode.kept_project(&copy), None);
+        Agent::Codex.keep_project(&copy, "p2").unwrap();
+        assert_eq!(Agent::Codex.kept_project(&copy).as_deref(), Some("p2"));
+        // And the step it is on.
+        assert_eq!(Agent::Codex.kept_task(&copy), None);
+        Agent::Codex.keep_task(&copy, Some("s1")).unwrap();
+        assert_eq!(Agent::Codex.kept_task(&copy.join("sub/..")).as_deref(), Some("s1"));
+        Agent::Codex.keep_task(&copy, None).unwrap();
+        assert_eq!(Agent::Codex.kept_task(&copy), None);
+    }
+
+    /// A session on the whole project is told that each step has its skills, read with
+    /// `use_skill`; without any, or for Antigravity (no Orchestra server), nothing.
+    #[test]
+    fn the_mission_says_each_step_has_its_skills() {
+        let rule = skills_rule(Agent::ClaudeCode, true);
+        assert!(rule.contains("use_skill") && rule.contains("update_step"), "{rule}");
+        assert!(skills_rule(Agent::Codex, false).is_empty());
+        assert!(skills_rule(Agent::Antigravity, true).is_empty());
     }
 
     #[test]
@@ -2419,8 +2489,12 @@ mod tests {
             name: "demo".into(),
             description: String::new(),
             dir: PathBuf::from("/s/demo"),
+            validated: true,
             allowed_tools: vec!["Bash(python:*)".into(), "Skill(other)".into(), "Read".into()],
         };
+        // Usable without a click: its tools don't count, even if they were read.
+        let free = crate::skills::autonomous::Ready { validated: false, ..ready.clone() };
+        assert!(crate::skills::autonomous::session_rules(&[free]).is_empty());
         let rules = crate::skills::autonomous::session_rules(&[ready]);
         assert_eq!(rules, vec!["Bash(python:*)", "Read"]);
         let (mut allowed, denied) = permissions(true, "");
@@ -2608,21 +2682,6 @@ mod tests {
         let p = check_failed_prompt(&["abc"], &late);
         assert!(p.contains("n'a pas fini à temps"), "{p}");
         assert!(p.ends_with("| (aucune sortie)"), "{p}");
-    }
-
-    /// The active skills the session didn't read take one line of its report, and none when it
-    /// read them all.
-    #[test]
-    fn the_report_names_the_skills_not_read() {
-        use crate::model::RunRecord;
-        let all_read = session_report(&RunRecord::default(), &[], 0, "");
-        assert!(!all_read.contains("non lus"), "{all_read}");
-        let r = RunRecord {
-            skills_unread: vec!["pdf".into(), "tdd".into()],
-            ..Default::default()
-        };
-        let md = session_report(&r, &[], 0, "");
-        assert!(md.contains("- **Skills actifs non lus** : pdf, tdd ("), "{md}");
     }
 
     /// The report lists how Orchestra's own checks went, a failed command's output in a

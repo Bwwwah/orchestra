@@ -213,7 +213,9 @@ impl NotesApp {
         }
         self.ws = ws;
         self.known_mtime = store::modified(&path);
-        self.dirty_since = None;
+        // A copy older than this setting. Before the snapshot: the pages aren't edited by this.
+        let taken = crate::skills::picker::take_over(&mut self.ws);
+        self.dirty_since = taken.then(std::time::Instant::now);
         self.take_snapshot();
         if let Some(c) = &self.current
             && self.ws.page(c).is_none()

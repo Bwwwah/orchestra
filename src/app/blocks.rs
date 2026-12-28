@@ -10,6 +10,7 @@ use std::ops::Range;
 
 mod selection;
 mod table;
+pub(super) mod undo;
 use selection::{Ask, Colours, Row, Span};
 
 /// Draw the blocks of a page. Returns a block to focus next frame and whether the asked focus was used.
@@ -265,8 +266,9 @@ impl Editor<'_> {
         });
         if b.kind == BlockKind::Toggle && b.checked {
             let left = self.gutter + b.indent as f32 * 26.0;
-            toggle_content(ui, &mut b.extra, left, self.faces, &self.t);
+            toggle_content(ui, b, left, self.faces, &self.t);
         }
+        undo::scroll_to_shown(ui, &b.id, rect);
         if let Some(menu) = &row.inner.slash {
             self.slash_popup(ui, b, at.i, menu);
         }
@@ -430,8 +432,7 @@ impl Editor<'_> {
         }
         let query_bg = ui.painter().add(egui::Shape::Noop);
         // Only a text with coloured passages needs what it was, for them to follow it.
-        let before = (!b.passages.is_empty() || ui.data(|d| d.get_temp::<Seen>(seen_key(edit_id)).is_some()))
-            .then(|| b.text.clone());
+        let before = (!b.passages.is_empty()).then(|| b.text.clone());
         let len = b.text.chars().count();
         let chars = self.selected.and_then(|s| s.chars(at.i, len));
         let out = text_field(ui, b, edit_id, focused, chars.as_ref(), self.dark, self.faces, &self.t);
@@ -441,7 +442,7 @@ impl Editor<'_> {
         }
         if let Some(before) = before.filter(|t| *t != b.text) {
             let caret = out.cursor_range.map(|r| r.primary.index.0);
-            follow_typing(ui, b, before, caret, edit_id);
+            b.passages = highlight::follow(&before, &b.passages, &b.text, caret);
         }
         note_first_line(ui, out.galley_pos.y + line / 2.0);
         if let Some(menu) = &mut slash {
@@ -789,42 +790,6 @@ fn picked_text(ui: &egui::Ui, b: &Block, handle: &egui::Response) -> Option<Rang
         .filter(|r| r.end <= len)
 }
 
-/// The texts a coloured block went through while typed in, each with its passages: ⌘Z brings
-/// back a deleted word (egui keeps the texts only), and this its colour.
-type Seen = Vec<(String, Vec<Passage>)>;
-const SEEN_MAX: usize = 200;
-
-fn seen_key(edit_id: egui::Id) -> egui::Id {
-    edit_id.with("coloured-texts")
-}
-
-/// The block's text, `before` this frame, was typed in: its coloured passages follow.
-fn follow_typing(
-    ui: &egui::Ui,
-    b: &mut Block,
-    before: String,
-    caret: Option<usize>,
-    edit_id: egui::Id,
-) {
-    let undone = ui.input(|i| {
-        i.modifiers.command && (i.key_pressed(Key::Z) || i.key_pressed(Key::Y))
-    });
-    let mut seen: Seen = ui.data(|d| d.get_temp(seen_key(edit_id))).unwrap_or_default();
-    let was = std::mem::take(&mut b.passages);
-    let known = seen.iter().rev().find(|s| undone && s.0 == b.text);
-    b.passages = match known {
-        Some((_, passages)) => passages.clone(),
-        None => highlight::follow(&before, &was, &b.text, caret),
-    };
-    for state in [(before, was), (b.text.clone(), b.passages.clone())] {
-        seen.retain(|s| s.0 != state.0);
-        seen.push(state);
-    }
-    let extra = seen.len().saturating_sub(SEEN_MAX);
-    seen.drain(..extra);
-    ui.data_mut(|d| d.insert_temp(seen_key(edit_id), seen));
-}
-
 /// The rows of a block's menu. A live block shows Orchestra's content: it
 /// doesn't turn into a text line, and a copy would show it twice. `picked`: what is
 /// selected, the only thing « Surligner » then colours; a selection over several blocks is
@@ -877,8 +842,6 @@ fn block_rows(m: &mut Menu, b: &mut Block, picked: Picked) -> Option<BlockAsk> {
                 Picked::Chars(r) => b.colour(Some(r), color),
                 Picked::Across(_) => ask = Some(BlockAsk::Selection(Ask::Colour(color))),
             }
-            // What ⌘Z knew of the colours is out of date.
-            m.ctx().data_mut(|d| d.remove::<Seen>(seen_key(edit_id(b))));
         }
     }
     if !live && m.item(Item::new(crate::tr!("Dupliquer", "Duplicate")).icon(Icon::Plus)) {
@@ -932,13 +895,20 @@ fn toggle_arrow(ui: &mut egui::Ui, open: &mut bool, line: f32, t: &Tone) {
     }
 }
 
+/// The text field of what a toggle list holds.
+fn inside_id(b: &Block) -> egui::Id {
+    edit_id(b).with("inside")
+}
+
 /// What an open toggle list holds, under its title. `left`: the room left of its arrow.
-fn toggle_content(ui: &mut egui::Ui, text: &mut String, left: f32, faces: Faces, t: &Tone) {
+fn toggle_content(ui: &mut egui::Ui, b: &mut Block, left: f32, faces: Faces, t: &Tone) {
     let font = faces.block(BlockKind::Paragraph);
+    let id = inside_id(b);
     ui.horizontal(|ui| {
         ui.add_space(left + 26.0);
         ui.add(
-            egui::TextEdit::multiline(text)
+            egui::TextEdit::multiline(&mut b.extra)
+                .id(id)
                 .hint_text(
                     RichText::new(crate::tr!(
                         "Liste dépliante vide. Cliquez pour écrire.",

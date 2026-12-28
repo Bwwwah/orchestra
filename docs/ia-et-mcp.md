@@ -15,6 +15,17 @@ Une entrée qui pointe déjà vers ce programme est laissée telle quelle ; une 
 une ancienne copie est mise à jour. Une IA débranchée dans Paramètres › IA n'est plus
 rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n'est branchée.
 
+### « Language server … rust-analyzer couldn't start »
+
+Ce message vient du plugin Rust de Claude Code (`rust-analyzer-lsp`), qui lance le programme
+`rust-analyzer` sans l'installer. rustup en pose un raccourci dans `~/.cargo/bin` même quand le
+composant manque : le programme semble présent mais s'arrête aussitôt, dans un terminal normal
+comme dans une session d'Orchestra. Au démarrage, si le plugin est activé et que le programme ne
+répond pas, Orchestra le dit une seule fois dans la boîte de réception, avec la commande à copier
+(`rustup component add rust-analyzer`). Il n'installe rien et ne touche pas au plugin
+(`src/rust_analyzer.rs`). La recherche porte sur la version de Rust par défaut : un projet dont
+le `rust-toolchain.toml` en demande une autre n'est pas vérifié.
+
 ## Les outils
 
 | Outil | Pour |
@@ -34,10 +45,32 @@ rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n
 | `propose_mockups` | sessions autonomes seulement, sur une étape de l'équipe Design qu'elles ont passée « doing » : livre les maquettes demandées, chacune une image PNG et sa fiche (voir « Les maquettes de l'équipe Design ») |
 | `capture_page` | sessions autonomes seulement, sur une étape de l'équipe Design, si Chrome, Edge ou Brave est installé : transforme une page HTML de la session en image PNG (voir « Capturer une page HTML ») |
 | `compare_mockup` | sessions autonomes seulement, sur une étape de l'équipe Tests qu'elles ont passée « doing » et dont le groupe a une maquette : donne les captures de l'écran réalisé et ses écarts avec la maquette (voir « Comparer l'écran réalisé à la maquette ») |
+| `use_skill` | sessions autonomes seulement : donne les consignes d'un skill de l'étape en cours ; sans nom, la liste du moment (voir « Les skills d'une étape » dans [mode-autonome.md](mode-autonome.md)) |
 | `resolve_comment` | sessions autonomes seulement : marque « Traité » un commentaire que la personne a laissé sur une ligne du diff et envoyé à l'IA, avec une réponse courte affichée dessous (`src/changes/comments.rs`) ; les secrets reconnus sont masqués |
 
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
 `update_step` pendant le travail, `update_project` et `link_session` à la fin.
+
+### L'état du projet raccourci
+
+Une session autonome relit `get_project_state` avant chaque étape, et chaque réponse est
+renvoyée au modèle à toutes les requêtes suivantes. Sa forme compacte est donc raccourcie
+(`src/state_cut.rs`) :
+
+- restent entiers : l'étape à faire, celles en cours, celle pour laquelle la session a été
+  lancée, l'état des lieux, les questions et leurs réponses, les notes de la page ;
+- sont coupés : les détails des autres étapes (200 caractères) et les dix dernières décisions
+  (320 caractères), à la fin d'une phrase quand c'est possible. « […+850] » veut dire que 850
+  caractères manquent.
+
+Le texte exact reste toujours disponible : `item` (un `step_id`, ou l'identifiant entre
+crochets d'une décision) donne un seul texte, `detail` = « full » donne tout, et `update_step`
+donne les détails d'une étape passée « doing » s'ils avaient été coupés. Une session ouverte par
+la personne n'est pas concernée, sauf si elle demande `detail` = « compact ».
+
+Le réglage est dans **Réglages › IA et comptes › Économies de jetons**, avec le gain estimé sur
+7 jours, à côté de celui de RTK. Les fichiers lus par l'IA ne sont jamais raccourcis : elle a
+besoin du texte exact pour les modifier.
 
 ### Ajouter des sous-tâches ordonnées
 
@@ -343,6 +376,10 @@ partagé, et sont supprimées quand la session sort de l'historique.
   l'encadré Étapes. L'historique (200 messages au plus par projet) est rangé dans le dossier
   `conversations` à côté de `workspace.json`, jamais dedans : il n'est pas partagé avec
   l'équipe.
+- Un **skill** allumé par la personne dans un projet sert avec elle comme quand une IA y travaille
+  seule. Dans ce second cas, l'IA n'en reçoit que les consignes, jamais les outils, et jamais si le
+  contrôle de sécurité y a trouvé un danger. Le serveur MCP peut noter qu'un accord est demandé,
+  pas y répondre : seuls les clics de la personne le font (`src/skills/consent.rs`).
 - L'état des lieux peut être écrit par une IA ; les **étapes** sont à vous : une IA les
   propose, vous choisissez.
 - En mode autonome, l'IA travaille dans une copie du dépôt et ne pousse jamais (voir
@@ -426,6 +463,39 @@ que dans le compte habituel. Pour vérifier avec les IA installées, dans des do
 `cargo test -- --ignored the_installed_ais_take_the_entry`.
 
 À ce stade, un compte ne peut être ni renommé ni retiré.
+
+## Un compte GitHub par projet
+
+`gh` a un seul compte actif sur l'ordinateur, et git la connexion de la machine. Un projet peut en
+prendre un autre dans ses « Réglages du projet » (« Compte GitHub », `src/git/account.rs`), parmi
+ceux où `gh` est connecté. Le choix est dans `github-accounts.json`, propre à l'ordinateur. Le
+suivent : la carte Versions, les commits et envois d'Orchestra, les sessions autonomes, les
+questions sans fenêtre et les IA du terminal intégré. Un terminal simple garde le compte de
+l'ordinateur, et `gh auth switch` n'est jamais lancé.
+
+Chaque compte choisi a un dossier `accounts/gh-<compte>`, réécrit à chaque usage et sans jeton,
+que les commandes reçoivent par leur environnement :
+
+| Variable | Ce qu'elle apporte |
+|---|---|
+| `GH_CONFIG_DIR` | `gh` travaille avec ce compte ; sa connexion reste dans le trousseau |
+| `GIT_CONFIG_GLOBAL` (git 2.32 ou plus) | les réglages git de la personne, puis la connexion à github.com, le nom et l'adresse du compte |
+| `GH_TOKEN`, `GITHUB_TOKEN` | vides : un jeton exporté passerait avant le compte |
+
+- **SSH** : une clé appartient à un seul compte. Les adresses `git@github.com:` passent donc en
+  HTTPS pour ces commandes ; le dépôt garde la sienne. Un alias de `~/.ssh/config` n'est pas
+  reconnu comme GitHub : la clé choisie par la personne sert toujours.
+- **Commits** : l'adresse publique du compte, sinon son adresse `noreply`. Un `user.email` réglé
+  dans le dépôt passe avant.
+- **Compte déconnecté** : `gh` (vérifié avec la version 2.101.0) répond alors avec la connexion
+  d'un autre compte, sans le dire. Orchestra demande donc d'abord `gh auth token --user <compte>`,
+  sans en lire la réponse, et s'arrête si elle échoue ; une session reçoit un dossier sans compte.
+- **Connexion gardée en clair** par `gh` (sans trousseau, courant sous Linux) : ce compte ne peut
+  pas être choisi, son jeton étant dans un fichier qu'Orchestra ne lit pas.
+- **Avant un envoi**, le droit d'écrire est demandé à GitHub ; sans lui, rien ne part et la raison
+  est dite. GitHub injoignable : c'est la réponse de git qui compte.
+- **Copilot** sans connexion à lui se sert de celle de `gh` : dans un tel projet, ce serait celle
+  du compte choisi.
 
 ## GitHub Copilot CLI
 
