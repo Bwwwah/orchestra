@@ -594,18 +594,8 @@ impl NotesApp {
                 Some((ai.key().to_string(), list))
             })
             .collect();
-        if self.skills_seen.is_none() {
-            let projects = self.project_folders();
-            self.skills_seen = Some((Instant::now(), crate::skills::installed(&projects)));
-        }
-        let mut skills: Vec<String> = self
-            .skills_seen
-            .iter()
-            .flat_map(|(_, s)| s)
-            .map(|s| s.name.clone())
-            .collect();
-        skills.sort_by_key(|s| s.to_lowercase());
-        skills.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        self.see_skills();
+        let skills = self.skills_for_teams();
         let models = if ais.contains(&Ai::OpenCode) {
             let ctx = ctx.clone();
             crate::catalog::opencode_connected(move || ctx.request_repaint())
