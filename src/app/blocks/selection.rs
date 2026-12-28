@@ -255,6 +255,11 @@ pub(super) fn current(ui: &egui::Ui, page: &Page) -> Option<Span> {
     Span::of(&kept, &page.blocks)
 }
 
+/// Lets the selection of the page go.
+pub(super) fn forget(ctx: &egui::Context, page: &str) {
+    ctx.data_mut(|d| d.remove::<Kept>(key(page)));
+}
+
 /// What is behind the blocks, from the first one down to the bottom of the view and on its
 /// whole width: dragging it selects. Drawn before them, so what they hold comes first; on its
 /// own, so a locked page still has it. On a touch screen, dragging scrolls instead.
@@ -407,10 +412,6 @@ pub(super) fn follow(
         }
         if let Some(Ask::Colour(color)) = f.ask {
             span.colour(&mut page.blocks, color);
-            for b in &page.blocks[span.first..=span.last] {
-                // What ⌘Z knew of the colours is out of date.
-                ui.data_mut(|d| d.remove::<Seen>(seen_key(edit_id(b))));
-            }
         }
         if (f.ask == Some(Ask::Remove) || (cut || erase) && !typing) && ui.is_enabled() {
             caret = span.remove(&mut page.blocks, &shown);

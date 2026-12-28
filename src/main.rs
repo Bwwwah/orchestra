@@ -87,6 +87,7 @@ mod test_copy;
 mod token_weight;
 mod trash;
 mod triage;
+mod undo;
 mod update;
 mod usage;
 mod verify;

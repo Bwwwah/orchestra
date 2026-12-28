@@ -179,6 +179,8 @@ pub struct NotesApp {
     known_mtime: Option<SystemTime>,
     /// Pages edited here, waiting for their next version (history.rs).
     history: crate::history::Pending,
+    /// What ⌘Z undoes on each page (undo.rs).
+    undo: crate::undo::Histories,
     /// Inbox messages deleted here: a merge with the file on disk must not bring them back.
     inbox_removed: HashSet<String>,
     /// When the person entered the inbox, so its unread badges can fade after a short while.
@@ -401,6 +403,7 @@ impl NotesApp {
             dirty_since: None,
             known_mtime: None,
             history: Default::default(),
+            undo: Default::default(),
             inbox_removed: HashSet::new(),
             inbox_entered_at: None,
             last_poll: Instant::now(),
@@ -975,6 +978,35 @@ impl NotesApp {
         }
     }
 
+    /// ⌘Z, ⇧⌘Z and ⌘Y on the page shown, before its fields see them (blocks/undo.rs).
+    fn undo_keys(&mut self, ctx: &egui::Context) {
+        use crate::undo::Outcome;
+        if self.view != View::Page || self.settings_shown() || self.search_open {
+            return;
+        }
+        let shown = self.undo.shown().filter(|id| self.current.as_deref() == Some(*id));
+        let Some(page) = shown.and_then(|id| self.ws.page(id)) else {
+            return;
+        };
+        let id = page.id.clone();
+        let Some(back) = blocks::undo::asked(ctx, page) else {
+            return;
+        };
+        // What was just written is dated before it is undone.
+        self.detect_changes();
+        let Some(page) = self.ws.page_mut(&id) else {
+            return;
+        };
+        match blocks::undo::go(ctx, page, &mut self.undo, back, &mut self.focus) {
+            Outcome::Nothing => {}
+            Outcome::Blocked => self.ack(crate::tr!(
+                "Ce passage a changé depuis, sans toi : il reste tel quel.",
+                "This passage was changed since, not by you: it stays as it is."
+            )),
+            Outcome::Done(_) => self.detect_changes(),
+        }
+    }
+
     /// "Rapports des IA" holds a page per day, each with a report per session: they would
     /// soon push the person's own pages out of the sidebar. So its days open one at a time:
     /// unfolding `day` (or opening a report in it) folds the other days.
@@ -1323,6 +1355,9 @@ impl NotesApp {
         // A project's cards are in tabs under its head, not in live blocks of its text.
         let project_page = self.ws.page(&cur).is_some_and(|p| p.project.is_some());
         let locked = self.page_locked(&cur);
+        if let Some(page) = self.ws.page(&cur).filter(|_| !locked) {
+            self.undo.begin(page);
+        }
         // A README mirrored in the Wiki says so in its own strip.
         let readme = wiki::repo_readme(&self.ws, &cur);
         let tree = if project_page {
@@ -1469,8 +1504,8 @@ impl NotesApp {
                             }
                         }
                         // Title, in bold.
-                        let title_key = format!("title-{}", page.id);
-                        let title_id = egui::Id::unique(&title_key);
+                        let title_key = blocks::undo::title_key(&page.id);
+                        let title_id = blocks::undo::title_id(&page.id);
                         let tr = ui
                             .horizontal(|ui| {
                                 ui.add_space(gutter);
@@ -1499,6 +1534,7 @@ impl NotesApp {
                         ui.data_mut(|d| d.insert_temp(header_key, header));
                         if focus.as_ref().map(|f| f.0 == title_key).unwrap_or(false) {
                             tr.request_focus();
+                            tr.scroll_to_me(None);
                             focus_used = true;
                         }
                         if tr.lost_focus()
@@ -1952,6 +1988,7 @@ impl eframe::App for NotesApp {
             }
         }
         self.shortcuts(&ctx, &mut actions);
+        self.undo_keys(&ctx);
         let unplugged = self.uninstall_report.lock_or_recover().take();
         if let Some(lines) = unplugged {
             self.info(crate::trf!(
@@ -2103,6 +2140,9 @@ impl eframe::App for NotesApp {
             })
             .collect();
         self.apply(actions);
+        let drawn = self.undo.drawn().map(str::to_string);
+        let drawn = drawn.and_then(|id| self.ws.page(&id));
+        self.undo.end(drawn, Instant::now());
         for (id, steps, said) in trashed {
             let me = self.my_name();
             let gone = self.ws.trash_steps(&id, &steps, &me);
@@ -4011,11 +4051,16 @@ mod tests {
             .collect();
         let mut focus = Some((page.blocks[0].id.clone(), Some(at)));
         let mut new_col = (String::new(), ColumnKind::Text);
+        let mut histories = crate::undo::Histories::default();
         let mut h = Harness::builder().with_size([900.0, 600.0]).build_ui_state(
             move |ui, page: &mut Page| {
                 if !fonts_ready(ui) {
                     return;
                 }
+                if let Some(back) = blocks::undo::asked(ui.ctx(), page) {
+                    blocks::undo::go(ui.ctx(), page, &mut histories, back, &mut focus);
+                }
+                histories.begin(page);
                 let (asked, used) = blocks_view(
                     ui,
                     page,
@@ -4033,6 +4078,7 @@ mod tests {
                 if asked.is_some() {
                     focus = asked;
                 }
+                histories.end(Some(page), Instant::now());
             },
             page,
         );

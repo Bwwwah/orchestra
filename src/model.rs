@@ -433,7 +433,7 @@ impl ColumnKind {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Column {
     pub id: String,
     pub name: String,
@@ -443,7 +443,7 @@ pub struct Column {
     pub options: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub id: String,
     /// Column id -> value (checkbox: "true"/"false").
@@ -463,7 +463,7 @@ pub enum DbView {
     List,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Database {
     #[serde(default, deserialize_with = "crate::lenient::vec")]
     pub columns: Vec<Column>,
