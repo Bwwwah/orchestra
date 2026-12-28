@@ -625,6 +625,7 @@ impl Start<'_> {
             limit: self.limit,
             ceiling: Some(self.ceiling),
             pct: 0.0,
+            window_pct: 0.0,
             tokens_counted: 0,
             turns: 0,
             max_turns: o.max_turns.max(1),

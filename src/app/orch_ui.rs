@@ -141,7 +141,10 @@ pub struct LiveRun {
     /// Where it stops, in absolute % of the 5-hour window (37 % used at its start and a
     /// budget of 13 %: 50 %); None until the window's figure is known (see `ceiling_from`).
     pub ceiling: Option<f32>,
+    /// Its use of the subscription since it started, over every 5-hour window it went through.
     pub pct: f32,
+    /// Its use of the current window only: what its limits are checked against.
+    window_pct: f32,
     tokens_counted: u64,
     pub turns: u32,
     max_turns: u32,

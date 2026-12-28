@@ -112,6 +112,7 @@ pub(super) fn session(project: &str, text: &str) -> LiveRun {
         limit: 50.0,
         ceiling: Some(80.0),
         pct: 0.0,
+        window_pct: 0.0,
         tokens_counted: 0,
         turns: 0,
         max_turns: 10,
@@ -229,11 +230,50 @@ fn a_long_turn_is_cut_only_when_stuck_or_at_a_limit() {
     r.reader.last_growth = Some(ago(26 * 60));
     cut(r, Stop::TooLong);
     let mut r = long(&p);
-    r.pct = 50.0;
+    r.window_pct = 50.0;
     cut(r, Stop::Budget(50.0));
     let mut r = long(&p);
     r.measured = false;
     cut(r, Stop::Unmeasured);
+}
+
+/// The case reported: a session of 10 hours took 9 % of a 5-hour window, then 90 % of another.
+/// Its ceiling of 95 % holds for one window: the two are never added up against it.
+#[test]
+fn a_new_window_starts_the_limits_of_a_session_again() {
+    let win = |pct: f32, reset: u64| crate::usage::Window {
+        label: "5h".into(),
+        pct,
+        resets_at: Some(reset),
+    };
+    let (mut ws, p) = workspace();
+    let mut r = session(&p, "Je continue.");
+    (r.limit, r.ceiling) = (55.0, Some(95.0));
+    let meter = r.meter();
+    let mut runs = [r];
+    let mut last = None;
+    let hour = 3_600_000;
+    for (at, five) in [
+        (1, win(40.0, 5 * hour)),
+        (2, win(49.0, 5 * hour)),
+        (3, win(1.0, 12 * hour)),
+        (4, win(90.0, 12 * hour)),
+    ] {
+        apply_reading(&mut runs, &meter, &mut last, at, &five);
+    }
+    let [r] = runs;
+    assert_eq!((r.pct, r.window_pct, r.limit), (99.0, 90.0, 95.0));
+    let mut stop = |five: Option<f32>| {
+        let mut s = seen("");
+        (s.global, s.fig.five) = (100.0, five);
+        let mut out = None;
+        frame(&mut ws, true, |t| out = stop_reason(&t.turn_end(&r, &s, Signal::Continue)));
+        out
+    };
+    // Right after a reset the window's figure is unknown: its own use of this window counts.
+    assert_eq!(stop(None), None);
+    assert_eq!(stop(Some(90.0)), None);
+    assert_eq!(stop(Some(95.0)), Some(Stop::Ceiling(95.0)));
 }
 
 /// The mission done: the AI writes its summary, and the session ends with it.

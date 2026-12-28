@@ -692,7 +692,7 @@ impl Tick<'_> {
             signal,
             blocked_why: String::new(),
             endless: r.endless.is_some(),
-            pct: r.pct,
+            pct: r.window_pct,
             limit: r.limit,
             ceiling: r.ceiling,
             five: s.fig.five,
@@ -816,7 +816,7 @@ impl Tick<'_> {
         r.steps_done = done_now;
         // Started before the window's figure was known: its ceiling now.
         if r.ceiling.is_none() {
-            r.ceiling = ceiling_from(s.fig.five, r.pct, r.limit, s.global);
+            r.ceiling = ceiling_from(s.fig.five, r.window_pct, r.limit, s.global);
         }
         r.done_streak = if sig == Signal::Done {
             r.done_streak + 1
@@ -1487,6 +1487,7 @@ impl NotesApp {
             r.reader.tokens,
             r.turns,
         );
+        let window_pct = r.window_pct;
         // Stopped by a quota: start again by itself once it resets (if that is allowed).
         let now = crate::model::wall_ms();
         let resume_at = r
@@ -1656,7 +1657,7 @@ impl NotesApp {
             steps: rec.steps_done.len(),
             saved: commits.len(),
             unsaved: dirty,
-            pct: rec.pct,
+            pct: window_pct,
             resume_in: (resume_at > 0)
                 .then(|| crate::usage::left_text(resume_at.saturating_sub(now))),
         });
@@ -3166,7 +3167,9 @@ pub(super) fn stop_reason(t: &TurnEnd) -> Option<Stop> {
         // At the global limit itself, the global limit's stop says it (and starts the
         // session again once the window resets).
         Stop::Ceiling(c)
-    } else if t.pct >= t.limit.min(t.global) {
+    } else if (t.ceiling.is_none() || t.five.is_none()) && t.pct >= t.limit.min(t.global) {
+        // Only without the ceiling or the window's figure: they say it exactly, while a
+        // session's own share is an estimate.
         Stop::Budget(t.limit.min(t.global))
     } else if t.five.is_some_and(|f| f >= t.global) {
         Stop::GlobalLimit(t.global)
@@ -3216,6 +3219,7 @@ pub(super) fn apply_reading(
     at: u64,
     five: &crate::usage::Window,
 ) {
+    let new_window = last.is_some_and(|(_, _, reset)| !same_window(reset, five.resets_at));
     let Some(rise) = next_rise(last, at, five) else {
         return;
     };
@@ -3228,7 +3232,14 @@ pub(super) fn apply_reading(
         if at >= r.started_wall {
             r.measured = true;
         }
+        if new_window {
+            // Its limits hold for one window: in the new one, empty at first, its budget goes
+            // up to its ceiling.
+            r.window_pct = 0.0;
+            r.limit = r.ceiling.unwrap_or(r.limit);
+        }
         r.pct += s;
+        r.window_pct += s;
         r.tokens_counted = r.reader.tokens;
     }
 }
@@ -3331,11 +3342,19 @@ pub(super) fn window_rise(
     pct: f32,
     resets_at: Option<u64>,
 ) -> f32 {
-    match (prev, resets_at) {
-        (Some((p, Some(r))), Some(now)) if r.abs_diff(now) < 120_000 => (pct - p).max(0.0),
-        (Some((p, None)), None) => (pct - p).max(0.0),
-        (Some(_), _) => pct,
-        (None, _) => 0.0,
+    match prev {
+        Some((p, reset)) if same_window(reset, resets_at) => (pct - p).max(0.0),
+        Some(_) => pct,
+        None => 0.0,
+    }
+}
+
+/// Whether two readings are of the same window, by their reset times.
+fn same_window(before: Option<u64>, now: Option<u64>) -> bool {
+    match (before, now) {
+        (Some(b), Some(n)) => b.abs_diff(n) < 120_000,
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -3367,7 +3386,7 @@ pub(super) struct SessionEnd<'a> {
     /// Commits made, and changed files left without one.
     pub(super) saved: usize,
     pub(super) unsaved: usize,
-    /// Share of the subscription used, in %; 0 when it isn't known.
+    /// Share of the current 5-hour window used, in %; 0 when it isn't known.
     pub(super) pct: f32,
     /// In how long it starts again by itself, if it does.
     pub(super) resume_in: Option<String>,

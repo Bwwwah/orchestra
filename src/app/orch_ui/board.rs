@@ -1135,7 +1135,7 @@ impl NotesApp {
                     detail: detail.join(" · "),
                     team: step.and_then(team_color),
                     state,
-                    budget: Some(budget(r.pct, r.limit, r.ceiling, five, o.five_limit(r.agent))),
+                    budget: Some(budget(r.window_pct, r.limit, r.ceiling, five, o.five_limit(r.agent))),
                     doing,
                     more,
                     since: r.started_wall,

@@ -1444,6 +1444,7 @@ impl NotesApp {
             limit: 20.0,
             ceiling: Some(60.0),
             pct: 6.0,
+            window_pct: 6.0,
             tokens_counted: 0,
             turns: 2,
             max_turns: 30,

@@ -81,7 +81,7 @@ pub fn session_report(
 ) -> String {
     let mins = r.ended.saturating_sub(r.started) / 60_000;
     let mut s = crate::trf!("# Rapport · {}\n\n", "# Report · {}\n\n", r.title);
-    s.push_str(&crate::trf!("- **IA** : {} · {} tour(s) · {} → {} ({mins} min)\n- **Consommation** : ≈ {:.0} % de la session de 5 h · {} tokens\n- **Arrêt** : {}\n- **Branche** : `{}`\n", "- **AI**: {} · {} turn(s) · {} → {} ({mins} min)\n- **Usage**: ≈ {:.0} % of the 5-hour session · {} tokens\n- **Stopped**: {}\n- **Branch**: `{}`\n",
+    s.push_str(&crate::trf!("- **IA** : {} · {} tour(s) · {} → {} ({mins} min)\n- **Consommation** : ≈ {:.0} % d'une session de 5 h · {} tokens\n- **Arrêt** : {}\n- **Branche** : `{}`\n", "- **AI**: {} · {} turn(s) · {} → {} ({mins} min)\n- **Usage**: ≈ {:.0} % of a 5-hour session · {} tokens\n- **Stopped**: {}\n- **Branch**: `{}`\n",
         r.tool,
         r.turns,
         hm(r.started),
