@@ -128,6 +128,13 @@ enum Action {
     Preview(String, Option<String>),
     /// « Gérer les skills… »: the screen Skills.
     ShowSkills,
+    /// « Voir ce skill » in a task's details (project id, its name). `ask`: with what makes it
+    /// usable by an AI working alone, for the person to confirm.
+    ShowSkill {
+        project: String,
+        name: String,
+        ask: bool,
+    },
     /// « Brancher une IA » on a project's page, while none can work alone: Settings › AI.
     ShowAiSettings,
     /// « Versions de la page… » in the page's « … » menu.
@@ -1242,6 +1249,8 @@ impl NotesApp {
                     self.open_browser(id, session);
                 }
                 Action::ShowSkills => self.show_skills(),
+                Action::ShowSkill { project, name, ask: true } => self.ask_alone(&project, &name),
+                Action::ShowSkill { project, name, ask: false } => self.show_skill(&project, &name),
                 Action::ShowAiSettings => self.open_settings(SettingsTab::Ai),
                 Action::PageVersions(id) => self.page_versions = Some(page_versions::Open::of(&self.ws, &id)),
                 Action::ManageMembers => {
@@ -1441,6 +1450,10 @@ impl NotesApp {
                             .unwrap_or_default();
                         let queue = self.queue_line(&cur);
                         let planned = self.team_picks(&cur, None);
+                        // Its skills, only for the details of a task.
+                        let skills = projects::task_open(ui.ctx(), &cur)
+                            .then(|| self.task_shelf(ui.ctx(), &cur))
+                            .flatten();
                         // And all its sessions at work, for its overview.
                         let run_sessions = self
                             .ws
@@ -1591,6 +1604,7 @@ impl NotesApp {
                                 team,
                                 teams: teams.clone(),
                                 planned,
+                                skills,
                                 own_ais: own_ais.clone(),
                                 page_id: &page_id,
                                 pr,

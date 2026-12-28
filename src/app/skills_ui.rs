@@ -15,6 +15,7 @@ mod list;
 mod monthly;
 mod screen;
 mod search;
+mod shelf;
 mod suggestions;
 mod unread;
 
@@ -198,6 +199,8 @@ pub(super) struct SkillAdd {
     monthly: monthly::Monthly,
     /// The look at the project opened, for its message (`auto`).
     auto: auto::Auto,
+    /// Where the skills stand in the project whose task is shown (`shelf`).
+    shelf: shelf::Reading,
 }
 
 /// A recurring lesson of a project, as the window « Leçons à garder » lists it.

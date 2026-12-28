@@ -37,6 +37,7 @@ pub mod picker;
 pub mod preview;
 pub mod recommend;
 pub mod scan;
+pub mod shelf;
 pub mod signals;
 pub mod suggest;
 pub mod trust;

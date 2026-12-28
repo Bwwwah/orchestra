@@ -127,6 +127,12 @@ fn view_id(page_id: &str) -> egui::Id {
     egui::Id::unique(("tasks-view", page_id))
 }
 
+/// Whether the details of a task of project `page_id` are open.
+pub(in crate::app) fn task_open(ctx: &egui::Context, page_id: &str) -> bool {
+    let v: Option<View> = ctx.data(|d| d.get_temp(view_id(page_id)));
+    v.is_some_and(|v| v.selected.is_some())
+}
+
 /// Show `step` in the details panel of project `page_id` (« Mes tâches », a search…).
 pub(in crate::app) fn select_task(ctx: &egui::Context, page_id: &str, step: &str) {
     let id = view_id(page_id);
@@ -319,25 +325,14 @@ struct Ctx<'a> {
     teams: &'a [crate::model::Team],
     /// The AI planned for each task whose team chooses by itself.
     planned: &'a [(String, crate::team_ai::pick::Pick)],
+    /// Where the project's skills stand (None: not read yet).
+    skills: Option<&'a crate::skills::shelf::Shelf>,
     own_ais: &'a [crate::own_ai::OwnAi],
     /// The sub-tasks no session can start yet, and why (`waiting`).
     waiting: Vec<(String, String)>,
     /// The tasks the AI is splitting or has proposed to, and why it can't (`AiJobs`).
     splitting: Vec<String>,
     no_split: Option<String>,
-}
-
-/// Said of a task with skills whose AI the person opens by hand (Antigravity…): such a
-/// conversation doesn't get `use_skill`, thus not the skills chosen. None: they are given.
-fn skills_not_given(s: &Step, teams: &[crate::model::Team]) -> Option<String> {
-    let list = &s.skills.as_ref().filter(|k| !k.list.is_empty())?.list;
-    let (agent, _) = crate::team_ai::by_hand(s, teams)?;
-    let names: Vec<String> = list.iter().map(|c| crate::richtext::one_line(&c.name, 80)).collect();
-    let (names, ai) = (names.join(", "), agent.label());
-    Some(crate::trf!(
-        "Skills choisis pour cette tâche : {names}. Orchestra ne peut pas les transmettre à {ai}.",
-        "Skills chosen for this task: {names}. Orchestra can't hand them over to {ai}."
-    ))
 }
 
 /// « Cette tâche attend Design. », for the teams `teams::waits_for` gives.
@@ -371,6 +366,7 @@ impl<'a> Ctx<'a> {
             runs: cx.step_runs.as_slice(),
             teams: cx.teams.as_slice(),
             planned: cx.planned.as_slice(),
+            skills: cx.skills.as_deref(),
             own_ais: cx.own_ais.as_slice(),
             waiting: waiting(cx.pr, &cx.teams),
             splitting: cx.ai.splitting(cx.page_id),
@@ -431,6 +427,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         runs: cx.step_runs.as_slice(),
         teams: cx.teams.as_slice(),
         planned: cx.planned.as_slice(),
+        skills: cx.skills.as_deref(),
         own_ais: cx.own_ais.as_slice(),
         waiting: waiting(cx.pr, &cx.teams),
         splitting: cx.ai.splitting(page_id),
@@ -1603,9 +1600,6 @@ fn task_panel(
             if let Some(line) = c.planned_line(s) {
                 ui.add(egui::Label::new(RichText::new(line).size(12.0).color(t.tertiary)).wrap());
             }
-            if let Some(line) = skills_not_given(s, c.teams) {
-                ui.add(egui::Label::new(RichText::new(line).size(12.0).color(ORANGE)).wrap());
-            }
         }
         // The person responsible: only where there is someone to name, or a name to take off.
         let people = pr.members.iter().any(|m| m.ai.is_empty());
@@ -1730,6 +1724,9 @@ fn task_panel(
             actions.push(Action::ShowMockups(c.page_id.to_string(), step));
         }
     }
+    ui.add_space(10.0);
+    let theirs = s.ai_reserved_from(c.me);
+    task_skills::card(ui, (c.page_id, s), c.teams, c.skills, theirs, t, actions);
     // Where it comes from.
     let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
     let by = if s.source.is_empty() {
@@ -2337,24 +2334,6 @@ mod tests {
         let (mut pr, id) = waiting(Some(Role::Admin));
         apply(&mut pr, Change::Status(vec![id], StepStatus::Done), "autre", &teams);
         assert_ne!(pr.steps[0].status, StepStatus::Done);
-    }
-
-    /// Skills an AI can't get are said, never left to be thought of use.
-    #[test]
-    fn a_task_says_when_its_ai_gets_no_skill() {
-        use crate::auto::Agent;
-        use crate::skills::assign::{Chosen, TaskSkills};
-        let mut pr = Project::default();
-        let id = pr.add_step("Export : écrire les tests", "moi");
-        pr.set_step_agent(&id, Some(Agent::Antigravity));
-        let said = |pr: &Project| skills_not_given(&pr.steps[0], &[]);
-        assert_eq!(said(&pr), None, "no skill chosen");
-        let tdd = Chosen { name: "tdd".into(), why: String::new() };
-        pr.set_step_skills(&id, Some(TaskSkills { list: vec![tdd], ..Default::default() }));
-        let line = said(&pr).unwrap();
-        assert!(line.contains("tdd") && line.contains("Antigravity"), "{line}");
-        pr.set_step_agent(&id, Some(Agent::ClaudeCode));
-        assert_eq!(said(&pr), None);
     }
 
     #[test]
