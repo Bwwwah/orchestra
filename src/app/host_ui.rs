@@ -69,10 +69,25 @@ impl NotesApp {
         }
     }
 
+    /// Live and this computer's server are the main window's: said when this one isn't.
+    pub(super) fn served_elsewhere(&mut self) -> bool {
+        let elsewhere = !self.windows.main();
+        if elsewhere {
+            self.info(crate::tr!(
+                "Le direct et le serveur d'espace se lancent depuis la première fenêtre d'Orchestra ouverte : faites-le là-bas, ou fermez-la.",
+                "Live and the space server are started from the first Orchestra window opened: do it there, or close it."
+            ));
+        }
+        elsewhere
+    }
+
     /// A new shared space called `name`: the one this computer serves, its server started,
     /// then shown. Refused while an AI works (the space couldn't be shown), and when the
     /// server already holds a space with members.
     pub(super) fn create_shared_space(&mut self, name: &str) {
+        if self.served_elsewhere() {
+            return;
+        }
         if let Some(why) = self.space_busy() {
             self.info(crate::trf!(
                 "Espace non créé pour l'instant : {why}. Attendez la fin (ou fermez les terminaux), puis réessayez.",
@@ -129,6 +144,9 @@ impl NotesApp {
         if self.server.is_some() {
             return true;
         }
+        if self.served_elsewhere() {
+            return false;
+        }
         let port = port_of(self.ws.settings.collab.server_port);
         match team::start(&team::server_dir(), port) {
             Ok(mut server) => {
@@ -163,17 +181,17 @@ impl NotesApp {
     /// Show the space of the server run here, adding it to this computer's list first.
     fn open_server_space(&mut self) {
         let Some(server) = &self.server else { return };
-        let mut list = space::load();
         let name = server.with_db(|db| db.info().name);
         let known = self.ws.settings.collab.server_space.clone();
-        let id = own_space(&mut list, &known, server.port(), &name, || {
-            // Whoever runs the server may administer it.
-            server
-                .with_db(|db| db.invite(Role::Admin))
-                .map_err(|e| e.to_string())
+        let id = space::edit(|list| {
+            own_space(list, &known, server.port(), &name, || {
+                // Whoever runs the server may administer it.
+                server
+                    .with_db(|db| db.invite(Role::Admin))
+                    .map_err(|e| e.to_string())
+            })
         });
-        let id = match id.and_then(|id| space::save(&list).map(|()| id).map_err(|e| e.to_string()))
-        {
+        let id = match id.map_err(|e| e.to_string()).flatten() {
             Ok(id) => id,
             Err(e) => {
                 self.fail(crate::trf!(

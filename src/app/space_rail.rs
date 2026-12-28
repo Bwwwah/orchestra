@@ -33,6 +33,8 @@ pub(super) struct RailSpace {
 pub(super) enum RailPick {
     /// Show another space.
     Open(String),
+    /// Show it in a window of its own, beside this one.
+    Window(String),
     New,
     Join,
 }
@@ -201,6 +203,18 @@ pub(super) fn add_rows(m: &mut Menu) -> Option<RailPick> {
     m.item(join.icon(icons::Icon::Link)).then_some(RailPick::Join)
 }
 
+/// The menu of a space that isn't the one shown, under a right-click on its pastille.
+fn space_rows(m: &mut Menu, id: &str) -> Option<RailPick> {
+    if m.item(Item::new(crate::tr!("Ouvrir ici", "Open here"))) {
+        return Some(RailPick::Open(id.to_string()));
+    }
+    m.item(Item::new(crate::tr!(
+        "Ouvrir dans une nouvelle fenêtre",
+        "Open in a new window"
+    )))
+    .then(|| RailPick::Window(id.to_string()))
+}
+
 /// The bar's content: `top` left empty for the window buttons, then the spaces and the « + »,
 /// which scroll when the window is too short for them all.
 pub(super) fn rail(ui: &mut egui::Ui, top: f32, spaces: &[RailSpace]) -> Option<RailPick> {
@@ -214,8 +228,17 @@ pub(super) fn rail(ui: &mut egui::Ui, top: f32, spaces: &[RailSpace]) -> Option<
             // Room for the outline of the space shown and for a badge over the first one.
             ui.add_space(6.0);
             for s in spaces {
-                if pastille(ui, s).clicked() && !s.current {
+                let resp = pastille(ui, s);
+                if s.current {
+                    continue;
+                }
+                if resp.clicked() {
                     pick = Some(RailPick::Open(s.id.clone()));
+                }
+                let popup = egui::Popup::context_menu(&resp).align(egui::RectAlign::RIGHT_START);
+                let shown = menu::show_in(popup, |m| space_rows(m, &s.id));
+                if let Some(p) = shown.and_then(|r| r.inner) {
+                    pick = Some(p);
                 }
             }
             if let Some(p) = add_button(ui) {
@@ -367,6 +390,23 @@ mod tests {
         h.get_by_label("Mon espace, ouvert").click();
         h.run();
         assert_eq!(h.state().2, None);
+    }
+
+    #[test]
+    fn a_right_click_opens_another_space_in_a_window_of_its_own() {
+        let beside = "Ouvrir dans une nouvelle fenêtre";
+        let mut h = harness(vec![
+            space("local", "Mon espace", true, 0),
+            space("team", "Équipe", false, 0),
+        ]);
+        h.get_by_label("Mon espace, ouvert").click_secondary();
+        h.run();
+        assert!(h.query_by_label(beside).is_none(), "already here");
+        h.get_by_label("Équipe").click_secondary();
+        h.run();
+        h.get_by_label(beside).click();
+        h.run();
+        assert_eq!(h.state().2, Some(RailPick::Window("team".into())));
     }
 
     #[test]

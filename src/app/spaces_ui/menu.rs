@@ -30,6 +30,8 @@ struct Facts {
     /// Where it stands with its server, empty for a space of this computer.
     server: String,
     export_dir: String,
+    /// The other spaces, (id, name).
+    others: Vec<(String, String)>,
 }
 
 fn rows(m: &mut Menu, f: &Facts, typed: &mut String) -> Option<Ask> {
@@ -67,7 +69,17 @@ fn rows(m: &mut Menu, f: &Facts, typed: &mut String) -> Option<Ask> {
         item(m, again, Ask::Reconnect);
     }
     m.separator();
-    let added = space_rail::add_rows(m);
+    let mut added = space_rail::add_rows(m);
+    if !f.others.is_empty() {
+        let beside = crate::tr!("Autre espace dans une nouvelle fenêtre", "Another space in a new window");
+        m.sub(Item::new(beside), |m| {
+            for (id, name) in &f.others {
+                if m.item(Item::new(name)) {
+                    added = Some(RailPick::Window(id.clone()));
+                }
+            }
+        });
+    }
     m.separator();
     let help = crate::trf!(
         "Toutes les pages de cet espace, dans {} (dossier modifiable dans Paramètres › Importer et exporter). Rien n'est écrasé.",
@@ -186,6 +198,12 @@ impl NotesApp {
                 cut_off: space.server().is_some() && self.live.as_ref().is_none_or(|l| l.stopped()),
                 server: if space.server().is_some() { self.server_line().to_string() } else { String::new() },
                 export_dir: self.export_dir.to_string(),
+                others: space::load()
+                    .spaces
+                    .into_iter()
+                    .filter(|s| s.id != space.id)
+                    .map(|s| (s.id, s.name))
+                    .collect(),
                 space,
             };
             let mut typed: String = ctx.data(|d| d.get_temp(draft)).unwrap_or_else(|| f.name.clone());
@@ -233,12 +251,8 @@ impl NotesApp {
     /// Changes the space shown in the list of spaces, and saves the list.
     fn change_space(&mut self, change: impl FnOnce(&mut Space)) {
         let here = store::space_id();
-        let mut list = space::load();
-        let Some(s) = list.spaces.iter_mut().find(|s| s.id == here) else {
-            return;
-        };
-        change(s);
-        if let Err(e) = space::save(&list) {
+        let done = space::edit(|l| l.spaces.iter_mut().find(|s| s.id == here).map(change));
+        if let Err(e) = done {
             self.fail(crate::trf!("Espace non enregistré : {e}", "Space not saved: {e}"));
         }
         self.dirty_since.get_or_insert_with(Instant::now);
@@ -274,6 +288,7 @@ mod tests {
             cut_off: false,
             server: String::new(),
             export_dir: "~/Documents".into(),
+            others: if local { vec![] } else { vec![("team".into(), "Équipe".into())] },
         };
         let mut h = Harness::builder().with_size([600.0, 700.0]).build_ui_state(
             |ui, s: &mut Tested| {
@@ -316,6 +331,18 @@ mod tests {
         assert_eq!(h.state().asked, None, "confirmed first");
         click(&mut h, "Retirer");
         assert_eq!(h.state().asked, Some(Ask::Remove));
+    }
+
+    /// Another space opens beside this one; alone, a space offers no other.
+    #[test]
+    fn another_space_opens_in_a_window_of_its_own() {
+        let label = "Autre espace dans une nouvelle fenêtre";
+        let mut h = opened(false);
+        click(&mut h, label);
+        click(&mut h, "Équipe");
+        let beside = Ask::Add(RailPick::Window("team".into()));
+        assert_eq!(h.state().asked, Some(beside));
+        assert!(opened(true).query_by_label(label).is_none());
     }
 
     /// « Mon espace » stays, and the person's AIs always work there.

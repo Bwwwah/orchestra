@@ -239,17 +239,17 @@ impl NotesApp {
     /// espace » nobody reads); a team space is named by its server.
     fn space_name_field(&mut self, ui: &mut egui::Ui, t: &Tone, l: &Look) {
         let here = store::space_id();
-        let mut list = crate::space::load();
-        let Some(i) = list.spaces.iter().position(|s| s.id == here) else {
+        let list = crate::space::load();
+        let Some(space) = list.get(&here) else {
             return;
         };
-        let local = list.spaces[i].is_local();
+        let local = space.is_local();
         let mut name = if local {
             self.ws.settings.workspace_name.clone()
         } else {
-            list.spaces[i].name.clone()
+            space.name.clone()
         };
-        let from_server = list.spaces[i].server().is_some();
+        let from_server = space.server().is_some();
         let hint = if local {
             crate::tr!("Mon espace", "My workspace")
         } else {
@@ -264,8 +264,12 @@ impl NotesApp {
         }
         // The list keeps it too: the space menu reads it while another space is shown.
         if !name.trim().is_empty() {
-            list.spaces[i].name = name.trim().to_string();
-            if let Err(e) = crate::space::save(&list) {
+            let renamed = crate::space::edit(|l| {
+                if let Some(s) = l.spaces.iter_mut().find(|s| s.id == here) {
+                    s.name = name.trim().to_string();
+                }
+            });
+            if let Err(e) = renamed {
                 self.fail(crate::trf!(
                     "Impossible d'enregistrer le nom : {e}",
                     "Couldn't save the name: {e}"

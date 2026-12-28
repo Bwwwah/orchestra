@@ -259,6 +259,7 @@ pub fn keep(records: Vec<Fetched>) -> Result<(), String> {
 }
 
 fn keep_in(file: &Path, records: Vec<Fetched>, now: u64) -> Result<(), String> {
+    let _lock = crate::store::lock_file(file);
     let mut all = load_from(file, now);
     all.retain(|o| !records.iter().any(|r| r.repo == o.repo && r.path == o.path));
     all.extend(records);

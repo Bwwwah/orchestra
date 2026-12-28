@@ -72,6 +72,7 @@ impl NotesApp {
     pub(super) fn update_tick(&mut self, ctx: &egui::Context) {
         let started = *self.upd.started.get_or_insert_with(Instant::now);
         let auto = !self.ws.settings.no_update_check
+            && self.windows.main()
             && std::env::var_os("ORCHESTRA_NO_SESSIONS").is_none();
         let due = match self.upd.checked {
             None => started.elapsed().as_secs() >= 5,
@@ -137,13 +138,27 @@ impl NotesApp {
         });
     }
 
+    /// An update is in place, not running yet.
+    pub(super) fn update_waits(&self) -> bool {
+        self.upd.ready.is_some()
+    }
+
     fn restart_now(&mut self) {
+        // Two versions of Orchestra must not write the same files.
+        if let Some(name) = self.other_window() {
+            self.info(crate::trf!(
+                "« {name} » est ouvert dans une autre fenêtre : fermez-la, puis redémarrez.",
+                "« {name} » is open in another window: close it, then restart."
+            ));
+            return;
+        }
         if let Some(p) = self.upd.ready.clone() {
             // `exit` below runs no destructor: the terminals and sessions are stopped first
             // (a merge of a copy finishing meanwhile), then everything is saved.
             self.stop_children();
             self.keep_unsorted();
             self.save_now();
+            self.windows.leave();
             update::restart(&p);
             std::process::exit(0);
         }

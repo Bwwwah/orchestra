@@ -552,6 +552,7 @@ pub fn switched_on(id: &str, names: &[String]) -> Result<(), String> {
 /// « Activer seul » was just chosen: every project is looked at again when it is opened.
 pub fn look_again() -> Result<(), String> {
     let file = file();
+    let _lock = crate::store::lock_file(&file);
     let mut all = load_from(&file);
     for p in all.projects.values_mut() {
         p.seen = None;
@@ -570,6 +571,7 @@ pub fn forget(id: &str, read: &[Fetched]) -> Result<(), String> {
 }
 
 fn change(file: &Path, id: &str, change: impl FnOnce(&mut Project)) -> Result<(), String> {
+    let _lock = crate::store::lock_file(file);
     let mut all = load_from(file);
     change(all.projects.entry(id.to_string()).or_default());
     write(file, &all)

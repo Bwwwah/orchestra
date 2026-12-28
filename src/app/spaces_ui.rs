@@ -12,6 +12,7 @@ use super::settings::menu_item;
 use super::settings::{Look, field, look};
 use super::*;
 use crate::space::{self, LOCAL};
+use crate::windows;
 
 /// The room between two groups of the window that joins a space: no line, only space.
 const GROUP_GAP: f32 = 10.0;
@@ -160,20 +161,25 @@ impl NotesApp {
         None
     }
 
-    /// Show space `id`: save this one, then load that one with the person's own settings.
+    /// Show space `id`: save this one, then load that one with the person's own settings. A
+    /// space another window shows stays there: that window comes to the front.
     pub(super) fn switch_space(&mut self, id: &str) {
-        if id == store::space_id() {
+        if id == store::space_id() || space::load().get(id).is_none() {
             return;
         }
-        if let Some(why) = self.space_busy() {
-            self.info(crate::trf!(
-                "Changement d'espace impossible pour l'instant : {why}. Attendez la fin (ou fermez les terminaux), puis réessayez.",
-                "Can't change space right now: {why}. Wait for the end (or close the terminals), then try again."
+        let Some(held) = windows::hold(id) else {
+            windows::ask_front(id, None);
+            self.info(crate::tr!(
+                "Cet espace est déjà ouvert dans une autre fenêtre : elle passe devant.",
+                "This space is already open in another window: it comes to the front."
             ));
             return;
-        }
-        let mut spaces = space::load();
-        if spaces.get(id).is_none() {
+        };
+        if let Some(why) = self.space_busy() {
+            self.info(crate::trf!(
+                "Changement d'espace impossible pour l'instant : {why}. Attendez la fin (ou fermez les terminaux), puis réessayez. Ou ouvrez-le à côté : clic droit sur l'espace, « Ouvrir dans une nouvelle fenêtre ».",
+                "Can't change space right now: {why}. Wait for the end (or close the terminals), then try again. Or open it beside: right-click the space, « Open in a new window »."
+            ));
             return;
         }
         self.keep_unsorted();
@@ -181,9 +187,16 @@ impl NotesApp {
         // While this space is still the one used: its versions stay in its own folder.
         self.history.flush(&crate::history::dir(), &self.ws);
         self.save_now();
+        self.follow_settings(true);
+        let live_on = self.ws.settings.collab.live_on;
         self.stop_live();
+        if !self.windows.main() {
+            // The real-time collaboration left on is the main window's.
+            self.ws.settings.collab.live_on = live_on;
+        }
         let settings = self.ws.settings.clone();
         store::use_space(id);
+        self.windows.moved(held);
         let path = store::workspace_path();
         let existed = path.exists();
         let mut ws = if existed {
@@ -200,8 +213,10 @@ impl NotesApp {
         self.ws = ws;
         self.warn_newer_data();
         self.known_mtime = store::modified(&path);
-        spaces.active = id.to_string();
-        if let Err(e) = space::save(&spaces) {
+        // The space of the next launch is the first window's.
+        if !self.windows.beside
+            && let Err(e) = space::edit(|l| l.active = id.to_string())
+        {
             self.fail(crate::trf!(
                 "Espace choisi non retenu pour le prochain lancement : {e}",
                 "Chosen space not kept for the next launch: {e}"
@@ -329,10 +344,8 @@ impl NotesApp {
         match (end, dialog) {
             (DialogEnd::New(NewSpaceAction::Create), SpaceDialog::New(made)) => {
                 if made.choice == Some(NewReach::Private) {
-                    let mut list = space::load();
-                    let id = list.add(made.name.trim(), space::SpaceKind::Local);
-                    match space::save(&list) {
-                        Ok(()) => self.switch_space(&id),
+                    match space::edit(|l| l.add(made.name.trim(), space::SpaceKind::Local)) {
+                        Ok(id) => self.switch_space(&id),
                         Err(e) => self.fail(crate::trf!(
                             "Espace non créé : {e}",
                             "Space not created: {e}"
@@ -355,6 +368,7 @@ impl NotesApp {
         use super::space_rail::RailPick;
         match pick {
             RailPick::Open(id) => self.switch_space(&id),
+            RailPick::Window(id) => self.open_space_window(&id),
             RailPick::New => self.space_dialog = Some(SpaceDialog::New(NewSpace::default())),
             RailPick::Join => self.space_dialog = Some(SpaceDialog::Join(Default::default())),
         }
@@ -430,16 +444,21 @@ impl NotesApp {
             return None;
         }
         if store::space_id() == id {
+            if windows::hold(LOCAL).is_none() {
+                self.info(crate::tr!(
+                    "« Mon espace » est ouvert dans une autre fenêtre, et celle-ci doit y revenir : fermez l'autre, puis réessayez.",
+                    "« My workspace » is open in another window, and this one must go back to it: close the other one, then try again."
+                ));
+                return None;
+            }
             self.switch_space(LOCAL);
             if store::space_id() == id {
                 return None; // refused (an AI at work): said by `switch_space`
             }
         }
-        let mut list = space::load();
-        let name = list.get(id)?.name.clone();
-        list.remove(id);
-        match space::save(&list) {
-            Ok(()) => Some(name),
+        let name = space::load().get(id)?.name.clone();
+        match space::edit(|l| l.remove(id)) {
+            Ok(_) => Some(name),
             Err(e) => {
                 self.fail(crate::trf!(
                     "Espace non retiré : {e}",

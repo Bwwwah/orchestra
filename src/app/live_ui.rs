@@ -84,6 +84,9 @@ impl NotesApp {
     }
 
     pub(super) fn start_live(&mut self) {
+        if self.served_elsewhere() {
+            return;
+        }
         self.stop_live();
         if self.ws.settings.collab.live_code.trim().is_empty() {
             self.ws.settings.collab.live_code = super::invite_ui::new_code();

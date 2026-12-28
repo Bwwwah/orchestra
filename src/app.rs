@@ -321,6 +321,8 @@ pub struct NotesApp {
     /// Space taken this frame by the side panel (right) and the terminal dock (bottom).
     side_w: f32,
     dock_h: f32,
+    /// This window among the others, each on its own space (windows_ui.rs).
+    windows: Windows,
 }
 
 impl NotesApp {
@@ -338,23 +340,27 @@ impl NotesApp {
         inbox_badges_visible(view, elapsed)
     }
 
-    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<String>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        open: Option<String>,
+        mut windows: Windows,
+    ) -> Self {
         // The system's language first (for a brand-new workspace), then the chosen one.
         crate::i18n::set("auto");
         // A workspace file that already exists belongs to someone who has used the app: the
         // tutorial must not start by itself after an update (older files lack `tutorial_seen`).
-        // The space shown last time; the settings are the person's own, whatever the space.
-        let spaces = crate::space::load();
-        store::use_space(&spaces.active);
+        // The settings are the person's own, whatever the space.
+        store::use_space(&windows.shown);
         let had_workspace = store::workspace_path().exists();
         let mut ws = store::load();
         // A team space: every block gets its document before anyone edits it.
         crate::collab::give_documents(&mut ws, None, true);
-        if spaces.active != crate::space::LOCAL {
+        if windows.shown != crate::space::LOCAL {
             // The person's settings, with this space's own last screen.
             let own = std::mem::replace(&mut ws.settings, store::personal_settings());
             ws.settings.take_place(&own);
         }
+        windows.seen = ws.settings.clone();
         if had_workspace {
             ws.settings.tutorial_seen = true;
         }
@@ -477,6 +483,7 @@ impl NotesApp {
             transcripts: HashMap::new(),
             side_w: 0.0,
             dock_h: 0.0,
+            windows,
         };
         // Reports of older versions, all projects mixed under each day: each to its project.
         if app.ws.sort_reports_by_project() > 0 {
@@ -489,9 +496,11 @@ impl NotesApp {
                 "The data folder didn't change: {e}"
             ));
         }
-        app.restore_terminals(&cc.egui_ctx);
+        if !app.windows.beside {
+            app.restore_terminals(&cc.egui_ctx);
+        }
         if std::env::var_os("ORCHESTRA_NO_SESSIONS").is_none() {
-            let plug = !app.ws.settings.no_auto_mcp;
+            let plug = !app.ws.settings.no_auto_mcp && app.windows.main();
             app.refresh_ais(&cc.egui_ctx, plug);
         }
         if std::env::var_os("ORCHESTRA_NO_SESSIONS").is_none() {
@@ -683,14 +692,8 @@ impl NotesApp {
                 _ => {}
             }
         }
-        // Real-time collaboration that was on last time starts again.
-        if app.ws.settings.collab.connector == ConnectorKind::Live && app.ws.settings.collab.live_on
-        {
-            app.start_live();
-        }
-        // The team space's server run from here, if it was on.
-        if app.ws.settings.collab.server_on {
-            app.start_server();
+        if app.windows.main() {
+            app.start_servers();
         }
         // A team space: its server.
         app.start_team();
@@ -819,6 +822,12 @@ impl NotesApp {
                 self.warn_newer_data();
             }
             self.ws.merge_inbox(&disk.inbox, &self.inbox_removed);
+            // The settings another window, on another space, changed meanwhile (windows_ui.rs).
+            if store::space_id() == crate::space::LOCAL {
+                let ours = &self.ws.settings;
+                let now = store::merge_settings(&self.windows.seen, ours, &disk.settings);
+                self.take_settings(now);
+            }
             self.take_snapshot();
         }
         // The teams changed here go into their document before it is written (teams.rs).
@@ -827,6 +836,7 @@ impl NotesApp {
             Ok(()) => {
                 self.known_mtime = store::modified(&store::workspace_path());
                 self.dirty_since = None;
+                self.keep_settings();
             }
             Err(e) => self.fail(crate::trf!(
                 "Enregistrement impossible : {e}",
@@ -837,6 +847,7 @@ impl NotesApp {
 
     /// Pick up changes written by someone else (the MCP server, a sync).
     fn poll_file(&mut self) {
+        self.follow_settings(false);
         if self.last_poll.elapsed() < Duration::from_millis(1200) || self.dirty_since.is_some() {
             return;
         }
@@ -857,6 +868,10 @@ impl NotesApp {
             }
             // Newly written by a newer Orchestra: said once; the sidebar card stays.
             let newer = disk.newer_format() && !self.ws.newer_format();
+            if store::space_id() == crate::space::LOCAL {
+                self.windows.seen = disk.settings.clone();
+                self.take_settings(disk.settings.clone());
+            }
             self.ws = disk;
             if newer {
                 self.warn_newer_data();
@@ -1852,6 +1867,7 @@ impl eframe::App for NotesApp {
             ctx.set_theme(pref);
             self.applied_theme = Some(pref);
         }
+        self.main_tick();
         self.poll_file();
         self.messaging_tick();
         if let Some(w) = &self.watcher {
@@ -2101,7 +2117,9 @@ impl eframe::App for NotesApp {
                 self.notice(n);
             }
         }
-        self.remember_terminals();
+        if !self.windows.beside {
+            self.remember_terminals();
+        }
         self.remember_place();
 
         // Only events that can edit something: scrolling or moving the mouse never does, and
@@ -2149,8 +2167,12 @@ pub struct Shell(
 );
 
 impl Shell {
-    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<String>) -> Self {
-        let shared = conductor::Shared::new(NotesApp::new(cc, open));
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        open: Option<String>,
+        windows: Windows,
+    ) -> Self {
+        let shared = conductor::Shared::new(NotesApp::new(cc, open, windows));
         let ctx = cc.egui_ctx.clone();
         shared.spawn(conductor::EVERY, conductor::STALE, move |app| {
             app.conductor_tick(&ctx)
@@ -2160,6 +2182,12 @@ impl Shell {
 }
 
 impl eframe::App for Shell {
+    /// Before each frame, and alone while the window is hidden or in the Dock. Not taken for a
+    /// frame: the conductor goes on.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.0.app().front_tick(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let place = {
             let mut app = self.0.frame();
@@ -2194,6 +2222,11 @@ impl NotesApp {
     /// comes: read what the AIs wrote (steps, answers), move the sessions along (and start
     /// again those a quota stopped), save.
     fn conductor_tick(&mut self, ctx: &egui::Context) {
+        // Asked to come to the front: only the window's thread can (`front_tick`).
+        if crate::windows::front_asked(&store::space_id()) {
+            ctx.request_repaint();
+        }
+        self.main_tick();
         self.poll_file();
         self.orch_tick(ctx, false);
         self.messaging_tick();
@@ -2815,6 +2848,8 @@ mod update_ui;
 mod versions;
 mod watch;
 mod wiki;
+mod windows_ui;
+pub use windows_ui::Windows;
 use settings::SettingsTab;
 mod database;
 mod icons;

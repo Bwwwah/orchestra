@@ -2514,9 +2514,7 @@ mod tests {
         let mut local = Workspace::default();
         local.create_project("Perso", &perso.display().to_string());
         store::save(&local).unwrap();
-        let mut list = crate::space::load();
-        let id = list.add("Boîte", crate::space::SpaceKind::Local);
-        crate::space::save(&list).unwrap();
+        let id = crate::space::edit(|l| l.add("Boîte", crate::space::SpaceKind::Local)).unwrap();
         let mut theirs = Workspace::default();
         theirs.create_project("Projet de la boîte", &boite.display().to_string());
         let path = store::workspace_path_in(&id);
@@ -2530,8 +2528,7 @@ mod tests {
         // Nothing of « Boîte » went into « Mon espace ».
         assert!(store::load().find_project("Projet de la boîte").is_none());
 
-        list.remove(&id);
-        crate::space::save(&list).unwrap();
+        crate::space::edit(|l| l.remove(&id)).unwrap();
     }
 
     #[test]

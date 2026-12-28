@@ -919,12 +919,15 @@ pub struct Settings {
 
 impl Settings {
     /// Takes from `other` what belongs to a space rather than to the person: the pages and the
-    /// screen open in it.
+    /// screen open in it, its reports and what was summed up of its days.
     pub fn take_place(&mut self, other: &Settings) {
         self.open_tabs = other.open_tabs.clone();
         self.active_tab = other.active_tab;
         self.last_screen = other.last_screen.clone();
         self.last_page = other.last_page.clone();
+        self.orch.reports_page = other.orch.reports_page.clone();
+        self.orch.last_daily = other.orch.last_daily.clone();
+        self.orch.morning_digest = other.orch.morning_digest.clone();
     }
 
     /// The agent chosen for the small tasks (commit messages, release notes, splitting a

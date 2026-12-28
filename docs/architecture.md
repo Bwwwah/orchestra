@@ -58,7 +58,28 @@ vient d'écrire par MCP, une synchronisation est passée).
 - `store.rs` : emplacement des données (`$ORCHESTRA_DIR`), chargement, enregistrement
   atomique, export / import Markdown.
 - `data_folder.rs` : le dossier des données choisi dans les réglages, appliqué au lancement
-  de la fenêtre (copie dans un dossier vide ; l'ancien n'est jamais effacé).
+  de la fenêtre (copie dans un dossier vide ; l'ancien n'est jamais effacé). Il attend le
+  lancement suivant tant qu'une autre fenêtre est ouverte.
+
+## Plusieurs fenêtres — `windows.rs`, `app/windows_ui.rs`
+
+Chaque fenêtre est un programme Orchestra à part, sur son propre espace
+(`orchestra ouvrir --espace <id>`, lancé par « Ouvrir dans une nouvelle fenêtre »).
+
+- Une fenêtre tient `window.lock` dans le dossier de l'espace qu'elle montre : un espace n'est
+  ouvert qu'une fois. Redemandé, sa fenêtre passe devant (`window.front`).
+- La première ouverte tient aussi `main-window.lock` : elle seule fait tourner le bot de
+  messagerie, le direct, le serveur d'espace, la recherche de mise à jour, le branchement des IA et
+  le ménage des copies de travail. Quand elle se ferme, une autre prend le relais.
+- Une fenêtre ouverte à côté ne change ni l'espace ni les terminaux qui reviennent au prochain
+  lancement.
+- `espaces.json` se change avec `space::edit`, et les petits fichiers communs sous
+  `store::lock_file` : relire, changer, écrire, sans qu'un autre programme passe au milieu.
+- Les réglages de la personne vivent dans `Mon espace`. Chaque fenêtre y écrit ce qu'elle a changé
+  et reprend ce que les autres ont changé, réglage par réglage (`store::merge_settings`).
+- La file de lancement, les conversations et l'historique sont propres à chaque espace. Les limites
+  des abonnements portent sur l'utilisation réelle du compte, donc elles valent pour toutes les
+  fenêtres ensemble.
 
 ## La fenêtre — `app.rs` et `app/`
 

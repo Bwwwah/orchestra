@@ -280,8 +280,13 @@ impl NotesApp {
             }
         }
         // Copies no session needs any more (merged, discarded, or forgotten): removed
-        // if they hold nothing uncommitted, their branches kept.
-        auto::clean_copies_later(auto::stale_copies(&self.ws.runs));
+        // if they hold nothing uncommitted, their branches kept. The copies of every space
+        // are together: the main window alone does it, knowing the sessions of them all.
+        let main = self.windows.main();
+        if main && let Some(others) = crate::space::other_runs() {
+            let runs: Vec<_> = self.ws.runs.iter().cloned().chain(others).collect();
+            auto::clean_copies_later(auto::stale_copies(&runs));
+        }
         // The finished sessions still waiting on a copy: it goes, with its branch, if its
         // work got into the project another way (merged by hand) or if there was none.
         for r in self.ws.runs.iter().filter(|r| {
@@ -294,7 +299,9 @@ impl NotesApp {
             self.orch.tidy.insert(r.id.clone());
         }
         // And what the copies already gone built, a removal cut short included.
-        crate::cargo_share::clean_later();
+        if main {
+            crate::cargo_share::clean_later();
+        }
     }
 
     /// Developer aid: ORCHESTRA_AUTO_RUN=<project id> starts a session once Claude Code is

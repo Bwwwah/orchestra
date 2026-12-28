@@ -206,6 +206,7 @@ fn load(file: &Path) -> Known {
 
 /// Changes what is known: what `change` gives, and whether it was saved.
 fn change<R>(file: &Path, change: impl FnOnce(&mut Known) -> R) -> (R, Result<(), String>) {
+    let _lock = crate::store::lock_file(file);
     let before = load(file);
     let mut known = before.clone();
     let out = change(&mut known);
