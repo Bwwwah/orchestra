@@ -355,7 +355,9 @@ pub(super) fn follow(
         let busy = own.is_some_and(|own| {
             block.is_none_or(|b| {
                 let touch = !f.behind.sense.senses_drag();
-                b.kind == BlockKind::Database || (touch && own != edit_id(b))
+                // Nor do the lines between a table's columns and its scroll bar select.
+                let in_table = b.kind == BlockKind::Table && !table::is_cell(b, own);
+                b.kind == BlockKind::Database || in_table || (touch && own != edit_id(b))
             })
         });
         if down

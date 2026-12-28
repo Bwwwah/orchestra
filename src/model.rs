@@ -341,6 +341,14 @@ pub struct Block {
     /// Editable cells for a classic page table.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table: Vec<Vec<String>>,
+    /// The width of each column of `table` the person set, 0 for those that share the room
+    /// left. Shorter than the row, or empty: the same as 0.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub table_widths: Vec<f32>,
     /// An embedded database shown at this block's position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<Database>,
@@ -365,6 +373,7 @@ impl Block {
             highlight: None,
             passages: Vec::new(),
             table: Vec::new(),
+            table_widths: Vec::new(),
             database: None,
             updated: now_ms(),
             crdt: None,

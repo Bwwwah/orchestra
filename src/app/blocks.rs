@@ -9,6 +9,7 @@ use egui::text_edit::TextEditOutput;
 use std::ops::Range;
 
 mod selection;
+mod table;
 use selection::{Ask, Colours, Row, Span};
 
 /// Draw the blocks of a page. Returns a block to focus next frame and whether the asked focus was used.
@@ -334,7 +335,7 @@ impl Editor<'_> {
                 return Drawn::default();
             }
             BlockKind::Table => {
-                table(ui, b, self.faces, &self.t);
+                self.table(ui, b, at);
                 return Drawn::default();
             }
             BlockKind::Database => {
@@ -907,56 +908,6 @@ fn divider(ui: &mut egui::Ui, t: &Tone) {
 fn marker(ui: &mut egui::Ui, width: f32, height: f32) -> egui::Rect {
     ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover())
         .0
-}
-
-fn table(ui: &mut egui::Ui, b: &mut Block, faces: Faces, t: &Tone) {
-    if b.table.is_empty() {
-        b.table = vec![vec![String::new(); 2]; 2];
-    }
-    let columns = b.table.iter().map(Vec::len).max().unwrap_or(1).max(1);
-    for row in &mut b.table {
-        row.resize(columns, String::new());
-    }
-    egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0, t.border))
-        .corner_radius(6.0)
-        .inner_margin(6)
-        .show(ui, |ui| {
-            let cell_width = ((ui.available_width() - 12.0) / columns as f32).max(72.0);
-            egui::Grid::new(("page-table", &b.id))
-                .spacing([4.0, 4.0])
-                .show(ui, |ui| {
-                    for (row_index, row) in b.table.iter_mut().enumerate() {
-                        let font = if row_index == 0 {
-                            faces.strong(14.0)
-                        } else {
-                            faces.text(14.0)
-                        };
-                        for cell in row {
-                            let r = ui.add(
-                                egui::TextEdit::singleline(cell)
-                                    .font(font.clone())
-                                    .desired_width(cell_width),
-                            );
-                            note_first_line(ui, r.rect.center().y);
-                        }
-                        ui.end_row();
-                    }
-                });
-            ui.horizontal(|ui| {
-                if ui.small_button(crate::tr!("+ Ligne", "+ Row")).clicked() {
-                    b.table.push(vec![String::new(); columns]);
-                }
-                if ui
-                    .small_button(crate::tr!("+ Colonne", "+ Column"))
-                    .clicked()
-                {
-                    for row in &mut b.table {
-                        row.push(String::new());
-                    }
-                }
-            });
-        });
 }
 
 /// The triangle that opens a toggle list.

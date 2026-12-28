@@ -2685,6 +2685,8 @@ fn apply_kind(
     match k {
         BlockKind::Table => {
             b.table = vec![vec![String::new(); 2]; 2];
+            b.table_widths.clear();
+            *new_focus = Some((b.id.clone(), Some(0)));
         }
         BlockKind::Database => {
             b.database = Some(Database::new_default());
@@ -2790,6 +2792,7 @@ mod space_rail;
 mod slash;
 mod spaces_ui;
 mod style;
+mod table_look;
 mod term_ui;
 mod trash_screen;
 mod team_talk;
