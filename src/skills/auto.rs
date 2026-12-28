@@ -2,8 +2,9 @@
 //! « Automatique » (`picker`): switch some on, and propose the others in a message of the inbox.
 //!
 //! Only a skill of `AUTHORS` whose check found nothing at all is switched on without a click,
-//! `MAX_ALONE` at most in a project, there only, and never made usable by an AI working alone
-//! (`autonomous`). Everything here is a rule or words: `app/skills_ui/auto.rs` does the work.
+//! `MAX_ALONE` at most in a project, there only; an AI working alone may then read it, without
+//! its tools (`autonomous::free_as_listed`). Everything here is a rule or words:
+//! `app/skills_ui/auto.rs` does the work.
 
 use super::github::Fetched;
 use super::signals::{Language, Signals};
@@ -163,8 +164,8 @@ pub fn switched_on(project: &str, skills: &[(Suggestion, String)], more: bool) -
     }
     text.push('\n');
     text.push_str(crate::tr!(
-        "Auteur connu, et le contrôle de sécurité n'a rien relevé. Actif dans ce projet seulement, dans cette version. Une IA qui travaille seule ne lit pas un skill tant que tu ne l'as pas permis.",
-        "Known author, and the security check found nothing. Active in this project only, in this version. An AI working alone doesn't read a skill until you allow it."
+        "Auteur connu, et le contrôle de sécurité n'a rien relevé. Actif dans ce projet seulement, dans cette version. Une IA qui travaille seule peut aussi le lire, sans outil de plus.",
+        "Known author, and the security check found nothing. Active in this project only, in this version. An AI working alone may read it too, with no extra tool."
     ));
     if more {
         text.push_str(crate::tr!(

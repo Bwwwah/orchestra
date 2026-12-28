@@ -1413,8 +1413,8 @@ fn autonomous_toggle(
             ))
         } else {
             r.on_hover_text(crate::tr!(
-                "Les sessions autonomes d'Orchestra ne chargent aucun skill, sauf ceux validés ici, un par un. Avant de valider, Orchestra montre ses outils et ce qu'il peut exécuter.",
-                "Orchestra's autonomous sessions load no skill, except those validated here, one by one. Before validating, Orchestra shows its tools and what it can run."
+                "Les sessions autonomes d'Orchestra chargent les skills validés ici, un par un, avec leurs outils. Dans un projet en Automatique, elles lisent aussi les skills actifs d'auteurs connus dont le contrôle n'a rien relevé, sans leurs outils. Avant de valider, Orchestra montre ses outils et ce qu'il peut exécuter.",
+                "Orchestra's autonomous sessions load the skills validated here, one by one, with their tools. In a project on Automatic, they also read the active skills from known authors whose check found nothing, without their tools. Before validating, Orchestra shows its tools and what it can run."
             ))
         };
         if r.changed() {
@@ -1435,6 +1435,14 @@ fn autonomous_toggle(
             ui.label(small(
                 crate::tr!("proposé aux sessions autonomes", "offered to autonomous sessions"),
                 super::style::GREEN,
+            ));
+        } else if autonomous::free_as_listed(&a.fetched) {
+            ui.label(small(
+                crate::tr!(
+                    "déjà lu sans clic, sans ses outils, là où il est actif dans un projet en Automatique",
+                    "already read without a click, without its tools, where it is active in a project on Automatic"
+                ),
+                t.secondary,
             ));
         } else if autonomous::lapsed_as_listed(&a.fetched) {
             ui.label(small(

@@ -32,7 +32,7 @@ const STATE: f32 = 12.5;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Ours {
     new_version: bool,
-    /// Usable in autonomous sessions.
+    /// Usable in autonomous sessions: validated, or without a click here (`mark_free`).
     autonomous: bool,
     /// Its security check found a danger.
     danger: bool,
@@ -311,6 +311,20 @@ fn our_card(
             autonomous: crate::skills::autonomous::validated_as_listed(&a.fetched),
             danger: scan.is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger),
         }),
+    }
+}
+
+/// Marks, in a project on « Automatique », the skills on there that its autonomous sessions use
+/// without a click.
+fn mark_free(cards: &mut [Card], added: &[crate::skills::github::Added]) {
+    for c in cards.iter_mut().filter(|c| c.on) {
+        let mut free = added.iter();
+        let free = free.any(|a| {
+            a.dir == c.dir && crate::skills::autonomous::free_as_listed(&a.fetched)
+        });
+        if let Some(o) = &mut c.ours {
+            o.autonomous |= free;
+        }
     }
 }
 
@@ -1037,6 +1051,9 @@ impl NotesApp {
         }
         let suggestions = self.suggestions_card(id);
         let who = self.who_picks(id);
+        if who.is_some_and(|w| w.now == crate::skills::picker::Picker::Auto) {
+            mark_free(&mut skills, &s.added);
+        }
         let projects = s
             .projects
             .iter()
@@ -1504,6 +1521,52 @@ mod tests {
             ("ici", false, false),
         ];
         assert_eq!(states(&all), wanted.map(|(n, on, e)| (n.into(), on, e)));
+    }
+
+    /// In a project on « Automatique », the card of a safe skill on there says that an AI alone
+    /// reads it too; not one switched off, of another author, or refused.
+    #[test]
+    fn a_safe_skill_is_said_to_be_read_when_the_ai_is_alone() {
+        use crate::skills::{github, scan};
+        let report = scan::Report {
+            rules: scan::RULES,
+            at: 0,
+            fingerprint: "f".into(),
+            findings: vec![],
+            more: 0,
+        };
+        let added = |name: &str, repo: &str, autonomous: Option<String>| github::Added {
+            fetched: github::Fetched {
+                name: name.into(),
+                repo: repo.into(),
+                path: String::new(),
+                commit: "0123456789".into(),
+                reference: String::new(),
+                added_at: 0,
+                folder: String::new(),
+                scan: Some(report.clone()),
+                autonomous,
+                facts: crate::skills::trust::Facts {
+                    files: Some("f".into()),
+                    ..Default::default()
+                },
+            },
+            description: String::new(),
+            dir: PathBuf::from("/s").join(name),
+        };
+        let known = "anthropics/skills";
+        let all = [
+            added("pdf", known, None),
+            added("off", known, None),
+            added("other", "someone/skills", None),
+            added("no", known, Some(String::new())),
+        ];
+        let mut cards = ["pdf", "off", "other", "no"].map(|n| card(n, Some(Ours::default())));
+        cards[1].on = false;
+        mark_free(&mut cards, &all);
+        let read = cards.each_ref().map(|c| c.ours.is_some_and(|o| o.autonomous));
+        assert_eq!(read, [true, false, false, false]);
+        assert!(state_line(&cards[0], true).0.ends_with("même quand l'IA est seule"));
     }
 
     fn card(name: &str, ours: Option<Ours>) -> Card {

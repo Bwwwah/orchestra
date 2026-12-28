@@ -424,6 +424,7 @@ impl Start<'_> {
             &self.craft,
             &home,
         )?;
+        self.agent.keep_project(cwd, self.l.project)?;
         let off = self.agent.other_servers_off(cwd, &self.craft, &home)?;
         let cmd = self.agent.command_mode(
             cwd,
@@ -500,7 +501,7 @@ impl Start<'_> {
         );
         out += &auto::craft_copy_rule(self.agent, &self.craft);
         out += auto::craft_off_rule(self.pr.has_module(crate::project::Module::Craft));
-        let skills = crate::team_ai::ready_skills();
+        let skills = crate::team_ai::ready_skills(&crate::skills::autonomous::open_roots(self.pr));
         out += &auto::skills_rule(self.agent, &skills);
         // On the whole project, each step's team is said when the AI takes it (`update_step`).
         if self.l.step.is_some()
@@ -728,7 +729,8 @@ impl NotesApp {
         let term = start.terminal(ctx, &self.ws.settings, key)?;
         // A problem found in the project is only a warning: the session goes on.
         let issues = crate::preflight::scan(Path::new(&start.copy.worktree));
-        let ready = crate::team_ai::ready_skills();
+        let open = crate::skills::autonomous::open_roots(pr);
+        let ready = crate::team_ai::ready_skills(&open);
         let (asks, asks_kept) = crate::start_asks::look(project, pr, start.team.as_ref(), &ready);
         let id = crate::model::new_id();
         let (kept, mission) = start.l.missions(pr);
@@ -740,7 +742,8 @@ impl NotesApp {
         let mut rec = start.record(&id, kept);
         // Antigravity reads no skill of Orchestra, validated or not.
         if agent != Agent::Antigravity {
-            rec.skills_unread = crate::app::skills_ui::unread_in(&crate::data_folder::expand(&folder));
+            let folder = crate::data_folder::expand(&folder);
+            rec.skills_unread = crate::app::skills_ui::unread_in(&folder, &open);
         }
         let live = start.live(id, term, first_prompt, &self.ws.settings);
         // A new session replaces any planned restart of this project.

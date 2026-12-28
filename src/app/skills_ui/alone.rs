@@ -12,7 +12,7 @@ use crate::app::parts::kit;
 use crate::app::projects::check_box;
 use crate::app::style::{palette, typo};
 use crate::skills::autonomous;
-use crate::skills::github::Added;
+use crate::skills::github::{self, Added};
 use crate::skills::preview::{self, Contents};
 use crate::skills::scan::Verdict;
 use std::path::PathBuf;
@@ -227,13 +227,15 @@ impl NotesApp {
     pub(super) fn take_back_alone(&mut self, offers: &[Offer]) {
         for o in offers.iter().filter(|o| !o.before) {
             let mut added = self.skill_add.added.iter();
-            if !added.any(|a| a.dir == o.dir && a.fetched.autonomous.is_some()) {
+            let said_yes = |f: &github::Fetched| f.autonomous.is_some() && !autonomous::declined(f);
+            if !added.any(|a| a.dir == o.dir && said_yes(&a.fetched)) {
                 continue;
             }
-            self.set_autonomous(&o.dir, false);
-            if let Some((_, false, why)) = self.skill_add.switch_note.take() {
-                self.fail(why);
+            // As before the addition: no answer, rather than a « no ».
+            if let Err(autonomous::Refused::Io(e)) = autonomous::forget(&o.dir) {
+                self.fail(e);
             }
+            self.skill_add.added = github::added(&github::store_dir());
         }
     }
 }
@@ -241,7 +243,6 @@ impl NotesApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skills::github;
     use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;

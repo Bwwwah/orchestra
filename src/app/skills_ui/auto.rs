@@ -154,8 +154,8 @@ pub(super) fn choice(ui: &mut egui::Ui, title: &str, who: Who) -> Option<Picker>
         let changed = ui.add_enabled_ui(!who.locked, pick).inner;
         let said = match who.now {
             Picker::Auto => crate::tr!(
-                "Quand tu ouvres ce projet, Orchestra peut y ajouter lui-même jusqu'à trois skills, seulement d'auteurs connus et si le contrôle ne relève rien. Un message te le dit, avec « Annuler ». Une IA qui travaille seule ne les lit pas sans ton accord.",
-                "When you open this project, Orchestra may add up to three skills to it by itself, only from known authors and if the check finds nothing. A message says so, with « Undo ». An AI working alone doesn't read them without your consent."
+                "Quand tu ouvres ce projet, Orchestra peut y ajouter lui-même jusqu'à trois skills, seulement d'auteurs connus et si le contrôle ne relève rien. Un message te le dit, avec « Annuler ». Une IA qui travaille seule lit ces skills sans te demander, sans outil de plus ; pour les autres, il faut ton accord.",
+                "When you open this project, Orchestra may add up to three skills to it by itself, only from known authors and if the check finds nothing. A message says so, with « Undo ». An AI working alone reads these skills without asking you, with no extra tool; the others need your consent."
             ),
             Picker::Manual => crate::tr!(
                 "Chaque équipe utilise les skills que tu lui donnes. Rien n'est ajouté sans ton clic.",

@@ -166,7 +166,7 @@ pub fn refusal(
     }
 }
 
-/// The team's skills among those the person validated for autonomous sessions (`ready`, by
+/// The team's skills among those usable in the project's autonomous sessions (`ready`, by
 /// name), then those it lists that aren't: these are never used.
 pub fn skills(team: &Team, ready: &[String]) -> (Vec<String>, Vec<String>) {
     let mut usable = Vec::new();
@@ -195,9 +195,10 @@ pub fn skills_note(team: &Team, agent: Agent, ready: &[String]) -> String {
     )
 }
 
-/// The names of the skills validated for autonomous sessions on this computer.
-pub fn ready_skills() -> Vec<String> {
-    crate::skills::autonomous::ready(&crate::skills::github::store_dir())
+/// The names of the skills usable in the autonomous sessions of a project on this computer;
+/// `roots`: its `skills::autonomous::open_roots`.
+pub fn ready_skills(roots: &[crate::skills::link::Root]) -> Vec<String> {
+    crate::skills::autonomous::ready(&crate::skills::github::store_dir(), roots)
         .into_iter()
         .map(|r| r.name)
         .collect()

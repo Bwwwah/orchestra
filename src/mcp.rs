@@ -145,7 +145,9 @@ fn handle(msg: &Value) -> Option<Value> {
                 if comparison_wanted(&store::load()) {
                     list.push(compare_mockup_tool());
                 }
-                let ready = crate::skills::autonomous::ready(&crate::skills::github::store_dir());
+                let roots = open_roots(&store::load());
+                let ready =
+                    crate::skills::autonomous::ready(&crate::skills::github::store_dir(), &roots);
                 if !ready.is_empty() {
                     list.push(use_skill_tool(&ready));
                 }
@@ -444,9 +446,18 @@ pub fn tool_names() -> Vec<String> {
         .collect()
 }
 
-/// The tool reading a skill the person validated for autonomous sessions
-/// (`skills::autonomous`): listed in an autonomous session only, when there is one.
+/// The tool reading a skill usable in the session (`skills::autonomous`): listed in an
+/// autonomous session only, when there is one.
 const USE_SKILL: &str = "use_skill";
+
+/// `skills::autonomous::open_roots` of the project the session this server works for was
+/// started on, read again at each call; none when it isn't known.
+fn open_roots(ws: &Workspace) -> Vec<crate::skills::link::Root> {
+    let id = session_agent().and_then(|a| a.kept_project(&std::env::current_dir().ok()?));
+    let page = id.and_then(|id| ws.page(&id)).filter(|p| !p.trashed);
+    let project = page.and_then(|p| p.project.as_ref());
+    project.map(crate::skills::autonomous::open_roots).unwrap_or_default()
+}
 
 /// `use_skill`, its description naming the skills `ready` gives (name and description).
 fn use_skill_tool(ready: &[crate::skills::autonomous::Ready]) -> Value {
@@ -465,7 +476,7 @@ fn use_skill_tool(ready: &[crate::skills::autonomous::Ready]) -> Value {
     tool(
         USE_SKILL,
         &format!(
-            "Load a skill the person validated for autonomous sessions: its instructions (SKILL.md) and the list of its other files, or one of those files with `file`. Use one when the step matches its description, then follow it. These are the only skills available here:\n{}",
+            "Load a skill usable in this session: its instructions (SKILL.md) and the list of its other files, or one of those files with `file`. Use one when the step matches its description, then follow it. These are the only skills available here:\n{}",
             list.join("\n")
         ),
         json!({
@@ -476,10 +487,12 @@ fn use_skill_tool(ready: &[crate::skills::autonomous::Ready]) -> Value {
     )
 }
 
-/// The `use_skill` tool's result: checked again at each call (validated, files unchanged).
+/// The `use_skill` tool's result: checked again at each call (still usable in the project,
+/// files unchanged).
 fn use_skill(args: &Value) -> Value {
     let got = crate::skills::autonomous::load(
         &crate::skills::github::store_dir(),
+        &open_roots(&store::load()),
         s(args, "name").unwrap_or(""),
         s(args, "file").unwrap_or(""),
     );
@@ -1698,6 +1711,8 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             .map(|r| r.account.clone())
     });
     let copy = session.and_then(|a| running(ws, &id, a)).map(|r| std::path::PathBuf::from(&r.worktree));
+    // As `use_skill` finds them: a skill named to the AI is one it can load.
+    let roots = open_roots(ws);
     // Why this session leaves a team's step to another one.
     let not_its_own = |x: &project::Step| {
         let agent = session?;
@@ -1817,7 +1832,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                     return Err(ToolError::Failed(why));
                 }
                 if let Some(t) = crate::team_ai::team_of(x, &teams) {
-                    skills = crate::team_ai::skills_note(t, agent, &crate::team_ai::ready_skills());
+                    skills = crate::team_ai::skills_note(t, agent, &crate::team_ai::ready_skills(&roots));
                     skills += &crate::mockups::note(t, agent);
                     if t.id == crate::teams::DESIGN {
                         skills += &crate::mockups::again_note(&id, x);
@@ -4107,6 +4122,38 @@ mod tests {
         assert!(!state.contains("[…+") && state.contains(&choice), "{state}");
         holder(None);
         let _ = std::fs::remove_dir_all(agent.config_dir(&copy));
+    }
+
+    /// Skills are usable without a click only in a session Orchestra started, on the project it
+    /// was started on, while that one is on « Automatique ».
+    #[test]
+    fn the_sessions_project_opens_its_skills() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&["Une"]);
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        let here = std::env::current_dir().unwrap();
+        let agent = crate::auto::Agent::Vibe;
+        let open = || !open_roots(&store::load()).is_empty();
+        holder(Some(agent.holder()));
+        assert!(!open(), "no project known");
+        agent.keep_project(&here, &pid).unwrap();
+        assert!(open());
+        holder(Some(""));
+        assert!(!open(), "not a session of Orchestra");
+        holder(Some(agent.holder()));
+        let pick = |p| {
+            let mut ws = store::load();
+            assert!(crate::skills::picker::choose(&mut ws, &pid, p));
+            save(&ws).unwrap();
+        };
+        pick(crate::skills::picker::Picker::Manual);
+        assert!(!open());
+        pick(crate::skills::picker::Picker::Auto);
+        assert!(open());
+        agent.keep_project(&here, "gone").unwrap();
+        assert!(!open());
+        holder(None);
+        let _ = std::fs::remove_dir_all(agent.config_dir(&here));
     }
 
     #[test]

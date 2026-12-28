@@ -144,8 +144,8 @@ pub fn craft_off_rule(module_on: bool) -> &'static str {
     )
 }
 
-/// Added to the mission of a session when the person validated skills for autonomous
-/// sessions (`names`, see `skills::autonomous`): they are read with Orchestra's `use_skill`,
+/// Added to the mission of a session when skills are usable in it (`names`, see
+/// `skills::autonomous`): they are read with Orchestra's `use_skill`,
 /// and no other skill is there. Empty without any, and for Antigravity, whose sessions don't
 /// get Orchestra's server.
 pub fn skills_rule(agent: Agent, names: &[String]) -> String {
@@ -154,8 +154,8 @@ pub fn skills_rule(agent: Agent, names: &[String]) -> String {
     }
     let names = names.join(", ");
     crate::trf!(
-        "\nSkills : la personne a validé ces skills pour les sessions autonomes : {names}. Quand une étape correspond à l'un d'eux, charge-le avec use_skill (outil d'Orchestra) et suis-le. Aucun autre skill n'est disponible ici.",
-        "\nSkills: the person validated these skills for autonomous sessions: {names}. When a step matches one of them, load it with use_skill (an Orchestra tool) and follow it. No other skill is available here."
+        "\nSkills : ces skills sont utilisables dans cette session : {names}. Quand une étape correspond à l'un d'eux, charge-le avec use_skill (outil d'Orchestra) et suis-le. Aucun autre skill n'est disponible ici.",
+        "\nSkills: these skills are usable in this session: {names}. When a step matches one of them, load it with use_skill (an Orchestra tool) and follow it. No other skill is available here."
     )
 }
 

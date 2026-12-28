@@ -430,6 +430,29 @@ impl Agent {
             .join(format!("{}-{hex}", self.bin()))
     }
 
+    /// Keeps that the session in `cwd` works on the project `id` (its page), where Orchestra's
+    /// MCP server started by that session reads it (`kept_project`): the session itself is
+    /// written in the workspace only once started.
+    pub fn keep_project(self, cwd: &Path, id: &str) -> Result<(), String> {
+        let file = self.project_file(cwd);
+        if let Some(d) = file.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(file, id).map_err(|e| e.to_string())
+    }
+
+    /// The project the session in `cwd` works on (`keep_project`).
+    pub fn kept_project(self, cwd: &Path) -> Option<String> {
+        let id = std::fs::read_to_string(self.project_file(cwd)).ok()?;
+        Some(id.trim().to_string()).filter(|id| !id.is_empty())
+    }
+
+    /// Links resolved: a program is told its folder that way.
+    fn project_file(self, cwd: &Path) -> PathBuf {
+        let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        self.config_dir(&real).join("orchestra-project")
+    }
+
     /// RTK's database for the session in `cwd`: its savings are counted per session, apart from
     /// the person's own RTK history.
     pub fn rtk_db(self, cwd: &Path) -> PathBuf {
@@ -1188,9 +1211,9 @@ pub const SKILL_TOOL: &str = "Skill";
 
 /// The `allowed-tools` of the skills the person validated for autonomous sessions, as they
 /// are now (`skills::autonomous::session_rules`): added to a prudent Claude Code session's
-/// allowed tools. None validated: nothing.
+/// allowed tools. None validated: nothing. Those usable without a click never count here.
 fn validated_skill_rules() -> Vec<String> {
-    let ready = crate::skills::autonomous::ready(&crate::skills::github::store_dir());
+    let ready = crate::skills::autonomous::ready(&crate::skills::github::store_dir(), &[]);
     crate::skills::autonomous::session_rules(&ready)
 }
 
@@ -1523,6 +1546,22 @@ mod tests {
         assert!(off.contains("ask_human"), "{off}");
         assert!(off.contains("PowerPoint") && off.contains("Excel"), "{off}");
         assert_eq!(craft_off_rule(true), "");
+    }
+
+    /// Orchestra's server finds the project of the session it works for by its folder, however
+    /// that one is written; each AI its own.
+    #[test]
+    fn a_sessions_project_is_kept_by_its_folder() {
+        let copy = crate::store::test_data_dir().join(crate::model::new_id());
+        std::fs::create_dir_all(copy.join("sub")).unwrap();
+        assert_eq!(Agent::Codex.kept_project(&copy), None);
+        Agent::Codex.keep_project(&copy, "p1").unwrap();
+        assert_eq!(Agent::Codex.kept_project(&copy).as_deref(), Some("p1"));
+        assert_eq!(Agent::Codex.kept_project(&copy.join("sub/..")).as_deref(), Some("p1"));
+        assert_eq!(Agent::Codex.kept_project(&copy.join("sub")), None);
+        assert_eq!(Agent::ClaudeCode.kept_project(&copy), None);
+        Agent::Codex.keep_project(&copy, "p2").unwrap();
+        assert_eq!(Agent::Codex.kept_project(&copy).as_deref(), Some("p2"));
     }
 
     /// Skills validated for autonomous sessions are named in the mission, with `use_skill`;
@@ -2419,8 +2458,12 @@ mod tests {
             name: "demo".into(),
             description: String::new(),
             dir: PathBuf::from("/s/demo"),
+            validated: true,
             allowed_tools: vec!["Bash(python:*)".into(), "Skill(other)".into(), "Read".into()],
         };
+        // Usable without a click: its tools don't count, even if they were read.
+        let free = crate::skills::autonomous::Ready { validated: false, ..ready.clone() };
+        assert!(crate::skills::autonomous::session_rules(&[free]).is_empty());
         let rules = crate::skills::autonomous::session_rules(&[ready]);
         assert_eq!(rules, vec!["Bash(python:*)", "Read"]);
         let (mut allowed, denied) = permissions(true, "");

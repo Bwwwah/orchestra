@@ -6,11 +6,11 @@ use super::*;
 use crate::app::style::{palette, typo};
 use crate::skills::{autonomous, github, link};
 
-/// The names of those of the project in `folder`.
-pub(in crate::app) fn unread_in(folder: &std::path::Path) -> Vec<String> {
+/// The names of those of the project in `folder`; `open`: its `autonomous::open_roots`.
+pub(in crate::app) fn unread_in(folder: &std::path::Path, open: &[link::Root]) -> Vec<String> {
     let mut roots = link::user_roots();
     roots.extend(link::project_roots(folder));
-    autonomous::unread(&github::added(&github::store_dir()), &roots)
+    autonomous::unread(&github::added(&github::store_dir()), &roots, open)
 }
 
 /// The line, nothing when `names` is empty; the skill clicked.
