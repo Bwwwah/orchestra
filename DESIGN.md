@@ -362,7 +362,8 @@ Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en de
 - **Boule flottante** (`ball`) : un rond de 46 px à 22 px du bas et de la droite de la place
   laissée à la page, donc jamais sur le volet ni le terminal ; les messages passagers se posent
   au-dessus. Sur la page d'un projet de code (module Terminal actif), elle affiche et réduit le
-  terminal intégré du projet, ou l'ouvre avec l'IA de la dernière session ; sur les autres, elle
+  terminal intégré du projet, ou l'ouvre avec l'IA réglée pour ses sessions, sinon celle de la
+  dernière session ; un clic droit y pose la question rapide. Sur les autres, elle
   ouvre et ferme la conversation : sa pastille est bleue quand l'IA répond, rouge quand une
   réponse attend d'être lue. L'infobulle dit toujours en mots ce que fait le clic. Une page
   garde `BALL_ROOM` sous sa dernière ligne. Sans la place, elle ne s'affiche pas.

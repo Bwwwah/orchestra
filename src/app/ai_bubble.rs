@@ -5,6 +5,8 @@
 //! discussion of the project it was asked about. The question goes out like the ⌘K palette's
 //! (`search::start_ask`), with the screen in it. The bubble stands in the room left to the
 //! screen, so it moves left by the discussion's width when that panel is open.
+//! On the pages of a code project a click opens the project's AI in the built-in terminal
+//! instead (`term_ui::terminal_click`), and a right click asks the question.
 
 use super::icons::Icon;
 use super::parts::kit;
@@ -314,7 +316,7 @@ fn bubble_button(
     spot: egui::Rect,
     dot: Option<Color32>,
     tip: &str,
-    open: bool,
+    icon: Icon,
 ) -> egui::Response {
     egui::Area::new(egui::Id::unique("ai-bubble"))
         .fixed_pos(spot.min)
@@ -331,7 +333,6 @@ fn bubble_button(
             if resp.has_focus() {
                 p.circle_stroke(c, r + 2.0, egui::Stroke::new(2.0, palette::TEXT));
             }
-            let icon = if open { Icon::Close } else { Icon::Sparkle };
             icons::paint(p, rect.shrink(16.0), icon, Color32::WHITE);
             if let Some(color) = dot {
                 let at = c + egui::vec2(r, -r) * std::f32::consts::FRAC_1_SQRT_2;
@@ -519,8 +520,23 @@ impl NotesApp {
         };
         let b = &self.bubble;
         let dot = bubble_dot(b.open, b.ask.running, b.unread);
-        let tip = bubble_tip(b.open, b.ask.running, b.unread);
-        if bubble_button(ctx, spot, dot, tip, b.open).clicked() {
+        // An open panel is closed and an answer that waits is read first, as elsewhere.
+        let terminal = (here.screen == Screen::Project && !b.open && !b.unread)
+            .then(|| here.project.as_deref().and_then(|p| self.terminal_click(p)))
+            .flatten();
+        let tip = match &terminal {
+            Some(t) => crate::trf!(
+                "{}\nClic droit : poser une question rapide à l'IA",
+                "{}\nRight click: ask the AI a quick question",
+                t.tip()
+            ),
+            None => bubble_tip(b.open, b.ask.running, b.unread).to_string(),
+        };
+        let icon = if b.open { Icon::Close } else { Icon::Sparkle };
+        let resp = bubble_button(ctx, spot, dot, &tip, icon);
+        if let Some(t) = terminal.filter(|_| resp.clicked()) {
+            self.apply_terminal_click(ctx, t);
+        } else if resp.clicked() || resp.secondary_clicked() {
             self.bubble.open = !self.bubble.open;
             self.bubble.focus = self.bubble.open;
         }

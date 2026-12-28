@@ -320,7 +320,7 @@ impl NotesApp {
     }
 
     /// The AIs installed here that open in a terminal and that the space allows.
-    fn terminal_ais(&self) -> Vec<crate::auto::Agent> {
+    pub(in crate::app) fn terminal_ais(&self) -> Vec<crate::auto::Agent> {
         let states = self.ais.states.lock_or_recover();
         let here = crate::app::first_run::wizard::team_ais(states.as_deref().unwrap_or_default());
         let space = crate::space::current();

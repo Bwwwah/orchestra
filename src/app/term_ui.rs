@@ -336,6 +336,49 @@ impl NotesApp {
         crate::accounts::chosen(agent, project)
     }
 
+    /// What a click on the floating button does on the pages of project `pid`. None for a
+    /// project that isn't code, without the Terminal module or its folder on this computer, or
+    /// with no AI here that opens in a terminal: the button then asks a question.
+    pub(super) fn terminal_click(&self, pid: &str) -> Option<TermClick> {
+        let pr = self.ws.page(pid)?.project.as_ref()?;
+        let folder = terminal_folder(pr)?;
+        let here = |t: &Term| {
+            let dir = crate::project::normalize_folder(&t.cwd);
+            // Below its folder, unless that is another project's.
+            dir == folder
+                || dir.starts_with(&folder)
+                    && self.ws.project_for_path(&dir).is_some_and(|p| p.id == pid)
+        };
+        let terms: Vec<Option<&str>> = self
+            .terms
+            .iter()
+            .map(|t| t.cmd.as_deref().filter(|_| !t.exited() && here(t)))
+            .collect();
+        if let Some(i) = ai_terminal(&terms, self.term_active) {
+            let shown = self.term_open && i == self.term_active;
+            return Some(if shown { TermClick::Hide } else { TermClick::Show(i) });
+        }
+        let live = self.agents.by_project.get(pid).and_then(|l| l.first());
+        let last = live.map(|s| s.tool.name()).or_else(|| {
+            let last = pr.sessions.iter().max_by_key(|s| s.last_activity)?;
+            Some(last.tool.as_str())
+        });
+        let agent = project_ai(&self.terminal_ais(), pr.launch.as_ref(), last)?;
+        Some(TermClick::Open(agent, pr.folder.trim().to_string()))
+    }
+
+    pub(super) fn apply_terminal_click(&mut self, ctx: &egui::Context, click: TermClick) {
+        match click {
+            TermClick::Hide => self.term_open = false,
+            TermClick::Show(i) => {
+                self.term_active = i;
+                self.term_open = true;
+                self.term_focus = true;
+            }
+            TermClick::Open(agent, folder) => request_ai(ctx, agent, &folder, "", ""),
+        }
+    }
+
     /// Reopen the terminals that were open when the app was last closed.
     pub(super) fn restore_terminals(&mut self, ctx: &egui::Context) {
         for saved in self.ws.settings.open_terms.clone() {
@@ -549,6 +592,76 @@ fn dock_panel(ui: &mut egui::Ui, frame: egui::Frame, add: impl FnOnce(&mut egui:
         .response
         .rect
         .height()
+}
+
+/// What a click on the floating button does on a code project's page.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum TermClick {
+    /// The project's terminal is on screen: collapse the dock.
+    Hide,
+    /// It is open out of sight (its place among the terminals): show it.
+    Show(usize),
+    /// None yet: open this AI in the project's folder.
+    Open(Agent, String),
+}
+
+impl TermClick {
+    pub(super) fn tip(&self) -> String {
+        match self {
+            TermClick::Hide => {
+                crate::tr!("Réduire le terminal du projet", "Collapse the project's terminal").into()
+            }
+            TermClick::Show(_) => {
+                crate::tr!("Afficher le terminal du projet", "Show the project's terminal").into()
+            }
+            TermClick::Open(ai, _) => crate::trf!(
+                "Ouvrir {} sur ce projet, dans le terminal",
+                "Open {} on this project, in the terminal",
+                ai.label()
+            ),
+        }
+    }
+}
+
+/// The folder where the floating button opens a terminal: a code project's, with the Terminal
+/// module, when it is on this computer.
+fn terminal_folder(pr: &crate::project::Project) -> Option<std::path::PathBuf> {
+    if pr.folder.trim().is_empty()
+        || !pr.is_code()
+        || !pr.has_module(crate::project::Module::Terminal)
+    {
+        return None;
+    }
+    Some(crate::project::normalize_folder(&pr.folder)).filter(|d| d.is_dir())
+}
+
+/// The terminal where the project's AI runs, among those open (`terms`: the command of each one
+/// of the project, None for the others): the one shown first, else the last opened.
+fn ai_terminal(terms: &[Option<&str>], active: usize) -> Option<usize> {
+    let ai = |i: &usize| {
+        let cmd = terms.get(*i).copied().flatten();
+        cmd.and_then(super::ai_ui::ai_of_command).is_some()
+    };
+    Some(active)
+        .filter(ai)
+        .or_else(|| (0..terms.len()).rev().find(ai))
+}
+
+/// The AI the floating button opens, among `ais`, those that can open here: the one set for
+/// the project's sessions, else that of its last session (`last`: its key), else the first.
+fn project_ai(
+    ais: &[Agent],
+    launch: Option<&crate::project::LaunchPrefs>,
+    last: Option<&str>,
+) -> Option<Agent> {
+    // Claude Code, the default, isn't written in the project.
+    let set = launch
+        .filter(|l| !l.auto_agent)
+        .map(|l| l.agent.unwrap_or(Agent::ClaudeCode));
+    let find = |wanted: &dyn Fn(Agent) -> bool| ais.iter().copied().find(|a| wanted(*a));
+    find(&|a| Some(a) == set)
+        .or_else(|| find(&|a| Some(a.ai().key()) == last))
+        .or_else(|| ais.first().copied())
 }
 
 /// Draw one terminal and feed it the keyboard while it has focus.
@@ -989,5 +1102,62 @@ mod dock_tests {
         assert_eq!(show(&mut h, Shown::Tabs), chosen);
         show(&mut h, Shown::Closed);
         assert_eq!(show(&mut h, Shown::Terminal), chosen);
+    }
+}
+
+#[cfg(test)]
+mod button_tests {
+    use super::*;
+    use crate::project::{LaunchPrefs, Module, Project};
+
+    #[test]
+    fn the_button_leads_to_the_terminal_of_code_projects_only() {
+        let dir = std::env::temp_dir();
+        let mut pr = Project::new(&dir.display().to_string());
+        pr.code = Some(true);
+        assert!(terminal_folder(&pr).is_some());
+        pr.set_module(Module::Terminal, Some(false));
+        assert_eq!(terminal_folder(&pr), None);
+        // The module alone doesn't make it code.
+        pr.set_module(Module::Terminal, Some(true));
+        pr.code = Some(false);
+        assert_eq!(terminal_folder(&pr), None);
+        pr.code = Some(true);
+        pr.folder = dir.join("orchestra-no-such-folder").display().to_string();
+        assert_eq!(terminal_folder(&pr), None);
+        pr.folder.clear();
+        assert_eq!(terminal_folder(&pr), None);
+    }
+
+    /// Never a plain shell nor a server: the button opens the AI beside them.
+    #[test]
+    fn the_button_shows_the_ai_already_open() {
+        let claude = Some("claude --resume abc");
+        let (server, other) = (Some("npm run dev"), None);
+        assert_eq!(ai_terminal(&[], 0), None);
+        assert_eq!(ai_terminal(&[other, server], 1), None);
+        assert_eq!(ai_terminal(&[claude, server, other], 1), Some(0));
+        // Two of them: the one on screen, else the last opened.
+        assert_eq!(ai_terminal(&[claude, claude, other], 0), Some(0));
+        assert_eq!(ai_terminal(&[claude, claude, other], 2), Some(1));
+    }
+
+    #[test]
+    fn the_button_opens_the_ai_set_for_the_project() {
+        let all = [Agent::ClaudeCode, Agent::Codex, Agent::Antigravity];
+        let set = |v: serde_json::Value| serde_json::from_value::<LaunchPrefs>(v).unwrap();
+        let codex = set(serde_json::json!({ "agent": Agent::Codex }));
+        let usual = set(serde_json::json!({}));
+        let auto = set(serde_json::json!({ "auto_agent": true }));
+        let antigravity = Some(Agent::Antigravity.ai().key());
+        assert_eq!(project_ai(&all, Some(&codex), antigravity), Some(Agent::Codex));
+        assert_eq!(project_ai(&all, Some(&usual), antigravity), Some(Agent::ClaudeCode));
+        // Nothing set, or left to Orchestra: the last session's.
+        assert_eq!(project_ai(&all, None, antigravity), Some(Agent::Antigravity));
+        assert_eq!(project_ai(&all, Some(&auto), antigravity), Some(Agent::Antigravity));
+        assert_eq!(project_ai(&all, None, None), Some(Agent::ClaudeCode));
+        // The one set isn't here (or not allowed): another that is.
+        assert_eq!(project_ai(&[Agent::Antigravity], Some(&codex), None), Some(Agent::Antigravity));
+        assert_eq!(project_ai(&[], Some(&codex), None), None);
     }
 }
