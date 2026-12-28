@@ -786,7 +786,7 @@ impl Tick<'_> {
             r.week_turn = r.week_turn.max(b - a);
         }
         if !r.person_ships {
-            auto::push_copy_later(r.worktree.clone());
+            auto::push_copy_later(r.project.clone(), r.worktree.clone());
         }
         let mut sig = auto::signal(&r.reader.last_text);
         r.last_line = crate::richtext::one_line(&auto::strip_markers(&r.reader.last_text), 140);
@@ -1622,7 +1622,7 @@ impl NotesApp {
         // Started from the maestro's plan: sending to GitHub is the person's. Without work,
         // the branch is about to go: nothing to send.
         if !rec.person_ships && work {
-            auto::push_copy_later(rec.worktree.clone());
+            auto::push_copy_later(rec.project.clone(), rec.worktree.clone());
         }
         let mut md = auto::session_report(&rec, &commits, dirty, summary);
         if let Some(dir) = crate::previews::dir(&rec.id) {

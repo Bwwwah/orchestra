@@ -256,7 +256,13 @@ impl NotesApp {
             _ => cmd.clone(),
         };
         // One that can't be used stops here: never on another account in its place.
-        let ready = account.and_then(|a| Ok((on_account(told, a.as_ref())?, a)));
+        let ready = account.and_then(|a| {
+            let mut on = on_account(told, a.as_ref())?;
+            if matches!(r.on, On::Project) {
+                on.2.vars.extend(self.github_vars(r.cmd.as_deref(), &r.cwd)?);
+            }
+            Ok((on, a))
+        });
         let ((run, key, session), account) = match ready {
             Ok(x) => x,
             Err(why) => {
@@ -297,6 +303,24 @@ impl NotesApp {
         }
     }
 
+    /// What makes the AI started by `cmd` in `cwd` use its project's GitHub account. Nothing
+    /// for a plain shell: it is the person's, and `gh auth login` runs in one.
+    fn github_vars(
+        &self,
+        cmd: Option<&str>,
+        cwd: &str,
+    ) -> Result<Vec<(&'static str, String)>, String> {
+        use crate::git::account;
+        if cmd.and_then(super::ai_ui::ai_of_command).is_none() {
+            return Ok(vec![]);
+        }
+        let folder = crate::project::normalize_folder(cwd);
+        match crate::accounts::project_of(&self.ws, &folder) {
+            Some(p) => account::session_vars(&account::of_project(p, &folder)?),
+            None => Ok(vec![]),
+        }
+    }
+
     /// The added account the AI started by `cmd` in `cwd` works on; None: the usual one, or no
     /// AI. A conversation is reopened where it is, whatever the project's choice now.
     fn account_for(&self, cmd: &str, cwd: &str) -> Result<Option<Account>, String> {
@@ -333,7 +357,12 @@ impl NotesApp {
                 c => c,
             };
             let (run, envs, session) = account
-                .and_then(|a| on_account(told, a.as_ref()))
+                .and_then(|a| {
+                    let github = self.github_vars(told.as_deref(), &saved.cwd)?;
+                    let mut on = on_account(told, a.as_ref())?;
+                    on.2.vars.extend(github);
+                    Ok(on)
+                })
                 .unwrap_or_default();
             let repaint = move || c2.request_repaint();
             if let Ok(mut t) = Term::spawn_env(

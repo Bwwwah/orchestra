@@ -11,6 +11,8 @@ use crate::app::style::{hues, palette, skin, typo};
 use crate::preflight::known::{self, Known};
 use crate::project::NewTasks;
 
+mod github;
+
 const WIDTH: f32 = 420.0;
 /// What a narrow window keeps for the screen, and the narrowest panel.
 const SCREEN_MIN: f32 = 280.0;
@@ -23,6 +25,7 @@ pub(in crate::app) struct SettingsPanel {
     open: Option<String>,
     /// The security points told or accepted in the project it is open on.
     security: known::Project,
+    github: github::Github,
 }
 
 fn text(ui: &mut egui::Ui, words: &str, font: FontId, color: Color32) {
@@ -386,6 +389,8 @@ impl NotesApp {
         self.side_open = false;
         self.team_talk.open = false;
         self.project_settings.security = known::of(&id);
+        // Read again: an account may have been signed in or out since.
+        self.project_settings.github = Default::default();
         self.project_settings.open = Some(id);
     }
 
@@ -500,6 +505,14 @@ impl NotesApp {
             })
             .inner;
         let autonomous = pr.has_module(Module::Autonomous);
+        // Even on a read-only project, as the security points below: this computer's choice.
+        let folder = pr.folder.trim().to_string();
+        if pr.has_module(Module::Git)
+            && !folder.is_empty()
+            && self.project_settings.github.group(ui, id, &folder, &t, &l)
+        {
+            self.versions.account_changed(&folder);
+        }
         if pick {
             self.pick_project_folder(ui.ctx(), id);
         }

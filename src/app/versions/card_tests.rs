@@ -244,6 +244,20 @@ fn cancelling_a_form_brings_the_buttons_back() {
     }
 }
 
+/// Only for a project that chose an account of its own.
+#[test]
+fn the_project_s_github_account_is_named() {
+    for width in [900.0, 420.0] {
+        let own = GitState {
+            account: "ada-pro".into(),
+            ..clean()
+        };
+        shown(card(Some(Ok(own))), ROOT, width).get_by_label("Compte GitHub : ada-pro");
+        let h = shown(card(Some(Ok(clean()))), ROOT, width);
+        assert!(h.query_by_label_contains("Compte GitHub").is_none());
+    }
+}
+
 /// The panel that puts a project on GitHub, for ada and these organisations.
 fn to_publish(orgs: &[&str], missing: Option<crate::git::Missing>, width: f32) -> Harness<'static, Versions> {
     let local = GitState {
@@ -253,6 +267,7 @@ fn to_publish(orgs: &[&str], missing: Option<crate::git::Missing>, width: f32) -
         ..clean()
     };
     let mut v = card(Some(Ok(local)));
+    v.gh_of = "p".into();
     v.gh_last = Some((true, true));
     v.owners = crate::git::Owners {
         login: "ada".into(),

@@ -11,7 +11,9 @@ use crate::sessions::Tool;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+pub mod account;
 mod owner;
+pub use account::Who;
 pub use owner::{Missing, Owners, owners};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,8 +41,10 @@ pub struct GitState {
     pub remote: Option<String>,
     /// GitHub page of the repository, when the remote is on GitHub.
     pub github: Option<String>,
-    /// `gh` is installed and signed in.
+    /// `gh` is installed and signed in, to the account chosen for the project if any.
     pub gh: bool,
+    /// The GitHub account chosen for the project; empty: the computer's.
+    pub account: String,
     /// Local branches, then those only on the remote (without "origin/").
     pub branches: Vec<String>,
     pub remote_branches: Vec<String>,
@@ -53,11 +57,17 @@ fn path() -> String {
 }
 
 fn run_in(dir: &Path, bin: &str, args: &[&str]) -> Result<String, String> {
-    run_with(&path(), dir, bin, args)
+    run_vars(&path(), &[], dir, bin, args)
 }
 
-/// Run `bin`, looked for on `path`, in `dir`.
-fn run_with(path: &str, dir: &Path, bin: &str, args: &[&str]) -> Result<String, String> {
+/// Run `bin`, looked for on `path`, in `dir`, with these variables too (`account::Who`).
+fn run_vars(
+    path: &str,
+    vars: &[(&'static str, String)],
+    dir: &Path,
+    bin: &str,
+    args: &[&str],
+) -> Result<String, String> {
     let exe = crate::sync::which(bin, path).unwrap_or_else(|| PathBuf::from(bin));
     let o = crate::proc::command(exe)
         .args(args)
@@ -65,6 +75,7 @@ fn run_with(path: &str, dir: &Path, bin: &str, args: &[&str]) -> Result<String, 
         .env("PATH", path)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
+        .envs(vars.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("{bin} : {e}"))?;
@@ -207,7 +218,14 @@ pub fn state(folder: &str) -> Result<GitState, String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     st.github = st.remote.as_deref().and_then(github_page);
-    st.gh = run_in(&rd, "gh", &["auth", "status"]).is_ok();
+    // A choice that can't be read isn't the computer's account: nothing goes to GitHub.
+    st.gh = match account::of_folder(&dir) {
+        Ok(who) => {
+            st.account = who.login().to_string();
+            who.signed_in()
+        }
+        Err(_) => false,
+    };
     if let Ok(out) = git(&rd, &["branch", "--format=%(refname:short)"]) {
         st.branches = out
             .lines()
@@ -266,11 +284,11 @@ fn parse_branch_line(s: &str, st: &mut GitState) {
 }
 
 /// Turn the folder into a repository (first commit of everything).
-pub fn init(folder: &str) -> Result<String, String> {
+pub fn init(who: &Who, folder: &str) -> Result<String, String> {
     let dir = crate::project::normalize_folder(folder);
     git(&dir, &["init", "-b", "main"])?;
     git(&dir, &["add", "-A"])?;
-    git(
+    who.git(
         &dir,
         &[
             "commit",
@@ -285,32 +303,19 @@ pub fn init(folder: &str) -> Result<String, String> {
     .into())
 }
 
-/// `gh` (GitHub's official tool): (installed, signed in).
-pub fn gh_info() -> (bool, bool) {
-    let p = path();
-    if crate::sync::which("gh", &p).is_none() {
+/// `gh` (GitHub's official tool): (installed, signed in to `who`'s account).
+pub fn gh_info(who: &Who) -> (bool, bool) {
+    if crate::sync::which("gh", &path()).is_none() {
         return (false, false);
     }
-    (
-        true,
-        run_in(&std::env::temp_dir(), "gh", &["auth", "status"]).is_ok(),
-    )
+    (true, who.signed_in())
 }
 
 /// A GitHub repository for the project, then push (needs `gh`, signed in). When the folder
 /// isn't a git repository yet, it becomes one first (everything in a first commit).
 /// `owner`: the account or organisation it will belong to; empty: the account `gh` uses.
 pub fn create_github(
-    folder: &str,
-    owner: &str,
-    name: &str,
-    private: bool,
-) -> Result<String, String> {
-    create_with(&path(), folder, owner, name, private)
-}
-
-fn create_with(
-    path: &str,
+    who: &Who,
     folder: &str,
     owner: &str,
     name: &str,
@@ -338,17 +343,19 @@ fn create_with(
     } else {
         format!("{owner}/{name}")
     };
+    who.ready()?;
+    let who = &who.toward(owner)?;
     let dir = crate::project::normalize_folder(folder);
     let root = match git(&dir, &["rev-parse", "--show-toplevel"]) {
         Ok(r) => PathBuf::from(r.trim()),
         Err(_) => {
-            init(folder)?;
+            init(who, folder)?;
             dir.clone()
         }
     };
     if git(&root, &["rev-parse", "HEAD"]).is_err() {
         git(&root, &["add", "-A"])?;
-        git(
+        who.git(
             &root,
             &[
                 "commit",
@@ -358,8 +365,7 @@ fn create_with(
         )?;
     }
     let vis = if private { "--private" } else { "--public" };
-    run_with(
-        path,
+    who.run(
         &root,
         "gh",
         &[
@@ -412,25 +418,27 @@ pub fn repo_name(s: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-pub fn commit(root: &str, message: &str) -> Result<String, String> {
+pub fn commit(who: &Who, root: &str, message: &str) -> Result<String, String> {
     let rd = PathBuf::from(root);
     let msg = message.trim();
     if msg.is_empty() {
         return Err(crate::tr!("message vide", "empty message").into());
     }
     git(&rd, &["add", "-A"])?;
-    git(&rd, &["commit", "-m", msg])?;
+    who.git(&rd, &["commit", "-m", msg])?;
     let h = git(&rd, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
     Ok(crate::trf!("Enregistré ({}).", "Saved ({}).", h.trim()))
 }
 
-pub fn push(root: &str, has_upstream: bool) -> Result<String, String> {
+pub fn push(who: &Who, root: &str, has_upstream: bool) -> Result<String, String> {
     let rd = PathBuf::from(root);
-    if has_upstream {
-        git(&rd, &["push"])?;
+    who.may_push(&rd)?;
+    let args: &[&str] = if has_upstream {
+        &["push"]
     } else {
-        git(&rd, &["push", "-u", "origin", "HEAD"])?;
-    }
+        &["push", "-u", "origin", "HEAD"]
+    };
+    who.git(&rd, args).map_err(|e| who.explain(&rd, e))?;
     Ok(crate::tr!(
         "Envoyé sur le dépôt distant.",
         "Pushed to the remote repository."
@@ -457,6 +465,7 @@ pub fn compare_url(github: &str, base: &str, branch: &str) -> String {
 /// with gh (or find the one already open). Returns the message and the page to open: the
 /// pull request, or GitHub's comparison page when gh isn't signed in.
 pub fn request_merge(
+    who: &Who,
     root: &str,
     branch: &str,
     base: &str,
@@ -474,7 +483,7 @@ pub fn request_merge(
     if !valid_branch(branch) || !valid_branch(base) {
         return Err(crate::tr!("nom de branche invalide", "invalid branch name").into());
     }
-    push(root, has_upstream)?;
+    push(who, root, has_upstream)?;
     if !gh {
         let url = github.map(|g| compare_url(g, base, branch));
         return Ok((
@@ -487,7 +496,7 @@ pub fn request_merge(
         ));
     }
     // Already open: just show it.
-    if let Ok(out) = run_in(
+    if let Ok(out) = who.run(
         &rd,
         "gh",
         &["pr", "view", branch, "--json", "url,state", "-q", "select(.state==\"OPEN\") | .url"],
@@ -502,7 +511,7 @@ pub fn request_merge(
             Some(out.trim().to_string()),
         ));
     }
-    let out = run_in(
+    let out = who.run(
         &rd,
         "gh",
         &["pr", "create", "--base", base, "--head", branch, "--fill"],
@@ -595,10 +604,13 @@ pub fn valid_branch(b: &str) -> bool {
 /// Bring the remote's new commits. Behind only: fast-forward. Diverged (commits on both
 /// sides): replay ours on top of theirs; on a conflict, undo and say so. Unsaved changes
 /// are set aside and put back (autostash).
-pub fn pull(root: &str, diverged: bool) -> Result<String, String> {
+pub fn pull(who: &Who, root: &str, diverged: bool) -> Result<String, String> {
     let rd = PathBuf::from(root);
+    who.ready()?;
     if diverged {
-        if let Err(e) = git(&rd, &["pull", "--rebase", "--autostash"]) {
+        // Apart from the replay: being refused the repository isn't a conflict.
+        who.git(&rd, &["fetch"]).map_err(|e| who.explain(&rd, e))?;
+        if let Err(e) = who.git(&rd, &["pull", "--rebase", "--autostash"]) {
             let _ = git(&rd, &["rebase", "--abort"]);
             return Err(crate::trf!(
                 "conflit entre vos commits et ceux de GitHub, rien n'a changé ({e}). Réglez-le dans le terminal (git pull --rebase).",
@@ -607,7 +619,8 @@ pub fn pull(root: &str, diverged: bool) -> Result<String, String> {
         }
         return Ok(crate::tr!("Récupéré : vos commits sont replacés après ceux de GitHub. Envoyez-les quand vous voulez.", "Pulled: your commits now come after GitHub's. Push them when you want.").into());
     }
-    git(&rd, &["pull", "--ff-only", "--autostash"])?;
+    who.git(&rd, &["pull", "--ff-only", "--autostash"])
+        .map_err(|e| who.explain(&rd, e))?;
     Ok(crate::tr!(
         "À jour avec le dépôt distant.",
         "Up to date with the remote repository."
@@ -616,9 +629,11 @@ pub fn pull(root: &str, diverged: bool) -> Result<String, String> {
 }
 
 /// Ask the remote what changed (`git fetch`), then say where the folder stands.
-pub fn check(root: &str) -> Result<String, String> {
+pub fn check(who: &Who, root: &str) -> Result<String, String> {
     let rd = PathBuf::from(root);
-    git(&rd, &["fetch", "--prune", "--tags", "origin"])?;
+    who.ready()?;
+    who.git(&rd, &["fetch", "--prune", "--tags", "origin"])
+        .map_err(|e| who.explain(&rd, e))?;
     let st = state(root)?;
     Ok(describe(&st))
 }
@@ -680,8 +695,9 @@ impl Run {
 }
 
 /// The repository's latest workflow runs (needs `gh`, signed in).
-pub fn runs(root: &str) -> Result<Vec<Run>, String> {
-    let out = run_in(
+pub fn runs(who: &Who, root: &str) -> Result<Vec<Run>, String> {
+    who.ready()?;
+    let out = who.run(
         &PathBuf::from(root),
         "gh",
         &[
@@ -755,7 +771,13 @@ pub fn iso_ms(s: &str) -> u64 {
 }
 
 /// Tag, push the tag, then the GitHub release with its notes (when `gh` is there).
-pub fn release(root: &str, version: &str, notes: &str, gh: bool) -> Result<String, String> {
+pub fn release(
+    who: &Who,
+    root: &str,
+    version: &str,
+    notes: &str,
+    gh: bool,
+) -> Result<String, String> {
     let rd = PathBuf::from(root);
     let v = version.trim();
     if !valid_version(v) {
@@ -764,17 +786,20 @@ pub fn release(root: &str, version: &str, notes: &str, gh: bool) -> Result<Strin
             "« {v} » isn't a version number (e.g. v1.2.0)"
         ));
     }
-    git(
+    // Before the tag: refused after it, the version would be here and nowhere else.
+    who.may_push(&rd)?;
+    who.git(
         &rd,
         &["tag", "-a", v, "-m", &format!("{v}\n\n{}", notes.trim())],
     )?;
-    git(&rd, &["push", "origin", v])?;
+    who.git(&rd, &["push", "origin", v])
+        .map_err(|e| who.explain(&rd, e))?;
     if gh {
         // If the build workflow made the release first, only update its notes.
-        if run_in(&rd, "gh", &["release", "view", v]).is_ok() {
-            run_in(&rd, "gh", &["release", "edit", v, "--notes", notes.trim()])?;
+        if who.run(&rd, "gh", &["release", "view", v]).is_ok() {
+            who.run(&rd, "gh", &["release", "edit", v, "--notes", notes.trim()])?;
         } else {
-            run_in(
+            who.run(
                 &rd,
                 "gh",
                 &[
@@ -1176,7 +1201,13 @@ pub fn branches(root: &str) -> Result<Vec<Branch>, String> {
 /// Delete `b` here (`here`: its local branch, and the folder of the worktree holding it when
 /// nothing is left unsaved there) and/or on the remote (`there`). Never the main branch, nor
 /// here the one checked out in the project's folder.
-pub fn delete_branch(root: &str, b: &Branch, here: bool, there: bool) -> Result<String, String> {
+pub fn delete_branch(
+    who: &Who,
+    root: &str,
+    b: &Branch,
+    here: bool,
+    there: bool,
+) -> Result<String, String> {
     let rd = PathBuf::from(root);
     if b.main {
         return Err(crate::tr!(
@@ -1184,6 +1215,9 @@ pub fn delete_branch(root: &str, b: &Branch, here: bool, there: bool) -> Result<
             "the main branch isn't deleted from here"
         )
         .into());
+    }
+    if there && b.remote {
+        who.may_push(&rd)?;
     }
     let mut done = vec![];
     if here && b.local {
@@ -1212,14 +1246,15 @@ pub fn delete_branch(root: &str, b: &Branch, here: bool, there: bool) -> Result<
         done.push(crate::tr!("ici", "here"));
     }
     if there && b.remote {
-        if let Err(e) = git(&rd, &["push", "origin", "--delete", &b.name]) {
+        if let Err(e) = who.git(&rd, &["push", "origin", "--delete", &b.name]) {
             // Already gone from GitHub (deleted there by hand, not fetched since): only this
             // folder's copy of its ref is left, dropped below. Any other failure stands.
             let head = format!("refs/heads/{}", b.name);
-            let gone = git(&rd, &["ls-remote", "--heads", "origin", &head])
+            let gone = who
+                .git(&rd, &["ls-remote", "--heads", "origin", &head])
                 .is_ok_and(|o| o.trim().is_empty());
             if !gone {
-                return Err(e);
+                return Err(who.explain(&rd, e));
             }
         }
         let _ = git(&rd, &["update-ref", "-d", &format!("refs/remotes/origin/{}", b.name)]);
@@ -1402,7 +1437,7 @@ mod tests {
         // Refused before the folder is touched (no git init, no commit).
         let dir = std::env::temp_dir().join(format!("orch-ghname-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(create_github(dir.to_str().unwrap(), "", "--help", true).is_err());
+        assert!(create_github(&Who::computer(&path()), dir.to_str().unwrap(), "", "--help", true).is_err());
         assert!(!dir.join(".git").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1450,8 +1485,9 @@ mod tests {
             "https://github.com/o/r/compare/main...dev?expand=1"
         );
         // Refused before anything is pushed.
-        assert!(request_merge("/nonexistent", "main", "main", true, false, None).is_err());
-        assert!(request_merge("/nonexistent", "-x", "main", true, false, None).is_err());
+        let who = Who::computer(&path());
+        assert!(request_merge(&who, "/nonexistent", "main", "main", true, false, None).is_err());
+        assert!(request_merge(&who, "/nonexistent", "-x", "main", true, false, None).is_err());
     }
 
     #[test]
@@ -1522,7 +1558,8 @@ mod tests {
         let _ = crate::proc::command("git")
             .args(["config", "--global", "user.email"])
             .output();
-        if init(&d).is_err() {
+        let who = Who::computer(&path());
+        if init(&who, &d).is_err() {
             // No git identity on this machine: nothing more to check.
             let _ = std::fs::remove_dir_all(&dir);
             return;
@@ -1533,7 +1570,7 @@ mod tests {
         assert_eq!(st.changes.len(), 1);
         assert_eq!(st.commits.len(), 1);
         assert_eq!(st.branches, vec!["main".to_string()]);
-        commit(&st.root, "Ajoute b").unwrap();
+        commit(&who, &st.root, "Ajoute b").unwrap();
         switch(&st.root, "essai", true).unwrap();
         assert_eq!(state(&d).unwrap().branch, "essai");
         switch(&st.root, "main", false).unwrap();
@@ -1547,12 +1584,12 @@ mod tests {
         assert!(list[0].current && list[0].main);
         let essai = list.iter().find(|b| b.name == "essai").unwrap().clone();
         assert_eq!((essai.missing, essai.local, essai.remote), (0, true, false));
-        assert!(delete_branch(&st.root, &list[0], true, true).is_err());
-        delete_branch(&st.root, &essai, true, false).unwrap();
+        assert!(delete_branch(&who, &st.root, &list[0], true, true).is_err());
+        delete_branch(&who, &st.root, &essai, true, false).unwrap();
         // A branch with its own commit: counted as missing from main.
         switch(&st.root, "travail", true).unwrap();
         std::fs::write(dir.join("c.txt"), "z").unwrap();
-        commit(&st.root, "Ajoute c").unwrap();
+        commit(&who, &st.root, "Ajoute c").unwrap();
         switch(&st.root, "main", false).unwrap();
         let list = branches(&st.root).unwrap();
         assert_eq!(list.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["main", "travail"]);
@@ -1566,11 +1603,11 @@ mod tests {
         git(rd, &["push", "-q", "origin", "main", "travail"]).unwrap();
         let travail = branches(&st.root).unwrap().into_iter().find(|b| b.name == "travail").unwrap();
         assert!(travail.local && travail.remote && !travail.out_of_sync);
-        delete_branch(&st.root, &travail, false, true).unwrap();
+        delete_branch(&who, &st.root, &travail, false, true).unwrap();
         git(rd, &["fetch", "-q", "--prune", "origin"]).unwrap();
         let travail = branches(&st.root).unwrap().into_iter().find(|b| b.name == "travail").unwrap();
         assert!(travail.local && !travail.remote);
-        delete_branch(&st.root, &travail, true, false).unwrap();
+        delete_branch(&who, &st.root, &travail, true, false).unwrap();
         assert!(branches(&st.root).unwrap().iter().all(|b| b.name != "travail"));
         // Deleted on the remote by hand, its ref still here: deleting it there just drops it.
         switch(&st.root, "vieille", true).unwrap();
@@ -1579,7 +1616,7 @@ mod tests {
         git(&bare, &["branch", "-D", "vieille"]).unwrap();
         let vieille = branches(&st.root).unwrap().into_iter().find(|b| b.name == "vieille").unwrap();
         assert!(vieille.remote);
-        delete_branch(&st.root, &vieille, false, true).unwrap();
+        delete_branch(&who, &st.root, &vieille, false, true).unwrap();
         let vieille = branches(&st.root).unwrap().into_iter().find(|b| b.name == "vieille").unwrap();
         assert!(vieille.local && !vieille.remote);
         let _ = std::fs::remove_dir_all(&bare);

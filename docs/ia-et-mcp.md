@@ -427,6 +427,39 @@ que dans le compte habituel. Pour vérifier avec les IA installées, dans des do
 
 À ce stade, un compte ne peut être ni renommé ni retiré.
 
+## Un compte GitHub par projet
+
+`gh` a un seul compte actif sur l'ordinateur, et git la connexion de la machine. Un projet peut en
+prendre un autre dans ses « Réglages du projet » (« Compte GitHub », `src/git/account.rs`), parmi
+ceux où `gh` est connecté. Le choix est dans `github-accounts.json`, propre à l'ordinateur. Le
+suivent : la carte Versions, les commits et envois d'Orchestra, les sessions autonomes, les
+questions sans fenêtre et les IA du terminal intégré. Un terminal simple garde le compte de
+l'ordinateur, et `gh auth switch` n'est jamais lancé.
+
+Chaque compte choisi a un dossier `accounts/gh-<compte>`, réécrit à chaque usage et sans jeton,
+que les commandes reçoivent par leur environnement :
+
+| Variable | Ce qu'elle apporte |
+|---|---|
+| `GH_CONFIG_DIR` | `gh` travaille avec ce compte ; sa connexion reste dans le trousseau |
+| `GIT_CONFIG_GLOBAL` (git 2.32 ou plus) | les réglages git de la personne, puis la connexion à github.com, le nom et l'adresse du compte |
+| `GH_TOKEN`, `GITHUB_TOKEN` | vides : un jeton exporté passerait avant le compte |
+
+- **SSH** : une clé appartient à un seul compte. Les adresses `git@github.com:` passent donc en
+  HTTPS pour ces commandes ; le dépôt garde la sienne. Un alias de `~/.ssh/config` n'est pas
+  reconnu comme GitHub : la clé choisie par la personne sert toujours.
+- **Commits** : l'adresse publique du compte, sinon son adresse `noreply`. Un `user.email` réglé
+  dans le dépôt passe avant.
+- **Compte déconnecté** : `gh` (vérifié avec la version 2.101.0) répond alors avec la connexion
+  d'un autre compte, sans le dire. Orchestra demande donc d'abord `gh auth token --user <compte>`,
+  sans en lire la réponse, et s'arrête si elle échoue ; une session reçoit un dossier sans compte.
+- **Connexion gardée en clair** par `gh` (sans trousseau, courant sous Linux) : ce compte ne peut
+  pas être choisi, son jeton étant dans un fichier qu'Orchestra ne lit pas.
+- **Avant un envoi**, le droit d'écrire est demandé à GitHub ; sans lui, rien ne part et la raison
+  est dite. GitHub injoignable : c'est la réponse de git qui compte.
+- **Copilot** sans connexion à lui se sert de celle de `gh` : dans un tel projet, ce serait celle
+  du compte choisi.
+
 ## GitHub Copilot CLI
 
 Copilot travaille seul comme Mistral Vibe : un tour par consigne, en mode sans tête

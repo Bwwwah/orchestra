@@ -471,6 +471,9 @@ impl Start<'_> {
             &self.copy.root,
             &self.copy.worktree,
         ));
+        // The project's GitHub account, for what the session does with git and gh.
+        let github = crate::git::account::of_project(self.l.project, cwd)?;
+        session_env.vars.extend(crate::git::account::session_vars(&github)?);
         let title = &self.title;
         let ctx = ctx.clone();
         let mut term = Term::spawn_once_env(

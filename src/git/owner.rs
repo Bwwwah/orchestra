@@ -1,7 +1,7 @@
 //! Who a new GitHub repository can belong to: the account signed in with `gh`, or one of
 //! its organisations. Asked to `gh`, which keeps its token to itself.
 
-use super::{path, run_with};
+use super::Who;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Owners {
@@ -20,20 +20,16 @@ pub enum Missing {
     Unread,
 }
 
-/// The owners `gh`'s account can choose from. Err when even the account can't be read.
-pub fn owners() -> Result<Owners, String> {
-    owners_with(&path())
-}
-
-fn owners_with(path: &str) -> Result<Owners, String> {
+/// The owners `who`'s account can choose from. Err when even the account can't be read.
+pub fn owners(who: &Who) -> Result<Owners, String> {
     let dir = std::env::temp_dir();
-    let login = run_with(path, &dir, "gh", &["api", "user", "--jq", ".login"])?;
+    let login = who.run(&dir, "gh", &["api", "user", "--jq", ".login"])?;
     let login = login.trim().to_string();
     if !valid_owner(&login) {
         return Err(crate::tr!("compte GitHub illisible", "unreadable GitHub account").into());
     }
     // One page: nobody picks from a menu of more than a hundred organisations.
-    let answer = run_with(path, &dir, "gh", &["api", "-i", "user/orgs?per_page=100"]);
+    let answer = who.run(&dir, "gh", &["api", "-i", "user/orgs?per_page=100"]);
     let (orgs, missing) = match answer.ok().and_then(|a| parse_orgs(&a)) {
         Some((orgs, sso)) => (orgs, sso.then_some(Missing::Sso)),
         None => (vec![], Some(Missing::Unread)),
@@ -151,7 +147,7 @@ mod tests {
         let log = "echo \"$*\" >> \"${0%/*}/log\"";
         std::fs::write(&bin, format!("#!/bin/sh\n{log}\n{script}\n")).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!("{}:{}", dir.display(), path());
+        let path = format!("{}:{}", dir.display(), super::super::path());
         (dir, path)
     }
 
@@ -160,7 +156,7 @@ mod tests {
     fn the_owners_come_from_gh() {
         let read = |orgs: &str| {
             let (dir, path) = fake_gh(&format!("[ \"$2\" = user ] && echo ada && exit\n{orgs}"));
-            let r = owners_with(&path);
+            let r = owners(&Who::computer(&path));
             let _ = std::fs::remove_dir_all(dir);
             r.unwrap()
         };
@@ -172,7 +168,7 @@ mod tests {
         assert_eq!((o.login.as_str(), o.missing), ("ada", Some(Missing::Unread)));
 
         let (dir, path) = fake_gh("exit 1");
-        assert!(owners_with(&path).is_err());
+        assert!(owners(&Who::computer(&path)).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -187,7 +183,8 @@ mod tests {
             let who = ["-c", "user.name=A", "-c", "user.email=a@example.com"];
             let commit = ["-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"];
             super::super::git(&repo, &[&who[..], &commit[..]].concat()).unwrap();
-            let r = super::super::create_with(&path, repo.to_str().unwrap(), owner, name, private);
+            let who = Who::computer(&path);
+            let r = super::super::create_github(&who, repo.to_str().unwrap(), owner, name, private);
             let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
             let _ = std::fs::remove_dir_all(dir);
             (r, log)
