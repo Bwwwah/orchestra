@@ -74,16 +74,26 @@ pub struct Versions {
     /// The person isn't a manager of the project's space: publishing a version is not theirs.
     /// Set each time the card is drawn.
     pub manager_only: bool,
-    /// gh: (installed, signed in), checked in the background every 30 s while needed.
-    gh: Slot<(bool, bool)>,
+    /// gh: (installed, signed in), and who a new repository can belong to; checked in the
+    /// background every 30 s while needed.
+    gh: Slot<((bool, bool), Option<crate::git::Owners>)>,
     gh_last: Option<(bool, bool)>,
+    owners: crate::git::Owners,
     gh_checked: Option<Instant>,
-    /// New GitHub repository per project: (name, private).
-    new_repo: HashMap<String, (String, bool)>,
+    /// The GitHub repository to create, per project.
+    new_repo: HashMap<String, NewRepo>,
     /// The branches of each repository (by its root), read in the background each time the Branches part is drawn.
     branch_lists: HashMap<String, BranchList>,
     /// The AI's word on a branch, by (root, branch): None while it reads.
     verdicts: HashMap<(String, String), Slot<Word>>,
+}
+
+#[derive(Clone)]
+struct NewRepo {
+    /// The organisation chosen; empty: the personal account.
+    org: String,
+    name: String,
+    private: bool,
 }
 
 #[derive(Default)]
@@ -333,14 +343,20 @@ impl Versions {
 
 impl Versions {
     fn gh(&mut self, ctx: &egui::Context) -> Option<(bool, bool)> {
-        if let Some(x) = self.gh.lock_or_recover().take() {
-            self.gh_last = Some(x);
+        if let Some((gh, owners)) = self.gh.lock_or_recover().take() {
+            self.gh_last = Some(gh);
+            // Not read this time: those known stay.
+            if let Some(o) = owners {
+                self.owners = o;
+            }
         }
         if self.gh_checked.is_none_or(|t| t.elapsed().as_secs() >= 30) {
             self.gh_checked = Some(Instant::now());
             let (slot, c) = (self.gh.clone(), ctx.clone());
             std::thread::spawn(move || {
-                *slot.lock_or_recover() = Some(crate::git::gh_info());
+                let gh = crate::git::gh_info();
+                let owners = if gh.1 { crate::git::owners().ok() } else { None };
+                *slot.lock_or_recover() = Some((gh, owners));
                 c.request_repaint();
             });
         }
@@ -402,28 +418,84 @@ fn github_panel(ui: &mut egui::Ui, v: &mut Versions, c: &Card) {
                         let base = std::path::Path::new(folder.trim_end_matches('/')).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                         crate::git::repo_name(if base.is_empty() { title } else { &base })
                     };
-                    let entry = v.new_repo.entry(page_id.to_string()).or_insert((default, true));
-                    let (mut name, mut private) = entry.clone();
+                    let new = v.new_repo.entry(page_id.to_string()).or_insert(NewRepo { org: String::new(), name: default, private: true });
+                    owner_choice(ui, &v.owners, &mut new.org, t);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.label(small(crate::tr!("Nom", "Name"), t.secondary));
-                        ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0).font(faces::Faces::OURS.code(12.5)));
-                        ui.radio_value(&mut private, true, small(crate::tr!("Privé", "Private"), t.text));
-                        ui.radio_value(&mut private, false, small(crate::tr!("Public", "Public"), t.text));
+                        ui.add(egui::TextEdit::singleline(&mut new.name).desired_width(180.0).font(faces::Faces::OURS.code(12.5)));
+                        ui.radio_value(&mut new.private, true, small(crate::tr!("Privé", "Private"), t.text));
+                        ui.radio_value(&mut new.private, false, small(crate::tr!("Public", "Public"), t.text));
                     });
-                    v.new_repo.insert(page_id.to_string(), (name.clone(), private));
+                    let NewRepo { org, name, private } = new.clone();
+                    let name = name.trim().to_string();
+                    let valid = crate::git::valid_repo_name(&name);
+                    let owner = if org.is_empty() { v.owners.login.clone() } else { org.clone() };
+                    if valid && has_choice(&v.owners, &org) {
+                        ui.add_space(4.0);
+                        ui.label(small(crate::trf!("Dépôt à créer : {owner}/{name}", "Repository to create: {owner}/{name}"), t.text));
+                    }
                     ui.add_space(4.0);
-                    let ok = idle && crate::git::valid_repo_name(name.trim());
-                    let r = ui.add_enabled(ok, egui::Button::new(RichText::new(crate::tr!("Créer sur GitHub", "Create on GitHub")).size(13.0)));
-                    if r.on_hover_text(crate::tr!("Crée le dépôt sur votre compte, le relie à ce dossier et y envoie tout (gh repo create)", "Creates the repository on your account, links it to this folder and pushes everything (gh repo create)")).clicked() {
-                        let (f, n) = (folder.to_string(), name.trim().to_string());
+                    let r = ui.add_enabled(idle && valid, egui::Button::new(RichText::new(crate::tr!("Créer sur GitHub", "Create on GitHub")).size(13.0)));
+                    let tip = if org.is_empty() {
+                        crate::tr!("Crée le dépôt sur votre compte, le relie à ce dossier et y envoie tout (gh repo create)", "Creates the repository on your account, links it to this folder and pushes everything (gh repo create)").to_string()
+                    } else {
+                        crate::trf!("Crée le dépôt dans l'organisation « {org} », le relie à ce dossier et y envoie tout (gh repo create)", "Creates the repository in the « {org} » organisation, links it to this folder and pushes everything (gh repo create)")
+                    };
+                    if r.on_hover_text(tip).clicked() {
+                        let f = folder.to_string();
                         v.start(page_id, folder, crate::tr!("Création sur GitHub", "Creating on GitHub"), &ctx, move || {
-                            crate::git::create_github(&f, &n, private).map(Outcome::Done)
+                            crate::git::create_github(&f, &owner, &name, private).map(Outcome::Done)
                         });
                     }
                 }
             }
         });
+}
+
+/// Whether the panel offers an owner: not with a personal account alone. An organisation
+/// already chosen stays, even when GitHub no longer lists it: the repository must never go
+/// to another owner than the one shown.
+fn has_choice(owners: &crate::git::Owners, org: &str) -> bool {
+    !owners.orgs.is_empty() || !org.is_empty()
+}
+
+/// Whose repository it will be: the personal account (`org` empty) or an organisation.
+fn owner_choice(ui: &mut egui::Ui, owners: &crate::git::Owners, org: &mut String, t: &Tone) {
+    if has_choice(owners, org) {
+        let login = &owners.login;
+        let mine = crate::trf!("{login} (compte personnel)", "{login} (personal account)");
+        let shown = if org.is_empty() { mine.clone() } else { org.clone() };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(small(crate::tr!("Propriétaire", "Owner"), t.secondary));
+            let r = egui::ComboBox::from_id_salt("github-owner")
+                .selected_text(small(&shown, t.text))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(org, String::new(), &mine);
+                    for o in &owners.orgs {
+                        ui.selectable_value(org, o.clone(), o);
+                    }
+                });
+            let says = crate::trf!("Propriétaire : {shown}", "Owner: {shown}");
+            r.response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &says));
+        });
+        ui.add_space(4.0);
+    }
+    let why = match owners.missing {
+        None => return,
+        Some(crate::git::Missing::Sso) => crate::tr!(
+            "Une organisation manque peut-être ici : elle demande une connexion SSO. Lancez « gh auth refresh » dans un terminal et autorisez-la sur GitHub.",
+            "An organisation may be missing here: it asks for a single sign-on (SSO). Run « gh auth refresh » in a terminal and authorize it on GitHub."
+        ),
+        Some(crate::git::Missing::Unread) => crate::tr!(
+            "Vos organisations GitHub n'ont pas pu être lues.",
+            "Your GitHub organisations couldn't be read."
+        ),
+    };
+    ui.label(small(why, t.tertiary));
+    ui.add_space(4.0);
 }
 
 /// GitHub pages: their addresses come from GitHub's answers and the repository's remote,

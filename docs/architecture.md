@@ -139,6 +139,7 @@ relève le résultat à chaque image dans une fonction `…_tick`.
 | `docs.rs` | README, `docs/`, `CLAUDE.md`, CHANGELOG d'un projet repris en pages, tenus à jour |
 | `templates.rs` | les modèles de projet (code, étudiant, équipe, événement) : modules et pages de départ |
 | `git.rs` | `git` et `gh` de la personne ; l'application ne manipule jamais de jeton |
+| `git/owner.rs` | à qui appartient un nouveau dépôt GitHub : le compte personnel ou une de ses organisations |
 | `collab.rs` | fusion de copies de l'espace, page par page puis bloc par bloc |
 | `live.rs`, `secure.rs` | travail en direct sur TCP, chiffré (SPAKE2 + ChaCha20-Poly1305) |
 | `update.rs` | mise à jour automatique depuis les publications GitHub |
