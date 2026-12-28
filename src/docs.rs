@@ -18,6 +18,7 @@
 
 use crate::model::{BlockKind, Page, Workspace, now_ms};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -485,6 +486,61 @@ fn sync_nodes(
     }
 }
 
+/// What `PageSource::path` is for the same file, folder or group in the project folder `root`.
+fn path_in(s: &PageSource, root: &Path) -> String {
+    match s.path.rsplit_once('#') {
+        Some((_, group)) if s.rel.is_empty() => format!("{}#{group}", root.display()),
+        _ => root.join(&s.rel).display().to_string(),
+    }
+}
+
+/// The `PageSource::path` of each of `nodes` and of what they hold.
+fn paths_of(nodes: &[Node], out: &mut HashSet<String>) {
+    for n in nodes {
+        match n {
+            Node::File { path, .. } => {
+                out.insert(path.display().to_string());
+            }
+            Node::Dir { path, children, .. } => {
+                out.insert(path.clone());
+                paths_of(children, out);
+            }
+        }
+    }
+}
+
+/// Gives a project another folder. Its documentation pages whose file is in the new folder too
+/// now follow that one, instead of being made a second time; the others stay as they are.
+pub fn change_folder(ws: &mut Workspace, project_id: &str, folder: &str) {
+    let Some(pr) = ws.page_mut(project_id).and_then(|p| p.project.as_mut()) else {
+        return;
+    };
+    let root = crate::project::normalize_folder(folder);
+    let same = crate::project::normalize_folder(&pr.folder) == root;
+    pr.folder = folder.trim().to_string();
+    pr.touch();
+    if same {
+        return;
+    }
+    let mut free = HashSet::new();
+    paths_of(&discover(&root), &mut free);
+    let tree = ws.descendants(project_id);
+    let mine = |p: &Page| !p.trashed && tree.contains(&p.id);
+    // The files that already have their page, from a time the project was on this folder.
+    for s in ws.pages.iter().filter(|p| mine(p)).filter_map(|p| p.source.as_ref()) {
+        free.remove(&s.path);
+    }
+    for p in ws.pages.iter_mut().filter(|p| mine(p)) {
+        let Some(s) = p.source.as_mut() else { continue };
+        let path = path_in(s, &root);
+        if free.remove(&path) {
+            s.path = path;
+            // Another file: read again, even with the same date and size.
+            s.mtime = 0;
+        }
+    }
+}
+
 /// Bring a project's documentation pages in line with its folder.
 pub fn sync_project(ws: &mut Workspace, project_id: &str) -> Stats {
     let mut st = Stats::default();
@@ -549,14 +605,13 @@ pub fn sync_project(ws: &mut Workspace, project_id: &str) -> Stats {
         .filter(|p| !p.trashed && tree.contains(&p.id))
         .filter_map(|p| {
             let s = p.source.as_ref()?;
-            (!seen.contains(&s.path) && s.path.starts_with(&root.display().to_string())).then(
-                || {
-                    (
-                        p.id.clone(),
-                        s.imported_at > 0 && content_hash(p) != s.page_hash,
-                    )
-                },
-            )
+            // One left by another folder of the project stays, even if that folder is in this one.
+            (!seen.contains(&s.path) && path_in(s, &root) == s.path).then(|| {
+                (
+                    p.id.clone(),
+                    s.imported_at > 0 && content_hash(p) != s.page_hash,
+                )
+            })
         })
         .collect();
     for (id, edited) in gone {
@@ -592,8 +647,7 @@ mod tests {
     use super::*;
 
     fn project_with_docs() -> (Workspace, String, PathBuf) {
-        let root =
-            std::env::temp_dir().join(format!("tia-docs-{}-{}", std::process::id(), now_ms()));
+        let root = std::env::temp_dir().join(format!("tia-docs-{}", crate::model::new_id()));
         std::fs::create_dir_all(root.join("docs/api")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
         std::fs::write(root.join("README.md"), "# Mon projet\n\nUne app.\n").unwrap();
@@ -723,5 +777,59 @@ mod tests {
         assert_eq!(sync_project(&mut ws, &id).removed, 1);
         assert!(!titles(&ws, &id).iter().any(|t| t.contains("Changelog")));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The folder moved on the disk: the same pages follow it, with what was written in them.
+    #[test]
+    fn the_pages_follow_a_folder_that_moved() {
+        let (mut ws, id, root) = project_with_docs();
+        sync_project(&mut ws, &id);
+        let shown = |ws: &Workspace| -> Vec<String> {
+            let all = ws.pages.iter().filter(|p| !p.trashed);
+            all.map(|p| p.id.clone()).collect()
+        };
+        let before = shown(&ws);
+        let readme = child(&ws, &id, "README");
+        ws.page_mut(&readme).unwrap().blocks[0].text = "Ma version.".into();
+        let moved = root.with_extension("ailleurs");
+        std::fs::rename(&root, &moved).unwrap();
+        change_folder(&mut ws, &id, &moved.display().to_string());
+        assert_eq!(sync_project(&mut ws, &id), Stats::default());
+        assert_eq!(shown(&ws), before);
+        assert_eq!(ws.page(&readme).unwrap().blocks[0].text, "Ma version.");
+        let _ = std::fs::remove_dir_all(moved);
+    }
+
+    /// A neighbour whose name starts the same, the folder above, then the first one again: no
+    /// page goes to the trash, none is made twice.
+    #[test]
+    fn another_folder_loses_no_page() {
+        let base = std::env::temp_dir().join(format!("tia-change-{}", crate::model::new_id()));
+        let (first, near) = (base.join("app/web"), base.join("app/we"));
+        std::fs::create_dir_all(first.join("docs")).unwrap();
+        std::fs::create_dir_all(&near).unwrap();
+        std::fs::write(first.join("README.md"), "Un.\n").unwrap();
+        std::fs::write(first.join("docs/guide.md"), "Guide.\n").unwrap();
+        std::fs::write(near.join("README.md"), "Deux.\n").unwrap();
+        let mut ws = Workspace::default();
+        let id = ws.create_project("App", &first.display().to_string());
+        ws.page_mut(&id).unwrap().project.as_mut().unwrap().add_step("Relire", "moi");
+        ws.create_page("Idées", Some(id.clone()));
+        sync_project(&mut ws, &id);
+        let readme = child(&ws, &id, "README");
+        let count = |ws: &Workspace| ws.pages.iter().filter(|p| !p.trashed).count();
+        let pages = count(&ws);
+        for (folder, said) in [
+            (&near, "Deux."),
+            (&base.join("app"), "Deux."),
+            (&first, "Un."),
+        ] {
+            change_folder(&mut ws, &id, &folder.display().to_string());
+            sync_project(&mut ws, &id);
+            assert_eq!(count(&ws), pages, "{folder:?}");
+            assert_eq!(ws.page(&readme).unwrap().blocks[0].text, said);
+        }
+        assert_eq!(ws.page(&id).unwrap().project.as_ref().unwrap().steps.len(), 1);
+        let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -15,6 +15,7 @@ mod choice;
 mod code_review;
 mod dashboard;
 mod folded;
+pub(super) mod folder;
 mod goal;
 mod head;
 mod launch;
@@ -1303,6 +1304,13 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     }
     if asks.plug_ai {
         cx.actions.push(Action::ShowAiSettings);
+    }
+    if let Some(ask) = asks.folder {
+        let id = cx.page_id.to_string();
+        cx.actions.push(match ask {
+            folder::FolderAsk::Browse => Action::PickFolder(id),
+            folder::FolderAsk::Set(folder) => Action::SetFolder(id, folder),
+        });
     }
     ui.add_space(12.0);
     // The rest in tabs: the overview (where it stands, what is left, the sessions) is what

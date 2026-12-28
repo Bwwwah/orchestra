@@ -1518,14 +1518,15 @@ fn update_project(args: &Value, ws: &mut Workspace) -> Result<String, ToolError>
         pr.status =
             project::ProjectStatus::from_name(st).ok_or_else(|| format!("unknown status {st}"))?;
     }
-    if let Some(f) = s(args, "folder") {
-        pr.folder = check_folder(f)?;
-    }
+    let folder = s(args, "folder").map(check_folder).transpose()?;
     if let Some(sum) = summary_arg(args) {
         pr.set_summary(&sum, &src);
     }
     pr.touch();
     p.touch();
+    if let Some(f) = folder {
+        crate::docs::change_folder(ws, &id, &f);
+    }
     crate::docs::sync_project(ws, &id);
     save(&ws)?;
     Ok("project updated".into())

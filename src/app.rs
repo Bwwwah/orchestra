@@ -137,6 +137,10 @@ enum Action {
     /// « Ouvrir la discussion » in a project's Activity block: the side panel, on the team's
     /// discussion.
     OpenDiscussion,
+    /// « Parcourir… » in the head of a project whose folder isn't on this computer.
+    PickFolder(String),
+    /// The folder typed there (project id, folder).
+    SetFolder(String, String),
 }
 
 pub struct NotesApp {
@@ -231,6 +235,8 @@ pub struct NotesApp {
     launch_settings: Option<String>,
     /// « Réglages du projet », a panel (see projects/settings_panel.rs).
     project_settings: projects::SettingsPanel,
+    /// The folder being picked for a project (see projects/folder.rs).
+    folder_change: projects::folder::FolderChange,
     /// The points of the security message shown in the inbox.
     security_look: Option<orch_ui::SecurityLook>,
     /// The skills of the message shown in the inbox that asks to allow some.
@@ -423,6 +429,7 @@ impl NotesApp {
             new_project: None,
             launch_settings: None,
             project_settings: Default::default(),
+            folder_change: Default::default(),
             security_look: None,
             asks_look: None,
             design_team: Default::default(),
@@ -1193,6 +1200,11 @@ impl NotesApp {
                     self.side_open = true;
                     self.side_tab = 0;
                 }
+                Action::PickFolder(id) => {
+                    let ctx = self.ctx.clone();
+                    self.pick_project_folder(&ctx, &id);
+                }
+                Action::SetFolder(id, folder) => self.set_project_folder(&id, folder),
                 Action::LocalCopy(id) => {
                     if let Some(n) = self.ws.local_copy(&id) {
                         self.info(crate::tr!("Copie locale créée : elle reste privée et ne suit plus le projet partagé.", "Local copy created: it stays private and no longer follows the shared project."));
@@ -2028,6 +2040,7 @@ impl eframe::App for NotesApp {
         self.page_versions_window(&ctx);
         self.team_admin_window(&ctx);
         self.space_dialog_window(&ctx);
+        self.folder_change_window(&ctx);
         self.invite_card_window(&ctx);
         self.lan_tick();
         let had_actions = !actions.is_empty();
