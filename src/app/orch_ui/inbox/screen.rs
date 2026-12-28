@@ -1680,6 +1680,38 @@ mod tests {
     }
 
     #[test]
+    fn the_command_adding_rust_analyzer_is_copied() {
+        let missing = crate::rust_analyzer::Missing { rustup: true };
+        let mut m = msg("i1", "info", 1);
+        m.title = missing.title().into();
+        m.text = missing.text();
+        let t = tone(true);
+        let mut h = Harness::builder().with_size([640.0, 500.0]).build_ui_state(
+            move |ui, (ready, copied): &mut (bool, Option<String>)| {
+                if !*ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    *ready = true;
+                    return;
+                }
+                title_and_text(ui, &m, None, &t);
+                ui.ctx().output(|o| {
+                    for c in &o.commands {
+                        if let egui::OutputCommand::CopyText(text) = c {
+                            *copied = Some(text.clone());
+                        }
+                    }
+                });
+            },
+            (false, None),
+        );
+        h.run_steps(3);
+        h.get_by_label("Copier").click();
+        h.run_steps(2);
+        let copied = h.state().1.as_deref().map(str::trim);
+        assert_eq!(copied, Some("rustup component add rust-analyzer"));
+    }
+
+    #[test]
     fn later_keeps_the_question() {
         let mut h = answer_harness(msg("q1", "question", 1));
         h.get_by_label("Plus tard").click();

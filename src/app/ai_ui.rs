@@ -37,6 +37,8 @@ pub struct Ais {
     pub signing_in: Option<SignIn>,
     /// The accounts added to the AIs.
     pub added: super::accounts_ui::Added,
+    /// The program of Claude Code's Rust plugin, looked for at start: set when it is missing.
+    pub rust_analyzer: Arc<Mutex<Option<crate::rust_analyzer::Missing>>>,
 }
 
 /// A sign-in being waited for: the account before it, when it started, and the last check.
@@ -159,6 +161,32 @@ impl NotesApp {
             *states.lock_or_recover() = Some(found);
             ctx.request_repaint();
         });
+    }
+
+    /// At start, in the background, in the first window only: whether the program of Claude
+    /// Code's Rust plugin is missing. Not looked for again once told.
+    pub(super) fn look_for_rust_analyzer(&self, ctx: &egui::Context) {
+        if self.ws.settings.rust_analyzer_told || !self.windows.main() {
+            return;
+        }
+        let (found, ctx) = (self.ais.rust_analyzer.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            if let Some(m) = crate::rust_analyzer::missing() {
+                *found.lock_or_recover() = Some(m);
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Says it in the inbox, once and for all.
+    pub(super) fn tell_rust_analyzer(&mut self) {
+        let Some(m) = self.ais.rust_analyzer.lock_or_recover().take() else {
+            return;
+        };
+        if !std::mem::replace(&mut self.ws.settings.rust_analyzer_told, true) {
+            self.ws.notify("info", "", m.title(), &m.text(), None);
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
     }
 
     /// Start installing `ai` (its command runs in the built-in terminal): from now on the

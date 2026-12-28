@@ -822,6 +822,10 @@ pub struct Settings {
     /// the question comes back if Orchestra is quit before. Never set for older files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ai_choice_pending: bool,
+    /// The person was told, once, that the program of Claude Code's Rust plugin is missing
+    /// (rust_analyzer.rs).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rust_analyzer_told: bool,
     /// No longer used: the width of the former sidebar. Read and kept.
     #[serde(default)]
     pub sidebar_width: f32,

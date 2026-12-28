@@ -15,6 +15,17 @@ Une entrée qui pointe déjà vers ce programme est laissée telle quelle ; une 
 une ancienne copie est mise à jour. Une IA débranchée dans Paramètres › IA n'est plus
 rebranchée. Le bouton rond en bas à droite n'apparaît que tant qu'aucune IA n'est branchée.
 
+### « Language server … rust-analyzer couldn't start »
+
+Ce message vient du plugin Rust de Claude Code (`rust-analyzer-lsp`), qui lance le programme
+`rust-analyzer` sans l'installer. rustup en pose un raccourci dans `~/.cargo/bin` même quand le
+composant manque : le programme semble présent mais s'arrête aussitôt, dans un terminal normal
+comme dans une session d'Orchestra. Au démarrage, si le plugin est activé et que le programme ne
+répond pas, Orchestra le dit une seule fois dans la boîte de réception, avec la commande à copier
+(`rustup component add rust-analyzer`). Il n'installe rien et ne touche pas au plugin
+(`src/rust_analyzer.rs`). La recherche porte sur la version de Rust par défaut : un projet dont
+le `rust-toolchain.toml` en demande une autre n'est pas vérifié.
+
 ## Les outils
 
 | Outil | Pour |

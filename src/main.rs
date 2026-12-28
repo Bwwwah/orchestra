@@ -61,6 +61,7 @@ mod review;
 mod richtext;
 mod risk;
 mod rtk_stats;
+mod rust_analyzer;
 mod screen;
 mod secret;
 mod secure;

@@ -502,6 +502,7 @@ impl NotesApp {
         if std::env::var_os("ORCHESTRA_NO_SESSIONS").is_none() {
             let plug = !app.ws.settings.no_auto_mcp && app.windows.main();
             app.refresh_ais(&cc.egui_ctx, plug);
+            app.look_for_rust_analyzer(&cc.egui_ctx);
         }
         if std::env::var_os("ORCHESTRA_NO_SESSIONS").is_none() {
             let ctx = cc.egui_ctx.clone();
@@ -1933,6 +1934,7 @@ impl eframe::App for NotesApp {
                 }
             }
         }
+        self.tell_rust_analyzer();
         // Once, after the first check (which follows the start-up plugging, if any): the AIs
         // whose entry still starts another Orchestra program would read and write the pages
         // with another version.
