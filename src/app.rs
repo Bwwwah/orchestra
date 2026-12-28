@@ -2385,6 +2385,11 @@ fn block_job(
         ..Default::default()
     };
     let mut job = egui::text::LayoutJob::default();
+    if text.is_empty() {
+        // An empty line is as tall as a written one.
+        job.append("", 0.0, fmt(font, base_color));
+        return job;
+    }
     let plain = |job: &mut egui::text::LayoutJob, s: &str| {
         if s.is_empty() {
             return;

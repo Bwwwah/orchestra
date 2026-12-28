@@ -263,7 +263,8 @@ impl Editor<'_> {
             d.insert_temp(middle_key, middle);
         });
         if b.kind == BlockKind::Toggle && b.checked {
-            toggle_content(ui, &mut b.extra, self.gutter, self.faces, &self.t);
+            let left = self.gutter + b.indent as f32 * 26.0;
+            toggle_content(ui, &mut b.extra, left, self.faces, &self.t);
         }
         if let Some(menu) = &row.inner.slash {
             self.slash_popup(ui, b, at.i, menu);
@@ -364,13 +365,12 @@ impl Editor<'_> {
             }
             BlockKind::Numbered => {
                 let r = marker(ui, 24.0, line);
-                ui.painter().text(
-                    r.center(),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{}.", at.number),
-                    self.faces.block(b.kind),
-                    self.t.text,
-                );
+                // Laid out as the text beside it, to stand on the same line.
+                let number = format!("{}.", at.number);
+                let job = block_job(&number, b.kind, false, false, self.faces, &self.t);
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                let left = r.center().x - galley.size().x / 2.0;
+                ui.painter().galley(egui::pos2(left, r.top()), galley, self.t.text);
             }
             BlockKind::Toggle => toggle_arrow(ui, &mut b.checked, line, &self.t),
             BlockKind::Quote => quote_x = Some(marker(ui, 14.0, line).left() + 1.5),
@@ -981,10 +981,11 @@ fn toggle_arrow(ui: &mut egui::Ui, open: &mut bool, line: f32, t: &Tone) {
     }
 }
 
-/// What an open toggle list holds.
-fn toggle_content(ui: &mut egui::Ui, text: &mut String, gutter: f32, faces: Faces, t: &Tone) {
+/// What an open toggle list holds, under its title. `left`: the room left of its arrow.
+fn toggle_content(ui: &mut egui::Ui, text: &mut String, left: f32, faces: Faces, t: &Tone) {
+    let font = faces.block(BlockKind::Paragraph);
     ui.horizontal(|ui| {
-        ui.add_space(gutter + 26.0);
+        ui.add_space(left + 26.0);
         ui.add(
             egui::TextEdit::multiline(text)
                 .hint_text(
@@ -992,10 +993,11 @@ fn toggle_content(ui: &mut egui::Ui, text: &mut String, gutter: f32, faces: Face
                         "Liste dépliante vide. Cliquez pour écrire.",
                         "Empty toggle list. Click to write."
                     ))
+                    .font(font.clone())
                     .color(t.tertiary),
                 )
                 .frame(egui::Frame::NONE)
-                .font(faces.block(BlockKind::Paragraph))
+                .font(font)
                 .desired_rows(1)
                 .desired_width(f32::INFINITY),
         );
@@ -1098,6 +1100,9 @@ fn slash_keys(ui: &egui::Ui, text: &str, edit_id: egui::Id) -> Option<SlashMenu>
 
 /// Paints the coloured passages behind their letters.
 fn colour_text(job: &mut egui::text::LayoutJob, passages: &[Passage], dark: bool) {
+    if job.text.is_empty() {
+        return;
+    }
     // Where each passage starts and ends in the text, in bytes.
     let mut starts = job.text.char_indices().map(|(i, _)| i).chain([job.text.len()]);
     let mut at = 0;
@@ -1191,7 +1196,9 @@ fn text_field(
         ));
     }
     if focused {
-        te = te.hint_text(RichText::new(hint(kind)).color(t.tertiary));
+        // Laid out as the text that will take its place: nothing moves at the first letter.
+        let grey = Tone { text: ui.visuals().weak_text_color(), ..*t };
+        te = te.hint_text(block_job(hint(kind), kind, false, false, faces, &grey));
     }
     // Callout and code: Notion's soft grey (dark #252525, light #F1F1EF; estimated).
     let soft = if dark {
@@ -1213,7 +1220,8 @@ fn text_field(
     match kind {
         BlockKind::Callout => {
             let row = |ui: &mut egui::Ui| {
-                ui.label(RichText::new("💡").size(18.0));
+                // As tall as a line, to be level with the first one.
+                ui.label(RichText::new("💡").size(18.0).line_height(Some(faces.line(kind))));
                 te.show(ui)
             };
             frame(12, 16, 14)
@@ -1347,6 +1355,133 @@ mod tests {
             at = s.byte_range.end.0;
         }
         assert_eq!((at, job.text.as_str()), (text.len(), text));
+    }
+
+    /// A page whose third block is being written, between two lines of text.
+    fn written(kind: BlockKind, indent: u8, text: &str) -> egui_kittest::Harness<'static, Page> {
+        let mut page = Page::new("Essai", None);
+        page.blocks.clear();
+        for (kind, indent, text) in [
+            (BlockKind::Bullet, 0, "Haut"),
+            (BlockKind::Bullet, 1, "Haut"),
+            (kind, indent, text),
+            (BlockKind::Paragraph, 0, "Bas"),
+        ] {
+            let mut b = Block::new(kind, text);
+            b.indent = indent;
+            page.blocks.push(b);
+        }
+        let mut focus = Some((page.blocks[2].id.clone(), None));
+        let mut new_col = (String::new(), ColumnKind::Text);
+        let mut h = egui_kittest::Harness::builder().with_size([900.0, 500.0]).build_ui_state(
+            move |ui, page: &mut Page| {
+                let tofu = egui::epaint::text::MissingGlyphPolicy::Tofu;
+                ui.ctx().set_missing_glyph_policy(tofu);
+                if !fonts_ready(ui) {
+                    return;
+                }
+                let (titles, trashed) = (HashMap::new(), HashSet::new());
+                let (asked, actions) = (focus.as_ref(), &mut vec![]);
+                let (_, used) = blocks_view(
+                    ui, page, &titles, &trashed, asked, &mut new_col, actions, &[], BLOCK_GUTTER,
+                );
+                if used {
+                    focus = None;
+                }
+            },
+            page,
+        );
+        h.run_steps(4);
+        h
+    }
+
+    /// Where each letter of `text` is drawn (the bottom left of the line it stands on), its font.
+    fn letters(h: &egui_kittest::Harness<Page>, text: &str) -> Vec<(egui::Pos2, FontId)> {
+        fn read(s: &egui::Shape, text: &str, out: &mut Vec<(egui::Pos2, FontId)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| read(s, text, out)),
+                egui::Shape::Text(t) if t.galley.job.text == text => {
+                    let font = &t.galley.job.sections[0].format.font_id;
+                    for row in &t.galley.rows {
+                        let at = t.pos + row.pos.to_vec2();
+                        out.extend(row.glyphs.iter().map(|g| (at + g.pos.to_vec2(), font.clone())));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = vec![];
+        h.output().shapes.iter().for_each(|s| read(&s.shape, text, &mut out));
+        out
+    }
+
+    fn row_of(h: &egui_kittest::Harness<Page>, i: usize) -> egui::Rect {
+        let id = edit_id(&h.state().blocks[i]).with("row");
+        h.ctx.data(|d| d.get_temp(id)).expect("row drawn")
+    }
+
+    const WRITTEN: [BlockKind; 10] = [
+        BlockKind::Paragraph,
+        BlockKind::Heading1,
+        BlockKind::Heading2,
+        BlockKind::Heading3,
+        BlockKind::Todo,
+        BlockKind::Bullet,
+        BlockKind::Numbered,
+        BlockKind::Toggle,
+        BlockKind::Quote,
+        BlockKind::Callout,
+    ];
+
+    /// The grey words of an empty line are where the same words are once typed, and neither
+    /// this line nor the next moves at the first letter.
+    #[test]
+    fn a_hint_is_where_the_text_will_be() {
+        for kind in WRITTEN.into_iter().chain([BlockKind::Code]) {
+            for indent in 0..3 {
+                let words = hint(kind);
+                let (empty, typed) = (written(kind, indent, ""), written(kind, indent, words));
+                let grey = letters(&empty, words);
+                assert_eq!(grey.len(), words.chars().count(), "{kind:?}");
+                assert_eq!(grey, letters(&typed, words), "{kind:?}, level {indent}");
+                assert_eq!(row_of(&empty, 2), row_of(&typed, 2), "{kind:?}, level {indent}");
+                assert_eq!(row_of(&empty, 3), row_of(&typed, 3), "{kind:?}, level {indent}");
+            }
+        }
+    }
+
+    /// The same for what an open toggle list holds, under its title at every level.
+    #[test]
+    fn a_toggle_lists_content_is_under_its_title() {
+        let words = crate::tr!(
+            "Liste dépliante vide. Cliquez pour écrire.",
+            "Empty toggle list. Click to write."
+        );
+        for indent in 0..3 {
+            let open = |content: &str| {
+                let mut h = written(BlockKind::Toggle, indent, "Un titre");
+                h.state_mut().blocks[2].checked = true;
+                h.state_mut().blocks[2].extra = content.into();
+                h.run_steps(3);
+                h
+            };
+            let (empty, typed) = (open(""), open(words));
+            let grey = letters(&empty, words);
+            assert_eq!(grey, letters(&typed, words), "level {indent}");
+            assert_eq!(grey[0].0.x, letters(&empty, "Un titre")[0].0.x, "level {indent}");
+            assert_eq!(row_of(&empty, 3), row_of(&typed, 3), "level {indent}");
+        }
+    }
+
+    /// The number of a line stands on the same line as its text.
+    #[test]
+    fn a_number_stands_on_the_line_of_its_text() {
+        for indent in 0..3 {
+            let h = written(BlockKind::Numbered, indent, "Un point");
+            let (number, text) = (letters(&h, "1."), letters(&h, "Un point"));
+            assert_eq!(number[0].0.y, text[0].0.y, "level {indent}");
+            assert_eq!(number[0].1, text[0].1);
+        }
     }
 
     /// Its content is Orchestra's: it is only commented or taken off the page.
