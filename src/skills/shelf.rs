@@ -5,9 +5,9 @@
 //! Only reads: nothing is scanned again, validated or written from here.
 
 use super::assign::{Chosen, Offer, TaskSkills};
-use super::autonomous;
+use super::autonomous::{self, Open};
 use super::github::{Fetched, read_fetched};
-use super::link::{self, Root};
+use super::link;
 use super::picker::Picker;
 use super::scan::{self, Gate, Rule, Verdict};
 use crate::model::Team;
@@ -66,42 +66,19 @@ pub struct Shelf {
 }
 
 impl Shelf {
-    /// The skills in `store`. `roots`: the folders where one is on for the project, its own and
-    /// those for all projects; `open`: its `autonomous::open_roots`. Reads the files of every
-    /// skill: off the UI thread.
-    pub fn read(
-        store: &Path,
-        roots: &[Root],
-        open: &[Root],
-        picker: Picker,
-        teams: &[Team],
-    ) -> Shelf {
+    /// The skills in `store`, for the project of `open`. Reads the files of every skill: off the
+    /// UI thread.
+    pub fn read(store: &Path, open: &Open, picker: Picker, teams: &[Team]) -> Shelf {
         let ready = autonomous::ready(store, open);
         let mut skills: Vec<OnShelf> = ready
             .into_iter()
             .map(|r| OnShelf { name: r.name, description: r.description, stand: Stand::Usable })
             .collect();
-        let entries = std::fs::read_dir(store).into_iter().flatten().flatten();
-        for json in entries.map(|e| e.path()) {
-            if json.extension().is_none_or(|x| x != "json") {
-                continue;
-            }
-            let dir = json.with_extension("");
-            let Ok(text) = std::fs::read_to_string(dir.join("SKILL.md")) else {
-                continue;
-            };
-            let Some(f) = read_fetched(&json) else {
-                continue;
-            };
+        for (f, description, stand) in left_out(store, open) {
             // Two copies of the same name: the usable one is what a session gets.
-            if skills.iter().any(|s| s.name.eq_ignore_ascii_case(&f.name)) {
-                continue;
+            if !skills.iter().any(|s| s.name.eq_ignore_ascii_case(&f.name)) {
+                skills.push(OnShelf { description, stand, name: f.name });
             }
-            skills.push(OnShelf {
-                description: super::front_matter(&text).1.unwrap_or_default(),
-                stand: why_not(&f, &dir, link::is_on(&dir, roots)),
-                name: f.name,
-            });
         }
         Shelf::of(skills, picker, teams)
     }
@@ -133,9 +110,42 @@ impl Shelf {
     }
 }
 
-/// Why the skill in `dir`, described by `f` and `on` in the project or not, isn't usable there.
-/// What makes it unsafe comes before what the person can settle.
-fn why_not(f: &Fetched, dir: &Path, on: bool) -> Stand {
+/// The skills of the store with what each says it does, and why it isn't usable in the project of
+/// `open`; those that are, too: to be left out by the caller.
+fn left_out(store: &Path, open: &Open) -> Vec<(Fetched, String, Stand)> {
+    let entries = std::fs::read_dir(store).into_iter().flatten().flatten();
+    let jsons = entries.map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json"));
+    let read = |json: std::path::PathBuf| {
+        let dir = json.with_extension("");
+        let text = std::fs::read_to_string(dir.join("SKILL.md")).ok()?;
+        let f = read_fetched(&json)?;
+        let stand = why_not(&f, &dir, open);
+        Some((f, super::front_matter(&text).1.unwrap_or_default(), stand))
+    };
+    jsons.filter_map(read).collect()
+}
+
+/// The skills that wait for the person's consent in the project of `open`, each with what it says
+/// it does. Reads the files of every skill.
+pub fn waiting(store: &Path, open: &Open) -> Vec<(Fetched, String)> {
+    let ready = autonomous::ready(store, open);
+    let usable = |f: &Fetched| ready.iter().any(|r| r.name.eq_ignore_ascii_case(&f.name));
+    let all = left_out(store, open).into_iter();
+    let waits = all.filter(|(f, _, stand)| matches!(stand, Stand::Waiting(_)) && !usable(f));
+    waits.map(|(f, says, _)| (f, says)).collect()
+}
+
+/// The names of the skills that wait for the person's consent in the project of `open`, or that
+/// they refused.
+pub fn up_to_the_person(store: &Path, open: &Open) -> Vec<String> {
+    let all = left_out(store, open).into_iter();
+    let theirs = all.filter(|(_, _, s)| matches!(s, Stand::Waiting(_) | Stand::Refused));
+    theirs.map(|(f, _, _)| f.name).collect()
+}
+
+/// Why the skill in `dir`, described by `f`, isn't usable in the project of `open`. What makes it
+/// unsafe comes before what the person can settle.
+fn why_not(f: &Fetched, dir: &Path, open: &Open) -> Stand {
     let Some(report) = f.scan.as_ref() else {
         return Stand::Unchecked;
     };
@@ -145,9 +155,9 @@ fn why_not(f: &Fetched, dir: &Path, on: bool) -> Stand {
         Gate::Scanned(v) => v,
         Gate::NotScanned | Gate::Changed => return Stand::Unchecked,
     };
-    if autonomous::declined(f) {
+    if autonomous::declined(f) || open.said().refuses(f) {
         Stand::Refused
-    } else if !on {
+    } else if !link::is_on(dir, open.roots()) {
         Stand::Off
     } else if autonomous::lapsed_as_listed(f) {
         Stand::Waiting(Ask::NewVersion)
@@ -189,8 +199,9 @@ mod tests {
             self.0.join("store")
         }
 
-        fn roots(&self) -> Vec<Root> {
-            vec![Root { dir: self.0.join("on"), agents: vec![] }]
+        fn open(&self, auto: bool) -> Open {
+            let on = link::Root { dir: self.0.join("on"), agents: vec![] };
+            Open::new(vec![on], auto, Default::default())
         }
 
         /// A skill of `repo` saying `body`, scanned, its files those received.
@@ -230,8 +241,7 @@ mod tests {
         }
 
         fn stand(&self, name: &str) -> Stand {
-            let roots = self.roots();
-            Shelf::read(&self.store(), &roots, &roots, Picker::Auto, &[]).stand(name)
+            Shelf::read(&self.store(), &self.open(true), Picker::Auto, &[]).stand(name)
         }
     }
 
@@ -244,8 +254,8 @@ mod tests {
         tmp.switch_on(&safe);
         assert_eq!(tmp.stand(" SAFE "), Stand::Usable);
         assert_eq!(tmp.stand("unknown"), Stand::Gone);
-        // On « Manuel », no folder is open to a skill nobody validated.
-        let manual = Shelf::read(&tmp.store(), &tmp.roots(), &[], Picker::Manual, &[]);
+        // On « Manuel », a skill nobody validated isn't let in.
+        let manual = Shelf::read(&tmp.store(), &tmp.open(false), Picker::Manual, &[]);
         assert_eq!(manual.stand("safe"), Stand::Waiting(Ask::Manual));
         assert_eq!(manual.skills[0].description, "Does safe.");
 

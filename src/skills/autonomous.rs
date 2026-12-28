@@ -7,10 +7,13 @@
 //! (`Fetched::autonomous`), so a new version, or files changed since, are no longer validated.
 //! A skill whose scan finds a danger is never usable, validated or not.
 //!
-//! Without a click (`is_free`): the skill is switched on in a project on « Automatique »
-//! (`open_roots`), its author is known, its scan found nothing at all, and its files are those
+//! Without a click (`free_as_listed`): the skill is switched on in a project on « Automatique »
+//! (`Open`), its author is known, its scan found nothing at all, and its files are those
 //! fetched from the author. A new version goes through the same rule. It only gives
 //! instructions: its `allowed-tools` are never handed on. A « no » of the person wins.
+//!
+//! For one project, the person may also allow a skill that needs their consent, or refuse it
+//! (`consent`): its instructions only, there too.
 //!
 //! Claude Code's own skill loader stays refused in those sessions (`auto::SKILL_TOOL`): it
 //! would also list and load every other skill of the person (their plugins', Claude Code's
@@ -21,6 +24,7 @@
 //! `allowed-tools` of a skill the person validated join the allowed tools (`session_rules`);
 //! the refused ones stay refused.
 
+use super::consent::Answers;
 use super::github::{Fetched, read_fetched};
 use super::link::{self, Root};
 use super::picker::Picker;
@@ -41,7 +45,7 @@ pub struct Ready {
     pub description: String,
     /// Its folder in Orchestra's store.
     pub dir: PathBuf,
-    /// The person validated it, its tools shown; false: usable without a click (`is_free`).
+    /// The person validated it, its tools shown; false: let in by the project (`Open`).
     pub validated: bool,
     /// `allowed-tools` of its front matter, when validated; else empty.
     pub allowed_tools: Vec<String>,
@@ -111,25 +115,70 @@ pub fn free_as_listed(f: &Fetched) -> bool {
         && f.facts.files.as_ref() == read
 }
 
-/// Whether the skill of the store in `dir`, described by `f`, is usable without a click in the
-/// project whose folders are `roots` (`open_roots`), as its files are now.
-fn is_free(f: &Fetched, dir: &Path, roots: &[Root]) -> bool {
-    free_as_listed(f)
-        && link::is_on(dir, roots)
-        && scan::gate(dir, f.scan.as_ref()) == Gate::Scanned(Verdict::Clean)
+/// What a project lets its autonomous sessions read, besides the skills validated for all of
+/// them. By default, nothing.
+#[derive(Clone, Debug, Default)]
+pub struct Open {
+    /// Where a skill is switched on for the project: its folders and those for all projects.
+    roots: Vec<Root>,
+    /// On « Automatique »: a skill safe enough needs no click.
+    auto: bool,
+    /// The person's answers for this project.
+    said: Answers,
 }
 
-/// The folders where a skill switched on may be usable without a click in the sessions of the
-/// project `pr`: its own and those for all projects. None when the project is on « Manuel ».
-pub fn open_roots(pr: &crate::project::Project) -> Vec<Root> {
-    if pr.skills_picked_by() != Picker::Auto {
-        return Vec::new();
+impl Open {
+    pub fn new(roots: Vec<Root>, auto: bool, said: Answers) -> Open {
+        Open { roots, auto, said }
     }
-    let mut roots = link::user_roots();
-    if !pr.folder.trim().is_empty() {
-        roots.extend(link::project_roots(&crate::data_folder::expand(&pr.folder)));
+
+    /// That of the project `pr`, whose page is `id`.
+    pub fn of(id: &str, pr: &crate::project::Project) -> Open {
+        let mut roots = link::user_roots();
+        if !pr.folder.trim().is_empty() {
+            roots.extend(link::project_roots(&crate::data_folder::expand(&pr.folder)));
+        }
+        let auto = pr.skills_picked_by() == Picker::Auto;
+        Open::new(roots, auto, super::consent::answers(id))
     }
-    roots
+
+    pub fn roots(&self) -> &[Root] {
+        &self.roots
+    }
+
+    #[cfg(test)]
+    pub fn is_auto(&self) -> bool {
+        self.auto
+    }
+
+    pub fn said(&self) -> &Answers {
+        &self.said
+    }
+
+    /// Whether the skill `f`, as `github::added` lists it, is let in once it is on in the
+    /// project: safe enough on « Automatique », or allowed there by the person. A « no », for
+    /// this project or for all, wins; a danger is never let in.
+    pub fn accepts(&self, f: &Fetched) -> bool {
+        let checked = |r: &scan::Report| r.rules == scan::RULES && r.verdict() != Verdict::Danger;
+        !declined(f)
+            && !self.said.refuses(f)
+            && f.scan.as_ref().is_some_and(checked)
+            && (self.auto && free_as_listed(f) || self.said.allows(f))
+    }
+
+    /// `accepts` the skill `f`, and it is on in the project; `dir`: its folder in the store.
+    pub fn lets_as_listed(&self, f: &Fetched, dir: &Path) -> bool {
+        self.accepts(f) && link::is_on(dir, &self.roots)
+    }
+
+    /// `lets_as_listed`, as its files are now.
+    fn lets(&self, f: &Fetched, dir: &Path) -> bool {
+        self.lets_as_listed(f, dir)
+            && matches!(
+                scan::gate(dir, f.scan.as_ref()),
+                Gate::Scanned(Verdict::Clean | Verdict::Review)
+            )
+    }
 }
 
 /// Validates (`on`) the skill of the store in `dir` for autonomous sessions, or says no to it.
@@ -167,9 +216,9 @@ fn answer(
 }
 
 /// The skills of the store usable in autonomous sessions now, by name: those validated, and
-/// those usable without a click where `roots` (`open_roots`; empty: none) has them on. Only
-/// reads: a skill whose files changed is left out, not scanned again.
-pub fn ready(store: &Path, roots: &[Root]) -> Vec<Ready> {
+/// those the project of `open` lets in. Only reads: a skill whose files changed is left out, not
+/// scanned again.
+pub fn ready(store: &Path, open: &Open) -> Vec<Ready> {
     let Ok(entries) = fs::read_dir(store) else {
         return Vec::new();
     };
@@ -184,7 +233,7 @@ pub fn ready(store: &Path, roots: &[Root]) -> Vec<Ready> {
                 return None;
             }
             let validated = is_validated(&f, &dir);
-            if !validated && !is_free(&f, &dir, roots) {
+            if !validated && !open.lets(&f, &dir) {
                 return None;
             }
             let text = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
@@ -203,11 +252,10 @@ pub fn ready(store: &Path, roots: &[Root]) -> Vec<Ready> {
 }
 
 /// The skills of `added` switched on in one of `roots` that an autonomous session doesn't read,
-/// for want of a validation: their names. `open`: the project's `open_roots`.
-pub fn unread(added: &[super::github::Added], roots: &[Root], open: &[Root]) -> Vec<String> {
+/// for want of a validation: their names. `open`: what the project lets in.
+pub fn unread(added: &[super::github::Added], roots: &[Root], open: &Open) -> Vec<String> {
     let read = |a: &super::github::Added| {
-        validated_as_listed(&a.fetched)
-            || (free_as_listed(&a.fetched) && link::is_on(&a.dir, open))
+        validated_as_listed(&a.fetched) || open.lets_as_listed(&a.fetched, &a.dir)
     };
     let left = added
         .iter()
@@ -305,7 +353,7 @@ pub fn load(ready: &[Ready], name: &str, file: &str) -> Result<String, String> {
         let why = if skill.validated {
             "validated by the person for autonomous sessions"
         } else {
-            "from a known author, its security check found nothing; it only gives instructions: the tools it lists are not allowed for that"
+            "usable in this project; it only gives instructions: the tools it lists are not allowed for that"
         };
         let mut out = format!("Skill « {} » ({why}).\n\n{text}", skill.name);
         if !others.is_empty() {
@@ -394,7 +442,7 @@ mod tests {
 
     // Where no project lets a skill in without a click.
     fn ready(store: &Path) -> Vec<Ready> {
-        super::ready(store, &[])
+        super::ready(store, &Open::default())
     }
 
     fn load(store: &Path, name: &str, file: &str) -> Result<String, String> {
@@ -402,7 +450,7 @@ mod tests {
     }
 
     fn unread(added: &[crate::skills::github::Added], roots: &[Root]) -> Vec<String> {
-        super::unread(added, roots, &[])
+        super::unread(added, roots, &Open::default())
     }
 
     /// Not usable by default; once validated, listed with its tools and readable; taken back,
@@ -544,7 +592,7 @@ mod tests {
 
         /// The skills of a session of the project, those not read, and the tools they add.
         fn session(&self) -> (Vec<Ready>, Vec<String>, Vec<String>) {
-            let open = open_roots(&self.pr);
+            let open = Open::of("p", &self.pr);
             let ready = super::ready(self.store.path(), &open);
             let rules = session_rules(&ready);
             let added = super::super::github::added(self.store.path());
@@ -626,7 +674,7 @@ mod tests {
     #[test]
     fn files_changed_after_the_check_stop_it() {
         let c = Case::new(KNOWN, BODY);
-        let open = open_roots(&c.pr);
+        let open = Open::of("p", &c.pr);
         assert!(super::load(&super::ready(c.store.path(), &open), "demo", "").is_ok());
         fs::write(c.dir.join("refs/notes.md"), "Other notes.").unwrap();
         assert!(super::load(&super::ready(c.store.path(), &open), "demo", "").is_err());

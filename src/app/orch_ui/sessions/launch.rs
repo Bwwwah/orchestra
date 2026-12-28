@@ -730,11 +730,38 @@ impl NotesApp {
         let term = start.terminal(ctx, &self.ws.settings, key)?;
         // A problem found in the project is only a warning: the session goes on.
         let issues = crate::preflight::scan(Path::new(&start.copy.worktree));
-        let open = crate::skills::autonomous::open_roots(pr);
+        let open = crate::skills::autonomous::Open::of(project, pr);
         let ready = crate::team_ai::ready_skills(&open);
-        let (asks, asks_kept) = crate::start_asks::look(project, pr, start.team.as_ref(), &ready);
         // The skills of the task, unless the AI that sorted it chose them.
         let task = step.and_then(|id| pr.steps.iter().find(|s| s.id == id));
+        // Those it would have had with the person's consent are asked about, once.
+        let consent = match task.filter(|_| agent.reads_skills()) {
+            Some(s) => {
+                let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
+                let picker = pr.skills_picked_by();
+                Some(crate::skills::consent::ask(project, s, &open, picker, &self.ws.teams, signals))
+            }
+            None => None,
+        };
+        // The team's skills that wait for it, or were refused, aren't told again.
+        let theirs = match (&consent, &start.team) {
+            (Some(_), Some(t)) => {
+                let kept = crate::start_asks::kept(&t.id);
+                let store = crate::skills::github::store_dir();
+                let mut names = crate::skills::shelf::up_to_the_person(&store, &open);
+                names.retain(|n| !crate::start_asks::is_kept(&kept, n));
+                names
+            }
+            _ => Vec::new(),
+        };
+        let told: Vec<String> = ready.iter().cloned().chain(theirs).collect();
+        let (mut asks, mut asks_kept) =
+            crate::start_asks::look(project, pr, start.team.as_ref(), &told);
+        match consent {
+            Some(Ok(Some(c))) => asks.push(crate::start_asks::Ask::Consent(c)),
+            Some(Err(e)) => asks_kept = Err(e),
+            _ => {}
+        }
         let (skills, said) = match task {
             Some(s) => {
                 use crate::skills::assign;

@@ -1238,7 +1238,8 @@ pub const SKILL_TOOL: &str = "Skill";
 /// are now (`skills::autonomous::session_rules`): added to a prudent Claude Code session's
 /// allowed tools. None validated: nothing. Those usable without a click never count here.
 fn validated_skill_rules() -> Vec<String> {
-    let ready = crate::skills::autonomous::ready(&crate::skills::github::store_dir(), &[]);
+    let store = crate::skills::github::store_dir();
+    let ready = crate::skills::autonomous::ready(&store, &Default::default());
     crate::skills::autonomous::session_rules(&ready)
 }
 

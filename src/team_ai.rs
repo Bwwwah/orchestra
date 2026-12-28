@@ -181,9 +181,9 @@ pub fn skills(team: &Team, ready: &[String]) -> (Vec<String>, Vec<String>) {
 }
 
 /// The names of the skills usable in the autonomous sessions of a project on this computer;
-/// `roots`: its `skills::autonomous::open_roots`.
-pub fn ready_skills(roots: &[crate::skills::link::Root]) -> Vec<String> {
-    crate::skills::autonomous::ready(&crate::skills::github::store_dir(), roots)
+/// `open`: what it lets in.
+pub fn ready_skills(open: &crate::skills::autonomous::Open) -> Vec<String> {
+    crate::skills::autonomous::ready(&crate::skills::github::store_dir(), open)
         .into_iter()
         .map(|r| r.name)
         .collect()

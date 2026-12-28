@@ -809,7 +809,7 @@ impl NotesApp {
                 .collect(),
             skills: Default::default(),
         };
-        let roots = crate::skills::autonomous::open_roots(pr);
+        let open = crate::skills::autonomous::Open::of(&page_id, pr);
         let picker = pr.skills_picked_by();
         let (prefer, use_model) = self.ws.settings.split_route(prefer);
         let choice = self.ws.settings.text_model.clone();
@@ -817,7 +817,7 @@ impl NotesApp {
         let slot = spawn(ctx, move || {
             // Made here: reading its key may take a moment.
             let model = if use_model { OpenAi::chosen(&choice) } else { None };
-            about.skills = Offer::read(&roots, picker, &about.teams).sent();
+            about.skills = Offer::read(&open, picker, &about.teams).sent();
             split::ask(&asked, &about, prefer, model.as_ref())
         });
         self.ai.sorting.push(Sorting {

@@ -4,7 +4,6 @@
 use super::*;
 use crate::app::ai_fill::{Slot, spawn};
 use crate::model::Team;
-use crate::skills::link::{self, Root};
 use crate::skills::picker::Picker;
 use crate::skills::shelf::Shelf;
 use std::sync::Arc;
@@ -59,15 +58,11 @@ impl NotesApp {
             teams: self.ws.teams.clone(),
         };
         let shelf = self.skill_add.shelf.get(of, |of| {
-            let open = crate::skills::autonomous::open_roots(pr);
-            let mut roots: Vec<Root> = link::user_roots();
-            if !of.folder.is_empty() {
-                roots.extend(link::project_roots(&crate::data_folder::expand(&of.folder)));
-            }
+            let open = crate::skills::autonomous::Open::of(id, pr);
             let (picker, teams) = (of.picker, of.teams.clone());
             spawn(ctx, move || {
                 let store = crate::skills::github::store_dir();
-                Shelf::read(&store, &roots, &open, picker, &teams)
+                Shelf::read(&store, &open, picker, &teams)
             })
         });
         ctx.request_repaint_after(Duration::from_secs(SKILLS_REFRESH_SECS));

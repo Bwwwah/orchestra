@@ -24,9 +24,13 @@ pub const MAX_ALONE: usize = 3;
 /// Whether the skill read as `r` may be switched on without a click: its author is known, it
 /// comes from GitHub at a given commit, and its check found nothing, not even a point to read.
 pub fn may_switch_on(r: &Fetched) -> bool {
+    known_author(r) && !r.commit.is_empty() && suggest::clean(r)
+}
+
+/// Whether the skill read as `r` comes from the GitHub account of one of `AUTHORS`.
+pub fn known_author(r: &Fetched) -> bool {
     let owner = r.repo.split('/').next().unwrap_or_default();
-    let known = AUTHORS.iter().any(|a| a.eq_ignore_ascii_case(owner));
-    known && !r.is_local() && !r.commit.is_empty() && suggest::clean(r)
+    !r.is_local() && AUTHORS.iter().any(|a| a.eq_ignore_ascii_case(owner))
 }
 
 /// Those of `picked` to switch on in a project where `already` were, at most `MAX_ALONE` in all.

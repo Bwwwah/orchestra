@@ -9,6 +9,7 @@ use super::*;
 mod alone;
 mod auto;
 mod clean;
+mod consent;
 mod delete;
 mod explain;
 mod list;
@@ -20,6 +21,7 @@ mod suggestions;
 mod unread;
 
 pub(super) use auto::{NewsAsked, news};
+pub(super) use consent::row as consent_row;
 pub(super) use unread::{unread_in, unread_line};
 
 /// The screen Skills: how often the skill folders are read again while shown.
@@ -201,6 +203,8 @@ pub(super) struct SkillAdd {
     auto: auto::Auto,
     /// Where the skills stand in the project whose task is shown (`shelf`).
     shelf: shelf::Reading,
+    /// The skills asked about in the project shown (`consent`).
+    consents: Option<consent::Look>,
 }
 
 /// A recurring lesson of a project, as the window « Leçons à garder » lists it.

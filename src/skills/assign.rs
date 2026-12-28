@@ -13,7 +13,6 @@
 //! (`category`): repeating the words of a task there doesn't get a skill chosen.
 
 use super::category::{self, Category};
-use super::link::Root;
 use super::picker::Picker;
 use super::signals::Signals;
 use super::{autonomous, cleanup, overlap};
@@ -83,11 +82,10 @@ pub struct Offer {
 }
 
 impl Offer {
-    /// Those usable now in the sessions of a project whose folders are `roots`
-    /// (`autonomous::open_roots`). Reads the files of every skill: off the UI thread when it can
-    /// be.
-    pub fn read(roots: &[Root], picker: Picker, teams: &[Team]) -> Offer {
-        let ready = autonomous::ready(&super::github::store_dir(), roots);
+    /// Those usable now in the sessions of the project of `open`. Reads the files of every
+    /// skill: off the UI thread when it can be.
+    pub fn read(open: &autonomous::Open, picker: Picker, teams: &[Team]) -> Offer {
+        let ready = autonomous::ready(&super::github::store_dir(), open);
         let ready = ready.into_iter().map(|r| (r.name, r.description));
         Offer::new(ready, picker, teams)
     }

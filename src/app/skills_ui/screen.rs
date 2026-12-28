@@ -86,6 +86,8 @@ struct Page {
     tidy: Option<clean::Tidy>,
     /// « Suggestions pour ce projet »; None without a project.
     suggestions: Option<suggestions::Card>,
+    /// « 1 skill attend ton accord », and those refused, in the project shown.
+    consents: Vec<crate::skills::consent::Card>,
     /// « Refaire ce tri chaque mois »: the day of the next sort (days since 1970); None: off.
     next_sort: Option<i64>,
     /// Who chooses the skills of the project shown; None without a project.
@@ -128,6 +130,8 @@ enum Asked {
     Clean(clean::Asked),
     /// On « Suggestions pour ce projet », or « Annuler » after an addition.
     Suggestion(suggestions::Asked),
+    /// « Autoriser » (true) or « Non » on one of `Page::consents`.
+    Consent(usize, bool),
     /// « Refaire ce tri chaque mois », ticked or not.
     Monthly(bool),
     /// « Automatique » or « Manuel », for the project shown.
@@ -322,14 +326,16 @@ fn our_card(
     }
 }
 
-/// Marks, in a project on « Automatique », the skills on there that its autonomous sessions use
-/// without a click.
-fn mark_free(cards: &mut [Card], added: &[crate::skills::github::Added]) {
+/// Marks the skills on in the project of `open` that its autonomous sessions use without being
+/// validated for all: those safe enough on « Automatique », those the person allowed there.
+fn mark_free(
+    cards: &mut [Card],
+    added: &[crate::skills::github::Added],
+    open: &crate::skills::autonomous::Open,
+) {
     for c in cards.iter_mut().filter(|c| c.on) {
         let mut free = added.iter();
-        let free = free.any(|a| {
-            a.dir == c.dir && crate::skills::autonomous::free_as_listed(&a.fetched)
-        });
+        let free = free.any(|a| a.dir == c.dir && open.accepts(&a.fetched));
         if let Some(o) = &mut c.ours {
             o.autonomous |= free;
         }
@@ -956,6 +962,8 @@ fn screen(
                 return;
             }
             asked = who_picks(ui, page).or(asked.take());
+            let answered = consent::cards(ui, &page.consents);
+            asked = answered.map(|(i, yes)| Asked::Consent(i, yes)).or(asked.take());
             if let Some(c) = &page.suggestions {
                 let on_card = suggestions::card(ui, c).map(Asked::Suggestion);
                 asked = on_card.or(asked.take());
@@ -1058,11 +1066,12 @@ impl NotesApp {
                 c.useless = Some(l.why.clone());
             }
         }
-        let suggestions = self.suggestions_card(id);
         let who = self.who_picks(id);
-        if who.is_some_and(|w| w.now == crate::skills::picker::Picker::Auto) {
-            mark_free(&mut skills, &s.added);
-        }
+        let auto = who.is_some_and(|w| w.now == crate::skills::picker::Picker::Auto);
+        let (consents, open) = self.consents_shown(id);
+        mark_free(&mut skills, &s.added, &open);
+        // On « Automatique », Orchestra adds what suits the project itself.
+        let suggestions = self.suggestions_card(id).filter(|_| !auto);
         let projects = s
             .projects
             .iter()
@@ -1092,6 +1101,7 @@ impl NotesApp {
             lessons: lessons.iter().filter(|k| k.answer.is_none()).count(),
             tidy,
             suggestions,
+            consents,
             next_sort: monthly::next_shown(&self.ws.settings.skill_sort_since),
             who,
             search: s.search.shown(&s.added, s.busy || s.bringing.is_some()),
@@ -1118,6 +1128,7 @@ impl NotesApp {
         let shown = self.skills_project();
         self.read_for_clean(&ctx, shown.as_deref());
         self.look_for_suggestions(&ctx, shown.as_deref());
+        self.look_at_consents(&ctx, shown.as_deref());
         let page = self.skills_page(&ctx);
         let asked = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1203,6 +1214,12 @@ impl NotesApp {
             Asked::Suggestion(asked) => {
                 if let Some(id) = project {
                     self.suggestion_asked(ctx, &id, asked);
+                }
+            }
+            Asked::Consent(i, yes) => {
+                let id = project.unwrap_or_default();
+                if let Some(c) = self.consents_shown(&id).0.get(i) {
+                    self.consent_said(&id, c, yes);
                 }
             }
             Asked::Monthly(on) => self.sort_monthly(on),
@@ -1592,7 +1609,10 @@ mod tests {
         ];
         let mut cards = ["pdf", "off", "other", "no"].map(|n| card(n, Some(Ours::default())));
         cards[1].on = false;
-        mark_free(&mut cards, &all);
+        let open = |auto| crate::skills::autonomous::Open::new(vec![], auto, Default::default());
+        mark_free(&mut cards, &all, &open(false));
+        assert!(cards.iter().all(|c| c.ours.is_some_and(|o| !o.autonomous)), "« Manuel »");
+        mark_free(&mut cards, &all, &open(true));
         let read = cards.each_ref().map(|c| c.ours.is_some_and(|o| o.autonomous));
         assert_eq!(read, [true, false, false, false]);
         assert!(state_line(&cards[0], true).0.ends_with("même quand l'IA est seule"));

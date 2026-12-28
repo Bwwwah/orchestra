@@ -25,6 +25,7 @@ pub mod bin;
 pub mod catalog;
 pub mod category;
 pub mod cleanup;
+pub mod consent;
 pub mod github;
 pub mod lesson;
 pub mod link;

@@ -145,9 +145,9 @@ fn handle(msg: &Value) -> Option<Value> {
                 if comparison_wanted(&store::load()) {
                     list.push(compare_mockup_tool());
                 }
-                let roots = open_roots(&store::load());
+                let open = open_skills(&store::load());
                 let ready =
-                    crate::skills::autonomous::ready(&crate::skills::github::store_dir(), &roots);
+                    crate::skills::autonomous::ready(&crate::skills::github::store_dir(), &open);
                 // Whatever the step: the next one may have some.
                 if !ready.is_empty() {
                     list.push(use_skill_tool());
@@ -459,10 +459,10 @@ fn session_project(ws: &Workspace) -> Option<(&str, &project::Project)> {
     Some((page.id.as_str(), page.project.as_ref()?))
 }
 
-/// `skills::autonomous::open_roots` of `session_project`.
-fn open_roots(ws: &Workspace) -> Vec<crate::skills::link::Root> {
+/// What `session_project` lets its sessions read; nothing when it isn't known.
+fn open_skills(ws: &Workspace) -> crate::skills::autonomous::Open {
     let project = session_project(ws);
-    project.map(|(_, pr)| crate::skills::autonomous::open_roots(pr)).unwrap_or_default()
+    project.map(|(id, pr)| crate::skills::autonomous::Open::of(id, pr)).unwrap_or_default()
 }
 
 /// What `use_skill` can give now.
@@ -479,7 +479,7 @@ struct SkillsNow {
 fn skills_now(ws: &Workspace) -> SkillsNow {
     use crate::skills::assign::{self, Offer};
     let store = crate::skills::github::store_dir();
-    let mut ready = crate::skills::autonomous::ready(&store, &open_roots(ws));
+    let mut ready = crate::skills::autonomous::ready(&store, &open_skills(ws));
     let task = || session_agent()?.kept_task(&std::env::current_dir().ok()?);
     let on = session_project(ws).zip(task()).and_then(|((_, pr), id)| {
         Some((pr, pr.steps.iter().find(|x| x.id == id)?))
@@ -1774,7 +1774,8 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     });
     let copy = session.and_then(|a| running(ws, &id, a)).map(|r| std::path::PathBuf::from(&r.worktree));
     // As `use_skill` finds them: a skill named to the AI is one it can load.
-    let roots = open_roots(ws);
+    let open = open_skills(ws);
+    let here = session_project(ws).is_some_and(|(p, _)| p == id);
     // Why this session leaves a team's step to another one.
     let not_its_own = |x: &project::Step| {
         let agent = session?;
@@ -1906,7 +1907,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
             // Its skills, unless the AI that sorted it chose them; told to the AI, first.
             if let Some(agent) = session {
                 use crate::skills::assign::{self, Offer};
-                let offer = Offer::read(&roots, pr.skills_picked_by(), &teams);
+                let offer = Offer::read(&open, pr.skills_picked_by(), &teams);
                 let signals = |pr: &project::Project| crate::skills::signals::detect(&pr.folder, pr.template);
                 let step = pr.steps.iter().find(|x| x.id == sid);
                 let chosen = step.and_then(|x| assign::choose(x, &teams, &offer, || signals(pr)));
@@ -2021,6 +2022,19 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         }
     }
     p.touch();
+    // The skills it would have had with the person's consent: asked in the inbox, once. The step
+    // is done without them meanwhile.
+    let reads = taken && here && session.is_some_and(|a| a.reads_skills());
+    let consent = p.project.as_ref().filter(|_| reads).and_then(|pr| {
+        let step = pr.steps.iter().find(|x| x.id == sid)?;
+        let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
+        let picker = pr.skills_picked_by();
+        crate::skills::consent::ask(&id, step, &open, picker, &teams, signals)
+            .unwrap_or_else(|e| {
+                eprintln!("orchestra: skills not asked about ({e})");
+                None
+            })
+    });
     // The veto is told to the manager, in the inbox.
     let again = sent_back.as_ref().and_then(|b| {
         let steps = &p.project.as_ref()?.steps;
@@ -2031,6 +2045,9 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         .and_then(|st| crate::teams::sent_back_msg(&id, &project_title, st, &teams));
     if let Some(m) = told {
         ws.push_inbox(m);
+    }
+    if let Some(c) = consent {
+        ws.consent_wanted(&id, c);
     }
     // So is the team that takes over, once the sub-tasks before its own are finished.
     ws.notify_relays(&id, &relays, &Default::default());
@@ -4221,7 +4238,7 @@ mod tests {
         let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
         let here = std::env::current_dir().unwrap();
         let agent = crate::auto::Agent::Vibe;
-        let open = || !open_roots(&store::load()).is_empty();
+        let open = || open_skills(&store::load()).is_auto();
         holder(Some(agent.holder()));
         assert!(!open(), "no project known");
         agent.keep_project(&here, &pid).unwrap();
@@ -4348,6 +4365,67 @@ mod tests {
         dirs.iter().for_each(|d| remove_skill(d));
         let _ = std::fs::remove_dir_all(agent.config_dir(&here));
         assert_eq!(counted, (vec![tdd.to_string()], vec![audit.to_string()], vec![]));
+    }
+
+    /// A skill that needs a consent is asked about in the inbox, once, and the step goes on
+    /// without it. The server only asks: nothing it offers answers for the person.
+    #[test]
+    fn a_session_asks_once_for_a_skill_it_may_not_read() {
+        use crate::skills::{autonomous, consent, github, link};
+        let _g = fresh_workspace();
+        let name = "tdd-that-waits";
+        let folder = std::env::temp_dir().join(format!("orchestra-waits-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let pid = project_with_steps(&["Export : écrire les tests", "Accès : tester la page"]);
+        let mut ws = store::load();
+        ws.page_mut(&pid).unwrap().project.as_mut().unwrap().folder = folder.display().to_string();
+        save(&ws).unwrap();
+        // Of an unknown author, on in the project, without an answer of the person.
+        let dir = validated_skill(name);
+        autonomous::forget(&dir).unwrap();
+        let scan = crate::skills::scan::scan(&dir);
+        link::switch_on_in_project(&dir, Some(&scan), false, &folder).unwrap();
+        let agent = crate::auto::Agent::Vibe;
+        let here = std::env::current_dir().unwrap();
+        HOLDER.with(|x| *x.borrow_mut() = Some(agent.holder().to_string()));
+        agent.keep_project(&here, &pid).unwrap();
+        agent.keep_task(&here, None).unwrap();
+        let take = |i: usize| {
+            let id = steps(&pid)[i].id.clone();
+            call("update_step", json!({"project": pid, "step": id, "status": "doing"})).unwrap()
+        };
+        let said = take(0) + &take(1);
+        let gives = || use_skill(&json!({"name": name}))["isError"] == json!(false);
+        let before = gives();
+        let asked: Vec<_> =
+            store::load().inbox.into_iter().filter(|m| m.title.starts_with("Autoriser")).collect();
+        // The person's click, as the app does it.
+        let added = github::added(&github::store_dir());
+        let a = added.iter().find(|a| a.fetched.name == name).unwrap();
+        let shown = a.fetched.scan.as_ref().unwrap().fingerprint.clone();
+        consent::answer(&pid, a, &shown, true).unwrap();
+        let after = gives();
+
+        HOLDER.with(|x| *x.borrow_mut() = None);
+        remove_skill(&dir);
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(agent.config_dir(&here));
+        assert!(!said.contains(name) && !before && after, "{said}");
+        assert_eq!(asked.len(), 1);
+        let m = &asked[0];
+        assert_eq!(m.title, format!("Autoriser le skill « {name} » ?"));
+        // Not a question: neither the responder nor a messaging app deals with it.
+        assert!(!m.waits_for_person() && !m.being_sorted() && m.kind != "question");
+    }
+
+    /// A skill is allowed or refused by the person's click only.
+    #[test]
+    fn no_tool_answers_for_a_skill() {
+        let code = include_str!("mcp.rs");
+        let tools = code.split_once("\nmod tests {").unwrap().0;
+        for name in ["consent::answer", "autonomous::set", "autonomous::forget"] {
+            assert!(!tools.contains(name), "{name}");
+        }
     }
 
     /// A task nobody chose skills for gets them when a session takes it, and only then.
